@@ -18,7 +18,7 @@ mod widget;
 
 use pilune_core::app::App;
 use pilune_core::color::{Color, Theme, WHITE};
-use pilune_core::config::{Edge, Shape};
+use pilune_core::config::Shape;
 use pilune_core::data::{MonitorId, Net, Tool, TrayIcon, Volume};
 use pilune_core::msg::Action;
 use pilune_ui::Ink;
@@ -28,7 +28,7 @@ pub use bar::{ARROW, Cluster, DOCK_H, apps_limit, bar, cluster, dock_pointer, ly
 pub use cards::{card, menu, quotas};
 pub use control::control;
 pub use panel::{PANEL_RAD, PANEL_W, panel};
-pub use pill::{LYRIC_W, NOTCH_RADIUS, SHOULDER_SZ, pill, pill_body, shoulders};
+pub use pill::{LYRIC_W, NOTCH_RADIUS, SHOULDER_SZ, TUCKED, pill, pill_body, shoulders};
 pub use start::{START_SEARCH_W, START_W, start, start_width};
 pub use switch::switch;
 
@@ -42,10 +42,14 @@ pub struct Cx<'a> {
     pub wave: [f32; 4],
     /// Chỗ của chuột trên hàng app, tính từ mép trái của ô đầu tiên lúc các icon đang ở cỡ thường.
     pub pointer: Option<f32>,
+    /// Icon dưới chuột chỉ được to tới đây để hàng app không tràn chỗ, xem [`dock_pointer`].
+    pub zoom: f32,
     /// Pill hiện lời bài hát được rộng tới đây mà không đẩy mất cụm nào, xem [`lyric_room`].
     pub lyric_room: f32,
     /// Số ô app tối đa trên thanh cho bề rộng hiện tại; `None` thì tự tính từ bề rộng màn hình.
     pub apps_cap: Option<usize>,
+    /// Phần đang vẽ nằm ở mép dưới màn hình. Mặc định là mép của thanh, xem [`Cx::for_pill`].
+    pub below: bool,
 }
 
 static FALLBACK_THEME: Theme = Theme {
@@ -60,7 +64,7 @@ static FALLBACK_THEME: Theme = Theme {
 
 impl<'a> Cx<'a> {
     pub fn new(app: &'a App, monitor: MonitorId, ink: &'a Ink) -> Self {
-        Self { app, monitor, ink, wave: [1.0; 4], pointer: None, lyric_room: LYRIC_W, apps_cap: None }
+        Self { app, monitor, ink, wave: [1.0; 4], pointer: None, zoom: f32::INFINITY, lyric_room: LYRIC_W, apps_cap: None, below: app.config.bar_below() }
     }
 
     /// Dáng Notch: thanh dính liền mép màn hình, ở dưới thì là hình lật lại của ở trên.
@@ -68,9 +72,18 @@ impl<'a> Cx<'a> {
         self.app.config.pill.dang == Shape::Notch
     }
 
-    /// Thanh nằm ở mép dưới màn hình.
     pub fn below(&self) -> bool {
-        self.app.config.thanh.vi_tri == Edge::Duoi
+        self.below
+    }
+
+    /// Ngữ cảnh để vẽ pill và những gì bung ra từ nó.
+    pub fn for_pill(&self) -> Self {
+        Self { below: self.app.config.pill_below(), ..*self }
+    }
+
+    /// Pill nằm ở mép kia của màn hình, không ở giữa thanh.
+    pub fn apart(&self) -> bool {
+        self.app.config.pill_apart()
     }
 
     pub fn screen_w(&self) -> f32 {

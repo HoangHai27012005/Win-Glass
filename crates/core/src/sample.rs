@@ -69,6 +69,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         length: 418_000,
         can_prev: true,
         can_next: true,
+        can_seek: true,
     };
     let todo = |id, text: &str, done| Todo { id, text: text.into(), done };
     let notice = |id, app: &str, icon: &str, title: &str, body: &str, minutes: i64| Notice {

@@ -8,9 +8,10 @@ use pilune_core::data::{
 use pilune_core::fmt;
 use pilune_core::layout::{Cell, Do, Grid, Layout, place};
 use pilune_core::msg::{Action, Card, Page, Place};
-use pilune_core::widget::{self, days, intern, online, time};
+use pilune_core::settings;
+use pilune_core::widget::{self, WidgetId, days, intern, online, time};
 use pilune_ui::node::{
-    Align, Fill, Key, Kind, Len, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape,
+    Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape,
     space, stack, text,
 };
 
@@ -56,7 +57,9 @@ fn max_panel_h(cx: &Cx) -> f32 {
             (m.rect.h as f32 / scale).max(0.0)
         })
         .unwrap_or(1080.0);
-    (logical_h - SCREEN_MARGIN_H).clamp(160.0, logical_h.max(160.0))
+    // Thanh nằm ở mép kia thì bảng dừng lại trước khi chạm nó.
+    let margin = if cx.apart() { SCREEN_MARGIN_H + 48.0 } else { SCREEN_MARGIN_H };
+    (logical_h - margin).clamp(160.0, logical_h.max(160.0))
 }
 
 fn page_slug(page: Page) -> &'static str {
@@ -178,21 +181,7 @@ fn fmt_mmss(secs: u32) -> String {
 
 fn page_home(cx: &Cx, max_h: f32) -> Node<Action> {
     let header = home_header(cx);
-    let mut body_items = Vec::new();
-    if let Some(media) = &cx.app.media {
-        body_items.push(home_media(cx, media));
-    }
-    if !cx.app.config.thoi_tiet.noi.trim().is_empty() {
-        body_items.push(home_weather(cx));
-        body_items.push(Node::new(Kind::Space).size(1.0, 10.0));
-    }
-    body_items.push(home_grid(cx));
-    if cx.app.config.pill.hom_nay {
-        body_items.push(Node::new(Kind::Space).size(1.0, 10.0));
-        body_items.push(home_today(cx));
-    }
-
-    let body = col(body_items)
+    let body = home_grid(cx)
         .pad(18.0, 0.0, 18.0, 14.0)
         .max_h((max_h - HOME_HEADER_H).max(0.0))
         .scroll()
@@ -484,16 +473,7 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
         }
         .min(media.length);
         let frac = (elapsed as f32 / media.length as f32).clamp(0.0, 1.0);
-        let seek_bar = shape(
-            Shape::Bar {
-                value: frac,
-                color: WHITE,
-                track: WHITE.alpha(0.28),
-            },
-            Len::Fill(1.0),
-            Len::Px(5.0),
-        )
-        .key(Key::of("home-media-seek"), Motion::Value);
+        let seek_bar = seek_bar(cx, media, frac);
 
         let seek = row([
             text(fmt_mmss((elapsed / 1_000) as u32), 13.0, 500).color(MUTED),
@@ -501,12 +481,15 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
             text(fmt_mmss((media.length / 1_000) as u32), 13.0, 500).color(MUTED),
         ])
         .w(Len::Px(174.0))
-        .gap(8.0)
-        .pad(0.0, 7.0, 0.0, 0.0);
-        info_kids.push(seek);
+        .gap(8.0);
+        // Hàng cao 28 px cho dễ bấm. Phần thừa thò xuống dưới, chữ và thanh vẫn đứng đúng chỗ của hàng cao 16,25 px.
+        info_kids.push(seek.h(Len::Px(SEEK_H + 1.125)).pad(0.0, 1.125, 0.0, 0.0));
     }
 
-    let info = col(info_kids).w(Len::Px(174.0)).gap(0.0);
+    let mut info = col(info_kids).w(Len::Px(174.0)).gap(0.0);
+    if media.length > 0 {
+        info = info.h(Len::Px(60.75));
+    }
 
     let prev = media_ctl_btn("f-rewind", "Bài trước", MediaKey::Prev, media.can_prev);
     let toggle = media_ctl_btn(
@@ -519,11 +502,40 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
     let controls = row([prev, toggle, next]).gap(7.0);
 
     let left_group = row([cover, info]).gap(14.0);
-    // `.now` cao 65 px + margin-bottom 16 px = 81 px.
+    // `.now` cao 65 px + margin-bottom 16 px, trong đó 10 px là khoảng cách giữa các ô.
     row([left_group, space(), controls])
-        .h(Len::Px(81.0))
+        .h(Len::Px(71.0))
         .gap(0.0)
-        .pad(0.0, 0.0, 0.0, 16.0)
+        .pad(0.0, 0.0, 0.0, 6.0)
+}
+
+const SEEK_H: f32 = 28.0;
+
+/// Thanh tua: bấm hay kéo tới đâu thì nhạc nhảy tới đó. Núm chỉ hiện khi chuột ở trên hoặc đang kéo.
+fn seek_bar(cx: &Cx, media: &Media, frac: f32) -> Node<Action> {
+    const KNOB: f32 = 11.0;
+    let line = |n: Node<Action>| row([n]).h(Len::Px(SEEK_H)).align(Align::Center);
+    // Đang kéo thì thanh bám sát chuột, còn lại thì chạy êm theo bài.
+    let motion = if cx.app.seeking() { Motion::Jump } else { Motion::Value };
+    let fill = Shape::Bar { value: frac, color: WHITE, track: WHITE.alpha(0.28) };
+    let bar = shape(fill, Len::Fill(1.0), Len::Px(5.0)).key(Key::of("home-media-seek"), motion);
+    if !media.can_seek {
+        return bar;
+    }
+    let mut layers = vec![line(bar)];
+    if cx.app.seek_near || cx.app.seeking() {
+        let part = |v: f32| Node::new(Kind::Space).w(Len::Fill(v.max(0.001))).h(Len::Px(1.0));
+        let knob = Node::new(Kind::Space).size(KNOB, KNOB).bg(WHITE).radius(KNOB * 0.5);
+        layers.push(line(row([part(frac), knob, part(1.0 - frac)]).w(Len::Fill(1.0)).align(Align::Center)));
+    }
+    let mut n = stack(layers)
+        .w(Len::Fill(1.0))
+        .h(Len::Px(SEEK_H))
+        .drag(0, KNOB * 0.5, |_, at| Action::Seek((at * 1_000.0).round() as u16))
+        .on(Gesture::Enter, Action::SeekNear(true))
+        .on(Gesture::Leave, Action::SeekNear(false));
+    n.label = Some("Tua bài hát".into());
+    n
 }
 
 fn media_ctl_btn(
@@ -543,93 +555,116 @@ fn media_ctl_btn(
     }
 }
 
-fn home_grid(cx: &Cx) -> Node<Action> {
-    let mut rows = Vec::new();
-
-    if let Some(agents) = &cx.app.agents {
-        rows.push(tile_agents(agents));
-    } else if !cx.app.coding.hooks.is_empty() {
-        rows.push(coding::tile_agent_setup());
-    }
-
-    let has_project = cx.app.coding.project.is_some();
-    let has_ports = coding::has_ports(cx);
-    let has_clips = coding::has_clips(cx);
-    let has_code = coding::has_code(cx);
-    let has_sites = !cx.app.coding.sites.is_empty();
-    let has_shelf = !cx.app.shelf.is_empty();
-    let has_coding = has_project || has_ports || has_clips || has_code || has_sites || has_shelf;
-
-    if !has_coding {
-        // Giữ nguyên bố cục Đợt 1 khi chưa có dự án và các nguồn mới.
-        if !cx.app.quotas.is_empty() {
-            rows.push(tile_quota(cx, true));
-        }
-        if let Some(timer) = &cx.app.saved.timer {
-            rows.push(tile_running_timer(cx, timer));
-        } else {
-            rows.push(row([tile_timer_idle().grow(), tile_focus_idle().grow()]).gap(10.0));
-        }
-        rows.push(row([tile_todos(cx).grow(), tile_notices(cx).grow()]).gap(10.0));
-        if has_layouts(cx) {
-            rows.push(tile_layouts(cx));
-        }
-        return col(rows).gap(10.0);
-    }
-
-    let mut pending: Option<Node<Action>> = None;
-    let push_half = |rows: &mut Vec<Node<Action>>, pending: &mut Option<Node<Action>>, tile: Node<Action>| {
-        if let Some(left) = pending.take() {
-            rows.push(row([left.grow(), tile.grow()]).gap(10.0));
-        } else {
-            *pending = Some(tile);
-        }
+/// Ô này có gì để hiện không, và có chiếm trọn một hàng không.
+pub(super) fn tile_span(cx: &Cx, id: WidgetId) -> Option<bool> {
+    let app = cx.app;
+    let half = |shows: bool| shows.then_some(false);
+    let full = |shows: bool| shows.then_some(true);
+    let timer = |kind: TimerKind, other: &str| match &app.saved.timer {
+        Some(t) if t.kind == kind => Some(true),
+        // Cái đang chạy chiếm chỗ của cả hai.
+        Some(_) if app.tiles().contains(&other) => None,
+        _ => Some(false),
     };
+    match id {
+        "nhac" => full(app.media.is_some()),
+        "thoi_tiet" => full(!app.config.thoi_tiet.noi.trim().is_empty()),
+        "agent" => full(app.agents.is_some() || !app.coding.hooks.is_empty()),
+        "lich" => Some(true),
+        "du_an" => half(app.coding.project.is_some()),
+        // Chưa có gì khác về viết code thì hạn mức đứng riêng một hàng, đủ chỗ cho giờ làm mới.
+        "han_muc" => (!app.quotas.is_empty()).then(|| !has_coding(cx)),
+        "hen_gio" => timer(TimerKind::Timer, "tap_trung"),
+        "tap_trung" => timer(TimerKind::Focus, "hen_gio"),
+        "viec" | "thong_bao" | "may_tinh" | "github" => Some(false),
+        "cong_dev" => half(coding::has_ports(cx)),
+        "kho_tam" => half(coding::has_clips(cx)),
+        "ke" => half(!app.shelf.is_empty()),
+        "bo_cuc" => half(has_layouts(cx)),
+        "thoi_gian_code" => half(coding::has_code(cx)),
+        "server" => half(!app.coding.sites.is_empty()),
+        _ => half(app.face(id).is_some()),
+    }
+}
 
-    if let Some(project) = &cx.app.coding.project {
-        push_half(&mut rows, &mut pending, coding::tile_project(project));
-    }
-    if !cx.app.quotas.is_empty() {
-        if pending.is_none() && cx.app.saved.timer.is_some() {
-            rows.push(tile_quota(cx, true));
-        } else {
-            push_half(&mut rows, &mut pending, tile_quota(cx, false));
-        }
-    }
-    if let Some(timer) = &cx.app.saved.timer {
-        if let Some(left) = pending.take() {
-            rows.push(left);
-        }
-        rows.push(tile_running_timer(cx, timer));
-    } else {
-        push_half(&mut rows, &mut pending, tile_timer_idle());
-        push_half(&mut rows, &mut pending, tile_focus_idle());
-    }
-    push_half(&mut rows, &mut pending, tile_todos(cx));
-    push_half(&mut rows, &mut pending, tile_notices(cx));
-    if has_ports {
-        push_half(&mut rows, &mut pending, coding::tile_ports(cx));
-    }
-    if has_clips {
-        push_half(&mut rows, &mut pending, coding::tile_clips(cx));
-    }
-    if has_shelf {
-        push_half(&mut rows, &mut pending, tile_shelf(cx));
-    }
-    if has_layouts(cx) {
-        push_half(&mut rows, &mut pending, tile_layouts(cx));
-    }
-    if has_code {
-        push_half(&mut rows, &mut pending, coding::tile_code(cx));
-    }
-    if has_sites {
-        push_half(&mut rows, &mut pending, coding::tile_sites(cx));
-    }
-    if let Some(last) = pending {
-        rows.push(last);
-    }
+fn has_coding(cx: &Cx) -> bool {
+    cx.app.coding.project.is_some()
+        || coding::has_ports(cx)
+        || coding::has_clips(cx)
+        || coding::has_code(cx)
+        || !cx.app.coding.sites.is_empty()
+        || !cx.app.shelf.is_empty()
+}
 
+/// Các ô theo thứ tự người dùng xếp: hai ô nửa hàng đi thành đôi, ô lẻ đôi thì giãn ra hết hàng.
+fn home_grid(cx: &Cx) -> Node<Action> {
+    let shown: Vec<_> = cx.app.tiles().into_iter().filter_map(|id| Some((id, tile_span(cx, id)?))).collect();
+    if shown.is_empty() {
+        let edit = Action::Settings(settings::Do::Tiles(None));
+        let val = row([ellipsis("Bấm để chọn thứ muốn thấy ở đây", 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
+        return col([tile_frame("f-add", "Chưa có ô nào", None, val, "Thêm ô vào pill", edit)]);
+    }
+    let mut rows = Vec::with_capacity(shown.len());
+    let mut rest = shown.into_iter().peekable();
+    while let Some((id, full)) = rest.next() {
+        rows.push(match rest.next_if(|next| !full && !next.1) {
+            Some((right, _)) => row([tile(cx, id, false).grow(), tile(cx, right, false).grow()]).gap(10.0),
+            None => tile(cx, id, true),
+        });
+    }
     col(rows).gap(10.0)
+}
+
+/// Nhóm kéo thả của các ô, để không lẫn với cụm và app trên thanh.
+pub(super) const TILES: u64 = 2;
+
+/// Một ô: kéo để đổi chỗ, kéo ra ngoài để bỏ, bấm phải để mở phần tuỳ chỉnh.
+fn tile(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
+    let app = cx.app;
+    let body = match (id, &app.saved.timer) {
+        ("nhac", _) => app.media.as_ref().map_or_else(space, |m| home_media(cx, m)),
+        ("thoi_tiet", _) => home_weather(cx),
+        ("lich", _) => home_today(cx),
+        ("agent", _) => app.agents.as_ref().map_or_else(coding::tile_agent_setup, |a| tile_agents(a)),
+        ("du_an", _) => app.coding.project.as_ref().map_or_else(space, coding::tile_project),
+        ("han_muc", _) => tile_quota(cx, full),
+        ("hen_gio" | "tap_trung", Some(t)) if full && tile_span(cx, id) == Some(true) => tile_running_timer(cx, t),
+        ("hen_gio", _) => tile_timer_idle(),
+        ("tap_trung", _) => tile_focus_idle(),
+        ("viec", _) => tile_todos(cx),
+        ("thong_bao", _) => tile_notices(cx),
+        ("cong_dev", _) => coding::tile_ports(cx),
+        ("kho_tam", _) => coding::tile_clips(cx),
+        ("ke", _) => tile_shelf(cx),
+        ("bo_cuc", _) => tile_layouts(cx),
+        ("thoi_gian_code", _) => coding::tile_code(cx),
+        ("server", _) => coding::tile_sites(cx),
+        _ => tile_widget(cx, id),
+    };
+    let carried = app.tile_sorting.as_ref().is_some_and(|s| s.id == id);
+    body.opacity(if carried { 0.3 } else { 1.0 })
+        .sort_in(TILES, settings::code(id), Some(|id, step| Action::Settings(settings::Do::TileSort { id, step })))
+        .on(Gesture::Right, Action::Settings(settings::Do::Tiles(Some(id))))
+        .key(Key::at("tile", id), Motion::Slide)
+}
+
+/// Ô của một tiện ích hay plugin người dùng thêm vào: cùng nội dung với cụm của nó trên thanh.
+fn tile_widget(cx: &Cx, id: WidgetId) -> Node<Action> {
+    let val = match id {
+        "may_tinh" => {
+            let s = cx.app.sample;
+            let part = |name, v: u8| [text(name, 14.0, 500).color(MUTED), text(format!("{v}%"), 16.0, 600).color(WHITE)];
+            let parts = [part("CPU", s.cpu), part("RAM", s.ram.percent().min(100))];
+            row(parts.into_iter().flatten().collect::<Vec<_>>()).gap(7.0)
+        }
+        "github" => match cx.app.coding.days().last() {
+            Some(n) => row([ellipsis(format!("{n} hôm nay"), 16.0, 600).color(WHITE)]),
+            None => row([ellipsis("Mở để xem", 16.0, 500).color(MUTED)]),
+        },
+        _ => super::widget::chip_bits(cx, id),
+    };
+    let name = cx.app.cluster_name(id);
+    tile_box(super::widget::badge(cx, id, 16.0), name, None, val.h(Len::Px(20.0)), Action::Open(widget::place(id)))
 }
 
 pub(super) fn tile_frame(
@@ -640,10 +675,13 @@ pub(super) fn tile_frame(
     label: &'static str,
     action: Action,
 ) -> Node<Action> {
-    let mut lb_kids = vec![
-        icon(ic, 15.0).color(MUTED),
-        ellipsis(title, 14.0, 600).color(MUTED),
-    ];
+    let mut n = tile_box(icon(ic, 15.0).color(MUTED), title, right, val, action);
+    n.label = Some(label.into());
+    n
+}
+
+fn tile_box(ic: Node<Action>, title: &str, right: Option<String>, val: Node<Action>, action: Action) -> Node<Action> {
+    let mut lb_kids = vec![ic, ellipsis(title, 14.0, 600).color(MUTED)];
     if let Some(r) = right {
         lb_kids.push(space());
         lb_kids.push(ellipsis(r, 14.0, 500).color(MUTED));
@@ -656,7 +694,7 @@ pub(super) fn tile_frame(
         .bg(TILE)
         .hover(WHITE.alpha(0.13))
         .radius(17.0)
-        .button(label, action)
+        .button(title, action)
 }
 
 fn tile_agents(agents: &[Agent]) -> Node<Action> {

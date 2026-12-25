@@ -24,8 +24,12 @@ const MAX_PILL_W: f32 = 440.0;
 /// Bề rộng của pill nhạc. Bài có câu hát dài thì rộng thêm, nhiều nhất tới [`LYRIC_MAX_W`].
 pub const LYRIC_W: f32 = 288.0;
 pub const LYRIC_MAX_W: f32 = 600.0;
+/// Pill đứng một mình ở mép kia thì không phải nhường ai, câu dài mấy cũng gần như luôn vừa một dòng.
+pub const LYRIC_ALONE_W: f32 = 760.0;
 pub const SHOULDER_SZ: f32 = 9.0;
 pub const NOTCH_RADIUS: f32 = 13.0;
+/// Vạch còn lại ở mép màn hình khi pill đã thu vào.
+pub const TUCKED: (f32, f32) = (112.0, 4.0);
 const CODE_DURATION_MS: f32 = 60_000.0;
 const CONFIG_ERR_PREFIX: &str = "File cấu hình sai";
 

@@ -2,13 +2,17 @@
 //!
 //! Đặt biến môi trường `RA` là một thư mục thì ảnh được ghi vào đó.
 
+use std::collections::HashMap;
+
 use pilune::view::{self, Cluster, Cx};
 use pilune_core::app::App;
 use pilune_core::color::Color;
+use pilune_core::config::Shape;
 use pilune_core::msg::{Action, Card};
 use pilune_core::sample;
 use pilune_core::widget::*;
-use pilune_ui::node::{Kind, Node, icon};
+use pilune_ui::hit;
+use pilune_ui::node::{Gesture, Kind, Node, icon};
 use pilune_ui::{Ink, Laid, layout, paint, sample_pic, save_png};
 
 const NO: Action = Action::Dismiss;
@@ -171,6 +175,30 @@ fn every_built_in_widget_has_a_cluster() {
         assert!(laid.rect.w > 36.0, "{}", i.id);
         if i.page.is_none() {
             look(&format!("the-{}", i.id), &ink, &view::card(&cx, &Card::Widget(i.id)));
+        }
+    }
+}
+
+/// Cụm nào trên thanh bấm vào cũng phải mở được thứ gì đó, ở cả hai dáng.
+#[test]
+fn every_cluster_on_the_bar_opens_something_when_clicked() {
+    let ink = Ink::new().unwrap();
+    let mut app = sample::coding(&|name| sample_pic(&ink, name));
+    for shape in [Shape::Noi, Shape::Notch] {
+        app.config.pill.dang = shape;
+        let cx = Cx::new(&app, 0, &ink);
+        let drawn = [Cluster::Machine, Cluster::Quota, Cluster::Apps, Cluster::Status, Cluster::Project, Cluster::GitHub, Cluster::Walls];
+        let widgets = ALL.iter().filter(|i| app.face(i.id).is_some()).map(|i| Cluster::of(i.id));
+        for c in drawn.into_iter().chain(widgets) {
+            let n = view::cluster(&cx, c);
+            let laid = layout(&ink, &n, 1920.0, 100.0);
+            let tree = hit::build(&n, &laid, (0.0, 0.0), &HashMap::new());
+            let xs: Vec<f32> = (0..laid.rect.w as usize).step_by(4).map(|x| x as f32).collect();
+            let opens = |x: f32| {
+                hit::at(&tree, x, laid.rect.h * 0.5).is_some_and(|t| t.on.iter().any(|(g, _)| *g == Gesture::Click))
+            };
+            let hits = xs.iter().filter(|x| opens(**x)).count();
+            assert!(hits * 10 >= xs.len() * 6, "{} ở dáng {shape:?}: chỉ bấm được {hits}/{} chỗ", c.id(), xs.len());
         }
     }
 }

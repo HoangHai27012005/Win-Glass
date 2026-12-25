@@ -1,15 +1,16 @@
 //! Ẩn taskbar của Windows an toàn, giữ chỗ ở mép trên và bản canh chừng luôn trả lại taskbar.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::env;
 use std::ffi::{OsString, c_void};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -30,7 +31,7 @@ use windows::Win32::System::Console::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, OpenProcess,
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW, OpenProcess,
     PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, ReleaseMutex, ResetEvent, SYNCHRONIZATION_SYNCHRONIZE, SetEvent,
     WaitForMultipleObjects, WaitForSingleObject,
@@ -38,13 +39,13 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::{
     ABE_BOTTOM, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
-    ABM_SETSTATE, ABN_POSCHANGED, ABS_AUTOHIDE, APPBARDATA, FOLDERID_LocalAppData, KF_FLAG_DEFAULT,
+    ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, FOLDERID_LocalAppData, KF_FLAG_DEFAULT,
     SHAppBarMessage, SHGetKnownFolderPath,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW,
     EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, HWND_BROADCAST,
-    IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
     RegisterClassW, RegisterWindowMessageW, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
     SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendNotifyMessageW, SetWindowPos,
     ShowWindow, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
@@ -777,7 +778,7 @@ unsafe extern "system" fn bar_wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     let created = CREATED_MSG.get();
     if created != 0 && msg == created {
         REBUILD_PENDING.set(true);
-    } else if msg == APPBAR_MSG && w.0 == ABN_POSCHANGED as usize {
+    } else if msg == WM_SETTINGCHANGE && w.0 == SPI_SETWORKAREA.0 as usize {
         POS_PENDING.set(true);
     }
     // SAFETY: Chuyển tiếp nguyên tham số cho DefWindowProcW.
@@ -888,15 +889,16 @@ enum BarErr {
 }
 
 /// Danh sách màn hình và chiều cao thanh mới nhất, chờ luồng ẩn taskbar lấy dùng.
-type Pending = Arc<Mutex<Option<(Vec<Screen>, f32)>>>;
+type Pending = Arc<Mutex<Option<(Vec<Screen>, Vec<f32>)>>>;
 
-struct Bar {
+/// Một thanh giữ chỗ đăng ký với Explorer. Chỉ sống trong tiến trình phụ, xem [`Keeper`].
+struct Held {
     data: APPBARDATA,
     monitor: RECT,
     height: i32,
 }
 
-impl Drop for Bar {
+impl Drop for Held {
     fn drop(&mut self) {
         shell(ABM_REMOVE, &mut self.data);
         // SAFETY: Cửa sổ AppBar thuộc chính luồng này.
@@ -906,39 +908,263 @@ impl Drop for Bar {
     }
 }
 
-impl Bar {
+impl Held {
     fn new(monitor: RECT, height: i32) -> Result<Self, BarErr> {
-        // SAFETY: Lớp Pilune.Taskbar.Bar đã đăng ký trên luồng này.
-        let hwnd = unsafe {
-            let inst = GetModuleHandleW(None).map_err(|e| BarErr::Failed(e.to_string()))?;
-            CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                BAR_CLASS,
-                None,
-                WS_POPUP,
-                monitor.left,
-                strip(monitor, height).top,
-                monitor.right - monitor.left,
-                height.abs(),
-                None,
-                None,
-                Some(inst.into()),
-                None,
-            )
-            .map_err(|e| BarErr::Failed(format!("CreateWindowExW: {e}")))?
+        let data = APPBARDATA { hWnd: hidden_window(strip(monitor, height))?, uCallbackMessage: APPBAR_MSG, ..Default::default() };
+        let mut bar = Self { data, monitor, height };
+        if shell(ABM_NEW, &mut bar.data) == 0 {
+            return Err(BarErr::Failed("ABM_NEW thất bại".into()));
+        }
+        bar.place(monitor, height)?;
+        Ok(bar)
+    }
+
+    /// Đăng ký lại sau khi Explorer mở lại: gọi ABM_NEW trực tiếp, chỉ ABM_REMOVE khi bị từ chối vì đã đăng ký sẵn.
+    fn register_again(&mut self) -> Result<(), BarErr> {
+        if shell(ABM_NEW, &mut self.data) == 0 {
+            shell(ABM_REMOVE, &mut self.data);
+            if shell(ABM_NEW, &mut self.data) == 0 {
+                return Err(BarErr::Failed("ABM_NEW thất bại".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Đặt vào mép và chiều cao này. Đổi ngay tại chỗ chứ không bỏ rồi đăng ký lại, vì giữa hai việc đó Explorer trả
+    /// vùng làm việc về hết màn hình và mọi cửa sổ phóng to tràn xuống dưới thanh.
+    fn place(&mut self, monitor: RECT, height: i32) -> Result<(), BarErr> {
+        (self.monitor, self.height) = (monitor, height);
+        self.data.uEdge = if height < 0 { ABE_BOTTOM } else { ABE_TOP };
+        let mut d = APPBARDATA { rc: strip(monitor, height), ..self.data };
+        shell(ABM_QUERYPOS, &mut d);
+        if !at_edge(d.rc, monitor, height) {
+            return Err(BarErr::Occupied);
+        }
+        d.rc = strip(d.rc, height);
+        if shell(ABM_SETPOS, &mut d) == 0 || !at_edge(d.rc, monitor, height) {
+            return Err(BarErr::Occupied);
+        }
+        self.data.rc = d.rc;
+        let r = d.rc;
+        // SAFETY: Cửa sổ thuộc luồng này và toạ độ do Shell xác nhận.
+        unsafe {
+            SetWindowPos(d.hWnd, None, r.left, r.top, r.right - r.left, height.abs(), SWP_NOACTIVATE | SWP_NOZORDER)
+                .map_err(|e| BarErr::Failed(format!("SetWindowPos: {e}")))
+        }
+    }
+}
+
+/// Cửa sổ ẩn cấp cao nhất, thuộc luồng gọi, nên nhận được cả tin phát chung của Windows.
+fn hidden_window(r: RECT) -> Result<HWND, BarErr> {
+    // SAFETY: Lớp Pilune.Taskbar.Bar đã đăng ký trên luồng này.
+    unsafe {
+        let inst = GetModuleHandleW(None).map_err(|e| BarErr::Failed(e.to_string()))?;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, BAR_CLASS, None, WS_POPUP, r.left, r.top, w, h, None, None, Some(inst.into()), None)
+            .map_err(|e| BarErr::Failed(format!("CreateWindowExW: {e}")))
+    }
+}
+
+/// Đối số để `pilune.exe` chạy làm tiến trình giữ chỗ.
+pub const KEEP_ARG: &str = "--giu-cho";
+
+/// Tiến trình phụ giữ chỗ: mỗi dòng ở stdin là một việc, trả một dòng ở stdout. Đầu kia đóng ống thì bỏ hết chỗ và thoát.
+///
+/// - `dat <mã> <trái> <trên> <phải> <dưới> <cao>`: thanh này nằm ở đây, chưa có thì tạo.
+/// - `lai <…>`: như `dat`, nhưng đăng ký lại vì Explorer vừa mở lại.
+/// - `bo <mã>`: bỏ thanh.
+pub fn keep_places() {
+    screens::ensure_dpi_aware();
+    if ensure_bar_class().is_err() {
+        return;
+    }
+    // SAFETY: Chỉ đọc mã của chính luồng này.
+    let me = unsafe { GetCurrentThreadId() };
+    // Hàng đợi tin phải có trước khi luồng đọc gửi tin đánh thức.
+    let _ = pump_messages();
+    let (tx, rx) = mpsc::channel::<String>();
+    let wake = move || {
+        // SAFETY: Chỉ gửi mã tin để đánh thức vòng lặp bên dưới. Luồng đó đã thoát thì Windows trả lỗi, không sao.
+        let _ = unsafe { PostThreadMessageW(me, WM_APP, WPARAM(0), LPARAM(0)) };
+    };
+    let read = move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+            wake();
+        }
+        drop(tx);
+        wake();
+    };
+    if thread::Builder::new().name("doc-viec".into()).spawn(read).is_err() {
+        return;
+    }
+    let mut held: Vec<(u32, Held)> = vec![];
+    loop {
+        // SAFETY: Không chờ handle nào, chỉ ngủ tới khi luồng này có tin.
+        unsafe { MsgWaitForMultipleObjects(None, false, INFINITE, QS_ALLINPUT) };
+        if !pump_messages() {
+            return;
+        }
+        loop {
+            match rx.try_recv() {
+                Ok(line) => {
+                    let reply = match keep(&line, &mut held) {
+                        Ok(h) => format!("ok {}", h.0 as isize),
+                        Err(BarErr::Occupied) => "chiem".into(),
+                        Err(BarErr::Failed(e)) => format!("hong {}", e.replace(['\r', '\n'], " ")),
+                    };
+                    let mut out = io::stdout();
+                    if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
+                        return;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+fn keep(line: &str, held: &mut Vec<(u32, Held)>) -> Result<HWND, BarErr> {
+    let mut words = line.split(' ');
+    let what = words.next().unwrap_or_default();
+    let n: Vec<i32> = words.map_while(|w| w.parse().ok()).collect();
+    let at = |id: i32, held: &[(u32, Held)]| held.iter().position(|h| h.0 == id as u32);
+    match (what, n.as_slice()) {
+        ("bo", &[id]) => {
+            held.retain(|h| h.0 != id as u32);
+            Ok(HWND::default())
+        }
+        ("dat" | "lai", &[id, left, top, right, bottom, height]) => {
+            let monitor = RECT { left, top, right, bottom };
+            let i = match at(id, held) {
+                Some(i) => {
+                    if what == "lai" {
+                        held[i].1.register_again()?;
+                    }
+                    held[i].1.place(monitor, height)?;
+                    i
+                }
+                None => {
+                    held.push((id as u32, Held::new(monitor, height)?));
+                    held.len() - 1
+                }
+            };
+            Ok(held[i].1.data.hWnd)
+        }
+        _ => Err(BarErr::Failed("việc lạ".into())),
+    }
+}
+
+/// Đầu dây bên Pilune của tiến trình giữ chỗ.
+///
+/// Đo trên Windows 11 26300: thanh do chính tiến trình đang ẩn taskbar đăng ký thì Explorer nhận lời ngay, nhưng gần một
+/// giây sau mới đổi vùng làm việc, có khi không bao giờ, có khi ghi đè lại số cũ. Tiến trình khác đăng ký thì lần nào cũng
+/// xong trong khoảng 10 ms và cửa sổ đang phóng to theo sau đúng một nhịp.
+#[derive(Default)]
+struct Keeper {
+    child: Option<(Child, ChildStdin, mpsc::Receiver<String>)>,
+    next_id: u32,
+}
+
+/// Explorer treo lâu hơn chừng này thì coi như tiến trình phụ hỏng, lần sau mở cái mới.
+const KEEP_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl Keeper {
+    fn start(&mut self) -> io::Result<()> {
+        let mut child = Command::new(env::current_exe()?)
+            .arg(KEEP_ARG)
+            .env_remove(GUARD_PID_ENV)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let (Some(tell), Some(hear)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(io::ErrorKind::BrokenPipe.into());
         };
-        let mut bar = Self {
-            data: APPBARDATA {
-                hWnd: hwnd,
-                uCallbackMessage: APPBAR_MSG,
-                uEdge: if height < 0 { ABE_BOTTOM } else { ABE_TOP },
-                rc: strip(monitor, height),
-                ..Default::default()
-            },
-            monitor,
-            height,
+        let (tx, rx) = mpsc::channel();
+        let read = move || io::BufReader::new(hear).lines().map_while(Result::ok).all(|line| tx.send(line).is_ok());
+        thread::Builder::new().name("giu-cho".into()).spawn(read)?;
+        self.child = Some((child, tell, rx));
+        Ok(())
+    }
+
+    fn ask(&mut self, line: &str) -> Result<HWND, BarErr> {
+        if self.child.is_none() {
+            self.start().map_err(|e| BarErr::Failed(format!("tiến trình giữ chỗ: {e}")))?;
+        }
+        let Some((child, tell, hear)) = &mut self.child else { return Err(BarErr::Failed("tiến trình giữ chỗ".into())) };
+        let start = Instant::now();
+        let mut reply = None;
+        if writeln!(tell, "{line}").and_then(|()| tell.flush()).is_ok() {
+            // Explorer gửi tin cho cửa sổ của luồng này trong lúc làm, nên vừa chờ vừa phải nhận tin.
+            while reply.is_none() && start.elapsed() < KEEP_TIMEOUT {
+                match hear.recv_timeout(Duration::from_millis(2)) {
+                    Ok(r) => reply = Some(r),
+                    Err(mpsc::RecvTimeoutError::Timeout) => _ = pump_messages(),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+        let Some(reply) = reply else {
+            let _ = child.kill();
+            let _ = child.wait();
+            self.child = None;
+            return Err(BarErr::Failed("tiến trình giữ chỗ không trả lời".into()));
         };
-        bar.register_fresh()?;
+        match reply.split_once(' ') {
+            Some(("ok", h)) => Ok(HWND(h.trim().parse::<isize>().unwrap_or(0) as _)),
+            Some((_, why)) => Err(BarErr::Failed(why.into())),
+            None => Err(BarErr::Occupied),
+        }
+    }
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        if let Some((mut child, tell, _)) = self.child.take() {
+            // Đóng ống là nó tự bỏ chỗ và thoát.
+            drop(tell);
+            let start = Instant::now();
+            while matches!(child.try_wait(), Ok(None)) {
+                if start.elapsed() > Duration::from_secs(1) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                let _ = pump_messages();
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
+/// Một dải chừa ở mép một màn hình, do tiến trình phụ giữ hộ.
+struct Bar {
+    keeper: Rc<RefCell<Keeper>>,
+    id: u32,
+    hwnd: HWND,
+    monitor: RECT,
+    height: i32,
+}
+
+impl Drop for Bar {
+    fn drop(&mut self) {
+        let _ = self.keeper.borrow_mut().ask(&format!("bo {}", self.id));
+    }
+}
+
+impl Bar {
+    fn new(keeper: &Rc<RefCell<Keeper>>, monitor: RECT, height: i32) -> Result<Self, BarErr> {
+        let id = {
+            let mut k = keeper.borrow_mut();
+            k.next_id += 1;
+            k.next_id
+        };
+        let mut bar = Self { keeper: keeper.clone(), id, hwnd: HWND::default(), monitor, height };
+        bar.position()?;
         Ok(bar)
     }
 
@@ -954,58 +1180,32 @@ impl Bar {
         if self.height < 0 { work.bottom == want.top } else { work.top == want.bottom }
     }
 
+    fn below(&self) -> bool {
+        self.height < 0
+    }
+
     fn hwnd(&self) -> HWND {
-        self.data.hWnd
+        self.hwnd
     }
 
-    fn register_fresh(&mut self) -> Result<(), BarErr> {
-        if shell(ABM_NEW, &mut self.data) == 0 {
-            return Err(BarErr::Failed("ABM_NEW thất bại".into()));
-        }
-        self.position()
+    fn tell(&mut self, what: &str) -> Result<(), BarErr> {
+        let RECT { left, top, right, bottom } = self.monitor;
+        let line = format!("{what} {} {left} {top} {right} {bottom} {}", self.id, self.height);
+        self.hwnd = self.keeper.borrow_mut().ask(&line)?;
+        Ok(())
     }
 
-    /// Đăng ký lại sau khi Explorer mở lại: gọi ABM_NEW trực tiếp, chỉ ABM_REMOVE khi bị từ chối vì đã đăng ký sẵn.
     fn ensure_registered(&mut self) -> Result<(), BarErr> {
-        self.data.rc = strip(self.monitor, self.height);
-        if shell(ABM_NEW, &mut self.data) == 0 {
-            shell(ABM_REMOVE, &mut self.data);
-            if shell(ABM_NEW, &mut self.data) == 0 {
-                return Err(BarErr::Failed("ABM_NEW thất bại".into()));
-            }
-        }
+        self.tell("lai")
+    }
+
+    fn resize(&mut self, height: i32) -> Result<(), BarErr> {
+        self.height = height;
         self.position()
     }
 
     fn position(&mut self) -> Result<(), BarErr> {
-        let mut d = APPBARDATA {
-            rc: strip(self.monitor, self.height),
-            ..self.data
-        };
-        shell(ABM_QUERYPOS, &mut d);
-        if !at_edge(d.rc, self.monitor, self.height) {
-            return Err(BarErr::Occupied);
-        }
-        d.rc = strip(d.rc, self.height);
-        if shell(ABM_SETPOS, &mut d) == 0 || !at_edge(d.rc, self.monitor, self.height) {
-            return Err(BarErr::Occupied);
-        }
-        self.data.rc = d.rc;
-        let r = d.rc;
-        // SAFETY: Cửa sổ thuộc luồng này và toạ độ do Shell xác nhận.
-        unsafe {
-            SetWindowPos(
-                d.hWnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                self.height.abs(),
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            )
-            .map_err(|e| BarErr::Failed(format!("SetWindowPos: {e}")))?;
-        }
-        Ok(())
+        self.tell("dat")
     }
 }
 
@@ -1031,21 +1231,14 @@ fn ensure_bar_class() -> Result<(), String> {
     Ok(())
 }
 
-fn targets_from_screens(screens: &[Screen], height: f32) -> Result<Vec<(RECT, i32)>, String> {
-    if !screens.is_empty() {
-        return Ok(screens
-            .iter()
-            .map(|s| {
-                (
-                    screens::rect_to_win(s.info.rect),
-                    physical_height(height, s.info.scale),
-                )
-            })
-            .collect());
-    }
-    let ms = monitors()?;
-    let h_px = physical_height(height, 1.0);
-    Ok(ms.into_iter().map(|m| (m.rcMonitor, h_px)).collect())
+/// Mỗi màn hình với mỗi chiều cao trong `heights` là một dải cần chừa.
+fn targets_from_screens(screens: &[Screen], heights: &[f32]) -> Result<Vec<(RECT, i32)>, String> {
+    let all: Vec<(RECT, f32)> = if screens.is_empty() {
+        monitors()?.into_iter().map(|m| (m.rcMonitor, 1.0)).collect()
+    } else {
+        screens.iter().map(|s| (screens::rect_to_win(s.info.rect), s.info.scale)).collect()
+    };
+    Ok(all.into_iter().flat_map(|(r, scale)| heights.iter().map(move |h| (r, physical_height(*h, scale)))).collect())
 }
 
 fn emit_busy(emit: &Emit, reported: &mut Option<String>, reason: String) {
@@ -1120,39 +1313,78 @@ fn reregister_missing_bars(
     all_ok
 }
 
+/// Đưa các thanh về đúng danh sách màn hình và chiều cao. Trả về lý do nếu còn màn nào chưa chừa được chỗ.
 fn apply_screen_update(
+    keeper: &Rc<RefCell<Keeper>>,
     bars: &mut Vec<Bar>,
     screens: &[Screen],
-    height: f32,
-    emit: &Emit,
-    busy_reported: &mut Option<String>,
-) {
-    let Ok(targets) = targets_from_screens(screens, height) else {
-        return;
-    };
-    // Chỉ giữ các thanh có màn hình và chiều cao không đổi để tránh nháy trên màn còn lại.
-    bars.retain(|b| {
-        targets
-            .iter()
-            .any(|&(r, h)| b.monitor == r && b.height == h)
-    });
-    for (rect, h_px) in targets {
-        if bars.iter().any(|b| b.monitor == rect && b.height == h_px) {
-            continue;
-        }
-        match Bar::new(rect, h_px) {
-            Ok(bar) => bars.push(bar),
-            Err(BarErr::Occupied) => {
-                let own = own_hwnds(bars);
-                let reason = reason_for_monitor(rect, h_px, &own);
-                emit_busy(emit, busy_reported, reason);
+    heights: &[f32],
+) -> Result<(), Option<String>> {
+    let targets = targets_from_screens(screens, heights).map_err(|_| None)?;
+    let work = |rect: RECT| monitors().ok().and_then(|ms| ms.iter().find(|m| m.rcMonitor == rect).map(|m| m.rcWork));
+    let mut spare = std::mem::take(bars);
+    // Thanh đúng mép thì giữ lại, thanh thừa trên cùng màn hình thì sang mép còn thiếu, còn nữa thì mới bỏ hay tạo.
+    let mut take = |want: &dyn Fn(&Bar) -> bool| spare.iter().position(want).map(|i| spare.swap_remove(i));
+    let mut pairs: Vec<((RECT, i32), Option<Bar>)> =
+        targets.iter().map(|&(r, h)| ((r, h), take(&|b| b.monitor == r && b.below() == (h < 0)))).collect();
+    for ((r, _), bar) in pairs.iter_mut().filter(|p| p.1.is_none()) {
+        *bar = take(&|b| b.monitor == *r);
+    }
+    drop(spare);
+    let mut result = Ok(());
+    for ((rect, h_px), bar) in pairs {
+        let done = match bar {
+            Some(b) if b.height == h_px && work(rect).is_some_and(|w| b.reserved(w)) => {
+                bars.push(b);
+                continue;
             }
-            Err(BarErr::Failed(_)) => {}
+            Some(mut b) => {
+                let done = b.resize(h_px);
+                bars.push(b);
+                done
+            }
+            None => Bar::new(keeper, rect, h_px).map(|b| bars.push(b)),
+        };
+        match done {
+            Ok(()) => {}
+            Err(BarErr::Occupied) => result = Err(Some(reason_for_monitor(rect, h_px, &own_hwnds(bars)))),
+            Err(BarErr::Failed(_)) => result = result.and(Err(None)),
         }
         hide_all_taskbars();
         let _ = pump_messages();
     }
     hide_all_taskbars();
+    result
+}
+
+/// Màn hình và chiều cao đang cần chừa, cùng số lần còn được thử khi Explorer chưa nhận.
+struct Wanted {
+    screens: Vec<Screen>,
+    heights: Vec<f32>,
+    tries: u8,
+}
+
+const RETRY_MS: u32 = 250;
+const RETRIES: u8 = 12;
+
+impl Wanted {
+    fn apply(&mut self, keeper: &Rc<RefCell<Keeper>>, bars: &mut Vec<Bar>, emit: &Emit, busy_reported: &mut Option<String>) {
+        let result = apply_screen_update(keeper, bars, &self.screens, &self.heights);
+        // Explorer có thể nhận lời rồi vẫn chưa đổi vùng làm việc, nên xem lại vùng đó chứ không chỉ tin kết quả trả về.
+        let settled = result.is_ok() && monitors().is_ok_and(|ms| bars_all_reserved(bars, &ms));
+        if settled {
+            self.tries = 0;
+            *busy_reported = None;
+            return;
+        }
+        self.tries = self.tries.saturating_sub(1);
+        // Chỉ báo có app khác chiếm chỗ khi đã thử đủ, để không báo nhầm lúc Explorer đang bận.
+        if self.tries == 0
+            && let Err(Some(reason)) = result
+        {
+            emit_busy(emit, busy_reported, reason);
+        }
+    }
 }
 
 enum ExitMode {
@@ -1192,7 +1424,7 @@ fn open_guard_handles() -> Result<Option<(OwnedHandle, OwnedHandle)>, String> {
 
 fn run_hidden_thread(
     initial_screens: Vec<Screen>,
-    height: f32,
+    heights: Vec<f32>,
     emit: Emit,
     local_stop_addr: usize,
     update_addr: usize,
@@ -1258,14 +1490,14 @@ fn run_hidden_thread(
         return;
     }
     // Ở mép dưới thì taskbar của Windows đang chiếm chỗ, nên chỉ biết có thanh khác hay không sau khi đã ẩn nó.
-    if height > 0.0
+    if heights.iter().any(|h| *h > 0.0)
         && let Some(reason) = detect_conflict(&ms, &tb, &[])
     {
         let _ = ready_tx.send(Err(reason));
         return;
     }
 
-    let targets = match targets_from_screens(&initial_screens, height) {
+    let targets = match targets_from_screens(&initial_screens, &heights) {
         Ok(t) => t,
         Err(e) => {
             let _ = ready_tx.send(Err(e));
@@ -1285,8 +1517,11 @@ fn run_hidden_thread(
     }
 
     // Thứ tự chống nháy lúc mở: gắn hook -> ẩn taskbar trước -> bật tự ẩn -> ẩn và bơm tin -> đăng ký AppBar từng màn.
-    let setup = (|| -> Result<(ExplorerHook, Vec<Bar>), String> {
+    let keeper = Rc::new(RefCell::new(Keeper::default()));
+    let setup = (|| -> Result<(ExplorerHook, Vec<Bar>, HWND), String> {
         ensure_bar_class()?;
+        // Nghe Explorer mở lại và vùng làm việc bị đổi.
+        let ear = hidden_window(RECT::default()).map_err(|_| "Không tạo được cửa sổ nghe Explorer".to_string())?;
         let hook = watch_explorer()?;
         hide_all_taskbars();
         set_auto(true)?;
@@ -1295,7 +1530,7 @@ fn run_hidden_thread(
 
         let mut bars = Vec::with_capacity(targets.len());
         for (rect, h_px) in targets {
-            match Bar::new(rect, h_px) {
+            match Bar::new(&keeper, rect, h_px) {
                 Ok(bar) => bars.push(bar),
                 Err(BarErr::Occupied) => {
                     let own = own_hwnds(&bars);
@@ -1306,10 +1541,10 @@ fn run_hidden_thread(
             hide_all_taskbars();
             let _ = pump_messages();
         }
-        Ok((hook, bars))
+        Ok((hook, bars, ear))
     })();
 
-    let (mut hook, mut bars) = match setup {
+    let (mut hook, mut bars, ear) = match setup {
         Ok(pair) => pair,
         Err(e) => {
             let _ = restore_with_stats(&path, false);
@@ -1335,6 +1570,7 @@ fn run_hidden_thread(
     let local_stop = HANDLE(local_stop_addr as *mut c_void);
     let update_event = HANDLE(update_addr as *mut c_void);
     let has_guard = guard_handles.is_some();
+    let mut wanted: Option<Wanted> = None;
     let mut wait_handles = Vec::with_capacity(5);
 
     let exit_mode = loop {
@@ -1350,11 +1586,19 @@ fn run_hidden_thread(
             wait_handles.push(proc_h.raw());
         }
 
+        let retrying = wanted.as_ref().is_some_and(|w| w.tries > 0);
+        let limit = if retrying { RETRY_MS } else { INFINITE };
         // SAFETY: Mọi handle trong wait_handles đều đang mở và sống suốt lời gọi chờ.
         let wait =
-            unsafe { MsgWaitForMultipleObjects(Some(&wait_handles), false, INFINITE, QS_ALLINPUT) };
+            unsafe { MsgWaitForMultipleObjects(Some(&wait_handles), false, limit, QS_ALLINPUT) };
         if wait == WAIT_FAILED {
             break ExitMode::LocalDrop;
+        }
+        if wait == WAIT_TIMEOUT {
+            if let Some(w) = &mut wanted {
+                w.apply(&keeper, &mut bars, &emit, &mut busy_reported);
+            }
+            continue;
         }
 
         match classify_wake(wait, has_guard, watching_explorer) {
@@ -1363,8 +1607,10 @@ fn run_hidden_thread(
             Wake::GlobalStop => break ExitMode::GlobalStopped,
             Wake::Update => {
                 let next = pending.lock().ok().and_then(|mut g| g.take());
-                if let Some((screens, height)) = next {
-                    apply_screen_update(&mut bars, &screens, height, &emit, &mut busy_reported);
+                if let Some((screens, heights)) = next {
+                    let mut w = Wanted { screens, heights, tries: RETRIES };
+                    w.apply(&keeper, &mut bars, &emit, &mut busy_reported);
+                    wanted = Some(w);
                 }
             }
             Wake::ExplorerExit => {
@@ -1434,7 +1680,11 @@ fn run_hidden_thread(
             early_attempted = true;
         }
 
-        if POS_PENDING.replace(false)
+        // Đang đổi chỗ dở: Explorer áp dụng từng mép một, mép sau có thể trễ hơn nửa giây. Kết luận lúc này thì tưởng nhầm
+        // phần chưa đổi là của app khác, nên để nhịp thử lại lo, xong xuôi mới xem.
+        let moving = wanted.as_ref().is_some_and(|w| w.tries > 0);
+        if !moving
+            && POS_PENDING.replace(false)
             && hook.process.is_some()
             && let (Ok(cur_ms), Ok(cur_tb)) = (monitors(), taskbars())
         {
@@ -1472,6 +1722,11 @@ fn run_hidden_thread(
     // Luôn gỡ hook và AppBar trước khi khôi phục taskbar.
     drop(hook);
     drop(bars);
+    drop(keeper);
+    // SAFETY: Cửa sổ nghe thuộc chính luồng này.
+    unsafe {
+        let _ = DestroyWindow(ear);
+    }
 
     match exit_mode {
         ExitMode::LocalDrop => {
@@ -1507,15 +1762,15 @@ pub struct Hidden {
 }
 
 impl Hidden {
-    /// `height` là chiều cao giữ chỗ trên mỗi màn hình. Số âm là giữ ở mép dưới.
-    pub fn start(screens: &[Screen], height: f32, emit: Emit) -> Result<Self, String> {
+    /// `heights` là chiều cao các dải giữ chỗ trên mỗi màn hình, mỗi mép nhiều nhất một dải. Số âm là giữ ở mép dưới.
+    pub fn start(screens: &[Screen], heights: &[f32], emit: Emit) -> Result<Self, String> {
         screens::ensure_dpi_aware();
         let stop = SyncEvent::new(true)?;
         let update_event = SyncEvent::new(false)?;
         let pending = Arc::new(Mutex::new(None));
         let (tx, rx) = mpsc::sync_channel(1);
 
-        let initial = screens.to_vec();
+        let (initial, heights) = (screens.to_vec(), heights.to_vec());
         let stop_addr = stop.addr();
         let update_addr = update_event.addr();
         let pending_clone = Arc::clone(&pending);
@@ -1525,7 +1780,7 @@ impl Hidden {
             .spawn(move || {
                 run_hidden_thread(
                     initial,
-                    height,
+                    heights,
                     emit,
                     stop_addr,
                     update_addr,
@@ -1553,9 +1808,9 @@ impl Hidden {
         }
     }
 
-    pub fn update(&mut self, screens: &[Screen], height: f32) {
+    pub fn update(&mut self, screens: &[Screen], heights: &[f32]) {
         if let Ok(mut slot) = self.pending.lock() {
-            *slot = Some((screens.to_vec(), height));
+            *slot = Some((screens.to_vec(), heights.to_vec()));
         }
         self.update_event.signal();
     }
@@ -1866,6 +2121,37 @@ mod tests {
         assert!(occupied(m, work, false));
         assert!(occupied(m, m, true));
         assert_eq!(strip(m, 48).bottom, -352);
+    }
+
+    /// Chừa một dải vài điểm ảnh ở màn hình phụ rồi đổi cỡ và đổi mép tại chỗ. Cửa sổ phóng to bên đó nhích theo.
+    #[test]
+    #[ignore = "đổi vùng làm việc thật của màn hình phụ"]
+    fn a_bar_changes_height_and_edge_in_place() {
+        screens::ensure_dpi_aware();
+        ensure_bar_class().unwrap();
+        let screen = monitors().unwrap().into_iter().find(|m| m.rcMonitor.left != 0).expect("cần màn hình phụ").rcMonitor;
+        let mut bar = Held::new(screen, 4).ok().expect("chừa được chỗ");
+        let reserved = |h: i32, w: RECT| if h < 0 { w.bottom == strip(screen, h).top } else { w.top == strip(screen, h).bottom };
+        let work = || monitors().unwrap().into_iter().find(|m| m.rcMonitor == screen).unwrap().rcWork;
+        let mut report = vec![];
+        for height in [4, 6, 4, -4, -6, 4] {
+            let start = Instant::now();
+            let asked = bar.place(screen, height);
+            let asked = match asked {
+                Ok(()) => "nhận".to_string(),
+                Err(BarErr::Occupied) => "bị chiếm".into(),
+                Err(BarErr::Failed(e)) => e,
+            };
+            while !reserved(height, work()) && start.elapsed() < Duration::from_millis(1_500) {
+                let _ = pump_messages();
+                thread::sleep(Duration::from_millis(5));
+            }
+            report.push((height, asked, reserved(height, work()), start.elapsed().as_millis(), work().top, work().bottom));
+        }
+        for r in &report {
+            println!("{r:?}");
+        }
+        assert!(report.iter().all(|r| r.2 && r.3 < 1_000), "{report:?}");
     }
 
     #[test]

@@ -181,6 +181,20 @@ fn tray_selected_and_kill_menu_render_cleanly() {
     assert!(all(&card).contains("Docker: 2 container đang chạy"));
     assert_eq!(laid.rect.w, 236.0);
 
+    // Trỏ vào icon nào thì dòng dưới nói về icon đó, dài ngắn thế nào thẻ cũng không đổi cỡ.
+    app.tray_picked = None;
+    let (rest, _) = draw(&ink, &view::card(&Cx::new(&app, 0, &ink), &Card::Tray));
+    let (id, name) = (app.tray_hidden[3].id, app.tray_hidden[3].app.clone());
+    app.tray_hidden[3].tip = "Bộ giám sát phần cứng\r\nCPU 54 °C, GPU 47 °C, quạt 1.200 vòng mỗi phút, nguồn 82 W".into();
+    app.tray_over = Some(id);
+    let card_over = view::card(&Cx::new(&app, 0, &ink), &Card::Tray);
+    let (laid_over, bmp_over) = draw(&ink, &card_over);
+    assert!(all(&card_over).contains("CPU 54 °C") && !all(&card_over).contains("Kéo lên thanh"));
+    assert_eq!((laid.rect.h, laid_over.rect.h), (rest.rect.h, rest.rect.h));
+    app.tray_hidden[3].tip.clear();
+    assert!(all(&view::card(&Cx::new(&app, 0, &ink), &Card::Tray)).contains(&name), "app không ghi gì thì hiện tên của nó");
+    app.tray_over = None;
+
     let menu_normal = view::menu(&Cx::new(&app, 0, &ink), &Menu::Tray(4));
     let (laid_mn, bmp_mn) = draw(&ink, &menu_normal);
     assert!(all(&menu_normal).contains("Docker|Tắt hẳn Docker"), "{}", all(&menu_normal));
@@ -204,6 +218,7 @@ fn tray_selected_and_kill_menu_render_cleanly() {
         let dir = std::path::Path::new(&dir);
         std::fs::create_dir_all(dir).unwrap();
         save_png(&bmp, &dir.join("the-tray-chon.png")).unwrap();
+        save_png(&bmp_over, &dir.join("the-tray-tro.png")).unwrap();
         save_png(&bmp_mn, &dir.join("menu-khay-tat.png")).unwrap();
         save_png(&bmp_ms, &dir.join("menu-khay-xac-nhan.png")).unwrap();
         save_png(&bmp_mw, &dir.join("menu-khay-windows.png")).unwrap();

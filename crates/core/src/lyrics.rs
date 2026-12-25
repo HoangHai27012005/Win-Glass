@@ -262,6 +262,7 @@ mod tests {
             length: 200_000,
             can_prev: true,
             can_next: true,
+            can_seek: true,
         }
     }
 

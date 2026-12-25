@@ -12,6 +12,10 @@ fn main() -> ExitCode {
     if has("--probe") {
         return machine::probe();
     }
+    if has(taskbar::KEEP_ARG) {
+        taskbar::keep_places();
+        return ExitCode::SUCCESS;
+    }
     // Claude Code, Codex hoặc Antigravity gọi để báo trạng thái.
     if let Some(at) = args.iter().position(|a| a == "--hook") {
         return hooks::relay(args.get(at + 1).map_or("", String::as_str));

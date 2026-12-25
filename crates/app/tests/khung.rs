@@ -1,9 +1,9 @@
 //! Chỗ đặt khung trên màn hình (Việc 17).
 
 use pilune::frames;
-use pilune::view::{Cx, LYRIC_W, lyric_room};
+use pilune::view::{Cluster, Cx, LYRIC_W, lyric_room};
 use pilune_core::app::{App, Open, Pill};
-use pilune_core::config::{Edge, Shape};
+use pilune_core::config::{Edge, PillEdge, Shape};
 use pilune_core::data::Sample;
 use pilune_core::msg::{Action, Card, Menu, Page, Place, Tab};
 use pilune_core::sample;
@@ -207,6 +207,54 @@ fn dock_icons_grow_under_the_pointer_without_running_away() {
     }
 }
 
+/// Hàng app đứng yên thì vừa, icon phóng to thì rộng ra quá chỗ còn lại: không được mất cụm nào, không được đè lên nhau.
+#[test]
+fn no_cluster_disappears_or_overlaps_while_the_dock_is_zoomed() {
+    use pilune_core::msg::Msg;
+    let ink = Ink::new().unwrap();
+    let sides: [(&[&str], &[&str]); 4] = [
+        (&["du_an", "may_tinh"], &["github", "ung_dung"]),
+        (&["du_an"], &["ung_dung", "github"]),
+        (&["ung_dung", "du_an"], &["github"]),
+        (&["hinh_nen", "du_an", "ung_dung", "may_tinh"], &["github", "trang_thai"]),
+    ];
+    for shape in [Shape::Noi, Shape::Notch] {
+        for edge in [PillEdge::TheoThanh, PillEdge::Duoi] {
+            for (left, right) in sides {
+                let mut app = app(&ink);
+                app.open = None;
+                app.config.pill.dang = shape;
+                app.config.pill.mep = edge;
+                app.config.thanh.trai = left.iter().map(|s| s.to_string()).collect();
+                app.config.thanh.phai = right.iter().map(|s| s.to_string()).collect();
+                // Quét bề rộng màn hình để chỗ trống bên cạnh hàng app đi qua mọi mức, từ dư tới vừa khít.
+                for w in (1240..1700).step_by(13).map(|w| w as f32) {
+                    app.monitors[0].rect.w = w as i32;
+                    app.dock = None;
+                    let calm = frames::bar(&Cx::new(&app, 0, &ink), w).1;
+                    let Some(apps) = calm.iter().find(|p| p.0 == Cluster::Apps).map(|p| p.1) else { continue };
+                    let pill = frames::pill(&Cx::new(&app, 0, &ink), w)[0].rect;
+                    for i in 0..=6 {
+                        let x = apps.x + 8.0 + (apps.w - 16.0) * i as f32 / 6.0;
+                        app.on(app.now, Msg::Do(0, Action::Dock(Some(x as i32))));
+                        let zoomed = frames::bar(&Cx::new(&app, 0, &ink), w).1;
+                        let at = format!("{shape:?} {edge:?} {left:?} {right:?} màn {w}, chuột {x}");
+                        let names = |v: &[(Cluster, RectF)]| v.iter().map(|p| p.0).collect::<Vec<_>>();
+                        assert_eq!(names(&zoomed), names(&calm), "{at}");
+                        for two in zoomed.windows(2) {
+                            let gap = two[1].1.x - two[0].1.x - two[0].1.w;
+                            assert!(gap >= 5.9, "{at}: hai cụm cách nhau {gap}, {two:?}");
+                        }
+                        assert!(zoomed[0].1.x >= 7.9 && zoomed.last().unwrap().1.x + zoomed.last().unwrap().1.w <= w - 7.9, "{at}");
+                        let hits = |r: &RectF| r.x < pill.x + pill.w && r.x + r.w > pill.x;
+                        assert!(edge == PillEdge::Duoi || !zoomed.iter().any(|p| hits(&p.1)), "{at}: đè lên pill");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn previews_open_below_the_dock_and_keep_the_pointer() {
     let ink = Ink::new().unwrap();
@@ -267,9 +315,47 @@ fn the_notch_grows_out_of_the_edge_the_bar_is_on() {
     assert_eq!((panel.rect.y + panel.rect.h, panel.radius[2]), (1080.0, 0.0));
     let band = &frames::bar(&Cx::new(&app, 0, &ink), W).0[0];
     assert_eq!((band.rect.y, band.rect.h), (1048.0, 32.0));
-    assert_eq!(frames::reserved(&app.config), -34.0);
+    assert_eq!(frames::reserved(&app.config), [-34.0]);
     app.config.thanh.vi_tri = Edge::Tren;
-    assert_eq!(frames::reserved(&app.config), 34.0);
+    assert_eq!(frames::reserved(&app.config), [34.0]);
+}
+
+#[test]
+fn an_auto_hiding_bar_leaves_a_thin_strip_and_takes_no_room() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    app.open = None;
+    let shown = frames::bar(&Cx::new(&app, 0, &ink), W).0.len();
+    app.config.thanh.tu_an = true;
+    for (shape, edge) in [(Shape::Noi, Edge::Tren), (Shape::Noi, Edge::Duoi), (Shape::Notch, Edge::Tren), (Shape::Notch, Edge::Duoi)] {
+        app.config.pill.dang = shape;
+        app.config.thanh.vi_tri = edge;
+        assert!(frames::reserved(&app.config).is_empty());
+        let touches = |r: RectF| if edge == Edge::Tren { r.y == 0.0 } else { r.y + r.h == 1080.0 };
+
+        app.bar_up = None;
+        let (hidden, places) = frames::bar(&Cx::new(&app, 0, &ink), W);
+        assert_eq!(hidden.len(), 1);
+        assert!(touches(hidden[0].rect) && (hidden[0].rect.w, hidden[0].rect.h) == (W, 2.0));
+        assert_eq!(hidden[0].enter, Some(Action::BarNear(true)));
+        assert!(places.len() >= 4, "thẻ mở bằng phím vẫn biết chảy ra từ cụm nào");
+
+        app.bar_up = Some(0);
+        let (up, same) = frames::bar(&Cx::new(&app, 0, &ink), W);
+        assert_eq!(same, places, "hiện ra đúng chỗ cũ");
+        assert_eq!(up.len(), shown + 1 + usize::from(shape == Shape::Notch));
+        assert!(up.iter().all(|f| (&f.enter, &f.leave) == (&Some(Action::BarNear(true)), &Some(Action::BarNear(false)))));
+        assert!(touches(up[0].rect) && places.iter().all(|p| p.1.h <= up[0].rect.h), "{:?}", up[0].rect);
+        let off = |r: RectF| if edge == Edge::Tren { r.y + r.h <= 0.0 } else { r.y >= 1080.0 };
+        assert!(up[1..].iter().all(|f| f.from.is_some_and(off) && f.into.is_some_and(off)), "trượt ra từ mép");
+        assert_eq!(frames::bar(&Cx::new(&app, 1, &ink), W).0.len(), 1, "màn hình kia vẫn ẩn");
+
+        // Pill nằm giữa thanh thu lại còn một vạch, thanh hiện thì nó hiện theo.
+        app.tucked = true;
+        assert!(frames::pill(&Cx::new(&app, 0, &ink), W)[0].rect.h > 20.0);
+        assert!(frames::pill(&Cx::new(&app, 1, &ink), W)[0].rect.h < 5.0);
+        app.tucked = false;
+    }
 }
 
 #[test]

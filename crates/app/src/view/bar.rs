@@ -12,7 +12,7 @@ use pilune_core::widget::{WidgetId, intern};
 use pilune_ui::node::{Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, icon, pic, row, shape, stack, text};
 use pilune_ui::{RectF, layout};
 
-use super::pill::{LYRIC_MAX_W, LYRIC_W};
+use super::pill::{LYRIC_ALONE_W, LYRIC_MAX_W, LYRIC_W};
 use super::{Cx, digits, key_const, library, speaker_icon, tool_logo, widget, wifi_icon};
 
 const FLOAT_H: f32 = 34.0;
@@ -167,6 +167,21 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
     let edge = if notch { 8.0 } else { 14.0 };
     let pill_gap = if notch { 13.0 } else { 14.0 };
     let pad = apps_pad(cx);
+    if cx.apart() {
+        let still = Cx { pointer: None, apps_cap: None, ..*cx };
+        let (left, right) = sides(&still);
+        let (from, to) = span(&still, screen_w, &left, &right);
+        let others = left.iter().chain(&right).filter(|&&c| c != Cluster::Apps);
+        let least = apps_width(pad, total, apps_kept(cx, &apps_list));
+        let mut used = 0.0;
+        for &c in others {
+            let need = CLUSTER_GAP + measure_still(&still, c, screen_w, bar_h);
+            if least + used + need <= to - from + 0.01 {
+                used += need;
+            }
+        }
+        return fit_apps(pad, total, (to - from - used).max(0.0));
+    }
     let pill_span = pill_w.ceil();
     let pill_left = (screen_w - pill_span) * 0.5;
     let pill_right = pill_left + pill_span;
@@ -209,10 +224,7 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
         return MIN_APP_SLOTS.min(total);
     };
 
-    let pins = cx.app.config.ung_dung.ghim.as_deref().unwrap_or(&[]);
-    let pinned_count = apps_list.iter().filter(|a| pins.contains(&a.id)).count();
-    let guaranteed = pinned_count.max(MIN_APP_SLOTS).min(total);
-    let guaranteed_w = apps_width(pad, total, guaranteed);
+    let guaranteed_w = apps_width(pad, total, apps_kept(cx, &apps_list));
 
     let mut after_used = 0.0;
     for c in after {
@@ -226,6 +238,72 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
     fit_apps(pad, total, (rem - after_used).max(0.0))
 }
 
+/// Số app không bao giờ phải nhường chỗ cho cụm khác: mọi app ghim, ít nhất [`MIN_APP_SLOTS`].
+fn apps_kept(cx: &Cx, apps: &[&AppEntry]) -> usize {
+    let pins = cx.app.config.ung_dung.ghim.as_deref().unwrap_or(&[]);
+    let pinned = apps.iter().filter(|a| pins.contains(&a.id)).count();
+    pinned.max(MIN_APP_SLOTS).min(apps.len())
+}
+
+/// Các cụm có gì để hiện ở bên trái và bên phải pill, không kể hình nền.
+fn sides(cx: &Cx) -> (Vec<Cluster>, Vec<Cluster>) {
+    let side = |list: &[String]| -> Vec<Cluster> {
+        let all = list.iter().map(|id| Cluster::of(intern(id)));
+        all.filter(|c| *c != Cluster::Walls && c.shows(cx)).collect()
+    };
+    (side(&cx.app.config.thanh.trai), side(&cx.app.config.thanh.phai))
+}
+
+/// Khoảng trống giữa hình nền ở góc trái và cụm trạng thái ở góc phải, khi thanh không có pill.
+fn span(cx: &Cx, screen_w: f32, left: &[Cluster], right: &[Cluster]) -> (f32, f32) {
+    let edge = if cx.notch() { 8.0 } else { 14.0 };
+    let walls = cx.app.config.thanh.trai.iter().any(|id| id == Cluster::Walls.id()) && Cluster::Walls.shows(cx);
+    let corner = !left.contains(&Cluster::Status) && !right.contains(&Cluster::Status);
+    let taken = |c, yes: bool| if yes { measure_still(cx, c, screen_w, bar_h(cx)) + CLUSTER_GAP } else { 0.0 };
+    (edge + taken(Cluster::Walls, walls), screen_w - edge - taken(Cluster::Status, corner))
+}
+
+/// Thanh không có pill ở giữa: các cụm đứng liền nhau thành một hàng giữa màn hình, như Dock.
+fn joined(cx: &Cx, screen_w: f32) -> Vec<(Cluster, RectF)> {
+    let (y, h) = if cx.notch() { (0.0, NOTCH_H) } else { (FLOAT_Y, FLOAT_H) };
+    let edge = if cx.notch() { 8.0 } else { 14.0 };
+    let place = |c, x, w| (c, RectF { x, y, w, h });
+    let width = |c: Cluster| layout(cx.ink, &cluster(cx, c), screen_w, h).rect.w;
+    let (left, right) = sides(cx);
+    let (from, to) = span(cx, screen_w, &left, &right);
+    let mut out = Vec::with_capacity(left.len() + right.len() + 2);
+    if from > edge {
+        out.push(place(Cluster::Walls, edge, width(Cluster::Walls)));
+    }
+    let mut middle = left.len();
+    let mut row: Vec<(Cluster, f32)> =
+        left.into_iter().chain(right).map(|c| (c, measure_still(cx, c, screen_w, h))).collect();
+    let total = |row: &[(Cluster, f32)]| row.iter().map(|c| c.1 + CLUSTER_GAP).sum::<f32>() - CLUSTER_GAP;
+    // Không đủ chỗ thì bỏ dần từ ngoài cùng, bên đang rộng hơn bỏ trước. Hàng app và cụm trạng thái ở lại sau cùng.
+    while row.len() > 1 && total(&row) > to - from + 0.01 {
+        let stays = |c: &(Cluster, f32)| matches!(c.0, Cluster::Apps | Cluster::Status);
+        let wider_left = total(&row[..middle]) >= total(&row[middle..]);
+        let (first, last) = (row.iter().position(|c| !stays(c)), row.iter().rposition(|c| !stays(c)));
+        let at = match (first, last) {
+            (Some(a), Some(b)) => if wider_left && a < middle { a } else { b },
+            _ => row.len() - 1,
+        };
+        row.remove(at);
+        middle -= usize::from(at < middle);
+    }
+    let whole = total(&row);
+    let mut x = ((screen_w - whole) * 0.5).clamp(from, (to - whole).max(from));
+    for (c, w) in row {
+        out.push(place(c, x, w));
+        x += w + CLUSTER_GAP;
+    }
+    if !out.iter().any(|p| p.0 == Cluster::Status) {
+        let w = width(Cluster::Status);
+        out.push(place(Cluster::Status, screen_w - edge - w, w));
+    }
+    out
+}
+
 fn bar_pill_w(cx: &Cx) -> f32 {
     layout(cx.ink, &super::pill(cx), cx.screen_w(), 100.0).rect.w
 }
@@ -236,6 +314,60 @@ fn bar_pill_w(cx: &Cx) -> f32 {
 pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
     let cap = cx.apps_cap.unwrap_or_else(|| apps_limit(cx, screen_w, pill_w));
     let cx = &Cx { apps_cap: Some(cap), ..*cx };
+    // Cụm nào có mặt là do lúc icon đứng yên quyết định. Xét theo lúc phóng to thì hàng app vừa chạm chuột đã mất chỗ.
+    let mut out = still(&Cx { pointer: None, ..*cx }, screen_w, pill_w);
+    let apps = out.iter().find(|p| p.0 == Cluster::Apps).map(|p| p.1);
+    if let (Some(p), Some(apps)) = (cx.pointer, apps) {
+        // Hàng app nở ra hai phía quanh chuột, các cụm cùng bên dạt theo.
+        let most = zoom_most(cx);
+        let (before, after) = (push(p, most), push(apps.w - 2.0 * apps_pad(cx) - p, most));
+        let moving = beside_apps(cx, screen_w, apps);
+        for (c, r) in out.iter_mut().filter(|p| moving(p)) {
+            r.x += if r.x > apps.x { after } else { -before };
+            if *c == Cluster::Apps {
+                r.w += before + after;
+            }
+        }
+    }
+    out
+}
+
+/// Cụm nào dạt theo khi hàng app nở ra: cùng bên pill với nó và không nằm cố định ở góc.
+fn beside_apps<'a>(cx: &'a Cx, screen_w: f32, apps: RectF) -> impl Fn(&(Cluster, RectF)) -> bool + 'a {
+    let corner = cx.app.side_of(settings::STATUS_ID).is_none();
+    let side = move |r: &RectF| cx.apart() || r.x > screen_w * 0.5;
+    let same = side(&apps);
+    move |(c, r)| *c != Cluster::Walls && (*c != Cluster::Status || !corner) && side(r) == same
+}
+
+/// Hàng app nở thêm được bao nhiêu về mỗi phía mà không chạm pill, cụm ở góc hay mép màn hình.
+fn dock_room(cx: &Cx, screen_w: f32, pill_w: f32, places: &[(Cluster, RectF)], apps: RectF) -> f32 {
+    let moving = beside_apps(cx, screen_w, apps);
+    let group = || places.iter().filter(|p| moving(p)).map(|p| p.1);
+    let first = group().map(|r| r.x).fold(apps.x, f32::min);
+    let last = group().map(|r| r.x + r.w).fold(apps.x + apps.w, f32::max);
+    let edge = if cx.notch() { 8.0 } else { 14.0 };
+    let (mut from, mut to) = (edge, screen_w - edge);
+    for (_, r) in places.iter().filter(|p| !moving(p)) {
+        if r.x > last {
+            to = to.min(r.x - CLUSTER_GAP);
+        } else if r.x + r.w < first {
+            from = from.max(r.x + r.w + CLUSTER_GAP);
+        }
+    }
+    if !cx.apart() {
+        // Phía pill chỉ cần chừa một khe hẹp, như khi hàng app đứng sát pill.
+        let (left, right) = ((screen_w - pill_w.ceil()) * 0.5, (screen_w + pill_w.ceil()) * 0.5);
+        if apps.x > screen_w * 0.5 { from = from.max(right + 0.5) } else { to = to.min(left - 0.5) }
+    }
+    (first - from).min(to - last).max(0.0)
+}
+
+/// Chỗ của từng cụm khi các icon đang ở cỡ thường.
+fn still(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
+    if cx.apart() {
+        return joined(cx, screen_w);
+    }
     let notch = cx.notch();
     let bar_y = if notch { 0.0 } else { FLOAT_Y };
     let bar_h = if notch { NOTCH_H } else { FLOAT_H };
@@ -252,11 +384,6 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
         let n = cluster(cx, c);
         layout(cx.ink, &n, screen_w, bar_h).rect.w
     };
-    // Icon phóng to đẩy hai mép của cụm app ra hai phía, icon dưới chuột đứng yên.
-    let nudge = |c: Cluster| match (c, cx.pointer) {
-        (Cluster::Apps, Some(p)) => push(p, zoom_most(cx)),
-        _ => 0.0,
-    };
     let side = |list: &[String]| -> Vec<Cluster> {
         list.iter().map(|id| Cluster::of(intern(id))).filter(|c| c.shows(cx)).collect()
     };
@@ -267,8 +394,8 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
     let mut left = pill_left - pill_gap;
     let mut out = Vec::with_capacity(trai.len() + phai.len() + 1);
     for &c in trai.iter().rev().filter(|&&c| c != Cluster::Walls) {
-        let (w, base) = (measure(c), measure_still(cx, c, screen_w, bar_h));
-        let x = left - base - nudge(c);
+        let w = measure(c);
+        let x = left - w;
         if x < edge - 0.01 {
             left = 0.0;
             break;
@@ -297,9 +424,8 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
         if right + w + pad_gap > right_limit + 0.01 {
             break;
         }
-        let x = right - nudge(c);
-        out.push((c, RectF { x, y: bar_y, w, h: bar_h }));
-        right = x + w + CLUSTER_GAP;
+        out.push((c, RectF { x: right, y: bar_y, w, h: bar_h }));
+        right += w + CLUSTER_GAP;
     }
     // Cụm trạng thái không bao giờ biến mất: mặc định hoặc khi hết chỗ ở vị trí đã kéo thì đặt ở góc phải.
     if !out.iter().any(|p| p.0 == Cluster::Status) {
@@ -312,9 +438,12 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
 
 /// Pill rộng được tới đâu mà mọi cụm đang hiện vẫn đủ chỗ, kể cả lúc hàng app phóng to.
 pub fn lyric_room(cx: &Cx, screen_w: f32) -> f32 {
+    if cx.apart() {
+        return LYRIC_ALONE_W.min((screen_w * 0.6).floor());
+    }
     let status_in_corner = cx.app.side_of(settings::STATUS_ID).is_none();
     let at = |pointer| bar(&Cx { pointer, ..*cx }, screen_w, LYRIC_W);
-    let spare = |places: &[(Cluster, RectF)], pointer: Option<f32>| {
+    let spare = |places: &[(Cluster, RectF)]| {
         let find = |c| places.iter().find(|p| p.0 == c).map(|p| p.1);
         let rest = || {
             places
@@ -324,9 +453,7 @@ pub fn lyric_room(cx: &Cx, screen_w: f32) -> f32 {
         };
         let (middle, half) = (screen_w * 0.5, LYRIC_W * 0.5 + 14.0);
         let first = rest().map(|r| r.x).fold(middle - half, f32::min);
-        // `bar` xét chỗ theo bề rộng lúc phóng to, chưa trừ phần cụm app lùi về phía pill.
-        let back = pointer.map_or(0.0, |p| push(p, zoom_most(cx)));
-        let last = rest().map(|r| r.x + r.w + back).fold(middle + half, f32::max);
+        let last = rest().map(|r| r.x + r.w).fold(middle + half, f32::max);
         let left = find(Cluster::Walls).map_or(14.0, |r| r.x + r.w + CLUSTER_GAP);
         let right = if status_in_corner {
             find(Cluster::Status).map_or(screen_w, |r| r.x) - CLUSTER_GAP
@@ -336,11 +463,10 @@ pub fn lyric_room(cx: &Cx, screen_w: f32) -> f32 {
         (first - left).min(right - last)
     };
     let calm = at(None);
-    let mut free = spare(&calm, None);
+    let mut free = spare(&calm);
     if let Some(&(_, apps)) = calm.iter().find(|p| p.0 == Cluster::Apps) {
         for x in [0.0, apps.w * 0.5, apps.w].map(Some) {
-            let zoomed = at(x);
-            free = if zoomed.len() == calm.len() { free.min(spare(&zoomed, x)) } else { 0.0 };
+            free = free.min(spare(&at(x)));
         }
     }
     (LYRIC_W + 2.0 * free.max(0.0)).floor().min(LYRIC_MAX_W)
@@ -357,7 +483,8 @@ fn apps_pad(cx: &Cx) -> f32 {
 }
 
 /// Giá trị cho [`Cx::pointer`] khi pill rộng `pill_w`.
-pub fn dock_pointer(cx: &Cx, screen_w: f32, pill_w: f32) -> Option<f32> {
+/// Kèm theo là độ phóng lớn nhất vừa với chỗ trống quanh hàng app.
+pub fn dock_pointer(cx: &Cx, screen_w: f32, pill_w: f32) -> Option<(f32, f32)> {
     if cx.app.sorting.is_some() || cx.app.app_sorting.is_some() {
         return None;
     }
@@ -366,14 +493,17 @@ pub fn dock_pointer(cx: &Cx, screen_w: f32, pill_w: f32) -> Option<f32> {
     if cx.app.config.dock.phong_to == Magnify::Tat {
         return None;
     }
-    let still = Cx { pointer: None, ..*cx };
-    let apps = bar(&still, screen_w, pill_w).into_iter().find(|p| p.0 == Cluster::Apps)?.1;
-    Some(x - apps.x - apps_pad(cx))
+    let places = bar(&Cx { pointer: None, ..*cx }, screen_w, pill_w);
+    let apps = places.iter().find(|p| p.0 == Cluster::Apps)?.1;
+    // Ngược lại của `push`: mỗi phía nở nhiều nhất `most * REACH / 2`.
+    let most = dock_room(cx, screen_w, pill_w, &places, apps) / (REACH * 0.5);
+    Some((x - apps.x - apps_pad(cx), 1.0 + (SQUEEZE + most * APP_SLOT_W) / APP_ICON_SZ))
 }
 
 /// Icon ngay dưới chuột to gấp bấy nhiêu lần.
 fn zoom_most(cx: &Cx) -> f32 {
-    if cx.app.config.dock.phong_to == Magnify::Vua { 1.0 + (ZOOM - 1.0) * 0.55 } else { ZOOM }
+    let want = if cx.app.config.dock.phong_to == Magnify::Vua { 1.0 + (ZOOM - 1.0) * 0.55 } else { ZOOM };
+    want.min(cx.zoom)
 }
 
 /// Độ phóng của icon có tâm cách chuột `away`, như Dock của macOS.
@@ -476,6 +606,7 @@ fn cluster_quota(cx: &Cx) -> Node<Action> {
             .opacity(if q.state == QuotaState::Stale { 0.55 } else { 1.0 })
     });
     island(cx, row(items.collect::<Vec<_>>()).gap(12.0), PAD_X, 7.0)
+        .button("Hạn mức AI", Action::Toggle(Place::Card(Card::Quota)))
 }
 
 /// App hiện trên thanh, và app không đủ chỗ. Ưu tiên giữ app đã ghim, cắt app chưa ghim ở cuối trước.

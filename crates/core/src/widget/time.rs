@@ -558,6 +558,7 @@ pub(crate) fn wake(app: &App, now: Ms) -> Option<Ms> {
 
 fn is_visible(app: &App, id: &str) -> bool {
     app.side_of(id).is_some()
+        || app.tile_visible(id)
         || matches!(app.open, Some(Open { place: Place::Card(Card::Widget(w)), .. }) if w == id)
 }
 

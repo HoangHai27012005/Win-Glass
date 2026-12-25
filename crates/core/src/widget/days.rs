@@ -576,6 +576,7 @@ mod tests {
             length: 120_000,
             can_prev: false,
             can_next: false,
+            can_seek: false,
         };
         app.on(0, Msg::Event(Event::Media(Some(media.clone()))));
 

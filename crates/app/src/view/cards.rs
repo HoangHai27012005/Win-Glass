@@ -12,7 +12,7 @@ use pilune_core::widget::Glyph;
 use pilune_core::settings::{self, Part, Side};
 use pilune_ui::layout;
 use pilune_ui::node::{
-    Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, col, icon, pic, row, shape, space, stack, text,
+    Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, col, icon, pic, row, shape, space, stack, text, TextStyle,
 };
 
 use super::{Cx, digits, ellipsis, library, tool_badge};
@@ -1003,17 +1003,22 @@ fn tray(cx: &Cx) -> Node<Action> {
         }
         None => grid,
     };
-    let footer = match picked.and_then(|i| hidden.get(i)).filter(|t| !t.tip.is_empty()) {
-        Some(t) => ellipsis(&t.tip, 12.0, 500).color(MUTED).max_w(212.0),
-        None => text("Kéo lên thanh để luôn hiện", 12.0, 500).color(MUTED),
+    let over = cx.app.tray_over.and_then(|id| hidden.iter().find(|t| t.id == id));
+    let about = over.or(picked.and_then(|i| hidden.get(i)));
+    // Luôn chừa đủ hai dòng, để thẻ không đổi chiều cao khi chuột lướt qua các icon.
+    let (words, color) = match about.map(|t| if t.tip.trim().is_empty() { t.app.trim() } else { t.tip.trim() }) {
+        Some(tip) if !tip.is_empty() => (tip, WHITE),
+        _ => ("Kéo lên thanh để luôn hiện", MUTED),
     };
+    let style = TextStyle { lines: 2, line: 1.3, ..TextStyle::new(12.0, 500) };
+    let footer = Node::new(Kind::Text(words.replace('\r', ""), style)).color(color).max_w(212.0).center();
     sheet(
         cx,
         236.0,
-        [12.0, 12.0, 12.0, 11.0],
+        [12.0, 12.0, 12.0, 8.0],
         vec![
             board,
-            row([footer]).center().pad(0.0, 9.0, 0.0, 0.0),
+            row([footer]).h(Len::Px(38.0)).center().pad(0.0, 6.0, 0.0, 0.0),
         ],
     )
     .on_nav(|k| Some(Action::TrayNav(k)))
@@ -1038,7 +1043,6 @@ fn tray_cell(t: &TrayIcon) -> Node<Action> {
         .on(Gesture::Leave, click(TrayClick::HoverOut))
         .carry(t.id)
         .accept(t.id, |id, slot| Action::TrayDrop { id, pinned: false, before: Some(slot) })
-        .tip(&t.tip)
 }
 
 // ---- Cửa sổ của một app ----
@@ -1327,6 +1331,9 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                     kids.push(item(name, Some("f-arrow-swap"), set(settings::Do::Place(id, Some(to)))));
                 }
                 kids.push(item("Bỏ khỏi thanh", Some("f-dismiss"), set(settings::Do::Place(id, None))));
+                if cx.app.spare_tiles().contains(id) {
+                    kids.push(item("Hiện trong pill", Some("f-grid"), set(settings::Do::Tile(id, true))));
+                }
             }
             kids.push(rule());
             if cx.app.widgets.plugins.iter().any(|p| p.id == *id) {

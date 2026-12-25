@@ -325,6 +325,8 @@ pub enum Sys {
     SettingsNight,
     SettingsSound,
     SettingsPower,
+    /// Trang Màu sắc, có công tắc "Transparency effects".
+    SettingsColors,
     Terminal,
     TerminalAdmin,
     TaskManager,
@@ -371,6 +373,10 @@ pub enum Action {
     PillEnter,
     PillLeave,
     PillClick,
+    /// Chuột vào hoặc rời mép màn hình có thanh tự ẩn, hay chính thanh đó.
+    BarNear(bool),
+    /// Bấm vào mép màn hình: thanh hiện ngay, khỏi chờ.
+    BarShow,
     Open(Place),
     /// Mở nếu đang đóng, đóng nếu đang mở đúng nơi đó. Dùng cho các cụm.
     Toggle(Place),
@@ -486,6 +492,10 @@ pub enum Action {
     TrayDrop { id: TrayId, pinned: bool, before: Option<TrayId> },
 
     Media(MediaKey),
+    /// Kéo tới chỗ này của bài đang phát, tính theo phần nghìn.
+    Seek(u16),
+    /// Chuột vào hoặc rời thanh tua.
+    SeekNear(bool),
     AgentClick(String),
     NoticeClick(u32),
     /// Bỏ một thông báo mà không mở app của nó.
@@ -594,6 +604,8 @@ pub enum Effect {
     /// Tắt hẳn ứng dụng sở hữu biểu tượng khay: gửi đóng cửa sổ trước, 2 giây sau còn chạy thì tắt tiến trình.
     KillTray(TrayId),
     Media(MediaKey),
+    /// Nhảy tới chỗ này của bài đang phát.
+    Seek(Ms),
     /// Đọc mật khẩu của mạng Wi-Fi đang nối. Trả lời bằng [`Event::WifiKey`].
     WifiKey,
     /// Chép mã đăng nhập hoặc mật khẩu: không vào lịch sử clipboard. Trả lời bằng [`Event::Copied`].

@@ -405,7 +405,7 @@ impl Shell {
         let height = (m.rect.h as f32 / m.scale * self.app.config.terminal.cao).floor();
         let cols = ((w - 24.) / width(&self.app.config.terminal.chu, size)).max(2.) as usize;
         let lines = ((height - 56.) / h).max(1.) as usize;
-        let bar = crate::frames::reserved(&self.app.config);
+        let bar = crate::frames::bar_strip(&self.app.config);
         let height = lines as f32 * h + 56.;
         let r = RectF {
             x: ((m.rect.w as f32 / m.scale - w) * 0.5).floor(),

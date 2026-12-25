@@ -1,6 +1,6 @@
-{"rong":236,"cao":173,"phan":[
-{"lop":"sf pop","x":0,"y":0,"w":236,"h":173,"chuyen":"linear-gradient(rgb(45, 28, 18), rgb(0, 0, 0) 190px)","bo":"22px"},
-{"lop":"card try","x":0,"y":0,"w":236,"h":173,"bo":"22px"},
+{"rong":236,"cao":184,"phan":[
+{"lop":"sf pop","x":0,"y":0,"w":236,"h":184,"chuyen":"linear-gradient(rgb(45, 28, 18), rgb(0, 0, 0) 190px)","bo":"22px"},
+{"lop":"card try","x":0,"y":0,"w":236,"h":184,"bo":"22px"},
 {"lop":"trg","x":12,"y":12,"w":212,"h":126},
 {"lop":"tc","x":12,"y":12,"w":40,"h":40,"bo":"11px"},
 {"lop":"c t-claude","x":22,"y":22,"w":20,"h":20},
@@ -28,5 +28,5 @@
 {"lop":"c t-steam","x":65,"y":108,"w":20,"h":20},
 {"lop":"tc","x":98,"y":98,"w":40,"h":40,"bo":"11px"},
 {"lop":"c t-usb","x":108,"y":108,"w":20,"h":20},
-{"lop":"ft","x":12,"y":147,"w":212,"h":15,"chu":"Kéo lên thanh để luôn hiện","co":12,"dam":500,"mau":"rgba(255, 255, 255, 0.7)"}
+{"lop":"ft","x":12,"y":144,"w":212,"h":32,"chu":"Kéo lên thanh để luôn hiện","co":12,"dam":500,"mau":"rgba(255, 255, 255, 0.7)"}
 ]}

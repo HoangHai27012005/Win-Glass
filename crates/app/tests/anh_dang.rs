@@ -10,12 +10,12 @@ use pilune::view::{self, Cluster, Cx};
 use pilune_core::app::Open;
 use pilune_core::color::{BLACK, Color, Theme};
 use pilune_core::config::{FontWeight, UiSize};
-use pilune_core::data::{Bitmap, MonitorInfo, Rect};
-use pilune_core::msg::{Action, Card, ControlPage, Menu, Page, Place};
+use pilune_core::data::{Bitmap, GlassBlock, MonitorInfo, Rect};
+use pilune_core::msg::{Action, Card, ControlPage, Menu, Page, Place, Sys};
 use pilune_core::sample;
 use pilune_core::settings::{Settings, Tab};
 use pilune_ui::hit;
-use pilune_ui::node::{Fill, Kind, Node};
+use pilune_ui::node::{Fill, Key, Kind, Len, Node};
 use pilune_ui::{Frame, Ink, Laid, RectF, Ui, Win, layout, paint, sample_pic, save_png};
 
 struct WeightReset;
@@ -98,7 +98,7 @@ fn layout_at_all_four_sizes_and_three_dpis_does_not_overflow_and_hits_match() {
     for sz in sizes {
         let mut cfg = pilune_core::config::Config::default();
         cfg.giao_dien.co = sz;
-        let res = frames::reserved(&cfg).abs() * sz.factor();
+        let res = frames::reserved(&cfg)[0].abs() * sz.factor();
         assert!(res > prev_res, "chỗ chừa phải tăng theo cỡ: {sz:?} => {res}");
         prev_res = res;
     }
@@ -201,7 +201,15 @@ fn layout_at_all_four_sizes_and_three_dpis_does_not_overflow_and_hits_match() {
                     l.rect
                 );
             });
-            let tree = hit::build(&sf.content, &laid, (0.0, 0.0), &HashMap::new());
+            // Màn hình thấp thì ô xem thử nằm dưới mép cửa sổ, phải cuộn tới mới bấm được.
+            let mut down = 0.0f32;
+            walk(&sf.content, &laid, &mut |n, l| {
+                if n.label.as_deref() == Some("Xem thử chuyển động") {
+                    down = (l.rect.y + l.rect.h + 20.0 - laid.rect.h).max(0.0);
+                }
+            });
+            let scrolls = HashMap::from([(Key::at("settings-page", "Look"), down)]);
+            let tree = hit::build(&sf.content, &laid, (0.0, 0.0), &scrolls);
             let mut found_preview = false;
             for t in &tree.targets {
                 if t.label.as_deref() == Some("Xem thử chuyển động") {
@@ -274,12 +282,43 @@ fn render_size_weight_and_look_tab_snapshots() {
     let cx = Cx::new(&app, 0, &ink);
     let look_rest = Settings { tab: Tab::Look, ..Settings::default() };
     let f_rest = frames::settings(&cx, &look_rest);
-    let bmp_rest = compose_frames(&ink, &[f_rest], view::settings::SIZE.0, view::settings::SIZE.1, 1.0, BLACK);
+    // Trang dài hơn cửa sổ, nên vẽ riêng cả trang như đã kéo hết xuống.
+    let whole = |f: &Frame<Action>| {
+        let mut page = None;
+        walk(&f.content, &layout(&ink, &f.content, f.rect.w, f.rect.h), &mut |n, _| {
+            if n.key.is_some_and(|k| k == Key::at("settings-page", "Look")) {
+                page = Some(n.clone().h(Len::Px(1300.0)));
+            }
+        });
+        let page = page.expect("trang Giao diện");
+        paint(&ink, &page, &layout(&ink, &page, 660.0, 1300.0), 1.0)
+    };
+    let bmp_rest = whole(&f_rest);
     save_if_ra("trang-giao-dien", &bmp_rest);
+
+    // Bật kính mờ mà Windows đang chặn: trang nói rõ vì sao, có nút mở đúng trang của Windows.
+    let mut blocked = sample::app(&|n| sample_pic(&ink, n));
+    let mut help = |kinh: bool, why: Option<GlassBlock>| {
+        (blocked.config.giao_dien.kinh, blocked.glass_block) = (kinh, why);
+        let f = frames::settings(&Cx::new(&blocked, 0, &ink), &look_rest);
+        let mut opens = None;
+        walk(&f.content, &layout(&ink, &f.content, f.rect.w, f.rect.h), &mut |n, _| {
+            if n.label.as_deref() == Some("Mở cài đặt Windows") {
+                opens = n.on.first().map(|(_, a)| a.clone());
+            }
+        });
+        (opens, whole(&f))
+    };
+    assert_eq!(help(true, None).0, None);
+    assert_eq!(help(false, Some(GlassBlock::Transparency)).0, None);
+    assert_eq!(help(true, Some(GlassBlock::Saver)).0, Some(Action::Sys(Sys::SettingsPower)));
+    let (opens, page) = help(true, Some(GlassBlock::Transparency));
+    assert_eq!(opens, Some(Action::Sys(Sys::SettingsColors)));
+    save_if_ra("trang-giao-dien-kinh", &page);
 
     let look_pulse = Settings { tab: Tab::Look, motion_pulse_until: Some(500), ..Settings::default() };
     let f_pulse = frames::settings(&cx, &look_pulse);
-    let bmp_pulse = compose_frames(&ink, &[f_pulse], view::settings::SIZE.0, view::settings::SIZE.1, 1.0, BLACK);
+    let bmp_pulse = whole(&f_pulse);
     save_if_ra("trang-giao-dien-no", &bmp_pulse);
     assert_ne!(bmp_rest.px, bmp_pulse.px, "viên thuốc xem thử phải nở ra khác trạng thái nghỉ");
     let _ = Fill::Color(BLACK);
@@ -305,7 +344,7 @@ fn glass_contrast_meets_wcag_aa_across_all_hues_and_frames() {
     let ink = Ink::new().unwrap();
     let mut app = sample::app(&|n| sample_pic(&ink, n));
     app.config.giao_dien.kinh = true;
-    app.glass_allowed = true;
+    app.glass_block = None;
 
     // Kiểm tra mọi màu chủ đạo quanh vòng màu 360 độ: độ đục trong [0,55; 0,70] và tương phản >= 4,5 trên nền trắng.
     for step in 0..36 {
@@ -368,7 +407,7 @@ fn glass_contrast_meets_wcag_aa_across_all_hues_and_frames() {
     assert!(matches!(frames::pill(&Cx::new(&app, 0, &ink), w)[0].fill, Fill::Glass(_)), "Start phải có nền kính");
 
     // Khi môi trường Windows không hỗ trợ thì tự về nền đặc.
-    app.glass_allowed = false;
+    app.glass_block = Some(GlassBlock::Transparency);
     app.open = None;
     let cx_off = Cx::new(&app, 0, &ink);
     let (bar_off, _) = frames::bar(&cx_off, w);
@@ -533,10 +572,9 @@ fn live_glass_capture_and_benchmark() {
     let ui = Ui::new().unwrap();
     let ink = ui.ink();
     let mut app = sample::app(&|n| sample_pic(ink, n));
-    let env_ok = pilune_ui::win::glass_environment_ok();
-    println!("DO_KINH glass_environment_ok={env_ok}");
+    println!("DO_KINH glass_block={:?}", pilune_ui::win::glass_block());
     // Bắt buộc bật đường dẫn kính mờ trong cửa sổ thử của chính bài kiểm tra để chụp và đo thật.
-    app.glass_allowed = true;
+    app.glass_block = None;
     app.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: 520, h: 640 }, scale: 1.0, hz: 60 }];
 
     let win = Win::<Action>::new(&ui, false, |_| {}).unwrap();
@@ -985,4 +1023,151 @@ fn live_wave_cpu_benchmark() {
         println!("DO_SONG {label}: cpu_pct={cpu_pct:.3}");
     }
     win.visible(false);
+}
+
+/// Thanh ở dưới, pill ở trên: pill đứng một mình cho lời bài hát, thanh gom lại thành một hàng giữa màn hình như Dock.
+#[test]
+fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
+    use pilune_core::config::{Edge, PillEdge, Shape};
+    use pilune_core::data::Media;
+    use pilune_core::lyrics::{parse_lrc, track_key};
+    use pilune_core::msg::{Event, Msg};
+
+    let ink = Ink::new().unwrap();
+    let mut app = sample::coding(&|n| sample_pic(&ink, n));
+    app.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1.0, hz: 60 }];
+    app.config.thanh.vi_tri = Edge::Duoi;
+    let media = Media {
+        title: "Đêm Mưa Thành Phố".into(),
+        artist: "Minh Quân".into(),
+        cover: Some(sample_pic(&ink, "k-image")),
+        playing: true,
+        position: 10_500,
+        at: app.now,
+        length: 210_000,
+        can_prev: true,
+        can_next: true,
+        can_seek: true,
+    };
+    let key = track_key(&media).unwrap();
+    let now = app.now;
+    let lrc = parse_lrc("[00:10.00] Và vì đã trót yêu thương, trái tim chẳng tiếc đôi lời, dù ngoài kia thành phố đã lên đèn từ lâu\n[00:60.00]");
+    app.on(now, Msg::Event(Event::Media(Some(media))));
+    app.on(now, Msg::Event(Event::Lyrics(key, Some(lrc))));
+    let (w, h) = (1920.0, 1080.0);
+
+    for (shape, tag, thick) in [(Shape::Noi, "noi", 48.0), (Shape::Notch, "notch", 34.0)] {
+        app.config.pill.dang = shape;
+        app.open = None;
+        // Cùng mép với thanh: như trước, pill nằm giữa thanh ở dưới.
+        app.config.pill.mep = PillEdge::TheoThanh;
+        assert_eq!(frames::reserved(&app.config), [-thick]);
+        let cx = Cx::new(&app, 0, &ink);
+        assert!(frames::pill(&cx, w)[0].rect.y > h * 0.9);
+
+        app.config.pill.mep = PillEdge::Tren;
+        assert_eq!(frames::reserved(&app.config), [-thick], "tự ẩn thì không chiếm chỗ của app");
+        app.config.pill.chua_cho = true;
+        assert_eq!(frames::reserved(&app.config), [-thick, thick]);
+        app.config.pill.chua_cho = false;
+
+        // Đã thu vào: còn một vạch mảnh sát mép trên, chạm vào thì gọi pill ra.
+        app.tucked = true;
+        let handle = frames::pill(&Cx::new(&app, 0, &ink), w);
+        app.tucked = false;
+        assert_eq!(handle.len(), 1);
+        assert!(handle[0].rect.y == 0.0 && handle[0].rect.h <= 4.0 && handle[0].rect.w < 130.0, "{:?}", handle[0].rect);
+        assert_eq!(handle[0].enter, Some(Action::PillEnter));
+
+        let base = Cx::new(&app, 0, &ink);
+        let cx = Cx { lyric_room: view::lyric_room(&base, w), ..base };
+        let (bar, places) = frames::bar(&cx, w);
+        let pill = frames::pill(&cx, w);
+        assert!(pill[0].rect.y < 20.0, "pill phải ở trên: {:?}", pill[0].rect);
+        assert!(pill[0].rect.w > 600.0, "câu dài phải có chỗ rộng: {:?}", pill[0].rect);
+        assert!(places.iter().all(|p| p.1.y > h * 0.9), "thanh phải ở dưới");
+        // Các cụm liền nhau, không chồng nhau, và nằm giữa màn hình.
+        let row: Vec<RectF> =
+            places.iter().filter(|p| !matches!(p.0, Cluster::Walls | Cluster::Status)).map(|p| p.1).collect();
+        assert!(row.len() >= 5, "{places:?}");
+        for two in row.windows(2) {
+            let gap = two[1].x - two[0].x - two[0].w;
+            assert!((0.0..=12.0).contains(&gap), "hai cụm cách nhau {gap}");
+        }
+        let (left, right) = (row[0].x, row[row.len() - 1].x + row[row.len() - 1].w);
+        assert!(((left + right) * 0.5 - w * 0.5).abs() < 1.0, "hàng phải nằm giữa: {left}..{right}");
+
+        let mut all = bar.clone();
+        all.extend(pill);
+        save_if_ra(&format!("tach-{tag}"), &compose_frames(&ink, &all, w, h, 1.0, Color::rgb(0x33465c)));
+
+        // Trỏ vào hàng app: icon phóng to mà các cụm vẫn không đè lên nhau.
+        app.on(app.now, Msg::Do(0, Action::Dock(Some(left as i32 + 400))));
+        let cx = Cx { lyric_room: 700.0, ..Cx::new(&app, 0, &ink) };
+        let (_, zoomed) = frames::bar(&cx, w);
+        for two in zoomed.windows(2) {
+            assert!(two[1].1.x - two[0].1.x - two[0].1.w >= -0.5, "phóng to thì đè nhau: {two:?}");
+        }
+
+        app.dock = None;
+
+        // Bảng mở ra từ pill ở trên và không chạm thanh ở dưới; thẻ của cụm vẫn nằm sát thanh.
+        app.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
+        let cx = Cx::new(&app, 0, &ink);
+        let panel = frames::pill(&cx, w)[0].rect;
+        assert!(panel.y < 20.0 && panel.y + panel.h <= h - thick, "{panel:?}");
+        let (bar, places) = frames::bar(&cx, w);
+        assert!(places.iter().any(|p| (p.1.x - left).abs() < 1.0), "mở bảng ở trên thì thanh ở dưới đứng yên");
+        let mut all = bar;
+        all.extend(frames::pill(&cx, w));
+        save_if_ra(&format!("tach-{tag}-bang"), &compose_frames(&ink, &all, w, h, 1.0, Color::rgb(0x33465c)));
+        let at = places.iter().find(|p| p.0 == Cluster::Machine).unwrap().1;
+        let card = |anchor| frames::pop(&cx, &Place::Card(Card::Quota), w, anchor).unwrap().rect;
+        assert!(card(at).y > h * 0.4, "thẻ của cụm ở dưới");
+        assert!(card(RectF { x: 900.0, y: 10.0, w: 120.0, h: 34.0 }).y < 100.0, "thẻ mở từ pill ở trên");
+
+        // Start trượt lên từ thanh, chỗ có nút Windows.
+        app.open = Some(Open { monitor: 0, place: Place::Start, held: true });
+        let start = frames::pill(&Cx::new(&app, 0, &ink), w);
+        assert_eq!(start.len(), 1);
+        let r = start[0].rect;
+        assert!(r.y > 0.0 && r.y + r.h <= h - thick + 6.0, "{r:?}");
+        assert!(start[0].from.is_some_and(|f| f.y >= h));
+    }
+
+    // Màn hình hẹp: cụm không đủ chỗ thì ẩn, hàng app và cụm trạng thái ở lại, không gì tràn ra ngoài.
+    app.open = None;
+    for w in [1280.0, 960.0, 760.0] {
+        app.monitors[0].rect.w = w as i32;
+        let (_, places) = frames::bar(&Cx::new(&app, 0, &ink), w);
+        assert!(places.iter().any(|p| p.0 == Cluster::Apps) && places.iter().any(|p| p.0 == Cluster::Status), "{w}: {places:?}");
+        for two in places.windows(2) {
+            assert!(two[1].1.x >= two[0].1.x + two[0].1.w - 0.5, "{w}: chồng nhau {two:?}");
+        }
+        assert!(places.iter().all(|p| p.1.x >= -0.5 && p.1.x + p.1.w <= w + 0.5), "{w}: tràn {places:?}");
+    }
+
+    // Trang Giao diện vẽ đúng chỗ của pill và cho chọn mép.
+    app.monitors[0].rect.w = 1920;
+    let cx = Cx::new(&app, 0, &ink);
+    let look = frames::settings(&cx, &Settings { tab: Tab::Look, ..Settings::default() });
+    save_if_ra("tach-cai-dat", &compose_frames(&ink, &[look], 900.0, 640.0, 1.0, BLACK));
+
+    // Bật tự ẩn thanh: trang Giao diện có thêm phần của pill, tắt hết thì không có gì để chỉnh.
+    let says = |app: &pilune_core::app::App, name: &str| {
+        let look = frames::settings(&Cx::new(app, 0, &ink), &Settings { tab: Tab::Look, ..Settings::default() });
+        let mut found = false;
+        walk(&look.content, &layout(&ink, &look.content, 900.0, 640.0), &mut |n, _| found |= n.label.as_deref() == Some(name));
+        found
+    };
+    app.config.pill.mep = PillEdge::TheoThanh;
+    assert!(says(&app, "Tự ẩn thanh") && !says(&app, "Luôn hiện khi đang phát nhạc"));
+    app.config.thanh.tu_an = true;
+    assert!(says(&app, "Luôn hiện khi đang phát nhạc"));
+    let cx = Cx::new(&app, 0, &ink);
+    let look = frames::settings(&cx, &Settings { tab: Tab::Look, ..Settings::default() });
+    save_if_ra("tu-an-cai-dat", &compose_frames(&ink, &[look], 900.0, 640.0, 1.0, BLACK));
+    let mut all = frames::bar(&cx, 1920.0).0;
+    all.extend(frames::pill(&cx, 1920.0));
+    save_if_ra("tu-an-nhac", &compose_frames(&ink, &all, 1920.0, 1080.0, 1.0, Color::rgb(0x33465c)));
 }

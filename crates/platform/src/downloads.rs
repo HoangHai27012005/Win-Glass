@@ -86,7 +86,7 @@ impl Drop for Downloads {
     }
 }
 
-fn downloads_folder() -> Option<PathBuf> {
+pub(crate) fn downloads_folder() -> Option<PathBuf> {
     // SAFETY: `SHGetKnownFolderPath` cấp chuỗi UTF-16 bằng CoTaskMem, sao chép xong giải phóng ngay.
     unsafe {
         let ptr = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;

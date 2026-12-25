@@ -11,6 +11,7 @@ pub mod clips;
 pub mod control;
 pub mod desktop;
 pub mod dev;
+pub mod dl;
 pub mod downloads;
 pub mod files;
 pub mod find;

@@ -3,12 +3,17 @@
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE2, WARN, WHITE};
 use pilune_core::fmt;
 use pilune_core::msg::{Action, Place};
+use pilune_core::widget::downloads::{
+    Do as DlDo, Item as DlItem, ItemStatus as DlStatus, Origin as DlOrigin, format_eta, format_speed,
+};
 use pilune_core::widget::{
-    Bit, Block, Button, Cell, Chart, Choice, Day, End, Face, Field, Glyph, Hero, Line, Mark, Month, PluginState, Tile,
-    Tone, Track, WidgetId, find,
+    Bit, Block, Button, Cell, Chart, Choice, Day, Do as WidgetDo, End, Face, Field, Glyph, Hero, Line, Mark, Month,
+    PluginState, Tile, Tone, Track, WidgetId, find, find_tile,
 };
 use pilune_ui::layout;
-use pilune_ui::node::{Align, Gesture, Key, Kind, Len, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text};
+use pilune_ui::node::{
+    Align, Gesture, Key, Kind, Len, Live, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text,
+};
 
 use super::cards::{blank, heading, meter, note, switch, title};
 use super::{Cx, digits, ellipsis};
@@ -72,6 +77,35 @@ pub(super) fn cluster(cx: &Cx, id: WidgetId) -> Option<Node<Action>> {
     Some(row(kids).gap(7.0).button(name, Action::Toggle(place)))
 }
 
+/// Icon của một tiện ích, một ô của pill hay một plugin.
+pub(super) fn badge(cx: &Cx, id: &str, size: f32) -> Node<Action> {
+    if let Some(i) = find_tile(id) {
+        return glyph(cx, &Glyph::Icon(i.icon), size);
+    }
+    match cx.app.widgets.plugins.iter().find(|p| p.id == id).and_then(|p| p.icon.as_ref()) {
+        Some(g) => glyph(cx, g, size),
+        None => icon("k-puzzle-piece", size),
+    }
+}
+
+/// Phần số liệu của cụm, không có icon đầu cụm, cho ô trong bảng chính.
+pub(super) fn chip_bits(cx: &Cx, id: WidgetId) -> Node<Action> {
+    let chip = cx.app.face(id).map(|f| f.chip).unwrap_or_default();
+    let skip = usize::from(matches!(chip.first(), Some(Bit::Glyph(_))));
+    let mut kids: Vec<_> = chip.iter().enumerate().skip(skip).map(|(i, b)| bit(cx, id, i, b)).collect();
+    if kids.is_empty() {
+        let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == id);
+        let about = match plugin.map(|p| &p.state) {
+            Some(PluginState::NeedsSetup) => "Cần cài đặt",
+            Some(PluginState::Failed(_)) => "Không đọc được",
+            Some(_) => "Đang đọc…",
+            None => find_tile(id).map_or("", |i| i.about),
+        };
+        kids.push(ellipsis(about, 14.5, 500).color(MUTED).grow());
+    }
+    row(kids).gap(7.0)
+}
+
 fn bit(cx: &Cx, id: WidgetId, i: usize, b: &Bit) -> Node<Action> {
     let theme = cx.theme();
     let key = |what: &str| Key::at(what, format!("{id}/{i}"));
@@ -116,6 +150,10 @@ fn bar(color: Color, w: f32, h: f32, v: f32) -> Node<Action> {
 pub(super) fn card(cx: &Cx, id: WidgetId) -> Vec<Node<Action>> {
     let name = cx.app.cluster_name(id).to_string();
     let mut out = vec![title(&name).pad(0.0, 0.0, 0.0, 12.0)];
+    if id == "tai_xuong" {
+        out.extend(downloads_card(cx));
+        return out;
+    }
     let Some(face) = cx.app.face(id) else {
         out.push(note("Tiện ích này không còn nữa"));
         return out;
@@ -589,5 +627,198 @@ pub(super) fn input(at: &str, hint: &str, w: f32, make: fn(String) -> Action) ->
 }
 
 pub(super) fn has(cx: &Cx, id: WidgetId) -> bool {
+    if id == "tai_xuong" {
+        return cx.app.widgets.downloads.show_on_bar();
+    }
     find(id).is_some() || cx.app.widgets.plugins.iter().any(|p| p.id == id)
+}
+
+// ---- Thẻ Tải xuống ----
+
+fn dl_submit(s: String) -> Action {
+    Action::Widget(WidgetDo::Downloads(DlDo::Submit(s)))
+}
+
+fn dl_type(s: String) -> Action {
+    Action::Widget(WidgetDo::Downloads(DlDo::Type(s)))
+}
+
+fn downloads_card(cx: &Cx) -> Vec<Node<Action>> {
+    let st = &cx.app.widgets.downloads;
+    let accent = cx.theme().accent;
+
+    let input_node = Node::new(Kind::Input {
+        hint: "Dán liên kết http, https, magnet…".into(),
+        style: TextStyle::new(13.5, 500),
+        make: dl_submit,
+        live: Some(Live {
+            value: st.draft.clone(),
+            turn: st.draft_turn,
+            typed: dl_type,
+            nav: |_| None,
+        }),
+        secret: false,
+    })
+    .color(WHITE)
+    .grow()
+    .key(Key::of("dl-link-input"), Motion::Slide);
+    let input_box = row([input_node])
+        .h(Len::Px(36.0))
+        .grow()
+        .pad(11.0, 0.0, 11.0, 0.0)
+        .bg(WHITE.alpha(0.07))
+        .radius(11.0);
+
+    let has_draft = !st.draft.trim().is_empty();
+    let (btn_bg, btn_fg, btn_hover) = if has_draft {
+        (accent, BLACK, WHITE.alpha(0.15))
+    } else {
+        (CHIP, WHITE, CHIP_HOVER)
+    };
+    let start_btn = row([text("Tải", 13.5, 600).color(btn_fg)])
+        .size(54.0, 36.0)
+        .center()
+        .bg(btn_bg)
+        .hover(btn_hover)
+        .radius(11.0)
+        .button("Bắt đầu tải", Action::Widget(WidgetDo::Downloads(DlDo::StartDraft)));
+
+    let mut out = vec![row([input_box, start_btn]).gap(GAP).w(Len::Px(W))];
+
+    if let Some(msg) = &st.notice {
+        out.push(gap(10.0));
+        out.push(wrapped(msg).color(WARN));
+    }
+
+    if st.items.is_empty() {
+        out.push(gap(12.0));
+        out.push(wrapped("Chưa có lượt tải nào. Dán liên kết rồi nhấn Enter để tải."));
+        if st.hyper_running {
+            out.push(gap(6.0));
+            out.push(note("Đã nối với hyperdownload."));
+        }
+        return out;
+    }
+
+    let rows: Vec<Node<Action>> = st.items.iter().map(|item| download_row(cx, item)).collect();
+    out.push(gap(12.0));
+    let list = col(rows)
+        .gap(GAP)
+        .w(Len::Px(W))
+        .max_h(380.0)
+        .scroll()
+        .key(Key::of("dl-list"), Motion::Slide);
+    out.push(list);
+    out
+}
+
+fn dl_icon_btn(ic: &'static str, tip: &str, action: Action) -> Node<Action> {
+    row([icon(ic, 13.0).color(WHITE.alpha(0.85))])
+        .size(28.0, 28.0)
+        .radius(8.0)
+        .hover(CHIP)
+        .center()
+        .button(tip, action)
+        .tip(tip)
+}
+
+fn download_row(cx: &Cx, item: &DlItem) -> Node<Action> {
+    let accent = cx.theme().accent;
+    let id = item.id.clone();
+
+    let mut top = vec![ellipsis(&item.name, 14.0, 600).color(WHITE).grow()];
+    if item.origin == DlOrigin::HyperDownload {
+        top.push(
+            row([text("hyperdownload", 10.5, 600).color(MUTED)])
+                .h(Len::Px(19.0))
+                .pad(6.0, 0.0, 6.0, 0.0)
+                .center()
+                .bg(WHITE.alpha(0.10))
+                .radius(6.0),
+        );
+    }
+
+    match &item.status {
+        DlStatus::Starting | DlStatus::Running => {
+            top.push(dl_icon_btn("f-pause", "Tạm dừng", Action::Widget(WidgetDo::Downloads(DlDo::Pause(id.clone())))));
+            top.push(dl_icon_btn("f-dismiss", "Thôi", Action::Widget(WidgetDo::Downloads(DlDo::Cancel(id)))));
+        }
+        DlStatus::Paused | DlStatus::Failed(_) => {
+            top.push(dl_icon_btn("f-play", "Tiếp tục", Action::Widget(WidgetDo::Downloads(DlDo::Resume(id.clone())))));
+            top.push(dl_icon_btn("f-dismiss", "Thôi", Action::Widget(WidgetDo::Downloads(DlDo::Cancel(id)))));
+        }
+        DlStatus::Done => {
+            top.push(dl_icon_btn("f-open", "Mở", Action::Widget(WidgetDo::Downloads(DlDo::Open(id.clone())))));
+            top.push(dl_icon_btn(
+                "f-folder-open",
+                "Mở thư mục",
+                Action::Widget(WidgetDo::Downloads(DlDo::OpenFolder(id.clone()))),
+            ));
+            top.push(dl_icon_btn("f-dismiss", "Thôi", Action::Widget(WidgetDo::Downloads(DlDo::Cancel(id)))));
+        }
+    }
+
+    let (bar_val, bar_col) = match &item.status {
+        DlStatus::Done => (1.0, OK),
+        DlStatus::Paused => (item.progress().unwrap_or(0.0), WARN),
+        DlStatus::Failed(_) => (item.progress().unwrap_or(0.0), BAD),
+        DlStatus::Starting | DlStatus::Running => (item.progress().unwrap_or(0.0), accent),
+    };
+
+    let bar = shape(
+        Shape::Bar { value: bar_val, color: bar_col, track: WHITE.alpha(0.12) },
+        Len::Fill(1.0),
+        Len::Px(5.0),
+    )
+    .key(Key::at("dl-bar", &item.id), Motion::Value);
+
+    let (detail, detail_col) = match &item.status {
+        DlStatus::Starting => ("Đang kết nối…".into(), MUTED),
+        DlStatus::Running => {
+            let mut parts = Vec::new();
+            if let Some(pct) = item.percent() {
+                parts.push(format!("{pct}%"));
+            }
+            match item.total {
+                Some(t) if t > 0 => parts.push(format!("{} / {}", fmt::bytes(item.done), fmt::bytes(t))),
+                _ => parts.push(fmt::bytes(item.done)),
+            }
+            if item.speed > 0 {
+                parts.push(format_speed(item.speed));
+            }
+            if let Some(eta) = item.eta_secs.filter(|&s| s > 0) {
+                parts.push(format_eta(eta));
+            }
+            (parts.join(" · "), MUTED)
+        }
+        DlStatus::Paused => {
+            let mut parts = vec!["Tạm dừng".into()];
+            if let Some(pct) = item.percent() {
+                parts.push(format!("{pct}%"));
+            }
+            match item.total {
+                Some(t) if t > 0 => parts.push(format!("{} / {}", fmt::bytes(item.done), fmt::bytes(t))),
+                _ => parts.push(fmt::bytes(item.done)),
+            }
+            (parts.join(" · "), WARN)
+        }
+        DlStatus::Done => {
+            let lead = if item.seeding { "Đang chia sẻ" } else { "Đã xong" };
+            let size = item.total.unwrap_or(item.done);
+            (format!("{lead} · {}", fmt::bytes(size)), OK)
+        }
+        DlStatus::Failed(err) => (format!("Lỗi · {err}"), BAD),
+    };
+
+    col([
+        row(top).gap(4.0).align(Align::Center),
+        bar,
+        ellipsis(detail, 12.5, 500).color(detail_col),
+    ])
+    .gap(6.0)
+    .pad(11.0, 9.0, 11.0, 9.0)
+    .bg(TILE2)
+    .radius(13.0)
+    .w(Len::Px(W))
+    .key(Key::at("dl-item", &item.id), Motion::Slide)
 }

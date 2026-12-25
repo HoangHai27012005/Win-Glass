@@ -8,7 +8,7 @@ use crate::config::{Edit, Value};
 use crate::data::{MonitorId, Ms, Tool};
 use crate::msg::{Effect, Menu, Place, Sorted};
 use crate::pill::FEEDBACK_MS;
-use crate::widget::{self, Group, Info, WidgetId, find, intern, zones};
+use crate::widget::{self, Group, Info, WidgetId, find_tile, intern, zones};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tab {
@@ -203,9 +203,15 @@ pub enum Do {
     Part(WidgetId, Part),
     /// Một bước kéo cụm có mã `id`. Mốc có thể là một cụm khác, hoặc [`LEFT_END`], [`RIGHT_END`].
     Sort { id: u64, step: Sorted, bar: bool },
+    /// Thêm một ô vào cuối bảng chính của pill, hoặc bỏ ô đó.
+    Tile(WidgetId, bool),
+    /// Một bước kéo ô có mã `id` trong bảng chính, ở pill thật hay trong Cài đặt.
+    TileSort { id: u64, step: Sorted },
+    /// Mở trang Pill và chọn sẵn ô này.
+    Tiles(Option<WidgetId>),
     /// Chữ trong ô tìm tiện ích.
     Query(String),
-    /// Chọn một cụm trong mô hình của thanh.
+    /// Chọn một cụm trong mô hình của thanh, hoặc một ô ở trang Pill.
     Pick(Option<WidgetId>),
     Edit(Option<Slot>),
     /// Chữ trong ô vừa đổi.
@@ -384,6 +390,14 @@ impl App {
                     s.query = text;
                 }
             }
+            Do::Tile(id, on) => self.put_tile(id, on, fx),
+            Do::TileSort { id, step } => self.sort_tile(id, step, fx),
+            Do::Tiles(id) => {
+                self.settings_do(mon, Do::Open(Tab::Pill), fx);
+                if let Some(s) = &mut self.settings {
+                    s.picked = id;
+                }
+            }
             Do::Pick(id) => {
                 if let Some(s) = &mut self.settings {
                     s.picked = id;
@@ -510,6 +524,7 @@ impl App {
             ("hinh_nen", "thu_muc") => c.hinh_nen.thu_muc.clone(),
             ("chup", "phim") => c.chup.phim.clone(),
             ("chup", "thu_muc") => c.chup.thu_muc.clone(),
+            ("tai_xuong", "thu_muc") => c.tai_xuong.thu_muc.clone(),
             _ => {
                 let id = section.strip_prefix("plugin.").unwrap_or_default();
                 let field = |p: &crate::widget::Plugin| p.fields.iter().find(|f| f.key == *key && !f.secret).map(|f| f.value.clone());
@@ -748,7 +763,7 @@ impl App {
             return "Trạng thái";
         }
         let plugin = || self.widgets.plugins.iter().find(|p| p.id == id).map(|p| p.name.as_str());
-        find(id).map(|i| i.name).or_else(plugin).unwrap_or(id)
+        find_tile(id).map(|i| i.name).or_else(plugin).unwrap_or(id)
     }
 
     /// Các phần chọn được của cụm `id`, và phần nào đang hiện trên thanh. Luôn có ít nhất một phần hiện.

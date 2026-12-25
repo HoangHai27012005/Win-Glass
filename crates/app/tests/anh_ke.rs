@@ -211,6 +211,7 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
         length: 210_000,
         can_prev: true,
         can_next: true,
+        can_seek: true,
     };
     let key = track_key(&media).unwrap();
     let lrc = parse_lrc(

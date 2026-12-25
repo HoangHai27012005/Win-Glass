@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use pilune_core::color::{Color, WHITE};
+use pilune_core::data::GlassBlock;
 use pilune_core::msg::{Nav, Sorted, TrayNav};
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::Foundation::{IPropertyValue, PropertyValue};
@@ -256,17 +257,16 @@ fn ensure_window_classes() -> windows::core::Result<HINSTANCE> {
     Ok(hinstance)
 }
 
-/// Kiểm tra môi trường Windows hiện tại có hỗ trợ kính mờ không:
-/// tắt trong suốt, đang tiết kiệm pin, hoặc chạy qua Remote Desktop thì trả `false`.
-pub fn glass_environment_ok() -> bool {
+/// Thứ đang ngăn Windows hiện kính mờ, `None` là dùng được.
+pub fn glass_block() -> Option<GlassBlock> {
     // SAFETY: `GetSystemMetrics(SM_REMOTESESSION)` không cần con trỏ và an toàn mọi lúc.
     if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
-        return false;
+        return Some(GlassBlock::Remote);
     }
     let mut power = SYSTEM_POWER_STATUS::default();
     // SAFETY: `power` là vùng ghi hợp lệ. `SystemStatusFlag == 1` là đang bật tiết kiệm pin.
     if unsafe { GetSystemPowerStatus(&mut power) }.is_ok() && power.SystemStatusFlag == 1 {
-        return false;
+        return Some(GlassBlock::Saver);
     }
     let mut val = 1u32;
     let mut size = size_of::<u32>() as u32;
@@ -282,7 +282,7 @@ pub fn glass_environment_ok() -> bool {
             Some(&mut size),
         )
     };
-    !(ok.is_ok() && val == 0)
+    (ok.is_ok() && val == 0).then_some(GlassBlock::Transparency)
 }
 
 /// Độ mờ Gaussian Blur cho lớp kính mờ (DIP).
@@ -1950,7 +1950,7 @@ fn escape_down() -> bool {
     unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) < 0 }
 }
 
-/// Món mà chuột đang ở gần nhất theo chiều ngang trong cùng nhóm. `None` khi đó chính là chỗ của món đang kéo.
+/// Món mà chuột đang ở gần nhất trong cùng nhóm. `None` khi đó chính là chỗ của món đang kéo.
 fn sort_near<A>(st: &WinState<A>, id: u64, group: u64, x: f32, y: f32, bounded_x: bool) -> Option<Sorted> {
     let away = st.active_press.as_ref()?.sort.as_ref()?.last == Some(Sorted::Away);
     let marks = st
@@ -1958,12 +1958,25 @@ fn sort_near<A>(st: &WinState<A>, id: u64, group: u64, x: f32, y: f32, bounded_x
         .iter()
         .flat_map(|f| &f.hit.targets)
         .filter_map(|t| t.sort.as_ref().filter(|s| s.group == group).map(|s| (s.id, t.rect)));
-    let off = |r: RectF| (r.x - x).max(x - r.x - r.w).max(0.0);
-    let (near, r) = marks.filter(|m| !away || m.0 != id).min_by(|a, b| off(a.1).total_cmp(&off(b.1)))?;
-    if (r.y - y).max(y - r.y - r.h) > SORT_AWAY || (bounded_x && off(r) > SORT_AWAY) {
+    let marks: Vec<(u64, RectF)> = marks.filter(|m| !away || m.0 != id).collect();
+    nearest(&marks, x, y, bounded_x).filter(|n| !matches!(n, Sorted::Near(near, _) if *near == id))
+}
+
+/// Chỗ gần `(x, y)` nhất trong các món xếp thành một hay nhiều hàng.
+fn nearest(marks: &[(u64, RectF)], x: f32, y: f32, bounded_x: bool) -> Option<Sorted> {
+    let off_x = |r: RectF| (r.x - x).max(x - r.x - r.w).max(0.0);
+    let off_y = |r: RectF| (r.y - y).max(y - r.y - r.h).max(0.0);
+    let same_row = |a: RectF, b: RectF| a.y < b.y + b.h && b.y < a.y + a.h;
+    // Hàng gần nhất trước, rồi mới tới món gần nhất trong hàng đó: một hàng thì chỉ còn xét chiều ngang.
+    let row = marks.iter().min_by(|a, b| off_y(a.1).total_cmp(&off_y(b.1)))?.1;
+    let in_row = || marks.iter().filter(|m| same_row(m.1, row));
+    let &(near, r) = in_row().min_by(|a, b| off_x(a.1).total_cmp(&off_x(b.1)))?;
+    if off_y(r) > SORT_AWAY || (bounded_x && off_x(r) > SORT_AWAY) {
         return Some(Sorted::Away);
     }
-    (near != id).then_some(Sorted::Near(near, x > r.x + r.w * 0.5))
+    // Món chiếm trọn một hàng giữa các hàng khác thì trước hay sau là ở trên hay ở dưới nó.
+    let after = if in_row().count() == 1 && marks.len() > 1 { y > r.y + r.h * 0.5 } else { x > r.x + r.w * 0.5 };
+    Some(Sorted::Near(near, after))
 }
 
 /// Phần cửa sổ mà một khung đang được nhấc lên chiếm, kể cả bóng đổ.
@@ -6061,6 +6074,26 @@ mod tests {
 
         // Bấm phải lên nút con mở menu của cả cụm.
         assert_eq!(win.inner.handle_button_action(20, 15, Gesture::Right), [Input::Do(Row::Menu(2))]);
+    }
+
+    #[test]
+    fn the_nearest_place_in_a_grid_is_found_by_row_then_by_column() {
+        // Hai ô nửa hàng, một ô trọn hàng, rồi hai ô nửa hàng nữa.
+        let r = |x, y, w| RectF { x, y, w, h: 60.0 };
+        let marks =
+            [(1, r(0.0, 0.0, 200.0)), (2, r(210.0, 0.0, 200.0)), (3, r(0.0, 70.0, 410.0)), (4, r(0.0, 140.0, 200.0)), (5, r(210.0, 140.0, 200.0))];
+        let near = |x, y| nearest(&marks, x, y, true);
+        assert_eq!(near(50.0, 30.0), Some(Sorted::Near(1, false)));
+        assert_eq!(near(150.0, 30.0), Some(Sorted::Near(1, true)));
+        assert_eq!(near(400.0, 30.0), Some(Sorted::Near(2, true)));
+        assert_eq!(near(400.0, 80.0), Some(Sorted::Near(3, false)), "nửa trên của ô trọn hàng");
+        assert_eq!(near(20.0, 120.0), Some(Sorted::Near(3, true)), "nửa dưới của ô trọn hàng");
+        assert_eq!(near(230.0, 190.0), Some(Sorted::Near(5, false)));
+        assert_eq!(near(100.0, 260.0), Some(Sorted::Near(4, false)), "vừa ra khỏi lưới thì vẫn là hàng cuối");
+        assert_eq!(near(100.0, 270.0), Some(Sorted::Away));
+        assert_eq!(near(480.0, 100.0), Some(Sorted::Away));
+        assert_eq!(nearest(&marks[..1], 150.0, 10.0, true), Some(Sorted::Near(1, true)));
+        assert_eq!(nearest(&[], 0.0, 0.0, true), None);
     }
 
     #[test]

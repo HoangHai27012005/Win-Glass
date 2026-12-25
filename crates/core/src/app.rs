@@ -22,8 +22,18 @@ use crate::switch::Switch;
 pub const HISTORY: usize = 30;
 
 const HOVER_OPEN_MS: Ms = 250;
+const PEEK_OPEN_MS: Ms = 800;
+/// Chạm mép lâu chừng này thì thanh tự ẩn mới hiện, để lướt qua mép không làm nó bật ra.
+const BAR_SHOW_MS: Ms = 200;
+/// Rời thanh tự ẩn chừng này thì nó trượt đi.
+const BAR_HIDE_MS: Ms = 700;
+/// Vừa đổi cài đặt của thanh thì cho thấy chừng này.
+const BAR_LOOK_MS: Ms = 2_500;
 const COPY_FAILED: &str = "Chưa chép được, bấm lại";
 const HOVER_CLOSE_MS: Ms = 500;
+/// Kéo thanh tua thì chờ tay dừng chừng này rồi mới báo app nhạc, để nhạc không giật theo từng điểm ảnh.
+const SEEK_DELAY_MS: Ms = 150;
+const SEEK_HOLD_MS: Ms = 300;
 const IDLE_QUOTA_MS: Ms = 30 * 60 * 1000;
 const CLEAN_DONE_MS: Ms = 1_800;
 const TRAY_KILL_CONFIRM_MS: Ms = 3_000;
@@ -90,6 +100,20 @@ impl Pill {
                 | Pill::DownloadDone(_)
                 | Pill::SnapCopied(_)
         )
+    }
+
+    /// Đổi khi pill hiện một thứ khác. Câu hát, giây đang chạy và phần trăm tải là cùng một thứ.
+    fn topic(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        std::mem::discriminant(self).hash(&mut h);
+        match self {
+            Pill::Media(m) => (&m.title, &m.artist).hash(&mut h),
+            Pill::Calendar(ev) => ev.title.hash(&mut h),
+            Pill::Timer(t) => t.ends_at.hash(&mut h),
+            _ => {}
+        }
+        h.finish()
     }
 }
 
@@ -180,8 +204,8 @@ pub struct App {
     pub themes: Vec<Theme>,
     pub fullscreen: Vec<bool>,
     pub reduced_motion: bool,
-    /// Môi trường Windows hiện tại cho phép hiệu ứng kính mờ (trong suốt bật, không tiết kiệm pin, không RDP).
-    pub glass_allowed: bool,
+    /// Thứ đang ngăn Windows hiện kính mờ.
+    pub glass_block: Option<crate::data::GlassBlock>,
     pub away: bool,
     /// Không đụng tới chuột và bàn phím quá 2 phút.
     pub idle: bool,
@@ -214,6 +238,8 @@ pub struct App {
     pub tray_hidden: Vec<TrayIcon>,
     /// Ô đang chọn bằng bàn phím (`Win+B`) trong bảng biểu tượng khay.
     pub tray_picked: Option<usize>,
+    /// Icon khay đang nằm dưới chuột, để thẻ khay ghi thông tin của nó.
+    pub tray_over: Option<TrayId>,
     /// Biểu tượng khay đang chờ bấm lần hai trong 3 giây để tắt hẳn.
     pub tray_kill_confirm: Option<TrayId>,
     pub media: Option<Media>,
@@ -255,6 +281,14 @@ pub struct App {
     pub sorting: Option<crate::settings::Sorting>,
     /// Icon app đang được kéo đổi chỗ trên thanh.
     pub app_sorting: Option<AppSorting>,
+    /// Ô của bảng chính đang được kéo đổi chỗ.
+    pub tile_sorting: Option<crate::tiles::TileSorting>,
+    /// Chuột đang ở trên thanh tua, nên hiện núm kéo.
+    pub seek_near: bool,
+    /// Pill nằm riêng ở mép kia đang thu vào mép, chỉ còn một vạch nhỏ.
+    pub tucked: bool,
+    /// Màn hình mà thanh tự ẩn đang hiện, xem [`App::sync_bar`].
+    pub bar_up: Option<MonitorId>,
     /// Icon riêng đã nạp theo mã app.
     pub custom_icons: HashMap<String, Pic>,
     /// Các cửa sổ đang treo của app mở menu chuột phải.
@@ -294,6 +328,18 @@ pub(crate) struct State {
     pill_hovered: Option<MonitorId>,
     hover_open: Option<(MonitorId, Ms)>,
     hover_close: Option<Ms>,
+    /// Đang kéo thanh tua: lúc này thì gửi chỗ mới cho app nhạc.
+    seek_send: Option<Ms>,
+    /// Trước lúc này thì số của app nhạc có thể còn là chỗ cũ.
+    seek_hold: Ms,
+    /// Lúc pill thu vào mép, và thứ nó hiện lần cuối, xem [`App::sync_tuck`].
+    tuck_at: Option<Ms>,
+    /// Chuột đang ở thanh hoặc mép của nó. Pill có số riêng là `pill_hovered`.
+    bar_near: Option<MonitorId>,
+    /// Lúc thanh tự ẩn hiện ra, và lúc nó trượt đi.
+    bar_show: Option<Ms>,
+    bar_hide: Option<Ms>,
+    topic: Option<(u64, bool, crate::config::Shape)>,
     raw_themes: Vec<Theme>,
     raw_apps: Vec<AppEntry>,
     known_apps: HashMap<String, (String, Option<Pic>)>,
@@ -328,7 +374,7 @@ impl App {
             themes: Vec::new(),
             fullscreen: Vec::new(),
             reduced_motion: false,
-            glass_allowed: true,
+            glass_block: None,
             away: false,
             idle: false,
             unsaved: false,
@@ -350,6 +396,7 @@ impl App {
             tray_pinned: Vec::new(),
             tray_hidden: Vec::new(),
             tray_picked: None,
+            tray_over: None,
             tray_kill_confirm: None,
             media: None,
             agents: None,
@@ -379,6 +426,10 @@ impl App {
             settings: None,
             sorting: None,
             app_sorting: None,
+            tile_sorting: None,
+            seek_near: false,
+            tucked: false,
+            bar_up: None,
             custom_icons: HashMap::new(),
             menu_hung: Vec::new(),
             menu_no_kill: false,
@@ -394,6 +445,13 @@ impl App {
                 pill_hovered: None,
                 hover_open: None,
                 hover_close: None,
+                seek_send: None,
+                seek_hold: 0,
+                tuck_at: None,
+                bar_near: None,
+                bar_show: None,
+                bar_hide: None,
+                topic: None,
                 raw_themes: vec![],
                 raw_apps: Vec::new(),
                 known_apps: HashMap::new(),
@@ -497,6 +555,8 @@ impl App {
         self.widgets_after(&mut fx);
         self.sync_lyrics(&mut fx);
         self.sync_pill(now);
+        self.sync_bar(now);
+        self.sync_tuck(now);
 
         let next = self.next_wake(now);
         if next != self.state.last_wake {
@@ -513,7 +573,7 @@ impl App {
 
     /// Đang bật kính mờ và môi trường Windows hỗ trợ.
     pub fn glass(&self) -> bool {
-        self.config.giao_dien.kinh && self.glass_allowed
+        self.config.giao_dien.kinh && self.glass_block.is_none()
     }
 
     fn any_fullscreen(&self) -> bool {
@@ -529,10 +589,31 @@ impl App {
         matches!(self.open, Some(Open { place: Place::Panel(_), .. }))
     }
 
+    /// Gộp lượt đang tải từ trình duyệt (Việc 5) và tiện ích Tải xuống để dùng chung một pill.
+    fn all_active_downloads(&self) -> Vec<ActiveDownload> {
+        let mut out = self.downloads.clone();
+        out.extend(self.widgets.downloads.active_for_pill());
+        out
+    }
+
+    fn has_active_downloads(&self) -> bool {
+        !self.downloads.is_empty() || self.widgets.downloads.has_active()
+    }
+
     fn sync_pill(&mut self, now: Ms) {
         self.state.pill.tick(now, self.is_focus());
         if self.panel_open() {
             self.state.pill.clear_volume();
+        }
+        let active_dl = if self.config.pill.tai_file {
+            self.all_active_downloads()
+        } else {
+            Vec::new()
+        };
+        if active_dl.is_empty() {
+            self.state.download_since = None;
+        } else if self.state.download_since.is_none() {
+            self.state.download_since = Some(now);
         }
         self.pill = if self.shelf_drag {
             Pill::DropFile
@@ -540,8 +621,8 @@ impl App {
             let dl = self
                 .state
                 .download_since
-                .filter(|_| self.config.pill.tai_file && !self.downloads.is_empty())
-                .map(|at| (self.downloads.as_slice(), at));
+                .filter(|_| !active_dl.is_empty())
+                .map(|at| (active_dl.as_slice(), at));
             self.state.pill.resolve(
                 now,
                 self.saved.timer.as_ref(),
@@ -552,6 +633,72 @@ impl App {
         };
         if self.pill.is_news() || self.shelf_drag {
             self.state.hover_open = None;
+        }
+    }
+
+    /// Thanh tự ẩn hiện ra khi chuột chạm mép hoặc khi có thứ đang mở từ nó, rời đi một lúc thì trượt khỏi màn hình.
+    fn sync_bar(&mut self, now: Ms) {
+        if !self.config.thanh.tu_an {
+            (self.bar_up, self.state.bar_near) = (None, None);
+            (self.state.bar_show, self.state.bar_hide) = (None, None);
+            return;
+        }
+        let apart = self.config.pill_apart();
+        let of_bar = |o: &&Open| !apart || !matches!(o.place, Place::Panel(_) | Place::Menu(Menu::Pill));
+        let near = self.state.bar_near.or(self.state.pill_hovered.filter(|_| !apart));
+        let held = (self.open.as_ref().filter(of_bar).map(|o| o.monitor))
+            .or(self.sorting.as_ref().and_then(|s| s.bar))
+            .or(self.app_sorting.as_ref().map(|s| s.monitor))
+            .or(near.filter(|&mon| self.bar_up == Some(mon)));
+        let State { bar_show, bar_hide, .. } = &mut self.state;
+        if near.is_none() {
+            *bar_show = None;
+        }
+        if held.is_some() {
+            (self.bar_up, *bar_show, *bar_hide) = (held, None, None);
+        } else if near.is_some() && now >= *bar_show.get_or_insert(now.saturating_add(BAR_SHOW_MS)) {
+            (self.bar_up, *bar_show, *bar_hide) = (near, None, None);
+        } else if self.bar_up.is_some() && now >= *bar_hide.get_or_insert(now.saturating_add(BAR_HIDE_MS)) {
+            (self.bar_up, *bar_hide) = (None, None);
+        }
+    }
+
+    /// Thanh đang trượt khỏi màn hình này.
+    pub fn bar_tucked(&self, mon: MonitorId) -> bool {
+        // Trên app toàn màn hình thì chế độ chạm mép đã lo việc ẩn hiện.
+        let covered = self.fullscreen.get(mon).copied().unwrap_or(false);
+        self.config.thanh.tu_an && self.bar_up != Some(mon) && !covered
+    }
+
+    /// Pill đang thu lại còn một vạch trên màn hình này. Nằm giữa thanh thì thanh hiện là nó hiện theo.
+    pub fn pill_tucked(&self, mon: MonitorId) -> bool {
+        self.tucked && (self.config.pill_apart() || self.bar_tucked(mon))
+    }
+
+    /// Pill tự ẩn thì hiện khi có thứ mới, khi đang được dùng, rồi tự thu vào mép cho khỏi che app.
+    fn sync_tuck(&mut self, now: Ms) {
+        let pill = &self.config.pill;
+        if !self.config.pill_hides() {
+            (self.tucked, self.state.tuck_at, self.state.topic) = (false, None, None);
+            return;
+        }
+        let wait = Ms::from(pill.an_sau.clamp(2, 60)) * 1_000;
+        let used = matches!(self.pill, Pill::Volume(_) | Pill::Said(_) | Pill::DropFile)
+            || self.pill.is_news()
+            || self.state.pill_hovered.is_some()
+            || matches!(self.open, Some(Open { place: Place::Panel(_) | Place::Menu(Menu::Pill), .. }))
+            || (pill.giu_nhac && self.media.as_ref().is_some_and(|m| m.playing));
+        // Đổi dáng cũng hiện ra, để người dùng thấy dáng vừa chọn.
+        let topic = Some((self.pill.topic(), self.waiting, pill.dang));
+        let fresh = std::mem::replace(&mut self.state.topic, topic) != topic;
+        if used {
+            (self.tucked, self.state.tuck_at) = (false, None);
+        } else if fresh || (!self.tucked && self.state.tuck_at.is_none()) {
+            // Nằm giữa thanh mà vừa được dùng xong thì đi cùng lúc với thanh.
+            let wait = if fresh || self.config.pill_apart() { wait } else { BAR_HIDE_MS };
+            (self.tucked, self.state.tuck_at) = (false, Some(now.saturating_add(wait)));
+        } else if self.state.tuck_at.is_some_and(|at| now >= at) {
+            (self.tucked, self.state.tuck_at) = (true, None);
         }
     }
 
@@ -615,6 +762,15 @@ impl App {
             self.state.hover_close = None;
             if matches!(self.open, Some(Open { place: Place::Panel(_), held: false, .. })) {
                 self.set_open(None, fx);
+            }
+        }
+
+        if self.state.seek_send.is_some_and(|at| now >= at) {
+            self.state.seek_send = None;
+            if let Some(m) = &mut self.media {
+                m.at = now;
+                self.state.seek_hold = now.saturating_add(SEEK_HOLD_MS);
+                fx.push(Effect::Seek(m.position));
             }
         }
 
@@ -701,6 +857,10 @@ impl App {
         if let Some(at) = self.state.hover_close {
             consider(at);
         }
+        let State { seek_send, tuck_at, bar_show, bar_hide, .. } = self.state;
+        for at in [seek_send, tuck_at, bar_show, bar_hide].into_iter().flatten() {
+            consider(at);
+        }
         for at in [
             self.dock_wake(),
             self.start_wake(),
@@ -776,6 +936,7 @@ impl App {
             }
             if self.config.nhac.loi
                 && !self.pill_hidden()
+                && !(0..self.monitors.len().max(1)).all(|mon| self.pill_tucked(mon))
                 && matches!(self.pill, Pill::Media(_))
                 && let Some(m) = &self.media
                 && let Some(at) = self.lyrics.next_wake(m, now)
@@ -783,7 +944,7 @@ impl App {
                 consider(at);
             }
             if self.config.pill.tai_file
-                && !self.downloads.is_empty()
+                && self.has_active_downloads()
                 && let Some(since) = self.state.download_since
                 && self.media.as_ref().is_some_and(|m| m.playing)
             {
@@ -848,6 +1009,11 @@ impl App {
     fn on_config(&mut self, now: Ms, cfg: Config) {
         let motion_changed = cfg.giao_dien.chuyen_dong != self.config.giao_dien.chuyen_dong
             || cfg.giao_dien.toc_do != self.config.giao_dien.toc_do;
+        if cfg.thanh != self.config.thanh || cfg.pill.dang != self.config.pill.dang {
+            // Thanh đang ẩn mà đổi cài đặt của nó thì hiện ra cho thấy.
+            self.bar_up = Some(self.settings.as_ref().map_or(0, |s| s.monitor));
+            self.state.bar_hide = Some(now.saturating_add(BAR_LOOK_MS));
+        }
         self.config = cfg;
         if motion_changed {
             self.trigger_motion_preview(now);
@@ -902,6 +1068,9 @@ impl App {
         if self.state.hover_open.is_some_and(|(m, _)| m >= count) {
             self.state.hover_open = None;
         }
+        if self.state.bar_near.is_some_and(|m| m >= count) {
+            self.state.bar_near = None;
+        }
     }
 
     fn set_fullscreen(&mut self, mon: MonitorId, on: bool, fx: &mut Vec<Effect>) {
@@ -909,6 +1078,12 @@ impl App {
             self.fullscreen.resize(mon + 1, false);
         }
         self.fullscreen[mon] = on;
+        // Cửa sổ thanh bị giấu đi thì không còn báo chuột rời.
+        for near in [&mut self.state.bar_near, &mut self.state.pill_hovered] {
+            if on && *near == Some(mon) {
+                *near = None;
+            }
+        }
         if on && self.open.as_ref().is_some_and(|o| o.monitor == mon) {
             self.set_open(None, fx);
         }
@@ -1107,9 +1282,7 @@ impl App {
                     self.set_open(None, fx);
                 }
             }
-            Event::Media(m) => {
-                self.media = m;
-            }
+            Event::Media(m) => self.on_media(now, m),
             Event::Agents(opt) => {
                 self.on_agents(now, opt, fx);
                 self.awake_check(fx);
@@ -1153,6 +1326,32 @@ impl App {
         }
     }
 
+    /// Đang kéo thanh tua, chưa gửi chỗ mới cho app nhạc.
+    pub fn seeking(&self) -> bool {
+        self.state.seek_send.is_some()
+    }
+
+    fn on_media(&mut self, now: Ms, mut media: Option<Media>) {
+        let same = matches!((&media, &self.media), (Some(a), Some(b)) if a.title == b.title && a.artist == b.artist);
+        if !same {
+            self.state.seek_send = None;
+        } else if (self.seeking() || now < self.state.seek_hold)
+            && let (Some(new), Some(old)) = (&mut media, &self.media)
+        {
+            // App nhạc còn báo chỗ cũ, lấy theo thì thanh nhảy lùi rồi mới nhảy tới.
+            let ran = if old.playing { now.saturating_sub(old.at) } else { 0 };
+            (new.position, new.at) = (old.position.saturating_add(ran).min(old.length), now);
+        }
+        self.media = media;
+    }
+
+    /// Giữ bảng mở trong lúc kéo một ô. Thôi giữ khi chuột đã ở ngoài thì bảng đóng như khi rời pill.
+    pub(crate) fn keep_panel(&mut self, keep: bool) {
+        let away = self.state.pill_hovered.is_none()
+            && matches!(self.open, Some(Open { place: Place::Panel(_), held: false, .. }));
+        self.state.hover_close = (!keep && away).then(|| self.now.saturating_add(HOVER_CLOSE_MS));
+    }
+
     pub(crate) fn on_action(&mut self, now: Ms, mon: MonitorId, action: Action, fx: &mut Vec<Effect>) {
         match action {
             Action::PillEnter => {
@@ -1168,7 +1367,9 @@ impl App {
                 }
                 // Đang giữ mở thẻ, menu hay bảng thì lướt qua pill không được đóng mất nó.
                 if self.config.pill.mo_bang == OpenBy::ReChuot && !self.open.as_ref().is_some_and(|o| o.held) {
-                    self.state.hover_open = Some((mon, now.saturating_add(HOVER_OPEN_MS)));
+                    // Chạm mép để gọi pill ra thì chỉ hiện pill, ở lại lâu hơn mới bung bảng.
+                    let wait = if self.pill_tucked(mon) { PEEK_OPEN_MS } else { HOVER_OPEN_MS };
+                    self.state.hover_open = Some((mon, now.saturating_add(wait)));
                 }
             }
             Action::PillLeave => {
@@ -1177,10 +1378,20 @@ impl App {
                 }
                 self.state.hover_open = None;
                 self.state.pill.resume_active(now);
-                if matches!(self.open, Some(Open { monitor: m, place: Place::Panel(_), held: false }) if m == mon) {
+                // Kéo một ô ra ngoài để bỏ thì bảng vẫn phải mở tới lúc thả tay.
+                if self.tile_sorting.is_none()
+                    && matches!(self.open, Some(Open { monitor: m, place: Place::Panel(_), held: false }) if m == mon)
+                {
                     self.state.hover_close = Some(now.saturating_add(HOVER_CLOSE_MS));
                 }
             }
+            Action::BarNear(true) => self.state.bar_near = Some(mon),
+            Action::BarNear(false) => {
+                if self.state.bar_near == Some(mon) {
+                    self.state.bar_near = None;
+                }
+            }
+            Action::BarShow => (self.state.bar_near, self.bar_up) = (Some(mon), Some(mon)),
             Action::PillClick => {
                 self.state.hover_open = None;
                 self.state.hover_close = None;
@@ -1220,6 +1431,14 @@ impl App {
                 }
                 if !self.panel_open() && matches!(self.pill, Pill::Calendar(_)) {
                     let place = Place::Card(Card::Widget(crate::widget::intern("lich")));
+                    self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
+                    return;
+                }
+                if !self.panel_open()
+                    && matches!(self.pill, Pill::Download(_))
+                    && self.widgets.downloads.has_active()
+                {
+                    let place = Place::Card(Card::Widget(crate::widget::intern("tai_xuong")));
                     self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
                     return;
                 }
@@ -1555,6 +1774,11 @@ impl App {
                 }
             }
             Action::TrayClick(id, click, rect) => {
+                match click {
+                    TrayClick::HoverIn => self.tray_over = Some(id),
+                    TrayClick::HoverOut if self.tray_over == Some(id) => self.tray_over = None,
+                    _ => {}
+                }
                 fx.push(Effect::TrayClick(id, click, rect));
             }
             Action::TrayNav(nav) => self.on_tray_nav(nav, fx),
@@ -1565,6 +1789,18 @@ impl App {
             Action::Media(key) => {
                 fx.push(Effect::Media(key));
             }
+            Action::Seek(to) => {
+                if let Some(m) = self.media.as_mut().filter(|m| m.can_seek && m.length > 0) {
+                    m.position = m.length * Ms::from(to.min(1_000)) / 1_000;
+                    m.at = now;
+                    self.state.seek_send = Some(now.saturating_add(SEEK_DELAY_MS));
+                    // Kéo lố ra ngoài bảng thì bảng vẫn mở chừng nào còn đang kéo.
+                    if let Some(at) = &mut self.state.hover_close {
+                        *at = now.saturating_add(HOVER_CLOSE_MS);
+                    }
+                }
+            }
+            Action::SeekNear(near) => self.seek_near = near,
             Action::AgentClick(id) => {
                 self.set_open(None, fx);
                 fx.push(Effect::OpenAgent(id));
@@ -1761,7 +1997,7 @@ impl App {
 
         self.dock_forget();
         if !matches!(next, Some(Open { place: Place::Card(Card::Tray), .. })) {
-            self.tray_picked = None;
+            (self.tray_picked, self.tray_over) = (None, None);
         }
         if !matches!(next, Some(Open { place: Place::Menu(Menu::Tray(_)), .. })) {
             self.tray_kill_confirm = None;
@@ -2542,6 +2778,7 @@ mod tests {
             length: 120_000,
             can_prev: true,
             can_next: true,
+            can_seek: true,
         }
     }
 
@@ -2702,6 +2939,174 @@ mod tests {
         // Bấm thì vẫn mở bảng chính.
         app.on(500, Msg::Do(0, Action::PillClick));
         assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Panel(Page::Home)));
+    }
+
+    #[test]
+    fn dragging_the_seek_bar_moves_at_once_and_tells_the_player_when_the_hand_rests() {
+        let mut app = mk_app();
+        app.on(0, Msg::Event(Event::Media(Some(mk_media(true)))));
+        let seeks = |fx: &[Effect]| fx.iter().filter_map(|e| match e { Effect::Seek(at) => Some(*at), _ => None }).collect::<Vec<_>>();
+        assert_eq!(seeks(&app.on(1_000, Msg::Do(0, Action::Seek(250)))), [0; 0]);
+        assert_eq!(app.media.as_ref().unwrap().position, 30_000);
+        assert_eq!(seeks(&app.on(1_100, Msg::Do(0, Action::Seek(500)))), [0; 0], "còn đang kéo thì chưa gửi");
+        // App nhạc báo số cũ giữa lúc kéo: thanh không nhảy lùi.
+        app.on(1_150, Msg::Event(Event::Media(Some(Media { position: 1_150, at: 1_150, ..mk_media(true) }))));
+        assert_eq!(app.media.as_ref().unwrap().position, 60_050);
+        assert!(app.seeking());
+        assert_eq!(seeks(&app.on(1_250, Msg::Event(Event::Wake))), [60_050]);
+        assert!(!app.seeking());
+        app.on(1_300, Msg::Event(Event::Media(Some(Media { position: 1_300, at: 1_300, ..mk_media(true) }))));
+        assert_eq!(app.media.as_ref().unwrap().position, 60_100);
+        // Hết lúc chờ thì tin app nhạc.
+        app.on(3_000, Msg::Event(Event::Media(Some(Media { position: 58_000, at: 3_000, ..mk_media(true) }))));
+        assert_eq!(app.media.as_ref().unwrap().position, 58_000);
+
+        // Đổi bài giữa lúc kéo thì thôi, app không cho tua thì không làm gì.
+        app.on(4_000, Msg::Do(0, Action::Seek(900)));
+        app.on(4_050, Msg::Event(Event::Media(Some(Media { title: "Bài khác".into(), ..mk_media(true) }))));
+        assert_eq!(seeks(&app.on(4_500, Msg::Event(Event::Wake))), [0; 0]);
+        app.on(5_000, Msg::Event(Event::Media(Some(Media { can_seek: false, ..mk_media(true) }))));
+        app.on(5_100, Msg::Do(0, Action::Seek(900)));
+        assert!(!app.seeking());
+    }
+
+    #[test]
+    fn a_pill_on_its_own_edge_shows_up_for_something_new_and_tucks_itself_away() {
+        use crate::config::{Edge, PillEdge};
+        let mut app = mk_app();
+        app.config.thanh.vi_tri = Edge::Duoi;
+        app.config.pill.mep = PillEdge::Tren;
+        let wake = Msg::Event(Event::Wake);
+        let fx = app.on(0, wake.clone());
+        assert!(!app.tucked && wakes(&fx).contains(&Some(5_000)));
+        app.on(4_999, wake.clone());
+        assert!(!app.tucked);
+        app.on(5_000, wake.clone());
+        assert!(app.tucked, "hết 5 giây thì thu vào mép");
+
+        // Đang phát nhạc thì ở lại tới khi nhạc dừng.
+        app.on(5_100, Msg::Event(Event::Media(Some(mk_media(true)))));
+        app.on(5_900, wake.clone());
+        assert!(!app.tucked && app.state.tuck_at.is_none());
+        app.on(5_950, Msg::Event(Event::Media(None)));
+        assert!(!app.tucked);
+        app.on(10_950, wake.clone());
+        assert!(app.tucked, "nhạc dừng thì thu vào như thường");
+
+        // Tắt trong Cài đặt: bài mới thì hiện ra, cùng bài mà app nhạc báo lại vị trí thì thôi.
+        app.config.pill.giu_nhac = false;
+        app.on(11_000, Msg::Event(Event::Media(Some(mk_media(true)))));
+        assert!(!app.tucked);
+        app.on(16_000, wake.clone());
+        assert!(app.tucked);
+        app.on(17_000, Msg::Event(Event::Media(Some(Media { position: 40_000, at: 17_000, ..mk_media(true) }))));
+        assert!(app.tucked);
+
+        // Tin đang hiện thì ở lại, hết tin rồi mới đếm.
+        app.on(20_000, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Chào bạn"))));
+        assert!(!app.tucked);
+        app.on(25_500, wake.clone());
+        assert!(!app.tucked, "tin còn trên pill");
+        app.on(26_000, wake.clone());
+        app.on(31_000, wake.clone());
+        assert!(app.tucked);
+
+        // Chạm mép: hiện pill ngay, ở lại lâu hơn mới bung bảng, rời đi thì lại thu vào.
+        app.on(40_000, Msg::Do(0, Action::PillEnter));
+        assert!(!app.tucked);
+        app.on(40_300, wake.clone());
+        assert_eq!(app.open, None, "vừa chạm mép thì chưa bung bảng");
+        app.on(40_400, Msg::Do(0, Action::PillLeave));
+        app.on(45_399, wake.clone());
+        assert!(!app.tucked);
+        app.on(45_400, wake.clone());
+        assert!(app.tucked);
+
+        // Đổi dáng thì hiện ra cho thấy.
+        app.config.pill.dang = crate::config::Shape::Notch;
+        app.on(46_000, wake.clone());
+        assert!(!app.tucked);
+
+        // Có chỗ riêng, hoặc về nằm giữa thanh, thì luôn hiện.
+        app.config.pill.chua_cho = true;
+        app.on(50_000, wake.clone());
+        app.on(70_000, wake.clone());
+        assert!(!app.tucked);
+        app.config.pill.chua_cho = false;
+        app.config.pill.mep = PillEdge::TheoThanh;
+        app.on(90_000, wake.clone());
+        app.on(99_000, wake);
+        assert!(!app.tucked);
+    }
+
+    #[test]
+    fn an_auto_hiding_bar_comes_out_at_the_edge_and_slides_away_after_use() {
+        let mut app = mk_app();
+        app.config.thanh.tu_an = true;
+        app.config.pill.mo_bang = OpenBy::Bam;
+        let wake = Msg::Event(Event::Wake);
+        app.on(0, wake.clone());
+        assert!(app.bar_tucked(0) && app.bar_tucked(1));
+        assert!(!app.pill_tucked(0), "pill hiện lúc đầu rồi mới thu vào");
+        app.on(5_000, wake.clone());
+        assert!(app.pill_tucked(0));
+
+        // Lướt qua mép thì thanh không bật ra, dừng lại ở mép mới hiện, và chỉ trên màn hình đó.
+        let fx = app.on(6_000, Msg::Do(0, Action::BarNear(true)));
+        assert!(wakes(&fx).contains(&Some(6_200)));
+        app.on(6_100, Msg::Do(0, Action::BarNear(false)));
+        app.on(6_300, wake.clone());
+        assert!(app.bar_tucked(0));
+        app.on(7_000, Msg::Do(0, Action::BarNear(true)));
+        app.on(7_200, wake.clone());
+        assert!(!app.bar_tucked(0) && app.bar_tucked(1));
+        assert!(!app.pill_tucked(0) && app.pill_tucked(1), "pill nằm giữa thanh thì hiện cùng thanh");
+
+        // Sang pill: tin vào pill tới trước tin rời thanh, thanh vẫn ở lại.
+        app.on(8_000, Msg::Do(0, Action::PillEnter));
+        app.on(8_001, Msg::Do(0, Action::BarNear(false)));
+        app.on(9_500, wake.clone());
+        assert!(!app.bar_tucked(0));
+        let fx = app.on(10_000, Msg::Do(0, Action::PillLeave));
+        assert!(wakes(&fx).contains(&Some(10_700)));
+        app.on(10_699, wake.clone());
+        assert!(!app.bar_tucked(0) && !app.pill_tucked(0));
+        app.on(10_700, wake.clone());
+        assert!(app.bar_tucked(0) && app.pill_tucked(0), "thanh và pill đi cùng lúc");
+
+        // Mở thẻ bằng phím: thanh hiện ngay và ở lại tới khi đóng.
+        app.on(20_000, Msg::Do(1, Action::Open(Place::Card(Card::Quota))));
+        assert!(!app.bar_tucked(1) && app.bar_tucked(0));
+        app.on(29_000, wake.clone());
+        assert!(!app.bar_tucked(1));
+        app.on(30_000, Msg::Do(1, Action::Dismiss));
+        app.on(30_700, wake.clone());
+        assert!(app.bar_tucked(1));
+
+        // Đang phát nhạc thì pill ở lại dù thanh đã đi.
+        app.on(40_000, Msg::Event(Event::Media(Some(mk_media(true)))));
+        app.on(60_000, wake.clone());
+        assert!(app.bar_tucked(0) && !app.pill_tucked(0));
+
+        // Bấm vào mép thì khỏi chờ. App toàn màn hình thì không còn nhớ chuột đang ở đó.
+        app.on(61_000, Msg::Do(0, Action::BarShow));
+        assert!(!app.bar_tucked(0));
+        app.on(62_000, Msg::Event(Event::Fullscreen(0, true)));
+        app.on(63_000, wake.clone());
+        app.on(64_000, Msg::Event(Event::Fullscreen(0, false)));
+        assert!(app.bar_tucked(0));
+
+        // Đổi cài đặt của thanh thì thanh hiện ra cho thấy. Tắt tự ẩn thì luôn hiện.
+        let mut cfg = app.config.clone();
+        cfg.thanh.vi_tri = crate::config::Edge::Duoi;
+        app.on(70_000, Msg::Event(Event::Config(Box::new(cfg.clone()))));
+        assert!(!app.bar_tucked(0));
+        app.on(72_500, wake.clone());
+        assert!(app.bar_tucked(0));
+        cfg.thanh.tu_an = false;
+        app.on(80_000, Msg::Event(Event::Config(Box::new(cfg))));
+        app.on(90_000, wake);
+        assert!(!app.bar_tucked(0) && !app.pill_tucked(0) && app.bar_up.is_none());
     }
 
     #[test]
@@ -3984,10 +4389,16 @@ mod tests {
         let fx = app.on(110, Msg::Do(1, Action::TrayNav(TrayNav::Menu)));
         assert!(fx.contains(&Effect::TrayClick(7, TrayClick::Right, zero)));
 
+        // Trỏ sang icon khác: tin vào icon mới có thể tới trước tin rời icon cũ.
+        app.on(111, Msg::Do(1, Action::TrayClick(3, TrayClick::HoverIn, zero)));
+        app.on(112, Msg::Do(1, Action::TrayClick(4, TrayClick::HoverIn, zero)));
+        app.on(113, Msg::Do(1, Action::TrayClick(3, TrayClick::HoverOut, zero)));
+        assert_eq!(app.tray_over, Some(4));
+
         // Esc đóng bảng và bỏ chọn.
         app.on(120, Msg::Do(1, Action::Back));
         assert_eq!(app.open, None);
-        assert_eq!(app.tray_picked, None);
+        assert_eq!((app.tray_picked, app.tray_over), (None, None));
     }
 
     #[test]

@@ -6,6 +6,17 @@ use serde::{Deserialize, Serialize};
 
 /// Mốc tăng dần tính bằng mili giây (`GetTickCount64`). Chỉ dùng để tính khoảng thời gian.
 pub type Ms = u64;
+
+/// Vì sao Windows chưa cho hiện kính mờ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlassBlock {
+    /// "Transparency effects" trong Cài đặt của Windows đang tắt.
+    Transparency,
+    /// Đang bật tiết kiệm pin.
+    Saver,
+    /// Đang điều khiển máy qua Remote Desktop.
+    Remote,
+}
 /// Giây Unix.
 pub type Unix = i64;
 /// Vị trí màn hình trong danh sách hiện tại. 0 là màn chính.
@@ -215,6 +226,8 @@ pub struct Media {
     pub length: Ms,
     pub can_prev: bool,
     pub can_next: bool,
+    /// App nhạc cho nhảy tới chỗ khác trong bài.
+    pub can_seek: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

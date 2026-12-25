@@ -20,12 +20,15 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 const COALESCE: Duration = Duration::from_millis(150);
 /// Sai lệch vị trí tối thiểu để phát lại `Event::Media` khi nhạc đang phát.
 const POSITION_DRIFT_MS: Ms = 1_500;
+/// App nhạc cần chừng này để nhảy tới chỗ vừa tua rồi mới báo số mới.
+const SETTLE_MS: Ms = 1_000;
 /// Giới hạn dung lượng ảnh bìa tải vào RAM để tránh app gửi luồng quá lớn.
 const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
 
 enum Cmd {
     Signal(Signal),
     Press(MediaKey),
+    Seek(Ms),
     Stop,
 }
 
@@ -54,6 +57,11 @@ impl MediaSource {
 
     pub fn press(&self, k: MediaKey) {
         let _ = self.tx.send(Cmd::Press(k));
+    }
+
+    /// Nhảy tới `at` mili giây tính từ đầu bài.
+    pub fn seek(&self, at: Ms) {
+        let _ = self.tx.send(Cmd::Seek(at));
     }
 }
 
@@ -248,6 +256,13 @@ fn run(
                     }
                     continue;
                 }
+                Cmd::Seek(at) => {
+                    if let Some(b) = &bound {
+                        let start = b.session.GetTimelineProperties().and_then(|t| t.StartTime()).map_or(0, |t| t.duration);
+                        let _ = b.session.TryChangePlaybackPositionAsync(start + at as i64 * 10_000);
+                        state.seeked(at, now_tick_ms());
+                    }
+                }
                 Cmd::Signal(sig) => {
                     match sig {
                         Signal::Session => {
@@ -275,6 +290,12 @@ fn run(
                 &emit,
                 decode,
             );
+        }
+        // Hết lúc chờ app nhạc nhảy chỗ thì đọc lại một lần: nó từ chối thì thanh phải về đúng chỗ thật.
+        match state.settling(now_tick_ms()) {
+            Some(0) => state.settle = None,
+            Some(left) => coal.at(Instant::now() + Duration::from_millis(left + 20)),
+            None => {}
         }
     }
 }
@@ -378,6 +399,11 @@ fn flush(
         .and_then(|c| c.IsNextEnabled().ok())
         .unwrap_or(false);
 
+    let can_seek = controls
+        .as_ref()
+        .and_then(|c| c.IsPlaybackPositionEnabled().ok())
+        .unwrap_or(false);
+
     let (raw_pos_ms, last_updated_ft, length) = match b.session.GetTimelineProperties() {
         Ok(tl) => {
             let start = tl.StartTime().map(|t| t.duration).unwrap_or(0);
@@ -459,6 +485,7 @@ fn flush(
         length,
         can_prev,
         can_next,
+        can_seek,
         has_cover: thumb.is_some(),
     };
     let cover_px = if thumb.is_some() { max_cover_px() } else { 65 };
@@ -593,6 +620,7 @@ struct RawMedia {
     length: Ms,
     can_prev: bool,
     can_next: bool,
+    can_seek: bool,
     has_cover: bool,
 }
 
@@ -601,9 +629,23 @@ struct MediaState {
     emitted: Option<Media>,
     track_key: Option<(String, String, String)>,
     cover: Option<Pic>,
+    /// Vừa bảo app nhạc nhảy chỗ: trước lúc này thì số nó báo có thể còn là chỗ cũ.
+    settle: Option<Ms>,
 }
 
 impl MediaState {
+    fn seeked(&mut self, at: Ms, now: Ms) {
+        if let Some(m) = &mut self.emitted {
+            (m.position, m.at) = (at, now);
+            self.settle = Some(now + SETTLE_MS);
+        }
+    }
+
+    /// Còn phải chờ bao lâu. `None` khi không chờ gì.
+    fn settling(&self, now: Ms) -> Option<Ms> {
+        self.settle.map(|at| at.saturating_sub(now))
+    }
+
     fn apply(
         &mut self,
         raw: Option<RawMedia>,
@@ -633,8 +675,15 @@ impl MediaState {
             self.cover = fetch_cover().and_then(|bytes| decode(&bytes, cover_px));
         }
 
-        let position =
-            resolve_position(r.raw_pos_ms, r.last_updated_ft, now_ft, r.playing, r.length);
+        let settling = same_track && self.settling(now_tick).is_some_and(|left| left > 0);
+        if !settling {
+            self.settle = None;
+        }
+        let position = match &self.emitted {
+            Some(p) if settling && p.playing => expected_position(p.position, p.at, now_tick, r.length),
+            Some(p) if settling => p.position,
+            _ => resolve_position(r.raw_pos_ms, r.last_updated_ft, now_ft, r.playing, r.length),
+        };
         let next = Media {
             title: r.title,
             artist: r.artist,
@@ -645,6 +694,7 @@ impl MediaState {
             length: r.length,
             can_prev: r.can_prev,
             can_next: r.can_next,
+            can_seek: r.can_seek,
         };
 
         if let Some(prev) = &self.emitted {
@@ -654,7 +704,8 @@ impl MediaState {
                 && prev.playing == next.playing
                 && prev.length == next.length
                 && prev.can_prev == next.can_prev
-                && prev.can_next == next.can_next;
+                && prev.can_next == next.can_next
+                && prev.can_seek == next.can_seek;
             if same_meta {
                 if next.playing {
                     let expected = expected_position(prev.position, prev.at, now_tick, next.length);
@@ -679,7 +730,12 @@ struct Coalescer {
 
 impl Coalescer {
     fn mark(&mut self, now: Instant) {
-        self.deadline.get_or_insert(now + COALESCE);
+        self.at(now + COALESCE);
+    }
+
+    /// Có nhiều mốc thì giữ mốc sớm nhất.
+    fn at(&mut self, t: Instant) {
+        self.deadline = Some(self.deadline.map_or(t, |d| d.min(t)));
     }
 
     fn remaining(&self, now: Instant) -> Option<Duration> {
@@ -731,8 +787,30 @@ mod tests {
             length: 180_000,
             can_prev: true,
             can_next: true,
+            can_seek: true,
             has_cover,
         }
+    }
+
+    #[test]
+    fn old_positions_are_ignored_right_after_a_seek_and_trusted_again_later() {
+        let mut st = MediaState::default();
+        let ft = |ms: i64| 1_000_000_000 + ms * 10_000;
+        let tell = |st: &mut MediaState, pos: Ms, now: Ms| {
+            st.apply(Some(sample_raw("Bài", pos, ft(now as i64), false)), now, ft(now as i64), 65, || None, counting_decode)
+                .map(|m| m.unwrap().position)
+        };
+        assert_eq!(tell(&mut st, 10_000, 0), Some(10_000));
+        st.seeked(100_000, 1_000);
+        assert_eq!(st.settling(1_400), Some(600));
+        assert_eq!(tell(&mut st, 11_400, 1_400), None, "app nhạc còn báo chỗ cũ");
+        assert_eq!(tell(&mut st, 101_200, 2_200), None, "đã tới đúng chỗ thì không cần báo lại");
+        assert_eq!(st.settling(2_300), None);
+
+        // App nhạc không nghe lời: hết lúc chờ thì thanh về chỗ thật.
+        st.seeked(20_000, 3_000);
+        assert_eq!(tell(&mut st, 102_200, 3_200), None);
+        assert_eq!(tell(&mut st, 103_200, 4_200), Some(103_200));
     }
 
     #[test]

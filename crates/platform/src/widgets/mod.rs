@@ -76,6 +76,7 @@ static KINDS: &[Kind] = &[
 
 pub struct Widgets {
     mail: mail::Mail,
+    dl: crate::dl::manager::Manager,
     ctx: Ctx,
     /// Cùng thứ tự với [`KINDS`].
     running: Vec<Option<(Box<dyn Source>, bool)>>,
@@ -83,13 +84,15 @@ pub struct Widgets {
 
 impl Widgets {
     pub fn new(ctx: Ctx) -> Self {
-        Self { mail: mail::Mail::new(&ctx), ctx, running: KINDS.iter().map(|_| None).collect() }
+        let dl = crate::dl::manager::Manager::new(ctx.worker.clone(), ctx.emit.clone(), &ctx.config);
+        Self { mail: mail::Mail::new(&ctx), dl, ctx, running: KINDS.iter().map(|_| None).collect() }
     }
 
     /// `on` là các tiện ích trên thanh, `open` là tiện ích đang mở thẻ.
     pub fn want(&mut self, on: &[WidgetId], open: Option<WidgetId>) {
         let opened = open == Some("thu");
         self.mail.want(&self.ctx, opened || on.contains(&"thu"), opened);
+        self.dl.want(open == Some("tai_xuong"));
         for (kind, slot) in KINDS.iter().zip(&mut self.running) {
             let opened = open.is_some_and(|id| kind.ids.contains(&id));
             if !opened && !on.iter().any(|id| kind.ids.contains(id)) {
@@ -107,6 +110,9 @@ impl Widgets {
     pub fn config(&mut self, config: &Config) {
         if self.ctx.config.thu != config.thu {
             self.mail.config(config);
+        }
+        if self.ctx.config.tai_xuong != config.tai_xuong {
+            self.dl.config(config);
         }
         self.ctx.config = config.clone();
         for (source, _) in self.running.iter_mut().flatten() {
@@ -129,6 +135,7 @@ impl Widgets {
 
     pub fn ask(&mut self, what: Ask) {
         match what {
+            Ask::Downloads(a) => self.dl.ask(a),
             Ask::Machine(a) => match a {
                 MachineAsk::PublicIp => traffic::lookup_public_ip(&self.ctx.worker, self.ctx.emit.clone()),
                 MachineAsk::OpenBin => bin::open(),

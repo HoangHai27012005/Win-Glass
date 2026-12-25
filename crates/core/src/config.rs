@@ -39,6 +39,7 @@ pub struct Config {
     pub thoi_gian_code: CodeConfig,
     pub thoi_gian_may: Switch,
     pub hinh_nen: WallsConfig,
+    pub tai_xuong: DownloadsConfig,
     /// Ô người dùng điền cho từng plugin, theo tên thư mục của nó. Khoá bí mật không nằm ở đây.
     pub plugin: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -52,6 +53,8 @@ pub struct BarConfig {
     pub man_phu: bool,
     /// Khi có app toàn màn hình: `"an"` (ẩn hẳn) hoặc `"cham_mep"` (chạm mép 300 ms thì trượt ra).
     pub toan_man_hinh: FullscreenBar,
+    /// Thanh trượt khỏi màn hình khi không dùng, chạm mép thì hiện lại. Cửa sổ phóng to được cả màn hình.
+    pub tu_an: bool,
     /// Bên trái pill, từ trái sang phải. `hinh_nen` luôn nằm ở góc.
     pub trai: Vec<String>,
     /// Bên phải pill, từ trái sang phải. Cụm trạng thái mặc định ở góc phải, kéo vào đây để đổi chỗ.
@@ -65,6 +68,7 @@ impl Default for BarConfig {
             vi_tri: Edge::Tren,
             man_phu: true,
             toan_man_hinh: FullscreenBar::An,
+            tu_an: false,
             trai: list(&["hinh_nen", "du_an", "may_tinh", "han_muc"]),
             phai: list(&["ung_dung", "github"]),
         }
@@ -397,6 +401,15 @@ pub struct WallsConfig {
     pub thu_muc: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DownloadsConfig {
+    /// Thư mục lưu file tải về. Trống là thư mục Tải về của Windows.
+    pub thu_muc: String,
+    /// Bật thì liên kết http/https thường cũng giao cho hyperdownload khi đang chạy.
+    pub qua_hyperdownload: bool,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -410,7 +423,22 @@ fn default_giay_tin() -> u8 {
 pub struct PillConfig {
     pub dang: Shape,
     pub mo_bang: OpenBy,
-    /// Hiện thẻ Hôm nay ở cuối bảng chính.
+    /// Mép màn hình của pill.
+    #[serde(default)]
+    pub mep: PillEdge,
+    /// Pill nằm khác mép với thanh thì luôn hiện và có chỗ riêng. Tắt thì nó đè lên app rồi tự thu vào mép.
+    #[serde(default)]
+    pub chua_cho: bool,
+    /// Pill tự ẩn thì thu vào mép sau chừng này giây.
+    #[serde(default = "default_hide")]
+    pub an_sau: u8,
+    /// Đang phát nhạc thì không thu vào.
+    #[serde(default = "default_true")]
+    pub giu_nhac: bool,
+    /// Các ô trong bảng chính, theo thứ tự. Xem [`crate::app::App::tiles`].
+    #[serde(default = "default_tiles")]
+    pub o: Vec<String>,
+    /// Hiện thẻ Hôm nay, là ô `lich` trong bảng chính.
     #[serde(default = "default_true")]
     pub hom_nay: bool,
     /// Thời gian một tin nằm trên pill (giây), 3 tới 15.
@@ -423,15 +451,67 @@ pub struct PillConfig {
     pub bo_qua_app: Vec<String>,
 }
 
+fn default_hide() -> u8 {
+    5
+}
+
+fn default_tiles() -> Vec<String> {
+    [
+        "nhac", "thoi_tiet", "agent", "du_an", "han_muc", "hen_gio", "tap_trung", "viec", "thong_bao", "cong_dev",
+        "kho_tam", "ke", "bo_cuc", "thoi_gian_code", "server", "lich",
+    ]
+    .map(String::from)
+    .into()
+}
+
 impl Default for PillConfig {
     fn default() -> Self {
         Self {
             dang: Shape::default(),
             mo_bang: OpenBy::default(),
+            mep: PillEdge::default(),
+            chua_cho: false,
+            an_sau: default_hide(),
+            giu_nhac: true,
+            o: default_tiles(),
             hom_nay: true,
             giay_tin: default_giay_tin(),
             tai_file: true,
             bo_qua_app: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PillEdge {
+    #[default]
+    TheoThanh,
+    Tren,
+    Duoi,
+}
+
+impl Config {
+    /// Thanh nằm ở mép dưới màn hình.
+    pub fn bar_below(&self) -> bool {
+        self.thanh.vi_tri == Edge::Duoi
+    }
+
+    /// Pill nằm ở mép kia của màn hình, không ở giữa thanh.
+    pub fn pill_apart(&self) -> bool {
+        self.pill_below() != self.bar_below()
+    }
+
+    /// Pill tự thu vào mép khi không có gì mới. Nằm giữa thanh thì nó đi theo thanh.
+    pub fn pill_hides(&self) -> bool {
+        if self.pill_apart() { !self.pill.chua_cho } else { self.thanh.tu_an }
+    }
+
+    /// Pill nằm ở mép dưới màn hình.
+    pub fn pill_below(&self) -> bool {
+        match self.pill.mep {
+            PillEdge::TheoThanh => self.bar_below(),
+            edge => edge == PillEdge::Duoi,
         }
     }
 }
@@ -675,6 +755,8 @@ vi_tri = \"tren\"
 man_phu = true
 # Khi app chiếm toàn màn hình: \"an\" (ẩn hẳn) hoặc \"cham_mep\" (chạm mép 300 ms thì trượt ra).
 toan_man_hinh = \"an\"
+# Tự ẩn như taskbar của Windows: thanh trượt khỏi màn hình khi không dùng, chạm mép để hiện lại.
+tu_an = false
 # Cụm ở mỗi bên của pill, từ trái sang phải. Cụm trạng thái mặc định ở góc phải.
 trai = [\"hinh_nen\", \"du_an\", \"may_tinh\", \"han_muc\"]
 phai = [\"ung_dung\", \"github\"]
@@ -724,7 +806,19 @@ dau_tuan = \"thu_hai\"
 dang = \"noi\"
 # Cách mở bảng chính: \"re_chuot\" (trỏ chuột vào pill) hoặc \"bam\" (chỉ mở khi bấm).
 mo_bang = \"re_chuot\"
-# Hiện thẻ Hôm nay ở cuối bảng chính.
+# Mép màn hình của pill: \"theo_thanh\" (nằm giữa thanh), \"tren\" hoặc \"duoi\".
+mep = \"theo_thanh\"
+# Khi pill nằm khác mép với thanh: false thì nó hiện đè lên app rồi tự thu vào mép, chạm mép để hiện lại;
+# true thì nó luôn hiện và có chỗ riêng, cửa sổ phóng to không bị che.
+chua_cho = false
+# Thu vào mép sau chừng này giây, từ 2 tới 60.
+an_sau = 5
+# Đang phát nhạc thì pill luôn hiện, nhạc dừng mới thu vào.
+giu_nhac = true
+# Các ô trong bảng chính, theo thứ tự. Ngoài tên tiện ích và plugin còn có: nhac, agent, thong_bao, bo_cuc.
+# Ô chưa có gì để hiện thì tự ẩn.
+o = [\"nhac\", \"thoi_tiet\", \"agent\", \"du_an\", \"han_muc\", \"hen_gio\", \"tap_trung\", \"viec\", \"thong_bao\", \"cong_dev\", \"kho_tam\", \"ke\", \"bo_cuc\", \"thoi_gian_code\", \"server\", \"lich\"]
+# Hiện thẻ Hôm nay, là ô \"lich\" trong bảng chính.
 hom_nay = true
 # Thời gian một tin nằm trên pill (giây), từ 3 tới 15.
 giay_tin = 6
@@ -843,6 +937,12 @@ bat = true
 [hinh_nen]
 # Thư mục ảnh của nhóm Của tôi. Để trống là thư mục Ảnh của Windows.
 thu_muc = \"\"
+
+[tai_xuong]
+# Thư mục lưu file tải về. Để trống là thư mục Tải về của Windows.
+thu_muc = \"\"
+# Bật để giao cả liên kết thường cho hyperdownload khi chương trình đang chạy.
+qua_hyperdownload = false
 ";
 
 /// Đọc cấu hình từ chuỗi TOML. Mọi lỗi đều kèm số dòng để báo trên pill.
@@ -1031,11 +1131,13 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
         stripped.push("lịch đã nối ([lich].nguon)".into());
     }
 
-    if let Some(t) = doc.get_mut("hinh_nen").and_then(as_table)
-        && t.get("thu_muc").and_then(|i| i.as_str()).is_some_and(|s| !s.trim().is_empty())
-    {
-        set_value(t, "thu_muc", "".into());
-        stripped.push("thư mục hình nền ([hinh_nen].thu_muc)".into());
+    for (section, name) in [("hinh_nen", "hình nền"), ("chup", "ảnh chụp"), ("tai_xuong", "file tải xuống")] {
+        if let Some(t) = doc.get_mut(section).and_then(as_table)
+            && t.get("thu_muc").and_then(|i| i.as_str()).is_some_and(|s| !s.trim().is_empty())
+        {
+            set_value(t, "thu_muc", "".into());
+            stripped.push(format!("thư mục {name} ([{section}].thu_muc)"));
+        }
     }
 
     if let Some(t) = doc.get_mut("start").and_then(as_table)
@@ -1177,6 +1279,20 @@ mod tests {
         assert!(parse("[terminal]\ncao=nan").is_err());
         assert!(parse("[terminal]\nla=true").is_err());
     }
+    #[test]
+    fn the_pill_follows_the_bar_unless_it_has_its_own_edge() {
+        let edges = |text: &str| parse(text).map(|c| (c.bar_below(), c.pill_below())).unwrap();
+        assert_eq!(edges(""), (false, false));
+        assert_eq!(edges(DEFAULT), (false, false));
+        assert_eq!(edges("[thanh]\nvi_tri = \"duoi\"\n"), (true, true));
+        assert_eq!(edges("[thanh]\nvi_tri = \"duoi\"\n[pill]\nmep = \"tren\"\n"), (true, false));
+        assert_eq!(edges("[pill]\nmep = \"duoi\"\n"), (false, true));
+        for text in ["", DEFAULT] {
+            let pill = parse(text).unwrap().pill;
+            assert_eq!((pill.chua_cho, pill.an_sau, pill.giu_nhac), (false, 5, true));
+        }
+    }
+
     #[test]
     fn pill_hom_nay_defaults_true_and_can_be_turned_off() {
         assert!(Config::default().pill.hom_nay);
@@ -1352,6 +1468,12 @@ nguon = ["Lịch việc"]
 [hinh_nen]
 thu_muc = "D:\\Anh\\Nen"
 
+[chup]
+thu_muc = "D:\\Anh\\Chup"
+
+[tai_xuong]
+thu_muc = "D:\\Tai"
+
 [start]
 du_an = ["E:\\code\\alpha", "C:\\Users\\demo\\work"]
 ghim = ["Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "D:\\Tools\\custom.exe"]
@@ -1375,6 +1497,7 @@ an = ["C:\\Games\\game.exe"]
         assert!(parsed.thu.hop.is_empty());
         assert!(parsed.lich.nguon.is_empty());
         assert!(parsed.hinh_nen.thu_muc.is_empty());
+        assert!(parsed.chup.thu_muc.is_empty() && parsed.tai_xuong.thu_muc.is_empty());
         assert!(parsed.start.du_an.is_empty());
         assert!(parsed.ung_dung.icon.is_empty());
         assert_eq!(parsed.start.ghim.as_deref(), Some(&["Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".to_string()][..]));
@@ -1395,5 +1518,19 @@ an = ["C:\\Games\\game.exe"]
         let summary = report.summary();
         assert!(summary.contains("Credential Manager"), "{summary}");
         assert!(!summary.contains('—'), "không dùng gạch ngang dài: {summary}");
+    }
+
+    #[test]
+    fn tai_xuong_config_defaults_and_preserves_old_configs() {
+        let def = Config::default();
+        assert_eq!(def.tai_xuong.thu_muc, "");
+        assert!(!def.tai_xuong.qua_hyperdownload);
+        assert_eq!(parse("").unwrap().tai_xuong, def.tai_xuong);
+        assert_eq!(parse(DEFAULT).unwrap().tai_xuong, def.tai_xuong);
+        assert!(DEFAULT.contains("[tai_xuong]"));
+
+        let custom = parse("[tai_xuong]\nthu_muc = \"D:/Tai\"\nqua_hyperdownload = true\n").unwrap();
+        assert_eq!(custom.tai_xuong.thu_muc, "D:/Tai");
+        assert!(custom.tai_xuong.qua_hyperdownload);
     }
 }

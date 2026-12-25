@@ -27,6 +27,7 @@ pub mod shelf;
 pub mod snap;
 pub mod start;
 pub mod switch;
+pub mod tiles;
 pub mod when;
 pub mod widget;
 pub mod wifi;

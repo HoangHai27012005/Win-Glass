@@ -20,6 +20,7 @@ use crate::msg::{Action, Card, Effect, Page, Place};
 
 pub mod chat;
 pub mod days;
+pub mod downloads;
 pub mod ics;
 pub mod lunar;
 pub mod machine;
@@ -396,6 +397,8 @@ pub static ALL: &[Info] = &[
     info("kho_tam", "Kho tạm", Group::Work, "k-clipboard", "30 thứ vừa chép").page(Page::Clips),
     info("ke", "Kệ file", Group::Work, "f-folder", "File thả vào pill, để đó dùng sau").page(Page::Shelf),
     info("chup", "Ảnh chụp", Group::Work, "f-screenshot", "Chụp màn hình, vẽ, lấy chữ và 20 ảnh gần nhất"),
+    info("tai_xuong", "Tải xuống", Group::Work, "f-arrow-download", "Tải nhiều kết nối, tạm dừng và nối tiếp, dùng chung với hyperdownload")
+        .net("các địa chỉ bạn tải"),
     info("doi_don_vi", "Đổi đơn vị", Group::Work, "f-scales", "Dài, nặng, dung lượng, nhiệt độ và hơn thế"),
     info("cau_noi", "Mỗi ngày một câu", Group::Work, "f-sparkle", "Ca dao, tục ngữ và danh ngôn mỗi ngày"),
     info("tien_te", "Tỷ giá", Group::Online, "k-coin-multiple", "Đổi tiền, có đồng Việt Nam").net("cdn.jsdelivr.net"),
@@ -409,11 +412,37 @@ pub fn find(id: &str) -> Option<&'static Info> {
     ALL.iter().find(|i| i.id == id)
 }
 
+/// Các ô chỉ có trong bảng chính của pill, không đặt lên thanh được.
+pub static PILL_ONLY: &[Info] = &[
+    info("nhac", "Nhạc đang phát", Group::Work, "f-play", "Bìa, tên bài và nút chuyển bài, khi có nhạc"),
+    info("agent", "Agent", Group::Code, "f-bot", "Agent đang chạy và agent chờ bạn duyệt").page(Page::Agents),
+    info("thong_bao", "Thông báo", Group::Work, "f-alert", "Thông báo mới từ các app").page(Page::Notices),
+    info("bo_cuc", "Bố cục", Group::Work, "f-layout-column-two-split-right", "Xếp cửa sổ và mở lại bố cục đã lưu")
+        .page(Page::Layouts),
+];
+
+/// Như [`find`], tính cả các ô chỉ có trong pill.
+pub fn find_tile(id: &str) -> Option<&'static Info> {
+    find(id).or_else(|| PILL_ONLY.iter().find(|i| i.id == id))
+}
+
+/// Bấm vào tiện ích này thì mở gì, khi không bấm từ cụm trên thanh.
+pub fn place(id: WidgetId) -> Place {
+    match id {
+        "hinh_nen" => Place::Card(Card::Walls(Default::default())),
+        "du_an" => Place::Card(Card::Project),
+        "may_tinh" => Place::Card(Card::Machine(crate::msg::Tab::Cpu)),
+        "han_muc" => Place::Card(Card::Quota),
+        "github" => Place::Card(Card::GitHub),
+        _ => find_tile(id).and_then(|i| i.page).map_or(Place::Card(Card::Widget(id)), Place::Panel),
+    }
+}
+
 /// Tên không có trong [`ALL`] là của plugin. Giữ lại một bản sống suốt chương trình để so sánh và chép không tốn gì.
 /// Số plugin trên một máy rất ít nên phần giữ lại không đáng kể.
 pub fn intern(id: &str) -> WidgetId {
     static OTHER: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-    if let Some(i) = find(id) {
+    if let Some(i) = find_tile(id) {
         return i.id;
     }
     let mut other = OTHER.lock().unwrap();
@@ -430,6 +459,7 @@ pub fn intern(id: &str) -> WidgetId {
 /// Phần tiện ích của [`App`].
 #[derive(Default)]
 pub struct Widgets {
+    pub downloads: downloads::State,
     pub machine: machine::State,
     pub mail: mail::State,
     pub online: online::State,
@@ -499,6 +529,7 @@ pub enum PluginState {
 /// Số liệu từ `platform`.
 #[derive(Clone, Debug)]
 pub enum Data {
+    Downloads(downloads::Data),
     Machine(machine::Data),
     Mail(mail::Data),
     Online(online::Data),
@@ -511,6 +542,7 @@ pub enum Data {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     Tab(WidgetId, usize),
+    Downloads(downloads::Do),
     Machine(machine::Do),
     Online(online::Do),
     Quote(quote::Do),
@@ -521,6 +553,7 @@ pub enum Do {
 /// Việc `platform` phải làm cho một tiện ích.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
+    Downloads(downloads::Ask),
     Machine(machine::Ask),
     Online(online::Ask),
     Time(time::Ask),
@@ -548,7 +581,8 @@ impl App {
         if id == "chup" {
             return Some(crate::snap::face(self));
         }
-        machine::face(self, id)
+        downloads::face(self, id)
+            .or_else(|| machine::face(self, id))
             .or_else(|| mail::face(self, id))
             .or_else(|| chat::face(self, id))
             .or_else(|| online::face(self, id))
@@ -613,8 +647,19 @@ impl App {
         c.trai.iter().chain(&c.phai).map(|id| intern(id))
     }
 
+    /// Bảng chính đang mở ở trang đầu, nơi có các ô.
+    fn panel_home(&self) -> bool {
+        !self.away && matches!(self.open.as_ref().map(|o| &o.place), Some(Place::Panel(Page::Home)))
+    }
+
+    /// Ô này của bảng chính đang ở trước mắt người dùng.
+    pub(crate) fn tile_visible(&self, id: &str) -> bool {
+        self.panel_home() && self.tiles().contains(&id)
+    }
+
     pub(crate) fn widget_event(&mut self, now: Ms, data: Data, fx: &mut Vec<Effect>) {
         match data {
+            Data::Downloads(d) => downloads::event(self, now, d, fx),
             Data::Machine(d) => machine::event(self, now, d, fx),
             Data::Mail(d) => mail::event(self, now, d, fx),
             Data::Online(d) => online::event(self, now, d, fx),
@@ -629,6 +674,7 @@ impl App {
                 self.back = n < self.tab(id);
                 self.widgets.tab.insert(id, n);
             }
+            Do::Downloads(d) => downloads::act(self, now, d, fx),
             Do::Machine(d) => machine::act(self, now, d, fx),
             Do::Online(d) => online::act(self, now, d, fx),
             Do::Quote(d) => quote::act(self, now, d, fx),
@@ -651,12 +697,17 @@ impl App {
             Some(Place::Card(Card::Widget(id))) if !self.away => Some(*id),
             // Mở bảng chính khi đã chọn nơi xem thời tiết: bật nguồn để đọc nếu số đã cũ, đóng bảng thì thôi.
             Some(Place::Panel(Page::Home))
-                if !self.away && !self.config.thoi_tiet.noi.trim().is_empty() =>
+                if self.tile_visible("thoi_tiet") && !self.config.thoi_tiet.noi.trim().is_empty() =>
             {
                 Some(intern("thoi_tiet"))
             }
             _ => None,
         };
+        if self.panel_home() {
+            on.extend(self.tiles().into_iter().filter(|id| !matches!(*id, "thoi_tiet" | "lich")));
+            on.sort_unstable();
+            on.dedup();
+        }
         if (&on, &open) != (&self.widgets.wanted.0, &self.widgets.wanted.1) {
             if self.widgets.wanted.1 == Some("do_nghe") && open != Some("do_nghe") {
                 tools::closed(self);

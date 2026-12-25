@@ -180,7 +180,7 @@ fn run_bar(seconds: Option<u32>) -> ExitCode {
             let _ = writeln!(std::io::stderr(), "taskbar_busy=1 {reason}");
         }
     });
-    let hidden = match Hidden::start(&list, 48.0, emit) {
+    let hidden = match Hidden::start(&list, &[48.0], emit) {
         Ok(h) => h,
         Err(reason) => {
             let _ = writeln!(std::io::stderr(), "other_appbar=1 {reason}");

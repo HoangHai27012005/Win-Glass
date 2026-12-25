@@ -408,15 +408,7 @@ impl App {
                 return;
             }
             Found::Widget(id) => {
-                let place = match id {
-                    "hinh_nen" => Place::Card(Card::Walls(Default::default())),
-                    "du_an" => Place::Card(Card::Project),
-                    "may_tinh" => Place::Card(Card::Machine(Tab::Cpu)),
-                    "han_muc" => Place::Card(Card::Quota),
-                    "github" => Place::Card(Card::GitHub),
-                    _ => widget::find(id).and_then(|i| i.page).map_or(Place::Card(Card::Widget(id)), Place::Panel),
-                };
-                self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
+                self.set_open(Some(Open { monitor: mon, place: widget::place(id), held: true }), fx);
                 return;
             }
             _ => self.set_open(None, fx),

@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pilune_core::app::{App, EdgePeek, Open, Pill};
-use pilune_core::config::{Config, Edge, Edit, FullscreenBar, MotionFeel, SnapTool};
-use pilune_core::data::{MonitorId, Rect, TrayClick, TrayId, WindowId};
+use pilune_core::config::{Config, Edit, FullscreenBar, MotionFeel, SnapTool};
+use pilune_core::data::{MonitorId, Ms, Rect, TrayClick, TrayId, WindowId};
 use pilune_core::msg::{Action, Card, Effect, Emit, Event, Hot, Menu, Msg, Place, Why};
 use pilune_core::{layout, procs, settings, snap as core_snap, widget};
 use pilune_platform::agents::T3;
@@ -40,7 +40,7 @@ use pilune_platform::sites::Sites;
 use pilune_platform::status::{self, Status};
 use pilune_platform::taskbar::Hidden;
 use pilune_platform::tokens::TokenCount;
-use pilune_platform::tray::{self, Tray};
+use pilune_platform::tray::{self, MenuWatch, Step, Tray};
 use pilune_platform::wallpaper::Wallpaper;
 use pilune_platform::walls::WallLibrary;
 use pilune_platform::widgets::{Ctx, Widgets};
@@ -54,7 +54,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOP, HWND_TOPMOST,
+    CreateWindowExW, DefWindowProcW, AllowSetForegroundWindow, GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOP, HWND_TOPMOST,
     KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetForegroundWindow, SetTimer, SetWindowPos, WM_APP, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
     WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -81,6 +81,11 @@ const TIMER_POP: usize = 3;
 const TIMER_CHECK: usize = 4;
 const TIMER_FS_EDGE: usize = 5;
 pub(crate) const TIMER_TERM: usize = 6;
+const TIMER_TRAY: usize = 7;
+/// Nhịp xem menu của app khay còn mở không, chỉ chạy trong lúc nó mở.
+const TRAY_MENU_MS: u32 = 100;
+/// Thẻ khay mất quyền gõ trong chừng này sau cú bấm phải là do app mở menu.
+const TRAY_MENU_OPENS: Ms = 3_000;
 /// Mười lần mỗi giây. Đợt 0 đo được 15 lần làm `dwm.exe` tăng sát trần 0,5%.
 const WAVE_MS: u32 = 100;
 /// Chỉ chạy khi có app toàn màn hình ở chế độ `cham_mep`.
@@ -231,6 +236,9 @@ struct Shell {
     typing: Option<Role>,
     /// Mạng Wi-Fi đang có ô mật khẩu.
     asking: Option<String>,
+    /// Lần bấm phải gần nhất vào icon trong thẻ khay, và menu của app đang mở từ đó.
+    tray_right: Option<Ms>,
+    tray_menu: Option<MenuWatch>,
     focus_back: HWND,
     placed: Vec<(TrayId, Rect)>,
     wave: [f32; 4],
@@ -283,7 +291,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     let screens = scale_screens(&raw_screens, &config);
 
     // Ẩn taskbar trước rồi mới nhận khay, để icon khay không nháy trên taskbar cũ.
-    let hidden = opt.take_over.then(|| Hidden::start(with_bar(&screens, &config), frames::reserved(&config), emit.clone()));
+    let hidden = opt.take_over.then(|| Hidden::start(with_bar(&screens, &config), &frames::reserved(&config), emit.clone()));
     let hidden = match hidden {
         Some(Err(reason)) => {
             files.log("taskbar", &reason);
@@ -374,7 +382,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     app.home_dir = std::env::var("USERPROFILE").unwrap_or_default();
     app.taskbar_shown = src.hidden.is_none();
     app.autostart = autostart::enabled();
-    app.glass_allowed = pilune_ui::win::glass_environment_ok();
+    app.glass_block = pilune_ui::win::glass_block();
     if first_open && !opt.check {
         app.settings = Some(settings::Settings {
             tab: settings::Tab::Hello,
@@ -410,6 +418,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
         pinned_snaps: Vec::new(),
         typing: None,
         asking: None,
+        tray_right: None,
+        tray_menu: None,
         focus_back: HWND::default(),
         placed: Vec::new(),
         wave: [0.0; 4],
@@ -611,7 +621,7 @@ impl Shell {
                             Role::Pop(_) => Role::Pop(self.pop_on.unwrap_or(0)),
                             role => role,
                         };
-                        if self.wants_typing() == Some(role) {
+                        if self.wants_typing() == Some(role) && !self.tray_menu_opens() {
                             self.feed(Msg::Do(0, Action::Dismiss), &mut effects);
                         }
                     }
@@ -735,7 +745,7 @@ impl Shell {
     }
 
     fn sync_glass(&mut self) {
-        self.app.glass_allowed = pilune_ui::win::glass_environment_ok();
+        self.app.glass_block = pilune_ui::win::glass_block();
         if !self.app.glass() {
             self.ui.release_glass();
         }
@@ -805,11 +815,12 @@ impl Shell {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
             self.src.walls = walls(&self.worker, &self.files, c, &screens, &self.emit);
         }
-        if (c.thanh.vi_tri, c.thanh.man_phu, c.pill.dang) != (old.thanh.vi_tri, old.thanh.man_phu, old.pill.dang)
+        let kept = |c: &Config| (c.thanh.vi_tri, c.thanh.man_phu, c.thanh.tu_an, c.pill.dang, c.pill.mep, c.pill.chua_cho);
+        if kept(c) != kept(old)
             && let Some(hidden) = &mut self.src.hidden
         {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
-            hidden.update(with_bar(&screens, c), frames::reserved(c));
+            hidden.update(with_bar(&screens, c), &frames::reserved(c));
         }
         if c != old {
             self.src.widgets.config(c);
@@ -885,7 +896,7 @@ impl Shell {
         self.term_config_changed();
         if let Some(hidden) = &mut self.src.hidden {
             let c = &self.app.config;
-            hidden.update(with_bar(&screens, c), frames::reserved(c));
+            hidden.update(with_bar(&screens, c), &frames::reserved(c));
         }
         Ok(())
     }
@@ -910,7 +921,7 @@ impl Shell {
         effects.extend(self.app.on(now(), Msg::Event(Event::Monitors(infos))));
         if let Some(hidden) = &mut self.src.hidden {
             let c = &self.app.config;
-            hidden.update(with_bar(&screens, c), frames::reserved(c));
+            hidden.update(with_bar(&screens, c), &frames::reserved(c));
         }
     }
 
@@ -957,7 +968,7 @@ impl Shell {
             return;
         }
         let now_ms = now();
-        let below = self.app.config.thanh.vi_tri == Edge::Duoi;
+        let edges = [self.app.config.bar_below(), self.app.config.pill_below()];
         let mut changed = false;
         for i in 0..self.monitors.len() {
             let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
@@ -971,8 +982,9 @@ impl Shell {
             let (at_edge, in_bar) = match apps::fullscreen_cursor_pos(r) {
                 Some((x, y)) if (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y) => {
                     let band = (54.0 * info.scale).ceil() as i32;
-                    let edge = if below { y >= r.y + r.h - 3 } else { y <= r.y + 2 };
-                    let bar = open_here || if below { y >= r.y + r.h - band } else { y < r.y + band };
+                    let edge = edges.iter().any(|&below| if below { y >= r.y + r.h - 3 } else { y <= r.y + 2 });
+                    let near = |&below: &bool| if below { y >= r.y + r.h - band } else { y < r.y + band };
+                    let bar = open_here || edges.iter().any(near);
                     (edge, bar)
                 }
                 _ => (false, open_here),
@@ -1455,6 +1467,46 @@ impl Shell {
         self.to_screen(i, rect.unwrap_or(m.pill_rect))
     }
 
+    fn tray_open(&self) -> bool {
+        matches!(self.app.open, Some(Open { place: Place::Card(Card::Tray), .. }))
+    }
+
+    /// Thẻ khay vừa mất quyền gõ vì app mở menu chuột phải: giữ thẻ lại và bắt đầu theo dõi menu đó.
+    fn tray_menu_opens(&mut self) -> bool {
+        let at = self.tray_right.take();
+        let opens = self.tray_open() && at.is_some_and(|at| now().saturating_sub(at) < TRAY_MENU_OPENS);
+        if opens {
+            self.tray_menu = Some(MenuWatch::new(now()));
+            self.timer(TIMER_TRAY, Some(TRAY_MENU_MS));
+        }
+        opens
+    }
+
+    fn tray_menu_tick(&mut self) {
+        let front = tray::front();
+        let ours = front.is_some_and(|f| self.owns(HWND(f.hwnd as _)));
+        let open = self.tray_open();
+        let Some(watch) = self.tray_menu.as_mut().filter(|_| open && !ours) else {
+            self.tray_menu = None;
+            self.timer(TIMER_TRAY, None);
+            return;
+        };
+        match (watch.step(now(), front), front) {
+            (Step::Wait, _) | (_, None) => {}
+            (Step::Back, Some(front)) => {
+                self.pop.focus();
+                // Mục vừa chọn trong menu vẫn được mở cửa sổ của app lên trước thẻ.
+                // SAFETY: Chỉ cấp quyền lên trước cho tiến trình của app khay.
+                let _ = unsafe { AllowSetForegroundWindow(front.pid) };
+            }
+            (Step::Leave, _) => {
+                self.tray_menu = None;
+                self.timer(TIMER_TRAY, None);
+                self.queue.push(Item::Msg(Msg::Do(0, Action::Dismiss)));
+            }
+        }
+    }
+
     fn place_tray(&mut self) {
         let (Some(tray), Some(m)) = (&self.src.tray, self.monitors.first()) else {
             return;
@@ -1476,6 +1528,7 @@ impl Shell {
         let app = &self.app;
         let pill_seen = |i: usize| {
             self.bar_visible(i)
+                && !app.pill_tucked(i)
                 && !app.open.as_ref().is_some_and(|o| o.monitor == i && matches!(o.place, Place::Panel(_)))
         };
         let on = matches!(&app.pill, Pill::Media(m) if m.playing)
@@ -1773,6 +1826,9 @@ impl Shell {
                     } else {
                         at
                     };
+                    if click == TrayClick::Right {
+                        self.tray_right = Some(now());
+                    }
                     tray.click(id, click, at);
                 }
             }
@@ -1782,6 +1838,7 @@ impl Shell {
                 }
             }
             Effect::Media(key) => self.src.media.press(key),
+            Effect::Seek(at) => self.src.media.seek(at),
             Effect::CopyText(text) => {
                 let copied = desktop::copy_secret(self.host, &text);
                 (self.emit)(Event::Copied(text, copied.is_ok()));
@@ -1865,7 +1922,7 @@ impl Shell {
         if self.src.hidden.take().is_none() && self.opt.take_over {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
             let c = &self.app.config;
-            match Hidden::start(with_bar(&screens, c), frames::reserved(c), self.emit.clone()) {
+            match Hidden::start(with_bar(&screens, c), &frames::reserved(c), self.emit.clone()) {
                 Ok(h) => self.src.hidden = Some(h),
                 Err(reason) => (self.emit)(Event::TaskbarBusy(reason)),
             }
@@ -1926,6 +1983,7 @@ impl Shell {
             }
             TIMER_CHECK => self.check_step(),
             TIMER_FS_EDGE => self.fs_edge_tick(),
+            TIMER_TRAY => self.tray_menu_tick(),
             _ => {}
         }
     }
