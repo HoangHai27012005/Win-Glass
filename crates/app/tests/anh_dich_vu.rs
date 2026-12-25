@@ -56,6 +56,8 @@ fn every_service_draws_from_its_documented_reply() {
                 .iter()
                 .map(|f| PluginField { key: f.key.clone(), name: f.name.clone(), hint: f.hint.clone(), secret: f.secret, value: f.default.clone() })
                 .collect(),
+            login: None,
+            key_page: spec.key_page.clone(),
             help: spec.help.clone(),
             state: PluginState::Ok(NOW.unix),
             face,

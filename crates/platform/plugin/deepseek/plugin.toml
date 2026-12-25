@@ -3,6 +3,7 @@ mo_ta = "Số dư API còn lại"
 nhom = "Viết code"
 icon = "i-deepseek"
 nhip = 900
+trang_khoa = "https://platform.deepseek.com/api_keys"
 huong_dan = "https://platform.deepseek.com/api_keys"
 
 [[o]]

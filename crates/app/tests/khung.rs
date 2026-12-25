@@ -3,7 +3,7 @@
 use pilune::frames;
 use pilune::view::{Cx, LYRIC_W, lyric_room};
 use pilune_core::app::{App, Open, Pill};
-use pilune_core::config::Shape;
+use pilune_core::config::{Edge, Shape};
 use pilune_core::data::Sample;
 use pilune_core::msg::{Action, Card, Menu, Page, Place, Tab};
 use pilune_core::sample;
@@ -222,7 +222,6 @@ fn previews_open_below_the_dock_and_keep_the_pointer() {
 /// Thanh ở dưới là hình lật qua giữa màn hình: cùng cỡ, cùng chỗ theo chiều ngang, mọi thứ mở lên trên.
 #[test]
 fn a_bar_at_the_bottom_mirrors_the_one_on_top() {
-    use pilune_core::config::Edge;
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     let all = |app: &App| {
@@ -236,7 +235,9 @@ fn a_bar_at_the_bottom_mirrors_the_one_on_top() {
         }
         out
     };
-    for open in [None, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true })] {
+    let panel = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
+    for (shape, open) in [(Shape::Noi, None), (Shape::Noi, panel.clone()), (Shape::Notch, None), (Shape::Notch, panel)] {
+        app.config.pill.dang = shape;
         app.open = open;
         app.config.thanh.vi_tri = Edge::Tren;
         let top = all(&app);
@@ -248,10 +249,27 @@ fn a_bar_at_the_bottom_mirrors_the_one_on_top() {
             assert!((t.y + t.h + b.y - 1080.0).abs() < 0.01, "{id:?}: {t:?} và {b:?}");
         }
     }
-    // Dáng Notch dính mép trên, nên thanh ở dưới thì vẫn là dáng Nổi.
+}
+
+/// Notch ở dưới là hình lật lại: dính đáy màn hình, bo hai góc trên, vai cong ở hai bên chân.
+#[test]
+fn the_notch_grows_out_of_the_edge_the_bar_is_on() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
     app.config.pill.dang = Shape::Notch;
-    app.open = None;
-    assert_eq!(frames::pill(&Cx::new(&app, 0, &ink), W).len(), 1);
+    app.config.thanh.vi_tri = Edge::Duoi;
+    let pill = frames::pill(&Cx::new(&app, 0, &ink), W);
+    assert_eq!(pill.len(), 3);
+    assert!(pill.iter().all(|f| f.rect.y + f.rect.h == 1080.0));
+    assert_eq!(pill[0].radius, [13.0, 13.0, 0.0, 0.0]);
+    app.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
+    let panel = &frames::pill(&Cx::new(&app, 0, &ink), W)[0];
+    assert_eq!((panel.rect.y + panel.rect.h, panel.radius[2]), (1080.0, 0.0));
+    let band = &frames::bar(&Cx::new(&app, 0, &ink), W).0[0];
+    assert_eq!((band.rect.y, band.rect.h), (1048.0, 32.0));
+    assert_eq!(frames::reserved(&app.config), -34.0);
+    app.config.thanh.vi_tri = Edge::Tren;
+    assert_eq!(frames::reserved(&app.config), 34.0);
 }
 
 #[test]

@@ -6,28 +6,37 @@ use std::ffi::c_void;
 use std::mem::{ManuallyDrop, size_of};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use pilune_core::color::{Color, WHITE};
 use pilune_core::msg::{Nav, Sorted, TrayNav};
 use windows::Foundation::Numerics::{Vector2, Vector3};
+use windows::Foundation::{IPropertyValue, PropertyValue};
+use windows::Graphics::Effects::{
+    IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl,
+};
 use windows::System::DispatcherQueueController;
 use windows::UI::Color as UiColor;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionBitmapInterpolationMode, CompositionBorderMode, CompositionBrush,
-    CompositionDrawingSurface, CompositionGeometricClip, CompositionMappingMode,
-    CompositionNineGridBrush, CompositionRoundedRectangleGeometry, CompositionStretch,
-    CompositionSurfaceBrush, Compositor, ContainerVisual, DropShadow, ShapeVisual, SpriteVisual,
-    Visual,
+    CompositionBackdropBrush, CompositionBitmapInterpolationMode, CompositionBorderMode,
+    CompositionBrush, CompositionDrawingSurface, CompositionEffectSourceParameter,
+    CompositionGeometricClip, CompositionMappingMode, CompositionNineGridBrush,
+    CompositionRoundedRectangleGeometry, CompositionStretch, CompositionSurfaceBrush, Compositor,
+    ContainerVisual, DropShadow, ShapeVisual, SpriteVisual, Visual,
 };
 use windows::Win32::Foundation::{
     DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
-    DV_E_FORMATETC, E_NOTIMPL, GlobalFree, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT,
+    DV_E_FORMATETC, E_INVALIDARG, E_NOTIMPL, GlobalFree, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT,
     OLE_E_ADVISENOTSUPPORTED, POINT, POINTL, RECT, S_OK, WPARAM,
 };
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_BORDER_MODE_HARD};
+use windows::Win32::Graphics::Direct2D::{
+    CLSID_D2D1GaussianBlur, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED,
+    D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
+    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DeleteObject, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
 };
@@ -48,7 +57,13 @@ use windows::Win32::UI::Shell::{
     BHID_DataObject, DROPFILES, DragQueryFileW, HDROP, IShellItem, SHCreateItemFromParsingName,
     SHCreateStdEnumFmtEtc,
 };
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::System::WinRT::Graphics::Direct2D::{
+    GRAPHICS_EFFECT_PROPERTY_MAPPING, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,
+    IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
+};
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
     RO_INIT_SINGLETHREADED, RoInitialize,
@@ -57,8 +72,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
-    DwmSetWindowAttribute,
+    DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::Ime::{
@@ -67,13 +82,13 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_APPS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V,
+    VIRTUAL_KEY, VK_APPS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F, VK_F10, VK_HOME,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-    GetWindowRect, HTCAPTION, HTCLIENT, IsIconic, SW_MINIMIZE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+    GetWindowRect, HTCAPTION, HTCLIENT, IsIconic, SM_REMOTESESSION, SW_MINIMIZE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
     WM_NCACTIVATE, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
     IsWindow, KillTimer, LoadCursorW, LoadIconW, SendMessageW, MA_NOACTIVATE, MSG, PostMessageW, RegisterClassExW,
     SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor,
@@ -85,7 +100,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, Ref, h, implement, w};
+use windows::core::{AgileReference, BOOL, GUID, HRESULT, HSTRING, Interface, PCWSTR, Ref, h, implement, w};
 
 use crate::hit::{self, Dir, HitTree};
 use crate::layer::{self, LAYER_PAD_PX, LayerSet, start_scalar_fade, to_ui_color};
@@ -241,12 +256,154 @@ fn ensure_window_classes() -> windows::core::Result<HINSTANCE> {
     Ok(hinstance)
 }
 
+/// Kiểm tra môi trường Windows hiện tại có hỗ trợ kính mờ không:
+/// tắt trong suốt, đang tiết kiệm pin, hoặc chạy qua Remote Desktop thì trả `false`.
+pub fn glass_environment_ok() -> bool {
+    // SAFETY: `GetSystemMetrics(SM_REMOTESESSION)` không cần con trỏ và an toàn mọi lúc.
+    if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
+        return false;
+    }
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `power` là vùng ghi hợp lệ. `SystemStatusFlag == 1` là đang bật tiết kiệm pin.
+    if unsafe { GetSystemPowerStatus(&mut power) }.is_ok() && power.SystemStatusFlag == 1 {
+        return false;
+    }
+    let mut val = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: Đọc khoá DWORD `EnableTransparency` từ HKCU; không có khoá thì mặc định bật (1).
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut val).cast()),
+            Some(&mut size),
+        )
+    };
+    !(ok.is_ok() && val == 0)
+}
+
+/// Độ mờ Gaussian Blur cho lớp kính mờ (DIP).
+const GLASS_BLUR_AMOUNT: f32 = 18.0;
+
+/// Hiệu ứng Gaussian Blur của Direct2D bọc trong `IGraphicsEffect` / `IGraphicsEffectD2D1Interop`
+/// để `Windows.UI.Composition` làm mờ trực tiếp `HostBackdropBrush`.
+#[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+struct GaussianBlurEffect {
+    name: Mutex<HSTRING>,
+    blur_amount: f32,
+    source: AgileReference<IGraphicsEffectSource>,
+}
+
+impl IGraphicsEffectSource_Impl for GaussianBlurEffect_Impl {}
+
+impl IGraphicsEffect_Impl for GaussianBlurEffect_Impl {
+    fn Name(&self) -> windows::core::Result<HSTRING> {
+        Ok(self.name.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    fn SetName(&self, name: &HSTRING) -> windows::core::Result<()> {
+        *self.name.lock().unwrap_or_else(|e| e.into_inner()) = name.clone();
+        Ok(())
+    }
+}
+
+impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
+    fn GetEffectId(&self) -> windows::core::Result<GUID> {
+        Ok(CLSID_D2D1GaussianBlur)
+    }
+
+    fn GetNamedPropertyMapping(
+        &self,
+        name: &PCWSTR,
+        index: *mut u32,
+        mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING,
+    ) -> windows::core::Result<()> {
+        if name.is_null() || index.is_null() || mapping.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
+        // SAFETY: `name` là chuỗi UTF-16 kết thúc NUL do Composition truyền vào; `index` và `mapping` đã kiểm tra khác null.
+        let prop = unsafe { name.to_string() }.unwrap_or_default();
+        let idx = match prop.as_str() {
+            "BlurAmount" => D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+            "Optimization" => D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32,
+            "BorderMode" => D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+            _ => return Err(E_INVALIDARG.into()),
+        };
+        // SAFETY: Con trỏ đầu ra hợp lệ theo hợp đồng COM của `IGraphicsEffectD2D1Interop`.
+        unsafe {
+            *index = idx;
+            *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
+        }
+        Ok(())
+    }
+
+    fn GetPropertyCount(&self) -> windows::core::Result<u32> {
+        Ok(3)
+    }
+
+    fn GetProperty(&self, index: u32) -> windows::core::Result<IPropertyValue> {
+        match index {
+            0 => PropertyValue::CreateSingle(self.blur_amount)?.cast(),
+            1 => PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32)?.cast(),
+            2 => PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD.0 as u32)?.cast(),
+            _ => Err(E_INVALIDARG.into()),
+        }
+    }
+
+    fn GetSource(&self, index: u32) -> windows::core::Result<IGraphicsEffectSource> {
+        if index == 0 {
+            self.source.resolve()
+        } else {
+            Err(E_INVALIDARG.into())
+        }
+    }
+
+    fn GetSourceCount(&self) -> windows::core::Result<u32> {
+        Ok(1)
+    }
+}
+
+struct GlassBrush {
+    backdrop: CompositionBackdropBrush,
+    brush: CompositionBrush,
+}
+
+impl GlassBrush {
+    fn create(comp: &Compositor) -> windows::core::Result<Self> {
+        let src_param = CompositionEffectSourceParameter::Create(h!("source"))?;
+        let source: IGraphicsEffectSource = src_param.cast()?;
+        let effect: IGraphicsEffect = GaussianBlurEffect {
+            name: Mutex::new(HSTRING::from("PiluneGlassBlur")),
+            blur_amount: GLASS_BLUR_AMOUNT,
+            source: AgileReference::new(&source)?,
+        }
+        .into();
+        let factory = comp.CreateEffectFactory(&effect)?;
+        let effect_brush = factory.CreateBrush()?;
+        let backdrop = comp.CreateHostBackdropBrush()?;
+        effect_brush.SetSourceParameter(h!("source"), &backdrop)?;
+        let brush: CompositionBrush = effect_brush.cast()?;
+        Ok(Self { backdrop, brush })
+    }
+
+    fn close(self) {
+        let _ = self.brush.Close();
+        let _ = self.backdrop.Close();
+    }
+}
+
 /// Compositor, thiết bị vẽ D3D11 WARP và `Ink`; một cái dùng chung cho cả tiến trình.
 pub struct Ui {
     compositor: Compositor,
     painter: Rc<WarpPainter>,
     ink: Rc<Ink>,
     reduced_motion: Cell<bool>,
+    ui_scale: Cell<f32>,
+    glass: RefCell<Option<GlassBrush>>,
+    glass_failed: Cell<bool>,
     trim_hwnd: HWND,
     trim_armed: Rc<Cell<bool>>,
     /// Đang kéo file từ kệ ra. Chung cho mọi cửa sổ, để thả lại vào pill ở màn hình khác cũng không nhận.
@@ -298,6 +455,9 @@ impl Ui {
             painter,
             ink,
             reduced_motion: Cell::new(false),
+            ui_scale: Cell::new(1.0),
+            glass: RefCell::new(None),
+            glass_failed: Cell::new(false),
             trim_hwnd,
             trim_armed,
             dragging_out: Arc::default(),
@@ -312,6 +472,23 @@ impl Ui {
         self.reduced_motion.set(on);
     }
 
+    pub fn set_motion(&self, smooth: bool, period_scale: f32) {
+        crate::spring::set_tune(smooth, period_scale);
+    }
+
+    pub fn set_weight_shift(&self, delta: i32) {
+        crate::text::set_weight_shift(delta);
+    }
+
+    pub fn set_ui_scale(&self, factor: f32) {
+        let f = if factor.is_finite() && factor > 0.0 { factor } else { 1.0 };
+        self.ui_scale.set(f);
+    }
+
+    pub(crate) fn ui_scale(&self) -> f32 {
+        self.ui_scale.get()
+    }
+
     pub(crate) fn compositor(&self) -> &Compositor {
         &self.compositor
     }
@@ -322,6 +499,35 @@ impl Ui {
 
     pub(crate) fn is_reduced_motion(&self) -> bool {
         self.reduced_motion.get()
+    }
+
+    /// Lấy (hoặc tạo một lần) cọ nền kính mờ cho toàn tiến trình. Lỗi trên hệ thống không hỗ trợ thì trả `None`.
+    pub(crate) fn glass_brush(&self) -> Option<CompositionBrush> {
+        if self.glass_failed.get() {
+            return None;
+        }
+        let mut slot = self.glass.borrow_mut();
+        if let Some(g) = slot.as_ref() {
+            return Some(g.brush.clone());
+        }
+        match GlassBrush::create(&self.compositor) {
+            Ok(g) => {
+                let brush = g.brush.clone();
+                *slot = Some(g);
+                Some(brush)
+            }
+            Err(_) => {
+                self.glass_failed.set(true);
+                None
+            }
+        }
+    }
+
+    /// Giải phóng cọ kính mờ khi người dùng tắt hoặc Windows không còn hỗ trợ.
+    pub fn release_glass(&self) {
+        if let Some(g) = self.glass.borrow_mut().take() {
+            g.close();
+        }
     }
 
     /// Ghi nhận có mặt vẽ vừa được bỏ: hẹn dọn một lần. Đã hẹn rồi thì giữ nguyên giờ cũ, vì thanh đổi con số mỗi
@@ -339,6 +545,7 @@ impl Ui {
 
 impl Drop for Ui {
     fn drop(&mut self) {
+        self.release_glass();
         // SAFETY: Hủy cửa sổ hẹn Trim khi `Ui` kết thúc.
         unsafe {
             if IsWindow(Some(self.trim_hwnd)).as_bool() {
@@ -446,6 +653,7 @@ pub enum FileDrop {
 pub enum Input<A> {
     Do(A),
     FocusLost,
+    Activated,
     /// Người dùng bấm vào ô gõ khi cửa sổ đang chưa nhận phím (như bảng mở bằng rê chuột).
     WantKeys,
     /// Cửa sổ thường bị đóng bằng Alt+F4 hoặc từ thanh.
@@ -507,6 +715,7 @@ struct FrameVisual<A> {
     bg_visual: SpriteVisual,
     bg_brush: CompositionBrush,
     bg_surface: Option<BgSurface>,
+    glass_visual: Option<SpriteVisual>,
     view: LayerSet,
     fading_views: Vec<FadingView>,
     pos_track: TrackedSpring2,
@@ -575,6 +784,45 @@ fn attach_top_center_expr(
     Ok(())
 }
 
+fn opaque_fill(fill: &Fill) -> Fill {
+    match fill {
+        Fill::Glass(inner) => opaque_fill(inner),
+        Fill::Color(c) => Fill::Color(c.alpha(1.0)),
+        Fill::Down(stops) => Fill::Down(stops.iter().map(|&(y, c)| (y, c.alpha(1.0))).collect()),
+        Fill::Fade(stops) => Fill::Fade(stops.iter().map(|&(t, c)| (t, c.alpha(1.0))).collect()),
+        Fill::Pic(p) => Fill::Pic(p.clone()),
+    }
+}
+
+fn attach_glass_visual(
+    ui: &Ui,
+    shell_outer: &ContainerVisual,
+    shell: &ContainerVisual,
+    size: Vector2,
+) -> windows::core::Result<Option<SpriteVisual>> {
+    let Some(brush) = ui.glass_brush() else {
+        return Ok(None);
+    };
+    let comp = ui.compositor();
+    let vis = comp.CreateSpriteVisual()?;
+    vis.SetSize(size)?;
+    vis.SetBrush(&brush)?;
+    let expr = comp.CreateExpressionAnimationWithExpression(h!("outer.Size"))?;
+    expr.SetReferenceParameter(h!("outer"), shell_outer)?;
+    vis.StartAnimation(h!("Size"), &expr)?;
+    shell.Children()?.InsertAtBottom(&vis)?;
+    Ok(Some(vis))
+}
+
+fn remove_glass_visual(shell: &ContainerVisual, vis: SpriteVisual) {
+    let _ = vis.StopAnimation(h!("Size"));
+    let _ = vis.SetBrush(None::<&CompositionBrush>);
+    if let Ok(kids) = shell.Children() {
+        let _ = kids.Remove(&vis);
+    }
+    let _ = vis.Close();
+}
+
 fn build_fill_brush(
     ui: &Ui,
     fill: &Fill,
@@ -582,6 +830,7 @@ fn build_fill_brush(
 ) -> windows::core::Result<(CompositionBrush, Option<BgSurface>)> {
     let comp = ui.compositor();
     match fill {
+        Fill::Glass(inner) => build_fill_brush(ui, inner, scale),
         Fill::Color(c) => Ok((comp.CreateColorBrushWithColor(to_ui_color(*c))?.cast()?, None)),
         Fill::Down(stops) => {
             if stops.is_empty() {
@@ -789,14 +1038,29 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         shell_outer.Children()?.InsertAtTop(&shell)?;
 
         // Nền của khung: gắn biểu thức theo kích thước `shell_outer`, không vẽ lại khi đổi cỡ.
-        let (bg_brush, bg_surface) = build_fill_brush(ui, &frame.fill, scale)?;
+        let want_glass = matches!(frame.fill, Fill::Glass(_));
+        let glass_visual = if want_glass {
+            attach_glass_visual(ui, &shell_outer, &shell, Vector2 { x: sw, y: sh })?
+        } else {
+            None
+        };
+        let effective_fill = if want_glass && glass_visual.is_none() {
+            opaque_fill(&frame.fill)
+        } else {
+            frame.fill.clone()
+        };
+        let (bg_brush, bg_surface) = build_fill_brush(ui, &effective_fill, scale)?;
         let bg_visual = comp.CreateSpriteVisual()?;
         bg_visual.SetSize(Vector2 { x: sw, y: sh })?;
         bg_visual.SetBrush(&bg_brush)?;
         let bg_size_expr = comp.CreateExpressionAnimationWithExpression(h!("outer.Size"))?;
         bg_size_expr.SetReferenceParameter(h!("outer"), &shell_outer)?;
         bg_visual.StartAnimation(h!("Size"), &bg_size_expr)?;
-        shell.Children()?.InsertAtBottom(&bg_visual)?;
+        if let Some(gv) = &glass_visual {
+            shell.Children()?.InsertAbove(&bg_visual, gv)?;
+        } else {
+            shell.Children()?.InsertAtBottom(&bg_visual)?;
+        }
 
         // Nội dung lớp, luôn canh giữa mép trên theo `shell_outer.Size.X`.
         let view = LayerSet::new(
@@ -888,6 +1152,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             bg_visual,
             bg_brush,
             bg_surface,
+            glass_visual,
             view,
             fading_views: Vec::new(),
             pos_track,
@@ -951,9 +1216,23 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             Spring::Open
         };
 
-        // 1. Nền khung: chỉ đổi brush khi `fill` hoặc `scale` đổi, không bao giờ vẽ lại khi chỉ đổi cỡ.
+        // 1. Nền khung và lớp kính mờ phía dưới: chỉ đổi khi `fill` hoặc `scale` đổi, không vẽ lại khi đổi cỡ.
         if next.fill != old_fill || scale_changed {
-            let (brush, surf) = build_fill_brush(ui, &next.fill, scale)?;
+            let want_glass = matches!(next.fill, Fill::Glass(_));
+            if want_glass && self.glass_visual.is_none() {
+                self.glass_visual =
+                    attach_glass_visual(ui, &self.shell_outer, &self.shell, Vector2 { x: tw, y: th })?;
+            } else if !want_glass
+                && let Some(gv) = self.glass_visual.take()
+            {
+                remove_glass_visual(&self.shell, gv);
+            }
+            let effective_fill = if want_glass && self.glass_visual.is_none() {
+                opaque_fill(&next.fill)
+            } else {
+                next.fill.clone()
+            };
+            let (brush, surf) = build_fill_brush(ui, &effective_fill, scale)?;
             self.bg_visual.SetBrush(&brush)?;
             let old_brush = std::mem::replace(&mut self.bg_brush, brush);
             let _ = old_brush.Close();
@@ -1493,6 +1772,9 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             fv.set.close(&self.shell);
         }
         self.view.close(&self.shell);
+        if let Some(gv) = self.glass_visual.take() {
+            remove_glass_visual(&self.shell, gv);
+        }
         let _ = self.bg_visual.SetBrush(None::<&CompositionBrush>);
         let _ = self.bg_brush.Close();
         if let Some(bg) = self.bg_surface.take() {
@@ -1641,7 +1923,7 @@ fn has_window<A>(n: &Node<A>) -> bool {
 }
 
 /// Chữ trong clipboard. App khác đang giữ clipboard thì thôi, không chờ.
-fn clipboard_text(hwnd: HWND) -> Option<String> {
+pub fn clipboard_text(hwnd: HWND) -> Option<String> {
     // SAFETY: Vùng nhớ chỉ đọc giữa `GlobalLock` và `GlobalUnlock`, không quá `GlobalSize`, trước khi đóng clipboard.
     unsafe {
         OpenClipboard(Some(hwnd)).ok()?;
@@ -2374,12 +2656,16 @@ struct WinState<A> {
     wheel_accum: i32,
 }
 
+type RawInput = Box<dyn Fn(u32, usize, isize) -> bool>;
+
 struct WinInner<A> {
+    raw: std::cell::OnceCell<RawInput>,
     ui: Rc<Ui>,
     hwnd: HWND,
     takes_keys: Cell<bool>,
     /// Cửa sổ thường: có trong Alt+Tab, kéo đi được, không nằm đè lên app khác. Khung duy nhất của nó đặt ở (0, 0).
     framed: bool,
+    host_backdrop: Cell<bool>,
     file_drop_registered: Cell<bool>,
     dragging_out: Arc<AtomicBool>,
     host_root: ContainerVisual,
@@ -2538,10 +2824,12 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             hwnd,
             takes_keys: Cell::new(takes_keys),
             framed,
+            host_backdrop: Cell::new(false),
             file_drop_registered: Cell::new(false),
             dragging_out: Arc::clone(&ui.dragging_out),
             host_root,
             on: Box::new(on),
+            raw: Default::default(),
             state: RefCell::new(WinState {
                 origin: (0, 0),
                 scale: 1.0,
@@ -2607,6 +2895,10 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
 
         Ok(Self { inner })
+    }
+
+    pub fn raw_input(&self, handle: impl Fn(u32, usize, isize) -> bool + 'static) {
+        let _ = self.inner.raw.set(Box::new(handle));
     }
 
     pub fn hwnd(&self) -> HWND {
@@ -2675,6 +2967,18 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
     /// So sánh với lần trước rồi chuyển động tới.
     pub fn set(&self, frames: Vec<Frame<A>>) {
         self.inner.apply_frames(frames, false);
+    }
+
+    /// Đổi tỉ lệ hiển thị và cập nhật khung trong một lượt, không nháy hay nhảy vị trí cửa sổ.
+    pub fn rescale(&self, scale: f32, frames: Vec<Frame<A>>) {
+        let s = if scale > 0.0 && scale.is_finite() { scale } else { 1.0 };
+        let scale_changed = {
+            let mut st = self.inner.state.borrow_mut();
+            let changed = (st.scale - s).abs() > 1e-4;
+            st.scale = s;
+            changed
+        };
+        self.inner.apply_frames(frames, scale_changed);
     }
 
     pub fn is_visible(&self) -> bool {
@@ -2831,7 +3135,32 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
     }
 
+    fn sync_host_backdrop(&self, on: bool) {
+        if self.host_backdrop.replace(on) == on {
+            return;
+        }
+        let val = BOOL(i32::from(on));
+        let margins = if on {
+            MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }
+        } else {
+            MARGINS::default()
+        };
+        // SAFETY: `self.hwnd` sống suốt vòng đời `WinInner`, `val` và `margins` là vùng đọc hợp lệ.
+        unsafe {
+            if !self.framed {
+                let _ = DwmExtendFrameIntoClientArea(self.hwnd, &margins);
+            }
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_USE_HOSTBACKDROPBRUSH,
+                (&raw const val).cast(),
+                size_of::<BOOL>() as u32,
+            );
+        }
+    }
+
     fn apply_frames(&self, mut frames: Vec<Frame<A>>, force_scale_refresh: bool) {
+        self.sync_host_backdrop(frames.iter().any(|f| matches!(f.fill, Fill::Glass(_))));
         for f in &mut frames {
             layer::lift(&mut f.content, f.id);
         }
@@ -4305,11 +4634,13 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
     fn handle_key_down(&self, vk: u16) -> Vec<Input<A>> {
         // SAFETY: Chỉ đọc trạng thái phím của luồng này.
+        let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
+        // SAFETY: Chỉ đọc trạng thái phím của luồng này.
         let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
-        self.handle_key_down_inner(vk, shift)
+        self.handle_key_down_inner(vk, ctrl, shift)
     }
 
-    fn handle_key_down_inner(&self, vk: u16, shift: bool) -> Vec<Input<A>> {
+    fn handle_key_down_inner(&self, vk: u16, ctrl: bool, shift: bool) -> Vec<Input<A>> {
         let mut out = Vec::new();
         let mut st = self.state.borrow_mut();
 
@@ -4329,9 +4660,28 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return out;
         }
 
+        // Ctrl+F đưa con trỏ vào ô "Tìm cài đặt" (hoặc ô gõ đầu tiên trong khung đang mở).
+        if ctrl && vk == VK_F.0 {
+            let find_key = Key::of("settings-find");
+            let chosen = st.frames.last().and_then(|f| {
+                f.hit
+                    .targets
+                    .iter()
+                    .find(|t| t.is_input && t.input_layer_key == Some(find_key))
+                    .or_else(|| f.hit.targets.iter().find(|t| t.is_input))
+                    .map(|t| TargetRef { frame_id: f.id, target_id: t.id })
+            });
+            if let Some(tr) = chosen {
+                if let Some(fr) = &st.focus_ring {
+                    fr.hide();
+                }
+                self.activate_input_target(&mut st, tr, None);
+                return out;
+            }
+        }
+
         // SAFETY: Chỉ đọc trạng thái phím của luồng này.
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(k.0)) } < 0;
-        let ctrl = held(VK_CONTROL);
 
         // Ô tìm dùng mũi tên và Enter để chọn kết quả. Trái phải thì chỉ khi chưa gõ gì, còn lại là đi trong chữ.
         if let Some(live) = self.live(&st) {
@@ -4606,7 +4956,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             WM_DPICHANGED => {
                 // SAFETY: Với tin này Windows gửi con trỏ tới khung nên dùng ở tỉ lệ mới.
                 let r = unsafe { *(lparam.0 as *const RECT) };
-                let scale = (wparam.0 >> 16) as f32 / 96.0;
+                let scale = ((wparam.0 >> 16) as f32 / 96.0) * self.ui.ui_scale();
                 let frames: Vec<Frame<A>> = {
                     // Đang tự dời cửa sổ sang màn hình khác tỉ lệ thì nơi gọi đã biết tỉ lệ mới rồi.
                     let Ok(mut st) = self.state.try_borrow_mut() else { return Some(LRESULT(0)) };
@@ -4621,6 +4971,14 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     fn on_msg(&self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        if let Some(raw) = self.raw.get() {
+            if matches!(msg, WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION) {
+                return None;
+            }
+            if raw(msg, wparam.0, lparam.0) {
+                return Some(LRESULT(0));
+            }
+        }
         if self.framed
             && let Some(done) = self.framed_msg(hwnd, msg, wparam, lparam)
         {
@@ -4763,6 +5121,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
             WM_ACTIVATE => {
                 let active = (wparam.0 & 0xffff) as u32;
+                if self.framed && active != WA_INACTIVE {
+                    self.emit(vec![Input::Activated]);
+                }
                 if self.takes_keys.get() && active == WA_INACTIVE {
                     let visible = self.state.try_borrow().is_ok_and(|s| s.visible);
                     if visible {
@@ -4782,7 +5143,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 // SAFETY: Chỉ đọc trạng thái phím của luồng hiện tại; chỉ chặn Shift+F10, còn Alt+F4 giữ nguyên.
                 let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
                 if vk == VK_F10.0 && shift {
-                    let inputs = self.handle_key_down_inner(vk, true);
+                    let inputs = self.handle_key_down_inner(vk, false, true);
                     if !inputs.is_empty() {
                         self.emit(inputs);
                         return Some(LRESULT(0));
@@ -6063,15 +6424,50 @@ mod tests {
         let root = col([text("Khay", 14.0, 500)]).size(200.0, 100.0).on_nav(Some);
         win.set(vec![at_origin(root, 200.0, 100.0)]);
 
-        assert_eq!(win.inner.handle_key_down_inner(VK_RIGHT.0, false), [Input::Do(TrayNav::Right)]);
-        assert_eq!(win.inner.handle_key_down_inner(VK_LEFT.0, false), [Input::Do(TrayNav::Left)]);
-        assert_eq!(win.inner.handle_key_down_inner(VK_UP.0, false), [Input::Do(TrayNav::Up)]);
-        assert_eq!(win.inner.handle_key_down_inner(VK_DOWN.0, false), [Input::Do(TrayNav::Down)]);
-        assert_eq!(win.inner.handle_key_down_inner(VK_RETURN.0, false), [Input::Do(TrayNav::Enter)]);
-        assert_eq!(win.inner.handle_key_down_inner(VK_APPS.0, false), [Input::Do(TrayNav::Menu)]);
-        assert_eq!(win.inner.handle_key_down_inner(VK_F10.0, true), [Input::Do(TrayNav::Menu)]);
-        assert_eq!(win.inner.handle_key_down_inner(VK_F10.0, false), []);
-        assert_eq!(win.inner.handle_key_down_inner(VK_ESCAPE.0, false), [Input::Escape]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_RIGHT.0, false, false), [Input::Do(TrayNav::Right)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_LEFT.0, false, false), [Input::Do(TrayNav::Left)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_UP.0, false, false), [Input::Do(TrayNav::Up)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_DOWN.0, false, false), [Input::Do(TrayNav::Down)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_RETURN.0, false, false), [Input::Do(TrayNav::Enter)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_APPS.0, false, false), [Input::Do(TrayNav::Menu)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_F10.0, false, true), [Input::Do(TrayNav::Menu)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_F10.0, false, false), []);
+        assert_eq!(win.inner.handle_key_down_inner(VK_ESCAPE.0, false, false), [Input::Escape]);
+    }
+
+    #[test]
+    fn ctrl_f_focuses_settings_find_input() {
+        let ui = Ui::new().unwrap();
+        let win: Win<String> = Win::new(&ui, true, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let find = Node::new(Kind::Input {
+            hint: "Tìm cài đặt".into(),
+            style: TextStyle::new(14.0, 500),
+            make: |s| s,
+            live: Some(Live { value: String::new(), turn: 0, typed: |s| s, nav: |_| None }),
+            secret: false,
+        })
+        .size(180.0, 32.0)
+        .key(Key::of("settings-find"), Motion::Slide);
+        let other = Node::new(Kind::Input {
+            hint: "Khác".into(),
+            style: TextStyle::new(14.0, 500),
+            make: |s| s,
+            live: Some(Live { value: String::new(), turn: 0, typed: |s| s, nav: |_| None }),
+            secret: false,
+        })
+        .size(180.0, 32.0)
+        .key(Key::of("other-input"), Motion::Slide);
+        win.set(vec![at_origin(col([other, find]).size(240.0, 120.0), 240.0, 120.0)]);
+        assert!(win.inner.state.borrow().input_state.is_none());
+
+        assert!(win.inner.handle_key_down_inner(VK_F.0, true, false).is_empty());
+        assert_eq!(
+            win.inner.state.borrow().input_state.as_ref().and_then(|i| i.layer_key),
+            Some(Key::of("settings-find")),
+            "Ctrl+F phải chọn đúng ô Tìm cài đặt"
+        );
+        assert_eq!(win.inner.handle_char('k' as u16), Some(Input::Do("k".into())));
     }
 
     #[test]
@@ -6660,5 +7056,216 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn glass_blur_brush_builds_and_attaches_to_rounded_frame() {
+        let ui = Ui::new().expect("Ui::new phải thành công");
+        let brush = ui.glass_brush().expect("HostBackdrop + GaussianBlur phải tạo được trên Windows 11");
+        drop(brush);
+
+        let win = Win::<()>::new(&ui, false, |_| {}).expect("Win::new phải thành công");
+        win.origin(0, 0, 1.0);
+        let glass_frame = Frame {
+            id: Key::of("glass-test"),
+            rect: RectF { x: 20.0, y: 20.0, w: 220.0, h: 48.0 },
+            radius: [24.0; 4],
+            fill: Fill::Glass(Box::new(Fill::Color(Color::rgb(0x101010).alpha(0.62)))),
+            shadow: Shadow::Small,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: text("Kính mờ", 14.0, 600),
+            enter: None,
+            leave: None,
+        };
+        win.set(vec![glass_frame.clone()]);
+        assert!(win.inner.host_backdrop.get());
+        assert!(win.inner.state.borrow().frames[0].glass_visual.is_some());
+        // Kiểm tra trực tiếp DwmSetWindowAttribute(DWMWA_USE_HOSTBACKDROPBRUSH) trả S_OK trên WS_POPUP.
+        let val = BOOL(1);
+        // SAFETY: `win.hwnd()` là cửa sổ sống của bài test, `val` là BOOL 4 byte.
+        let dwm_res = unsafe {
+            DwmSetWindowAttribute(
+                win.hwnd(),
+                DWMWA_USE_HOSTBACKDROPBRUSH,
+                (&raw const val).cast(),
+                size_of::<BOOL>() as u32,
+            )
+        };
+        assert!(dwm_res.is_ok(), "DWMWA_USE_HOSTBACKDROPBRUSH phải trả S_OK: {dwm_res:?}");
+
+        // Kiểm tra thêm GaussianBlurEffect hoạt động cả với `CreateBackdropBrush` (trong cây visual).
+        let src_param = CompositionEffectSourceParameter::Create(h!("source")).unwrap();
+        let src_iface: IGraphicsEffectSource = src_param.cast().unwrap();
+        let effect: IGraphicsEffect = GaussianBlurEffect {
+            name: Mutex::new(HSTRING::from("PiluneGlassBlurTest")),
+            blur_amount: GLASS_BLUR_AMOUNT,
+            source: AgileReference::new(&src_iface).unwrap(),
+        }
+        .into();
+        let factory = ui.compositor().CreateEffectFactory(&effect).unwrap();
+        let in_tree_brush = factory.CreateBrush().unwrap();
+        let backdrop = ui.compositor().CreateBackdropBrush().unwrap();
+        in_tree_brush.SetSourceParameter(h!("source"), &backdrop).unwrap();
+        let _ = in_tree_brush.Close();
+        let _ = backdrop.Close();
+
+        // Tắt kính: gỡ `glass_visual` và tắt `DWMWA_USE_HOSTBACKDROPBRUSH`.
+        win.set(vec![Frame { fill: Fill::Color(Color::rgb(0x101010)), ..glass_frame }]);
+        assert!(!win.inner.host_backdrop.get());
+        assert!(win.inner.state.borrow().frames[0].glass_visual.is_none());
+        ui.release_glass();
+        assert!(ui.glass.borrow().is_none());
+    }
+
+    #[test]
+    #[ignore = "xác minh trực quan GaussianBlurEffect trên nền sáng/tối bằng CreateBackdropBrush"]
+    fn verify_gaussian_blur_interop_visual() {
+        use windows::Win32::Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
+
+        let ui = Ui::new().unwrap();
+        let win = Win::<()>::new(&ui, false, |_| {}).unwrap();
+        win.origin(80, 80, 1.0);
+        // Khung lớn với dải sọc sáng bên trái và tối bên phải làm nền thử bên dưới.
+        let mut kids = Vec::new();
+        for i in 0..12 {
+            let c = if i < 6 {
+                match i % 3 {
+                    0 => Color::rgb(0xffffff),
+                    1 => Color::rgb(0x60b8ff),
+                    _ => Color::rgb(0xff98c0),
+                }
+            } else {
+                match i % 3 {
+                    0 => Color::rgb(0x181c28),
+                    1 => Color::rgb(0x285888),
+                    _ => Color::rgb(0x783858),
+                }
+            };
+            kids.push(Node::new(Kind::Space).size(40.0, 260.0).bg(c));
+        }
+        let bg_frame = Frame {
+            id: Key::of("bg-stripes"),
+            rect: RectF { x: 0.0, y: 0.0, w: 480.0, h: 260.0 },
+            radius: [0.0; 4],
+            fill: Fill::Color(Color::rgb(0x202020)),
+            shadow: Shadow::None,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: crate::node::row(kids).size(480.0, 260.0),
+            enter: None,
+            leave: None,
+        };
+        win.set(vec![bg_frame]);
+
+        // Gắn trực tiếp lớp kính dùng đúng `GaussianBlurEffect` + `CreateBackdropBrush` + bo góc lên trên.
+        let comp = ui.compositor();
+        let src_param = CompositionEffectSourceParameter::Create(h!("source")).unwrap();
+        let src_iface: IGraphicsEffectSource = src_param.cast().unwrap();
+        let effect: IGraphicsEffect = GaussianBlurEffect {
+            name: Mutex::new(HSTRING::from("PiluneGlassBlur")),
+            blur_amount: GLASS_BLUR_AMOUNT,
+            source: AgileReference::new(&src_iface).unwrap(),
+        }
+        .into();
+        let factory = comp.CreateEffectFactory(&effect).unwrap();
+        let effect_brush = factory.CreateBrush().unwrap();
+        let backdrop = comp.CreateBackdropBrush().unwrap();
+        effect_brush.SetSourceParameter(h!("source"), &backdrop).unwrap();
+
+        let card = comp.CreateContainerVisual().unwrap();
+        card.SetOffset(Vector3 { x: 40.0, y: 40.0, z: 0.0 }).unwrap();
+        card.SetSize(Vector2 { x: 400.0, y: 180.0 }).unwrap();
+        let geom = comp.CreateRoundedRectangleGeometry().unwrap();
+        geom.SetSize(Vector2 { x: 400.0, y: 180.0 }).unwrap();
+        geom.SetCornerRadius(Vector2 { x: 24.0, y: 24.0 }).unwrap();
+        let clip = comp.CreateGeometricClipWithGeometry(&geom).unwrap();
+        card.SetClip(&clip).unwrap();
+
+        let blur_vis = comp.CreateSpriteVisual().unwrap();
+        blur_vis.SetSize(Vector2 { x: 400.0, y: 180.0 }).unwrap();
+        blur_vis.SetBrush(&effect_brush).unwrap();
+        card.Children().unwrap().InsertAtBottom(&blur_vis).unwrap();
+
+        let tint_vis = comp.CreateSpriteVisual().unwrap();
+        tint_vis.SetSize(Vector2 { x: 400.0, y: 180.0 }).unwrap();
+        let tint_brush = comp.CreateColorBrushWithColor(to_ui_color(Color::rgb(0x141820).alpha(0.62))).unwrap();
+        tint_vis.SetBrush(&tint_brush).unwrap();
+        card.Children().unwrap().InsertAtTop(&tint_vis).unwrap();
+
+        win.inner.host_root.Children().unwrap().InsertAtTop(&card).unwrap();
+        win.visible(true);
+
+        let end = Instant::now() + Duration::from_millis(450);
+        let mut msg = MSG::default();
+        while Instant::now() < end {
+            // SAFETY: Bơm hàng đợi tin để Composition dựng khung.
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+
+        // SAFETY: Chụp đúng vùng 480x260 của cửa sổ thử này.
+        let px = unsafe {
+            let screen = GetDC(None);
+            let mem = CreateCompatibleDC(Some(screen));
+            let bmp = CreateCompatibleBitmap(screen, 480, 260);
+            let old = SelectObject(mem, bmp.into());
+            let _ = BitBlt(mem, 0, 0, 480, 260, Some(screen), 80, 80, SRCCOPY);
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 480,
+                    biHeight: -260,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut px = vec![0u8; 480 * 260 * 4];
+            GetDIBits(mem, bmp, 0, 260, Some(px.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS);
+            for p in px.as_chunks_mut::<4>().0 {
+                p[3] = 255;
+            }
+            SelectObject(mem, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mem);
+            let _ = ReleaseDC(None, screen);
+            px
+        };
+        if let Ok(dir) = std::env::var("RA") {
+            let out = std::path::Path::new(&dir);
+            let _ = std::fs::create_dir_all(out);
+            crate::mau::save_png(
+                &pilune_core::data::Bitmap { w: 480, h: 260, px: px.clone() },
+                &out.join("kinh-in-tree-blur.png"),
+            )
+            .unwrap();
+        }
+        // So sánh điểm ảnh trên vùng kính bên trái (trên sọc sáng) và bên phải (trên sọc tối).
+        let at = |x: usize, y: usize| {
+            let i = (y * 480 + x) * 4;
+            (px[i + 2], px[i + 1], px[i])
+        };
+        let left_glass = at(140, 130);
+        let right_glass = at(340, 130);
+        println!("BLUR_CHECK left_glass={left_glass:?} right_glass={right_glass:?}");
+        win.visible(false);
+        assert!(
+            left_glass.0 > right_glass.0 + 30,
+            "Kính mờ phải sáng hơn hẳn trên nền sáng: left={left_glass:?} right={right_glass:?}"
+        );
     }
 }

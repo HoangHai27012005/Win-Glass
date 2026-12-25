@@ -1,6 +1,7 @@
 //! Năm lò xo chuẩn mục 4.5, quy đổi `Period = T / (2π)` cho `Windows.UI.Composition`,
 //! và theo dõi vận tốc giải tích để giữ đà khi đổi hướng giữa chừng.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use windows::Foundation::Numerics::{Vector2, Vector3};
@@ -9,6 +10,25 @@ use windows::UI::Composition::{
     Compositor, SpringScalarNaturalMotionAnimation, SpringVector2NaturalMotionAnimation,
     SpringVector3NaturalMotionAnimation,
 };
+
+thread_local! {
+    /// Cấu hình chuyển động hiện tại trên luồng giao diện: `(êm, hệ số chu kỳ)`.
+    static TUNE: Cell<(bool, f32)> = const { Cell::new((false, 1.0)) };
+}
+
+/// Đặt kiểu chuyển động (`smooth = true` là độ tắt 1,0 không nảy quá đích) và hệ số chu kỳ.
+pub fn set_tune(smooth: bool, period_scale: f32) {
+    let scale = if period_scale.is_finite() && period_scale > 0.0 {
+        period_scale
+    } else {
+        1.0
+    };
+    TUNE.with(|t| t.set((smooth, scale)));
+}
+
+pub fn tune() -> (bool, f32) {
+    TUNE.with(Cell::get)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spring {
@@ -20,7 +40,7 @@ pub enum Spring {
 }
 
 impl Spring {
-    pub const fn params(self) -> (f32, f32) {
+    pub const fn base_params(self) -> (f32, f32) {
         match self {
             Self::Press => (0.24, 0.86),
             Self::Slide => (0.34, 0.74),
@@ -28,6 +48,29 @@ impl Spring {
             Self::Open => (0.50, 0.76),
             Self::Close => (0.34, 1.0),
         }
+    }
+
+    pub const fn base_max_settle_ms(self) -> u64 {
+        match self {
+            Self::Press => 360,
+            Self::Slide => 560,
+            Self::Follow => 760,
+            Self::Open => 820,
+            Self::Close => 620,
+        }
+    }
+
+    fn params_with(self, (smooth, scale): (bool, f32)) -> (f32, f32) {
+        let (period, damping) = self.base_params();
+        (period * scale, if smooth { 1.0 } else { damping })
+    }
+
+    fn max_settle_ms_with(self, (_, scale): (bool, f32)) -> u64 {
+        (self.base_max_settle_ms() as f32 * scale).ceil() as u64
+    }
+
+    pub fn params(self) -> (f32, f32) {
+        self.params_with(tune())
     }
 
     /// Quy đổi chu kỳ `T` (theo `motion.js`: `omega = 2*pi/T`) sang `Period` của
@@ -96,10 +139,21 @@ impl Spring {
 
     /// Đánh giá nghiệm giải tích `(x(t), v(t))` của lò xo tuyến tính có vận tốc đầu `v0`.
     pub fn sample(self, x0: f32, v0: f32, target: f32, dt_secs: f32) -> (f32, f32) {
+        self.sample_with(tune(), x0, v0, target, dt_secs)
+    }
+
+    fn sample_with(
+        self,
+        t_cfg: (bool, f32),
+        x0: f32,
+        v0: f32,
+        target: f32,
+        dt_secs: f32,
+    ) -> (f32, f32) {
         if dt_secs <= 0.0 {
             return (x0, v0);
         }
-        let (period, zeta) = self.params();
+        let (period, zeta) = self.params_with(t_cfg);
         let omega = std::f32::consts::TAU / period;
         let y0 = x0 - target;
         let t = dt_secs;
@@ -126,14 +180,8 @@ impl Spring {
     }
 
     /// Thời gian lắng tối đa xấp xỉ để đặt bộ hẹn thu cửa sổ và dọn mặt vẽ.
-    pub const fn max_settle_ms(self) -> u64 {
-        match self {
-            Self::Press => 360,
-            Self::Slide => 560,
-            Self::Follow => 760,
-            Self::Open => 820,
-            Self::Close => 620,
-        }
+    pub fn max_settle_ms(self) -> u64 {
+        self.max_settle_ms_with(tune())
     }
 }
 
@@ -144,6 +192,7 @@ pub struct TrackedSpring {
     pub v0: f32,
     pub target: f32,
     pub spring: Spring,
+    tune: (bool, f32),
     pub started: Instant,
     settled_flag: bool,
 }
@@ -155,6 +204,7 @@ impl TrackedSpring {
             v0: 0.0,
             target: val,
             spring: Spring::Slide,
+            tune: (false, 1.0),
             started: Instant::now() - Duration::from_secs(10),
             settled_flag: true,
         }
@@ -172,7 +222,7 @@ impl TrackedSpring {
             return (self.target, 0.0);
         }
         let dt = now.saturating_duration_since(self.started).as_secs_f32();
-        self.spring.sample(self.x0, self.v0, self.target, dt)
+        self.spring.sample_with(self.tune, self.x0, self.v0, self.target, dt)
     }
 
     pub fn retarget(&mut self, spring: Spring, new_target: f32, now: Instant) -> f32 {
@@ -181,6 +231,7 @@ impl TrackedSpring {
         self.v0 = cur_v;
         self.target = new_target;
         self.spring = spring;
+        self.tune = tune();
         self.started = now;
         self.settled_flag = (cur_x - new_target).abs() < 1e-3 && cur_v.abs() < 1e-2;
         cur_v
@@ -191,10 +242,11 @@ impl TrackedSpring {
             return true;
         }
         let dt = now.saturating_duration_since(self.started).as_secs_f32();
-        if dt >= 2.0 {
+        let cap = (self.spring.max_settle_ms_with(self.tune) as f32 / 1000.0 + 1.0).max(2.0);
+        if dt >= cap {
             return true;
         }
-        let (x, v) = self.spring.sample(self.x0, self.v0, self.target, dt);
+        let (x, v) = self.spring.sample_with(self.tune, self.x0, self.v0, self.target, dt);
         (x - self.target).abs() <= pos_eps && v.abs() <= vel_eps
     }
 
@@ -202,7 +254,7 @@ impl TrackedSpring {
         if self.settled_flag {
             None
         } else {
-            Some(self.started + Duration::from_millis(self.spring.max_settle_ms()))
+            Some(self.started + Duration::from_millis(self.spring.max_settle_ms_with(self.tune)))
         }
     }
 }
@@ -214,6 +266,7 @@ pub struct TrackedSpring2 {
     pub v0: Vector2,
     pub target: Vector2,
     pub spring: Spring,
+    tune: (bool, f32),
     pub started: Instant,
     settled_flag: bool,
 }
@@ -225,6 +278,7 @@ impl TrackedSpring2 {
             v0: Vector2::zero(),
             target: val,
             spring: Spring::Open,
+            tune: (false, 1.0),
             started: Instant::now() - Duration::from_secs(10),
             settled_flag: true,
         }
@@ -242,8 +296,8 @@ impl TrackedSpring2 {
             return (self.target, Vector2::zero());
         }
         let dt = now.saturating_duration_since(self.started).as_secs_f32();
-        let (x, vx) = self.spring.sample(self.x0.x, self.v0.x, self.target.x, dt);
-        let (y, vy) = self.spring.sample(self.x0.y, self.v0.y, self.target.y, dt);
+        let (x, vx) = self.spring.sample_with(self.tune, self.x0.x, self.v0.x, self.target.x, dt);
+        let (y, vy) = self.spring.sample_with(self.tune, self.x0.y, self.v0.y, self.target.y, dt);
         (Vector2 { x, y }, Vector2 { x: vx, y: vy })
     }
 
@@ -253,6 +307,7 @@ impl TrackedSpring2 {
         self.v0 = cur_v;
         self.target = new_target;
         self.spring = spring;
+        self.tune = tune();
         self.started = now;
         self.settled_flag = (cur_x.x - new_target.x).abs() < 1e-3
             && (cur_x.y - new_target.y).abs() < 1e-3
@@ -266,7 +321,8 @@ impl TrackedSpring2 {
             return true;
         }
         let dt = now.saturating_duration_since(self.started).as_secs_f32();
-        if dt >= 2.0 {
+        let cap = (self.spring.max_settle_ms_with(self.tune) as f32 / 1000.0 + 1.0).max(2.0);
+        if dt >= cap {
             return true;
         }
         let (p, v) = self.current(now);
@@ -280,7 +336,7 @@ impl TrackedSpring2 {
         if self.settled_flag {
             None
         } else {
-            Some(self.started + Duration::from_millis(self.spring.max_settle_ms()))
+            Some(self.started + Duration::from_millis(self.spring.max_settle_ms_with(self.tune)))
         }
     }
 }
@@ -345,5 +401,49 @@ mod tests {
         let (p_after, _) = s.current(t1 + Duration::from_millis(8));
         assert!(p_after.y > s.x0.y, "phải tiếp tục trôi thêm theo đà");
         assert!(s.is_settled(t1 + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn spring_modes_and_speeds_scale_period_damping_and_converge() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_tune(false, 1.0);
+            }
+        }
+        let _reset = Reset;
+
+        let all = [Spring::Press, Spring::Slide, Spring::Follow, Spring::Open, Spring::Close];
+        for smooth in [false, true] {
+            for speed in [1.35_f32, 1.0, 0.72] {
+                set_tune(smooth, speed);
+                for sp in all {
+                    let (base_p, base_d) = sp.base_params();
+                    let (p, d) = sp.params();
+                    assert!((p - base_p * speed).abs() < 1e-5, "{sp:?} smooth={smooth} speed={speed}");
+                    let want_d = if smooth { 1.0 } else { base_d };
+                    assert!((d - want_d).abs() < 1e-5, "{sp:?} smooth={smooth} speed={speed}");
+
+                    let ms = sp.max_settle_ms();
+                    let want_ms = (sp.base_max_settle_ms() as f32 * speed).ceil() as u64;
+                    assert_eq!(ms, want_ms, "{sp:?} speed={speed}");
+
+                    // Kiểm tra mọi kiểu lò xo tới đúng đích và kiểu êm không nảy quá đích.
+                    let steps = 40;
+                    for i in 1..=steps {
+                        let t = (ms as f32 / 1000.0) * (i as f32 / steps as f32);
+                        let (x, _) = sp.sample(0.0, 0.0, 100.0, t);
+                        if smooth {
+                            assert!(x <= 100.0 + 1e-3, "{sp:?} êm không được nảy quá đích: x={x} tại t={t}");
+                        }
+                    }
+                    let (xf, vf) = sp.sample(0.0, 0.0, 100.0, ms as f32 / 1000.0);
+                    assert!(
+                        (xf - 100.0).abs() < 0.5 && vf.abs() < 4.0,
+                        "{sp:?} smooth={smooth} speed={speed} chưa lắng tại {ms}ms: x={xf}, v={vf}"
+                    );
+                }
+            }
+        }
     }
 }

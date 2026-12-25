@@ -203,7 +203,11 @@ impl App {
         }
         self.drop_confirm();
         self.set_open(None, fx);
-        fx.push(Effect::Sys(what));
+        if what == Sys::Screenshot && self.config.chup.dung == crate::config::SnapTool::Pilune {
+            fx.push(Effect::Snap(crate::snap::Ask::Start));
+        } else {
+            fx.push(Effect::Sys(what));
+        }
     }
 
     pub(crate) fn drop_confirm(&mut self) {

@@ -3,6 +3,7 @@ mo_ta = "Người dùng hôm nay, 7 ngày, 28 ngày và trang xem nhiều"
 nhom = "Trên mạng"
 icon = "i-google-analytics"
 nhip = 900
+trang_khoa = "https://console.cloud.google.com/iam-admin/serviceaccounts"
 huong_dan = "https://analytics.google.com/"
 
 [[o]]

@@ -585,7 +585,7 @@ pub struct Wifi {
     /// Mạng khác quanh đây, sóng mạnh đứng trước.
     pub others: Vec<WifiNet>,
     /// Chỉ đọc khi trang Wi-Fi mở.
-    pub about: Option<WifiAbout>,
+    pub about: Option<Box<WifiAbout>>,
 }
 
 /// Chi tiết của mạng đang nối. Trống, 0 hoặc `None` là Windows không cho biết, giao diện ẩn dòng đó.
@@ -1011,6 +1011,8 @@ pub struct Saved {
     pub code: Vec<CodeDay>,
     pub layouts: Vec<crate::layout::Layout>,
     pub widgets: crate::widget::Kept,
+    /// Thông báo đến từ mốc này trở về trước là đã đọc.
+    pub notices_read: Unix,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

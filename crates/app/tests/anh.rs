@@ -3,15 +3,15 @@
 use std::sync::Arc;
 
 use pilune::view::{self, ARROW, Cluster, Cx, tray_key};
-use pilune_core::app::{App, Pill};
-use pilune_core::config::{Config, Shape};
+use pilune_core::app::{App, Open, Pill};
+use pilune_core::config::{Config, Edge, Shape};
 use pilune_core::data::{
     Agent, AgentState, AppEntry, AppWindow, Bitmap, Net, Pic, Saved, Timer, TimerKind, Tool,
     TrayIcon, Volume,
 };
-use pilune_core::msg::{Action, Card, Event, Msg, Place};
+use pilune_core::msg::{Action, Card, Event, Msg, Page, Place};
 use pilune_core::sample;
-use pilune_ui::node::{Icon, Key, Kind, Motion, Node, Shape as UiShape, row, stack};
+use pilune_ui::node::{Fill, Icon, Key, Kind, Motion, Node, Shape as UiShape, row, stack};
 use pilune_ui::{Diff, Ink, Laid, compare_with, layout, paint, sample_pic, save_png};
 
 const TOL: Diff = Diff { mean: 4.0, edge: 1.0 };
@@ -861,7 +861,6 @@ fn attention_uses_amber_tile_and_long_amber_bar_without_corner_dot() {
 
 #[test]
 fn tray_arrow_points_at_the_panel_and_menus_have_no_blank_icons() {
-    use pilune_core::config::Edge;
     use pilune_core::msg::Menu;
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
@@ -879,5 +878,48 @@ fn tray_arrow_points_at_the_panel_and_menus_have_no_blank_icons() {
         let node = view::menu(&Cx::new(&app, 0, &ink), &menu);
         let icons = count(&node, &|x| matches!(x.kind, Kind::Icon(..)));
         assert_eq!(icons, count(&node, &|x| !x.on.is_empty()), "mục nào cũng phải có hình: {menu:?}");
+    }
+}
+
+/// Notch ở mép dưới: cả thanh, bảng mở ra, và mục chọn dáng trong Cài đặt. Chỉ dựng ảnh để xem khi có `RA`.
+#[test]
+fn notch_at_the_bottom_edge() {
+    use pilune_core::settings::{Settings, Tab};
+    let ink = Ink::new().unwrap();
+    let Ok(dir) = std::env::var("RA") else { return };
+    let save = |name: &str, node: &Node<Action>, w: f32, h: f32| {
+        let laid = layout(&ink, node, w, h);
+        save_png(&paint(&ink, node, &laid, 1.0), &std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    };
+    for (place, h, name) in [(None, 90.0, "notch-duoi"), (Some(Page::Home), 620.0, "notch-duoi-bang")] {
+        for dang in [Shape::Noi, Shape::Notch] {
+            let mut app = sample_app(&ink);
+            app.config.pill.dang = dang;
+            app.config.thanh.vi_tri = Edge::Duoi;
+            app.open = place.map(|p| Open { monitor: 0, place: Place::Panel(p), held: true });
+            let cx = Cx::new(&app, 0, &ink);
+            let top = 1080.0 - h;
+            let mut layers = vec![Node::new(Kind::Space).size(1920.0, h).fill(Fill::Pic(app.themes[0].backdrop.clone().unwrap()))];
+            let mut put = |n: Node<Action>, x: f32, y: f32| layers.push(row([n]).pad(x, (y - top).max(0.0), 0.0, 0.0));
+            for f in pilune::frames::bar(&cx, 1920.0).0 {
+                put(f.content.size(f.rect.w, f.rect.h).fill(f.fill).radius(f.radius[0]), f.rect.x, f.rect.y);
+            }
+            let node = match place {
+                Some(p) => view::panel(&cx, p),
+                None => view::pill(&cx),
+            };
+            let size = layout(&ink, &node, 440.0, f32::INFINITY).rect;
+            let gap = if dang == Shape::Notch { 0.0 } else { 10.0 };
+            put(node, (1920.0 - size.w) * 0.5, 1080.0 - gap - size.h);
+            save(&format!("{name}-{dang:?}"), &stack(layers).size(1920.0, h), 1920.0, h);
+        }
+    }
+    for (vi_tri, name) in [(Edge::Tren, "chon-dang-tren"), (Edge::Duoi, "chon-dang-duoi")] {
+        let mut app = sample_app(&ink);
+        app.config.pill.dang = Shape::Notch;
+        app.config.thanh.vi_tri = vi_tri;
+        let s = Settings { tab: Tab::Look, ..Settings::default() };
+        let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        save(name, &f.content.fill(f.fill), view::settings::SIZE.0, view::settings::SIZE.1);
     }
 }

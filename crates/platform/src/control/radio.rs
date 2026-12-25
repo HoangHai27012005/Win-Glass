@@ -552,7 +552,7 @@ fn read_wifi(wifi_on: Option<bool>, sample: Option<&mut Sample>) -> Option<Wifi>
         let now = Instant::now();
         if connected {
             let (ip, about) = super::wifi::about(&client, &id, link.as_ref(), &mut sample.kept);
-            (wifi.ip, wifi.about) = (ip, Some(about));
+            (wifi.ip, wifi.about) = (ip, Some(Box::new(about)));
             let mut row = MIB_IF_ROW2::default();
             // SAFETY: LUID lấy từ đúng GUID, row có đủ chỗ cho kết quả.
             if unsafe { ConvertInterfaceGuidToLuid(&id, &mut row.InterfaceLuid).is_ok() && GetIfEntry2(&mut row).is_ok() }

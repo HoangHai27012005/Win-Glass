@@ -3,6 +3,7 @@ mo_ta = "Người theo dõi, đang theo và số bài trên X"
 nhom = "Trên mạng"
 icon = "i-x"
 nhip = 21600
+trang_khoa = "https://developer.x.com/en/portal/dashboard"
 huong_dan = "https://developer.x.com/en/portal/dashboard"
 
 [[o]]

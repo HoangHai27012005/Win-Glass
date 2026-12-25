@@ -14,7 +14,7 @@ use pilune_core::data::{AppEntry, AppWindow, MonitorId, Pic, Rect, WindowId};
 use pilune_core::msg::{Emit, Event};
 use windows::Win32::Foundation::{
     CloseHandle, E_ACCESSDENIED, ERROR_ACCESS_DENIED, ERROR_SUCCESS, FILETIME, HANDLE, HWND,
-    LPARAM, LRESULT, MAX_PATH, RECT, WIN32_ERROR, WPARAM,
+    LPARAM, LRESULT, MAX_PATH, POINT, RECT, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -53,20 +53,22 @@ use windows::Win32::UI::Shell::{
     SLGP_RAWPATH, ShellExecuteExW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, CHILDID_SELF, CreateWindowExW, DefWindowProcW,
-    DeregisterShellHookWindow, DestroyWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
-    EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GWL_STYLE,
-    GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetLastActivePopup,
-    GetShellWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, GW_OWNER, HSHELL_HIGHBIT, HSHELL_LANGUAGE, HSHELL_REDRAW, HSHELL_WINDOWACTIVATED,
-    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, KillTimer, OBJID_WINDOW, PostMessageW,
-    RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOWNORMAL, SetForegroundWindow, SetTimer, ShowWindow, ShowWindowAsync, SwitchToThisWindow,
-    WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_TIMER, WNDCLASSEXW, WS_CAPTION,
-    WS_DISABLED, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_POPUP, WS_THICKFRAME,
+    AllowSetForegroundWindow, BringWindowToTop, CHILDID_SELF, CURSOR_SHOWING, CURSORINFO,
+    CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EnumChildWindows, EnumWindows, GA_ROOT,
+    GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetClipCursor, GetCursorInfo,
+    GetCursorPos, GetDesktopWindow, GetForegroundWindow, GetLastActivePopup, GetShellWindow,
+    GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, HSHELL_HIGHBIT, HSHELL_LANGUAGE, HSHELL_REDRAW,
+    HSHELL_WINDOWACTIVATED, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    KillTimer, OBJID_WINDOW, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
+    RegisterWindowMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, SetTimer,
+    ShowWindow, ShowWindowAsync, SwitchToThisWindow, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT,
+    WM_APP, WM_CLOSE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_DISABLED, WS_DLGFRAME, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_POPUP,
+    WS_THICKFRAME,
 };
 use windows::core::{BOOL, Interface, PCWSTR, PWSTR, w};
 
@@ -1869,6 +1871,43 @@ pub(crate) fn foreground_is_fullscreen() -> bool {
     known && probe.is_some_and(|p| is_fullscreen_candidate(&p, monitor))
 }
 
+/// Kiểm tra con trỏ chuột có đang bị giấu hoặc bị nhốt trong vùng nhỏ hơn màn hình (thường là game).
+pub fn cursor_is_captured(cursor_showing: bool, clip: Option<Rect>, monitor: Rect) -> bool {
+    if !cursor_showing {
+        return true;
+    }
+    if let Some(c) = clip
+        && c.w > 0
+        && c.h > 0
+        && (c.w < monitor.w || c.h < monitor.h)
+    {
+        return true;
+    }
+    false
+}
+
+/// Đọc toạ độ con trỏ cho chế độ `cham_mep`. Trả `None` nếu con trỏ đang bị giấu hoặc bị nhốt trong game.
+pub fn fullscreen_cursor_pos(monitor: Rect) -> Option<(i32, i32)> {
+    let mut ci = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    // SAFETY: `ci.cbSize` khớp kích thước `CURSORINFO`.
+    let showing = unsafe { GetCursorInfo(&mut ci).is_ok() } && (ci.flags.0 & CURSOR_SHOWING.0) != 0;
+    let mut cr = RECT::default();
+    // SAFETY: `cr` là vùng ghi hợp lệ.
+    let clip = unsafe { GetClipCursor(&mut cr).ok() }.map(|()| Rect {
+        x: cr.left,
+        y: cr.top,
+        w: cr.right - cr.left,
+        h: cr.bottom - cr.top,
+    });
+    if cursor_is_captured(showing, clip, monitor) {
+        return None;
+    }
+    let mut pt = POINT::default();
+    // SAFETY: `pt` là vùng ghi hợp lệ.
+    unsafe { GetCursorPos(&mut pt).ok()? };
+    Some((pt.x, pt.y))
+}
+
 struct MultiFsSearch<'a> {
     monitors: &'a [Rect],
     own: &'a [WindowId],
@@ -3066,5 +3105,21 @@ mod tests {
         }
         let _ = child.wait();
         assert!(killed, "phải tắt được tiến trình khi khớp PID và giờ khởi động");
+    }
+
+    #[test]
+    fn cursor_capture_guard_blocks_clipped_and_hidden_cursor() {
+        let mon = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        assert!(cursor_is_captured(false, None, mon), "con trỏ đang bị giấu không được hiện thanh");
+        assert!(
+            cursor_is_captured(true, Some(Rect { x: 900, y: 500, w: 100, h: 100 }), mon),
+            "con trỏ bị nhốt nhỏ hơn màn hình không được hiện thanh"
+        );
+        assert!(!cursor_is_captured(true, Some(mon), mon), "clip bằng đúng màn hình là chuột tự do");
+        assert!(
+            !cursor_is_captured(true, Some(Rect { x: 0, y: 0, w: 3840, h: 1080 }), mon),
+            "clip bằng vùng hai màn hình là chuột tự do"
+        );
+        assert!(!cursor_is_captured(true, None, mon));
     }
 }

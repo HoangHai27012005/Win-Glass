@@ -414,6 +414,10 @@ fn read_hdrop() -> Option<Vec<String>> {
 
 /// Cỡ thật của ảnh và hình nhỏ. WIC thu nhỏ ngay lúc giải mã, vì ảnh PNG vài trăm KB có thể bung ra cả GB.
 fn decode_image(fmt: ImageFmt, raw: &[u8]) -> Option<(u32, u32, Pic)> {
+    image_at(fmt, raw, THUMB_SIDE)
+}
+
+fn image_at(fmt: ImageFmt, raw: &[u8], side: u32) -> Option<(u32, u32, Pic)> {
     let owned_bmp;
     let data = match fmt {
         ImageFmt::Png => raw,
@@ -427,8 +431,8 @@ fn decode_image(fmt: ImageFmt, raw: &[u8]) -> Option<(u32, u32, Pic)> {
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h).ok()?;
         if w == 0 || h == 0 { return None; }
-        let long = w.max(h).max(THUMB_SIDE);
-        let fit = |v: u32| ((u64::from(v) * u64::from(THUMB_SIDE) / u64::from(long)) as u32).max(1);
+        let long = w.max(h).max(side);
+        let fit = |v: u32| ((u64::from(v) * u64::from(side) / u64::from(long)) as u32).max(1);
         let (tw, th) = (fit(w), fit(h));
         let scaler = factory.CreateBitmapScaler().ok()?;
         scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant).ok()?;
@@ -452,6 +456,34 @@ fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
     let mut bmp = Vec::with_capacity(total as usize);
     for part in [&0x4D42_u16.to_le_bytes()[..], &total.to_le_bytes(), &0u32.to_le_bytes(), &off.to_le_bytes(), dib] { bmp.extend_from_slice(part); }
     Some(bmp)
+}
+
+fn terminal_formats() -> Formats {
+    // SAFETY: Tên tĩnh kết thúc NUL. Người dùng chủ động dán, không ghi lịch sử.
+    Formats { png: unsafe { RegisterClipboardFormatW(w!("PNG")) }, exclude: 0, ignore: 0, history: 0 }
+}
+
+pub fn terminal_copy(hwnd: HWND, text: String) -> bool {
+    write_clipboard(hwnd, &terminal_formats(), &Payload::Text(text))
+}
+
+pub fn terminal_paste(hwnd: HWND) -> Option<String> {
+    match read_clipboard(hwnd, &terminal_formats())?.0 {
+        Payload::Text(s) => Some(s),
+        Payload::Files(paths) => Some(paths.join(" ")),
+        Payload::Image { fmt, w, h, raw } => {
+            if w.checked_mul(h)? > 32_000_000 { return None; }
+            let (_, _, pic) = image_at(fmt, &raw, w.max(h))?;
+            let data = crate::icons::encode_png_wic(&pic.0).ok()?;
+            let dir = std::env::temp_dir().join("Pilune");
+            std::fs::create_dir_all(&dir).ok()?;
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+            let path = dir.join(format!("paste-{stamp}.png"));
+            let mut file = std::fs::File::create_new(&path).ok()?;
+            std::io::Write::write_all(&mut file, &data).ok()?;
+            Some(path.to_string_lossy().into_owned())
+        }
+    }
 }
 
 fn write_clipboard(hwnd: HWND, fmts: &Formats, payload: &Payload) -> bool {

@@ -8,7 +8,10 @@ mod library;
 pub mod panel;
 pub mod picker;
 pub mod pill;
+mod procs;
+pub(crate) mod term;
 pub mod settings;
+pub mod snap;
 pub mod start;
 pub mod switch;
 mod widget;
@@ -60,9 +63,9 @@ impl<'a> Cx<'a> {
         Self { app, monitor, ink, wave: [1.0; 4], pointer: None, lyric_room: LYRIC_W, apps_cap: None }
     }
 
-    /// Dáng Notch dính vào mép trên, nên chỉ có khi thanh nằm ở trên.
+    /// Dáng Notch: thanh dính liền mép màn hình, ở dưới thì là hình lật lại của ở trên.
     pub fn notch(&self) -> bool {
-        self.app.config.pill.dang == Shape::Notch && !self.below()
+        self.app.config.pill.dang == Shape::Notch
     }
 
     /// Thanh nằm ở mép dưới màn hình.
@@ -80,6 +83,10 @@ impl<'a> Cx<'a> {
 
     pub fn theme(&self) -> &Theme {
         self.app.themes.get(self.monitor).unwrap_or(&FALLBACK_THEME)
+    }
+
+    pub fn glass(&self) -> bool {
+        self.app.glass()
     }
 }
 

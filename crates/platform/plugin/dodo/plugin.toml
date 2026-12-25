@@ -3,6 +3,7 @@ mo_ta = "Thanh toán thành công và doanh thu"
 nhom = "Bán hàng"
 icon = "i-dodo"
 nhip = 600
+trang_khoa = "https://app.dodopayments.com/developer/api-keys"
 huong_dan = "https://docs.dodopayments.com/api-reference/introduction"
 
 [[o]]

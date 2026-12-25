@@ -3,6 +3,7 @@ mo_ta = "Người vào trang web trong 7 ngày"
 nhom = "Trên mạng"
 icon = "i-plausible"
 nhip = 900
+trang_khoa = "https://plausible.io/settings/api-keys"
 huong_dan = "https://plausible.io/docs/stats-api"
 
 [[o]]

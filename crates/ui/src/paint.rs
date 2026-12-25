@@ -341,6 +341,7 @@ fn draw_fill(rt: &ID2D1RenderTarget, r: RectF, rad: f32, fill: &Fill, scale: f32
             draw_fill(rt, r, rad, &Fill::Down(px), scale);
         }
         Fill::Pic(pic) => draw_pic_cover(rt, pic, r, scale),
+        Fill::Glass(inner) => draw_fill(rt, r, rad, inner, scale),
     }
 }
 
@@ -765,6 +766,7 @@ fn draw_shape(ink: &Ink, rt: &ID2D1RenderTarget, shape: &Shape, r: RectF, radius
         return;
     }
     match shape {
+        Shape::Terminal(line) => line.draw(rt,r),
         Shape::Ring {
             radius,
             width,

@@ -198,7 +198,7 @@ pub enum Do {
     OpenDownloads,
     /// Chạy lệnh riêng thứ mấy trong `config.nut_nhanh`.
     Run(usize),
-    /// Chọn một ngày (theo `day_number`) trong thẻ `thoi_gian_may`.
+    /// Trỏ hoặc bấm vào cột của một ngày (theo `day_number`) trong thẻ `thoi_gian_may`.
     PickUsageDay(i64),
 }
 
@@ -444,7 +444,7 @@ fn is_open(app: &App, id: &str) -> bool {
 }
 
 fn active_app(app: &App) -> Option<String> {
-    if app.away || app.idle || app.clock.year == 0 || !app.on_bar().any(|id| id == "thoi_gian_may") {
+    if app.away || app.idle || app.clock.year == 0 || !app.config.thoi_gian_may.bat {
         return None;
     }
     let entry = app.apps.iter().find(|a| a.windows.iter().any(|w| w.active))?;
@@ -1032,33 +1032,31 @@ fn screen_time_face(app: &App) -> Face {
     }));
 
     card.push(Block::Section(if is_today { "Nhiều nhất hôm nay".into() } else { "Nhiều nhất".into() }));
-    if let Some(day) = selected
-        && !day.apps.is_empty()
-    {
-        let top_max = day.apps[0].1.max(1) as f32;
-        let lines = day
-            .apps
-            .iter()
-            .take(5)
-            .map(|(name, secs)| {
-                let mut line = Line::new(name, fmt_hm_secs(*secs)).track(Track::Side((*secs as f32 / top_max).clamp(0.0, 1.0)));
-                if let Some(icon) = usage_app_icon(app, name) {
-                    line = line.mark(Glyph::Pic(icon));
-                }
-                line
-            })
-            .collect();
-        card.push(Block::Lines(lines));
-    } else {
-        card.push(Block::Note(
-            if is_today {
-                "Chưa ghi nhận thời gian dùng máy hôm nay."
-            } else {
-                "Không có dữ liệu ngày này."
+    // Ngày nào cũng chừa đủ chỗ cho ngày nhiều app nhất, để thẻ không cao thấp khi lướt qua các cột.
+    let rows = usage.iter().filter(|d| d.day > today_num - 7).map(|d| d.apps.len().min(5)).max().unwrap_or(0).max(1);
+    let apps = selected.map_or(&[][..], |d| &d.apps);
+    let top_max = apps.first().map_or(1, |a| a.1.max(1)) as f32;
+    let mut lines: Vec<Line> = apps
+        .iter()
+        .take(5)
+        .map(|(name, secs)| {
+            let mut line = Line::new(name, fmt_hm_secs(*secs)).track(Track::Side((*secs as f32 / top_max).clamp(0.0, 1.0)));
+            if let Some(icon) = usage_app_icon(app, name) {
+                line = line.mark(Glyph::Pic(icon));
             }
-            .into(),
-        ));
+            line
+        })
+        .collect();
+    if lines.is_empty() {
+        let why = match (app.config.thoi_gian_may.bat, is_today) {
+            (false, _) => "Đang tắt đếm, bật lại ở Cài đặt, Ứng dụng",
+            (true, true) => "Chưa ghi nhận gì hôm nay",
+            (true, false) => "Không có dữ liệu ngày này",
+        };
+        lines.push(Line::new(why, "").tone(Tone::Muted));
     }
+    lines.resize_with(rows, || Line::new("", ""));
+    card.push(Block::Lines(lines));
 
     let hours = selected.map_or([0; 24], |d| d.hours);
     let hour_max = hours.iter().copied().max().unwrap_or(0).max(60) as f32;
@@ -1517,15 +1515,16 @@ mod tests {
     }
 
     #[test]
-    fn screen_time_counts_only_when_on_bar_skips_idle_away_sleep_and_keeps_8_days() {
-        // Không nằm trên thanh thì không đếm.
-        let mut off = app_with_bar(&[]);
+    fn screen_time_counts_without_the_widget_skips_idle_away_sleep_and_keeps_8_days() {
+        // Tắt trong Cài đặt thì không đếm.
+        let mut off = app_with_bar(&["thoi_gian_may"]);
+        off.config.thoi_gian_may.bat = false;
         off.on(1_000, Msg::Event(using("c:\\x\\edge.exe", "Edge", "Bí mật riêng tư")));
         off.on(31_000, Msg::Event(using("c:\\x\\code.exe", "VS Code", "main.rs")));
         assert!(off.saved.widgets.machine.usage.is_empty());
 
-        // Đặt lên thanh: đếm theo app đang ở trước, bỏ idle, away, ngủ; không lưu tiêu đề cửa sổ.
-        let mut app = app_with_bar(&["thoi_gian_may"]);
+        // Đếm cả khi tiện ích không nằm trên thanh, theo app đang ở trước, bỏ idle, away, ngủ; không lưu tiêu đề cửa sổ.
+        let mut app = app_with_bar(&[]);
         app.on(1_000, Msg::Event(using("c:\\x\\edge.exe", "Microsoft Edge", "Tiêu đề bí mật")));
         app.on(31_000, Msg::Event(using("c:\\x\\code.exe", "VS Code", "code.rs")));
         app.on(61_000, Msg::Event(Event::Idle(true)));

@@ -42,6 +42,8 @@ pub enum Setting {
     Sound,
     CleanRam,
     Layouts,
+    /// Mở công cụ chụp màn hình.
+    Screenshot,
     /// Mở file cấu hình.
     Pilune,
 }
@@ -66,13 +68,14 @@ const DAY: Unix = 86_400;
 const KEPT_USES: usize = 200;
 
 /// Trang cài đặt, tên hiện ra và các từ khác cũng tìm được.
-pub const SETTINGS: [(Setting, &str, &str); 7] = [
+pub const SETTINGS: [(Setting, &str, &str); 8] = [
     (Setting::Wifi, "Wi-Fi", "wifi mang internet"),
     (Setting::Bluetooth, "Bluetooth", "tai nghe"),
     (Setting::Display, "Màn hình", "do sang display hz"),
     (Setting::Sound, "Âm thanh", "loa sound volume am luong"),
     (Setting::CleanRam, "Dọn RAM", "bo nho memory"),
     (Setting::Layouts, "Bố cục cửa sổ", "xep cua so layout chia man hinh"),
+    (Setting::Screenshot, "Chụp màn hình", "chup man hinh screenshot snip chup anh"),
     (Setting::Pilune, "Cài đặt Pilune", "cau hinh config"),
 ];
 

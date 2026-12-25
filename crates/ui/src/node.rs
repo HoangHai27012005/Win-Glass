@@ -49,6 +49,8 @@ pub enum Fill {
     Fade(Vec<(f32, Color)>),
     /// Ảnh phủ kín, giữ tỉ lệ. Thừa hai bên thì cắt đều, thừa chiều cao thì cắt phía dưới.
     Pic(Pic),
+    /// Nền kính mờ phía sau khung (`HostBackdropBrush` + Gaussian Blur), phủ lớp màu bán trong suốt bên trên.
+    Glass(Box<Fill>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -119,6 +121,7 @@ impl TextStyle {
 /// Hình vẽ tay, toạ độ tính trong khung của nút. `Accent` không có ở đây: người gọi truyền màu thật.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
+    Terminal(std::sync::Arc<crate::grid::Row>),
     /// Vòng số liệu: tâm giữa nút, bắt đầu từ đỉnh, theo chiều kim đồng hồ. `value` từ 0 tới 1.
     Ring { radius: f32, width: f32, value: f32, color: Color, track: Color },
     /// Thanh số liệu nằm ngang phủ kín nút, hai đầu tròn.

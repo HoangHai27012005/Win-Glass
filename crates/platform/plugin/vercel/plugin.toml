@@ -3,6 +3,7 @@ mo_ta = "Các lần deploy gần đây"
 nhom = "Viết code"
 icon = "i-vercel"
 nhip = 120
+trang_khoa = "https://vercel.com/account/settings/tokens"
 huong_dan = "https://vercel.com/account/settings/tokens"
 
 [[o]]

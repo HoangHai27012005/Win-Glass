@@ -100,6 +100,7 @@ fn machine(cx: &Cx, tab: Tab) -> Node<Action> {
     let body = match tab {
         Tab::Cpu => cpu(cx),
         Tab::Gpu => gpu(cx),
+        Tab::Procs => super::procs::body(cx),
         _ => ram(cx),
     };
     sheet(
@@ -116,7 +117,6 @@ fn machine(cx: &Cx, tab: Tab) -> Node<Action> {
 
 fn tiles(cx: &Cx, open: Tab) -> Node<Action> {
     const H: f32 = 83.25;
-    const GAP: f32 = 8.0;
     let s = cx.app.sample;
     let degrees = |t: Option<u8>| t.map(|t| format!("{t}°")).unwrap_or_default();
     let (mut cpu_temp, mut gpu_temp) = (None, None);
@@ -125,38 +125,74 @@ fn tiles(cx: &Cx, open: Tab) -> Node<Action> {
         Some(Detail::Gpu { gpus, .. }) => gpu_temp = gpus.iter().filter_map(|g| g.temp).max(),
         _ => {}
     }
-    let mut list = vec![(Tab::Cpu, "CPU", s.cpu, degrees(cpu_temp), &cx.app.cpu_history)];
+    let mut metrics = vec![(Tab::Cpu, "CPU", s.cpu, degrees(cpu_temp), &cx.app.cpu_history)];
     if let Some(g) = s.gpu {
-        list.push((Tab::Gpu, "GPU", g, degrees(gpu_temp), &cx.app.gpu_history));
+        metrics.push((Tab::Gpu, "GPU", g, degrees(gpu_temp), &cx.app.gpu_history));
     }
-    list.push((Tab::Ram, "RAM", s.ram.percent(), format!("{} GB", gigabytes(s.ram.used)), &cx.app.ram_history));
+    metrics.push((Tab::Ram, "RAM", s.ram.percent(), format!("{} GB", gigabytes(s.ram.used)), &cx.app.ram_history));
 
-    let n = list.len() as f32;
-    let w = (350.0 - GAP * (n - 1.0)) / n;
-    let at = list.iter().position(|t| t.0 == open).unwrap_or(0) as f32;
+    let total = metrics.len() + 1;
+    let gap = if total >= 4 { 6.0 } else { 8.0 };
+    let pad_x = if total >= 4 { 8.0 } else { 11.0 };
+    let extra_sz = if total >= 4 { 11.5 } else { 13.0 };
+    let w = (350.0 - gap * (total as f32 - 1.0)) / total as f32;
+    let at = if open == Tab::Procs {
+        metrics.len() as f32
+    } else {
+        metrics.iter().position(|t| t.0 == open).unwrap_or(0) as f32
+    };
     let marker = blank(Len::Px(w), H)
         .bg(WHITE.alpha(0.12))
         .radius(15.0)
         .key(Key::of("pc-on"), Motion::Stretch);
 
-    let tiles = list.into_iter().map(|(tab, name, percent, extra, history)| {
-        // CPU và GPU thường thấp: kéo trục theo đỉnh gần đây để còn thấy nhịp lên xuống.
-        let top = if tab == Tab::Ram { 100.0 } else { history.iter().copied().max().unwrap_or(0).max(14) as f32 * 1.1 };
+    let mut tiles: Vec<Node<Action>> = metrics
+        .into_iter()
+        .map(|(tab, name, percent, extra, history)| {
+            // CPU và GPU thường thấp: kéo trục theo đỉnh gần đây để còn thấy nhịp lên xuống.
+            let top = if tab == Tab::Ram {
+                100.0
+            } else {
+                history.iter().copied().max().unwrap_or(0).max(14) as f32 * 1.1
+            };
+            col([
+                row([text(name, 13.0, 600), space(), ellipsis(extra, extra_sz, 500)]).color(MUTED),
+                row([digits(name, &format!("{percent}%"), 19.0, 600, WHITE)]).pad(0.0, 1.0, 0.0, 4.0),
+                line(cx, history.iter().copied(), top, 20.0, false),
+            ])
+            .size(w, H)
+            .pad(pad_x, 9.0, pad_x, 8.0)
+            .bg(TILE2)
+            .hover(HOVER)
+            .radius(15.0)
+            .key(Key::at("pc-tile", name), Motion::Slide)
+            .button(name, Action::Open(Place::Card(Card::Machine(tab))))
+        })
+        .collect();
+
+    let procs_mid = if cx.app.procs.loaded {
+        row([digits("procs", &cx.app.procs.total_count.to_string(), 19.0, 600, WHITE)])
+            .pad(0.0, 1.0, 0.0, 4.0)
+    } else {
+        row([icon("f-apps-list", 20.0).color(WHITE)]).pad(0.0, 4.0, 0.0, 5.0)
+    };
+    let procs_sub = if cx.app.procs.loaded { "đang chạy" } else { "Xem" };
+    tiles.push(
         col([
-            row([text(name, 13.0, 600), space(), text(extra, 13.0, 500)]).color(MUTED),
-            row([digits(name, &format!("{percent}%"), 20.0, 600, WHITE)]).pad(0.0, 1.0, 0.0, 4.0),
-            line(cx, history.iter().copied(), top, 20.0, false),
+            row([ellipsis("Tiến trình", 12.5, 600)]).color(MUTED),
+            procs_mid,
+            row([text(procs_sub, 12.0, 500).color(MUTED)]),
         ])
         .size(w, H)
-        .pad(11.0, 9.0, 11.0, 8.0)
+        .pad(pad_x, 9.0, pad_x, 8.0)
         .bg(TILE2)
         .hover(HOVER)
         .radius(15.0)
-        .key(Key::at("pc-tile", name), Motion::Slide)
-        .button(name, Action::Open(Place::Card(Card::Machine(tab))))
-    });
-    stack([row([marker]).pad(at * (w + GAP), 0.0, 0.0, 0.0), row(tiles.collect::<Vec<_>>()).gap(GAP)])
-        .h(Len::Px(H))
+        .key(Key::at("pc-tile", "Tiến trình"), Motion::Slide)
+        .button("Tiến trình", Action::Open(Place::Card(Card::Machine(Tab::Procs)))),
+    );
+
+    stack([row([marker]).pad(at * (w + gap), 0.0, 0.0, 0.0), row(tiles).gap(gap)]).h(Len::Px(H))
 }
 
 /// Đường 60 giây gần nhất. Chưa đủ 60 giây thì đường nằm ở phía bên phải.
@@ -1265,15 +1301,33 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 }));
                 kids.push(rule());
             }
-            // Hình nền luôn nằm ở góc trái nên không đổi bên được.
-            if let Some(side) = cx.app.side_of(id).filter(|_| *id != "hinh_nen") {
-                let (name, to) = match side {
-                    Side::Left => ("Chuyển sang bên phải", Side::Right),
-                    Side::Right => ("Chuyển sang bên trái", Side::Left),
-                };
-                kids.push(item(name, Some("f-arrow-swap"), set(settings::Do::Place(id, Some(to)))));
+            // Cụm trạng thái không bỏ khỏi thanh được: đang ở chỗ khác thì có dòng Về góc phải.
+            if *id == settings::STATUS_ID {
+                match cx.app.side_of(id) {
+                    Some(side) => {
+                        let (name, to) = match side {
+                            Side::Left => ("Chuyển sang bên phải", Side::Right),
+                            Side::Right => ("Chuyển sang bên trái", Side::Left),
+                        };
+                        kids.push(item(name, Some("f-arrow-swap"), set(settings::Do::Place(id, Some(to)))));
+                        kids.push(item("Về góc phải", Some("f-arrow-right"), set(settings::Do::Place(id, None))));
+                    }
+                    None => {
+                        kids.push(item("Chuyển sang bên trái", Some("f-arrow-swap"), set(settings::Do::Place(id, Some(Side::Left)))));
+                        kids.push(item("Chuyển sang bên phải", Some("f-arrow-swap"), set(settings::Do::Place(id, Some(Side::Right)))));
+                    }
+                }
+            } else {
+                // Hình nền luôn nằm ở góc trái nên không đổi bên được.
+                if let Some(side) = cx.app.side_of(id).filter(|_| *id != "hinh_nen") {
+                    let (name, to) = match side {
+                        Side::Left => ("Chuyển sang bên phải", Side::Right),
+                        Side::Right => ("Chuyển sang bên trái", Side::Left),
+                    };
+                    kids.push(item(name, Some("f-arrow-swap"), set(settings::Do::Place(id, Some(to)))));
+                }
+                kids.push(item("Bỏ khỏi thanh", Some("f-dismiss"), set(settings::Do::Place(id, None))));
             }
-            kids.push(item("Bỏ khỏi thanh", Some("f-dismiss"), set(settings::Do::Place(id, None))));
             kids.push(rule());
             if cx.app.widgets.plugins.iter().any(|p| p.id == *id) {
                 kids.push(item("Cài đặt plugin này", Some("f-settings"), set(settings::Do::Plugin(Some(id)))));

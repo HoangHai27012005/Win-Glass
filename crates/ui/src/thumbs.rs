@@ -101,6 +101,7 @@ fn color_at(fill: &Fill, y: f32, h: f32) -> Color {
         Fill::Down(stops) => (stops, y),
         Fill::Fade(stops) => (stops, y / h.max(1.0)),
         Fill::Pic(_) => return BLACK,
+        Fill::Glass(inner) => return color_at(inner, y, h),
     };
     let Some(next) = stops.iter().position(|s| s.0 >= at) else {
         return stops.last().map_or(BLACK, |s| s.1);

@@ -93,6 +93,8 @@ fn app(ink: &Ink) -> App {
             hosts: vec![],
             command: String::new(),
             fields: vec![],
+            login: None,
+            key_page: None,
             help: String::new(),
             state: PluginState::Off,
             face,

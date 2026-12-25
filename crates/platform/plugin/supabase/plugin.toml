@@ -3,7 +3,13 @@ mo_ta = "Lượt gọi API và tình trạng dự án"
 nhom = "Viết code"
 icon = "i-supabase"
 nhip = 300
+trang_khoa = "https://supabase.com/dashboard/account/tokens"
 huong_dan = "https://supabase.com/dashboard/account/tokens"
+
+[dang_nhap]
+may_chu = "https://api.supabase.com"
+quyen = ["projects:read", "analytics:read", "organizations:read"]
+o = "khoa"
 
 [[o]]
 khoa = "khoa"

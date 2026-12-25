@@ -3,6 +3,7 @@ mo_ta = "Giá và đường 30 ngày của ba mã"
 nhom = "Trên mạng"
 icon = "k-data-trending"
 nhip = 900
+trang_khoa = "https://twelvedata.com/account/api-keys"
 huong_dan = "https://twelvedata.com/account/api-keys"
 
 [[o]]

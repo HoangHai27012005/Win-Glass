@@ -69,6 +69,7 @@ fn stops() -> Vec<Stop> {
         Card::Machine(Tab::Cpu),
         Card::Machine(Tab::Gpu),
         Card::Machine(Tab::Ram),
+        Card::Machine(Tab::Procs),
         Card::Machine(Tab::Clean),
         Card::Quota,
         Card::Tray,

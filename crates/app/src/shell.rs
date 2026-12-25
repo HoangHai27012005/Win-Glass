@@ -7,11 +7,11 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pilune_core::app::{App, Open, Pill};
-use pilune_core::config::{Config, Edit};
-use pilune_core::data::{MonitorId, Rect, TrayClick, TrayId};
+use pilune_core::app::{App, EdgePeek, Open, Pill};
+use pilune_core::config::{Config, Edge, Edit, FullscreenBar, MotionFeel, SnapTool};
+use pilune_core::data::{MonitorId, Rect, TrayClick, TrayId, WindowId};
 use pilune_core::msg::{Action, Card, Effect, Emit, Event, Hot, Menu, Msg, Place, Why};
-use pilune_core::{layout, settings, widget};
+use pilune_core::{layout, procs, settings, snap as core_snap, widget};
 use pilune_platform::agents::T3;
 use pilune_platform::apps::{self, Apps};
 use pilune_platform::arrange::Arrange;
@@ -31,6 +31,7 @@ use pilune_platform::media::MediaSource;
 use pilune_platform::notices::Notices;
 use pilune_platform::picker::{self, Pick, Picker};
 use pilune_platform::plugins::Plugins;
+use pilune_platform::procs::{self as platform_procs, Procs, QuietWindows};
 use pilune_platform::quota::Quotas;
 use pilune_platform::repos::{self, Repos};
 use pilune_platform::screens::{self, Screen};
@@ -53,14 +54,16 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow, HWND_TOP, HWND_TOPMOST, KillTimer, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer,
-    SetWindowPos, WM_APP, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOP, HWND_TOPMOST,
+    KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetTimer, SetWindowPos, WM_APP, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
 use crate::check::Check;
 use crate::frames;
+use crate::snap::{PinEvent, PinnedSnap, SnapOut, SnapOverlay};
 use crate::view::{self, ARROW, Cluster, Cx, LYRIC_W, lyric_room, tray_key};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -76,8 +79,12 @@ const TIMER_WAKE: usize = 1;
 const TIMER_WAVE: usize = 2;
 const TIMER_POP: usize = 3;
 const TIMER_CHECK: usize = 4;
+const TIMER_FS_EDGE: usize = 5;
+pub(crate) const TIMER_TERM: usize = 6;
 /// Mười lần mỗi giây. Đợt 0 đo được 15 lần làm `dwm.exe` tăng sát trần 0,5%.
 const WAVE_MS: u32 = 100;
+/// Chỉ chạy khi có app toàn màn hình ở chế độ `cham_mep`.
+const FS_EDGE_MS: u32 = 50;
 
 /// Cửa sổ nào của Pilune: thanh không bao giờ nhận phím, còn pill và thẻ thì có khi mở bằng cách bấm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,13 +95,25 @@ enum Role {
     Settings,
 }
 
+#[path = "term.rs"]
+mod term;
+
 enum Item {
+    Term(term::Event),
+    Shells(Vec<String>),
     MailSaved(Result<(), &'static str>),
+    ConfigIo { text: String, error: bool },
     Msg(Msg),
     Pick(Pick),
+    Snap(SnapOut),
+    SnapReopen(pilune_core::data::Bitmap),
+    Pin(PinEvent),
+    OcrDone(Result<pilune_platform::snap::OcrOut, pilune_platform::snap::OcrError>),
     FocusLost(Role),
+    Activated(Role),
     WantKeys(Role),
     ScreensChanged,
+    GlassCheck,
 }
 
 /// Hàng đợi từ mọi luồng về luồng giao diện. Nhiều tin dồn lại chỉ gửi một thông điệp Windows.
@@ -138,6 +157,7 @@ struct Monitor {
     bar_frames: Vec<Frame<Action>>,
     pill_frames: Vec<Frame<Action>>,
     lyric_room: f32,
+    fs_peek: EdgePeek,
 }
 
 /// Các nguồn dữ liệu. Thứ tự khai báo là thứ tự dừng: trả phím và khay trước, taskbar sau cùng.
@@ -150,6 +170,7 @@ struct Sources {
     media: MediaSource,
     notices: Notices,
     machine: Machine,
+    procs: Procs,
     quotas: Quotas,
     t3: Option<T3>,
     catalog: Catalog,
@@ -171,10 +192,12 @@ struct Sources {
     /// `None` khi người dùng tắt báo tải file trên pill.
     downloads: Option<Downloads>,
     _idle: PollHandle,
+    quiet: Option<QuietWindows>,
     hidden: Option<Hidden>,
 }
 
 struct Shell {
+    term: term::Terminal,
     app: App,
     src: Sources,
     files: Files,
@@ -184,6 +207,8 @@ struct Shell {
     queue: Arc<Queue>,
     host: HWND,
     ui: Rc<Ui>,
+    /// Danh sách màn hình gốc theo DPI của Windows, trước khi nhân hệ số `[giao_dien] co`.
+    raw_screens: Vec<Screen>,
     monitors: Vec<Monitor>,
     pop: Win<Action>,
     pop_on: Option<MonitorId>,
@@ -198,6 +223,10 @@ struct Shell {
     settings_frames: Vec<Frame<Action>>,
     /// Đang lấy màu: cửa sổ nhận chuột, và cửa sổ của kính lúp.
     picking: Option<(Picker, Win<Action>)>,
+    /// Lớp phủ chụp màn hình đang mở; thả ra là trả ngay bộ nhớ ảnh các màn hình.
+    snapping: Option<SnapOverlay>,
+    /// Các ảnh đã ghim nổi lên màn hình.
+    pinned_snaps: Vec<PinnedSnap>,
     /// Cửa sổ đang giữ quyền gõ, và cửa sổ của app khác để trả lại khi đóng.
     typing: Option<Role>,
     /// Mạng Wi-Fi đang có ô mật khẩu.
@@ -207,6 +236,7 @@ struct Shell {
     wave: [f32; 4],
     wave_step: usize,
     wave_on: bool,
+    fs_edge_on: bool,
     opt: Options,
     check: Option<Check>,
 }
@@ -244,11 +274,13 @@ fn start(opt: Options) -> windows::core::Result<()> {
     };
     let ui = Ui::new()?;
     let host = host_window()?;
-    let screens = screens::screens()?;
+    let raw_screens = screens::screens()?;
     let worker = Worker::start();
     let (files, mut config, saved) = Files::open(emit.clone());
     let first_open = files.config_created();
     first_run(&files, &mut config, !opt.check);
+    apply_look_ui(&ui, &config);
+    let screens = scale_screens(&raw_screens, &config);
 
     // Ẩn taskbar trước rồi mới nhận khay, để icon khay không nháy trên taskbar cũ.
     let hidden = opt.take_over.then(|| Hidden::start(with_bar(&screens, &config), frames::reserved(&config), emit.clone()));
@@ -282,6 +314,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         media: MediaSource::start(emit.clone(), pilune_ui::load_cover),
         notices: Notices::start(&worker, emit.clone()),
         machine: Machine::start(&worker, emit.clone()),
+        procs: Procs::start(&worker, emit.clone()),
         quotas: Quotas::start(&worker, config.t3code.enabled, saved.quotas.clone(), emit.clone()),
         t3,
         catalog: Catalog::start(&worker, files.local().into(), emit.clone()),
@@ -306,6 +339,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
         lyrics: LyricsSource::start(emit.clone()),
         downloads: config.pill.tai_file.then(|| Downloads::start(emit.clone())),
         _idle: idle::watch(&worker, emit.clone()),
+        quiet: (!opt.check && config.don_ram.windows_nam_im && hidden.is_some())
+            .then(|| QuietWindows::start(platform_procs::quiet_state_path(files.local()))),
         hidden,
     };
     src.apps.pinned(config.ung_dung.ghim.as_deref().unwrap_or_default());
@@ -327,14 +362,19 @@ fn start(opt: Options) -> windows::core::Result<()> {
             queue.push(item(input, Role::Pop(MonitorId::MAX), MonitorId::MAX));
         })?
     };
+    if let Err(e) = pop.accept_files() {
+        files.log("tien-trinh", &e.to_string());
+    }
     let switch = {
         let queue = queue.clone();
         Win::new(&ui, false, move |input| queue.push(item(input, Role::Pop(MonitorId::MAX), MonitorId::MAX)))?
     };
     let mut app = App::new(config, saved);
     app.name = desktop::display_name();
+    app.home_dir = std::env::var("USERPROFILE").unwrap_or_default();
     app.taskbar_shown = src.hidden.is_none();
     app.autostart = autostart::enabled();
+    app.glass_allowed = pilune_ui::win::glass_environment_ok();
     if first_open && !opt.check {
         app.settings = Some(settings::Settings {
             tab: settings::Tab::Hello,
@@ -345,6 +385,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     }
     src.repos.count_commits(app.config.github.bat);
     let mut shell = Shell {
+        term: Default::default(),
         app,
         src,
         files,
@@ -354,6 +395,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         queue: queue.clone(),
         host,
         ui,
+        raw_screens,
         monitors: Vec::new(),
         pop,
         pop_on: None,
@@ -364,6 +406,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
         settings: None,
         settings_frames: Vec::new(),
         picking: None,
+        snapping: None,
+        pinned_snaps: Vec::new(),
         typing: None,
         asking: None,
         focus_back: HWND::default(),
@@ -371,6 +415,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         wave: [0.0; 4],
         wave_step: 0,
         wave_on: false,
+        fs_edge_on: false,
         opt,
         check: opt.check.then(Check::new),
     };
@@ -387,6 +432,25 @@ fn start(opt: Options) -> windows::core::Result<()> {
     queue.host.store(host.0 as isize, Ordering::Release);
     queue.post();
     Ok(())
+}
+
+/// Áp độ đậm chữ, kiểu chuyển động và hệ số cỡ giao diện vào `Ui`.
+fn apply_look_ui(ui: &Ui, c: &Config) {
+    ui.set_ui_scale(c.giao_dien.co.factor());
+    ui.set_weight_shift(c.giao_dien.chu.delta());
+    ui.set_motion(c.giao_dien.chuyen_dong == MotionFeel::Em, c.giao_dien.toc_do.factor());
+}
+
+/// Nhân cỡ giao diện vào tỉ lệ DPI của từng màn hình ở một chỗ duy nhất.
+fn scale_screens(raw: &[Screen], c: &Config) -> Vec<Screen> {
+    let factor = c.giao_dien.co.factor();
+    raw.iter()
+        .map(|s| {
+            let mut s = s.clone();
+            s.info.scale *= factor;
+            s
+        })
+        .collect()
 }
 
 /// Những màn hình có thanh.
@@ -425,6 +489,7 @@ fn first_run(files: &Files, config: &mut Config, write: bool) {
 }
 
 fn keys_want(config: &Config, hidden: bool) -> Want {
+    let pilune_snap = config.chup.dung == SnapTool::Pilune;
     Want {
         win: config.start.phim_win,
         tab: config.start.alt_tab,
@@ -432,6 +497,9 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
         win_b: config.phim.win_b,
         volume: config.phim.am_luong,
         numbers: hidden,
+        prtsc: pilune_snap && config.chup.phim_prtsc,
+        snap: pilune_snap.then(|| core_snap::parse_shortcut(&config.chup.phim)).flatten(),
+        terminal: config.terminal.hotkey(),
     }
 }
 
@@ -456,8 +524,18 @@ fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
         Input::Escape if role == Role::Settings => Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Escape))),
         Input::Close => Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Close))),
         Input::Escape => Item::Msg(Msg::Do(monitor, Action::Back)),
+        Input::Activated => Item::Activated(role),
         Input::FocusLost => Item::FocusLost(role),
         Input::WantKeys => Item::WantKeys(role),
+        Input::FileDrop(FileDrop::Enter) if matches!(role, Role::Pop(_)) => {
+            Item::Msg(Msg::Do(monitor, Action::Procs(procs::Do::Drag(true))))
+        }
+        Input::FileDrop(FileDrop::Leave) if matches!(role, Role::Pop(_)) => {
+            Item::Msg(Msg::Do(monitor, Action::Procs(procs::Do::Drag(false))))
+        }
+        Input::FileDrop(FileDrop::Drop(paths)) if matches!(role, Role::Pop(_)) => {
+            Item::Msg(Msg::Do(monitor, Action::Procs(procs::Do::Drop(paths))))
+        }
         Input::FileDrop(FileDrop::Enter) => Item::Msg(Msg::Do(monitor, Action::ShelfDrag(true))),
         Input::FileDrop(FileDrop::Leave) => Item::Msg(Msg::Do(monitor, Action::ShelfDrag(false))),
         Input::FileDrop(FileDrop::Drop(paths)) => Item::Msg(Msg::Do(monitor, Action::ShelfDrop(paths))),
@@ -471,12 +549,21 @@ impl Shell {
             if items.is_empty() {
                 break;
             }
+            let alert = self.app.terminal_alert;
+            let only_term = items.iter().all(|item| matches!(item, Item::Term(_)));
             let mut effects = Vec::new();
             for item in items {
                 match item {
+                    Item::Shells(list) => self.app.terminal_shells = Some(list),
+                    Item::Term(e) => self.term_event(e),
                     Item::MailSaved(result) => {
                         if let Some(s) = &mut self.app.settings {
                             s.mail_err = result.err().map(String::from);
+                        }
+                    }
+                    Item::ConfigIo { text, error } => {
+                        if let Some(s) = &mut self.app.settings {
+                            s.io_note = Some((text, error));
                         }
                     }
                     Item::Msg(msg) => self.feed(msg, &mut effects),
@@ -485,7 +572,40 @@ impl Shell {
                         self.picking = None;
                         self.feed(Msg::Event(Event::Widget(widget::Data::Color(color))), &mut effects);
                     }
+                    Item::Snap(out) => {
+                        self.snapping = None;
+                        self.on_snap_out(out);
+                    }
+                    Item::SnapReopen(bmp) => self.open_snap_reopen(bmp),
+                    Item::Pin(PinEvent::Close(id)) => {
+                        self.pinned_snaps.retain(|p| p.id != id);
+                    }
+                    Item::Pin(PinEvent::Copy(bmp)) => {
+                        self.on_snap_out(SnapOut::Copy(bmp));
+                    }
+                    Item::OcrDone(res) => match res {
+                        Ok(out) => {
+                            if out.words > 0 {
+                                self.try_to("clipboard", desktop::copy(self.host, &out.text));
+                            }
+                            self.feed(
+                                Msg::Event(Event::Snap(core_snap::SnapEvent::OcrDone { words: out.words })),
+                                &mut effects,
+                            );
+                        }
+                        Err(e) => {
+                            if let pilune_platform::snap::OcrError::Failed(ref msg) = e {
+                                self.files.log("chup-ocr", msg);
+                            }
+                            self.feed(
+                                Msg::Event(Event::Snap(core_snap::SnapEvent::Notice(e.user_message()))),
+                                &mut effects,
+                            );
+                        }
+                    },
                     // Đổi từ thẻ sang bảng cũng làm thẻ mất quyền gõ: chỉ đóng khi đúng nơi đang mở bị mất.
+                    Item::Activated(Role::Settings) => self.clipboard_key(false),
+                    Item::Activated(_) => {}
                     Item::FocusLost(role) => {
                         let role = match role {
                             Role::Pop(_) => Role::Pop(self.pop_on.unwrap_or(0)),
@@ -506,16 +626,20 @@ impl Shell {
                     }
                     Item::WantKeys(_) => {}
                     Item::ScreensChanged => {
-                        if let Ok(screens) = screens::screens()
-                            && let Err(e) = self.set_screens(screens, &mut effects)
-                        {
-                            self.files.log("man-hinh", &e.to_string());
+                        self.sync_glass();
+                        if let Ok(raw) = screens::screens() {
+                            self.raw_screens = raw;
+                            let screens = scale_screens(&self.raw_screens, &self.app.config);
+                            if let Err(e) = self.set_screens(screens, &mut effects) {
+                                self.files.log("man-hinh", &e.to_string());
+                            }
                         }
                     }
+                    Item::GlassCheck => self.sync_glass(),
                 }
             }
             // Dựng lại trước, để thẻ trả quyền gõ rồi mới đưa cửa sổ khác lên.
-            self.render();
+            if !only_term || alert != self.app.terminal_alert { self.render(); }
             for effect in effects {
                 self.perform(effect);
             }
@@ -535,7 +659,14 @@ impl Shell {
             msg => msg,
         };
         match &msg {
-            Msg::Event(Event::ReducedMotion(on)) => self.ui.reduced_motion(*on),
+            Msg::Event(Event::ReducedMotion(on)) => {
+                self.ui.reduced_motion(*on);
+                self.sync_glass();
+            }
+            Msg::Event(Event::Battery(_)) => self.sync_glass(),
+            Msg::Do(_, Action::Hot(Hot::Terminal)) => return self.term_event(term::Event::Cmd(pilune_core::term::Cmd::Toggle)),
+            Msg::Do(_, Action::Term(c)) => return self.term_event(term::Event::Cmd(*c)),
+            Msg::Event(Event::Agents(Some(agents))) => self.term_agents(agents),
             Msg::Event(Event::Away(on)) => self.worker.pause(*on),
             Msg::Do(_, Action::Hot(Hot::Win)) => self.app.settings_front = self.settings_in_front(),
             _ => {}
@@ -543,18 +674,33 @@ impl Shell {
         let old = matches!(msg, Msg::Event(Event::Config(_))).then(|| self.app.config.clone());
         effects.extend(self.app.on(now(), msg));
         if let Some(old) = old {
-            self.config_changed(&old);
+            self.config_changed(&old, effects);
         }
+    }
+
+    /// Màn hình đang chứa tâm của một cửa sổ thuộc Pilune.
+    fn monitor_of_hwnd(&self, hwnd: HWND) -> Option<MonitorId> {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        // SAFETY: `hwnd` là cửa sổ của chính tiến trình, `r` là vùng ghi hợp lệ.
+        unsafe { GetWindowRect(hwnd, &mut r).ok()? };
+        let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        self.monitors.iter().position(|m| {
+            let mr = m.screen.info.rect;
+            (mr.x..mr.x + mr.w).contains(&cx) && (mr.y..mr.y + mr.h).contains(&cy)
+        })
     }
 
     /// Màn hình đang có con trỏ chuột.
     fn under_cursor(&self) -> MonitorId {
+        if self.app.config.thanh.man_phu { self.cursor_monitor() } else { 0 }
+    }
+
+    fn cursor_monitor(&self) -> MonitorId {
         let mut at = POINT::default();
         // SAFETY: `at` là vùng ghi hợp lệ.
         let _ = unsafe { GetCursorPos(&mut at) };
         let inside = |r: &Rect| (r.x..r.x + r.w).contains(&at.x) && (r.y..r.y + r.h).contains(&at.y);
-        let at = self.monitors.iter().position(|m| inside(&m.screen.info.rect)).unwrap_or(0);
-        if self.app.config.thanh.man_phu { at } else { 0 }
+        self.monitors.iter().position(|m| inside(&m.screen.info.rect)).unwrap_or(0)
     }
 
     /// Cửa sổ Cài đặt của Pilune có đang ở trước hay không.
@@ -565,9 +711,58 @@ impl Shell {
             .is_some_and(|w| w.is_visible() && unsafe { GetForegroundWindow() } == w.hwnd())
     }
 
-    fn config_changed(&mut self, old: &Config) {
-        let c = &self.app.config;
+    fn clipboard_key(&mut self, confirmed: bool) {
+        let Some(s) = &mut self.app.settings else { return };
+        let Some(before) = (if confirmed { s.key_offer.take() } else { s.key_watch.take() }) else { return };
+        let Some(p) = self.app.widgets.plugins.iter().find(|p| Some(p.id) == s.plugin) else { return };
+        let Some(win) = &self.settings else { return };
+        let Some(field) = p.fields.iter().find(|f| f.secret && f.hint.ends_with(['…', '.'])) else { return };
+        // SAFETY: Chỉ đọc bộ đếm của Windows, không mở hay sửa clipboard.
+        let sequence = || unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        let current = sequence();
+        if current == 0 || (current == before) != confirmed {
+            return;
+        }
+        let Some(text) = pilune_ui::win::clipboard_text(win.hwnd()) else { return };
+        if sequence() != current || !settings::key_matches(&field.hint, text.trim()) {
+            return;
+        }
+        if confirmed {
+            self.src.plugins.ask(&settings::Ask::Secret(p.id.into(), field.key.clone(), text.trim().into()));
+        } else {
+            s.key_offer = Some(current);
+        }
+    }
+
+    fn sync_glass(&mut self) {
+        self.app.glass_allowed = pilune_ui::win::glass_environment_ok();
+        if !self.app.glass() {
+            self.ui.release_glass();
+        }
+    }
+
+    fn config_changed(&mut self, old: &Config, effects: &mut Vec<Effect>) {
+        if old.terminal != self.app.config.terminal || old.thanh.vi_tri != self.app.config.thanh.vi_tri { self.term_config_changed(); }
         let hidden = self.src.hidden.is_some();
+        if self.app.config.giao_dien != old.giao_dien {
+            apply_look_ui(&self.ui, &self.app.config);
+            if self.app.config.giao_dien.kinh != old.giao_dien.kinh {
+                self.sync_glass();
+            }
+            if self.app.config.giao_dien.chu != old.giao_dien.chu {
+                for m in &mut self.monitors {
+                    m.bar_frames.clear();
+                    m.pill_frames.clear();
+                }
+                self.pop_frames.clear();
+                self.switch_frames.clear();
+                self.settings_frames.clear();
+            }
+            if self.app.config.giao_dien.co != old.giao_dien.co {
+                self.apply_scale(effects);
+            }
+        }
+        let c = &self.app.config;
         if keys_want(c, hidden) != keys_want(old, hidden) && self.opt.take_over {
             self.src.keys = None;
             self.src.keys = hot_keys(&self.queue, c, hidden).map_err(|e| self.files.log("phim", &e.to_string())).ok();
@@ -610,7 +805,7 @@ impl Shell {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
             self.src.walls = walls(&self.worker, &self.files, c, &screens, &self.emit);
         }
-        if (c.thanh.vi_tri, c.thanh.man_phu) != (old.thanh.vi_tri, old.thanh.man_phu)
+        if (c.thanh.vi_tri, c.thanh.man_phu, c.pill.dang) != (old.thanh.vi_tri, old.thanh.man_phu, old.pill.dang)
             && let Some(hidden) = &mut self.src.hidden
         {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
@@ -620,6 +815,7 @@ impl Shell {
             self.src.widgets.config(c);
             self.src.plugins.config(c);
         }
+        let quiet_changed = c.don_ram.windows_nam_im != old.don_ram.windows_nam_im;
         let t3 = c.t3code.enabled;
         if t3 != old.t3code.enabled {
             self.src.t3 = t3.then(|| T3::start(&self.worker, self.emit.clone())).flatten();
@@ -630,6 +826,9 @@ impl Shell {
             self.src.quotas.refresh(Why::CardOpened);
             self.src.tokens = TokenCount::start(&self.worker, t3, self.emit.clone());
             self.src.hooks = Hooks::start(&self.worker, !t3, self.emit.clone());
+        }
+        if quiet_changed {
+            self.sync_quiet_windows();
         }
     }
 
@@ -660,6 +859,7 @@ impl Shell {
                     bar_frames: Vec::new(),
                     pill_frames: Vec::new(),
                     lyric_room: LYRIC_W,
+                    fs_peek: EdgePeek::default(),
                 });
             }
             let m = &mut self.monitors[i];
@@ -682,6 +882,7 @@ impl Shell {
         own.extend(self.monitors.iter().flat_map(|m| [m.bar.hwnd().0 as isize, m.pill.hwnd().0 as isize]));
         self.src.apps.own(&own);
         self.src.wallpaper.screens(&screens);
+        self.term_config_changed();
         if let Some(hidden) = &mut self.src.hidden {
             let c = &self.app.config;
             hidden.update(with_bar(&screens, c), frames::reserved(c));
@@ -689,16 +890,108 @@ impl Shell {
         Ok(())
     }
 
+    /// Cập nhật tỉ lệ mới cho mọi cửa sổ và vùng làm việc khi `[giao_dien] co` đổi, không nạp lại hình nền.
+    fn apply_scale(&mut self, effects: &mut Vec<Effect>) {
+        let screens = scale_screens(&self.raw_screens, &self.app.config);
+        for (m, screen) in self.monitors.iter_mut().zip(&screens) {
+            m.screen = screen.clone();
+            let info = &screen.info;
+            for win in [&m.bar, &m.pill] {
+                win.origin(info.rect.x, info.rect.y, info.scale);
+            }
+            m.bar_frames.clear();
+            m.pill_frames.clear();
+        }
+        self.pop_anchor = None;
+        self.pop_frames.clear();
+        self.switch_frames.clear();
+        self.settings_frames.clear();
+        let infos = screens.iter().map(|s| s.info.clone()).collect();
+        effects.extend(self.app.on(now(), Msg::Event(Event::Monitors(infos))));
+        if let Some(hidden) = &mut self.src.hidden {
+            let c = &self.app.config;
+            hidden.update(with_bar(&screens, c), frames::reserved(c));
+        }
+    }
+
     fn logical_width(&self, i: MonitorId) -> f32 {
         let info = &self.monitors[i].screen.info;
         info.rect.w as f32 / info.scale
     }
 
+    fn bar_visible(&self, i: usize) -> bool {
+        if i > 0 && !self.app.config.thanh.man_phu {
+            return false;
+        }
+        let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
+        !fs || (self.app.config.thanh.toan_man_hinh == FullscreenBar::ChamMep
+            && self.monitors.get(i).is_some_and(|m| m.fs_peek.shown))
+    }
+
+    fn set_fs_edge(&mut self) {
+        let cham_mep = self.app.config.thanh.toan_man_hinh == FullscreenBar::ChamMep;
+        for (i, m) in self.monitors.iter_mut().enumerate() {
+            let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
+            if !fs || !cham_mep {
+                m.fs_peek.reset();
+            }
+        }
+        // Không hỏi vị trí chuột định kỳ khi không có app toàn màn hình.
+        let want = cham_mep
+            && !self.app.away
+            && self
+                .app
+                .fullscreen
+                .iter()
+                .enumerate()
+                .any(|(i, &f)| f && (i == 0 || self.app.config.thanh.man_phu));
+        if want != self.fs_edge_on {
+            self.fs_edge_on = want;
+            self.timer(TIMER_FS_EDGE, want.then_some(FS_EDGE_MS));
+        }
+    }
+
+    fn fs_edge_tick(&mut self) {
+        if self.app.config.thanh.toan_man_hinh != FullscreenBar::ChamMep || self.app.away {
+            self.set_fs_edge();
+            return;
+        }
+        let now_ms = now();
+        let below = self.app.config.thanh.vi_tri == Edge::Duoi;
+        let mut changed = false;
+        for i in 0..self.monitors.len() {
+            let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
+            if !fs || (i > 0 && !self.app.config.thanh.man_phu) {
+                self.monitors[i].fs_peek.reset();
+                continue;
+            }
+            let info = self.monitors[i].screen.info.clone();
+            let r = info.rect;
+            let open_here = self.app.open.as_ref().is_some_and(|o| o.monitor == i);
+            let (at_edge, in_bar) = match apps::fullscreen_cursor_pos(r) {
+                Some((x, y)) if (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y) => {
+                    let band = (54.0 * info.scale).ceil() as i32;
+                    let edge = if below { y >= r.y + r.h - 3 } else { y <= r.y + 2 };
+                    let bar = open_here || if below { y >= r.y + r.h - band } else { y < r.y + band };
+                    (edge, bar)
+                }
+                _ => (false, open_here),
+            };
+            if self.monitors[i].fs_peek.step(now_ms, at_edge, in_bar) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.render();
+        }
+    }
+
     // ---- Dựng hình ----
 
     fn render(&mut self) {
+        self.set_fs_edge();
         for i in 0..self.monitors.len() {
-            let on = !self.app.fullscreen.get(i).copied().unwrap_or(false) && (i == 0 || self.app.config.thanh.man_phu);
+            let on = self.bar_visible(i);
             if on {
                 let w = self.logical_width(i);
                 if matches!(self.app.pill, Pill::Media(_)) && self.app.lyric_for_width().is_some() {
@@ -714,6 +1007,16 @@ impl Shell {
                     m.bar.set(bar);
                 }
                 self.render_pill(i);
+            } else {
+                let m = &mut self.monitors[i];
+                if !m.bar_frames.is_empty() {
+                    m.bar_frames.clear();
+                    m.bar.set(Vec::new());
+                }
+                if !m.pill_frames.is_empty() {
+                    m.pill_frames.clear();
+                    m.pill.set(Vec::new());
+                }
             }
             let m = &self.monitors[i];
             show(&m.bar, on);
@@ -828,6 +1131,18 @@ impl Shell {
     }
 
     fn render_settings(&mut self) {
+        if self.app.settings.as_ref().is_some_and(|s| s.tab == settings::Tab::Start)
+            && self.app.terminal_shells.is_none()
+        {
+            self.app.terminal_shells = Some(Vec::new());
+            let q = self.queue.clone();
+            self.worker.slow(move || {
+                let list = ["git-bash", "wsl"].into_iter()
+                    .filter(|name| pilune_platform::term::shell(name).is_some())
+                    .map(String::from).collect();
+                q.push(Item::Shells(list));
+            });
+        }
         let Some(s) = &self.app.settings else {
             // Đóng là bỏ hẳn cửa sổ, để trả lại bộ nhớ vẽ của nó.
             self.settings_frames.clear();
@@ -844,17 +1159,23 @@ impl Shell {
             }
         }
         let Some(win) = &self.settings else { return };
+        let cur_mon = self.monitor_of_hwnd(win.hwnd()).unwrap_or(i);
+        let info = &self.monitors[cur_mon].screen.info;
         let opening = !win.is_visible();
         if opening {
             // Giữa màn hình đang mở. Sau đó người dùng kéo đi đâu thì nằm đó.
-            let info = &self.monitors[i].screen.info;
-            let (w, h) = view::settings::SIZE;
-            let mid = |start: i32, room: i32, size: f32| start + (room - (size * info.scale) as i32) / 2;
-            win.origin(mid(info.rect.x, info.rect.w, w), mid(info.rect.y, info.rect.h, h), info.scale);
+            let open_info = &self.monitors[i].screen.info;
+            let (w, h) = view::settings::window_size(&self.cx(i));
+            let mid = |start: i32, room: i32, size: f32| start + (room - (size * open_info.scale) as i32) / 2;
+            win.origin(mid(open_info.rect.x, open_info.rect.w, w), mid(open_info.rect.y, open_info.rect.h, h), open_info.scale);
         }
         if self.settings_frames != frames {
             self.settings_frames.clone_from(&frames);
-            win.set(frames);
+            if opening {
+                win.set(frames);
+            } else {
+                win.rescale(info.scale, frames);
+            }
         }
         if opening {
             win.visible(true);
@@ -873,6 +1194,155 @@ impl Shell {
         match started {
             Ok(both) => self.picking = Some(both),
             Err(e) => self.files.log("lay-mau", &e.to_string()),
+        }
+    }
+
+    // ---- Chụp màn hình ----
+
+    fn own_hwnds(&self) -> Vec<WindowId> {
+        let mut out: Vec<WindowId> = vec![self.host.0 as isize, self.pop.hwnd().0 as isize, self.switch.hwnd().0 as isize];
+        for m in &self.monitors {
+            out.push(m.bar.hwnd().0 as isize);
+            out.push(m.pill.hwnd().0 as isize);
+        }
+        if let Some(s) = &self.settings {
+            out.push(s.hwnd().0 as isize);
+        }
+        if let Some(s) = &self.snapping {
+            out.push(s.hwnd().0 as isize);
+        }
+        for p in &self.pinned_snaps {
+            out.push(p.hwnd().0 as isize);
+        }
+        out
+    }
+
+    fn start_snap(&mut self) {
+        self.snapping = None;
+        // Ẩn ngay thẻ đang thu nhỏ để không lọt vào ảnh chụp.
+        self.pop.visible(false);
+        self.pop_frames.clear();
+        self.pop_on = None;
+        let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
+        let own = self.own_hwnds();
+        let captured = match pilune_platform::snap::capture_all(&screens, &own) {
+            Ok(c) => c,
+            Err(e) => {
+                self.files.log("chup", &e.to_string());
+                (self.emit)(Event::Snap(core_snap::SnapEvent::Notice("Không chụp được màn hình".into())));
+                return;
+            }
+        };
+        let shots = captured.into_iter().map(|c| c.shot).collect();
+        let windows = pilune_platform::snap::visible_windows(&own);
+        let accent = self.app.themes.first().map_or(pilune_core::color::Color::rgb(0x8ab4ff), |t| t.accent);
+        let queue = self.queue.clone();
+        match SnapOverlay::start(shots, windows, self.ui.ink().clone(), accent, move |out| {
+            queue.push(Item::Snap(out));
+        }) {
+            Ok(overlay) => self.snapping = Some(overlay),
+            Err(e) => self.files.log("chup", &e.to_string()),
+        }
+    }
+
+    fn on_snap_out(&mut self, out: SnapOut) {
+        match out {
+            SnapOut::Cancel => {}
+            SnapOut::Pin { bitmap, region } => {
+                let accent = self.app.themes.first().map_or(pilune_core::color::Color::rgb(0x8ab4ff), |t| t.accent);
+                let queue = self.queue.clone();
+                match PinnedSnap::open(bitmap, region, accent, move |ev| queue.push(Item::Pin(ev))) {
+                    Ok(pin) => self.pinned_snaps.push(pin),
+                    Err(e) => self.files.log("chup-ghim", &e.to_string()),
+                }
+            }
+            SnapOut::Ocr(bmp) => {
+                let queue = self.queue.clone();
+                worker::aside(move || {
+                    let res = pilune_platform::snap::recognize(&bmp);
+                    queue.push(Item::OcrDone(res));
+                });
+            }
+            SnapOut::Copy(bmp) => {
+                match pilune_platform::snap::build_clipboard_image(&bmp) {
+                    Ok(clip) => {
+                        if let Err(e) = pilune_platform::snap::copy_image_to_clipboard(self.host, &clip) {
+                            self.files.log("chup-clipboard", &e.to_string());
+                            (self.emit)(Event::Snap(core_snap::SnapEvent::Notice(
+                                "Chưa chép được ảnh vào clipboard".into(),
+                            )));
+                            return;
+                        }
+                        let hist_dir = self.files.local().join("chup");
+                        let emit = self.emit.clone();
+                        let log = self.files.logger();
+                        let png = clip.png;
+                        worker::aside(move || match pilune_platform::snap::save_history(&hist_dir, &png) {
+                            Ok(path) => emit(Event::Snap(core_snap::SnapEvent::Copied(
+                                path.to_string_lossy().into_owned(),
+                            ))),
+                            Err(e) => {
+                                log("chup-lich-su", &e.to_string());
+                                emit(Event::Snap(core_snap::SnapEvent::Notice("Đã chép ảnh".into())));
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        self.files.log("chup-png", &e.to_string());
+                        (self.emit)(Event::Snap(core_snap::SnapEvent::Notice("Không xuất được ảnh".into())));
+                    }
+                }
+            }
+            SnapOut::Save(bmp) => {
+                let save_dir = pilune_platform::snap::resolve_save_dir(&self.app.config.chup.thu_muc);
+                let hist_dir = self.files.local().join("chup");
+                let emit = self.emit.clone();
+                let log = self.files.logger();
+                worker::aside(move || {
+                    let png = match pilune_platform::snap::encode_png(&bmp) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            log("chup-png", &e.to_string());
+                            emit(Event::Snap(core_snap::SnapEvent::Notice("Không mã hoá được PNG".into())));
+                            return;
+                        }
+                    };
+                    let stamp = pilune_platform::snap::local_stamp_now();
+                    match pilune_platform::snap::save_unique_png(&save_dir, &stamp, &png) {
+                        Ok(saved) => {
+                            let history = pilune_platform::snap::save_history(&hist_dir, &png)
+                                .ok()
+                                .map(|p| p.to_string_lossy().into_owned());
+                            emit(Event::Snap(core_snap::SnapEvent::Saved {
+                                path: saved.to_string_lossy().into_owned(),
+                                history,
+                            }));
+                        }
+                        Err(e) => {
+                            log("chup-luu", &e.to_string());
+                            emit(Event::Snap(core_snap::SnapEvent::Notice("Không lưu được ảnh".into())));
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn open_snap_reopen(&mut self, bmp: pilune_core::data::Bitmap) {
+        self.snapping = None;
+        let mon_idx = self.under_cursor().min(self.monitors.len().saturating_sub(1));
+        let Some(mon) = self.monitors.get(mon_idx) else { return };
+        let accent = self
+            .app
+            .themes
+            .get(mon_idx)
+            .map_or(pilune_core::color::Color::rgb(0x8ab4ff), |t| t.accent);
+        let queue = self.queue.clone();
+        match SnapOverlay::reopen(bmp, mon.screen.info.clone(), self.ui.ink().clone(), accent, move |out| {
+            queue.push(Item::Snap(out));
+        }) {
+            Ok(overlay) => self.snapping = Some(overlay),
+            Err(e) => self.files.log("chup-mo-lai", &e.to_string()),
         }
     }
 
@@ -1005,7 +1475,7 @@ impl Shell {
     fn set_wave(&mut self) {
         let app = &self.app;
         let pill_seen = |i: usize| {
-            !app.fullscreen.get(i).copied().unwrap_or(false)
+            self.bar_visible(i)
                 && !app.open.as_ref().is_some_and(|o| o.monitor == i && matches!(o.place, Place::Panel(_)))
         };
         let on = matches!(&app.pill, Pill::Media(m) if m.playing)
@@ -1031,7 +1501,7 @@ impl Shell {
         if target != self.wave {
             self.wave = target;
             for i in 0..self.monitors.len() {
-                if !self.app.fullscreen.get(i).copied().unwrap_or(false) {
+                if self.bar_visible(i) {
                     self.render_pill(i);
                 }
             }
@@ -1054,6 +1524,7 @@ impl Shell {
                     | Effect::FetchLyrics(_)
                     | Effect::ForceKillApp(..)
                     | Effect::PickAppIcon(_)
+                    | Effect::Procs(procs::Ask::Kill { .. } | procs::Ask::Eco { .. })
             )
         {
             return;
@@ -1128,6 +1599,13 @@ impl Shell {
             }
             Effect::FindFiles(seq, query) => self.src.finder.find(seq, query, self.app.start.repos.clone()),
             Effect::AppVerb(id, verb) => self.aside("app", move || catalog::verb(&id, verb)),
+            Effect::OpenRepo(path, pilune_core::msg::RepoIn::Terminal) if self.app.config.pilune_terminal() => {
+                self.term_open(path);
+                self.term_refresh();
+            }
+            Effect::Sys(pilune_core::msg::Sys::Terminal) if self.app.config.pilune_terminal() => {
+                self.term_event(term::Event::Cmd(pilune_core::term::Cmd::New));
+            }
             Effect::OpenRepo(path, how) => {
                 let t3 = self.app.config.t3code.enabled;
                 self.aside("du-an", move || repos::open(&path, how, t3));
@@ -1181,6 +1659,54 @@ impl Shell {
                     queue.push(Item::MailSaved(result));
                 });
             }
+            Effect::Settings(settings::Ask::KeyPage) => {
+                if let Some(s) = &mut self.app.settings
+                    && let Some(p) = self.app.widgets.plugins.iter().find(|p| Some(p.id) == s.plugin)
+                    && let Some(url) = p.key_page.clone()
+                {
+                    // SAFETY: Chỉ đọc số thứ tự để bỏ qua nội dung có sẵn.
+                    s.key_watch = Some(unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() });
+                    s.key_offer = None;
+                    self.aside("web", move || system::open_url(&url));
+                }
+            }
+            Effect::Settings(settings::Ask::UseKey) => {
+                self.clipboard_key(true);
+                self.render_settings();
+            }
+            Effect::Settings(settings::Ask::ExportConfig) => {
+                let exporter = self.files.exporter();
+                let queue = self.queue.clone();
+                self.aside("xuat-cau-hinh", move || {
+                    let Some(path) = pilune_platform::files::pick_export_file() else {
+                        return Ok::<(), String>(());
+                    };
+                    let (text, error) = match exporter(&path) {
+                        Ok(report) => (report.summary(), false),
+                        Err(err) => (err, true),
+                    };
+                    queue.push(Item::ConfigIo { text, error });
+                    Ok(())
+                });
+            }
+            Effect::Settings(settings::Ask::ImportConfig) => {
+                let importer = self.files.importer();
+                let queue = self.queue.clone();
+                self.aside("nhap-cau-hinh", move || {
+                    let Some(path) = pilune_platform::files::pick_import_file() else {
+                        return Ok::<(), String>(());
+                    };
+                    let (text, error) = match importer(&path) {
+                        Ok(_) => (
+                            "Đã nhập cấu hình và áp dụng ngay. Bản cũ được lưu ở config.truoc-khi-nhap.toml.".into(),
+                            false,
+                        ),
+                        Err(err) => (format!("Không nhập được cấu hình: {err}"), true),
+                    };
+                    queue.push(Item::ConfigIo { text, error });
+                    Ok(())
+                });
+            }
             Effect::Settings(what) => {
                 if let settings::Ask::Secret(owner, key, value) = &what
                     && matches!(owner.as_str(), settings::CALENDARS | settings::MAIL)
@@ -1210,6 +1736,31 @@ impl Shell {
                     layout::Ask::Undo => arrange.undo(),
                 });
             }
+            Effect::Snap(what) => match what {
+                core_snap::Ask::Start => self.start_snap(),
+                core_snap::Ask::Reopen(path) => {
+                    let queue = self.queue.clone();
+                    let emit = self.emit.clone();
+                    let log = self.files.logger();
+                    worker::aside(move || match pilune_platform::snap::load_png_file(std::path::Path::new(&path)) {
+                        Ok(bmp) => queue.push(Item::SnapReopen(bmp)),
+                        Err(e) => {
+                            log("chup-mo-lai", &e.to_string());
+                            emit(Event::Snap(core_snap::SnapEvent::Notice(
+                                "Không mở lại được ảnh chụp".into(),
+                            )));
+                        }
+                    });
+                }
+                core_snap::Ask::LoadHistory => {
+                    let dir = self.files.local().join("chup");
+                    let emit = self.emit.clone();
+                    self.worker.run(move || {
+                        let items = pilune_platform::snap::list_history(&dir, 48);
+                        emit(Event::Snap(core_snap::SnapEvent::History(items)));
+                    });
+                }
+            },
             Effect::RevealFile(path) => self.aside("ke-file", move || shelf::reveal(&path)),
             Effect::FetchLyrics(key) => self.src.lyrics.fetch(key),
             Effect::KeepAwake(on) => system::keep_awake(on),
@@ -1249,8 +1800,15 @@ impl Shell {
                 }
             }
             Effect::OpenNotice(id) => self.src.notices.open(id),
+            Effect::CloseNotice(id) => self.src.notices.close(id),
             Effect::RefreshQuota(why) => self.src.quotas.refresh(why),
             Effect::WatchDetail(tab) => self.src.machine.watch(tab),
+            Effect::Procs(ask) => match ask {
+                procs::Ask::Watch(on) => self.src.procs.watch(on),
+                procs::Ask::Kill { pid, start } => self.src.procs.kill(pid, start),
+                procs::Ask::Eco { pid, start, on } => self.src.procs.eco(pid, start, on),
+                procs::Ask::FileLock { seq, path } => self.src.procs.file_lock(seq, path),
+            },
             Effect::Clean(zones) => {
                 let c = self.app.config.don_ram.clone();
                 let emit = self.emit.clone();
@@ -1279,7 +1837,10 @@ impl Shell {
                 (self.emit)(Event::Autostart(autostart::enabled()));
             }
             // SAFETY: Kết thúc vòng lặp của chính luồng này.
-            Effect::Quit => unsafe { PostQuitMessage(0) },
+            Effect::Quit => if self.terminal_quit() {
+                // SAFETY: Dừng vòng lặp trên luồng của shell.
+                unsafe { PostQuitMessage(0) }
+            },
         }
     }
 
@@ -1310,12 +1871,28 @@ impl Shell {
             }
         }
         self.app.taskbar_shown = self.src.hidden.is_none();
+        self.sync_quiet_windows();
         if self.opt.take_over {
             let hidden = self.src.hidden.is_some();
             self.src.keys = None;
             self.src.keys = hot_keys(&self.queue, &self.app.config, hidden)
                 .map_err(|e| self.files.log("phim", &e.to_string()))
                 .ok();
+        }
+    }
+
+    fn sync_quiet_windows(&mut self) {
+        let want =
+            !self.opt.check && self.app.config.don_ram.windows_nam_im && self.src.hidden.is_some();
+        match (want, self.src.quiet.is_some()) {
+            (true, false) => {
+                let path = platform_procs::quiet_state_path(self.files.local());
+                self.src.quiet = Some(QuietWindows::start(path));
+            }
+            (false, true) => {
+                self.src.quiet = None;
+            }
+            _ => {}
         }
     }
 
@@ -1339,6 +1916,7 @@ impl Shell {
                 self.timer(TIMER_WAKE, None);
                 self.queue.push(Item::Msg(Msg::Event(Event::Wake)));
             }
+            TIMER_TERM => self.term_tick(),
             TIMER_WAVE => self.wave_tick(),
             // Thẻ đã thu xong thì ẩn cửa sổ, 15 giây sau mặt vẽ của nó được bỏ.
             TIMER_POP if self.pop.settled() => {
@@ -1347,6 +1925,7 @@ impl Shell {
                 self.pop_on = None;
             }
             TIMER_CHECK => self.check_step(),
+            TIMER_FS_EDGE => self.fs_edge_tick(),
             _ => {}
         }
     }
@@ -1409,7 +1988,7 @@ fn host_window() -> windows::core::Result<HWND> {
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_QUEUE | WM_TIMER => {
+        WM_QUEUE | WM_TIMER | WM_SETTINGCHANGE | WM_POWERBROADCAST => {
             SHELL.with(|shell| {
                 // Một lời gọi Windows bên trong có thể chạy vòng tin riêng. Tin còn trong hàng đợi, lượt đang chạy lấy tiếp.
                 if let Ok(mut shell) = shell.try_borrow_mut()
@@ -1417,6 +1996,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 {
                     if msg == WM_TIMER {
                         shell.on_timer(wp.0);
+                    } else if msg == WM_SETTINGCHANGE || msg == WM_POWERBROADCAST {
+                        shell.queue.push(Item::GlassCheck);
                     } else {
                         shell.pump();
                     }

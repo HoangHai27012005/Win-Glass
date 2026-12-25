@@ -11,6 +11,7 @@ use std::{
 };
 
 use pilune_core::msg::Hot;
+use pilune_core::snap::Shortcut;
 use windows::Win32::{
     Foundation::{LPARAM, LRESULT, POINT, WPARAM},
     System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount64, Threading::GetCurrentThreadId},
@@ -34,17 +35,21 @@ const REPEAT_MS: u64 = 2_100;
 /// Những phím người dùng cho Pilune nhận. `numbers` là `Win`+số khi taskbar bị ẩn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Want {
+    pub terminal: u16,
     pub win: bool,
     pub tab: bool,
     pub win_a: bool,
     pub win_b: bool,
     pub volume: bool,
     pub numbers: bool,
+    pub prtsc: bool,
+    pub snap: Option<Shortcut>,
 }
 
 impl Want {
     pub fn any(self) -> bool {
-        self.win || self.tab || self.win_a || self.win_b || self.volume || self.numbers
+        self.terminal != 0
+            || self.win || self.tab || self.win_a || self.win_b || self.volume || self.numbers || self.prtsc || self.snap.is_some()
     }
 }
 
@@ -271,6 +276,9 @@ impl Machine {
             {
                 return Out { mask: Mask::Key, ..block(Hot::Number(n)) };
             }
+            if self.want.terminal != 0 && vk.0 == self.want.terminal {
+                return Out { mask: Mask::Key, ..block(Hot::Terminal) };
+            }
             if vk == VK_A && self.want.win_a {
                 return if full() { PASS } else { Out { mask: Mask::Key, ..block(Hot::Control) } };
             }
@@ -285,6 +293,19 @@ impl Machine {
             && audio()
         {
             return block(hot);
+        }
+        if self.want.prtsc && vk == VK_SNAPSHOT && mods == Mods::default() {
+            return block(Hot::Snap);
+        }
+        if let Some(sc) = self.want.snap
+            && vk.0 == sc.vk
+            && mods == (Mods { win: sc.win, alt: sc.alt, shift: sc.shift, ctrl: sc.ctrl })
+        {
+            return if mods.win || mods.alt {
+                Out { mask: Mask::Key, ..block(Hot::Snap) }
+            } else {
+                block(Hot::Snap)
+            };
         }
         if vk == VK_TAB && self.want.tab && mods.alt && !mods.ctrl && !mods.win && !*self.alt_full.get_or_insert_with(full) {
             self.choosing = true;
@@ -648,8 +669,10 @@ impl Watchdog {
                 VK_VOLUME_UP,
                 VK_VOLUME_DOWN,
                 VK_VOLUME_MUTE,
+                VK_SNAPSHOT,
             ];
-            if held.into_iter().any(pressed) || (0x31..=0x39).any(|v| pressed(VIRTUAL_KEY(v))) {
+            let custom_held = with(|s| s.machine.want.snap.is_some_and(|sc| pressed(VIRTUAL_KEY(sc.vk)))).unwrap_or(false);
+            if custom_held || held.into_iter().any(pressed) || (0x31..=0x39).any(|v| pressed(VIRTUAL_KEY(v))) {
                 return;
             }
             // Không phím nào đang giữ, nên mọi thứ máy trạng thái còn chờ đều là tin nhả đã mất.
@@ -771,7 +794,17 @@ impl Drop for Keys {
 mod tests {
     use super::*;
 
-    const ALL: Want = Want { win: true, tab: true, win_a: true, win_b: true, volume: true, numbers: true };
+    const ALL: Want = Want {
+        terminal: 192,
+        win: true,
+        tab: true,
+        win_a: true,
+        win_b: true,
+        volume: true,
+        numbers: true,
+        prtsc: false,
+        snap: None,
+    };
     const E: VIRTUAL_KEY = VIRTUAL_KEY(0x45);
     const ONE: VIRTUAL_KEY = VIRTUAL_KEY(0x31);
 
@@ -1130,6 +1163,16 @@ mod tests {
     }
 
     #[test]
+    fn terminal_key_does_not_toggle_on_repeat() {
+        let mut b = Board::new(ALL);
+        assert_eq!(b.down(VK_LWIN), PASS);
+        assert_eq!(b.down(VK_OEM_3).hot, Some(Hot::Terminal));
+        assert_eq!(b.down(VK_OEM_3), BLOCK);
+        assert_eq!(b.up(VK_OEM_3), BLOCK);
+        assert_eq!(b.up(VK_LWIN), PASS);
+    }
+
+    #[test]
     fn win_a_and_win_b_eat_without_opening_start_and_respect_mods_and_fullscreen() {
         for (vk, hot) in [(VK_A, Hot::Control), (VK_B, Hot::Tray)] {
             let mut b = Board::new(ALL);
@@ -1226,5 +1269,50 @@ mod tests {
         let keys = Keys::start(Want::default(), |_| {}).unwrap();
         assert_eq!(keys.id, 0);
         assert!(keys.hook.is_none());
+    }
+
+    #[test]
+    fn print_screen_and_custom_snap_shortcut_trigger_hot_snap() {
+        // Khi prtsc tắt, Print Screen đi qua nguyên vẹn.
+        let mut off = Board::new(ALL);
+        assert_eq!((off.down(VK_SNAPSHOT), off.up(VK_SNAPSHOT)), (PASS, PASS));
+        off.idle();
+
+        // Khi prtsc bật, nhấn Print Screen riêng lẻ chặn và gửi Hot::Snap.
+        let mut on = Board::new(Want { prtsc: true, ..Want::default() });
+        assert_eq!(on.down(VK_SNAPSHOT), block(Hot::Snap));
+        assert_eq!(on.down(VK_SNAPSHOT), BLOCK);
+        assert_eq!(on.up(VK_SNAPSHOT), BLOCK);
+        on.idle();
+
+        // Alt+PrintScreen vẫn đi qua cho Windows.
+        on.down(VK_LMENU);
+        assert_eq!((on.down(VK_SNAPSHOT), on.up(VK_SNAPSHOT)), (PASS, PASS));
+        on.up(VK_LMENU);
+        on.idle();
+
+        // Phím tắt tuỳ chỉnh Ctrl+Shift+S.
+        let sc = pilune_core::snap::parse_shortcut("Ctrl+Shift+S").unwrap();
+        let mut custom = Board::new(Want { snap: Some(sc), ..Want::default() });
+        let s = VIRTUAL_KEY(0x53);
+        assert_eq!((custom.down(s), custom.up(s)), (PASS, PASS));
+        custom.down(VK_LCONTROL);
+        custom.down(VK_LSHIFT);
+        assert_eq!(custom.down(s), block(Hot::Snap));
+        assert_eq!(custom.up(s), BLOCK);
+        custom.up(VK_LSHIFT);
+        custom.up(VK_LCONTROL);
+        custom.idle();
+
+        // Phím tắt có Win kèm Mask::Key để không bật Start.
+        let sc_win = pilune_core::snap::parse_shortcut("Win+Shift+S").unwrap();
+        let mut with_win = Board::new(Want { snap: Some(sc_win), ..Want::default() });
+        with_win.down(VK_LWIN);
+        with_win.down(VK_LSHIFT);
+        assert_eq!(with_win.down(s), Out { mask: Mask::Key, ..block(Hot::Snap) });
+        assert_eq!(with_win.up(s), BLOCK);
+        with_win.up(VK_LSHIFT);
+        with_win.up(VK_LWIN);
+        with_win.idle();
     }
 }

@@ -63,7 +63,9 @@ impl App {
             | Hot::Tray
             | Hot::VolumeUp
             | Hot::VolumeDown
-            | Hot::VolumeMute => {}
+            | Hot::VolumeMute
+            | Hot::Terminal
+            | Hot::Snap => {}
         }
     }
 

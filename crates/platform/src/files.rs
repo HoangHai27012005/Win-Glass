@@ -21,15 +21,18 @@ use windows::{
         Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Storage::FileSystem::*,
         System::{
-            Com::CoTaskMemFree,
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
             Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
         },
         UI::Shell::{
-            FOLDERID_LocalAppData, FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+            Common::COMDLG_FILTERSPEC,
+            FOLDERID_LocalAppData, FOLDERID_RoamingAppData, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+            FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileOpenDialog, FileSaveDialog, IFileOpenDialog,
+            IFileSaveDialog, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
         },
     },
-    core::GUID,
+    core::{GUID, w},
 };
 
 fn folder(id: &GUID) -> PathBuf {
@@ -220,6 +223,80 @@ impl Files {
         let data = self.data.clone();
         move |make_edit| data.edit(make_edit)
     }
+
+    /// Xuất cấu hình hiện tại ra file `.pilune` tại `dest`, bỏ thông tin riêng của máy.
+    pub fn export_to(&self, dest: &Path) -> Result<config::ExportReport, String> {
+        self.data.export_to(dest)
+    }
+
+    /// Nhập cấu hình từ file `.pilune` tại `src`: kiểm tra, sao lưu bản cũ và áp dụng ngay.
+    pub fn import_from(&self, src: &Path) -> Result<Config, String> {
+        self.data.import_from(src)
+    }
+
+    /// Trả bộ thực thi xuất cấu hình dùng được trên luồng nền (không khoá giao diện).
+    pub fn exporter(&self) -> impl FnOnce(&Path) -> Result<config::ExportReport, String> + Send + 'static {
+        let data = self.data.clone();
+        move |dest| data.export_to(dest)
+    }
+
+    /// Trả bộ thực thi nhập cấu hình dùng được trên luồng nền (không khoá giao diện).
+    pub fn importer(&self) -> impl FnOnce(&Path) -> Result<Config, String> + Send + 'static {
+        let data = self.data.clone();
+        move |src| data.import_from(src)
+    }
+}
+
+/// Mở hộp thoại lưu file `.pilune` của Windows. Chạy ngoài luồng giao diện.
+pub fn pick_export_file() -> Option<PathBuf> {
+    let _com = crate::icons::ComGuard::init();
+    // SAFETY: COM STA đã khởi tạo; chuỗi bộ lọc sống suốt lời gọi SetFileTypes và Show; PWSTR giải phóng bằng CoTaskMemFree.
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dialog.SetTitle(w!("Xuất cấu hình Pilune"));
+        if let Ok(opts) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        }
+        let specs = [COMDLG_FILTERSPEC {
+            pszName: w!("Cấu hình Pilune (*.pilune)"),
+            pszSpec: w!("*.pilune"),
+        }];
+        let _ = dialog.SetFileTypes(&specs);
+        let _ = dialog.SetDefaultExtension(w!("pilune"));
+        let _ = dialog.SetFileName(w!("pilune.pilune"));
+        dialog.Show(None).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(raw.0.cast()));
+        path
+    }
+}
+
+/// Mở hộp thoại chọn file `.pilune` để nhập cấu hình. Chạy ngoài luồng giao diện.
+pub fn pick_import_file() -> Option<PathBuf> {
+    let _com = crate::icons::ComGuard::init();
+    // SAFETY: COM STA đã khởi tạo; chuỗi bộ lọc sống suốt lời gọi SetFileTypes và Show; PWSTR giải phóng bằng CoTaskMemFree.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dialog.SetTitle(w!("Nhập cấu hình Pilune"));
+        if let Ok(opts) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+        }
+        let specs = [COMDLG_FILTERSPEC {
+            pszName: w!("Cấu hình Pilune (*.pilune)"),
+            pszSpec: w!("*.pilune"),
+        }];
+        let _ = dialog.SetFileTypes(&specs);
+        dialog.Show(None).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(raw.0.cast()));
+        path
+    }
 }
 
 impl Shared {
@@ -272,6 +349,34 @@ impl Shared {
             }
         }
         true
+    }
+
+    fn export_to(&self, dest: &Path) -> Result<config::ExportReport, String> {
+        let _guard = self.current.lock().unwrap();
+        let src = fs::read_to_string(&self.path).map_err(|e| format!("Không đọc được file cấu hình: {e}"))?;
+        let report = config::export_portable(&src)?;
+        fs::write(dest, report.toml.as_bytes()).map_err(|e| format!("Không ghi được file xuất: {e}"))?;
+        Ok(report)
+    }
+
+    fn import_from(&self, src: &Path) -> Result<Config, String> {
+        let text = fs::read_to_string(src).map_err(|e| format!("Không đọc được file nhập: {e}"))?;
+        if text.trim().is_empty() {
+            return Err("File cấu hình trống.".into());
+        }
+        let cfg = parse(&text)?;
+        let mut current = self.current.lock().unwrap();
+        let backup = self.path.with_file_name("config.truoc-khi-nhap.toml");
+        if self.path.exists() {
+            fs::copy(&self.path, &backup)
+                .map_err(|e| format!("Không sao lưu được bản cũ thành config.truoc-khi-nhap.toml: {e}"))?;
+        }
+        replace(&self.path, text.as_bytes(), None)
+            .map_err(|e| format!("Không ghi được file cấu hình mới: {e}"))?;
+        *current = cfg.clone();
+        drop(current);
+        (self.emit)(Event::Config(Box::new(cfg.clone())));
+        Ok(cfg)
     }
 }
 
@@ -680,5 +785,52 @@ mod tests {
         drop(first);
         let (second, _, _, _) = dir.open();
         assert!(!second.config_created(), "lần mở sau không còn là lần đầu");
+    }
+
+    #[test]
+    fn export_and_import_backup_old_config_and_reject_invalid_file() {
+        let dir = Temp::new();
+        let (f, _, _, rx) = dir.open();
+        let original = "\
+[giao_dien]
+co = \"lon\"
+
+[thu]
+hop = [\"an@gmail.com\"]
+
+[hinh_nen]
+thu_muc = \"D:\\\\Anh\\\\Nen\"
+";
+        fs::write(f.config_path(), original).unwrap();
+        assert!(matches!(next(&rx), Event::Config(c) if c.giao_dien.co == config::UiSize::Lon));
+
+        // 1. Xuất ra file `.pilune`: bỏ email và đường dẫn riêng, giữ cài đặt chung.
+        let exported_path = dir.0.join("may-moi.pilune");
+        let report = f.export_to(&exported_path).expect("xuất phải thành công");
+        let exported_text = fs::read_to_string(&exported_path).unwrap();
+        assert!(!exported_text.contains("gmail.com"));
+        assert!(!exported_text.contains("D:\\Anh\\Nen"));
+        assert_eq!(config::parse(&exported_text).unwrap().giao_dien.co, config::UiSize::Lon);
+        assert!(report.stripped.len() >= 2, "{:?}", report.stripped);
+
+        // 2. File nhập lỗi -> từ chối, không sửa config.toml và không tạo bản sao lưu.
+        let bad_path = dir.0.join("hong.pilune");
+        fs::write(&bad_path, "[giao_dien]\nco = \"sai_co\"\n").unwrap();
+        let err = f.import_from(&bad_path).unwrap_err();
+        assert!(err.contains("dòng"), "{err}");
+        let backup_path = f.config_path().with_file_name("config.truoc-khi-nhap.toml");
+        assert!(!backup_path.exists(), "file lỗi không được ghi đè hay sao lưu");
+        assert_eq!(fs::read_to_string(f.config_path()).unwrap(), original);
+
+        // 3. File nhập hợp lệ -> giữ bản cũ thành config.truoc-khi-nhap.toml và áp dụng ngay.
+        let good_path = dir.0.join("nhap.pilune");
+        let incoming = "[giao_dien]\nco = \"rat_lon\"\nkinh = true\n";
+        fs::write(&good_path, incoming).unwrap();
+        let cfg = f.import_from(&good_path).expect("nhập hợp lệ phải thành công");
+        assert_eq!(cfg.giao_dien.co, config::UiSize::RatLon);
+        assert!(cfg.giao_dien.kinh);
+        assert_eq!(fs::read_to_string(&backup_path).unwrap(), original, "phải giữ đúng bản cũ");
+        assert_eq!(fs::read_to_string(f.config_path()).unwrap(), incoming);
+        assert!(matches!(next(&rx), Event::Config(c) if c.giao_dien.co == config::UiSize::RatLon && c.giao_dien.kinh));
     }
 }

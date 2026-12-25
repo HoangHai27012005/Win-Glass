@@ -109,6 +109,8 @@ struct Shared {
     reattach_due: AtomicBool,
     last_wal: Mutex<Option<WalStamp>>,
     open_queue: Mutex<Vec<u32>>,
+    /// Thông báo cần bỏ mà không mở app, `None` là bỏ hết.
+    close_queue: Mutex<Vec<Option<u32>>>,
     wake: WakeEvent,
 }
 
@@ -132,6 +134,7 @@ impl Notices {
             reattach_due: AtomicBool::new(false),
             last_wal: Mutex::new(None),
             open_queue: Mutex::new(Vec::new()),
+            close_queue: Mutex::new(Vec::new()),
             wake,
         });
         let s = shared.clone();
@@ -149,6 +152,13 @@ impl Notices {
     pub fn open(&self, id: u32) {
         if let Some(shared) = &self.shared {
             shared.open_queue.lock().unwrap().push(id);
+            shared.wake.signal();
+        }
+    }
+
+    pub fn close(&self, id: Option<u32>) {
+        if let Some(shared) = &self.shared {
+            shared.close_queue.lock().unwrap().push(id);
             shared.wake.signal();
         }
     }
@@ -201,6 +211,8 @@ struct NoticeState {
     tracker: NoticeTracker,
     app_ids: HashMap<u32, String>,
     icons: HashMap<String, Option<Pic>>,
+    /// Mọi tin của lần đọc cuối, kể cả bản trùng đã bị ẩn.
+    raw: Vec<Notice>,
 }
 
 fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
@@ -316,6 +328,17 @@ fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
                     &emit,
                 );
             }
+            let closes = std::mem::take(&mut *shared.close_queue.lock().unwrap());
+            if !closes.is_empty() {
+                for id in closes {
+                    let _ = match id {
+                        Some(id) => twins(&state.raw, id).into_iter().try_for_each(|id| listener.RemoveNotification(id)),
+                        None => listener.ClearNotifications(),
+                    };
+                }
+                // Đọc lại ngay: danh sách chỉ giữ 30 tin mới nhất, bớt một thì tin cũ hơn được hiện.
+                shared.wal_dirty.store(true, Ordering::Release);
+            }
             if shared.reattach_due.swap(false, Ordering::AcqRel) && host.is_none() {
                 host = attach_host().ok().flatten();
                 shared
@@ -418,6 +441,7 @@ fn refresh(
     }
 
     state.app_ids = live_ids;
+    state.raw.clone_from(&raw);
     // Đồng bộ mốc WAL sau khi đọc để nhịp 2 giây không đọc trùng lại cùng một lần thay đổi.
     if let Some(path) = wal_file
         && let Some(stamp) = read_wal_stamp(path)
@@ -648,6 +672,12 @@ fn decode_logo_wic(wic: &IWICImagingFactory, bytes: &[u8], slot: u32) -> Option<
             px,
         })))
     }
+}
+
+/// Tin này và các bản trùng của nó từ điện thoại: bỏ một mình nó thì bản trùng sẽ hiện ra thay chỗ.
+fn twins(raw: &[Notice], id: u32) -> Vec<u32> {
+    let Some(own) = raw.iter().find(|n| n.id == id) else { return vec![id] };
+    raw.iter().filter(|n| n.id == id || n.phone_link_duplicate(own)).map(|n| n.id).collect()
 }
 
 fn open_notice(
@@ -1018,6 +1048,15 @@ mod tests {
             body: format!("Nội dung {id}"),
             at,
         }
+    }
+
+    #[test]
+    fn closing_takes_the_phone_copy_too() {
+        let same = |id, app_id: &str| Notice { id, app_id: app_id.into(), title: "Minh".into(), body: "OK".into(), ..fake_notice(1, 100) };
+        let raw = [same(1, "Zalo"), same(2, "Microsoft.YourPhone_x!App"), fake_notice(3, 100)];
+        assert_eq!(twins(&raw, 1), [1, 2]);
+        assert_eq!(twins(&raw, 3), [3]);
+        assert_eq!(twins(&raw, 9), [9], "đã trôi khỏi danh sách thì vẫn bỏ được");
     }
 
     #[test]

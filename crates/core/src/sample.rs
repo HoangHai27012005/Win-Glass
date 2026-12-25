@@ -100,6 +100,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
             code: vec![],
             layouts: vec![],
             widgets: Default::default(),
+            notices_read: 0,
         },
     );
     app.now = 0;
@@ -372,7 +373,7 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
             down: 13_002_342,
             up: 838_861,
             others: vec![net("Nhà 2.4G", 4, true), net("Điện thoại", 3, true), net("Cafe Góc Phố", 2, false)],
-            about: Some(WifiAbout {
+            about: Some(Box::new(WifiAbout {
                 security: "WPA2",
                 standard: "Wi-Fi 6",
                 mhz: Some(5_220),
@@ -387,7 +388,7 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
                 gateway: Some("192.168.1.1".into()),
                 dns: vec!["1.1.1.1".into(), "8.8.8.8".into()],
                 saved: true,
-            }),
+            })),
         }),
         devices: vec![
             device("1", "Tai nghe", DeviceKind::Headphones, true, Some(70)),

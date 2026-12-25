@@ -5,7 +5,7 @@
 
 use crate::app::{App, Open};
 use crate::config::{Edit, Value};
-use crate::data::{MonitorId, Tool};
+use crate::data::{MonitorId, Ms, Tool};
 use crate::msg::{Effect, Menu, Place, Sorted};
 use crate::pill::FEEDBACK_MS;
 use crate::widget::{self, Group, Info, WidgetId, find, intern, zones};
@@ -90,12 +90,31 @@ pub struct Settings {
     pub picked: Option<WidgetId>,
     /// Plugin đang xem chi tiết.
     pub plugin: Option<WidgetId>,
+    pub show_key: bool,
+    /// Chỉ lưu số thứ tự clipboard, không giữ khoá người dùng chưa đồng ý.
+    pub key_watch: Option<u32>,
+    pub key_offer: Option<u32>,
     /// Ô đang gõ, chữ trong ô, và số lần mở ô để ô biết lúc nào phải lấy chữ mới.
     pub editing: Option<Slot>,
     pub text: String,
     pub turn: u32,
     /// Thông báo lỗi ngắn khi thêm hòm thư (ví dụ Outlook không còn hỗ trợ).
     pub mail_err: Option<String>,
+    /// Thời điểm viên thuốc xem thử chuyển động co lại về cỡ nghỉ.
+    pub motion_pulse_until: Option<Ms>,
+    /// Chữ đang gõ trong ô "Tìm cài đặt" ở đầu cột trái.
+    pub find: String,
+    /// Dòng cài đặt vừa nhảy tới từ kết quả tìm, đang sáng lên một nhịp.
+    pub highlight: Option<String>,
+    pub highlight_until: Option<Ms>,
+    /// Kết quả xuất hoặc nhập file cấu hình `.pilune` (`true` khi lỗi).
+    pub io_note: Option<(String, bool)>,
+}
+
+pub fn key_matches(hint: &str, text: &str) -> bool {
+    let Some(prefix) = hint.strip_suffix('…').or_else(|| hint.strip_suffix("...")) else { return false };
+    (3..=32).contains(&prefix.len()) && prefix.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && text.starts_with(prefix) && (16..=2560).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
 impl Settings {
@@ -201,8 +220,30 @@ pub enum Do {
     Tool(Tool, bool),
     PluginFolder,
     PluginReload,
+    Account(WidgetId, Account),
+    ToggleKey,
+    KeyPage,
+    UseKey,
+    SkipKey,
     /// Xoá khoá đã lưu của plugin.
     Forget(WidgetId, String),
+    /// Chạy lại viên thuốc xem thử chuyển động trong trang Giao diện.
+    PreviewMotion,
+    /// Chữ đang gõ trong ô "Tìm cài đặt" ở cột trái.
+    Find(String),
+    /// Bấm một dòng trong kết quả tìm: nhảy tới đúng trang và làm sáng dòng đó một nhịp.
+    Jump { tab: Tab, row: String },
+    /// Xuất cấu hình sang file `.pilune`.
+    ExportConfig,
+    /// Nhập cấu hình từ file `.pilune`.
+    ImportConfig,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Account {
+    Login,
+    Cancel,
+    Logout,
 }
 
 /// Việc `platform` phải làm.
@@ -210,14 +251,21 @@ pub enum Do {
 pub enum Ask {
     /// Cất vào Credential Manager. Trống là xoá.
     Secret(String, String, String),
+    Account(WidgetId, Account),
+    KeyPage,
+    UseKey,
     Folder,
     Reload,
     Minimize,
+    ExportConfig,
+    ImportConfig,
 }
 
 /// Mốc ở cuối bên trái (sát pill) và cuối bên phải, cho lúc bên đó không còn cụm nào.
 pub const LEFT_END: u64 = 0;
 pub const RIGHT_END: u64 = 1;
+/// Tên của cụm trạng thái trong `[thanh]`. Không nằm trong `trai` hay `phai` thì nằm góc phải mặc định.
+pub const STATUS_ID: WidgetId = "trang_thai";
 
 /// Mã số của một cụm, dùng khi kéo đổi chỗ.
 pub fn code(id: &str) -> u64 {
@@ -247,11 +295,13 @@ impl App {
                 self.set_open(None, fx);
                 let old = self.settings.take();
                 let hello = old.as_ref().map_or(tab == Tab::Hello, |s| s.hello || tab == Tab::Hello);
+                let turn = old.as_ref().map_or(0, |s| s.turn.wrapping_add(1));
                 self.settings = Some(Settings {
                     monitor: old.as_ref().map_or(mon, |s| s.monitor),
                     back: old.as_ref().is_some_and(|s| tab < s.tab),
                     tab,
                     hello,
+                    turn,
                     ..Settings::default()
                 });
             }
@@ -269,6 +319,9 @@ impl App {
                 if let Some(s) = &mut self.settings {
                     s.back = id.is_none();
                     s.plugin = id;
+                    s.key_watch = None;
+                    s.key_offer = None;
+                    s.show_key = false;
                     s.editing = None;
                 }
             }
@@ -362,10 +415,14 @@ impl App {
                     s.editing = None;
                     s.mail_err = None;
                 }
+                Some(s) if !s.find.is_empty() => {
+                    s.find.clear();
+                    s.turn = s.turn.wrapping_add(1);
+                }
                 Some(s) if s.plugin.is_some() => (s.plugin, s.back) = (None, true),
                 Some(s) if !s.query.is_empty() => {
                     s.query.clear();
-                    s.turn += 1;
+                    s.turn = s.turn.wrapping_add(1);
                 }
                 Some(s) if s.picked.is_some() => s.picked = None,
                 _ => self.settings = None,
@@ -379,9 +436,65 @@ impl App {
                 }
             }
             Do::Tool(tool, on) => fx.push(Effect::Hook(tool, on)),
+            Do::KeyPage => fx.push(Effect::Settings(Ask::KeyPage)),
+            Do::UseKey => fx.push(Effect::Settings(Ask::UseKey)),
+            Do::SkipKey => {
+                if let Some(s) = &mut self.settings {
+                    s.key_offer = None;
+                }
+            }
+            Do::Account(id, action) => {
+                if let Some(s) = &mut self.settings {
+                    s.show_key = false;
+                    s.key_offer = None;
+                    s.key_watch = None;
+                    s.editing = None;
+                    s.text.clear();
+                }
+                fx.push(Effect::Settings(Ask::Account(id, action)));
+            }
+            Do::ToggleKey => {
+                if let Some(s) = &mut self.settings {
+                    s.show_key = !s.show_key;
+                    s.key_offer = None;
+                    s.key_watch = None;
+                    s.editing = None;
+                    s.text.clear();
+                }
+            }
             Do::PluginFolder => fx.push(Effect::Settings(Ask::Folder)),
             Do::PluginReload => fx.push(Effect::Settings(Ask::Reload)),
             Do::Forget(id, key) => fx.push(Effect::Settings(Ask::Secret(id.into(), key, String::new()))),
+            Do::PreviewMotion => self.trigger_motion_preview(self.now),
+            Do::Find(text) => {
+                if let Some(s) = &mut self.settings {
+                    s.find = text;
+                }
+            }
+            Do::Jump { tab, row } => {
+                if let Some(s) = &mut self.settings {
+                    s.back = tab < s.tab;
+                    s.tab = tab;
+                    s.find.clear();
+                    s.plugin = None;
+                    s.editing = None;
+                    s.mail_err = None;
+                    s.highlight = Some(row);
+                    s.highlight_until = Some(self.now.saturating_add(1_200));
+                    s.turn = s.turn.wrapping_add(1);
+                }
+            }
+            Do::ExportConfig => fx.push(Effect::Settings(Ask::ExportConfig)),
+            Do::ImportConfig => fx.push(Effect::Settings(Ask::ImportConfig)),
+        }
+    }
+
+    pub(crate) fn trigger_motion_preview(&mut self, now: Ms) {
+        if let Some(s) = &mut self.settings
+            && s.tab == Tab::Look
+        {
+            let hold = (360.0 * self.config.giao_dien.toc_do.factor()).round() as u64;
+            s.motion_pulse_until = Some(now.saturating_add(hold));
         }
     }
 
@@ -392,7 +505,11 @@ impl App {
         match (section.as_str(), key.as_str()) {
             ("mau", "nhan") => c.mau.nhan.clone(),
             ("start", "web") => c.start.web.clone(),
+            ("terminal", "phim") => c.terminal.phim.clone(),
+            ("terminal", "chu") => c.terminal.chu.clone(),
             ("hinh_nen", "thu_muc") => c.hinh_nen.thu_muc.clone(),
+            ("chup", "phim") => c.chup.phim.clone(),
+            ("chup", "thu_muc") => c.chup.thu_muc.clone(),
             _ => {
                 let id = section.strip_prefix("plugin.").unwrap_or_default();
                 let field = |p: &crate::widget::Plugin| p.fields.iter().find(|f| f.key == *key && !f.secret).map(|f| f.value.clone());
@@ -410,9 +527,16 @@ impl App {
     fn sort_cluster(&mut self, carried: u64, step: Sorted, bar: Option<MonitorId>, fx: &mut Vec<Effect>) {
         if step == Sorted::Start {
             let c = &self.config.thanh;
-            let Some(id) = c.trai.iter().chain(&c.phai).find(|x| code(x) == carried) else { return };
+            let id = c
+                .trai
+                .iter()
+                .chain(&c.phai)
+                .find(|x| code(x) == carried)
+                .map(|x| intern(x))
+                .or_else(|| (carried == code(STATUS_ID)).then_some(STATUS_ID));
+            let Some(id) = id else { return };
             self.sorting =
-                Some(Sorting { id: intern(id), bar, away: false, before: (c.trai.clone(), c.phai.clone()) });
+                Some(Sorting { id, bar, away: false, before: (c.trai.clone(), c.phai.clone()) });
             self.dock = None;
             self.set_open(None, fx);
             return;
@@ -428,6 +552,10 @@ impl App {
                 }
                 c.trai.retain(|x| x != id);
                 c.phai.retain(|x| x != id);
+                // Thả cụm trạng thái ở góc phải (`RIGHT_END`) thì gỡ khỏi danh sách để về góc phải mặc định.
+                if id == STATUS_ID && slot == RIGHT_END {
+                    return;
+                }
                 let at = |list: &[String]| list.iter().position(|x| code(x) == slot).map(|i| i + usize::from(after));
                 match (slot, at(&c.trai), at(&c.phai)) {
                     (LEFT_END, ..) => c.trai.push(id.into()),
@@ -437,6 +565,12 @@ impl App {
                 }
             }
             Sorted::Away => {
+                // Cụm trạng thái không kéo ra khỏi thanh được: trả tạm về chỗ cũ để thả ngoài thì về chỗ cũ.
+                if id == STATUS_ID {
+                    (c.trai, c.phai) = sorting.before.clone();
+                    sorting.away = false;
+                    return;
+                }
                 sorting.away = true;
                 c.trai.retain(|x| x != id);
                 c.phai.retain(|x| x != id);
@@ -610,6 +744,9 @@ impl App {
 
     /// Tên để hiện của một cụm, có sẵn hay của plugin.
     pub fn cluster_name<'a>(&'a self, id: &'a str) -> &'a str {
+        if id == STATUS_ID {
+            return "Trạng thái";
+        }
         let plugin = || self.widgets.plugins.iter().find(|p| p.id == id).map(|p| p.name.as_str());
         find(id).map(|i| i.name).or_else(plugin).unwrap_or(id)
     }
@@ -686,6 +823,16 @@ mod tests {
 
     fn app() -> App {
         App::new(Config::default(), Saved::default())
+    }
+
+    #[test]
+    fn clipboard_keys_need_an_explicit_prefix() {
+        assert!(key_matches("lin_api_…", "lin_api_0123456789abcdef"));
+        assert!(key_matches("sk-…", "sk-abcdefghijklmno"));
+        assert!(!key_matches("…", "sk-abcdefghijklmno"));
+        assert!(!key_matches("sk-…", "sk-short"));
+        assert!(!key_matches("sk-…", "sk-abcd efghijklmnop"));
+        assert!(!key_matches("sk-…", "lin_api_0123456789abcdef"));
     }
 
     #[test]
@@ -938,5 +1085,95 @@ mod tests {
         let fx = run(&mut app, Do::Typed("  test  ".into()));
         assert!(matches!(&fx[..], [Effect::Settings(Ask::Secret(_, entry, password))]
             if entry == "A@example.org imap.example.org" && password == "  test  "));
+    }
+
+    #[test]
+    fn changing_motion_in_look_tab_pulses_preview_and_clears_after_deadline() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Look));
+        assert_eq!(app.settings.as_ref().unwrap().motion_pulse_until, None);
+
+        let mut cfg = app.config.clone();
+        cfg.giao_dien.chuyen_dong = crate::config::MotionFeel::Em;
+        let fx = app.on(100, Msg::Event(crate::msg::Event::Config(Box::new(cfg))));
+        let until = app.settings.as_ref().unwrap().motion_pulse_until.expect("phải kích hoạt ô xem thử");
+        assert!(until > 100);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Wake(Some(t)) if *t <= until)));
+
+        app.on(until, Msg::Event(crate::msg::Event::Wake));
+        assert_eq!(app.settings.as_ref().unwrap().motion_pulse_until, None);
+
+        app.on(until + 50, Msg::Do(0, Action::Settings(Do::PreviewMotion)));
+        assert!(app.settings.as_ref().unwrap().motion_pulse_until.is_some());
+    }
+
+    #[test]
+    fn status_cluster_drags_between_corner_left_right_and_never_leaves_bar() {
+        let mut app = app();
+        // Đang mở Control Center -> kéo cụm trạng thái phải đóng Control Center trước.
+        app.open = Some(Open {
+            monitor: 0,
+            place: Place::Card(crate::msg::Card::Control(crate::msg::ControlPage::Main)),
+            held: true,
+        });
+        let step = |app: &mut App, step| run(app, Do::Sort { id: code(STATUS_ID), step, bar: true });
+
+        assert_eq!(app.side_of(STATUS_ID), None);
+        step(&mut app, Sorted::Start);
+        assert!(app.open.is_none(), "kéo cụm trạng thái phải đóng Control Center trước");
+        assert_eq!(app.sorting.as_ref().map(|s| s.id), Some(STATUS_ID));
+
+        step(&mut app, Sorted::Near(code("may_tinh"), false));
+        assert_eq!(app.side_of(STATUS_ID), Some(Side::Left));
+        assert!(app.config.thanh.trai.contains(&STATUS_ID.to_string()));
+        assert_eq!(step(&mut app, Sorted::Drop).len(), 2);
+
+        // Kéo ra khỏi thanh rồi thả -> phải về đúng chỗ cũ, không mất khỏi thanh.
+        let before_trai = app.config.thanh.trai.clone();
+        step(&mut app, Sorted::Start);
+        step(&mut app, Sorted::Near(code("ung_dung"), true));
+        step(&mut app, Sorted::Away);
+        assert!(!app.sorting.as_ref().unwrap().away);
+        assert!(step(&mut app, Sorted::Drop).is_empty());
+        assert_eq!(app.config.thanh.trai, before_trai);
+
+        // Thả ở góc phải (`RIGHT_END`) -> gỡ khỏi cả hai danh sách để về góc phải mặc định.
+        step(&mut app, Sorted::Start);
+        step(&mut app, Sorted::Near(RIGHT_END, false));
+        assert_eq!(app.side_of(STATUS_ID), None);
+        assert_eq!(step(&mut app, Sorted::Drop).len(), 2);
+        assert!(!app.config.thanh.trai.iter().any(|x| x == STATUS_ID));
+        assert!(!app.config.thanh.phai.iter().any(|x| x == STATUS_ID));
+    }
+
+    #[test]
+    fn find_jump_highlights_row_and_clears_on_wake_and_escape() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Bar));
+        run(&mut app, Do::Find("kính".into()));
+        assert_eq!(app.settings.as_ref().unwrap().find, "kính");
+
+        // Esc lần đầu xoá ô tìm trước khi đóng cửa sổ Cài đặt.
+        run(&mut app, Do::Escape);
+        assert_eq!(app.settings.as_ref().unwrap().find, "");
+        assert!(app.settings.is_some());
+
+        // Bấm kết quả tìm -> nhảy tới đúng trang, xoá chữ tìm, bật sáng một nhịp rồi tự tắt.
+        run(&mut app, Do::Find("am luong".into()));
+        let fx = app.on(500, Msg::Do(0, Action::Settings(Do::Jump {
+            tab: Tab::Start,
+            row: "Phím âm lượng hiện trên pill".into(),
+        })));
+        let s = app.settings.as_ref().unwrap();
+        assert_eq!(s.tab, Tab::Start);
+        assert_eq!(s.find, "");
+        assert_eq!(s.highlight.as_deref(), Some("Phím âm lượng hiện trên pill"));
+        let until = s.highlight_until.expect("phải đặt hạn tắt sáng");
+        assert!(until > 500);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Wake(Some(t)) if *t <= until)));
+
+        app.on(until, Msg::Event(crate::msg::Event::Wake));
+        assert_eq!(app.settings.as_ref().unwrap().highlight, None);
+        assert_eq!(app.settings.as_ref().unwrap().highlight_until, None);
     }
 }

@@ -3,6 +3,7 @@ mo_ta = "Lượt bán và doanh thu"
 nhom = "Bán hàng"
 icon = "i-gumroad"
 nhip = 600
+trang_khoa = "https://app.gumroad.com/settings/advanced"
 huong_dan = "https://app.gumroad.com/settings/advanced"
 
 [[o]]

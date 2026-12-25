@@ -20,6 +20,7 @@ fn main() -> ExitCode {
         return install::uninstall_cli(has("--im-lang"));
     }
     if has("--restore") {
+        pilune_platform::procs::restore_quiet_windows();
         return taskbar::restore();
     }
     if has("--bar") {

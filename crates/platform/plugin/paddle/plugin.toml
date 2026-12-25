@@ -3,6 +3,7 @@ mo_ta = "Giao dịch và phần nhận về"
 nhom = "Bán hàng"
 icon = "i-paddle"
 nhip = 600
+trang_khoa = "https://vendors.paddle.com/authentication-v2"
 huong_dan = "https://vendors.paddle.com/authentication-v2"
 
 [[o]]

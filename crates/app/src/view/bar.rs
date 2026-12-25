@@ -70,8 +70,15 @@ impl Cluster {
     }
 
     pub fn of(id: WidgetId) -> Self {
-        const DRAWN: [Cluster; 6] =
-            [Cluster::Machine, Cluster::Quota, Cluster::Apps, Cluster::Project, Cluster::GitHub, Cluster::Walls];
+        const DRAWN: [Cluster; 7] = [
+            Cluster::Machine,
+            Cluster::Quota,
+            Cluster::Apps,
+            Cluster::Status,
+            Cluster::Project,
+            Cluster::GitHub,
+            Cluster::Walls,
+        ];
         DRAWN.into_iter().find(|c| c.id() == id).unwrap_or(Cluster::Widget(id))
     }
 
@@ -96,20 +103,19 @@ pub fn tray_key(id: TrayId) -> Key {
     Key::at("tray", id)
 }
 
-/// Dải mờ cao 32 px phủ suốt chiều ngang màn hình khi thanh ở dáng Notch.
+/// Dải mờ cao 32 px phủ suốt mép màn hình khi thanh ở dáng Notch.
 pub fn notch_bar(cx: &Cx, screen_w: f32) -> Node<Action> {
     let fill = match &cx.theme().strip {
-        Some(p) => Fill::Pic(p.clone()),
+        Some(p) => Fill::Pic(p[usize::from(cx.below())].clone()),
         None => Fill::Color(BLACK.alpha(0.525)),
     };
     Node::new(Kind::Space).size(screen_w, NOTCH_H).fill(fill)
 }
 
-/// Dựng cây giao diện của một cụm trên thanh. Cầm vào đâu cũng kéo được cả cụm; hình nền và cụm trạng thái nằm yên ở góc.
+/// Dựng cây giao diện của một cụm trên thanh. Cầm vào đâu cũng kéo được cả cụm; riêng hình nền đứng yên ở góc trái.
 pub fn cluster(cx: &Cx, c: Cluster) -> Node<Action> {
     let n = body(cx, c);
     match c {
-        Cluster::Status => n.sort(settings::RIGHT_END, None),
         Cluster::Walls => n.on(Gesture::Right, Action::Open(Place::Menu(Menu::Cluster(c.id())))),
         _ => movable(n, c.id()).on(Gesture::Right, Action::Open(Place::Menu(Menu::Cluster(c.id())))),
     }
@@ -170,16 +176,21 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
         list.iter().map(|id| Cluster::of(intern(id))).filter(|c| c.shows(&still)).collect()
     };
     let (trai, phai) = (side(&cx.app.config.thanh.trai), side(&cx.app.config.thanh.phai));
+    let status_in_corner = !trai.contains(&Cluster::Status) && !phai.contains(&Cluster::Status);
 
     let (rem, after): (f32, Vec<Cluster>) = if let Some(pos) = phai.iter().position(|&c| c == Cluster::Apps) {
-        let sw = measure_still(&still, Cluster::Status, screen_w, bar_h);
-        let sx = (screen_w - edge - sw).max(pill_right + pill_gap);
-        let side_room = (sx - (pill_right + pill_gap)).max(0.0);
+        let side_room = if status_in_corner {
+            let sw = measure_still(&still, Cluster::Status, screen_w, bar_h);
+            let sx = (screen_w - edge - sw).max(pill_right + pill_gap);
+            (sx - (pill_right + pill_gap) - CLUSTER_GAP).max(0.0)
+        } else {
+            ((screen_w - edge) - (pill_right + pill_gap)).max(0.0)
+        };
         let before: f32 = phai[..pos]
             .iter()
             .map(|&c| measure_still(&still, c, screen_w, bar_h) + CLUSTER_GAP)
             .sum();
-        ((side_room - before - CLUSTER_GAP).max(0.0), phai[pos + 1..].to_vec())
+        ((side_room - before).max(0.0), phai[pos + 1..].to_vec())
     } else if trai.contains(&Cluster::Apps) {
         let side_room = ((pill_left - pill_gap) - edge).max(0.0);
         let has_walls = trai.contains(&Cluster::Walls);
@@ -250,6 +261,7 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
         list.iter().map(|id| Cluster::of(intern(id))).filter(|c| c.shows(cx)).collect()
     };
     let (trai, phai) = (side(&cx.app.config.thanh.trai), side(&cx.app.config.thanh.phai));
+    let status_in_corner = !trai.contains(&Cluster::Status) && !phai.contains(&Cluster::Status);
 
     // Từ sát pill ra ngoài. Cụm nào không đủ chỗ thì nó và các cụm phía ngoài đều ẩn.
     let mut left = pill_left - pill_gap;
@@ -274,37 +286,53 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
     // Trả về theo thứ tự từ trái sang phải.
     out.reverse();
 
-    // Status luôn còn ở góc phải.
     let sw = measure(Cluster::Status);
     let sx = (screen_w - edge - sw).max(pill_right + pill_gap);
     let status_w = sw.min((screen_w - sx).max(0.0));
+    let right_limit = if status_in_corner { sx } else { screen_w - edge };
     let mut right = pill_right + pill_gap;
     for c in phai {
         let w = measure(c);
-        if right + w + CLUSTER_GAP > sx + 0.01 {
+        let pad_gap = if status_in_corner { CLUSTER_GAP } else { 0.0 };
+        if right + w + pad_gap > right_limit + 0.01 {
             break;
         }
         let x = right - nudge(c);
         out.push((c, RectF { x, y: bar_y, w, h: bar_h }));
         right = x + w + CLUSTER_GAP;
     }
-    out.push((Cluster::Status, RectF { x: sx, y: bar_y, w: status_w, h: bar_h }));
+    // Cụm trạng thái không bao giờ biến mất: mặc định hoặc khi hết chỗ ở vị trí đã kéo thì đặt ở góc phải.
+    if !out.iter().any(|p| p.0 == Cluster::Status) {
+        // Bỏ bớt cụm bên phải bị đè lên góc phải nếu màn hình quá hẹp.
+        out.retain(|(c, r)| *c == Cluster::Status || r.x + r.w + CLUSTER_GAP <= sx + 0.01 || r.x < pill_left);
+        out.push((Cluster::Status, RectF { x: sx, y: bar_y, w: status_w, h: bar_h }));
+    }
     out
 }
 
 /// Pill rộng được tới đâu mà mọi cụm đang hiện vẫn đủ chỗ, kể cả lúc hàng app phóng to.
 pub fn lyric_room(cx: &Cx, screen_w: f32) -> f32 {
+    let status_in_corner = cx.app.side_of(settings::STATUS_ID).is_none();
     let at = |pointer| bar(&Cx { pointer, ..*cx }, screen_w, LYRIC_W);
     let spare = |places: &[(Cluster, RectF)], pointer: Option<f32>| {
         let find = |c| places.iter().find(|p| p.0 == c).map(|p| p.1);
-        let rest = || places.iter().filter(|p| !matches!(p.0, Cluster::Status | Cluster::Walls)).map(|p| p.1);
+        let rest = || {
+            places
+                .iter()
+                .filter(|p| p.0 != Cluster::Walls && (!status_in_corner || p.0 != Cluster::Status))
+                .map(|p| p.1)
+        };
         let (middle, half) = (screen_w * 0.5, LYRIC_W * 0.5 + 14.0);
         let first = rest().map(|r| r.x).fold(middle - half, f32::min);
         // `bar` xét chỗ theo bề rộng lúc phóng to, chưa trừ phần cụm app lùi về phía pill.
         let back = pointer.map_or(0.0, |p| push(p, zoom_most(cx)));
         let last = rest().map(|r| r.x + r.w + back).fold(middle + half, f32::max);
         let left = find(Cluster::Walls).map_or(14.0, |r| r.x + r.w + CLUSTER_GAP);
-        let right = find(Cluster::Status).map_or(screen_w, |r| r.x) - CLUSTER_GAP;
+        let right = if status_in_corner {
+            find(Cluster::Status).map_or(screen_w, |r| r.x) - CLUSTER_GAP
+        } else {
+            screen_w - 14.0
+        };
         (first - left).min(right - last)
     };
     let calm = at(None);
@@ -373,6 +401,15 @@ fn island(cx: &Cx, content: Node<Action>, pad_x_float: f32, pad_x_notch: f32) ->
             .pad(pad_x_float, 0.0, pad_x_float, 0.0)
             .fill(Fill::Fade(vec![(0.0, theme.top), (1.0, theme.deep)]))
             .radius(17.0)
+    }
+}
+
+/// Vạch đang chạy cách đáy cụm. Đáy là mép màn hình thì chừa ra một chút cho vạch khỏi bị nuốt vào viền máy.
+fn indicator_pad(cx: &Cx) -> f32 {
+    match (cx.notch(), cx.below()) {
+        (true, false) => 0.0,
+        (false, _) => 1.0,
+        (true, true) => 1.5,
     }
 }
 
@@ -530,7 +567,7 @@ fn cluster_apps(cx: &Cx) -> Node<Action> {
                 .bg(WARN)
                 .radius(1.25)
                 .key(Key::of("app-more-ind"), Motion::Stretch);
-            let bottom_pad = if cx.notch() { 0.0 } else { 1.0 };
+            let bottom_pad = indicator_pad(cx);
             more_under.push(row([ind]).justify(Align::Center).align(Align::End).pad(0.0, 0.0, 0.0, bottom_pad));
         }
         let more = dock_slot(more_bg, dots, Key::of("app-more"), more_under, h, size(kids.len()), cx.below())
@@ -580,7 +617,6 @@ fn dock_slot(
 }
 
 fn app_slot(cx: &Cx, entry: &AppEntry, h: f32, size: (f32, Option<f32>)) -> Node<Action> {
-    let notch = cx.notch();
     let running = !entry.windows.is_empty();
     let active = entry.windows.iter().any(|w| w.active);
     let attention = entry.windows.iter().any(|w| w.attention);
@@ -616,7 +652,7 @@ fn app_slot(cx: &Cx, entry: &AppEntry, h: f32, size: (f32, Option<f32>)) -> Node
         if carried {
             ind = ind.opacity(0.3);
         }
-        let bottom_pad = if notch { 0.0 } else { 1.0 };
+        let bottom_pad = indicator_pad(cx);
         under.push(row([ind]).justify(Align::Center).align(Align::End).pad(0.0, 0.0, 0.0, bottom_pad));
     }
 

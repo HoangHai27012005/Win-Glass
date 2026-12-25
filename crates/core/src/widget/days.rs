@@ -112,24 +112,24 @@ pub fn events_on_day(events: &[DayEvent], dn: i64) -> Vec<&DayEvent> {
     list
 }
 
-/// Thứ hai của tuần hiện tại (`day_number`) và ngày đang chọn trong thẻ Hôm nay (nằm trong tuần này).
+/// Ngày đầu tuần hiện tại (`day_number`, theo `[lich] dau_tuan`) và ngày đang chọn trong thẻ Hôm nay.
 pub fn home_week_picked(app: &App) -> (i64, (i32, u8, u8)) {
     let c = &app.clock;
     if c.year == 0 || c.month == 0 || c.day == 0 {
         return (0, (0, 0, 0));
     }
     let today_dn = day_number(c.year, c.month, c.day);
-    let monday_dn = today_dn - i64::from(weekday_of(today_dn));
+    let week_start_dn = today_dn - i64::from(app.config.lich.dau_tuan.offset(weekday_of(today_dn)));
     let picked = app
         .widgets
         .time
         .home_picked
         .filter(|&(y, m, d)| {
             let dn = day_number(y, m, d);
-            dn >= monday_dn && dn < monday_dn + 7
+            dn >= week_start_dn && dn < week_start_dn + 7
         })
         .unwrap_or((c.year, c.month, c.day));
-    (monday_dn, picked)
+    (week_start_dn, picked)
 }
 
 /// Sự kiện bắt đầu trong vòng 30 phút tới để hiện trên pill (chạy cả khi chưa nối lịch và không đặt cụm Lịch).
@@ -193,9 +193,9 @@ fn calendar(app: &App) -> Face {
     let (view_y, view_m) = app.widgets.time.cal_view.unwrap_or((c.year, c.month));
     let picked = app.widgets.time.cal_picked.unwrap_or((c.year, c.month, c.day));
 
-    // Lưới 6 hàng × 7 ngày bắt đầu từ thứ hai.
+    // Lưới 6 hàng × 7 ngày bắt đầu từ ngày đầu tuần (`[lich] dau_tuan`).
     let first_dn = day_number(view_y, view_m, 1);
-    let start_dn = first_dn - i64::from(weekday_of(first_dn));
+    let start_dn = first_dn - i64::from(app.config.lich.dau_tuan.offset(weekday_of(first_dn)));
     let mut days = Vec::with_capacity(42);
     for i in 0..42i64 {
         let dn = start_dn + i;
@@ -706,5 +706,27 @@ mod tests {
         let list = events_on_day(&events, day + 1);
         assert!(list.iter().any(|e| e.all_day && e.start_day == day + 1));
         assert!(list.iter().any(|e| e.start_hm == (9, 0) && e.start_unix == (day + 1) * 86400 + 3 * 3600));
+    }
+
+    #[test]
+    fn week_start_sunday_shifts_month_grid_and_home_week() {
+        let mut app = test_app();
+        // 25/12/2026 là Thứ 6 (weekday == 4). 1/12/2026 là Thứ 3 (weekday == 1).
+        app.config.lich.dau_tuan = crate::config::WeekStart::ThuHai;
+        let (mon_start, _) = home_week_picked(&app);
+        assert_eq!(date_of(mon_start), (2026, 12, 21));
+        let face_mon = calendar(&app);
+        let Block::Month(m_mon) = &face_mon.card[0] else { panic!("phải có lưới tháng") };
+        assert_eq!(m_mon.days[0].day, 30); // T2 30/11/2026
+        assert_eq!(m_mon.days[1].day, 1); // T3 1/12/2026
+
+        app.config.lich.dau_tuan = crate::config::WeekStart::ChuNhat;
+        let (sun_start, _) = home_week_picked(&app);
+        assert_eq!(date_of(sun_start), (2026, 12, 20)); // CN 20/12/2026
+        let face_sun = calendar(&app);
+        let Block::Month(m_sun) = &face_sun.card[0] else { panic!("phải có lưới tháng") };
+        assert_eq!(m_sun.days[0].day, 29); // CN 29/11/2026
+        assert_eq!(m_sun.days[1].day, 30); // T2 30/11/2026
+        assert_eq!(m_sun.days[2].day, 1); // T3 1/12/2026
     }
 }

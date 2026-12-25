@@ -28,6 +28,7 @@ pub struct Reply {
     pub body: Vec<u8>,
     /// Dấu của nội dung, gửi lại bằng `If-None-Match` để hỏi có gì mới không.
     pub etag: Option<String>,
+    pub mcp_session: Option<String>,
 }
 
 /// Chính sách đi theo mã chuyển hướng 3xx.
@@ -37,15 +38,20 @@ pub enum Redirects {
     Follow,
     /// Chỉ đi theo chuyển hướng trong cùng tên miền và cổng; khác tên miền thì báo lỗi.
     SameHost,
+    Never,
 }
 
 /// Một tiêu đề dạng chữ của câu trả lời, ví dụ [`WINHTTP_QUERY_LOCATION`].
 fn query_text(req: *mut c_void, which: u32) -> Option<String> {
+    query_named(req, which, PCWSTR::null())
+}
+
+fn query_named(req: *mut c_void, which: u32, name: PCWSTR) -> Option<String> {
     let mut bytes = 0u32;
     let mut idx = 0u32;
     // SAFETY: Truy vấn độ dài chuỗi tiêu đề từ handle yêu cầu đã nhận phản hồi.
     let err = unsafe {
-        WinHttpQueryHeaders(req, which, PCWSTR::null(), None, &mut bytes, &mut idx)
+        WinHttpQueryHeaders(req, which, name, None, &mut bytes, &mut idx)
     };
     if let Err(e) = err
         && e.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
@@ -62,7 +68,7 @@ fn query_text(req: *mut c_void, which: u32) -> Option<String> {
         WinHttpQueryHeaders(
             req,
             which,
-            PCWSTR::null(),
+            name,
             Some(buf.as_mut_ptr().cast()),
             &mut bytes,
             &mut idx,
@@ -171,7 +177,7 @@ pub fn send(
         set_u32(req.0, WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH)?;
         // Không bật deflate: WinHTTP hỏng (`E_ABORT`) khi server trả deflate kèm đầu zlib, như Open-Meteo.
         let _ = set_u32(req.0, WINHTTP_OPTION_DECOMPRESSION, WINHTTP_DECOMPRESSION_FLAG_GZIP);
-        if redirects == Redirects::SameHost {
+        if redirects != Redirects::Follow {
             set_u32(req.0, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER)?;
         }
 
@@ -238,7 +244,7 @@ pub fn send(
         }
 
         if limit == 0 {
-            return Ok(Reply { status, body: Vec::new(), etag: None });
+            return Ok(Reply { status, body: Vec::new(), etag: None, mcp_session: None });
         }
 
         let mut resp_body = Vec::new();
@@ -272,7 +278,12 @@ pub fn send(
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "hết hạn kết nối"));
             }
         }
-        return Ok(Reply { status, body: resp_body, etag: query_text(req.0, WINHTTP_QUERY_ETAG) });
+        let mcp_session = if headers.iter().any(|(k, v)| *k == "Accept" && v.contains("text/event-stream")) {
+            query_named(req.0, windows::Win32::Networking::WinHttp::WINHTTP_QUERY_CUSTOM, windows::core::w!("Mcp-Session-Id"))
+        } else {
+            None
+        };
+        return Ok(Reply { status, body: resp_body, etag: query_text(req.0, WINHTTP_QUERY_ETAG), mcp_session });
     }
     Err(io::Error::other("quá nhiều chuyển hướng"))
 }

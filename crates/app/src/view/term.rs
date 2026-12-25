@@ -1,0 +1,364 @@
+use pilune_core::{
+    color::{MUTED, Theme, WARN, WHITE},
+    term::{Cmd, State, Tabs},
+};
+use pilune_platform::term::{
+    Screen,
+    vt::{
+        grid::Dimensions,
+        index::{Column, Line, Point},
+        term::{TermDamage, cell::Flags},
+        vte::ansi::{Color as Ansi, CursorShape, NamedColor},
+    },
+};
+use pilune_ui::{
+    Frame, RectF, Shadow,
+    grid::{self, Cursor, Row, Style},
+    node::*,
+};
+
+fn rgb(c: Ansi) -> u32 {
+    let i = match c {
+        Ansi::Spec(c) => return (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32,
+        Ansi::Named(n) => n as usize,
+        Ansi::Indexed(n) => n as usize,
+    };
+    match i {
+        0..16 => [
+            0x151619, 0xff7373, 0x94dc96, 0xf5d480, 0x87afff, 0xda9bff, 0x77ddee, 0xdedee0,
+            0x898991, 0xff9292, 0xb1efae, 0xffea99, 0xaccfff, 0xebbaff, 0x99eeff, 0xffffff,
+        ][i],
+        16..232 => {
+            let v = |n: usize| match n % 6 {
+                0 => 0,
+                k => 55 + 40 * k as u32,
+            };
+            let n = i - 16;
+            v(n / 36) << 16 | v(n / 6) << 8 | v(n)
+        }
+        232..256 => (8 + 10 * (i as u32 - 232)) * 0x10101,
+        _ => 0xeaeaf0,
+    }
+}
+pub(crate) fn update(rows: &mut Vec<Row>, s: &mut Screen, font: &str, size: f32, force: bool) {
+    let t = &mut s.term;
+    let n = t.screen_lines();
+    let all = force || rows.len() != n;
+    rows.resize_with(n, || Row::new(font, size));
+    let dirty: Vec<_> = match t.damage() {
+        TermDamage::Partial(lines) if !all => lines.map(|d| d.line).collect(),
+        _ => (0..n).collect(),
+    };
+    t.reset_damage();
+    let content = t.renderable_content();
+    for y in dirty.into_iter().filter(|&y| y < n) {
+        let line = Line(y as i32 - content.display_offset as i32);
+        let mut row = Row::new(font, size);
+        for i in 0..t.columns() {
+            let p = Point::new(line, Column(i));
+            let c = &t.grid()[p];
+            let f = c.flags;
+            if f.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let mut style = Style {
+                fg: rgb(c.fg),
+                bg: (c.bg != Ansi::Named(NamedColor::Background)).then(|| rgb(c.bg)),
+                bold: f.contains(Flags::BOLD),
+                italic: f.contains(Flags::ITALIC),
+                underline: f.intersects(Flags::ALL_UNDERLINES),
+            };
+            if f.contains(Flags::INVERSE) {
+                let old = style.fg;
+                style.fg = style.bg.unwrap_or(0x161618);
+                style.bg = Some(old)
+            }
+            if content.selection.as_ref().is_some_and(|r| r.contains(p)) {
+                style.bg = Some(0x36547a);
+            }
+            let wide = f.contains(Flags::WIDE_CHAR);
+            if f.contains(Flags::HIDDEN) {
+                row.push(if wide { "  " } else { " " }, 1 + wide as usize, style);
+            } else {
+                row.push(c.c.encode_utf8(&mut [0; 4]), 1 + wide as usize, style);
+                for ch in c.zerowidth().unwrap_or_default() {
+                    row.push(ch.encode_utf8(&mut [0; 4]), 0, style);
+                }
+            }
+        }
+        let cursor = &content.cursor;
+        if cursor.point.line == line && cursor.shape != CursorShape::Hidden {
+            row.cursor = Some((
+                cursor.point.column.0,
+                match cursor.shape {
+                    CursorShape::Beam => Cursor::Beam,
+                    CursorShape::Underline => Cursor::Underline,
+                    CursorShape::HollowBlock => Cursor::Hollow,
+                    _ => Cursor::Block,
+                },
+            ));
+        }
+        rows[y] = row;
+    }
+}
+
+pub(crate) fn frame(
+    tabs: &Tabs,
+    rows: &[Row],
+    theme: &Theme,
+    r: RectF,
+    h: f32,
+    now: u64,
+) -> Frame<Cmd> {
+    let mut buttons = Vec::new();
+    let w = ((r.w - 140.) / tabs.list.len().max(1) as f32).clamp(48., 200.);
+    for t in &tabs.list {
+        let active = t.id == tabs.active;
+        let name = if t.title.is_empty() {
+            "PowerShell"
+        } else {
+            &t.title
+        };
+        let (mark, color) = match t.state {
+            Some(State::Busy) => (
+                ["◐", "◓", "◑", "◒"][(now / 140 % 4) as usize],
+                theme.accent_light,
+            ),
+            Some(State::Wait) => ("●", WARN),
+            Some(State::Done) => (
+                "✓",
+                WHITE.alpha(t.seen.map_or(1., |ms| {
+                    (1. - now.saturating_sub(ms) as f32 / 1200.).max(0.)
+                })),
+            ),
+            None => ("", MUTED),
+        };
+        let label = row([
+            text(mark, 12., 550).color(color),
+            text(name, 12., 500)
+                .color(if active { WHITE } else { MUTED })
+                .grow(),
+        ])
+        .gap(6.)
+        .align(Align::Center)
+        .grow()
+        .h(Len::Px(30.))
+        .button("Chọn tab", Cmd::Select(t.id));
+        let close = text("×", 15., 500)
+            .size(26., 30.)
+            .center()
+            .button("Đóng tab", Cmd::Close);
+        let mut group = vec![label];
+        if active {
+            group.push(close);
+        }
+        buttons.push(
+            row(group)
+                .size(w, 32.)
+                .pad(8., 0., 0., 0.)
+                .align(Align::Center)
+                .radius(8.)
+                .bg(if active {
+                    WHITE.alpha(0.09)
+                } else {
+                    WHITE.alpha(0.)
+                })
+                .hover(WHITE.alpha(0.07))
+                .key(Key::at("term-tab", t.id), Motion::Slide)
+                .sort(t.id, Some(Cmd::Sort)),
+        );
+    }
+    buttons.push(
+        text("+", 18., 500)
+            .center()
+            .size(32., 32.)
+            .button("Thêm tab", Cmd::New),
+    );
+    buttons.push(space().grow());
+    buttons.push(
+        text(if tabs.pinned { "Bỏ ghim" } else { "Ghim" }, 12., 500)
+            .center()
+            .size(62., 32.)
+            .color(if tabs.pinned {
+                theme.accent_light
+            } else {
+                MUTED
+            })
+            .button("Ghim terminal", Cmd::Pin),
+    );
+    let head = row(buttons).size(r.w - 24., 32.).align(Align::Center);
+    let body = col([head, grid::grid(rows, r.w - 24., h)])
+        .gap(8.)
+        .pad(12., 8., 12., 8.)
+        .size(r.w, r.h)
+        .color(WHITE);
+    let from = RectF {
+        y: r.y - 32.,
+        h: 1.,
+        ..r
+    };
+    Frame {
+        id: Key::of("terminal"),
+        rect: r,
+        radius: [16.; 4],
+        fill: Fill::Color(theme.deep),
+        shadow: Shadow::Large,
+        opacity: 1.,
+        from: Some(from),
+        into: Some(from),
+        content: body,
+        enter: None,
+        leave: None,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pilune_platform::term::{Session, Size};
+    use pilune_ui::{Ink, layout, paint, save_png};
+    use std::time::{Duration, Instant};
+    #[test]
+    fn pictures() {
+        let ink = Ink::new().unwrap();
+        let mut tabs = Tabs::default();
+        let id = tabs.add(String::new());
+        let mut screen = Screen::new(Size(96, 10));
+        screen.feed(b"\x1b[38;2;141;193;255mPS C:\\demo>\x1b[0m Write-Host \x1b[33m'Pilune'\x1b[0m\r\n\x1b[1;32mPilune\x1b[0m\r\n");
+        let mut rows = vec![];
+        for name in ["powershell", "tabs", "viet"] {
+            if name == "tabs" {
+                let b = tabs.add(String::new());
+                let c = tabs.add(String::new());
+                tabs.show(id, 0);
+                tabs.get(b).unwrap().title = "Kiểm thử".into();
+                tabs.get(c).unwrap().title = "Biên dịch".into();
+                tabs.signal(id, State::Busy, 0);
+                tabs.signal(b, State::Wait, 0);
+                tabs.signal(c, State::Done, 0);
+            }
+            if name == "viet" {
+                screen.feed("Tiếng Việt   Tie\u{302}\u{301}ng Vie\u{302}\u{323}t   🚀  😀   東京\r\n\x1b[3;4mDòng chữ nghiêng, gạch chân\x1b[0m\r\n".as_bytes());
+            }
+            update(&mut rows, &mut screen, "Cascadia Mono", 14., false);
+            let r = RectF {
+                x: 0.,
+                y: 0.,
+                w: 840.,
+                h: 256.,
+            };
+            let f = frame(&tabs, &rows, &super::super::FALLBACK_THEME, r, 20., 200);
+            let n = f.content.fill(f.fill).radius(16.);
+            let l = layout(&ink, &n, r.w, r.h);
+            let b = paint(&ink, &n, &l, 1.);
+            if let Ok(dir) = std::env::var("RA") {
+                save_png(&b, &std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+            }
+        }
+    }
+    #[test]
+    #[ignore = "Đo riêng để loại nhiễu từ test khác"]
+    fn measure() {
+        use windows::Win32::{
+            Foundation::FILETIME,
+            System::{ProcessStatus::*, Threading::*},
+        };
+        fn usage() -> (usize, u64) {
+            // SAFETY: Đọc số liệu chính tiến trình thử, đủ kích thước vùng nhận.
+            unsafe {
+                let mut m = PROCESS_MEMORY_COUNTERS::default();
+                let p = GetCurrentProcess();
+                GetProcessMemoryInfo(p, &mut m, size_of_val(&m) as u32).unwrap();
+                let [mut a, mut b, mut k, mut u] = [FILETIME::default(); 4];
+                GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u).unwrap();
+                let ticks =
+                    |v: FILETIME| (u64::from(v.dwHighDateTime) << 32) + u64::from(v.dwLowDateTime);
+                (m.WorkingSetSize / 1024, ticks(k) + ticks(u))
+            }
+        }
+        let base = usage().0;
+        let p = Session::open("cmd.exe /d /q", "", Size(120, 30), || {}).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let ui = pilune_ui::Ui::new().unwrap();
+        let mut tabs = Tabs::default();
+        tabs.add(String::new());
+        let mut rows = vec![];
+        let win = pilune_ui::Win::new(&ui, false, |_: pilune_ui::Input<Cmd>| {}).unwrap();
+        let r = RectF {
+            x: 0.,
+            y: 0.,
+            w: 960.,
+            h: 626.,
+        };
+        let draw = |rows: &mut Vec<Row>| {
+            update(
+                rows,
+                &mut p.screen.lock().unwrap(),
+                "Cascadia Mono",
+                13.,
+                false,
+            );
+            win.set(vec![frame(
+                &tabs,
+                rows,
+                &super::super::FALLBACK_THEME,
+                r,
+                19.,
+                0,
+            )]);
+        };
+        draw(&mut rows);
+        let opened = usage();
+        std::thread::sleep(Duration::from_secs(1));
+        let idle = usage();
+        eprintln!(
+            "base={} KiB, after_paint={} KiB, idle={} KiB, cpu_ticks={}",
+            base,
+            opened.0,
+            idle.0,
+            idle.1 - opened.1
+        );
+        let path = std::env::temp_dir().join(format!("pilune-bench-{}.txt", std::process::id()));
+        let lines = (1..=20000).map(|i| format!("{i}\r\n")).collect::<String>();
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        std::io::Write::write_all(&mut file, lines.as_bytes()).unwrap();
+        drop(file);
+        let start = Instant::now();
+        p.write(format!("type \"{}\"\r", path.display()));
+        let mut frames = 0;
+        loop {
+            draw(&mut rows);
+            frames += 1;
+            {
+                let s = p.screen.lock().unwrap();
+                if (0..30).any(|i| s.line(i).trim() == "20000") {
+                    break;
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(25));
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        eprintln!("type_ms={}, frames={}", start.elapsed().as_millis(), frames);
+        std::fs::remove_file(path).unwrap();
+        drop(win);
+        drop(rows);
+        eprintln!("hidden={} KiB", usage().0);
+        let start = Instant::now();
+        p.write("for /L %i in (1,1,20000) do @echo line%i\r".into());
+        loop {
+            {
+                let s = p.screen.lock().unwrap();
+                if (0..30).any(|i| s.line(i).trim() == "line20000") {
+                    break;
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(25));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        eprintln!("conpty_ms={}", start.elapsed().as_millis());
+        let mut s = Screen::new(Size(120, 30));
+        let data = "Pilune\r\n".repeat(20000);
+        let start = Instant::now();
+        s.feed(data.as_bytes());
+        eprintln!("parse_ms={}", start.elapsed().as_millis());
+    }
+}

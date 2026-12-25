@@ -3,7 +3,14 @@ mo_ta = "Người vào trang web và doanh thu"
 nhom = "Trên mạng"
 icon = "i-datafast"
 nhip = 900
+trang_khoa = "https://datafa.st/dashboard"
 huong_dan = "https://datafa.st/docs/api/authentication"
+
+[dang_nhap]
+may_chu = "https://datafa.st"
+quyen = ["analytics:read", "websites:read"]
+o = "khoa"
+tai_nguyen = "https://datafa.st/api/mcp"
 
 [[o]]
 khoa = "khoa"
@@ -11,13 +18,24 @@ ten = "API key của trang web"
 goi_y = "df_…"
 bi_mat = true
 
+[[o]]
+khoa = "website"
+ten = "Mã website khi đăng nhập (nếu cần)"
+khong_bat_buoc = true
+
 [[hoi]]
 ten = "ngay"
+mcp = "https://datafa.st/api/mcp"
+cong_cu = "datafast_analytics_timeseries"
+tham_so = { websiteId = "{o.website}", fields = "visitors,pageviews,revenue", interval = "day", startAt = "{nay|lui:6|iso:ngay}", endAt = "{nay|iso:ngay}" }
 url = "https://datafa.st/api/v1/analytics/timeseries?fields=visitors,pageviews,revenue&interval=day&startAt={nay|lui:6|iso:ngay}&endAt={nay|iso:ngay}"
 dau = { Authorization = "Bearer {o.khoa}" }
 
 [[hoi]]
 ten = "tong"
+mcp = "https://datafa.st/api/mcp"
+cong_cu = "datafast_analytics_overview"
+tham_so = { websiteId = "{o.website}", startAt = "{nay|lui:6|iso:ngay}", endAt = "{nay|iso:ngay}" }
 url = "https://datafa.st/api/v1/analytics/overview?startAt={nay|lui:6|iso:ngay}&endAt={nay|iso:ngay}"
 dau = { Authorization = "Bearer {o.khoa}" }
 

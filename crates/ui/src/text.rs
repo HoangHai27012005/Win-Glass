@@ -1,6 +1,6 @@
 //! Đo và dựng chữ bằng DirectWrite với phông Hanken Grotesk nhúng sẵn.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -148,6 +148,27 @@ impl TextCache {
 
 thread_local! {
     static TEXT_CACHE: RefCell<TextCache> = RefCell::new(TextCache::new());
+    /// Độ lệch độ đậm chữ (-100, 0, +100) áp cho mọi chữ trên luồng này.
+    static WEIGHT_SHIFT: Cell<i32> = const { Cell::new(0) };
+}
+
+/// Đặt độ dịch độ đậm chữ (-100 cho Mảnh, 0 cho Thường, +100 cho Đậm).
+pub fn set_weight_shift(delta: i32) {
+    WEIGHT_SHIFT.with(|w| w.set(delta));
+}
+
+pub fn weight_shift() -> i32 {
+    WEIGHT_SHIFT.with(Cell::get)
+}
+
+/// Áp độ dịch độ đậm chữ và chặn trong khoảng 300 tới 800.
+pub fn effective_weight(weight: u32) -> u32 {
+    let delta = weight_shift();
+    if delta == 0 {
+        weight
+    } else {
+        (weight as i32 + delta).clamp(300, 800) as u32
+    }
 }
 
 /// Bỏ các bố cục chữ không dùng tới suốt `age`, trả về số bố cục đã bỏ. Mỗi cái giữ chừng 37 KB.
@@ -522,6 +543,7 @@ fn snap_utf16_boundary(utf16: &[u16], mut idx: usize) -> usize {
 
 /// Dựng bố cục DirectWrite cho chuỗi với `style` trong giới hạn ngang `max_w` (dùng bộ nhớ đệm).
 pub fn shape(s: &str, style: TextStyle, max_w: f32) -> windows::core::Result<ShapedText> {
+    let style = TextStyle { weight: effective_weight(style.weight), ..style };
     let dw_max_w = if max_w.is_finite() {
         max_w.clamp(0.0, MAX_DW_DIM)
     } else {
@@ -573,6 +595,7 @@ pub fn shape(s: &str, style: TextStyle, max_w: f32) -> windows::core::Result<Sha
 
 /// Đo nhanh `(width, height)` từ bộ nhớ đệm mà không cần nhân bản `IDWriteTextLayout`.
 pub(crate) fn measure(s: &str, style: TextStyle, max_w: f32) -> windows::core::Result<(f32, f32)> {
+    let style = TextStyle { weight: effective_weight(style.weight), ..style };
     let dw_max_w = if max_w.is_finite() {
         max_w.clamp(0.0, MAX_DW_DIM)
     } else {
@@ -876,5 +899,35 @@ mod tests {
             total <= SHAPE_CACHE_MAX,
             "bộ nhớ đệm chữ không được vượt quá {SHAPE_CACHE_MAX} mục, thực tế: {total}"
         );
+    }
+
+    #[test]
+    fn weight_shift_clamps_to_300_800_and_changes_shaped_width() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_weight_shift(0);
+            }
+        }
+        let _reset = Reset;
+
+        set_weight_shift(-100);
+        assert_eq!(effective_weight(300), 300);
+        assert_eq!(effective_weight(400), 300);
+        assert_eq!(effective_weight(500), 400);
+        assert_eq!(effective_weight(600), 500);
+        let thin = shape("Chào buổi chiều, Hào", TextStyle::new(20.0, 500), 400.0).unwrap();
+
+        set_weight_shift(0);
+        assert_eq!(effective_weight(500), 500);
+        let normal = shape("Chào buổi chiều, Hào", TextStyle::new(20.0, 500), 400.0).unwrap();
+
+        set_weight_shift(100);
+        assert_eq!(effective_weight(500), 600);
+        assert_eq!(effective_weight(700), 800);
+        assert_eq!(effective_weight(800), 800);
+        let bold = shape("Chào buổi chiều, Hào", TextStyle::new(20.0, 500), 400.0).unwrap();
+
+        assert!(thin.width < normal.width && normal.width < bold.width);
     }
 }

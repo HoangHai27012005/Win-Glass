@@ -47,8 +47,8 @@ pub struct Theme {
     pub deep: Color,
     /// Hình nền thu nhỏ rồi làm mờ, dùng cho nền bảng chính.
     pub backdrop: Option<Pic>,
-    /// Nền của dải Notch, xem [`strip`]. `None` khi hình nền là một màu hoặc chưa đọc xong.
-    pub strip: Option<Pic>,
+    /// Nền của dải Notch ở mép trên và mép dưới, xem [`strip`]. `None` khi hình nền là một màu hoặc chưa đọc xong.
+    pub strip: Option<[Pic; 2]>,
     /// Hình nền thu rất nhỏ, cho cụm ở góc trái. `None` khi chưa đọc xong.
     pub thumb: Option<Pic>,
 }
@@ -155,12 +155,9 @@ pub fn theme(bgra: &Bitmap, backdrop: Option<Pic>) -> Theme {
     }
 }
 
-/// Dải nền của thanh ở dáng Notch: mép trên của hình nền đã làm mờ, tươi hơn một chút, và tối vừa đủ để chữ trắng luôn
+/// Dải nền của thanh ở dáng Notch: mép trên hoặc mép dưới của hình nền đã làm mờ, tươi hơn một chút, và tối vừa đủ để chữ trắng luôn
 /// đọc rõ, như thanh menu của macOS. Ảnh chỉ cao một pixel vì dải đã mờ theo chiều dọc.
-pub fn strip(b: &Bitmap) -> Option<Pic> {
-    const N: usize = 60;
-    // Độ sáng cao nhất của nền: chữ trắng tương phản ít nhất 7:1.
-    const BRIGHTEST: f32 = 0.10;
+pub fn strip(b: &Bitmap) -> Option<[Pic; 2]> {
     let (w, h) = (b.w as usize, b.h as usize);
     if w == 0 || h == 0 || b.px.len() < w * h * 4 {
         return None;
@@ -168,6 +165,15 @@ pub fn strip(b: &Bitmap) -> Option<Pic> {
     // Ảnh cao hơn màn hình 16:9 thì Windows cắt đều trên dưới.
     let seen = h.min(w * 9 / 16).max(1);
     let (top, rows) = ((h - seen) / 2, (seen / 12).max(1));
+    Some([top, top + seen - rows].map(|from| edge(b, from, rows)))
+}
+
+/// Một mép của [`strip`]: gộp `rows` hàng từ hàng `top`.
+fn edge(b: &Bitmap, top: usize, rows: usize) -> Pic {
+    const N: usize = 60;
+    // Độ sáng cao nhất của nền: chữ trắng tương phản ít nhất 7:1.
+    const BRIGHTEST: f32 = 0.10;
+    let w = b.w as usize;
     let mut row: Vec<[f32; 3]> = (0..N)
         .map(|i| {
             let (from, to) = (i * w / N, ((i + 1) * w / N).max(i * w / N + 1));
@@ -195,7 +201,7 @@ pub fn strip(b: &Bitmap) -> Option<Pic> {
         let [blue, green, red] = v.map(|c| (c * 255.0).round() as u8);
         [blue, green, red, 255]
     });
-    Some(Pic(Arc::new(Bitmap { w: N as u32, h: 1, px: px.collect() })))
+    Pic(Arc::new(Bitmap { w: N as u32, h: 1, px: px.collect() }))
 }
 
 /// Đọc `#8ab4ff` hoặc `8ab4ff`.
@@ -261,7 +267,7 @@ mod tests {
     fn the_notch_strip_keeps_white_text_readable_on_any_wallpaper() {
         for bgr in [[255u8, 255, 255], [175, 195, 160], [0, 0, 255], [20, 20, 20]] {
             let px = [bgr[0], bgr[1], bgr[2], 255].repeat(64 * 36);
-            let strip = strip(&Bitmap { w: 64, h: 36, px }).unwrap();
+            let [strip, _] = strip(&Bitmap { w: 64, h: 36, px }).unwrap();
             assert_eq!((strip.0.w, strip.0.h, strip.0.px.len()), (60, 1, 240));
             for p in strip.0.px.as_chunks::<4>().0 {
                 let lin = |v: u8| (f32::from(v) / 255.0).powf(2.2);
@@ -271,5 +277,13 @@ mod tests {
             }
         }
         assert!(strip(&Bitmap { w: 0, h: 0, px: vec![] }).is_none());
+    }
+
+    #[test]
+    fn each_edge_takes_its_own_side_of_the_wallpaper() {
+        // Nửa trên xanh dương, nửa dưới đỏ.
+        let px = [[200u8, 0, 0, 255].repeat(64 * 18), [0, 0, 200, 255].repeat(64 * 18)].concat();
+        let [top, bottom] = strip(&Bitmap { w: 64, h: 36, px }).unwrap();
+        assert!(top.0.px[0] > top.0.px[2] && bottom.0.px[2] > bottom.0.px[0]);
     }
 }

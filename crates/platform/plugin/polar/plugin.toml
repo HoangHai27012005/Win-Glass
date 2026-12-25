@@ -3,7 +3,13 @@ mo_ta = "Doanh thu, đơn hàng và doanh thu định kỳ"
 nhom = "Bán hàng"
 icon = "i-polar"
 nhip = 600
+trang_khoa = "https://polar.sh/dashboard"
 huong_dan = "https://polar.sh/docs/integrate/oat"
+
+[dang_nhap]
+may_chu = "https://api.polar.sh"
+quyen = ["metrics:read", "orders:read", "organizations:read"]
+o = "khoa"
 
 [[o]]
 khoa = "khoa"

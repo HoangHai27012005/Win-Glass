@@ -3,6 +3,7 @@ mo_ta = "Người theo dõi và số bài của tài khoản chuyên nghiệp"
 nhom = "Trên mạng"
 icon = "i-instagram"
 nhip = 3600
+trang_khoa = "https://developers.facebook.com/apps/"
 huong_dan = "https://developers.facebook.com/docs/instagram-platform"
 
 [[o]]

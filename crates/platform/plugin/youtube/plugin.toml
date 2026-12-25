@@ -3,6 +3,7 @@ mo_ta = "Người đăng ký và lượt xem của một kênh"
 nhom = "Trên mạng"
 icon = "i-youtube"
 nhip = 3600
+trang_khoa = "https://console.cloud.google.com/apis/credentials"
 huong_dan = "https://console.cloud.google.com/apis/library/youtube.googleapis.com"
 
 [[o]]

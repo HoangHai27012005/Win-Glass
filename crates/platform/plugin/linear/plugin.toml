@@ -3,6 +3,7 @@ mo_ta = "Việc đang giao cho bạn"
 nhom = "Viết code"
 icon = "i-linear"
 nhip = 300
+trang_khoa = "https://linear.app/settings/account/security"
 huong_dan = "https://linear.app/settings/account/security"
 
 [[o]]

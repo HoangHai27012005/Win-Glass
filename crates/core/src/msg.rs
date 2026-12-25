@@ -8,6 +8,7 @@ use crate::control::Awake;
 use crate::data::*;
 use crate::lyrics::{Lyrics, TrackKey};
 use crate::settings;
+use crate::snap;
 use crate::start;
 use crate::widget::{self, WidgetId};
 use crate::wifi;
@@ -54,6 +55,7 @@ pub enum Event {
     Quota(Tool, Vec<Quota>),
     Sample(Sample),
     Detail(Detail),
+    Procs(crate::procs::Data),
     Cleaned(Cleaned),
     /// Thông báo mới tới.
     Notice(Notice),
@@ -121,6 +123,8 @@ pub enum Event {
     Downloads(Vec<ActiveDownload>),
     /// Một file vừa tải xong trong thư mục Tải về.
     DownloadDone(DownloadDone),
+    /// Tin từ công cụ chụp màn hình.
+    Snap(snap::SnapEvent),
 }
 
 /// Nơi đang mở. Mỗi lúc chỉ mở một nơi, trên một màn hình.
@@ -202,6 +206,7 @@ pub enum Tab {
     Cpu,
     Gpu,
     Ram,
+    Procs,
     /// Chọn vùng dọn, vào từ ô RAM.
     Clean,
 }
@@ -236,6 +241,7 @@ pub enum Sorted {
 /// Phím Pilune giành từ Windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hot {
+    Terminal,
     /// Nhấn rồi thả phím Win, không kèm phím nào khác.
     Win,
     /// `Win` + số, đếm từ 0.
@@ -248,6 +254,8 @@ pub enum Hot {
     VolumeUp,
     VolumeDown,
     VolumeMute,
+    /// Phím Print Screen hoặc phím chụp người dùng đặt.
+    Snap,
     /// Alt+Tab, hoặc Alt+Shift+Tab khi `back`. Lần đầu thì mở, những lần sau thì đi tiếp.
     Switch { back: bool },
     // Các phím dưới đây chỉ gửi khi đang giữ Alt để chọn cửa sổ.
@@ -359,6 +367,7 @@ pub enum Set {
 /// Việc người dùng làm trên giao diện. Màn hình nằm trong [`Msg::Do`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    Term(crate::term::Cmd),
     PillEnter,
     PillLeave,
     PillClick,
@@ -453,6 +462,7 @@ pub enum Action {
     ShelfClear,
 
     Layout(crate::layout::Do),
+    Snap(snap::Do),
 
     Set(Set),
     Awake(Awake),
@@ -478,6 +488,10 @@ pub enum Action {
     Media(MediaKey),
     AgentClick(String),
     NoticeClick(u32),
+    /// Bỏ một thông báo mà không mở app của nó.
+    NoticeClose(u32),
+    NoticesRead,
+    NoticesClear,
     StartTimer(TimerKind, u32),
     StopTimer,
     TodoAdd(String),
@@ -487,6 +501,7 @@ pub enum Action {
     ZoneToggle(Zone),
     AutoClean(bool),
     Clean,
+    Procs(crate::procs::Do),
 
     OpenConfig,
     OpenLicenses,
@@ -566,6 +581,7 @@ pub enum Effect {
     ShelfClear,
     ShelfRefresh,
     Layout(crate::layout::Ask),
+    Snap(snap::Ask),
     /// Mở thư mục chứa file và chọn sẵn file đó.
     RevealFile(String),
     FetchLyrics(TrackKey),
@@ -587,9 +603,12 @@ pub enum Effect {
     OpenAgent(String),
     /// Mở app gửi thông báo rồi bỏ thông báo đó khỏi Windows.
     OpenNotice(u32),
+    /// Bỏ thông báo khỏi Windows, `None` là bỏ hết.
+    CloseNotice(Option<u32>),
     RefreshQuota(Why),
     /// Bắt đầu đọc chi tiết cho ô này, `None` là thôi.
     WatchDetail(Option<Tab>),
+    Procs(crate::procs::Ask),
     Clean(Vec<Zone>),
     /// Kêu một tiếng lúc hết giờ hẹn.
     Chime,

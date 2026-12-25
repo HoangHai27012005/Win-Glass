@@ -416,6 +416,7 @@ fn setting_icon(s: Setting) -> &'static str {
         Setting::Sound => "f-speaker-2",
         Setting::CleanRam => "f-broom",
         Setting::Layouts => "f-layout-column-two-split-right",
+        Setting::Screenshot => "f-screenshot",
         Setting::Pilune => "f-settings",
     }
 }
@@ -600,7 +601,7 @@ fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
             }
             actions.push(DetailAction {
                 icon: "f-window-console",
-                label: "Mở Terminal",
+                label: if cx.app.config.pilune_terminal() { "Terminal của Pilune" } else { "Mở Terminal" },
                 key: Some(Some("⇧")),
                 action: Action::RepoOpen(path.clone(), RepoIn::Terminal),
             });

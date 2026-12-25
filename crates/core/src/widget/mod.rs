@@ -177,7 +177,7 @@ pub struct Chart {
     pub labels: Vec<String>,
     /// Chỉ số cột đang chọn để tô đậm màu nhấn.
     pub picked: Option<usize>,
-    /// Hành động khi bấm từng cột (cùng thứ tự với `points`).
+    /// Hành động khi trỏ hoặc bấm vào từng cột (cùng thứ tự với `points`).
     pub actions: Option<Vec<Action>>,
 }
 
@@ -395,6 +395,7 @@ pub static ALL: &[Info] = &[
     info("ghi_chu", "Ghi chú", Group::Work, "k-document-text", "Vài dòng để đó, bấm vào là chép"),
     info("kho_tam", "Kho tạm", Group::Work, "k-clipboard", "30 thứ vừa chép").page(Page::Clips),
     info("ke", "Kệ file", Group::Work, "f-folder", "File thả vào pill, để đó dùng sau").page(Page::Shelf),
+    info("chup", "Ảnh chụp", Group::Work, "f-screenshot", "Chụp màn hình, vẽ, lấy chữ và 20 ảnh gần nhất"),
     info("doi_don_vi", "Đổi đơn vị", Group::Work, "f-scales", "Dài, nặng, dung lượng, nhiệt độ và hơn thế"),
     info("cau_noi", "Mỗi ngày một câu", Group::Work, "f-sparkle", "Ca dao, tục ngữ và danh ngôn mỗi ngày"),
     info("tien_te", "Tỷ giá", Group::Online, "k-coin-multiple", "Đổi tiền, có đồng Việt Nam").net("cdn.jsdelivr.net"),
@@ -457,10 +458,20 @@ pub struct Plugin {
     /// Lệnh nó chạy trên máy. Trống là không chạy lệnh nào.
     pub command: String,
     pub fields: Vec<PluginField>,
+    pub login: Option<(String, LoginState)>,
     /// Trang hướng dẫn lấy khoá.
     pub help: String,
+    pub key_page: Option<String>,
     pub state: PluginState,
     pub face: Face,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginState {
+    Ready,
+    Waiting,
+    Connected,
+    SigningOut,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -534,6 +545,9 @@ impl App {
             return Some(p.face.clone());
         }
         find(id)?;
+        if id == "chup" {
+            return Some(crate::snap::face(self));
+        }
         machine::face(self, id)
             .or_else(|| mail::face(self, id))
             .or_else(|| chat::face(self, id))

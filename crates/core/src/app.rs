@@ -66,6 +66,8 @@ pub enum Pill {
     Headset(Headset),
     /// 5. File vừa tải xong. Bấm để mở thư mục và chọn sẵn file.
     DownloadDone(DownloadDone),
+    /// 5. Đã chép ảnh chụp màn hình. Bấm để mở lại phần vẽ từ bản lịch sử.
+    SnapCopied(String),
     /// Đang tải file từ trình duyệt. Đứng sau tin quan trọng hơn, trước nhạc trong 5 giây đầu rồi nhường nhạc.
     Download(Vec<ActiveDownload>),
     /// Đang kéo file từ Explorer tới pill.
@@ -86,6 +88,7 @@ impl Pill {
                 | Pill::Site(_)
                 | Pill::Headset(_)
                 | Pill::DownloadDone(_)
+                | Pill::SnapCopied(_)
         )
     }
 }
@@ -97,6 +100,52 @@ pub struct Open {
     pub place: Place,
     /// Mở bằng cách bấm nên không tự đóng khi rời chuột.
     pub held: bool,
+}
+
+/// Trạng thái chạm mép để trượt thanh ra khi có app toàn màn hình (`[thanh] toan_man_hinh = "cham_mep"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EdgePeek {
+    pub shown: bool,
+    pub touch_since: Option<Ms>,
+    pub leave_since: Option<Ms>,
+}
+
+impl EdgePeek {
+    pub const SHOW_MS: Ms = 300;
+    pub const HIDE_MS: Ms = 500;
+
+    /// Cập nhật theo vị trí con trỏ tại thời điểm `now`. Trả `true` nếu trạng thái `shown` đổi.
+    pub fn step(&mut self, now: Ms, at_edge: bool, in_bar: bool) -> bool {
+        let was = self.shown;
+        if !self.shown {
+            self.leave_since = None;
+            if at_edge {
+                let start = *self.touch_since.get_or_insert(now);
+                if now.saturating_sub(start) >= Self::SHOW_MS {
+                    self.shown = true;
+                    self.touch_since = None;
+                }
+            } else {
+                self.touch_since = None;
+            }
+        } else {
+            self.touch_since = None;
+            if in_bar || at_edge {
+                self.leave_since = None;
+            } else {
+                let start = *self.leave_since.get_or_insert(now);
+                if now.saturating_sub(start) >= Self::HIDE_MS {
+                    self.shown = false;
+                    self.leave_since = None;
+                }
+            }
+        }
+        self.shown != was
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,6 +168,8 @@ pub struct AppSorting {
 }
 
 pub struct App {
+    pub terminal_shells: Option<Vec<String>>,
+    pub terminal_alert: Option<u64>,
     pub now: Ms,
     pub clock: Clock,
     /// `now` lúc nhận `clock`, để tính ra giây hiện tại.
@@ -129,6 +180,8 @@ pub struct App {
     pub themes: Vec<Theme>,
     pub fullscreen: Vec<bool>,
     pub reduced_motion: bool,
+    /// Môi trường Windows hiện tại cho phép hiệu ứng kính mờ (trong suốt bật, không tiết kiệm pin, không RDP).
+    pub glass_allowed: bool,
     pub away: bool,
     /// Không đụng tới chuột và bàn phím quá 2 phút.
     pub idle: bool,
@@ -139,6 +192,8 @@ pub struct App {
     pub taskbar_shown: bool,
     /// Tên hiển thị của tài khoản Windows, để chào. Rỗng là không biết. `app` đặt một lần lúc khởi động.
     pub name: String,
+    /// Thư mục người dùng (`%USERPROFILE%`), để rút gọn thành `~` trong trang Tiến trình.
+    pub home_dir: String,
 
     pub pill: Pill,
     /// Còn agent chờ duyệt: chấm cam ở góc pill.
@@ -172,6 +227,7 @@ pub struct App {
     pub gpu_history: VecDeque<u8>,
     pub ram_history: VecDeque<u8>,
     pub detail: Option<Detail>,
+    pub procs: crate::procs::ProcsState,
     pub cleaning: CleanState,
 
     pub start: Start,
@@ -186,6 +242,8 @@ pub struct App {
     pub shelf_drag: bool,
     /// Các file đang được trình duyệt tải về.
     pub downloads: Vec<ActiveDownload>,
+    /// 20 ảnh chụp màn hình gần nhất (chỉ đọc từ ổ đĩa khi mở thẻ Ảnh chụp).
+    pub snap_history: Vec<crate::snap::HistoryItem>,
     /// Việc vừa thêm trong lần mở bảng này, để danh sách cuộn tới nó.
     pub new_todo: Option<u32>,
     pub layout: crate::layout::State,
@@ -270,12 +328,14 @@ impl App {
             themes: Vec::new(),
             fullscreen: Vec::new(),
             reduced_motion: false,
+            glass_allowed: true,
             away: false,
             idle: false,
             unsaved: false,
             autostart: false,
             taskbar_shown: false,
             name: String::new(),
+            home_dir: String::new(),
             pill,
             waiting: false,
             open: None,
@@ -293,6 +353,8 @@ impl App {
             tray_kill_confirm: None,
             media: None,
             agents: None,
+            terminal_shells: None,
+            terminal_alert: None,
             quotas,
             notices: Vec::new(),
             sample: Sample::default(),
@@ -300,6 +362,7 @@ impl App {
             gpu_history: VecDeque::with_capacity(HISTORY),
             ram_history: VecDeque::with_capacity(HISTORY),
             detail: None,
+            procs: crate::procs::ProcsState::default(),
             cleaning: CleanState::Idle,
             start: Start::default(),
             switch: None,
@@ -309,6 +372,7 @@ impl App {
             shelf: Vec::new(),
             shelf_drag: false,
             downloads: Vec::new(),
+            snap_history: Vec::new(),
             new_todo: None,
             layout: Default::default(),
             lyrics: LyricsState::default(),
@@ -412,7 +476,7 @@ impl App {
                 }
             }
             Msg::Event(Event::Config(cfg)) => {
-                self.on_config(*cfg);
+                self.on_config(now, *cfg);
                 self.advance_timers(now, &mut fx);
             }
             Msg::Event(Event::Monitors(list)) => {
@@ -445,6 +509,11 @@ impl App {
 
     pub(crate) fn is_focus(&self) -> bool {
         matches!(self.saved.timer, Some(Timer { kind: TimerKind::Focus, .. }))
+    }
+
+    /// Đang bật kính mờ và môi trường Windows hỗ trợ.
+    pub fn glass(&self) -> bool {
+        self.config.giao_dien.kinh && self.glass_allowed
     }
 
     fn any_fullscreen(&self) -> bool {
@@ -554,10 +623,20 @@ impl App {
         self.control_tick(now, fx);
         self.coding_tick(now);
         self.widgets_tick(now, fx);
+        self.procs.tick(now);
 
         if self.state.tray_kill_until.is_some_and(|at| now >= at) {
             self.tray_kill_confirm = None;
             self.state.tray_kill_until = None;
+        }
+        if let Some(s) = &mut self.settings {
+            if s.motion_pulse_until.is_some_and(|at| now >= at) {
+                s.motion_pulse_until = None;
+            }
+            if s.highlight_until.is_some_and(|at| now >= at) {
+                s.highlight = None;
+                s.highlight_until = None;
+            }
         }
 
         // 4. Trạng thái "Đã dọn xong" sau 1,8 giây, xác nhận buộc tắt sau 3 giây, và hỏi cửa sổ treo mỗi giây.
@@ -622,7 +701,17 @@ impl App {
         if let Some(at) = self.state.hover_close {
             consider(at);
         }
-        for at in [self.dock_wake(), self.start_wake(), self.control_wake(), self.coding_wake(), self.widgets_wake(now)].into_iter().flatten() {
+        for at in [
+            self.dock_wake(),
+            self.start_wake(),
+            self.control_wake(),
+            self.coding_wake(),
+            self.widgets_wake(now),
+            self.procs.next_wake(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             consider(at);
         }
         if let Some(at) = self.state.pill.next_deadline() {
@@ -636,6 +725,12 @@ impl App {
         }
         if self.app_kill_confirm.is_some() {
             consider(self.state.app_kill_until);
+        }
+        if let Some(at) = self.settings.as_ref().and_then(|s| s.motion_pulse_until) {
+            consider(at);
+        }
+        if let Some(at) = self.settings.as_ref().and_then(|s| s.highlight_until) {
+            consider(at);
         }
         if !self.away
             && let Some(at) = self.state.app_menu_poll
@@ -750,8 +845,13 @@ impl App {
         fx.push(Effect::Chime);
     }
 
-    fn on_config(&mut self, cfg: Config) {
+    fn on_config(&mut self, now: Ms, cfg: Config) {
+        let motion_changed = cfg.giao_dien.chuyen_dong != self.config.giao_dien.chuyen_dong
+            || cfg.giao_dien.toc_do != self.config.giao_dien.toc_do;
         self.config = cfg;
+        if motion_changed {
+            self.trigger_motion_preview(now);
+        }
         crate::widget::mail::filter_report(self);
         // Nguồn nào đổi cấu hình thì được tạo lại và chưa biết đang mở gì, nên nói lại từ đầu.
         self.coding.private.look = Look::default();
@@ -879,6 +979,7 @@ impl App {
                     self.state.pill.push(now, News::DownloadDone(done), self.is_focus());
                 }
             }
+            Event::Snap(ev) => self.on_snap_event(now, ev, fx),
             Event::Copied(code, true) => {
                 let shown = self.state.pill.code() == Some(code.as_str());
                 if shown {
@@ -1024,6 +1125,11 @@ impl App {
                     self.detail = Some(detail);
                 }
             }
+            Event::Procs(data) => {
+                if machine_tab(&self.open) == Some(Tab::Procs) {
+                    self.procs.on_data(now, data);
+                }
+            }
             Event::Cleaned(cleaned) => {
                 self.saved.cleaned = Some(cleaned);
                 fx.push(Effect::Save(Box::new(self.saved.clone())));
@@ -1105,6 +1211,9 @@ impl App {
                             News::DownloadDone(done) => {
                                 fx.push(Effect::RevealFile(done.path));
                             }
+                            News::SnapCopied(path) => {
+                                fx.push(Effect::Snap(crate::snap::Ask::Reopen(path)));
+                            }
                         }
                     }
                     return;
@@ -1139,6 +1248,9 @@ impl App {
                 self.state.hover_open = None;
                 self.state.hover_close = None;
                 if self.start_back(fx) {
+                    return;
+                }
+                if machine_tab(&self.open) == Some(Tab::Procs) && self.procs.back() {
                     return;
                 }
                 let next = match &self.open {
@@ -1371,6 +1483,10 @@ impl App {
                     self.state.pill.show_volume(now, self.volume);
                 }
             }
+            Action::Hot(Hot::Snap) => {
+                self.set_open(None, fx);
+                fx.push(Effect::Snap(crate::snap::Ask::Start));
+            }
             Action::StartButton
             | Action::Hot(Hot::Win)
             | Action::StartType(_)
@@ -1412,6 +1528,10 @@ impl App {
             | Action::ShelfRemove(_)
             | Action::ShelfClear => self.shelf_action(now, action, fx),
             Action::Layout(what) => self.layout_do(now, mon, what, fx),
+            Action::Snap(crate::snap::Do::Reopen(path)) => {
+                self.set_open(None, fx);
+                fx.push(Effect::Snap(crate::snap::Ask::Reopen(path)));
+            }
             Action::Set(_) | Action::Awake(_) | Action::Sys(_) => self.control_do(action, fx),
             Action::Wifi(what) => self.wifi_do(what, fx),
             Action::StatusClick => {
@@ -1453,6 +1573,18 @@ impl App {
                 self.notices.retain(|n| n.id != id);
                 self.set_open(None, fx);
                 fx.push(Effect::OpenNotice(id));
+            }
+            Action::NoticeClose(id) => {
+                self.notices.retain(|n| n.id != id);
+                fx.push(Effect::CloseNotice(Some(id)));
+            }
+            Action::NoticesRead => {
+                self.saved.notices_read = self.notices.iter().map(|n| n.at).max().unwrap_or_default();
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Action::NoticesClear => {
+                self.notices.clear();
+                fx.push(Effect::CloseNotice(None));
             }
             Action::StartTimer(kind, minutes) => {
                 if minutes == 0 {
@@ -1514,6 +1646,12 @@ impl App {
                 self.state.last_clean_ms = Some(now);
                 fx.push(Effect::Clean(zones));
             }
+            Action::Procs(what) => {
+                if machine_tab(&self.open) == Some(Tab::Procs) {
+                    let home = self.home_dir.clone();
+                    self.procs.on_do(now, &home, what, fx);
+                }
+            }
             Action::OpenLicenses => fx.push(Effect::OpenLicenses),
             Action::OpenConfig => {
                 self.set_open(None, fx);
@@ -1530,6 +1668,7 @@ impl App {
                 }
                 fx.push(Effect::SetAutostart(on));
             }
+            Action::Term(_) => {}, // Trao cho cửa sổ terminal trong shell.
             Action::Quit => {
                 self.code_save(fx);
                 fx.push(Effect::Quit);
@@ -1550,8 +1689,10 @@ impl App {
 
     /// Khoá máy thì thôi đọc số chi tiết của thẻ đang mở, mở máy lại thì đọc tiếp.
     fn watch_detail(&self, fx: &mut Vec<Effect>) {
-        if let Some(tab) = machine_tab(&self.open) {
-            fx.push(Effect::WatchDetail((!self.away).then_some(tab)));
+        match machine_tab(&self.open) {
+            Some(Tab::Procs) => fx.push(Effect::Procs(crate::procs::Ask::Watch(!self.away))),
+            Some(tab) => fx.push(Effect::WatchDetail((!self.away).then_some(tab))),
+            None => {}
         }
     }
 
@@ -1560,8 +1701,20 @@ impl App {
         let old_tab = machine_tab(&self.open);
         let new_tab = machine_tab(&next);
         if old_tab != new_tab {
-            self.detail = None;
-            fx.push(Effect::WatchDetail(new_tab.filter(|_| !self.away)));
+            let old_detail = old_tab.filter(|t| *t != Tab::Procs);
+            let new_detail = new_tab.filter(|t| *t != Tab::Procs);
+            if old_detail != new_detail {
+                self.detail = None;
+                fx.push(Effect::WatchDetail(new_detail.filter(|_| !self.away)));
+            }
+            let was_procs = old_tab == Some(Tab::Procs);
+            let now_procs = new_tab == Some(Tab::Procs);
+            if was_procs != now_procs {
+                if !now_procs {
+                    self.procs.clear_snapshot();
+                }
+                fx.push(Effect::Procs(crate::procs::Ask::Watch(now_procs && !self.away)));
+            }
         }
 
         let was_quota = is_quota_open(&self.open);
@@ -1578,6 +1731,12 @@ impl App {
         let now_shelf = matches!(next, Some(Open { place: Place::Panel(Page::Shelf), .. }));
         if !was_shelf && now_shelf {
             fx.push(Effect::ShelfRefresh);
+        }
+
+        let was_snap = matches!(self.open, Some(Open { place: Place::Card(Card::Widget("chup")), .. }));
+        let now_snap = matches!(next, Some(Open { place: Place::Card(Card::Widget("chup")), .. }));
+        if !was_snap && now_snap {
+            fx.push(Effect::Snap(crate::snap::Ask::LoadHistory));
         }
 
         let old_app_menu = app_menu_id(&self.open).map(str::to_string);
@@ -2144,6 +2303,14 @@ impl App {
                 | (Some(Open { place: Place::Card(Card::Machine(Tab::Ram)), .. }), Detail::Ram { .. })
                 | (Some(Open { place: Place::Card(Card::Machine(Tab::Clean)), .. }), Detail::Clean { .. })
         )
+    }
+
+    pub fn is_unread(&self, notice: &Notice) -> bool {
+        notice.at > self.saved.notices_read
+    }
+
+    pub fn unread(&self) -> usize {
+        self.notices.iter().filter(|n| self.is_unread(n)).count()
     }
 
     fn on_notice(&mut self, now: Ms, notice: Notice) {
@@ -3887,5 +4054,52 @@ mod tests {
         let fx = app.on(6_100, Msg::Do(0, Action::TrayKill(2)));
         assert!(!fx.iter().any(|e| matches!(e, Effect::KillTray(_))));
         assert_eq!(app.tray_kill_confirm, None);
+    }
+
+    #[test]
+    fn notices_can_be_marked_read_and_closed_one_by_one() {
+        let mut app = App::new(Config::default(), Saved::default());
+        let at = |id, at| Notice { at, ..mk_notice(id, "Discord", "Minh", &format!("Tin {id}")) };
+        app.on(0, Msg::Event(Event::Notices(vec![at(3, 300), at(2, 200), at(1, 100)])));
+        assert_eq!(app.unread(), 3);
+        let fx = app.on(1, Msg::Do(0, Action::NoticesRead));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.notices_read == 300)));
+        assert_eq!((app.unread(), app.notices.len()), (0, 3), "đã đọc thì vẫn còn trong danh sách");
+        // Tin mới tới sau đó là chưa đọc.
+        app.on(2, Msg::Event(Event::Notices(vec![at(4, 400), at(3, 300), at(2, 200), at(1, 100)])));
+        assert_eq!(app.unread(), 1);
+        let fx = app.on(3, Msg::Do(0, Action::NoticeClose(2)));
+        assert!(fx.contains(&Effect::CloseNotice(Some(2))) && !fx.contains(&Effect::OpenNotice(2)));
+        assert_eq!(app.notices.iter().map(|n| n.id).collect::<Vec<_>>(), [4, 3, 1]);
+        let fx = app.on(4, Msg::Do(0, Action::NoticesClear));
+        assert!(fx.contains(&Effect::CloseNotice(None)) && app.notices.is_empty());
+    }
+
+    #[test]
+    fn fullscreen_edge_peek_respects_300ms_show_and_500ms_hide() {
+        let mut peek = EdgePeek::default();
+        // Chạm mép chưa đủ 300 ms rồi rời -> không hiện.
+        assert!(!peek.step(100, true, false));
+        assert!(!peek.step(350, true, false));
+        assert!(!peek.step(360, false, false));
+        assert!(!peek.shown);
+
+        // Chạm mép đủ 300 ms -> trượt ra.
+        assert!(!peek.step(500, true, false));
+        assert!(!peek.step(799, true, false));
+        assert!(peek.step(800, true, false));
+        assert!(peek.shown);
+
+        // Rời khỏi thanh nhưng quay lại trước 500 ms -> vẫn giữ.
+        assert!(!peek.step(1_000, false, false));
+        assert!(!peek.step(1_450, false, false));
+        assert!(!peek.step(1_460, false, true));
+        assert!(peek.shown);
+
+        // Rời khỏi thanh đủ 500 ms -> ẩn lại.
+        assert!(!peek.step(2_000, false, false));
+        assert!(!peek.step(2_499, false, false));
+        assert!(peek.step(2_500, false, false));
+        assert!(!peek.shown);
     }
 }

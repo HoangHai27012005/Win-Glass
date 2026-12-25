@@ -359,7 +359,7 @@ fn logitech_device(mut call: impl FnMut(u8, u8, [u8; 3]) -> Option<[u8; 16]>) ->
     let mut kind = DeviceKind::Other;
     if naming != 0 {
         let len = call(naming, 0, [0; 3])?[0];
-        while name.len() < len.into() {
+        while name.len() < usize::from(len) {
             let part = call(naming, 1, [name.len() as u8, 0, 0])?;
             let part = part.iter().take(usize::from(len) - name.len()).take_while(|b| (b' '..=b'~').contains(*b));
             let part: String = part.map(|b| char::from(*b)).collect();

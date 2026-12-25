@@ -20,7 +20,9 @@ use pilune_core::config::Config;
 use pilune_core::data::{Bitmap, Pic, Unix};
 use pilune_core::msg::{Emit, Event};
 use pilune_core::plugin::{self, History, IconRef, MAX_PAGES, Now, PreparedRequest, Spec};
-use pilune_core::settings::Ask;
+use pilune_core::settings::{Account, Ask};
+use pilune_core::widget::LoginState;
+use std::sync::atomic::{AtomicBool, Ordering};
 use pilune_core::widget::{self, Face, Glyph, Plugin, PluginState, WidgetId, intern, time};
 use serde_json::{Map, Value};
 use windows::Win32::Foundation::{HANDLE, SYSTEMTIME, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -159,6 +161,7 @@ type SecretReader = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 type SecretWriter = Arc<dyn Fn(&str, &str, &str) -> Result<(), String> + Send + Sync>;
 
 struct Entry {
+    busy: Option<LoginState>,
     id: WidgetId,
     spec: Spec,
     dir: Option<PathBuf>,
@@ -210,6 +213,9 @@ struct Shared {
     open: Option<WidgetId>,
     reload: bool,
     config_dirty: bool,
+    account_jobs: Vec<(WidgetId, Account)>,
+    active: HashMap<WidgetId, Arc<AtomicBool>>,
+    finished: Vec<(WidgetId, Option<&'static str>)>,
     pending_secrets: Vec<(String, String, String)>,
     stopped: bool,
 }
@@ -302,6 +308,9 @@ impl Plugins {
                 open: None,
                 reload: false,
                 config_dirty: false,
+                account_jobs: Vec::new(),
+                active: HashMap::new(),
+                finished: Vec::new(),
                 pending_secrets: Vec::new(),
                 stopped: false,
             }),
@@ -367,7 +376,19 @@ impl Plugins {
                 st.pending_secrets.push((owner.clone(), key.clone(), value.clone()));
                 self.shared.1.notify_one();
             }
-            Ask::Minimize => {}
+            Ask::Account(id, action) => {
+                let mut st = self.shared.0.lock().unwrap();
+                if *action == Account::Cancel {
+                    st.account_jobs.retain(|(key, _)| key != id);
+                    if let Some(cancel) = st.active.get(id) {
+                        cancel.store(true, Ordering::Release);
+                    }
+                } else {
+                    st.account_jobs.push((id, *action));
+                }
+                self.shared.1.notify_one();
+            }
+            Ask::Minimize | Ask::KeyPage | Ask::UseKey | Ask::ExportConfig | Ask::ImportConfig => {}
         }
     }
 }
@@ -378,6 +399,9 @@ impl Drop for Plugins {
         {
             let mut st = self.shared.0.lock().unwrap();
             st.stopped = true;
+            for cancel in st.active.values() {
+                cancel.store(true, Ordering::Release);
+            }
             self.shared.1.notify_all();
         }
         if let Some(t) = self.thread.take() {
@@ -436,6 +460,42 @@ fn run_loop(
                 }
                 let mut changed = false;
 
+                for (id, error) in std::mem::take(&mut st.finished) {
+                    st.active.remove(id);
+                    if let Some(e) = entries.iter_mut().find(|e| e.id == id) {
+                        e.busy = None;
+                        e.secret_error = error.map(str::to_owned);
+                        e.next_run = None;
+                        st.config_dirty = true;
+                        changed = true;
+                    }
+                }
+                for (id, action) in std::mem::take(&mut st.account_jobs) {
+                    let Some(e) = entries.iter_mut().find(|e| e.id == id) else { continue };
+                    if st.active.contains_key(id) || account(&e.spec, &e.owner).is_none() {
+                        continue;
+                    }
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    st.active.insert(id, cancel.clone());
+                    e.busy = Some(if action == Account::Login { LoginState::Waiting } else { LoginState::SigningOut });
+                    e.secret_error = None;
+                    changed = true;
+                    let spec = e.spec.clone();
+                    let owner = e.owner.clone();
+                    let shared = shared.clone();
+                    crate::worker::aside(move || {
+                        let Some((_, flow)) = account(&spec, &owner) else { return };
+                        let result = if action == Account::Login {
+                            flow.login(&cancel, |url| crate::system::open_url(url).map_err(|_| "Không mở được trình duyệt"))
+                        } else {
+                            flow.logout()
+                        };
+                        let error = result.err().filter(|_| !cancel.load(Ordering::Acquire));
+                        let mut st = shared.0.lock().unwrap();
+                        st.finished.push((id, error));
+                        shared.1.notify_one();
+                    });
+                }
                 // Xử lý theo đúng thứ tự và chủ khoá trước khi nạp lại plugin.
                 if !st.pending_secrets.is_empty() {
                     let batch = std::mem::take(&mut st.pending_secrets);
@@ -495,6 +555,9 @@ fn run_loop(
                 let mut earliest: Option<Instant> = None;
 
                 for (idx, e) in entries.iter_mut().enumerate() {
+                    if e.busy.is_some() {
+                        continue;
+                    }
                     let is_open = st.open == Some(e.id);
                     let wanted = is_open || st.on.contains(&e.id);
                     if !wanted {
@@ -508,7 +571,7 @@ fn run_loop(
                     let secs = secrets_for(&e.spec, &e.owner, &read_secret);
                     let (_, needs_setup) = e.spec.effective_fields(cfg, &secs);
                     if needs_setup {
-                        if e.state != PluginState::NeedsSetup {
+                        if e.state != PluginState::NeedsSetup && !matches!(&e.state, PluginState::Failed(msg) if msg == crate::oauth::AGAIN) {
                             e.state = PluginState::NeedsSetup;
                             changed = true;
                         }
@@ -550,7 +613,7 @@ fn run_loop(
                     let hist = e.history.clone();
                     let history_dir = st.history_dir.clone();
                     let google_token = e.google_token.clone();
-                    break Some((id, spec, dir, cfg, secs, sig, hist, history_dir, google_token));
+                    break Some((id, spec, dir, cfg, secs, sig, hist, history_dir, google_token, e.owner.clone()));
                 }
 
                 if changed {
@@ -571,9 +634,18 @@ fn run_loop(
             }
         };
 
-        let Some((id, spec, dir, cfg, secs, sig, hist, history_dir, google_token)) = job else { continue };
-        let (result, updated_token) =
-            execute_plugin_with(&spec, dir.as_deref(), &cfg, &secs, sig, hist, &history_dir, google_token, &*log);
+        let Some((id, spec, dir, cfg, mut secs, sig, hist, history_dir, google_token, owner)) = job else { continue };
+        let oauth = account(&spec, &owner).filter(|(k, _)| secs.get(*k).is_some_and(|v| v.starts_with("\0oauth:")));
+        let (result, updated_token) = match oauth.map(|(key, flow)| flow.access().map(|token| (key, token))).transpose() {
+            Err(why) => (Err(why.into()), None),
+            Ok(session) => {
+                let signed_in = session.is_some();
+                if let Some((key, token)) = session {
+                    secs.insert(key.into(), token);
+                }
+                execute_plugin_with(&spec, dir.as_deref(), &cfg, &secs, sig, hist, &history_dir, google_token, signed_in, &*log)
+            }
+        };
         let finished = Instant::now();
         let finished_unix = unix_now();
 
@@ -624,6 +696,18 @@ fn cfg_for<'a>(config: &'a Config, id: &str) -> &'a BTreeMap<String, String> {
     config.plugin.get(id).unwrap_or(&EMPTY)
 }
 
+const GOOGLE_DESKTOP_ID: Option<&str> = None;
+
+fn account<'a>(spec: &'a Spec, owner: &str) -> Option<(&'a str, crate::oauth::Flow<'a>)> {
+    let (key, issuer, scopes, resource, desktop) = if let Some(l) = &spec.login {
+        (l.o.as_str(), l.may_chu.as_str(), &l.quyen, l.tai_nguyen.as_str(), None)
+    } else {
+        let g = spec.google.as_ref()?;
+        (g.key_field.as_str(), "https://accounts.google.com", &g.scopes, "", Some(GOOGLE_DESKTOP_ID?))
+    };
+    Some((key, crate::oauth::Flow::new(&spec.id, issuer, scopes, resource, owner, desktop, &crate::oauth::request)))
+}
+
 fn secrets_for(spec: &Spec, owner: &str, read_secret: &SecretReader) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for f in &spec.fields {
@@ -633,6 +717,12 @@ fn secrets_for(spec: &Spec, owner: &str, read_secret: &SecretReader) -> BTreeMap
         {
             out.insert(f.key.clone(), v);
         }
+    }
+    // Chỉ đánh dấu đã có phiên. Đọc token thật sau khi thả khoá luồng plugin.
+    if let Some((key, flow)) = account(spec, owner)
+        && let Some(session) = flow.session()
+    {
+        out.insert(key.into(), format!("\0oauth:{session}"));
     }
     out
 }
@@ -705,7 +795,12 @@ fn emit_all(emit: &Emit, entries: &[Entry], config: &Config, read_secret: &Secre
                 hosts: e.spec.hosts(cfg),
                 command: e.spec.command_display(),
                 fields,
+                login: account(&e.spec, &e.owner).map(|(key, flow)| {
+                    let state = e.busy.unwrap_or_else(|| if flow.connected() { LoginState::Connected } else { LoginState::Ready });
+                    (key.into(), state)
+                }),
                 help: e.spec.help.clone(),
+                key_page: e.spec.key_page.clone(),
                 state: e.secret_error.clone().map_or_else(|| e.state.clone(), PluginState::Failed),
                 face: e.face.clone(),
             }
@@ -821,6 +916,7 @@ fn merge_entry(
         load_history(history_dir, id, sig)
     };
     Entry {
+        busy: None,
         id,
         spec,
         dir,
@@ -960,6 +1056,74 @@ fn decode_png(bytes: &[u8]) -> Option<Pic> {
 
 // ---- Thực thi plugin: HTTP hoặc lệnh ngoài ----
 
+const MCP_ERROR: &str = "Không đọc được dữ liệu MCP";
+
+fn rpc_result(body: &[u8], id: u32) -> Result<Value, String> {
+    let response = |mut v: Value| {
+        if v["jsonrpc"] != "2.0" || v["id"] != id || v.get("error").is_some() || !v["result"].is_object() {
+            return Err(MCP_ERROR.into());
+        }
+        Ok(v["result"].take())
+    };
+    if let Ok(v) = serde_json::from_slice(body) {
+        return response(v);
+    }
+    let text = std::str::from_utf8(body).map_err(|_| MCP_ERROR)?.replace("\r\n", "\n");
+    // Chỉ nhận sự kiện đã kết thúc bằng một dòng trống.
+    for event in text.split_inclusive("\n\n").filter(|s| s.ends_with("\n\n")) {
+        let data = event.lines().filter_map(|l| l.strip_prefix("data:")).collect::<Vec<_>>().join("\n");
+        if data.is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(&data).map_err(|_| MCP_ERROR)?;
+        if v["id"] == id {
+            return response(v);
+        }
+    }
+    Err(MCP_ERROR.into())
+}
+
+fn mcp_value(result: &Value) -> Result<Value, String> {
+    if result["isError"] == true {
+        return Err("Công cụ MCP không đọc được số liệu".into());
+    }
+    if let Some(v) = result.get("structuredContent").filter(|v| !v.is_null()) {
+        return Ok(v.clone());
+    }
+    serde_json::from_str(result["content"][0]["text"].as_str().ok_or(MCP_ERROR)?).map_err(|_| MCP_ERROR.into())
+}
+
+fn fetch_mcp(req: &PreparedRequest, call: &plugin::McpCall) -> Result<Value, String> {
+    use serde_json::json;
+    let mut headers = vec![("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")];
+    if let Some((_, auth)) = req.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("Authorization")) {
+        headers.push(("Authorization", auth));
+    }
+    let send = |headers: &[(&str, &str)], body: Value| {
+        let r = http::send("POST", &call.url, headers, Some(body.to_string().as_bytes()), HTTP_LIMIT, HTTP_TIMEOUT, Redirects::Never)
+            .map_err(|_| MCP_ERROR)?;
+        if !(200..300).contains(&r.status) {
+            return Err(MCP_ERROR);
+        }
+        Ok(r)
+    };
+    let init = send(&headers, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Pilune","version":env!("CARGO_PKG_VERSION")}
+    }}))?;
+    let info = rpc_result(&init.body, 1)?;
+    let version = info["protocolVersion"].as_str().ok_or(MCP_ERROR)?;
+    if !matches!(version, "2025-11-25" | "2025-06-18" | "2025-03-26") {
+        return Err(MCP_ERROR.into());
+    }
+    headers.push(("MCP-Protocol-Version", version));
+    if let Some(session) = init.mcp_session.as_deref() {
+        headers.push(("Mcp-Session-Id", session));
+    }
+    send(&headers, json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+    let reply = send(&headers, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":call.tool,"arguments":call.args}}))?;
+    mcp_value(&rpc_result(&reply.body, 2)?)
+}
+
 fn fetch_json(req: &PreparedRequest) -> Result<Value, String> {
     let hdrs: Vec<(&str, &str)> = req.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let redirects = if req.uses_secret { Redirects::SameHost } else { Redirects::Follow };
@@ -1017,7 +1181,7 @@ fn execute_plugin_with_google_token(
     secrets: &BTreeMap<String, String>,
     google_token: Option<&str>,
 ) -> Result<Face, String> {
-    let data = collect_data(spec, dir, cfg, secrets, google_token)?;
+    let data = collect_data(spec, dir, cfg, secrets, google_token, false)?;
     Ok(spec.render(&data, cfg, local_now()))
 }
 
@@ -1031,26 +1195,31 @@ fn execute_plugin_with(
     mut history: History,
     history_dir: &Path,
     mut google_cache: Option<google::CachedToken>,
+    signed_in: bool,
     log: &(dyn Fn(&str, &str) + Send),
 ) -> (Result<(Face, History), String>, Option<google::CachedToken>) {
     let token_str = if let Some(g) = &spec.google {
         let Some(raw) = secrets.get(&g.key_field).filter(|s| !s.is_empty()) else {
             return (Err("thiếu khoá JSON của Google".into()), None);
         };
-        match google::access_token(raw, &g.scopes, sig, google_cache.as_ref()) {
-            Ok((tok, fresh)) => {
-                if let Some(c) = fresh {
-                    google_cache = Some(c);
+        if signed_in {
+            Some(raw.clone())
+        } else {
+            match google::access_token(raw, &g.scopes, sig, google_cache.as_ref()) {
+                Ok((tok, fresh)) => {
+                    if let Some(c) = fresh {
+                        google_cache = Some(c);
+                    }
+                    Some(tok)
                 }
-                Some(tok)
+                Err(e) => return (Err(e), None),
             }
-            Err(e) => return (Err(e), None),
         }
     } else {
         None
     };
 
-    let mut data = match collect_data(spec, dir, cfg, secrets, token_str.as_deref()) {
+    let mut data = match collect_data(spec, dir, cfg, secrets, token_str.as_deref(), signed_in) {
         Ok(d) => d,
         Err(e) => {
             // Token bị từ chối thì bỏ cache trong RAM để lần sau xin token mới.
@@ -1082,6 +1251,7 @@ fn collect_data(
     cfg: &BTreeMap<String, String>,
     secrets: &BTreeMap<String, String>,
     google_token: Option<&str>,
+    signed_in: bool,
 ) -> Result<Map<String, Value>, String> {
     let now = local_now();
     if !spec.command.is_empty() {
@@ -1103,7 +1273,11 @@ fn collect_data(
             Err(e) => return Err(e),
         };
         let name = req.name.clone();
-        let mut merged = match fetch_json(&req) {
+        let result = match &req.mcp {
+            Some(call) if signed_in || !call.rest_fallback => fetch_mcp(&req, call),
+            _ => fetch_json(&req),
+        };
+        let mut merged = match result {
             Ok(v) => v,
             Err(_) if allow_error => continue,
             Err(e) => return Err(e),
@@ -1407,6 +1581,61 @@ mod tests {
 
     fn no_secrets(_owner: &str, _key: &str) -> Option<String> {
         None
+    }
+
+    #[test]
+    fn mcp_handshake_keeps_session_and_streams_result() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for (method, body) in [
+                ("initialize", r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#),
+                ("notifications/initialized", ""),
+                ("tools/call", "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"structuredContent\":{\"n\":7}}}\n\n")
+            ] {
+                let (mut s, _) = listener.accept().unwrap();
+                let raw = google::tests::read_http_request(&mut s);
+                let (head, data) = raw.split_once("\r\n\r\n").unwrap();
+                let value: Value = serde_json::from_str(data).unwrap();
+                assert!(value["method"] == method);
+                if method != "initialize" {
+                    assert!(head.to_ascii_lowercase().contains("mcp-session-id: example"));
+                }
+                let status = if body.is_empty() { "202 Accepted" } else { "200 OK" };
+                write!(s, "HTTP/1.1 {status}\r\nMcp-Session-Id: example\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let spec = Spec::parse("datafast", include_str!("../plugin/datafast/plugin.toml")).unwrap();
+        let req = spec.prepare_request(0, &Map::new(), &BTreeMap::new(), &BTreeMap::new(), local_now()).unwrap().unwrap();
+        let mut call = req.mcp.clone().unwrap();
+        assert!(!call.args["startAt"].as_str().unwrap().contains('{'));
+        call.url = url;
+        assert_eq!(fetch_mcp(&req, &call).unwrap()["n"], 7);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn mcp_replies_and_tool_policy() {
+        let ok = r#"{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"n":1}}}"#;
+        assert_eq!(mcp_value(&rpc_result(ok.as_bytes(), 2).unwrap()).unwrap()["n"], 1);
+        let event = format!("event: message\r\ndata: {ok}\r\n\r\n");
+        assert!(rpc_result(event.trim_end().as_bytes(), 2).is_err());
+        assert!(rpc_result(event.as_bytes(), 2).is_ok());
+        assert!(rpc_result(ok.as_bytes(), 1).is_err());
+        assert!(mcp_value(&serde_json::json!({"isError":true,"structuredContent":{}})).is_err());
+        assert_eq!(mcp_value(&serde_json::json!({"content":[{"type":"text","text":"[1]"}]})).unwrap()[0], 1);
+        let src = r#"
+ten = "MCP"
+[[hoi]]
+ten = "so"
+mcp = "https://datafa.st/api/mcp"
+cong_cu = "datafast_analytics_overview"
+tham_so = { startAt = "{nay|iso:ngay}" }
+"#;
+        assert!(Spec::parse("demo", src).is_ok());
+        for bad in ["delete_user", "{o.name}", "list_and_delete"] {
+            assert!(Spec::parse("demo", &src.replace("datafast_analytics_overview", bad)).is_err());
+        }
     }
 
     #[test]

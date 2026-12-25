@@ -92,53 +92,56 @@ fn wrap_panel(cx: &Cx, page: Page, content: Node<Action>, max_h: f32) -> Node<Ac
         .key(Key::at("panel-page", page_slug(page)), page_motion);
 
     let mut layers = Vec::with_capacity(4);
-    let base = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Fill(1.0));
-    layers.push(if notch {
-        base.bg(BLACK)
-    } else {
-        base.fill(Fill::Down(vec![(0.0, theme.top), (210.0, BLACK)]))
-    });
-
-    if let Some(bg) = &theme.backdrop {
-        layers.push(
-            Node::new(Kind::Space)
-                .w(Len::Fill(1.0))
-                .h(Len::Fill(1.0))
-                .fill(Fill::Pic(bg.clone())),
-        );
-        let scrim = if notch {
-            Fill::Fade(vec![
-                (0.0, BLACK),
-                (0.24, BLACK.alpha(0.25)),
-                (0.55, BLACK.alpha(0.20)),
-                (1.0, BLACK.alpha(0.94)),
-            ])
+    if !cx.glass() {
+        let base = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Fill(1.0));
+        layers.push(if notch {
+            base.bg(BLACK)
         } else {
-            Fill::Fade(vec![
-                (0.0, BLACK.alpha(0.62)),
-                (0.22, BLACK.alpha(0.18)),
-                (0.55, BLACK.alpha(0.20)),
-                (1.0, BLACK.alpha(0.94)),
-            ])
-        };
-        layers.push(
-            Node::new(Kind::Space)
-                .w(Len::Fill(1.0))
-                .h(Len::Fill(1.0))
-                .fill(scrim),
-        );
+            base.fill(Fill::Down(vec![(0.0, theme.top), (210.0, BLACK)]))
+        });
+
+        if let Some(bg) = &theme.backdrop {
+            layers.push(
+                Node::new(Kind::Space)
+                    .w(Len::Fill(1.0))
+                    .h(Len::Fill(1.0))
+                    .fill(Fill::Pic(bg.clone())),
+            );
+            let scrim = if notch {
+                // Phía dính mép phải đen hẳn để liền với viền máy.
+                let (top, bottom) = if cx.below() { (0.62, 1.0) } else { (1.0, 0.94) };
+                Fill::Fade(vec![
+                    (0.0, BLACK.alpha(top)),
+                    (0.24, BLACK.alpha(0.25)),
+                    (0.55, BLACK.alpha(0.20)),
+                    (1.0, BLACK.alpha(bottom)),
+                ])
+            } else {
+                Fill::Fade(vec![
+                    (0.0, BLACK.alpha(0.62)),
+                    (0.22, BLACK.alpha(0.18)),
+                    (0.55, BLACK.alpha(0.20)),
+                    (1.0, BLACK.alpha(0.94)),
+                ])
+            };
+            layers.push(
+                Node::new(Kind::Space)
+                    .w(Len::Fill(1.0))
+                    .h(Len::Fill(1.0))
+                    .fill(scrim),
+            );
+        }
     }
     layers.push(page_node);
 
     let rounded = stack(layers).w(Len::Px(PANEL_W)).max_h(max_h).radius(PANEL_RAD);
 
     if notch {
-        // Nền đen vuông 30 px mép trên để giữ hai góc trên vuông, hai góc dưới bo 30 px.
-        let top_cap = Node::new(Kind::Space)
-            .w(Len::Fill(1.0))
-            .h(Len::Px(PANEL_RAD))
-            .bg(BLACK);
-        stack([top_cap, rounded])
+        // Nền đen vuông 30 px phía dính mép, hai góc còn lại bo 30 px.
+        let cap = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Px(PANEL_RAD)).bg(BLACK);
+        let edge = if cx.below() { Align::End } else { Align::Start };
+        let cap = row([cap]).w(Len::Fill(1.0)).h(Len::Fill(1.0)).align(edge);
+        stack([cap, rounded])
             .w(Len::Px(PANEL_W))
             .max_h(max_h)
             .key(Key::of("panel"), Motion::Slide)
@@ -262,7 +265,7 @@ fn make_home_add(s: String) -> Action {
 }
 
 fn home_today(cx: &Cx) -> Node<Action> {
-    const NAMES: [&str; 7] = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+    let names = cx.app.config.lich.dau_tuan.names();
     let accent = cx.theme().accent;
     let c = &cx.app.clock;
     let open_cal = Action::Open(Place::Card(Card::Widget(intern("lich"))));
@@ -297,7 +300,7 @@ fn home_today(cx: &Cx) -> Node<Action> {
             let is_picked = (y, m, d) == picked;
             let n_dots = events.iter().filter(|e| days::event_on_day(e, dn)).take(3).count();
 
-            let wd = text(NAMES[i as usize], 12.0, if is_today || is_picked { 600 } else { 500 })
+            let wd = text(names[i as usize], 12.0, if is_today || is_picked { 600 } else { 500 })
                 .color(if is_today || is_picked { WHITE } else { MUTED });
 
             let circle = if is_today {
@@ -335,7 +338,7 @@ fn home_today(cx: &Cx) -> Node<Action> {
                     .hover(WHITE.alpha(0.08))
                     .grow()
                     .button(
-                        format!("{}, {d}/{m}", NAMES[i as usize]),
+                        format!("{}, {d}/{m}", names[i as usize]),
                         Action::Widget(widget::Do::Time(time::Do::HomePickDay(y, m, d))),
                     ),
             );
@@ -848,12 +851,13 @@ fn tile_todos(cx: &Cx) -> Node<Action> {
     )
 }
 
+fn unread(cx: &Cx) -> Option<String> {
+    let n = cx.app.unread();
+    (n > 0).then(|| format!("{n} mới"))
+}
+
 fn tile_notices(cx: &Cx) -> Node<Action> {
-    let right = if cx.app.notices.is_empty() {
-        None
-    } else {
-        Some(format!("{} mới", cx.app.notices.len()))
-    };
+    let right = unread(cx);
     let val = match cx.app.notices.first() {
         Some(n) => {
             let lead = if n.title.is_empty() { &n.app } else { &n.title };
@@ -1321,29 +1325,27 @@ fn todo_row(cx: &Cx, todo: &Todo) -> Node<Action> {
 // ---- Trang Thông báo ----
 
 fn page_notices(cx: &Cx, max_h: f32) -> Node<Action> {
-    let right = if cx.app.notices.is_empty() {
-        None
-    } else {
-        Some(format!("{} mới", cx.app.notices.len()))
-    };
-    let header = sub_header("Thông báo", right);
+    let right = unread(cx).map(|n| {
+        let read = super::small_button("Đã đọc tất cả", Action::NoticesRead);
+        row([text(n, 14.0, 500).color(MUTED), read]).gap(10.0)
+    });
+    let header = sub_header_with("Thông báo", right);
 
     if cx.app.notices.is_empty() {
         return sub_page("notices", header, vec![empty_state("Không có thông báo")], 2.0, max_h);
     }
 
     let now = cx.app.unix();
-    let items: Vec<Node<Action>> = cx
-        .app
-        .notices
-        .iter()
-        .map(|n| notice_row(n, now))
-        .collect();
+    let mut items: Vec<Node<Action>> = cx.app.notices.iter().map(|n| notice_row(cx, n, now)).collect();
+    let clear = row([super::small_button("Xoá tất cả", Action::NoticesClear)]).justify(Align::Center);
+    items.push(clear.w(Len::Fill(1.0)).pad(0.0, 10.0, 0.0, 0.0));
 
     sub_page("notices", header, items, 2.0, max_h)
 }
 
-fn notice_row(n: &Notice, now: i64) -> Node<Action> {
+/// Tin chưa đọc có chấm màu nhấn ở góc icon, tin đã đọc thì mờ đi.
+fn notice_row(cx: &Cx, n: &Notice, now: i64) -> Node<Action> {
+    let unread = cx.app.is_unread(n);
     let inner_pic = match &n.icon {
         Some(p) => pic(p, 25.0, 25.0),
         None => Node::new(Kind::Space).size(25.0, 25.0),
@@ -1353,19 +1355,28 @@ fn notice_row(n: &Notice, now: i64) -> Node<Action> {
         .bg(WHITE.alpha(0.12))
         .radius(11.0)
         .center();
+    let dot = Node::new(Kind::Space).size(8.0, 8.0).bg(cx.theme().accent).radius(4.0);
+    let icon_box = if unread {
+        stack([icon_box, row([dot]).size(38.0, 38.0).justify(Align::End).align(Align::Start)])
+    } else {
+        icon_box.opacity(0.7)
+    };
 
     let title = if n.title.is_empty() { &n.app } else { &n.title };
-    let mut info_kids = vec![ellipsis(title, 14.0, 600).color(WHITE)];
+    let mut info_kids = vec![ellipsis(title, 14.0, 600).color(if unread { WHITE } else { WHITE.alpha(0.7) })];
     if !n.body.trim().is_empty() {
         info_kids.push(ellipsis(&n.body, 13.0, 500).color(MUTED));
     }
     let info = col(info_kids).gap(0.0).grow();
 
-    row([
-        icon_box,
-        info,
-        ellipsis(short_ago(n.at, now), 13.0, 500).color(MUTED).max_w(110.0),
-    ])
+    let close = row([icon("f-dismiss", 11.0).color(MUTED)])
+        .size(28.0, 28.0)
+        .center()
+        .radius(9.0)
+        .hover(WHITE.alpha(0.14))
+        .button(format!("Đóng thông báo: {title}"), Action::NoticeClose(n.id));
+    let ago = ellipsis(short_ago(n.at, now), 13.0, 500).color(MUTED).max_w(110.0);
+    row([icon_box, info, row([ago, close]).gap(4.0)])
     .gap(11.0)
     .pad(0.0, 8.0, 0.0, 8.0)
     .radius(12.0)

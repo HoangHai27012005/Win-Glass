@@ -16,7 +16,7 @@ use pilune_core::sample::{self, NOW};
 use pilune_core::widget::machine::{Do as MachineDo, UsageDay};
 use pilune_core::widget::time::day_number;
 use pilune_core::widget::{Do as WidgetDo, intern};
-use pilune_ui::node::{Kind, Node};
+use pilune_ui::node::{Gesture, Kind, Node};
 use pilune_ui::{Ink, Laid, layout, paint, sample_pic, save_png};
 
 fn walk(n: &Node<Action>, l: &Laid, f: &mut impl FnMut(&Node<Action>, &Laid)) {
@@ -139,6 +139,18 @@ fn screen_time_card_renders_picked_day_with_clickable_bars() {
     assert!(txt.contains("Thứ Tư, 23 tháng 12"), "{txt}");
     assert!(txt.contains("4 giờ"), "{txt}");
     assert!(txt.contains("Microsoft Edge"), "{txt}");
+
+    // Trỏ vào cột là đổi ngày, và thẻ cao bằng nhau ở mọi ngày để cột không chạy khỏi chuột.
+    for day in [today, wed - 1] {
+        let pick = Action::Widget(WidgetDo::Machine(MachineDo::PickUsageDay(day)));
+        let mut found = false;
+        walk(&card, &laid, &mut |n, _| found |= n.on.contains(&(Gesture::Enter, pick.clone())));
+        assert!(found, "trỏ vào cột phải chọn ngày đó");
+        app.on(3_000, Msg::Do(0, pick));
+        let other = view::card(&Cx::new(&app, 0, &ink), &Card::Widget(id));
+        let name = if day == today { "the-thoi-gian-hom-nay" } else { "the-thoi-gian-trong" };
+        assert_eq!(look(name, &ink, &other, 500.0, 1200.0).rect.h, laid.rect.h, "{name}");
+    }
 }
 
 #[test]

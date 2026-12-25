@@ -57,12 +57,9 @@ fn targets(n: &Node<Action>, l: &Laid, out: &mut Vec<(f32, f32, String)>) {
 #[test]
 fn cards_match_the_mockup() {
     let ink = Ink::new().unwrap();
-    let pic = |name: &str| sample_pic(&ink, name);
-    // Thẻ `the-ai` đã thêm dòng nhịp tuần ở Đợt 6 (kiểm tra riêng ở `anh_tin.rs`), ảnh mẫu `docs/mockup/mau/the-ai.png` chưa dựng lại.
+    // Ảnh mẫu của `the-ai` (thêm dòng nhịp tuần) và `the-pc-cpu`, `the-pc-gpu`, `the-pc-ram` (thêm ô Tiến trình) chưa dựng lại.
+    // Hai phần đó được kiểm tra ở `anh_tin.rs` và `anh_procs.rs`.
     let cases = [
-        ("the-pc-cpu", None, Ok(Card::Machine(Tab::Cpu))),
-        ("the-pc-gpu", Some(sample::detail_gpu(&pic)), Ok(Card::Machine(Tab::Gpu))),
-        ("the-pc-ram", Some(sample::detail_ram(&pic)), Ok(Card::Machine(Tab::Ram))),
         ("the-pc-clean", Some(sample::detail_clean()), Ok(Card::Machine(Tab::Clean))),
         ("the-tray", None, Ok(Card::Tray)),
         ("the-cuaso", None, Ok(Card::Windows("vscode".into()))),

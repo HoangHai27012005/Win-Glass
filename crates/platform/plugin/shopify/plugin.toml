@@ -3,6 +3,7 @@ mo_ta = "Đơn hàng và doanh thu của cửa hàng"
 nhom = "Bán hàng"
 icon = "i-shopify"
 nhip = 600
+trang_khoa = "https://dev.shopify.com/dashboard"
 huong_dan = "https://help.shopify.com/manual/apps/app-types/custom-apps"
 
 [[o]]

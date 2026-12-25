@@ -3,6 +3,7 @@ mo_ta = "Đơn hàng và doanh thu, tính ra USD"
 nhom = "Bán hàng"
 icon = "i-lemon"
 nhip = 600
+trang_khoa = "https://app.lemonsqueezy.com/settings/api"
 huong_dan = "https://app.lemonsqueezy.com/settings/api"
 
 [[o]]

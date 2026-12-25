@@ -419,7 +419,7 @@ impl<'a> DerReader<'a> {
     }
 }
 
-fn base64url_encode(input: &[u8]) -> String {
+pub(crate) fn base64url_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -594,7 +594,7 @@ pub(crate) fn test_generate_rsa_pem(bits: u32) -> (String, Vec<u8>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -649,7 +649,7 @@ mod tests {
         }
     }
 
-    fn read_http_request(s: &mut std::net::TcpStream) -> String {
+    pub(crate) fn read_http_request(s: &mut std::net::TcpStream) -> String {
         let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
         let mut raw = Vec::new();
         let mut buf = [0u8; 2048];

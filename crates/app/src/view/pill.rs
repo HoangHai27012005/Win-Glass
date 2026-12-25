@@ -35,16 +35,23 @@ pub fn pill(cx: &Cx) -> Node<Action> {
     if !cx.notch() {
         return body;
     }
-    // Nền đen bo hai góc dưới 13 px: lớp dưới bo bốn góc, lớp trên phủ vuông mép trên.
+    // Nền đen bo hai góc phía trong màn hình 13 px: lớp dưới bo bốn góc, lớp trên phủ vuông phía dính mép.
+    let edge = if cx.below() { Align::End } else { Align::Start };
     let black = |h: Len| Node::new(Kind::Space).w(Len::Fill(1.0)).h(h).bg(BLACK);
-    let body = stack([black(Len::Fill(1.0)).radius(NOTCH_RADIUS), black(Len::Px(NOTCH_RADIUS)), body]);
-    let (left, right) = shoulders();
+    let cap = row([black(Len::Px(NOTCH_RADIUS))]).w(Len::Fill(1.0)).h(Len::Fill(1.0)).align(edge);
+    let body = stack([black(Len::Fill(1.0)).radius(NOTCH_RADIUS), cap, body]);
+    let (left, right) = shoulders(cx);
     let h = if matches!(cx.app.pill, Pill::DropFile) { DROP_PILL_H } else { PILL_H };
-    row([left, body, right]).align(Align::Start).h(Len::Px(h))
+    row([left, body, right]).align(edge).h(Len::Px(h))
 }
 
 /// Phần thân của pill. Khoá đổi theo loại nội dung để hai loại mờ chéo sang nhau.
 pub fn pill_body(cx: &Cx) -> Node<Action> {
+    if let Some(id) = cx.app.terminal_alert {
+        return row([text("●", 12., 600).color(WARN), text("Terminal đang chờ", 13., 550).color(WHITE)])
+            .center().gap(8.).size(174., PILL_H).bg(BLACK).radius(17.)
+            .button("Mở tab đang chờ", Action::Term(pilune_core::term::Cmd::Select(id)));
+    }
     let notch = cx.notch();
     let drop_file = matches!(cx.app.pill, Pill::DropFile);
     let show_wait = cx.app.waiting && !matches!(cx.app.pill, Pill::AgentWaiting(_) | Pill::DropFile);
@@ -75,6 +82,7 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
         Pill::Headset(headset) => ("headset", pill_headset(cx, headset), None, None),
         Pill::Download(list) => ("download", pill_download(cx, list, show_wait, max_w), None, None),
         Pill::DownloadDone(done) => ("download-done", pill_download_done(cx, done, show_wait, max_w), None, None),
+        Pill::SnapCopied(_) => ("snap-copied", pill_snap_copied(show_wait), None, None),
         Pill::DropFile => ("drop-file", pill_drop(cx), Some(DROP_PILL_W), None),
     };
 
@@ -117,9 +125,9 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
     body.button("Viên thuốc", Action::PillClick).on(Gesture::Right, Action::Open(Place::Menu(Menu::Pill)))
 }
 
-/// Hai vai cong nối pill với mép trên màn hình ở dáng Notch.
-pub fn shoulders() -> (Node<Action>, Node<Action>) {
-    let (left, right) = notch_shoulders();
+/// Hai vai cong nối pill với mép màn hình ở dáng Notch.
+pub fn shoulders(cx: &Cx) -> (Node<Action>, Node<Action>) {
+    let (left, right) = &notch_shoulders()[usize::from(cx.below())];
     (pic(left, SHOULDER_SZ, SHOULDER_SZ), pic(right, SHOULDER_SZ, SHOULDER_SZ))
 }
 
@@ -419,18 +427,19 @@ fn format_otp(code: &str) -> String {
     trimmed.to_string()
 }
 
-/// Tạo hai ảnh vai cong 9×9 (lấy mẫu 4× để sắc nét ở mọi DPI), khớp CSS `radial-gradient(circle at 0 100%, transparent 8.6px, #000 9px)`.
-fn notch_shoulders() -> &'static (Pic, Pic) {
-    static CACHE: OnceLock<(Pic, Pic)> = OnceLock::new();
-    CACHE.get_or_init(|| (build_shoulder(false), build_shoulder(true)))
+/// Vai trái và phải cho mép trên, rồi cho mép dưới. Ảnh 9×9 (lấy mẫu 4× để sắc nét ở mọi DPI), khớp CSS
+/// `radial-gradient(circle at 0 100%, transparent 8.6px, #000 9px)`.
+fn notch_shoulders() -> &'static [(Pic, Pic); 2] {
+    static CACHE: OnceLock<[(Pic, Pic); 2]> = OnceLock::new();
+    CACHE.get_or_init(|| [false, true].map(|below| (build_shoulder(false, below), build_shoulder(true, below))))
 }
 
-fn build_shoulder(right: bool) -> Pic {
+fn build_shoulder(right: bool, below: bool) -> Pic {
     const SCALE: u32 = 4;
     const SZ: u32 = 9 * SCALE;
     let mut px = vec![0u8; (SZ * SZ * 4) as usize];
     let cx = if right { 9.0_f32 } else { 0.0_f32 };
-    let cy = 9.0_f32;
+    let cy = if below { 0.0_f32 } else { 9.0_f32 };
     for y in 0..SZ {
         let ly = (y as f32 + 0.5) / SCALE as f32;
         for x in 0..SZ {
@@ -619,6 +628,18 @@ fn pill_download_done(cx: &Cx, done: &DownloadDone, show_wait: bool, max_w: f32)
     row([
         icon("f-checkmark-circle", 16.0).color(OK),
         ellipsis(format!("{prefix}{shown}"), 14.5, 600).color(WHITE),
+    ])
+    .h(Len::Px(PILL_H))
+    .pad(14.0, 0.0, right_pad, 0.0)
+    .gap(9.0)
+}
+
+fn pill_snap_copied(show_wait: bool) -> Node<Action> {
+    let right_pad = if show_wait { 24.0 } else { 14.0 };
+    row([
+        icon("f-checkmark-circle", 16.0).color(OK),
+        text("Đã chép ảnh", 14.5, 600).color(WHITE),
+        text("Bấm để vẽ lại", 13.5, 500).color(MUTED),
     ])
     .h(Len::Px(PILL_H))
     .pad(14.0, 0.0, right_pad, 0.0)

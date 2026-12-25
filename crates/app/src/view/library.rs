@@ -149,7 +149,7 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
     out.push(
         row([
             action_button(cx, open_label, true, Some(Action::RepoOpen(p.repo.path.clone(), RepoIn::Default))).grow(),
-            action_button(cx, "Mở Terminal", false, Some(Action::RepoOpen(p.repo.path.clone(), RepoIn::Terminal))).grow(),
+            action_button(cx, if cx.app.config.pilune_terminal() { "Terminal của Pilune" } else { "Mở Terminal" }, false, Some(Action::RepoOpen(p.repo.path.clone(), RepoIn::Terminal))).grow(),
         ])
         .gap(8.0)
         .pad(0.0, 14.0, 0.0, 0.0),

@@ -592,6 +592,7 @@ fn detail(tab: Tab, v: &Value, cards: &[Adapter], known: &mut Known) -> Detail {
             ]
             .map(|k| v[k].as_u64()),
         },
+        Tab::Procs => Detail::Ram { top: vec![] },
     }
 }
 

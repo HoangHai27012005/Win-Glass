@@ -10,6 +10,7 @@ use crate::data::Zone;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub thanh: BarConfig,
+    pub giao_dien: LookConfig,
     pub may_tinh: MachineBar,
     pub han_muc: QuotaBar,
     pub mau: ColorConfig,
@@ -26,7 +27,9 @@ pub struct Config {
     pub t3code: T3Config,
     pub ung_dung: AppsConfig,
     pub start: StartConfig,
+    pub terminal: TerminalConfig,
     pub phim: KeysConfig,
+    pub chup: SnapConfig,
     pub khay: TrayConfig,
     pub don_ram: CleanConfig,
     pub github: Switch,
@@ -34,6 +37,7 @@ pub struct Config {
     pub theo_doi: SitesConfig,
     pub kho_tam: Switch,
     pub thoi_gian_code: CodeConfig,
+    pub thoi_gian_may: Switch,
     pub hinh_nen: WallsConfig,
     /// Ô người dùng điền cho từng plugin, theo tên thư mục của nó. Khoá bí mật không nằm ở đây.
     pub plugin: BTreeMap<String, BTreeMap<String, String>>,
@@ -46,9 +50,11 @@ pub struct BarConfig {
     pub vi_tri: Edge,
     /// Màn hình phụ cũng có thanh.
     pub man_phu: bool,
+    /// Khi có app toàn màn hình: `"an"` (ẩn hẳn) hoặc `"cham_mep"` (chạm mép 300 ms thì trượt ra).
+    pub toan_man_hinh: FullscreenBar,
     /// Bên trái pill, từ trái sang phải. `hinh_nen` luôn nằm ở góc.
     pub trai: Vec<String>,
-    /// Bên phải pill, từ trái sang phải. Cụm trạng thái luôn ở góc phải nên không có trong danh sách.
+    /// Bên phải pill, từ trái sang phải. Cụm trạng thái mặc định ở góc phải, kéo vào đây để đổi chỗ.
     pub phai: Vec<String>,
 }
 
@@ -58,8 +64,95 @@ impl Default for BarConfig {
         Self {
             vi_tri: Edge::Tren,
             man_phu: true,
+            toan_man_hinh: FullscreenBar::An,
             trai: list(&["hinh_nen", "du_an", "may_tinh", "han_muc"]),
             phai: list(&["ung_dung", "github"]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullscreenBar {
+    #[default]
+    An,
+    ChamMep,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LookConfig {
+    pub co: UiSize,
+    pub chu: FontWeight,
+    pub chuyen_dong: MotionFeel,
+    pub toc_do: MotionSpeed,
+    /// Kính mờ nền phía sau các khung trên thanh, pill, bảng, thẻ, menu và Start.
+    pub kinh: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiSize {
+    Nho,
+    #[default]
+    Vua,
+    Lon,
+    RatLon,
+}
+
+impl UiSize {
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::Nho => 0.9,
+            Self::Vua => 1.0,
+            Self::Lon => 1.12,
+            Self::RatLon => 1.25,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontWeight {
+    Manh,
+    #[default]
+    Thuong,
+    Dam,
+}
+
+impl FontWeight {
+    pub const fn delta(self) -> i32 {
+        match self {
+            Self::Manh => -100,
+            Self::Thuong => 0,
+            Self::Dam => 100,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionFeel {
+    #[default]
+    Nay,
+    Em,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionSpeed {
+    Cham,
+    #[default]
+    Vua,
+    Nhanh,
+}
+
+impl MotionSpeed {
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::Cham => 1.35,
+            Self::Vua => 1.0,
+            Self::Nhanh => 0.72,
         }
     }
 }
@@ -144,18 +237,46 @@ pub struct WeatherConfig {
     pub kinh_do: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeekStart {
+    #[default]
+    ThuHai,
+    ChuNhat,
+}
+
+impl WeekStart {
+    /// Số ngày kể từ đầu tuần cho một thứ chuẩn (`0 = Thứ 2 .. 6 = Chủ nhật`).
+    pub const fn offset(self, weekday_mon0: u8) -> u8 {
+        let w = weekday_mon0 % 7;
+        match self {
+            Self::ThuHai => w,
+            Self::ChuNhat => (w + 1) % 7,
+        }
+    }
+
+    pub const fn names(self) -> [&'static str; 7] {
+        match self {
+            Self::ThuHai => ["T2", "T3", "T4", "T5", "T6", "T7", "CN"],
+            Self::ChuNhat => ["CN", "T2", "T3", "T4", "T5", "T6", "T7"],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CalendarConfig {
     /// Hiện ngày âm lịch.
     pub am_lich: bool,
+    /// Ngày đầu tuần: `"thu_hai"` hoặc `"chu_nhat"`.
+    pub dau_tuan: WeekStart,
     /// Tên các lịch đã nối. Địa chỉ của chúng là bí mật nên nằm trong Credential Manager.
     pub nguon: Vec<String>,
 }
 
 impl Default for CalendarConfig {
     fn default() -> Self {
-        Self { am_lich: true, nguon: vec![] }
+        Self { am_lich: true, dau_tuan: WeekStart::ThuHai, nguon: vec![] }
     }
 }
 
@@ -363,7 +484,49 @@ pub struct AppsConfig {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct TerminalConfig {
+    pub bat: bool,
+    pub phim: String,
+    pub vo: String,
+    pub cao: f32,
+    pub chu: String,
+    pub co_chu: u16,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            bat: true,
+            phim: "win+`".into(),
+            vo: String::new(),
+            cao: 0.45,
+            chu: "Cascadia Mono".into(),
+            co_chu: 13,
+        }
+    }
+}
+
+impl TerminalConfig {
+    pub fn hotkey(&self) -> u16 {
+        if !self.bat { return 0; }
+        match self.phim.to_ascii_uppercase().strip_prefix("WIN+").map(str::as_bytes) {
+            Some(b"`") => 192,
+            Some([key @ b'A'..=b'Z']) => u16::from(*key),
+            _ => 0,
+        }
+    }
+}
+
+impl Config {
+    pub fn pilune_terminal(&self) -> bool {
+        self.terminal.bat && self.start.terminal == "pilune"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct StartConfig {
+    pub terminal: String,
     /// `None` là chưa chạy lần nào: chép từ Start của Windows.
     pub ghim: Option<Vec<String>>,
     /// App ẩn khỏi danh sách "Tất cả" và tìm kiếm trong Start.
@@ -382,6 +545,7 @@ pub struct StartConfig {
 impl Default for StartConfig {
     fn default() -> Self {
         Self {
+            terminal: "windows".into(),
             ghim: None,
             an: vec![],
             chi_ghim: false,
@@ -411,6 +575,28 @@ impl Default for KeysConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapTool {
+    #[default]
+    Pilune,
+    Windows,
+}
+
+/// Chụp màn hình tích hợp trong Pilune.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SnapConfig {
+    /// `"pilune"` dùng chụp của Pilune, `"windows"` mở công cụ của Windows như trước.
+    pub dung: SnapTool,
+    /// Bật thì phím Print Screen mở chụp của Pilune qua hook đang có.
+    pub phim_prtsc: bool,
+    /// Phím tắt riêng để chụp, ví dụ `"Ctrl+Shift+S"`. Trống là tắt.
+    pub phim: String,
+    /// Thư mục lưu ảnh chụp. Trống là `Ảnh\Pilune`.
+    pub thu_muc: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TrayConfig {
@@ -429,11 +615,19 @@ pub struct CleanConfig {
     pub loai_tru: Vec<String>,
     pub tu_don: bool,
     pub khong_hoi_quyen: bool,
+    /// Đặt chế độ tiết kiệm cho Start, Tìm kiếm và Widgets của Windows khi Pilune đang ẩn taskbar.
+    pub windows_nam_im: bool,
 }
 
 impl Default for CleanConfig {
     fn default() -> Self {
-        Self { vung: vec![1, 2, 3, 6, 7, 8], loai_tru: vec![], tu_don: false, khong_hoi_quyen: false }
+        Self {
+            vung: vec![1, 2, 3, 6, 7, 8],
+            loai_tru: vec![],
+            tu_don: false,
+            khong_hoi_quyen: false,
+            windows_nam_im: false,
+        }
     }
 }
 
@@ -479,9 +673,23 @@ pub const DEFAULT: &str = "\
 vi_tri = \"tren\"
 # Màn hình phụ cũng có thanh.
 man_phu = true
-# Cụm ở mỗi bên của pill, từ trái sang phải. Cụm trạng thái luôn ở góc phải.
+# Khi app chiếm toàn màn hình: \"an\" (ẩn hẳn) hoặc \"cham_mep\" (chạm mép 300 ms thì trượt ra).
+toan_man_hinh = \"an\"
+# Cụm ở mỗi bên của pill, từ trái sang phải. Cụm trạng thái mặc định ở góc phải.
 trai = [\"hinh_nen\", \"du_an\", \"may_tinh\", \"han_muc\"]
 phai = [\"ung_dung\", \"github\"]
+
+[giao_dien]
+# Cỡ giao diện: \"nho\" (0,9), \"vua\" (1), \"lon\" (1,12), \"rat_lon\" (1,25).
+co = \"vua\"
+# Độ đậm chữ: \"manh\", \"thuong\", \"dam\".
+chu = \"thuong\"
+# Kiểu chuyển động: \"nay\" (lò xo) hoặc \"em\" (không nảy quá đích).
+chuyen_dong = \"nay\"
+# Tốc độ chuyển động: \"cham\", \"vua\", \"nhanh\".
+toc_do = \"vua\"
+# Bật kính mờ phía sau thanh, pill, bảng, thẻ, menu và Start.
+kinh = false
 
 [may_tinh]
 # Số hiện trên cụm Máy tính: \"cpu\", \"gpu\", \"ram\". Bấm vào cụm thì thẻ vẫn có đủ.
@@ -505,8 +713,14 @@ xem_truoc = true
 # Lời bài hát chạy trên pill. Tên bài và ca sĩ được gửi tới lrclib.net để tìm lời.
 loi = true
 
+[lich]
+# Hiện ngày âm lịch trong thẻ Lịch.
+am_lich = true
+# Ngày đầu tuần: \"thu_hai\" hoặc \"chu_nhat\".
+dau_tuan = \"thu_hai\"
+
 [pill]
-# Dáng thanh: \"noi\" (viên nổi) hoặc \"notch\" (dính mép trên kiểu MacBook).
+# Dáng thanh: \"noi\" (viên nổi) hoặc \"notch\" (dính liền mép màn hình kiểu MacBook).
 dang = \"noi\"
 # Cách mở bảng chính: \"re_chuot\" (trỏ chuột vào pill) hoặc \"bam\" (chỉ mở khi bấm).
 mo_bang = \"re_chuot\"
@@ -535,7 +749,20 @@ an = []
 [ung_dung.icon]
 # Icon riêng theo từng app (tên file trong %LOCALAPPDATA%\\Pilune\\icon\\).
 
+[terminal]
+# Bật terminal trượt và phím mở nhanh (Win kèm dấu huyền hoặc một chữ cái).
+bat = true
+phim = \"win+`\"
+# Trống chọn PowerShell 7 hoặc Windows PowerShell. Có thể chọn cmd, git-bash, wsl.
+vo = \"\"
+# Phần chiều cao màn hình, tên phông và cỡ chữ.
+cao = 0.45
+chu = \"Cascadia Mono\"
+co_chu = 13
+
 [start]
+# Mở Terminal từ Dự án và Start bằng windows hoặc pilune.
+terminal = \"windows\"
 # App ghim trong Start. Bỏ ghi ở lần chạy đầu để lấy từ Start của Windows.
 # ghim = []
 # App ẩn khỏi danh sách và tìm kiếm trong Start.
@@ -559,6 +786,16 @@ win_b = true
 # Phím âm lượng do Pilune nhận và hiện mức trên pill thay cho ô của Windows.
 am_luong = true
 
+[chup]
+# Công cụ chụp màn hình: \"pilune\" hoặc \"windows\".
+dung = \"pilune\"
+# Bật thì phím Print Screen mở chụp của Pilune.
+phim_prtsc = false
+# Phím tắt mở chụp, ví dụ \"Ctrl+Shift+S\". Để trống là tắt.
+phim = \"\"
+# Thư mục lưu ảnh chụp. Để trống là Ảnh\\Pilune.
+thu_muc = \"\"
+
 [khay]
 # Khoá của các icon khay luôn hiện trên thanh. Bỏ ghi ở lần chạy đầu để lấy từ Windows.
 # ghim = []
@@ -574,6 +811,8 @@ loai_tru = []
 tu_don = false
 # Tạo tác vụ Windows chạy sẵn quyền quản trị để không hỏi UAC mỗi lần dọn.
 khong_hoi_quyen = false
+# Đặt chế độ tiết kiệm cho Start, Tìm kiếm và Widgets của Windows khi Pilune đang ẩn taskbar.
+windows_nam_im = false
 
 [github]
 # Cần có lệnh gh đã đăng nhập.
@@ -597,6 +836,10 @@ bat = true
 # Tên app tính thêm vào thời gian code.
 app = []
 
+[thoi_gian_may]
+# Đếm mỗi app được dùng bao lâu. Chỉ lưu tên app và số giây trên máy này, giữ tám ngày.
+bat = true
+
 [hinh_nen]
 # Thư mục ảnh của nhóm Của tôi. Để trống là thư mục Ảnh của Windows.
 thu_muc = \"\"
@@ -615,6 +858,15 @@ pub fn parse(text: &str) -> Result<Config, String> {
     })?;
     let mut keys = std::collections::HashSet::new();
     cfg.thu.hop.retain(|entry| keys.insert(crate::widget::mail::entry_key(entry)));
+    let t = &cfg.terminal;
+    if !matches!(cfg.start.terminal.as_str(), "windows" | "pilune")
+        || !matches!(t.vo.as_str(), "" | "cmd" | "git-bash" | "wsl")
+        || !(0.15..=0.9).contains(&t.cao) || !(8..=40).contains(&t.co_chu)
+        || t.chu.trim().is_empty() || t.chu.contains(char::is_control)
+        || (t.bat && t.hotkey() == 0)
+    {
+        return Err("Kiểm tra vỏ, phím Win, phông, cỡ chữ (8–40), chiều cao (0.15–0.9) và cách mở terminal.".into());
+    }
     cfg.pill.giay_tin = cfg.pill.giay_tin.clamp(3, 15);
     Ok(cfg)
 }
@@ -711,6 +963,132 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
     Ok(format!("{bom}{doc}"))
 }
 
+/// Kết quả xuất cấu hình sang máy khác (`.pilune`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportReport {
+    /// Nội dung TOML đã bỏ thông tin riêng của máy hiện tại.
+    pub toml: String,
+    /// Danh sách các mục đã bỏ khi xuất để báo rõ cho người dùng.
+    pub stripped: Vec<String>,
+}
+
+impl ExportReport {
+    /// Tóm tắt gọn những gì đã bỏ để hiện ngay trên trang Giới thiệu.
+    pub fn summary(&self) -> String {
+        if self.stripped.is_empty() {
+            "Đã xuất cấu hình. Khoá bí mật nằm trong Credential Manager nên không có trong file xuất.".into()
+        } else {
+            format!(
+                "Đã xuất cấu hình. Đã bỏ: {}. Khoá bí mật trong Credential Manager không được xuất.",
+                self.stripped.join(", ")
+            )
+        }
+    }
+}
+
+/// Chuỗi là đường dẫn tuyệt đối gắn với máy này (ổ đĩa hoặc UNC), không phải AUMID hay `%LOCALAPPDATA%`.
+fn is_machine_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.starts_with("\\\\")
+        || s.starts_with('/')
+        || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+}
+
+/// Lọc bỏ các phần tử là đường dẫn tuyệt đối của máy này trong một mảng TOML. Trả `true` nếu có bỏ bớt.
+fn strip_paths_in_array(doc: &mut toml_edit::DocumentMut, section: &str, key: &str) -> bool {
+    let Some(table) = doc.get_mut(section).and_then(as_table) else { return false };
+    let Some(arr) = table.get_mut(key).and_then(|i| i.as_array_mut()) else { return false };
+    let before = arr.len();
+    arr.retain(|v| v.as_str().is_none_or(|s| !is_machine_path(s)));
+    arr.len() != before
+}
+
+/// Tạo bản TOML mang sang máy khác: bỏ địa chỉ thư, lịch đã nối, thư mục riêng, icon riêng và đường dẫn ổ đĩa.
+pub fn export_portable(text: &str) -> Result<ExportReport, String> {
+    // Kiểm tra bản gốc bằng đúng bộ đọc cấu hình trước khi xuất.
+    parse(text)?;
+    let (bom, src) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    };
+    let mut doc = src.parse::<toml_edit::DocumentMut>().map_err(|err| {
+        let line = err.span().map(|r| line_of(src, r.start)).unwrap_or(1);
+        format!("dòng {line}: {}", err.message())
+    })?;
+    let mut stripped = Vec::new();
+
+    if let Some(t) = doc.get_mut("thu").and_then(as_table)
+        && t.get("hop").and_then(|i| i.as_array()).is_some_and(|a| !a.is_empty())
+    {
+        set_value(t, "hop", str_array(&[]));
+        stripped.push("địa chỉ thư ([thu].hop)".into());
+    }
+
+    if let Some(t) = doc.get_mut("lich").and_then(as_table)
+        && t.get("nguon").and_then(|i| i.as_array()).is_some_and(|a| !a.is_empty())
+    {
+        set_value(t, "nguon", str_array(&[]));
+        stripped.push("lịch đã nối ([lich].nguon)".into());
+    }
+
+    if let Some(t) = doc.get_mut("hinh_nen").and_then(as_table)
+        && t.get("thu_muc").and_then(|i| i.as_str()).is_some_and(|s| !s.trim().is_empty())
+    {
+        set_value(t, "thu_muc", "".into());
+        stripped.push("thư mục hình nền ([hinh_nen].thu_muc)".into());
+    }
+
+    if let Some(t) = doc.get_mut("start").and_then(as_table)
+        && t.get("du_an").and_then(|i| i.as_array()).is_some_and(|a| !a.is_empty())
+    {
+        set_value(t, "du_an", str_array(&[]));
+        stripped.push("thư mục dự án ([start].du_an)".into());
+    }
+
+    if let Some(t) = doc.get_mut("ung_dung").and_then(as_table)
+        && let Some(icons) = t.get_mut("icon").and_then(as_table)
+        && !icons.is_empty()
+    {
+        icons.clear();
+        stripped.push("icon riêng của app ([ung_dung.icon])".into());
+    }
+
+    let mut dropped_app_paths = false;
+    for (sec, key) in [
+        ("ung_dung", "ghim"),
+        ("ung_dung", "thu_tu"),
+        ("ung_dung", "an"),
+        ("start", "ghim"),
+        ("start", "an"),
+    ] {
+        dropped_app_paths |= strip_paths_in_array(&mut doc, sec, key);
+    }
+    if dropped_app_paths {
+        stripped.push("đường dẫn app riêng trên máy này ([ung_dung], [start])".into());
+    }
+
+    if let Some(plugins) = doc.get_mut("plugin").and_then(as_table) {
+        let mut dropped_plugin_paths = false;
+        for (_, item) in plugins.iter_mut() {
+            if let Some(sub) = as_table(item) {
+                for (_, val) in sub.iter_mut() {
+                    if val.as_str().is_some_and(is_machine_path) {
+                        *val = toml_edit::Item::Value("".into());
+                        dropped_plugin_paths = true;
+                    }
+                }
+            }
+        }
+        if dropped_plugin_paths {
+            stripped.push("đường dẫn riêng trong cài đặt plugin ([plugin])".into());
+        }
+    }
+
+    let toml = format!("{bom}{doc}");
+    parse(&toml)?;
+    Ok(ExportReport { toml, stripped })
+}
+
 fn line_of(text: &str, byte_offset: usize) -> usize {
     let end = byte_offset.min(text.len());
     text[..end].bytes().filter(|&b| b == b'\n').count() + 1
@@ -776,6 +1154,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn don_ram_windows_nam_im_defaults_false_and_keeps_old_config_valid() {
+        assert!(!Config::default().don_ram.windows_nam_im);
+        assert!(!parse("[don_ram]\ntu_don = true\n").unwrap().don_ram.windows_nam_im);
+        assert!(!parse(DEFAULT).unwrap().don_ram.windows_nam_im);
+        assert!(DEFAULT.contains("windows_nam_im = false"));
+        let edited = edit(DEFAULT, &Edit::Put("don_ram".into(), "windows_nam_im".into(), Value::Bool(true))).unwrap();
+        assert!(parse(&edited).unwrap().don_ram.windows_nam_im);
+    }
+
+    #[test]
+    fn terminal_defaults_and_choices(){
+        let old=parse("[start]\nphim_win = false").unwrap();
+        assert_eq!(old.start.terminal,"windows");
+        assert_eq!(old.terminal.phim,"win+\x60");
+        assert_eq!(old.terminal.hotkey(),192);
+        assert_eq!(parse(DEFAULT).unwrap().terminal,old.terminal);
+        let c=parse("[terminal]\nvo='cmd'\nphim='win+t'\ncao=0.6\nco_chu=16\n[start]\nterminal='pilune'").unwrap();
+        assert_eq!(c.terminal.hotkey(),84);
+        assert_eq!(c.start.terminal,"pilune");
+        assert!(parse("[terminal]\nvo='cmd /c echo'").is_err());
+        assert!(parse("[terminal]\ncao=nan").is_err());
+        assert!(parse("[terminal]\nla=true").is_err());
+    }
+    #[test]
     fn pill_hom_nay_defaults_true_and_can_be_turned_off() {
         assert!(Config::default().pill.hom_nay);
         assert!(parse("").unwrap().pill.hom_nay);
@@ -794,6 +1196,22 @@ mod tests {
         assert!(DEFAULT.contains("[phim]"));
         let partial = parse("[phim]\nwin_a = false\nam_luong = false\n").unwrap();
         assert!(!partial.phim.win_a && partial.phim.win_b && !partial.phim.am_luong);
+    }
+
+    #[test]
+    fn chup_defaults_and_preserves_old_configs() {
+        let def = Config::default();
+        assert_eq!(def.chup.dung, SnapTool::Pilune);
+        assert!(!def.chup.phim_prtsc);
+        assert!(def.chup.phim.is_empty() && def.chup.thu_muc.is_empty());
+        assert_eq!(parse("").unwrap().chup, def.chup);
+        assert_eq!(parse(DEFAULT).unwrap().chup, def.chup);
+        assert!(DEFAULT.contains("[chup]"));
+        let custom = parse("[chup]\ndung = \"windows\"\nphim_prtsc = true\nphim = \"Ctrl+Shift+S\"\nthu_muc = \"D:\\\\Anh\"\n").unwrap();
+        assert_eq!(custom.chup.dung, SnapTool::Windows);
+        assert!(custom.chup.phim_prtsc);
+        assert_eq!(custom.chup.phim, "Ctrl+Shift+S");
+        assert_eq!(custom.chup.thu_muc, "D:\\Anh");
     }
 
     #[test]
@@ -856,5 +1274,126 @@ mod tests {
         assert!(parse(DEFAULT).unwrap().pill.tai_file);
         assert!(DEFAULT.contains("tai_file = true"));
         assert!(!parse("[pill]\ntai_file = false\n").unwrap().pill.tai_file);
+    }
+
+    #[test]
+    fn giao_dien_defaults_and_old_config_still_parses() {
+        let def = Config::default();
+        assert_eq!(def.giao_dien.co, UiSize::Vua);
+        assert_eq!(def.giao_dien.chu, FontWeight::Thuong);
+        assert_eq!(def.giao_dien.chuyen_dong, MotionFeel::Nay);
+        assert_eq!(def.giao_dien.toc_do, MotionSpeed::Vua);
+        assert_eq!(parse("").unwrap().giao_dien, def.giao_dien);
+        assert_eq!(parse(DEFAULT).unwrap().giao_dien, def.giao_dien);
+        assert!(DEFAULT.contains("[giao_dien]"));
+
+        assert_eq!(UiSize::Nho.factor(), 0.9);
+        assert_eq!(UiSize::Vua.factor(), 1.0);
+        assert_eq!(UiSize::Lon.factor(), 1.12);
+        assert_eq!(UiSize::RatLon.factor(), 1.25);
+
+        assert_eq!(FontWeight::Manh.delta(), -100);
+        assert_eq!(FontWeight::Thuong.delta(), 0);
+        assert_eq!(FontWeight::Dam.delta(), 100);
+
+        assert_eq!(MotionSpeed::Cham.factor(), 1.35);
+        assert_eq!(MotionSpeed::Vua.factor(), 1.0);
+        assert_eq!(MotionSpeed::Nhanh.factor(), 0.72);
+
+        let custom = parse(
+            "[giao_dien]\nco = \"rat_lon\"\nchu = \"dam\"\nchuyen_dong = \"em\"\ntoc_do = \"nhanh\"\nkinh = true\n",
+        )
+        .unwrap();
+        assert_eq!(custom.giao_dien.co, UiSize::RatLon);
+        assert_eq!(custom.giao_dien.chu, FontWeight::Dam);
+        assert_eq!(custom.giao_dien.chuyen_dong, MotionFeel::Em);
+        assert_eq!(custom.giao_dien.toc_do, MotionSpeed::Nhanh);
+        assert!(!def.giao_dien.kinh);
+        assert!(custom.giao_dien.kinh);
+        assert!(DEFAULT.contains("kinh = false"));
+    }
+
+    #[test]
+    fn fullscreen_bar_and_week_start_defaults_and_parse() {
+        let def = Config::default();
+        assert_eq!(def.thanh.toan_man_hinh, FullscreenBar::An);
+        assert_eq!(def.lich.dau_tuan, WeekStart::ThuHai);
+        assert_eq!(parse("").unwrap().thanh.toan_man_hinh, FullscreenBar::An);
+        assert_eq!(parse("").unwrap().lich.dau_tuan, WeekStart::ThuHai);
+        assert_eq!(parse(DEFAULT).unwrap().thanh.toan_man_hinh, FullscreenBar::An);
+        assert_eq!(parse(DEFAULT).unwrap().lich.dau_tuan, WeekStart::ThuHai);
+        assert!(DEFAULT.contains("toan_man_hinh = \"an\""));
+        assert!(DEFAULT.contains("dau_tuan = \"thu_hai\""));
+
+        let cfg = parse("[thanh]\ntoan_man_hinh = \"cham_mep\"\n[lich]\ndau_tuan = \"chu_nhat\"\n").unwrap();
+        assert_eq!(cfg.thanh.toan_man_hinh, FullscreenBar::ChamMep);
+        assert_eq!(cfg.lich.dau_tuan, WeekStart::ChuNhat);
+
+        assert_eq!((0..7).map(|w| WeekStart::ThuHai.offset(w)).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!((0..7).map(|w| WeekStart::ChuNhat.offset(w)).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 0]);
+        assert_eq!(WeekStart::ChuNhat.names()[0], "CN");
+        assert_eq!(WeekStart::ThuHai.names()[0], "T2");
+    }
+
+    #[test]
+    fn export_portable_strips_emails_machine_paths_and_lists_what_was_removed() {
+        let src = r#"
+[giao_dien]
+co = "lon"
+kinh = true
+
+[thu]
+hop = ["an@gmail.com", "bi@congty.vn imap.congty.vn"]
+
+[lich]
+dau_tuan = "chu_nhat"
+nguon = ["Lịch việc"]
+
+[hinh_nen]
+thu_muc = "D:\\Anh\\Nen"
+
+[start]
+du_an = ["E:\\code\\alpha", "C:\\Users\\demo\\work"]
+ghim = ["Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "D:\\Tools\\custom.exe"]
+
+[ung_dung]
+ghim = ["%LOCALAPPDATA%\\programs\\code\\code.exe", "E:\\portable\\tool.exe", "Discord"]
+an = ["C:\\Games\\game.exe"]
+
+[ung_dung.icon]
+"Discord" = "abc123.png"
+"#;
+        let report = export_portable(src).expect("cấu hình hợp lệ phải xuất được");
+        let parsed = parse(&report.toml).expect("file xuất ra phải đọc lại hợp lệ");
+
+        // Cài đặt chung giữ nguyên.
+        assert_eq!(parsed.giao_dien.co, UiSize::Lon);
+        assert!(parsed.giao_dien.kinh);
+        assert_eq!(parsed.lich.dau_tuan, WeekStart::ChuNhat);
+
+        // Địa chỉ thư, lịch đã nối, thư mục riêng, icon riêng và đường dẫn ổ đĩa riêng đều bị bỏ.
+        assert!(parsed.thu.hop.is_empty());
+        assert!(parsed.lich.nguon.is_empty());
+        assert!(parsed.hinh_nen.thu_muc.is_empty());
+        assert!(parsed.start.du_an.is_empty());
+        assert!(parsed.ung_dung.icon.is_empty());
+        assert_eq!(parsed.start.ghim.as_deref(), Some(&["Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".to_string()][..]));
+        assert_eq!(
+            parsed.ung_dung.ghim.as_deref(),
+            Some(&["%LOCALAPPDATA%\\programs\\code\\code.exe".to_string(), "Discord".to_string()][..])
+        );
+        assert!(parsed.ung_dung.an.is_empty());
+
+        // Không còn sót email hay đường dẫn ổ đĩa trong văn bản xuất ra.
+        assert!(!report.toml.contains("gmail.com"));
+        assert!(!report.toml.contains("D:\\Anh\\Nen"));
+        assert!(!report.toml.contains("E:\\code\\alpha"));
+        assert!(!report.toml.contains("abc123.png"));
+
+        // Ghi rõ đã bỏ những gì.
+        assert!(report.stripped.len() >= 5, "phải liệt kê đủ các mục đã bỏ: {:?}", report.stripped);
+        let summary = report.summary();
+        assert!(summary.contains("Credential Manager"), "{summary}");
+        assert!(!summary.contains('—'), "không dùng gạch ngang dài: {summary}");
     }
 }

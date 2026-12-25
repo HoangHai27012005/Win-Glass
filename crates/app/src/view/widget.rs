@@ -8,7 +8,7 @@ use pilune_core::widget::{
     Tone, Track, WidgetId, find,
 };
 use pilune_ui::layout;
-use pilune_ui::node::{Align, Key, Kind, Len, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text};
+use pilune_ui::node::{Align, Gesture, Key, Kind, Len, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text};
 
 use super::cards::{blank, heading, meter, note, switch, title};
 use super::{Cx, digits, ellipsis};
@@ -402,7 +402,7 @@ fn chart(cx: &Cx, c: &Chart) -> Node<Action> {
                 let mut col_node = bar(color, w, H - 16.0, *v);
                 if let Some(action) = c.actions.as_ref().and_then(|list| list.get(i)) {
                     let label = c.labels.get(i).cloned().unwrap_or_else(|| format!("Cột {}", i + 1));
-                    col_node = col_node.radius(6.0).hover(HOVER).button(label, action.clone());
+                    col_node = col_node.radius(6.0).hover(HOVER).button(label, action.clone()).on(Gesture::Enter, action.clone());
                 }
                 col_node
             })
@@ -458,7 +458,7 @@ fn strip(cx: &Cx, cells: &[Cell]) -> Node<Action> {
 }
 
 fn month(cx: &Cx, at: &str, m: &Month) -> Node<Action> {
-    const NAMES: [&str; 7] = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+    let names = cx.app.config.lich.dau_tuan.names();
     let accent = cx.theme().accent;
     let arrow = |name: &'static str, label: &str, a: &Action| {
         row([icon(name, 14.0)]).size(28.0, 28.0).center().radius(14.0).hover(CHIP).button(label, a.clone())
@@ -469,7 +469,7 @@ fn month(cx: &Cx, at: &str, m: &Month) -> Node<Action> {
         arrow("f-chevron-right", "Tháng sau", &m.next),
     ])
     .w(Len::Px(W));
-    let names = row(NAMES.map(|n| row([text(n, 12.0, 500)]).justify(Align::Center).grow())).color(MUTED).pad(0.0, 8.0, 0.0, 4.0);
+    let names = row(names.map(|n| row([text(n, 12.0, 500)]).justify(Align::Center).grow())).color(MUTED).pad(0.0, 8.0, 0.0, 4.0);
     let cell = |d: &Day| {
         let (fg, sub) = match (d.today, d.dim) {
             (true, _) => (BLACK, BLACK.alpha(0.7)),

@@ -143,12 +143,16 @@ impl Hasher {
                 self.u32(p.0.w);
                 self.u32(p.0.h);
             }
+            Fill::Glass(inner) => {
+                self.byte(5);
+                self.fill(inner);
+            }
         }
     }
 
     fn style(&mut self, s: TextStyle) {
         self.f32_q(s.size);
-        self.u32(s.weight);
+        self.u32(crate::text::effective_weight(s.weight));
         self.f32_q(s.spacing);
         self.f32_q(s.line);
         self.u32(s.lines);
@@ -383,6 +387,7 @@ fn hash_node_content<A>(
                         h.byte(0);
                     }
                 }
+                Shape::Terminal(line) => { h.byte(5); h.u64(line.hash()); }
                 Shape::Edge {
                     width,
                     value,
@@ -1964,7 +1969,7 @@ impl LayerSet {
                     v,
                 )
             }
-            Shape::Line { .. } => {
+            Shape::Terminal(_) | Shape::Line { .. } => {
                 let _ = root.Close();
                 return Ok(None);
             }
@@ -2049,24 +2054,58 @@ impl LayerSet {
             let b1 = ((to.y + to.h) * scale).round().max(t1 + 1.0);
 
             if reduced_motion || motion == Motion::Jump {
+                let prev_l = sv.l.target;
+                let prev_t = sv.t.target;
+                let prev_r = sv.r.target;
+                let prev_b = sv.b.target;
+                let vertical_wave = !reduced_motion
+                    && motion == Motion::Jump
+                    && (l1 - prev_l).abs() < 0.5
+                    && (r1 - prev_r).abs() < 0.5
+                    && ((t1 - prev_t).abs() >= 0.5 || (b1 - prev_b).abs() >= 0.5);
+
                 sv.l.snap(l1);
                 sv.t.snap(t1);
                 sv.r.snap(r1);
                 sv.b.snap(b1);
-                sv.props.InsertScalar(h!("L"), l1)?;
-                sv.props.InsertScalar(h!("T"), t1)?;
-                sv.props.InsertScalar(h!("R"), r1)?;
-                sv.props.InsertScalar(h!("B"), b1)?;
-                if motion == Motion::Jump {
-                    sv.shape_visual.SetSize(Vector2 { x: r1 + 1.0, y: b1 + 1.0 })?;
+
+                if vertical_wave {
+                    // Cột sóng nhạc: chuyển chiều cao mượt bằng hoạt ảnh Composition 100 ms, không vẽ lại mặt vẽ.
+                    sv.shape_visual.SetSize(Vector2 {
+                        x: r1.max(prev_r) + 1.0,
+                        y: b1.max(prev_b) + 1.0,
+                    })?;
+                    sv.props.InsertScalar(h!("L"), l1)?;
+                    sv.props.InsertScalar(h!("R"), r1)?;
+                    let anim_t = comp.CreateScalarKeyFrameAnimation()?;
+                    anim_t.SetDuration(ticks_ms(100))?;
+                    anim_t.InsertKeyFrame(1.0, t1)?;
+                    let anim_b = comp.CreateScalarKeyFrameAnimation()?;
+                    anim_b.SetDuration(ticks_ms(100))?;
+                    anim_b.InsertKeyFrame(1.0, b1)?;
+                    sv.props.StartAnimation(h!("T"), &anim_t)?;
+                    sv.props.StartAnimation(h!("B"), &anim_b)?;
+                } else {
+                    sv.props.InsertScalar(h!("L"), l1)?;
+                    sv.props.InsertScalar(h!("T"), t1)?;
+                    sv.props.InsertScalar(h!("R"), r1)?;
+                    sv.props.InsertScalar(h!("B"), b1)?;
+                    if motion == Motion::Jump {
+                        sv.shape_visual.SetSize(Vector2 { x: r1 + 1.0, y: b1 + 1.0 })?;
+                    }
                 }
                 return Ok(());
             }
 
             // Khớp `motion.js`: mép đi trước dùng Slide (0,34 / 0,74), mép đi sau dùng Follow (0,50 / 0,84).
+            // Nếu hai mép trái-phải đi ngược chiều (nở ra hoặc co lại quanh tâm), dùng lò xo Mở/Đóng đều hai bên.
             let dx = to.x - from.x;
+            let dr = (to.x + to.w) - (from.x + from.w);
             let dy = to.y - from.y;
-            let (sl, sr, st, sb) = if dx.abs() > 1.0 {
+            let (sl, sr, st, sb) = if dx * dr < -1.0 {
+                let sp = if to.w > from.w { Spring::Open } else { Spring::Close };
+                (sp, sp, sp, sp)
+            } else if dx.abs() > 1.0 {
                 if dx > 0.0 {
                     (Spring::Follow, Spring::Slide, Spring::Follow, Spring::Follow)
                 } else {
@@ -2655,5 +2694,34 @@ mod tests {
         assert_eq!(roll_changed_indices("14:05", "14:06"), vec![4]);
         assert_eq!(roll_changed_indices("09:59", "10:00"), vec![0, 1, 3, 4]);
         assert_eq!(roll_changed_indices("14:05", "14:05"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn wave_jump_bars_move_without_surface_repaint() {
+        let ink = Ink::new().unwrap();
+        let make = |hs: [f32; 4]| {
+            let bars: Vec<Node<()>> = hs
+                .into_iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    Node::new(Kind::Space)
+                        .size(2.5, h)
+                        .bg(WHITE)
+                        .radius(2.0)
+                        .key(Key::at("wave", i), Motion::Jump)
+                })
+                .collect();
+            row(bars).gap(2.5).h(crate::node::Len::Px(14.0)).align(crate::node::Align::Center)
+        };
+        let t1 = make([3.0, 10.0, 6.0, 12.0]);
+        let t2 = make([11.0, 4.0, 13.0, 5.0]);
+        let l1 = layout(&ink, &t1, 40.0, 14.0);
+        let l2 = layout(&ink, &t2, 40.0, 14.0);
+        let ops = diff(&extract(Key::of("pill"), &t1, &l1), &extract(Key::of("pill"), &t2, &l2));
+        assert_eq!(ops.len(), 4);
+        assert!(
+            ops.iter().all(|op| matches!(op, LayerOp::Move { motion: Motion::Jump, .. })),
+            "đổi chiều cao sóng nhạc chỉ được Move, không vẽ lại mặt vẽ: {ops:?}"
+        );
     }
 }

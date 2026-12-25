@@ -559,7 +559,7 @@ fn find_wt() -> Option<PathBuf> {
     find_in_path("wt", &["exe"])
 }
 
-fn find_powershell() -> Option<PathBuf> {
+pub(crate) fn find_powershell() -> Option<PathBuf> {
     if let Some(pwsh) = find_in_path("pwsh", &["exe"]) {
         return Some(pwsh);
     }

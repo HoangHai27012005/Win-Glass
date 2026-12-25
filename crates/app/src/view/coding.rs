@@ -326,9 +326,9 @@ fn clip_icon(name: &'static str) -> Node<Action> {
 
 pub(super) fn code(cx: &Cx, max_h: f32) -> Node<Action> {
     let week = cx.app.code_week();
-    // "tuần này" tính từ thứ hai (weekday == 0) tới hôm nay.
-    let since_mon = usize::from(cx.app.clock.weekday % 7) + 1;
-    let week_secs: u32 = week[7 - since_mon..].iter().map(|(_, s)| *s).sum();
+    // "tuần này" tính từ ngày đầu tuần (`[lich] dau_tuan`) tới hôm nay.
+    let since_start = usize::from(cx.app.config.lich.dau_tuan.offset(cx.app.clock.weekday)) + 1;
+    let week_secs: u32 = week[7 - since_start..].iter().map(|(_, s)| *s).sum();
     let right = if week_secs >= 3_600 {
         Some(format!("tuần này {} giờ", week_secs / 3_600))
     } else if week_secs > 0 {

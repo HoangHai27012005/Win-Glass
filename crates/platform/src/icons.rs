@@ -570,7 +570,7 @@ fn decode_wic_file(path: &Path, max_px: u32) -> Option<Pic> {
     decode_wic_bytes(&bytes, max_px)
 }
 
-fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
+pub(crate) fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
     let expected = (bmp.w as usize)
         .checked_mul(bmp.h as usize)
         .and_then(|n| n.checked_mul(4))

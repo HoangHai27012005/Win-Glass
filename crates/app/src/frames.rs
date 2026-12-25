@@ -1,7 +1,7 @@
 //! Đặt thanh, pill, bảng, thẻ và menu vào màn hình. Hàm thuần: cùng trạng thái thì ra cùng danh sách khung.
 
 use pilune_core::color::{BLACK, Color};
-use pilune_core::config::{Config, Edge};
+use pilune_core::config::{Config, Edge, Shape};
 use pilune_core::msg::{Action, Card, Menu, Place};
 use pilune_core::settings;
 use pilune_ui::node::{Fill, Key, Len, Motion, Node, row};
@@ -12,16 +12,20 @@ use crate::view::{self, Cluster, Cx};
 const CLEAR: Fill = Fill::Color(BLACK.alpha(0.0));
 const EDGE: f32 = 14.0;
 
-const RESERVED: f32 = 48.0;
-
-/// Chỗ cần giữ trên mỗi màn hình. Số âm là giữ ở mép dưới.
+/// Chỗ cần giữ trên mỗi màn hình. Số âm là giữ ở mép dưới. Dáng Notch dính liền mép nên cửa sổ phóng to nằm sát nó.
 pub fn reserved(c: &Config) -> f32 {
-    if c.thanh.vi_tri == Edge::Duoi { -RESERVED } else { RESERVED }
+    let h = if c.pill.dang == Shape::Notch { 34.0 } else { 48.0 };
+    if c.thanh.vi_tri == Edge::Duoi { -h } else { h }
 }
 
 /// Mọi chỗ đứng được tính như khi thanh ở trên, thanh ở dưới thì lật lại qua giữa màn hình.
 fn at_edge(cx: &Cx, r: RectF) -> RectF {
     if cx.below() { RectF { y: cx.screen_h() - r.y - r.h, ..r } } else { r }
+}
+
+/// Góc bo của khung dính mép màn hình: chỉ bo hai góc phía trong.
+fn against_edge(cx: &Cx, r: f32) -> [f32; 4] {
+    if cx.below() { [r, r, 0.0, 0.0] } else { [0.0, 0.0, r, r] }
 }
 
 fn frame(id: Key, rect: RectF, content: Node<Action>) -> Frame<Action> {
@@ -38,6 +42,28 @@ fn frame(id: Key, rect: RectF, content: Node<Action>) -> Frame<Action> {
         enter: None,
         leave: None,
     }
+}
+
+/// Khi bật kính mờ, đổi nền đặc thành `Fill::Glass` phủ màu tối của theme ở mức 0,62–0,68
+/// để chữ trắng luôn đạt tương phản >= 4,5 kể cả trên nền trắng hoàn toàn phía sau.
+pub fn glass_fill(cx: &Cx, fill: Fill) -> Fill {
+    if !cx.glass() || is_clear(&fill) {
+        return fill;
+    }
+    let t = cx.theme();
+    let tint = match fill {
+        Fill::Down(_) => Fill::Down(vec![(0.0, t.top.alpha(0.68)), (210.0, t.deep.alpha(0.62))]),
+        Fill::Fade(_) => Fill::Fade(vec![(0.0, t.top.alpha(0.66)), (1.0, t.deep.alpha(0.62))]),
+        Fill::Color(_) | Fill::Pic(_) => Fill::Color(t.deep.alpha(0.62)),
+        Fill::Glass(_) => return fill,
+    };
+    Fill::Glass(Box::new(tint))
+}
+
+/// Điểm trượt ra từ mép màn hình khi thanh hiện đè lên app toàn màn hình (`cham_mep`).
+fn off_edge(cx: &Cx, r: RectF) -> Option<RectF> {
+    let peeking = cx.app.fullscreen.get(cx.monitor).copied().unwrap_or(false);
+    peeking.then(|| RectF { y: if cx.below() { cx.screen_h() + 4.0 } else { -r.h - 4.0 }, ..r })
 }
 
 /// Nền và góc bo của nút gốc chuyển sang cho khung, để khung tự co giãn mà không phải vẽ lại.
@@ -82,6 +108,15 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
             let zone = at_edge(cx, RectF { x: left - 60.0, y, w: 46.0, h });
             zones.push(frame(Key::of("left-end"), zone, row([]).size(zone.w, h).sort(settings::LEFT_END, None)));
         }
+        // Khi kéo cụm trạng thái khỏi góc phải, hoặc bên phải trống, đặt mốc góc phải để thả về.
+        let right_edge = (screen_w + pill_w) * 0.5;
+        let need_right_zone = (s.id == settings::STATUS_ID && cx.app.side_of(settings::STATUS_ID).is_some())
+            || !places.iter().any(|p| p.1.x >= right_edge);
+        if need_right_zone {
+            let x = (screen_w - EDGE - 72.0).max(right_edge + 14.0);
+            let zone = at_edge(cx, RectF { x, y, w: (screen_w - EDGE - x).max(46.0), h });
+            zones.push(frame(Key::of("right-end"), zone, row([]).size(zone.w, h).sort(settings::RIGHT_END, None)));
+        }
         if !places.iter().any(|p| p.0 == c) {
             // Đã ra khỏi hàng, hoặc nơi định thả không đủ chỗ: cụm vẫn nằm dưới chuột.
             let w = layout(cx.ink, &view::cluster(cx, c), screen_w, h).rect.w;
@@ -92,8 +127,9 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
     if cx.notch() {
         let mut band = view::notch_bar(cx, screen_w);
         let rect = RectF { x: 0.0, y: 0.0, w: screen_w, h: layout(cx.ink, &band, screen_w, 100.0).rect.h };
+        let rect = at_edge(cx, rect);
         let (fill, _) = lift(&mut band);
-        frames.push(Frame { fill, ..frame(Key::of("notch-band"), rect, band) });
+        frames.push(Frame { fill: glass_fill(cx, fill), ..frame(Key::of("notch-band"), rect, band) });
     }
     let places: Vec<_> = places.into_iter().map(|(c, r)| (c, at_edge(cx, r))).collect();
     for &(c, rect) in &places {
@@ -108,14 +144,17 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
             frame(Key::of("dock"), rect, icons.h(Len::Px(rect.h)).follow(follow))
         });
         let away = carried.is_some_and(|s| s.away && s.id == c.id());
+        let slide = off_edge(cx, rect);
         frames.push(Frame {
-            fill,
+            fill: glass_fill(cx, fill),
             radius: [radius; 4],
             shadow: if cx.notch() { Shadow::None } else { Shadow::Small },
             opacity: if away { 0.5 } else { 1.0 },
+            from: slide,
+            into: slide,
             ..frame(cluster_key(c), rect, content)
         });
-        frames.extend(dock.map(|d| Frame { opacity: if away { 0.5 } else { 1.0 }, ..d }));
+        frames.extend(dock.map(|d| Frame { opacity: if away { 0.5 } else { 1.0 }, from: off_edge(cx, d.rect), into: off_edge(cx, d.rect), ..d }));
     }
     frames.extend(zones);
     (frames, places)
@@ -140,17 +179,18 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
             let rect = at_edge(cx, centered(screen_w, y, (size.w, size.h)));
             let (fill, radius) = lift(&mut body);
             let mut main = frame(Key::of("pill"), rect, body);
+            let slide = off_edge(cx, rect);
+            (main.from, main.into) = (slide, slide);
             if notch {
-                let r = view::NOTCH_RADIUS;
-                (main.fill, main.radius) = (Fill::Color(BLACK), [0.0, 0.0, r, r]);
+                (main.fill, main.radius) = (glass_fill(cx, Fill::Color(BLACK)), against_edge(cx, view::NOTCH_RADIUS));
             } else {
-                (main.fill, main.radius, main.shadow) = (fill, [radius; 4], Shadow::Small);
+                (main.fill, main.radius, main.shadow) = (glass_fill(cx, fill), [radius; 4], Shadow::Small);
             }
             let mut frames = vec![main];
-            if notch {
-                let (left, right) = view::shoulders();
+            if notch && !cx.glass() {
+                let (left, right) = view::shoulders(cx);
                 let s = view::SHOULDER_SZ;
-                let at = |x| RectF { x, y: 0.0, w: s, h: s };
+                let at = |x| at_edge(cx, RectF { x, y: 0.0, w: s, h: s });
                 frames.push(frame(Key::of("shoulder-left"), at(rect.x - s), left));
                 frames.push(frame(Key::of("shoulder-right"), at(rect.x + rect.w), right));
             }
@@ -173,9 +213,9 @@ fn grown(cx: &Cx, mut content: Node<Action>, screen_w: f32, y: f32) -> Frame<Act
     let (_, _) = lift(&mut content);
     let r = view::PANEL_RAD;
     let (fill, radius) = if cx.notch() {
-        (Fill::Color(BLACK), [0.0, 0.0, r, r])
+        (glass_fill(cx, Fill::Color(BLACK)), against_edge(cx, r))
     } else {
-        (Fill::Down(vec![(0.0, cx.theme().top), (210.0, BLACK)]), [r; 4])
+        (glass_fill(cx, Fill::Down(vec![(0.0, cx.theme().top), (210.0, BLACK)])), [r; 4])
     };
     Frame {
         fill,
@@ -263,7 +303,7 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
     Some(Frame {
         enter: previewing.then_some(Action::PreviewEnter),
         leave: previewing.then_some(Action::PreviewLeave),
-        fill,
+        fill: glass_fill(cx, fill),
         radius: [radius; 4],
         shadow: Shadow::Large,
         from: grows.then_some(anchor),
@@ -278,7 +318,7 @@ pub fn switch(cx: &Cx, screen_w: f32) -> Frame<Action> {
     let size = layout(cx.ink, &content, screen_w - 2.0 * EDGE, f32::INFINITY).rect;
     let (fill, radius) = lift(&mut content);
     Frame {
-        fill,
+        fill: glass_fill(cx, fill),
         radius: [radius; 4],
         shadow: Shadow::Large,
         ..frame(Key::of("switch"), at_edge(cx, centered(screen_w, 10.0, (size.w, size.h))), content)
@@ -289,7 +329,7 @@ pub fn switch(cx: &Cx, screen_w: f32) -> Frame<Action> {
 pub fn settings(cx: &Cx, s: &pilune_core::settings::Settings) -> Frame<Action> {
     let mut content = view::settings::settings(cx, s);
     let (fill, _) = lift(&mut content);
-    let (w, h) = view::settings::SIZE;
+    let (w, h) = view::settings::window_size(cx);
     Frame { fill, ..frame(Key::of("settings"), RectF { x: 0.0, y: 0.0, w, h }, content) }
 }
 

@@ -144,6 +144,8 @@ fn make_plugin(id: &str, entries: &[(&str, &str)], state: PluginState) -> Plugin
         hosts: spec.hosts(&cfg),
         command: spec.command_display(),
         fields,
+        login: None,
+        key_page: spec.key_page.clone(),
         help: spec.help.clone(),
         state,
         face,
@@ -230,4 +232,26 @@ fn plugin_setup_and_failed_states_draw_cleanly_with_builtin_icon() {
     look("cum-plugin-npm-setup", &ink, &view::cluster(&cx, Cluster::Widget(intern("npm"))));
     look("the-plugin-npm-setup", &ink, &view::card(&cx, &Card::Widget(intern("npm"))));
     look("the-plugin-coin-loi", &ink, &view::card(&cx, &Card::Widget(intern("coin"))));
+}
+
+#[test]
+fn account_settings() {
+    use pilune_core::settings::{Settings, Tab};
+    use pilune_core::widget::LoginState;
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    for (name, state, key) in [
+        ("chua", LoginState::Ready, false),
+        ("cho", LoginState::Waiting, false),
+        ("xong", LoginState::Connected, false),
+        ("khoa", LoginState::Ready, true),
+    ] {
+        let mut dub = make_plugin("dub", &[], PluginState::Off);
+        dub.login = Some(("khoa".into(), state));
+        app.widgets.plugins = vec![dub];
+        let s = Settings { tab: Tab::Plugins, plugin: Some("dub"), show_key: key, ..Settings::default() };
+        let frame = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        let laid = look(&format!("dub-{name}"), &ink, &frame.content.fill(frame.fill));
+        assert_eq!((laid.rect.w, laid.rect.h), view::settings::SIZE);
+    }
 }

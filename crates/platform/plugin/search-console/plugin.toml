@@ -3,6 +3,7 @@ mo_ta = "Lượt bấm, lượt hiện và câu tìm nhiều nhất 28 ngày"
 nhom = "Trên mạng"
 icon = "i-search-console"
 nhip = 3600
+trang_khoa = "https://console.cloud.google.com/iam-admin/serviceaccounts"
 huong_dan = "https://search.google.com/search-console"
 
 [[o]]

@@ -537,7 +537,8 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
     walk_nodes(&notices_node, &mut |n| {
         if n.key == Some(Key::at("notice", 1)) {
             walk_nodes(n, &mut |sub| {
-                if matches!(sub.kind, Kind::Pic(_) | Kind::Icon(_, _)) {
+                // Dấu nhân của nút đóng thì luôn có.
+                if matches!(&sub.kind, Kind::Pic(_) | Kind::Icon(_, _)) && !matches!(&sub.kind, Kind::Icon(i, _) if i.0 == "f-dismiss") {
                     first_notice_has_pic_or_icon = true;
                 }
             });
@@ -547,6 +548,21 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
         !first_notice_has_pic_or_icon,
         "thông báo có icon None phải để trống ô, không vẽ icon thay thế"
     );
+
+    // Mỗi tin có nút đóng riêng, đầu trang có nút đọc hết và cuối trang có nút xoá hết.
+    let acts = collect_actions(&notices_node);
+    assert!([Action::NoticeClose(1), Action::NoticesRead, Action::NoticesClear].iter().all(|a| acts.contains(a)));
+    let mut app_read = sample_app(&ink);
+    app_read.saved.notices_read = i64::MAX;
+    let read_node = panel(&Cx::new(&app_read, 0, &ink), Page::Notices);
+    assert!(!collect_actions(&read_node).contains(&Action::NoticesRead) && !collect_text(&read_node).contains("mới"));
+    for (name, app) in [("bao-moi", &sample_app(&ink)), ("bao-da-doc", &app_read)] {
+        if let Ok(dir) = std::env::var("RA") {
+            let node = panel(&Cx::new(app, 0, &ink), Page::Notices);
+            let laid = layout(&ink, &node, 438.0, 700.0);
+            save_png(&paint(&ink, &node, &laid, 1.5), &std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+        }
+    }
 
     // 6. Dáng Notch và chuỗi rất dài (300 ký tự, xuống dòng, emoji) không làm bảng vượt 438 px.
     let mut app_long = sample_app(&ink);

@@ -47,13 +47,31 @@ pub struct Spec {
     pub icon: String,
     pub interval: u64,
     pub help: String,
+    pub key_page: Option<String>,
     pub command: Vec<String>,
     pub requests: Vec<RequestSpec>,
     pub fields: Vec<FieldSpec>,
     pub keeps: Vec<KeepSpec>,
     pub google: Option<GoogleSpec>,
+    pub login: Option<Login>,
     bar: BarSpec,
     card: Vec<BlockSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Login {
+    pub may_chu: String,
+    pub quyen: Vec<String>,
+    pub o: String,
+    #[serde(default)]
+    pub tai_nguyen: String,
+}
+
+fn fixed_https(url: &str) -> bool {
+    url.starts_with("https://") && !url.contains(['{', '}', '#', '\\', '"'])
+        && !url.contains(char::is_whitespace) && !url.contains(char::is_control)
+        && split_url_parts(url).is_ok_and(|(_, host, _)| is_valid_host_authority(host))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +114,7 @@ pub struct FieldSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RequestSpec {
+    pub mcp: Option<McpCall>,
     pub name: String,
     pub url: String,
     pub method: String,
@@ -117,7 +136,16 @@ enum HostRule {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpCall {
+    pub url: String,
+    pub tool: String,
+    pub args: Map<String, Value>,
+    pub rest_fallback: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedRequest {
+    pub mcp: Option<McpCall>,
     pub name: String,
     pub method: String,
     pub url: String,
@@ -144,11 +172,13 @@ struct RawSpec {
     icon: String,
     nhip: Option<u64>,
     huong_dan: String,
+    trang_khoa: Option<String>,
     lenh: Vec<String>,
     o: Vec<RawField>,
     hoi: Vec<RawRequest>,
     nho: Vec<RawKeep>,
     google: Option<RawGoogle>,
+    dang_nhap: Option<Login>,
     thanh: BarSpec,
     the: Vec<BlockSpec>,
 }
@@ -182,6 +212,9 @@ struct RawField {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct RawRequest {
+    mcp: Option<String>,
+    cong_cu: String,
+    tham_so: Map<String, Value>,
     ten: String,
     url: String,
     cach: String,
@@ -381,6 +414,15 @@ impl Spec {
             return Err("ô bí mật chỉ dùng được trong dau, than và url".into());
         }
 
+        let login = raw.dang_nhap;
+        if let Some(l) = &login
+            && (!raw.lenh.is_empty() || raw.google.is_some() || !secret_keys.contains(&l.o)
+                || !fixed_https(&l.may_chu) || l.may_chu.contains('?')
+                || (!l.tai_nguyen.is_empty() && !fixed_https(&l.tai_nguyen))
+                || l.quyen.iter().any(|s| s.is_empty() || s.contains(char::is_whitespace) || s.contains(char::is_control)))
+        {
+            return Err("đăng nhập cần ô bí mật và máy chủ HTTPS cố định".into());
+        }
         let google = match raw.google {
             Some(g) => {
                 if !raw.lenh.is_empty() {
@@ -428,13 +470,39 @@ impl Spec {
 
         let mut requests = Vec::with_capacity(raw.hoi.len());
         let mut seen_req = BTreeSet::new();
-        for r in raw.hoi {
+        for mut r in raw.hoi {
+            let mcp = if let Some(url) = r.mcp {
+                // Chỉ các cặp máy chủ và công cụ đã kiểm tra có quyền đọc.
+                if url != "https://datafa.st/api/mcp"
+                    || !matches!(r.cong_cu.as_str(), "datafast_analytics_overview" | "datafast_analytics_timeseries" | "datafast_websites_list")
+                    || r.mang.is_some() || google.is_some()
+                {
+                    return Err("công cụ MCP chưa được phép đọc".into());
+                }
+                let rest_fallback = !r.url.is_empty();
+                if rest_fallback {
+                    if !r.url.starts_with("https://datafa.st/") {
+                        return Err("địa chỉ dự phòng MCP phải cùng máy chủ".into());
+                    }
+                } else {
+                    r.url = url.clone();
+                }
+                if let Some(l) = &login {
+                    r.dau.insert("Authorization".into(), format!("Bearer {{o.{}}}", l.o));
+                }
+                Some(McpCall { url, tool: r.cong_cu, args: r.tham_so, rest_fallback })
+            } else {
+                None
+            };
             let rname = r.ten.trim().to_string();
             // Hai bước trùng tên thì mỗi lần chỉ được chạy một, nên cả hai phải có điều kiện.
             if rname.is_empty() || (!seen_req.insert(rname.clone()) && r.neu.is_none()) {
                 return Err("tên bước hỏi mạng không hợp lệ".into());
             }
             let host_rule = validate_url_template(&r.url, &domain_keys, &secret_keys)?;
+            if login.is_some() && !matches!(&host_rule, HostRule::Fixed { secure: true, .. }) {
+                return Err("chỉ gửi token đăng nhập tới địa chỉ HTTPS cố định".into());
+            }
             if google.is_some() && !matches!(&host_rule, HostRule::Fixed { secure: true, authority }
                 if authority.eq_ignore_ascii_case("searchconsole.googleapis.com")
                     || authority.eq_ignore_ascii_case("analyticsdata.googleapis.com"))
@@ -456,6 +524,7 @@ impl Spec {
                 }
             }
             requests.push(RequestSpec {
+                mcp,
                 name: rname,
                 url: r.url,
                 method,
@@ -470,6 +539,9 @@ impl Spec {
             });
         }
 
+        if raw.trang_khoa.as_deref().is_some_and(|url| !fixed_https(url)) {
+            return Err("trang lấy khoá phải là HTTPS cố định".into());
+        }
         let help = if is_safe_action_url(raw.huong_dan.trim()) {
             raw.huong_dan.trim().to_string()
         } else {
@@ -484,11 +556,13 @@ impl Spec {
             icon: raw.icon.trim().to_string(),
             interval: raw.nhip.unwrap_or(DEFAULT_INTERVAL).max(MIN_INTERVAL),
             help,
+            key_page: raw.trang_khoa,
             command: raw.lenh,
             requests,
             fields,
             keeps,
             google,
+            login,
             bar: raw.thanh,
             card: raw.the,
         })
@@ -519,6 +593,12 @@ impl Spec {
             if !host.is_empty() && !out.iter().any(|h: &String| h.eq_ignore_ascii_case(&host)) {
                 out.push(host);
             }
+        }
+        if let Some(l) = &self.login
+            && let Ok((_, host, _)) = split_url_parts(&l.may_chu)
+            && !out.iter().any(|h| h.eq_ignore_ascii_case(host))
+        {
+            out.push(host.to_owned());
         }
         if self.google.is_some() && !out.iter().any(|h| h.eq_ignore_ascii_case("oauth2.googleapis.com")) {
             out.push("oauth2.googleapis.com".into());
@@ -755,7 +835,23 @@ impl Spec {
         }
         let body = req.body.as_ref().map(|b| render_with(b, root, None, now, |_, v| json_inner(&v)));
 
+        fn expand(v: &mut Value, root: &Value, now: Now) {
+            match v {
+                Value::String(s) => *s = render_template(s, root, None, now),
+                Value::Array(a) => a.iter_mut().for_each(|x| expand(x, root, now)),
+                Value::Object(m) => m.values_mut().for_each(|x| expand(x, root, now)),
+                _ => {}
+            }
+        }
+        let mut mcp = req.mcp.clone();
+        if let Some(call) = &mut mcp {
+            for v in call.args.values_mut() {
+                expand(v, root, now);
+            }
+            call.args.retain(|_, value| value.as_str() != Some(""));
+        }
         Ok(PreparedRequest {
+            mcp,
             name: req.name.clone(),
             method: req.method.clone(),
             url,
@@ -3266,6 +3362,30 @@ nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
         assert_eq!(hist90.sig, 222);
         assert_eq!(hist90.day["theo_doi"].len(), 1);
         assert_eq!(hist90.day["theo_doi"][0].so, 50.0);
+    }
+
+    #[test]
+    fn oauth_requires_fixed_https_and_secret() {
+        let src = r#"
+ten = "Ví dụ"
+[[o]]
+khoa = "k"
+bi_mat = true
+[dang_nhap]
+may_chu = "https://example.org"
+quyen = ["read"]
+o = "k"
+[[hoi]]
+ten = "so"
+url = "https://api.example.org/"
+dau = { Authorization = "Bearer {o.k}" }
+"#;
+        assert!(Spec::parse("demo", src).is_ok());
+        for bad in ["http://localhost", "https://{o.k}", "https://host/?a={o.k}"] {
+            assert!(Spec::parse("demo", &src.replace("https://example.org", bad)).is_err());
+        }
+        assert!(Spec::parse("demo", &src.replace("bi_mat = true", "bi_mat = false")).is_err());
+        assert!(Spec::parse("demo", &src.replace("https://api.example.org/", "http://localhost/")).is_err());
     }
 
     #[test]

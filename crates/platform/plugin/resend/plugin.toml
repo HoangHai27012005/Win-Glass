@@ -3,6 +3,7 @@ mo_ta = "Email vừa gửi và tới nơi hay chưa"
 nhom = "Viết code"
 icon = "i-resend"
 nhip = 300
+trang_khoa = "https://resend.com/api-keys"
 huong_dan = "https://resend.com/api-keys"
 
 [[o]]

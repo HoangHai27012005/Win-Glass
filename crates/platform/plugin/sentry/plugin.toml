@@ -3,6 +3,7 @@ mo_ta = "Lỗi chưa xử lý trong 24 giờ"
 nhom = "Viết code"
 icon = "i-sentry"
 nhip = 300
+trang_khoa = "https://sentry.io/settings/account/api/auth-tokens/"
 huong_dan = "https://docs.sentry.io/account/auth-tokens/"
 
 [[o]]
