@@ -63,6 +63,7 @@ fn stops() -> Vec<Stop> {
         Page::Code,
         Page::Hooks,
         Page::Shelf,
+        Page::Layouts,
     ];
     let cards = [
         Card::Machine(Tab::Cpu),

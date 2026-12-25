@@ -3,10 +3,12 @@
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WHITE};
 use pilune_core::data::{
     Agent, AgentState, Media, MediaKey, Notice, Quota, QuotaKind, QuotaState, QuotaWindow,
-    ShelfItem, Timer, TimerKind, Todo, Tool,
+    Rect, ShelfItem, Timer, TimerKind, Todo, Tool,
 };
 use pilune_core::fmt;
-use pilune_core::msg::{Action, Page, Place};
+use pilune_core::layout::{Cell, Do, Grid, Layout, place};
+use pilune_core::msg::{Action, Card, Page, Place};
+use pilune_core::widget::{self, days, intern, online, time};
 use pilune_ui::node::{
     Align, Fill, Key, Kind, Len, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape,
     space, stack, text,
@@ -39,6 +41,7 @@ pub fn panel(cx: &Cx, page: Page) -> Node<Action> {
         Page::Code => coding::code(cx, max_h),
         Page::Hooks => coding::hooks(cx, max_h),
         Page::Shelf => page_shelf(cx, max_h),
+        Page::Layouts => page_layouts(cx, max_h),
     };
     wrap_panel(cx, page, content, max_h)
 }
@@ -72,6 +75,7 @@ fn page_slug(page: Page) -> &'static str {
         Page::Code => "code",
         Page::Hooks => "hooks",
         Page::Shelf => "shelf",
+        Page::Layouts => "layouts",
     }
 }
 
@@ -175,7 +179,15 @@ fn page_home(cx: &Cx, max_h: f32) -> Node<Action> {
     if let Some(media) = &cx.app.media {
         body_items.push(home_media(cx, media));
     }
+    if !cx.app.config.thoi_tiet.noi.trim().is_empty() {
+        body_items.push(home_weather(cx));
+        body_items.push(Node::new(Kind::Space).size(1.0, 10.0));
+    }
     body_items.push(home_grid(cx));
+    if cx.app.config.pill.hom_nay {
+        body_items.push(Node::new(Kind::Space).size(1.0, 10.0));
+        body_items.push(home_today(cx));
+    }
 
     let body = col(body_items)
         .pad(18.0, 0.0, 18.0, 14.0)
@@ -184,6 +196,225 @@ fn page_home(cx: &Cx, max_h: f32) -> Node<Action> {
         .key(Key::at("panel-scroll", "home"), Motion::Slide);
 
     col([header, body]).w(Len::Px(PANEL_W))
+}
+
+fn home_weather(cx: &Cx) -> Node<Action> {
+    let open = Action::Open(Place::Card(Card::Widget(intern("thoi_tiet"))));
+    let Some(w) = online::home_weather(cx.app) else {
+        let city = cx.app.config.thoi_tiet.noi.trim();
+        let sub = if cx.app.widgets.online.weather_err.is_some() {
+            "Không đọc được thời tiết"
+        } else {
+            "Đang đọc thời tiết…"
+        };
+        let info = col([
+            ellipsis(city, 16.0, 600).color(WHITE),
+            ellipsis(sub, 13.0, 500).color(MUTED),
+        ])
+        .gap(2.0)
+        .grow();
+        return row([icon("k-w-partly-cloudy-day", 36.0), info])
+            .gap(12.0)
+            .pad(14.0, 12.0, 14.0, 12.0)
+            .bg(TILE)
+            .hover(WHITE.alpha(0.13))
+            .radius(17.0)
+            .button("Thời tiết", open);
+    };
+
+    let temp_style = TextStyle { size: 26.0, weight: 700, spacing: -0.26, line: 1.15, lines: 1 };
+    let info = col([
+        Node::new(Kind::Text(w.temp, temp_style)).color(WHITE),
+        ellipsis(w.condition, 13.0, 500).color(WHITE.alpha(0.85)),
+        ellipsis(&w.city, 12.0, 500).color(MUTED),
+    ])
+    .gap(1.0)
+    .grow();
+    let left = row([icon(w.icon, 42.0), info]).gap(12.0).grow();
+
+    let hours: Vec<Node<Action>> = w
+        .next_hours
+        .iter()
+        .map(|(h, ic, temp)| {
+            col([
+                text(h, 12.0, 500).color(MUTED),
+                icon(ic, 20.0),
+                text(temp, 13.0, 600).color(WHITE),
+            ])
+            .align(Align::Center)
+            .gap(4.0)
+            .w(Len::Px(34.0))
+        })
+        .collect();
+    let right = row(hours).gap(4.0);
+
+    row([left, right])
+        .gap(10.0)
+        .pad(14.0, 12.0, 14.0, 12.0)
+        .bg(TILE)
+        .hover(WHITE.alpha(0.13))
+        .radius(17.0)
+        .button("Thời tiết", open)
+}
+
+fn make_home_add(s: String) -> Action {
+    Action::Widget(widget::Do::Time(time::Do::HomeAdd(s)))
+}
+
+fn home_today(cx: &Cx) -> Node<Action> {
+    const NAMES: [&str; 7] = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+    let accent = cx.theme().accent;
+    let c = &cx.app.clock;
+    let open_cal = Action::Open(Place::Card(Card::Widget(intern("lich"))));
+
+    let expand = row([icon("f-arrow-maximize", 14.0).color(MUTED)])
+        .size(28.0, 28.0)
+        .center()
+        .radius(8.0)
+        .hover(WHITE.alpha(0.12))
+        .button("Mở thẻ Lịch", open_cal.clone());
+
+    let head = row([
+        icon("k-calendar", 15.0),
+        text("Hôm nay", 14.0, 600).color(MUTED),
+        space(),
+        expand,
+    ])
+    .gap(7.0)
+    .h(Len::Px(28.0));
+
+    let mut kids = vec![head];
+
+    if c.year > 0 && c.month > 0 && c.day > 0 {
+        let today_dn = time::day_number(c.year, c.month, c.day);
+        let (monday_dn, picked) = days::home_week_picked(cx.app);
+        let events = days::merged_events(cx.app);
+        let mut day_cols = Vec::with_capacity(7);
+        for i in 0..7i64 {
+            let dn = monday_dn + i;
+            let (y, m, d) = time::date_of(dn);
+            let is_today = dn == today_dn;
+            let is_picked = (y, m, d) == picked;
+            let n_dots = events.iter().filter(|e| days::event_on_day(e, dn)).take(3).count();
+
+            let wd = text(NAMES[i as usize], 12.0, if is_today || is_picked { 600 } else { 500 })
+                .color(if is_today || is_picked { WHITE } else { MUTED });
+
+            let circle = if is_today {
+                row([text(d.to_string(), 14.0, 700).color(BLACK)])
+                    .size(30.0, 30.0)
+                    .center()
+                    .bg(accent)
+                    .radius(15.0)
+            } else if is_picked {
+                row([text(d.to_string(), 14.0, 600).color(WHITE)])
+                    .size(30.0, 30.0)
+                    .center()
+                    .bg(WHITE.alpha(0.18))
+                    .radius(15.0)
+            } else {
+                row([text(d.to_string(), 14.0, 600).color(WHITE)]).size(30.0, 30.0).center()
+            };
+
+            let dots = if n_dots > 0 {
+                let dot_color = if is_today || is_picked { accent } else { WHITE.alpha(0.55) };
+                let list: Vec<Node<Action>> = (0..n_dots)
+                    .map(|_| Node::new(Kind::Space).size(4.0, 4.0).bg(dot_color).radius(2.0))
+                    .collect();
+                row(list).gap(3.0).h(Len::Px(5.0)).center()
+            } else {
+                Node::new(Kind::Space).size(4.0, 5.0)
+            };
+
+            day_cols.push(
+                col([wd, circle, dots])
+                    .align(Align::Center)
+                    .gap(4.0)
+                    .pad(0.0, 4.0, 0.0, 4.0)
+                    .radius(12.0)
+                    .hover(WHITE.alpha(0.08))
+                    .grow()
+                    .button(
+                        format!("{}, {d}/{m}", NAMES[i as usize]),
+                        Action::Widget(widget::Do::Time(time::Do::HomePickDay(y, m, d))),
+                    ),
+            );
+        }
+        kids.push(row(day_cols).gap(2.0));
+
+        let picked_dn = time::day_number(picked.0, picked.1, picked.2);
+        let list = days::events_on_day(&events, picked_dn);
+        if list.is_empty() {
+            kids.push(row([text("Không có sự kiện", 13.0, 500).color(MUTED)]).pad(4.0, 0.0, 4.0, 0.0));
+        } else {
+            let mut rows_ev = Vec::with_capacity(list.len().min(3));
+            for ev in list.iter().take(3) {
+                let time_str = if ev.all_day {
+                    "Cả ngày".to_string()
+                } else {
+                    format!("{:02}:{:02}", ev.start_hm.0, ev.start_hm.1)
+                };
+                let mut ev_kids = vec![
+                    ellipsis(time_str, 13.0, 500).color(MUTED).w(Len::Px(54.0)),
+                    ellipsis(&ev.title, 14.0, 600).color(WHITE).grow(),
+                ];
+                if let Some(id) = ev.own_id {
+                    ev_kids.push(
+                        row([icon("f-dismiss", 12.0).color(MUTED)])
+                            .size(28.0, 28.0)
+                            .radius(8.0)
+                            .hover(WHITE.alpha(0.14))
+                            .center()
+                            .button(
+                                format!("Xoá {}", ev.title),
+                                Action::Widget(widget::Do::Time(time::Do::EventRemove(id))),
+                            ),
+                    );
+                }
+                rows_ev.push(
+                    row(ev_kids)
+                        .h(Len::Px(38.0))
+                        .pad(12.0, 0.0, 8.0, 0.0)
+                        .gap(8.0)
+                        .bg(WHITE.alpha(0.06))
+                        .radius(11.0),
+                );
+            }
+            kids.push(col(rows_ev).gap(6.0));
+            if list.len() > 3 {
+                let extra = list.len() - 3;
+                kids.push(
+                    row([text(format!("còn {extra} nữa"), 13.0, 500).color(MUTED)])
+                        .h(Len::Px(28.0))
+                        .pad(4.0, 0.0, 8.0, 0.0)
+                        .radius(8.0)
+                        .hover(WHITE.alpha(0.08))
+                        .button("Xem thêm trong Lịch", open_cal),
+                );
+            }
+        }
+    }
+
+    let field = Node::new(Kind::Input {
+        hint: "Thêm: khám răng 15h, hoặc một việc".into(),
+        style: TextStyle::new(14.0, 500),
+        make: make_home_add,
+        live: None,
+        secret: false,
+    })
+    .color(MUTED)
+    .grow()
+    .h(Len::Px(36.0))
+    .pad(12.0, 0.0, 12.0, 0.0)
+    .align(Align::Center)
+    .key(Key::of("home-today-input"), Motion::Slide);
+    kids.push(row([field]).h(Len::Px(36.0)).bg(WHITE.alpha(0.07)).radius(11.0));
+
+    col(kids)
+        .gap(10.0)
+        .pad(14.0, 10.0, 14.0, 14.0)
+        .bg(TILE)
+        .radius(17.0)
 }
 
 fn home_header(cx: &Cx) -> Node<Action> {
@@ -337,6 +568,9 @@ fn home_grid(cx: &Cx) -> Node<Action> {
             rows.push(row([tile_timer_idle().grow(), tile_focus_idle().grow()]).gap(10.0));
         }
         rows.push(row([tile_todos(cx).grow(), tile_notices(cx).grow()]).gap(10.0));
+        if has_layouts(cx) {
+            rows.push(tile_layouts(cx));
+        }
         return col(rows).gap(10.0);
     }
 
@@ -378,6 +612,9 @@ fn home_grid(cx: &Cx) -> Node<Action> {
     }
     if has_shelf {
         push_half(&mut rows, &mut pending, tile_shelf(cx));
+    }
+    if has_layouts(cx) {
+        push_half(&mut rows, &mut pending, tile_layouts(cx));
     }
     if has_code {
         push_half(&mut rows, &mut pending, coding::tile_code(cx));
@@ -1124,6 +1361,104 @@ fn notice_row(n: &Notice, now: i64) -> Node<Action> {
 }
 
 // ---- Ô và trang Kệ file ----
+
+/// Có gì để xếp hoặc đã lưu gì rồi thì mới hiện ô này.
+fn has_layouts(cx: &Cx) -> bool {
+    !cx.app.saved.layouts.is_empty() || cx.app.windows_on(cx.monitor) >= 2
+}
+
+fn tile_layouts(cx: &Cx) -> Node<Action> {
+    let saved = &cx.app.saved.layouts;
+    let val = match saved.last() {
+        Some(l) => ellipsis(&l.name, 16.0, 600).color(WHITE).grow(),
+        None => ellipsis("Xếp cửa sổ", 16.0, 500).color(MUTED).grow(),
+    };
+    tile_frame(
+        "f-layout-column-two-split-right",
+        "Bố cục",
+        (saved.len() > 1).then(|| saved.len().to_string()),
+        row([val]).h(Len::Px(20.0)),
+        "Bố cục cửa sổ",
+        Action::Open(Place::Panel(Page::Layouts)),
+    )
+}
+
+fn page_layouts(cx: &Cx, max_h: f32) -> Node<Action> {
+    let undo = cx.app.layout.undo.then(|| {
+        row([text("Hoàn tác", 14.0, 500).color(WHITE)])
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .center()
+            .radius(9.0)
+            .bg(WHITE.alpha(0.12))
+            .hover(WHITE.alpha(0.18))
+            .button("Đưa cửa sổ về chỗ cũ", Action::Layout(Do::Undo))
+    });
+    let ready = cx.app.windows_on(cx.monitor) > 0;
+    let grids = Grid::ALL.map(|g| {
+        let tile = col([mini(g), ellipsis(g.name(), 12.0, 500).color(MUTED)])
+            .grow()
+            .h(Len::Px(86.0))
+            .gap(9.0)
+            .center()
+            .align(Align::Center)
+            .bg(TILE)
+            .radius(14.0);
+        if ready { tile.hover(WHITE.alpha(0.13)).button(g.name(), Action::Layout(Do::Grid(g))) } else { tile.opacity(0.45) }
+    });
+
+    let mut items = vec![row(grids).gap(8.0), Node::new(Kind::Space).size(1.0, 14.0)];
+    items.extend(cx.app.saved.layouts.iter().map(|l| layout_row(cx, l)));
+    items.push(Node::new(Kind::Space).size(1.0, 10.0));
+    items.push(input_bar("f-add", "Đặt tên để nhớ chỗ các cửa sổ lúc này", |s| Action::Layout(Do::Save(s))));
+    sub_page("layouts", sub_header_with("Bố cục cửa sổ", undo), items, 2.0, max_h)
+}
+
+/// Hình nhỏ của một kiểu xếp, tỉ lệ 16:10.
+fn mini(grid: Grid) -> Node<Action> {
+    const W: f32 = 54.0;
+    const H: f32 = 34.0;
+    let pane = |c: &Cell| {
+        let r = place(*c, Rect { x: 0, y: 0, w: W as i32 + 4, h: H as i32 + 4 }, 2);
+        row([Node::new(Kind::Space).size(r.w as f32, r.h as f32).bg(WHITE.alpha(if c[0] + c[1] == 0.0 { 0.85 } else { 0.35 })).radius(3.0)])
+            .size(W, H)
+            .pad(r.x as f32 - 2.0, r.y as f32 - 2.0, 0.0, 0.0)
+            .align(Align::Start)
+    };
+    stack(grid.cells().iter().map(pane).collect::<Vec<_>>()).size(W, H)
+}
+
+fn layout_row(cx: &Cx, l: &Layout) -> Node<Action> {
+    let mut icons: Vec<Node<Action>> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for seat in &l.seats {
+        if seen.contains(&seat.app.as_str()) || seen.len() == 6 {
+            continue;
+        }
+        seen.push(&seat.app);
+        let id = cx.app.seat_app(seat);
+        let entry = cx.app.apps.iter().find(|a| Some(a.id.as_str()) == id);
+        icons.extend(entry.and_then(|a| a.icon.as_ref()).map(|p| pic(p, 20.0, 20.0)));
+    }
+    let main = row([ellipsis(&l.name, 14.0, 600).color(WHITE).grow(), row(icons).gap(5.0)])
+        .h(Len::Px(44.0))
+        .gap(12.0)
+        .grow()
+        .button(&l.name, Action::Layout(Do::Use(l.id)));
+    let del = row([icon("f-dismiss", 14.0).color(MUTED)])
+        .size(28.0, 28.0)
+        .radius(8.0)
+        .hover(WHITE.alpha(0.14))
+        .center()
+        .button("Bỏ bố cục", Action::Layout(Do::Remove(l.id)));
+    row([main, del])
+        .h(Len::Px(44.0))
+        .pad(12.0, 0.0, 8.0, 0.0)
+        .gap(8.0)
+        .radius(14.0)
+        .hover(TILE)
+        .key(Key::at("layout", l.id), Motion::Slide)
+}
 
 fn tile_shelf(cx: &Cx) -> Node<Action> {
     let items = &cx.app.shelf;

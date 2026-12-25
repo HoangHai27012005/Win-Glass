@@ -14,6 +14,8 @@ use crate::msg::{Action, Card, Effect, Place};
 const BREAK_RESET_MS: u64 = 5 * 60 * 1_000;
 const BREAK_PILL_MS: Ms = 10_000;
 const BREAK_SAY: &str = "Đứng dậy một chút";
+/// Sự kiện của Pilune quá 60 ngày thì tự bỏ.
+pub(crate) const EVENT_KEEP_DAYS: i64 = 60;
 
 pub mod zones {
     /// Một thành phố lớn kèm mã múi giờ Windows (`TimeZoneKeyName`).
@@ -134,6 +136,8 @@ pub struct State {
     pub(crate) cal_view: Option<(i32, u8)>,
     /// Ngày đang chọn trong thẻ Lịch (`None` là hôm nay).
     pub(crate) cal_picked: Option<(i32, u8, u8)>,
+    /// Ngày đang chọn trong thẻ Hôm nay của bảng chính (`None` là hôm nay).
+    pub(crate) home_picked: Option<(i32, u8, u8)>,
     /// Mốc `Ms` lúc bấm bắt đầu bấm giờ trong phiên hiện tại, để hiện mượt phần thập phân.
     stopwatch_at: Option<Ms>,
     /// Mốc bắt đầu tính chu kỳ nghỉ mắt hiện tại.
@@ -172,6 +176,25 @@ pub struct Countdown {
     pub lunar: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedEvent {
+    pub id: u32,
+    pub title: String,
+    /// Ngày dân sự theo day_number và số phút từ nửa đêm tại máy.
+    pub day: i32,
+    pub minute: u16,
+    /// Độ dài tính bằng phút (0 khi `all_day`).
+    pub minutes: u32,
+    #[serde(default)]
+    pub all_day: bool,
+}
+
+impl SavedEvent {
+    pub(super) fn start_unix(&self, offset_secs: i64) -> Unix {
+        i64::from(self.day) * 86_400 + i64::from(self.minute) * 60 - offset_secs
+    }
+}
+
 fn default_break_every() -> u16 {
     50
 }
@@ -185,11 +208,19 @@ pub struct Kept {
     /// Chu kỳ nghỉ mắt (25, 50, 90 phút; 0 là tắt).
     #[serde(default = "default_break_every")]
     pub break_every: u16,
+    /// Sự kiện do người dùng tự thêm trong Pilune.
+    #[serde(default)]
+    pub events: Vec<SavedEvent>,
 }
 
 impl Default for Kept {
     fn default() -> Self {
-        Self { stopwatch: StopwatchKept::default(), countdowns: Vec::new(), break_every: default_break_every() }
+        Self {
+            stopwatch: StopwatchKept::default(),
+            countdowns: Vec::new(),
+            break_every: default_break_every(),
+            events: Vec::new(),
+        }
     }
 }
 
@@ -209,6 +240,9 @@ pub enum Data {
 pub enum Do {
     MonthMove(i8),
     PickDay(i32, u8, u8),
+    HomePickDay(i32, u8, u8),
+    HomeAdd(String),
+    EventRemove(u32),
     StopwatchStart,
     StopwatchStop,
     StopwatchLap,
@@ -273,6 +307,28 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
                 app.widgets.time.cal_view = Some((y, m));
             }
             app.widgets.time.cal_picked = Some((y, m, d));
+        }
+        Do::HomePickDay(y, m, d) => {
+            app.widgets.time.home_picked = Some((y, m, d));
+        }
+        Do::HomeAdd(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let (_, picked) = super::days::home_week_picked(app);
+            if let Some(w) = crate::when::parse_for_day(trimmed, &app.clock, picked) {
+                add_event(app, w, fx);
+            } else {
+                app.add_todo(trimmed, fx);
+            }
+        }
+        Do::EventRemove(id) => {
+            let before = app.saved.widgets.time.events.len();
+            app.saved.widgets.time.events.retain(|e| e.id != id);
+            if app.saved.widgets.time.events.len() != before {
+                fx.push(Effect::Save(Box::new(app.saved.clone())));
+            }
         }
         Do::StopwatchStart => {
             if app.saved.widgets.time.stopwatch.started_unix.is_none() {
@@ -344,6 +400,58 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
     }
 }
 
+/// Thêm một sự kiện của Pilune, tự dọn sự kiện đã qua 60 ngày và lưu lại.
+pub(crate) fn add_event(app: &mut App, w: crate::when::When, fx: &mut Vec<Effect>) -> bool {
+    let local = w.start + crate::when::clock_offset_secs(&app.clock);
+    let day = local.div_euclid(86_400);
+    if day < day_number(app.clock.year, app.clock.month, app.clock.day) - EVENT_KEEP_DAYS {
+        return false;
+    }
+    let next_id = app
+        .saved
+        .widgets
+        .time
+        .events
+        .iter()
+        .map(|e| e.id)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    app.saved.widgets.time.events.push(SavedEvent {
+        id: next_id,
+        title: w.title,
+        day: day as i32,
+        minute: (local.rem_euclid(86_400) / 60) as u16,
+        minutes: w.minutes,
+        all_day: w.all_day,
+    });
+    retain_recent_events(app);
+    fx.push(Effect::Save(Box::new(app.saved.clone())));
+    true
+}
+
+/// Dọn sự kiện của Pilune đã kết thúc quá 60 ngày. Chỉ lưu khi có sự kiện bị bỏ.
+pub(crate) fn prune_events(app: &mut App, fx: &mut Vec<Effect>) {
+    if retain_recent_events(app) {
+        fx.push(Effect::Save(Box::new(app.saved.clone())));
+    }
+}
+
+fn retain_recent_events(app: &mut App) -> bool {
+    let c = &app.clock;
+    if c.unix <= 0 || c.year == 0 || c.month == 0 || c.day == 0 {
+        return false;
+    }
+    let cutoff = day_number(c.year, c.month, c.day) - EVENT_KEEP_DAYS;
+    let events = &mut app.saved.widgets.time.events;
+    let before = events.len();
+    events.retain(|e| {
+        let last_minute = i64::from(e.minute) + i64::from(e.minutes.saturating_sub(1));
+        i64::from(e.day) + last_minute / 1440 >= cutoff
+    });
+    events.len() != before
+}
+
 pub(crate) fn tick(app: &mut App, now: Ms, _fx: &mut Vec<Effect>) {
     if app.away {
         app.widgets.time.away_since.get_or_insert(now);
@@ -389,19 +497,25 @@ pub(crate) fn wake(app: &App, now: Ms) -> Option<Ms> {
         consider(since.saturating_add(u64::from(every) * 60_000));
     }
 
-    // Thức dậy đúng lúc sự kiện sắp bắt đầu rời khỏi cửa sổ nhắc 30 phút (hoặc bước vào cửa sổ).
-    if (app.side_of("lich").is_some() || !app.config.lich.nguon.is_empty()) && app.clock.unix > 0 {
+    // Thức dậy đúng lúc sự kiện sắp bắt đầu vào hoặc rời cửa sổ nhắc 30 phút (cả khi chưa nối lịch và không đặt cụm Lịch).
+    if app.clock.unix > 0 {
         let now_u = app.unix();
-        for ev in &app.widgets.time.events {
-            if ev.all_day || ev.start_unix <= now_u {
-                continue;
+        let mut consider_ev = |start_unix: Unix, all_day: bool| {
+            if all_day || start_unix <= now_u {
+                return;
             }
-            let target_u = if ev.start_unix - now_u > 30 * 60 { ev.start_unix - 30 * 60 } else { ev.start_unix };
+            let target_u = if start_unix - now_u > 30 * 60 { start_unix - 30 * 60 } else { start_unix };
             if target_u > now_u {
                 let delta_ms = ((target_u - app.clock.unix) as u64).saturating_mul(1_000);
                 consider(app.clock_at.saturating_add(delta_ms));
-                break;
             }
+        };
+        for ev in &app.widgets.time.events {
+            consider_ev(ev.start_unix, ev.all_day);
+        }
+        let offset = i64::from(local_utc_offset(app)) * 60;
+        for ev in &app.saved.widgets.time.events {
+            consider_ev(ev.start_unix(offset), ev.all_day);
         }
     }
 
@@ -787,7 +901,7 @@ fn diff_label(diff_min: i32) -> String {
     }
 }
 
-fn local_utc_offset(app: &App) -> i16 {
+pub(crate) fn local_utc_offset(app: &App) -> i16 {
     if let Some(off) = app.widgets.time.local_offset {
         return off;
     }
@@ -1046,5 +1160,99 @@ mod tests {
         assert!(lines[0].sub.contains("Hôm qua") && lines[0].sub.contains("chậm hơn 15 giờ"), "sf: {}", lines[0].sub);
         assert!(lines[1].sub.contains("Hôm nay") && lines[1].sub.contains("chậm hơn 7 giờ"), "lon: {}", lines[1].sub);
         assert!(lines[2].sub.contains("Hôm nay") && lines[2].sub.contains("nhanh hơn 2 giờ"), "tok: {}", lines[2].sub);
+    }
+
+    #[test]
+    fn kept_deserializes_old_json_without_events_and_prunes_past_60_days() {
+        use crate::msg::{Action, Event, Msg};
+        use crate::widget::Do as WDo;
+
+        // File state cũ chưa có trường `events`.
+        let old_json = r#"{"stopwatch":{"elapsed_ms":0,"started_unix":null,"laps":[]},"countdowns":[],"break_every":50}"#;
+        let kept: Kept = serde_json::from_str(old_json).expect("file cũ không có events vẫn phải đọc được");
+        assert!(kept.events.is_empty());
+
+        let mut app = base_app();
+        // Thêm sự kiện đã qua 61 ngày và một sự kiện còn trong 60 ngày.
+        app.saved.widgets.time.events.push(SavedEvent {
+            id: 1,
+            title: "Cũ quá hạn".into(),
+            day: day_number(2026, 12, 25) as i32 - 61,
+            minute: 14 * 60 + 5,
+            minutes: 60,
+            all_day: false,
+        });
+        app.saved.widgets.time.events.push(SavedEvent {
+            id: 2,
+            title: "Còn giữ".into(),
+            day: day_number(2026, 12, 25) as i32 - 10,
+            minute: 14 * 60 + 5,
+            minutes: 60,
+            all_day: false,
+        });
+        // Khi đồng hồ tới, sự kiện cũ quá 60 ngày bị tự bỏ.
+        app.on(1_000, Msg::Event(Event::Clock(app.clock)));
+        assert_eq!(app.saved.widgets.time.events.len(), 1);
+        assert_eq!(app.saved.widgets.time.events[0].id, 2);
+
+        // Chọn ngày thứ 7 (26/12/2026) trong thẻ Hôm nay rồi gõ có giờ -> thêm sự kiện ngày 26/12; không có giờ -> thêm việc.
+        app.on(2_000, Msg::Do(0, Action::Widget(WDo::Time(Do::HomePickDay(2026, 12, 26)))));
+        app.on(3_000, Msg::Do(0, Action::Widget(WDo::Time(Do::HomeAdd("khám răng 15h".into())))));
+        assert_eq!(app.saved.widgets.time.events.len(), 2);
+        let added = &app.saved.widgets.time.events[1];
+        assert_eq!(added.title, "khám răng");
+        assert_eq!(added.start_unix(7 * 3600), day_number(2026, 12, 26) * 86_400 + 15 * 3_600 - 7 * 3_600);
+        let remove_id = added.id;
+
+        app.on(4_000, Msg::Do(0, Action::Widget(WDo::Time(Do::HomeAdd("mua sữa".into())))));
+        assert_eq!(app.saved.todos.len(), 1);
+        assert_eq!(app.saved.todos[0].text, "mua sữa");
+
+        // Xoá sự kiện vừa thêm.
+        app.on(5_000, Msg::Do(0, Action::Widget(WDo::Time(Do::EventRemove(remove_id)))));
+        assert_eq!(app.saved.widgets.time.events.len(), 1);
+
+        // Sự kiện của Pilune sắp bắt đầu sau 40 phút vẫn hẹn wake lúc còn 30 phút dù không nối lịch và không đặt cụm Lịch.
+        let soon_start = app.clock.unix + 40 * 60;
+        app.saved.widgets.time.events.push(SavedEvent {
+            id: 9,
+            title: "Họp nhanh".into(),
+            day: day_number(2026, 12, 25) as i32,
+            minute: 14 * 60 + 45,
+            minutes: 30,
+            all_day: false,
+        });
+        let w = wake(&app, 5_000).expect("phải hẹn wake cho sự kiện Pilune");
+        assert_eq!(w, app.clock_at + ((soon_start - 30 * 60 - app.clock.unix) as u64) * 1_000);
+    }
+
+    #[test]
+    fn cutoff_keeps_all_of_the_sixtieth_day() {
+        let mut app = base_app();
+        let mut fx = vec![];
+        let mut w = crate::when::parse("họp 26/10/2026 1h", &app.clock).unwrap();
+        assert!(add_event(&mut app, w.clone(), &mut fx));
+        assert_eq!(app.saved.widgets.time.events.len(), 1);
+        fx.clear();
+        w.start -= 86_400;
+        assert!(!add_event(&mut app, w, &mut fx));
+        assert!(fx.is_empty());
+    }
+
+    #[test]
+    fn dst_wake_uses_current_offset() {
+        let mut app = base_app();
+        app.clock.unix += 12 * 3600;
+        let w = crate::when::parse("họp 9h ngày 14/3/2027", &app.clock).unwrap();
+        assert!(add_event(&mut app, w, &mut vec![]));
+        let day = day_number(2027, 3, 14);
+        app.clock = crate::data::Clock {
+            unix: day * 86_400 + 12 * 3600,
+            year: 2027, month: 3, day: 14, weekday: 6, hour: 8, minute: 0,
+        };
+        assert_eq!(wake(&app, 0), Some(30 * 60 * 1000));
+        app.clock.minute = 30;
+        app.clock.unix += 1800;
+        assert_eq!(super::super::days::pill_event(&app).unwrap().starts_at, day * 86_400 + 13 * 3600);
     }
 }

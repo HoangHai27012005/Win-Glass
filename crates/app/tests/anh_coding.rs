@@ -17,7 +17,10 @@ use pilune_ui::{Diff, Ink, Laid, RectF, compare_with, layout, paint, sample_pic}
 const PANEL_TOL: Diff = Diff { mean: 6.0, edge: 1.0 };
 
 fn coding_app(ink: &Ink) -> App {
-    sample::coding(&|name| sample_pic(ink, name))
+    let mut app = sample::coding(&|name| sample_pic(ink, name));
+    // Mockup vẽ trước khi có ô Bố cục, ô đó chỉ hiện khi đang mở nhiều cửa sổ.
+    app.apps.iter_mut().flat_map(|a| &mut a.windows).for_each(|w| w.minimized = true);
+    app
 }
 
 fn render_panel(ink: &Ink, app: &App, page: Page) -> (Node<Action>, Laid, Bitmap) {
@@ -120,7 +123,10 @@ fn mockup_bang3_pages_match() {
     let ink = Ink::new().unwrap();
     let app = coding_app(&ink);
 
-    check_panel(&ink, &app, Page::Home, "bang3-nha", PANEL_TOL);
+    // Ảnh mẫu Đợt 3 chưa có thẻ Hôm nay: tắt `hom_nay` riêng khi đối chiếu ảnh mẫu cũ.
+    let mut app_home = coding_app(&ink);
+    app_home.config.pill.hom_nay = false;
+    check_panel(&ink, &app_home, Page::Home, "bang3-nha", PANEL_TOL);
     check_panel(&ink, &app, Page::Ports, "bang3-cong", PANEL_TOL);
     check_panel(&ink, &app, Page::Sites, "bang3-may", PANEL_TOL);
     check_panel(&ink, &app, Page::Code, "bang3-code", PANEL_TOL);

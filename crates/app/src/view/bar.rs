@@ -11,6 +11,7 @@ use pilune_core::widget::{WidgetId, intern};
 use pilune_ui::node::{Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, icon, pic, row, shape, stack, text};
 use pilune_ui::{RectF, layout};
 
+use super::pill::{LYRIC_MAX_W, LYRIC_W};
 use super::{Cx, digits, key_const, library, speaker_icon, tool_logo, widget, wifi_icon};
 
 const FLOAT_H: f32 = 34.0;
@@ -90,9 +91,12 @@ pub fn tray_key(id: TrayId) -> Key {
 }
 
 /// Dải mờ cao 32 px phủ suốt chiều ngang màn hình khi thanh ở dáng Notch.
-pub fn notch_bar(_cx: &Cx, screen_w: f32) -> Node<Action> {
-    // Khớp hiệu ứng nền tối của mockup (`brightness(0.82)` + `rgba(0,0,0,0.42)` => alpha ~0.525).
-    Node::new(Kind::Space).size(screen_w, NOTCH_H).bg(BLACK.alpha(0.525))
+pub fn notch_bar(cx: &Cx, screen_w: f32) -> Node<Action> {
+    let fill = match &cx.theme().strip {
+        Some(p) => Fill::Pic(p.clone()),
+        None => Fill::Color(BLACK.alpha(0.525)),
+    };
+    Node::new(Kind::Space).size(screen_w, NOTCH_H).fill(fill)
 }
 
 /// Dựng cây giao diện của một cụm trên thanh.
@@ -178,6 +182,32 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
     }
     out.push((Cluster::Status, RectF { x: sx, y: bar_y, w: status_w, h: bar_h }));
     out
+}
+
+/// Pill rộng được tới đâu mà mọi cụm đang hiện vẫn đủ chỗ, kể cả lúc hàng app phóng to.
+pub fn lyric_room(cx: &Cx, screen_w: f32) -> f32 {
+    let at = |pointer| bar(&Cx { pointer, ..*cx }, screen_w, LYRIC_W);
+    let spare = |places: &[(Cluster, RectF)], pointer: Option<f32>| {
+        let find = |c| places.iter().find(|p| p.0 == c).map(|p| p.1);
+        let rest = || places.iter().filter(|p| !matches!(p.0, Cluster::Status | Cluster::Walls)).map(|p| p.1);
+        let (middle, half) = (screen_w * 0.5, LYRIC_W * 0.5 + 14.0);
+        let first = rest().map(|r| r.x).fold(middle - half, f32::min);
+        // `bar` xét chỗ theo bề rộng lúc phóng to, chưa trừ phần cụm app lùi về phía pill.
+        let back = pointer.map_or(0.0, |p| push(p, zoom_most(cx)));
+        let last = rest().map(|r| r.x + r.w + back).fold(middle + half, f32::max);
+        let left = find(Cluster::Walls).map_or(14.0, |r| r.x + r.w + CLUSTER_GAP);
+        let right = find(Cluster::Status).map_or(screen_w, |r| r.x) - CLUSTER_GAP;
+        (first - left).min(right - last)
+    };
+    let calm = at(None);
+    let mut free = spare(&calm, None);
+    if let Some(&(_, apps)) = calm.iter().find(|p| p.0 == Cluster::Apps) {
+        for x in [0.0, apps.w * 0.5, apps.w].map(Some) {
+            let zoomed = at(x);
+            free = if zoomed.len() == calm.len() { free.min(spare(&zoomed, x)) } else { 0.0 };
+        }
+    }
+    (LYRIC_W + 2.0 * free.max(0.0)).floor().min(LYRIC_MAX_W)
 }
 
 /// Bề rộng của cụm khi chuột không ở trên hàng app.

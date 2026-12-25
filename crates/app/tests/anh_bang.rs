@@ -7,16 +7,24 @@ use pilune_core::config::Shape;
 use pilune_core::data::{
     Agent, AgentState, Bitmap, MediaKey, MonitorInfo, Notice, Rect, Timer, TimerKind, Todo, Tool,
 };
-use pilune_core::msg::{Action, Msg, Page, Place};
+use pilune_core::msg::{Action, Card, Event, Msg, Page, Place};
 use pilune_core::sample;
+use pilune_core::widget::ics::CalendarEvent;
+use pilune_core::widget::online::{Forecast, HourWeather, WeatherReport};
+use pilune_core::widget::time::{self, SavedEvent, day_number};
+use pilune_core::widget::{Data as WData, Do as WDo, intern};
+use pilune_ui::layer::LayerOp;
 use pilune_ui::node::{Key, Kind, Motion, Node, Shape as UiShape};
-use pilune_ui::{Diff, Ink, Laid, compare_with, layout, paint, sample_pic};
+use pilune_ui::{Diff, Ink, Laid, changes, compare_with, layout, paint, sample_pic, save_png};
 
 /// Ngưỡng đạt cho ảnh bảng (có chữ ClearType trong ảnh mẫu): mép <= 1 px, TB <= 6/255.
 const PANEL_TOL: Diff = Diff { mean: 6.0, edge: 1.0 };
 
 fn sample_app(ink: &Ink) -> App {
-    sample::app(&|name| sample_pic(ink, name))
+    let mut app = sample::app(&|name| sample_pic(ink, name));
+    // Mockup vẽ trước khi có ô Bố cục, ô đó chỉ hiện khi đang mở nhiều cửa sổ.
+    app.apps.iter_mut().flat_map(|a| &mut a.windows).for_each(|w| w.minimized = true);
+    app
 }
 
 fn render_panel(ink: &Ink, app: &App, page: Page) -> (Node<Action>, Laid, Bitmap) {
@@ -116,17 +124,20 @@ fn assert_all_hit_targets_at_least_28(ink: &Ink, n: &Node<Action>, ctx: &str) {
 fn mockup_home_pages_match() {
     let ink = Ink::new().unwrap();
 
-    // bang-nha: có nhạc, chưa hẹn giờ.
-    let app_nha = sample_app(&ink);
+    // Ảnh mẫu Đợt 1 chưa có thẻ Hôm nay: tắt `hom_nay` riêng khi đối chiếu ảnh mẫu cũ.
+    let mut app_nha = sample_app(&ink);
+    app_nha.config.pill.hom_nay = false;
     check_panel(&ink, &app_nha, Page::Home, "bang-nha");
 
     // bang-nhaimlang: không có nhạc.
     let mut app_im = sample_app(&ink);
+    app_im.config.pill.hom_nay = false;
     app_im.media = None;
     check_panel(&ink, &app_im, Page::Home, "bang-nhaimlang");
 
     // bang-nhagio: đang chạy hẹn giờ còn 0:48.
     let mut app_gio = sample_app(&ink);
+    app_gio.config.pill.hom_nay = false;
     app_gio.saved.timer = Some(Timer {
         kind: TimerKind::Timer,
         ends_at: sample::NOW + 48,
@@ -579,4 +590,167 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
             bmp.w
         );
     }
+}
+
+fn attach_sample_weather(app: &mut App) {
+    app.config.thoi_tiet.noi = "Hà Nội".into();
+    app.config.thoi_tiet.vi_do = 21.0245;
+    app.config.thoi_tiet.kinh_do = 105.8412;
+    let base = 1_798_095_600; // 14:00, 24/12/2026 UTC+7
+    app.widgets.online.weather = Some(WeatherReport {
+        lat: 21.0245,
+        lon: 105.8412,
+        utc_offset: 7 * 3_600,
+        read_at: sample::NOW - 120,
+        stale: false,
+        forecast: Some(Forecast {
+            temp: 21.0,
+            feels_like: 20.0,
+            code: 2,
+            is_day: true,
+            hourly: vec![
+                HourWeather { time: base, temp: 21.0, code: 2, is_day: true, rain_prob: 10 },
+                HourWeather { time: base + 3_600, temp: 22.0, code: 1, is_day: true, rain_prob: 10 },
+                HourWeather { time: base + 2 * 3_600, temp: 21.0, code: 2, is_day: true, rain_prob: 15 },
+                HourWeather { time: base + 3 * 3_600, temp: 19.0, code: 3, is_day: false, rain_prob: 20 },
+                HourWeather { time: base + 4 * 3_600, temp: 18.0, code: 61, is_day: false, rain_prob: 40 },
+            ],
+            ..Forecast::default()
+        }),
+        air: None,
+    });
+}
+
+fn attach_sample_events(app: &mut App) {
+    let today = day_number(2026, 12, 24);
+    let off = 7 * 3_600;
+    let at = |dn: i64, h: i64, m: i64| dn * 86_400 + h * 3_600 + m * 60 - off;
+
+    // Một sự kiện từ lịch ICS + hai sự kiện của Pilune trong hôm nay, thêm vài sự kiện ở ngày khác trong tuần.
+    app.on(
+        10,
+        Msg::Event(Event::Widget(WData::Time(time::Data::Calendar {
+            events: vec![
+                CalendarEvent {
+                    title: "Standup sáng".into(),
+                    source: "Công việc".into(),
+                    location: String::new(),
+                    all_day: false,
+                    start_day: today,
+                    end_day: today,
+                    start_unix: at(today, 9, 30),
+                    end_unix: at(today, 10, 0),
+                    start_hm: (9, 30),
+                    end_hm: (10, 0),
+                },
+                CalendarEvent {
+                    title: "Review cuối tuần".into(),
+                    source: "Công việc".into(),
+                    location: String::new(),
+                    all_day: false,
+                    start_day: today + 1,
+                    end_day: today + 1,
+                    start_unix: at(today + 1, 10, 0),
+                    end_unix: at(today + 1, 11, 0),
+                    start_hm: (10, 0),
+                    end_hm: (11, 0),
+                },
+            ],
+            failed: false,
+        }))),
+    );
+    app.saved.widgets.time.events = vec![
+        SavedEvent { id: 1, title: "Khám răng".into(), day: today as i32, minute: 900, minutes: 60, all_day: false },
+        SavedEvent { id: 2, title: "Ăn tối với Minh".into(), day: today as i32, minute: 1170, minutes: 90, all_day: false },
+        SavedEvent { id: 3, title: "Chạy bộ Hồ Tây".into(), day: (today + 2) as i32, minute: 420, minutes: 60, all_day: false },
+    ];
+}
+
+#[test]
+fn home_weather_and_today_cards_render_three_scenes_and_interactions() {
+    let ink = Ink::new().unwrap();
+    let save_scene = |name: &str, bmp: &Bitmap| {
+        if let Ok(dir) = std::env::var("RA") {
+            let dir = std::path::Path::new(&dir);
+            let _ = std::fs::create_dir_all(dir);
+            save_png(bmp, &dir.join(format!("{name}.png"))).unwrap();
+        }
+    };
+
+    // Cảnh 1: chưa có gì (không nhạc, không thời tiết, không agent, không hạn mức, không sự kiện).
+    let mut empty = sample_app(&ink);
+    empty.media = None;
+    empty.agents = None;
+    empty.quotas.clear();
+    empty.saved.todos.clear();
+    empty.notices.clear();
+    let (n1, l1, b1) = render_panel(&ink, &empty, Page::Home);
+    assert!((l1.rect.w - 438.0).abs() < 0.01);
+    assert_all_hit_targets_at_least_28(&ink, &n1, "cảnh 1 chưa có gì");
+    let t1 = collect_text(&n1);
+    assert!(t1.contains("Hôm nay") && t1.contains("Không có sự kiện"));
+    assert!(t1.contains("Thêm: khám răng 15h, hoặc một việc"));
+    assert!(!collect_actions(&n1).contains(&Action::Open(Place::Card(Card::Widget(intern("thoi_tiet"))))));
+    save_scene("bang5-trong", &b1);
+
+    // Cảnh 2: có thời tiết và ba sự kiện hôm nay (gộp ICS + Pilune).
+    let mut weather_events = sample_app(&ink);
+    weather_events.media = None;
+    attach_sample_weather(&mut weather_events);
+    attach_sample_events(&mut weather_events);
+    let (n2, l2, b2) = render_panel(&ink, &weather_events, Page::Home);
+    assert!((l2.rect.w - 438.0).abs() < 0.01);
+    assert_all_hit_targets_at_least_28(&ink, &n2, "cảnh 2 thời tiết và ba sự kiện");
+    let t2 = collect_text(&n2);
+    assert!(t2.contains("Hà Nội") && t2.contains("21°") && t2.contains("15h") && t2.contains("18h"));
+    assert!(t2.contains("Standup sáng") && t2.contains("Khám răng") && t2.contains("Ăn tối với Minh"));
+    let a2 = collect_actions(&n2);
+    assert!(a2.contains(&Action::Open(Place::Card(Card::Widget(intern("thoi_tiet"))))));
+    assert!(a2.contains(&Action::Open(Place::Card(Card::Widget(intern("lich"))))));
+    assert!(a2.contains(&Action::Widget(WDo::Time(time::Do::EventRemove(1)))));
+    assert!(a2.contains(&Action::Widget(WDo::Time(time::Do::EventRemove(2)))));
+    save_scene("bang5-ngay", &b2);
+
+    // Dư hơn 3 sự kiện trong ngày -> chỉ hiện 3 và ghi "còn 2 nữa".
+    let today = day_number(2026, 12, 24);
+    weather_events.saved.widgets.time.events.push(SavedEvent { id: 4, title: "Gọi điện".into(), day: today as i32, minute: 21 * 60, minutes: 30, all_day: false });
+    weather_events.saved.widgets.time.events.push(SavedEvent { id: 5, title: "Đọc sách".into(), day: today as i32, minute: 22 * 60, minutes: 30, all_day: false });
+    let t_extra = collect_text(&panel(&Cx::new(&weather_events, 0, &ink), Page::Home));
+    assert!(t_extra.contains("còn 2 nữa"), "phải hiện 'còn 2 nữa', thực tế:\n{t_extra}");
+    assert!(!t_extra.contains("Đọc sách"), "chỉ hiện tối đa 3 sự kiện");
+
+    // Cảnh 3: có đủ phần coding + thời tiết + Hôm nay.
+    let mut full = sample::coding(&|name| sample_pic(&ink, name));
+    attach_sample_weather(&mut full);
+    attach_sample_events(&mut full);
+    let (n3, l3, b3) = render_panel(&ink, &full, Page::Home);
+    assert!((l3.rect.w - 438.0).abs() < 0.01);
+    assert_all_hit_targets_at_least_28(&ink, &n3, "cảnh 3 đủ phần coding");
+    save_scene("bang5-coding", &b3);
+
+    // Làm mới đồng hồ, thời tiết và số liệu dự án không được làm giật hay trượt lại khoá nào trên bảng chính.
+    let mut updated = sample::coding(&|name| sample_pic(&ink, name));
+    attach_sample_weather(&mut updated);
+    attach_sample_events(&mut updated);
+    updated.clock.minute += 1;
+    updated.coding.project.as_mut().unwrap().repo.dirty += 1;
+    updated.widgets.online.weather.as_mut().unwrap().forecast.as_mut().unwrap().temp = 23.0;
+    let (n3_after, l3_after, _) = render_panel(&ink, &updated, Page::Home);
+    assert_eq!((l3.rect.w, l3.rect.h), (l3_after.rect.w, l3_after.rect.h));
+    let ops = changes(&ink, &n3, &n3_after, l3_after.rect.w, l3_after.rect.h);
+    assert!(!ops.is_empty(), "số liệu mới phải làm vẽ lại bảng chính");
+    for op in ops {
+        let still = match &op {
+            LayerOp::Repaint { .. } => true,
+            LayerOp::Move { motion, .. } => matches!(motion, Motion::Jump | Motion::Stretch | Motion::Value | Motion::Roll),
+            LayerOp::FadeIn { motion, .. } => *motion == Motion::Roll,
+            _ => false,
+        };
+        assert!(still, "bảng chính bị giật khi làm mới: {op:?}");
+    }
+
+    // Tắt `[pill] hom_nay = false` -> không còn thẻ Hôm nay.
+    full.config.pill.hom_nay = false;
+    let t_off = collect_text(&panel(&Cx::new(&full, 0, &ink), Page::Home));
+    assert!(!t_off.contains("Thêm: khám răng 15h, hoặc một việc"));
 }

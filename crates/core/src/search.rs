@@ -1,11 +1,16 @@
 //! Tìm trong Start: bỏ dấu, trả chữ về các phím đã gõ khi UniKey đang bật, và đọc lệnh.
 
-use crate::data::{FileHit, Installed, Repo, Unix, Use};
+use crate::data::{Clock, FileHit, Installed, Repo, Unix, Use};
+use crate::when::{self, When};
 use crate::widget::{self, Plugin, PluginState, WidgetId};
 
 /// Một dòng kết quả.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Found {
+    /// Sự kiện lịch đọc từ câu gõ, luôn nằm dòng đầu.
+    Event(When),
+    /// Việc cần làm gõ bằng `việc …`, `nhớ …`, `todo …`.
+    Todo(String),
     /// `Installed::id`.
     App(String),
     /// `Repo::path`.
@@ -33,6 +38,7 @@ pub enum Setting {
     Display,
     Sound,
     CleanRam,
+    Layouts,
     /// Mở file cấu hình.
     Pilune,
 }
@@ -45,6 +51,7 @@ pub struct Source<'a> {
     pub uses: &'a [Use],
     pub plugins: &'a [Plugin],
     pub now: Unix,
+    pub clock: Clock,
 }
 
 /// Số dòng kết quả, không tính dòng tìm trên web.
@@ -53,12 +60,13 @@ const DAY: Unix = 86_400;
 const KEPT_USES: usize = 200;
 
 /// Trang cài đặt, tên hiện ra và các từ khác cũng tìm được.
-pub const SETTINGS: [(Setting, &str, &str); 6] = [
+pub const SETTINGS: [(Setting, &str, &str); 7] = [
     (Setting::Wifi, "Wi-Fi", "wifi mang internet"),
     (Setting::Bluetooth, "Bluetooth", "tai nghe"),
     (Setting::Display, "Màn hình", "do sang display hz"),
     (Setting::Sound, "Âm thanh", "loa sound volume am luong"),
     (Setting::CleanRam, "Dọn RAM", "bo nho memory"),
+    (Setting::Layouts, "Bố cục cửa sổ", "xep cua so layout chia man hinh"),
     (Setting::Pilune, "Cài đặt Pilune", "cau hinh config"),
 ];
 
@@ -190,7 +198,7 @@ fn matches(name: &str, words: &str, q: &str) -> f32 {
 
 /// Dùng càng nhiều, càng gần đây thì càng cao, tối đa 20.
 /// Tên của một app hay dự án trong lịch sử mở, không lộ đường dẫn.
-fn trace(id: &str) -> String {
+pub(crate) fn trace(id: &str) -> String {
     let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
     format!("{hash:016x}")
 }
@@ -244,15 +252,28 @@ pub fn find(query: &str, src: &Source) -> Vec<Found> {
     }
     hits.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
 
-    let mut out = commands(query, &ways);
+    let mut out = commands(query, &ways, &src.clock);
     out.extend(hits.into_iter().map(|h| h.2));
     out.truncate(ROWS);
     out.push(Found::Web(query.into()));
     out
 }
 
-fn commands(query: &str, ways: &[String]) -> Vec<Found> {
+fn todo_command(query: &str) -> Option<String> {
+    let (head, rest) = query.split_once(char::is_whitespace)?;
+    if !matches!(bare(head).as_str(), "viec" | "nho" | "todo") {
+        return None;
+    }
+    let text = rest.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+fn commands(query: &str, ways: &[String], clock: &Clock) -> Vec<Found> {
     let mut out = Vec::new();
+    if let Some(text) = todo_command(query) {
+        out.push(Found::Todo(text));
+        return out;
+    }
     if let Some(value) = calc(query) {
         out.push(Found::Calc { value, input: query.into() });
     }
@@ -283,6 +304,11 @@ fn commands(query: &str, ways: &[String]) -> Vec<Found> {
         && let Ok(n @ 1024..) = port.parse()
     {
         out.push(Found::Port(n));
+    }
+    if out.is_empty()
+        && let Some(ev) = when::parse(query, clock)
+    {
+        out.push(Found::Event(ev));
     }
     out
 }
@@ -469,8 +495,12 @@ mod tests {
             .into()
     }
 
+    fn test_clock() -> Clock {
+        Clock { unix: NOW, year: 2026, month: 12, day: 24, weekday: 3, hour: 14, minute: 5 }
+    }
+
     fn search(q: &str, uses: &[Use], now: Unix) -> Vec<Found> {
-        find(q, &Source { apps: &apps(), repos: &[], pinned: &[], uses, plugins: &[], now })
+        find(q, &Source { apps: &apps(), repos: &[], pinned: &[], uses, plugins: &[], now, clock: test_clock() })
     }
 
     fn first(q: &str) -> String {
@@ -599,7 +629,7 @@ mod tests {
             .collect();
         let start = std::time::Instant::now();
         for _ in 0..50 {
-            find("ứng dụng số 7", &Source { apps: &apps, repos: &repos, pinned: &[], uses: &[], plugins: &[], now: NOW });
+            find("ứng dụng số 7", &Source { apps: &apps, repos: &repos, pinned: &[], uses: &[], plugins: &[], now: NOW, clock: test_clock() });
         }
         // Bản debug chậm hơn bản chạy thật khoảng 20 lần.
         let limit = if cfg!(debug_assertions) { 5_000 } else { 250 };
@@ -610,5 +640,23 @@ mod tests {
     #[test]
     fn web_address_is_escaped() {
         assert_eq!(web_url("https://x.test/?q={}", "a b&c đ"), "https://x.test/?q=a%20b%26c%20%C4%91");
+    }
+
+    #[test]
+    fn events_and_todos_appear_first_without_shadowing_apps_or_commands() {
+        match find1("họp nhóm t6 14h") {
+            Found::Event(w) => {
+                assert_eq!(w.title, "họp nhóm");
+                assert!(!w.all_day);
+            }
+            other => panic!("phải ra Event ở dòng đầu: {other:?}"),
+        }
+        assert_eq!(find1("việc mua sữa"), Found::Todo("mua sữa".into()));
+        assert_eq!(find1("viec gửi báo cáo"), Found::Todo("gửi báo cáo".into()));
+        assert_eq!(find1("nhớ gọi mẹ"), Found::Todo("gọi mẹ".into()));
+        assert_eq!(find1("todo review PR"), Found::Todo("review PR".into()));
+        assert!(!matches!(find1("word 2016"), Found::Event(_)));
+        assert!(!matches!(find1("hẹn giờ 10"), Found::Event(_)));
+        assert!(!matches!(find1("localhost:3000"), Found::Event(_)));
     }
 }

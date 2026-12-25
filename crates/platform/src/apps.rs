@@ -1812,7 +1812,7 @@ fn fallback_name(id: &str) -> String {
     }
 }
 
-fn resolve_app_name(id: &str, exe: Option<&str>) -> String {
+pub(crate) fn resolve_app_name(id: &str, exe: Option<&str>) -> String {
     if !looks_like_path(id)
         && let Some(name) = shell_item_display_name(&format!("shell:AppsFolder\\{id}"))
     {

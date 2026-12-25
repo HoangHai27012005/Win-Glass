@@ -1,0 +1,95 @@
+ten = "Search Console"
+mo_ta = "Lượt bấm, lượt hiện và câu tìm nhiều nhất 28 ngày"
+nhom = "Trên mạng"
+icon = "i-search-console"
+nhip = 3600
+huong_dan = "https://search.google.com/search-console"
+
+[[o]]
+khoa = "khoa_json"
+ten = "Khoá JSON của tài khoản dịch vụ Google (dán nội dung hoặc đường dẫn file)"
+goi_y = "C:\\duong-dan\\khoa.json"
+bi_mat = true
+
+[[o]]
+khoa = "trang"
+ten = "Trang web trong Search Console"
+goi_y = "sc-domain:example.com hoặc https://example.com/"
+
+[google]
+khoa = "khoa_json"
+quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
+
+[[hoi]]
+ten = "tong"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{o.trang|url}/searchAnalytics/query"
+cach = "POST"
+dau = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
+than = '{"startDate":"{nay|lui:27|iso:ngay}","endDate":"{nay|iso:ngay}"}'
+
+[[hoi]]
+ten = "ngay"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{o.trang|url}/searchAnalytics/query"
+cach = "POST"
+dau = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
+than = '{"startDate":"{nay|lui:27|iso:ngay}","endDate":"{nay|iso:ngay}","dimensions":["date"],"rowLimit":28}'
+
+[[hoi]]
+ten = "tu"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{o.trang|url}/searchAnalytics/query"
+cach = "POST"
+dau = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
+than = '{"startDate":"{nay|lui:27|iso:ngay}","endDate":"{nay|iso:ngay}","dimensions":["query"],"rowLimit":5}'
+cho_loi = true
+
+[thanh]
+manh = [
+  { so = "{tong.rows[0].clicks|hoac:0|gon}" },
+  { mo = "bấm" },
+  { duong = "ngay.rows.clicks", mau = "nhan" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-search-console"
+gia_tri = "{tong.rows[0].clicks|hoac:0|so}"
+don_vi = "lượt bấm"
+ghi_chu = "{o.trang} · 28 ngày qua"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{tong.rows[0].impressions|hoac:0|gon}", nhan = "Lượt hiện" },
+  { gia_tri = "{tong.rows[0].ctr|nhan_voi:100|phan_tram|hoac:0%}", nhan = "Tỉ lệ bấm" },
+  { gia_tri = "{tong.rows[0].position|so:1|hoac:chưa có}", nhan = "Vị trí TB" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "ngay.rows.clicks"
+cot = true
+nhan = ["{ngay.rows[0].keys[0]|ngay}", "{ngay.rows[-1].keys[0]|ngay}"]
+
+[[the]]
+loai = "ten_phan"
+ten = "Câu tìm nhiều nhất"
+neu = "{tu.rows[0].keys[0]}"
+
+[[the]]
+loai = "dong"
+lap = "tu.rows"
+toi_da = 5
+tieu_de = "{keys[0]|cat:34}"
+phu = "{impressions|gon} hiện · vị trí {position|so:1}"
+gia_tri = "{clicks|so}"
+thanh_duoi = "{clicks|phan:tu.rows.clicks}"
+
+[[the]]
+loai = "ghi_chu"
+chu = "Thêm email của tài khoản dịch vụ với quyền chỉ xem trong Search Console để đọc số liệu."
+
+[[the]]
+loai = "nut"
+muc = [
+  { ten = "Mở Search Console", url = "https://search.google.com/search-console/performance/search-analytics?resource_id={o.trang|url}", chinh = true },
+]

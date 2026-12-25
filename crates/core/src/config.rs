@@ -19,6 +19,7 @@ pub struct Config {
     pub gio_the_gioi: ClocksConfig,
     pub tien_te: MoneyConfig,
     pub tin: NewsConfig,
+    pub thu: MailConfig,
     pub nut_nhanh: QuickConfig,
     pub t3code: T3Config,
     pub ung_dung: AppsConfig,
@@ -174,6 +175,14 @@ impl Default for NewsConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MailConfig {
+    /// Địa chỉ hòm thư, ví dụ `"ten@gmail.com"` hoặc `"ten@congty.vn imap.congty.vn"`.
+    /// Mật khẩu ứng dụng nằm trong Credential Manager, chủ là `thu`, khoá gồm địa chỉ thư và máy chủ.
+    pub hop: Vec<String>,
+}
+
 /// Lệnh riêng trong tiện ích Nút nhanh.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -244,13 +253,26 @@ pub struct WallsConfig {
     pub thu_muc: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PillConfig {
     pub dang: Shape,
     pub mo_bang: OpenBy,
+    /// Hiện thẻ Hôm nay ở cuối bảng chính.
+    #[serde(default = "default_true")]
+    pub hom_nay: bool,
     /// AppUserModelID hoặc tên app không được hiện thông báo trên pill.
     pub bo_qua_app: Vec<String>,
+}
+
+impl Default for PillConfig {
+    fn default() -> Self {
+        Self { dang: Shape::default(), mo_bang: OpenBy::default(), hom_nay: true, bo_qua_app: Vec::new() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -398,6 +420,8 @@ loi = true
 dang = \"noi\"
 # Cách mở bảng chính: \"re_chuot\" (trỏ chuột vào pill) hoặc \"bam\" (chỉ mở khi bấm).
 mo_bang = \"re_chuot\"
+# Hiện thẻ Hôm nay ở cuối bảng chính.
+hom_nay = true
 # AppUserModelID hoặc tên app không hiện thông báo trên pill.
 bo_qua_app = []
 
@@ -468,14 +492,17 @@ thu_muc = \"\"
 /// Đọc cấu hình từ chuỗi TOML. Mọi lỗi đều kèm số dòng để báo trên pill.
 pub fn parse(text: &str) -> Result<Config, String> {
     let src = text.strip_prefix('\u{feff}').unwrap_or(text);
-    toml_edit::de::from_str::<Config>(src).map_err(|err| {
+    let mut cfg = toml_edit::de::from_str::<Config>(src).map_err(|err| {
         let line = err
             .span()
             .map(|r| line_of(src, r.start))
             .or_else(|| find_unknown_field_line(src, err.message()))
             .unwrap_or(1);
         format!("dòng {line}: {}", err.message())
-    })
+    })?;
+    let mut keys = std::collections::HashSet::new();
+    cfg.thu.hop.retain(|entry| keys.insert(crate::widget::mail::entry_key(entry)));
+    Ok(cfg)
 }
 
 /// Sửa một mục trong chuỗi TOML mà giữ nguyên ghi chú, thứ tự và các khoá lạ.
@@ -600,4 +627,17 @@ fn str_array(items: &[String]) -> toml_edit::Value {
 
 fn u8_array(items: &[u8]) -> toml_edit::Value {
     toml_edit::Value::Array(toml_edit::Array::from_iter(items.iter().map(|&n| i64::from(n))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pill_hom_nay_defaults_true_and_can_be_turned_off() {
+        assert!(Config::default().pill.hom_nay);
+        assert!(parse("").unwrap().pill.hom_nay);
+        assert!(parse(DEFAULT).unwrap().pill.hom_nay);
+        assert!(!parse("[pill]\nhom_nay = false\n").unwrap().pill.hom_nay);
+    }
 }

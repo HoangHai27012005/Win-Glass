@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use pilune_core::data::{Bitmap, Pic};
 use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
@@ -322,6 +322,24 @@ fn shell_item_icon(parsing_name: &str, px: u32) -> Option<Pic> {
     from_hbitmap(owned.0)
 }
 
+/// Hình tờ giấy trắng Windows đưa ra khi không biết icon, ví dụ với mã thông báo của Edge. So với icon của một file
+/// chắc chắn không có loại.
+fn is_blank_page(pic: &Pic, px: u32) -> bool {
+    static BLANK: Mutex<Vec<(u32, Option<Pic>)>> = Mutex::new(Vec::new());
+    let mut known = BLANK.lock().unwrap();
+    if !known.iter().any(|k| k.0 == px) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        known.push((px, shell_item_icon(&format!(r"{root}\System32\drivers\etc\hosts"), px)));
+    }
+    known.iter().any(|(at, blank)| *at == px && blank.as_ref().is_some_and(|b| b.0.px == pic.0.px))
+}
+
+/// Icon Windows hiện cho file này, kể cả khi file không nhúng icon nào.
+pub(crate) fn plain_icon(path: &str, px: u32) -> Option<Pic> {
+    let _com = ComGuard::init();
+    shell_item_icon(path, px)
+}
+
 pub(crate) fn icon_from_exe(exe_path: &str, px: u32) -> Option<Pic> {
     if exe_path.is_empty() || px == 0 || !Path::new(exe_path).is_file() {
         return None;
@@ -412,7 +430,7 @@ pub fn icon_of(id: &str, px: u32) -> Option<Pic> {
     if looks_like_path(id) {
         icon_from_exe(id, px)
     } else {
-        shell_item_icon(&format!("shell:AppsFolder\\{id}"), px)
+        shell_item_icon(&format!("shell:AppsFolder\\{id}"), px).filter(|pic| !is_blank_page(pic, px))
     }
 }
 
@@ -435,6 +453,18 @@ pub(crate) fn icon_for_app(id: &str, exe: Option<&str>, hwnd: Option<HWND>, px: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blank_page_is_not_an_app_icon() {
+        let _com = ComGuard::init();
+        let file = std::env::temp_dir().join(format!("pilune-khong-loai-{}", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        let page = shell_item_icon(&file.to_string_lossy(), 48).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(is_blank_page(&page, 48));
+        let real = icon_of("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", 48);
+        assert!(!is_blank_page(&real.expect("app Cài đặt của Windows"), 48));
+    }
     use windows::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection};
     use windows::Win32::UI::WindowsAndMessaging::CreateIconIndirect;
 

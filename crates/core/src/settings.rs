@@ -11,6 +11,7 @@ use crate::widget::{Group, WidgetId, find, intern};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tab {
+    Hello,
     #[default]
     Bar,
     Look,
@@ -42,8 +43,25 @@ impl Tab {
         Tab::About,
     ];
 
+    pub const ALL_WITH_HELLO: [Tab; 13] = [
+        Tab::Hello,
+        Tab::Bar,
+        Tab::Look,
+        Tab::Pill,
+        Tab::Widgets,
+        Tab::Plugins,
+        Tab::Apps,
+        Tab::Start,
+        Tab::Ai,
+        Tab::Clock,
+        Tab::Memory,
+        Tab::Privacy,
+        Tab::About,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
+            Tab::Hello => "Bắt đầu",
             Tab::Bar => "Thanh",
             Tab::Look => "Giao diện",
             Tab::Pill => "Pill",
@@ -64,6 +82,8 @@ impl Tab {
 pub struct Settings {
     pub monitor: MonitorId,
     pub tab: Tab,
+    /// Lần chạy đầu: giữ trang Bắt đầu ở đầu cột trái cho tới khi đóng cửa sổ.
+    pub hello: bool,
     /// Lần chuyển gần nhất là quay lại, nên trang mới vào từ bên trái.
     pub back: bool,
     /// Nhóm đang lọc trong trang Tiện ích.
@@ -74,6 +94,15 @@ pub struct Settings {
     pub editing: Option<Slot>,
     pub text: String,
     pub turn: u32,
+    /// Thông báo lỗi ngắn khi thêm hòm thư (ví dụ Outlook không còn hỗ trợ).
+    pub mail_err: Option<String>,
+}
+
+impl Settings {
+    /// Danh sách trang hiện ở cột trái.
+    pub fn tabs(&self) -> &'static [Tab] {
+        if self.hello { &Tab::ALL_WITH_HELLO } else { &Tab::ALL }
+    }
 }
 
 /// Một ô gõ được.
@@ -87,6 +116,12 @@ pub enum Slot {
     Site,
     /// Thêm lịch: tên rồi tới địa chỉ ICS. Địa chỉ là bí mật.
     Calendar,
+    /// Tìm thành phố cho nơi xem thời tiết.
+    City,
+    /// Bước 1 thêm hòm thư: địa chỉ (kèm máy chủ IMAP nếu tên miền riêng).
+    MailAddress,
+    /// Bước 2 thêm hoặc đổi mật khẩu ứng dụng của hòm thư.
+    MailPassword { entry: String, email: String },
     /// Khoá bí mật của plugin.
     Secret(WidgetId, String),
 }
@@ -110,6 +145,7 @@ pub enum Do {
     Remove(String, String, String),
     RemoveSite(String),
     RemoveCalendar(String),
+    RemoveMail(String),
     /// Đặt lên thanh, hoặc bỏ xuống khi `None`.
     Place(WidgetId, Option<Side>),
     /// Thả cụm có mã `carried` vào trước cụm có mã `slot`. Hai mã đặc biệt [`LEFT_END`] và [`RIGHT_END`] là cuối mỗi bên.
@@ -151,6 +187,8 @@ pub fn code(id: &str) -> u64 {
 
 /// Tên mục chứa khoá bí mật của các lịch, dùng làm tên plugin khi cất.
 pub const CALENDARS: &str = "lich";
+/// Tên chủ trong Credential Manager cho mật khẩu ứng dụng của các hòm thư.
+pub const MAIL: &str = "thu";
 
 impl App {
     /// Cụm này đang nằm bên nào của pill.
@@ -169,10 +207,12 @@ impl App {
                 self.settings_up = self.settings.is_none() || self.open.is_some();
                 self.set_open(None, fx);
                 let old = self.settings.take();
+                let hello = old.as_ref().map_or(tab == Tab::Hello, |s| s.hello || tab == Tab::Hello);
                 self.settings = Some(Settings {
                     monitor: old.as_ref().map_or(mon, |s| s.monitor),
                     back: old.as_ref().is_some_and(|s| tab < s.tab),
                     tab,
+                    hello,
                     ..Settings::default()
                 });
             }
@@ -205,6 +245,9 @@ impl App {
                 fx.push(Effect::Settings(Ask::Secret(CALENDARS.into(), name, String::new())));
                 put(fx, "lich", "nguon", Value::List(list));
             }
+            Do::RemoveMail(entry) => {
+                fx.push(Effect::Settings(Ask::Secret(MAIL.into(), entry, String::new())));
+            }
             Do::Place(id, side) => {
                 let c = &mut self.config.thanh;
                 c.trai.retain(|x| x != id);
@@ -224,13 +267,14 @@ impl App {
             Do::Edit(slot) => {
                 let text = slot.as_ref().map(|s| self.text_of(s)).unwrap_or_default();
                 if let Some(s) = &mut self.settings {
-                    (s.editing, s.text) = (slot, text);
+                    (s.editing, s.text, s.mail_err) = (slot, text, None);
                     s.turn += 1;
                 }
             }
             Do::Typing(text) => {
                 if let Some(s) = &mut self.settings {
                     s.text = text;
+                    s.mail_err = None;
                 }
             }
             Do::Save => {
@@ -238,7 +282,10 @@ impl App {
                 self.settings_do(mon, Do::Typed(text), fx);
             }
             Do::Escape => match &mut self.settings {
-                Some(s) if s.editing.is_some() => s.editing = None,
+                Some(s) if s.editing.is_some() => {
+                    s.editing = None;
+                    s.mail_err = None;
+                }
                 Some(s) if s.plugin.is_some() => (s.plugin, s.back) = (None, true),
                 _ => self.settings = None,
             },
@@ -246,7 +293,8 @@ impl App {
             Do::Typed(text) => {
                 let slot = self.settings.as_mut().and_then(|s| s.editing.take());
                 if let Some(slot) = slot {
-                    self.typed(slot, text.trim(), fx);
+                    let text = if matches!(slot, Slot::MailPassword { .. }) { &text } else { text.trim() };
+                    self.typed(slot, text, fx);
                 }
             }
             Do::Tool(tool, on) => fx.push(Effect::Hook(tool, on)),
@@ -352,6 +400,71 @@ impl App {
                 // Cất địa chỉ trước, để lúc cấu hình mới tới thì đã đọc được.
                 fx.push(Effect::Settings(Ask::Secret(CALENDARS.into(), name, url)));
                 put(fx, "lich", "nguon", Value::List(list));
+            }
+            Slot::City => {
+                if !text.is_empty() {
+                    self.widget_do(
+                        self.now,
+                        crate::widget::Do::Online(crate::widget::online::Do::CitySearch(text.into())),
+                        fx,
+                    );
+                }
+            }
+            Slot::MailAddress => {
+                use crate::widget::mail::{ParseBox, parse_box};
+                match parse_box(text) {
+                    ParseBox::Ok(spec) => {
+                        let has_host = text.split_whitespace().nth(1).is_some();
+                        let entry = if has_host {
+                            format!("{} {}", spec.email, spec.host)
+                        } else {
+                            spec.email.clone()
+                        };
+                        if let Some(s) = &mut self.settings {
+                            s.mail_err = None;
+                            s.editing = Some(Slot::MailPassword { entry, email: spec.email });
+                            s.text.clear();
+                            s.turn += 1;
+                        }
+                    }
+                    ParseBox::Unsupported { reason, .. } => {
+                        if let Some(s) = &mut self.settings {
+                            s.mail_err = Some(reason.into());
+                            s.editing = Some(Slot::MailAddress);
+                        }
+                    }
+                    ParseBox::NeedsHost { .. } => {
+                        if let Some(s) = &mut self.settings {
+                            s.mail_err = Some(
+                                "Tên miền riêng cần ghi thêm máy chủ IMAP, ví dụ ten@congty.vn imap.congty.vn".into(),
+                            );
+                            s.editing = Some(Slot::MailAddress);
+                        }
+                    }
+                    ParseBox::Invalid(reason) => {
+                        if let Some(s) = &mut self.settings {
+                            s.mail_err = Some(reason.into());
+                            s.editing = Some(Slot::MailAddress);
+                        }
+                    }
+                }
+            }
+            Slot::MailPassword { entry, email } => {
+                use crate::widget::mail::{ParseBox, parse_box};
+                let ParseBox::Ok(spec) = parse_box(&entry) else { return };
+                let password = if spec.host == "imap.gmail.com" { text.replace(' ', "") } else { text.into() };
+                if password.is_empty() {
+                    if let Some(s) = &mut self.settings {
+                        s.mail_err = Some("Cần nhập mật khẩu ứng dụng".into());
+                        s.editing = Some(Slot::MailPassword { entry, email });
+                    }
+                    return;
+                }
+                if let Some(s) = &mut self.settings {
+                    s.mail_err = None;
+                    s.text.clear();
+                }
+                fx.push(Effect::Settings(Ask::Secret(MAIL.into(), entry, password)));
             }
             Slot::Secret(id, key) => {
                 if !text.is_empty() {
@@ -467,5 +580,90 @@ mod tests {
         let fx = run(&mut app, Do::Typed("https://api.example.com/health".into()));
         let [Effect::EditConfig(Edit::Sites(list))] = fx.as_slice() else { panic!("{fx:?}") };
         assert_eq!((list[0].ten.as_str(), list.len()), ("api.example.com", 1));
+    }
+
+    #[test]
+    fn hello_tab_appears_only_until_settings_window_closes() {
+        let mut app = app();
+        assert!(!Tab::ALL.contains(&Tab::Hello), "--check dùng Tab::ALL nên không mở Hello");
+
+        run(&mut app, Do::Open(Tab::Hello));
+        let s = app.settings.as_ref().unwrap();
+        assert_eq!(s.tab, Tab::Hello);
+        assert!(s.hello);
+        assert_eq!(s.tabs().first(), Some(&Tab::Hello));
+
+        // Chuyển sang trang khác trong cùng cửa sổ thì trang Bắt đầu vẫn ở đầu cột trái.
+        run(&mut app, Do::Open(Tab::Bar));
+        let s = app.settings.as_ref().unwrap();
+        assert_eq!(s.tab, Tab::Bar);
+        assert!(s.hello);
+        assert_eq!(s.tabs().first(), Some(&Tab::Hello));
+
+        // Đóng cửa sổ rồi mở lại thì trang Bắt đầu không còn nữa.
+        run(&mut app, Do::Close);
+        assert!(app.settings.is_none());
+        run(&mut app, Do::Open(Tab::Bar));
+        let s = app.settings.as_ref().unwrap();
+        assert!(!s.hello);
+        assert!(!s.tabs().contains(&Tab::Hello));
+    }
+
+    #[test]
+    fn weather_city_slot_searches_city() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Hello));
+        run(&mut app, Do::Edit(Some(Slot::City)));
+        let fx = run(&mut app, Do::Typed("Hà Nội".into()));
+        assert_eq!(
+            fx,
+            [Effect::Widget(crate::widget::Ask::Online(crate::widget::online::Ask::SearchCity("Hà Nội".into())))]
+        );
+    }
+
+    #[test]
+    fn adding_mailbox_uses_two_steps_rejects_outlook_and_removes_secret() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Clock));
+
+        // Outlook bị từ chối với đúng thông báo.
+        run(&mut app, Do::Edit(Some(Slot::MailAddress)));
+        let fx = run(&mut app, Do::Typed("an@outlook.com".into()));
+        assert!(fx.is_empty());
+        assert_eq!(
+            app.settings.as_ref().unwrap().mail_err.as_deref(),
+            Some(crate::widget::mail::MICROSOFT_UNSUPPORTED)
+        );
+        assert_eq!(app.settings.as_ref().unwrap().editing, Some(Slot::MailAddress));
+
+        // Bước 1 hợp lệ -> chuyển sang bước 2 nhập mật khẩu.
+        let fx = run(&mut app, Do::Typed("an@gmail.com".into()));
+        assert!(fx.is_empty());
+        assert_eq!(app.settings.as_ref().unwrap().mail_err, None);
+        assert_eq!(
+            app.settings.as_ref().unwrap().editing,
+            Some(Slot::MailPassword { entry: "an@gmail.com".into(), email: "an@gmail.com".into() })
+        );
+
+        // Bước 2 lưu mật khẩu vào Credential Manager trước khi ghi [thu].hop.
+        let fx = run(&mut app, Do::Typed("abcd efgh ijkl mnop".into()));
+        assert!(matches!(&fx[..], [Effect::Settings(Ask::Secret(_, _, p))] if p == "abcdefghijklmnop"));
+        assert_eq!(app.settings.as_ref().unwrap().editing, None);
+
+        // Bỏ hòm thư phải xoá cả mật khẩu trong Credential Manager.
+        app.config.thu.hop = vec!["an@gmail.com".into()];
+        let fx = run(&mut app, Do::RemoveMail("an@gmail.com".into()));
+        assert!(matches!(&fx[..], [Effect::Settings(Ask::Secret(_, _, p))] if p.is_empty()));
+    }
+
+    #[test]
+    fn mailbox_password_keeps_spaces_and_binds_host() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Clock));
+        run(&mut app, Do::Edit(Some(Slot::MailAddress)));
+        run(&mut app, Do::Typed("  A@example.org IMAP.Example.org  ".into()));
+        let fx = run(&mut app, Do::Typed("  test  ".into()));
+        assert!(matches!(&fx[..], [Effect::Settings(Ask::Secret(_, entry, password))]
+            if entry == "A@example.org imap.example.org" && password == "  test  "));
     }
 }

@@ -8,7 +8,7 @@ use pilune_core::msg::{Action, Menu, Msg, Nav, Sys};
 use pilune_core::sample;
 use pilune_core::start::View;
 use pilune_ui::node::{Gesture, Kind, Node};
-use pilune_ui::{Diff, Ink, Laid, RectF, compare_with, layout, paint, sample_pic};
+use pilune_ui::{Diff, Ink, Laid, RectF, compare_with, layout, paint, sample_pic, save_png};
 
 fn app(ink: &Ink) -> App {
     sample::start(&|name| sample_pic(ink, name))
@@ -188,4 +188,34 @@ fn both_menus_have_named_items_that_fit() {
         assert!(items.iter().all(|(n, r)| n.label.is_some() && r.h >= 28.0));
         println!("{menu:?} {}", words(&node, &laid));
     }
+}
+
+#[test]
+fn start_event_and_todo_rows_render_cleanly() {
+    let ink = Ink::new().unwrap();
+    let save = |name: &str, app: &App, node: &Node<Action>, laid: &Laid| {
+        if let Ok(dir) = std::env::var("RA") {
+            let dir = std::path::Path::new(&dir);
+            let _ = std::fs::create_dir_all(dir);
+            let mut n = node.clone();
+            let frame = &frames::pill(&Cx::new(app, 0, &ink), 1920.0)[0];
+            (n.fill, n.radius) = (Some(frame.fill.clone()), frame.radius[0]);
+            save_png(&paint(&ink, &n, laid, 1.0), &dir.join(format!("{name}.png"))).unwrap();
+        }
+    };
+
+    // 24/12/2026 là thứ 5 -> "họp nhóm t6 14h" là Thứ 6, 25/12 lúc 14:00; "họp đầu năm 1/1 14h" là Thứ 6, 1/1 lúc 14:00.
+    let mut a = app(&ink);
+    act(&mut a, Action::StartType("họp đầu năm 1/1 14h".into()));
+    let (node, laid) = view(&ink, &a);
+    let w = words(&node, &laid);
+    assert!(w.contains("họp đầu năm") && w.contains("Thứ 6, 1/1 lúc 14:00") && w.contains("Thêm"), "{w}");
+    save("start-su-kien", &a, &node, &laid);
+
+    let mut b = app(&ink);
+    act(&mut b, Action::StartType("việc mua sữa".into()));
+    let (node_b, laid_b) = view(&ink, &b);
+    let wb = words(&node_b, &laid_b);
+    assert!(wb.contains("mua sữa") && wb.contains("Việc cần làm") && wb.contains("Thêm"), "{wb}");
+    save("start-viec", &b, &node_b, &laid_b);
 }

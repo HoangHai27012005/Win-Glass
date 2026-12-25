@@ -162,6 +162,7 @@ pub struct App {
     pub shelf: Vec<ShelfItem>,
     /// Đang kéo file từ bên ngoài qua pill.
     pub shelf_drag: bool,
+    pub layout: crate::layout::State,
     /// Lời bài hát đang đệm trong RAM.
     pub lyrics: LyricsState,
     /// Cửa sổ Cài đặt đang mở.
@@ -251,6 +252,7 @@ impl App {
             widgets: Widgets::default(),
             shelf: Vec::new(),
             shelf_drag: false,
+            layout: Default::default(),
             lyrics: LyricsState::default(),
             settings: None,
             settings_up: false,
@@ -413,6 +415,12 @@ impl App {
         }
         let m = self.media.as_ref()?;
         self.lyrics.current_line(m, self.now)
+    }
+
+    /// Câu quyết định bề rộng pill trong suốt bài đang phát, xem [`LyricsState::typical_long_line`].
+    pub fn lyric_for_width(&self) -> Option<&str> {
+        let m = self.media.as_ref().filter(|_| self.config.nhac.loi)?;
+        self.lyrics.typical_long_line(m)
     }
 
     fn sync_lyrics(&mut self, fx: &mut Vec<Effect>) {
@@ -587,6 +595,7 @@ impl App {
         self.clock_at = now;
         self.state.has_clock = true;
         self.coding_clock(fx);
+        crate::widget::time::prune_events(self, fx);
 
         if !prev_has_clock && !self.quotas.is_empty() {
             self.arm_quota_resets();
@@ -619,6 +628,7 @@ impl App {
 
     fn on_config(&mut self, cfg: Config) {
         self.config = cfg;
+        crate::widget::mail::filter_report(self);
         // Nguồn nào đổi cấu hình thì được tạo lại và chưa biết đang mở gì, nên nói lại từ đầu.
         self.coding.private.look = Look::default();
         if self.config.pill.mo_bang == OpenBy::Bam {
@@ -707,6 +717,7 @@ impl App {
             Event::Widget(data) => self.widget_event(now, data, fx),
             Event::Plugins(list) => self.widgets.plugins = list,
             Event::Shelf(list) => self.shelf = list,
+            Event::Spots(spots) => self.layout_read(now, spots, fx),
             Event::Lyrics(key, lyr) => self.lyrics.insert(key, lyr),
             Event::Headset(h) => {
                 self.state.pill.push(now, News::Headset(h), self.is_focus());
@@ -727,6 +738,9 @@ impl App {
             }
             Event::Saved(saved) => {
                 self.saved = *saved;
+                if self.state.has_clock {
+                    crate::widget::time::prune_events(self, fx);
+                }
                 if let Some(t) = self.saved.timer.clone() {
                     if self.state.has_clock {
                         if self.unix() >= t.ends_at {
@@ -762,7 +776,9 @@ impl App {
                 self.reduced_motion = on;
             }
             Event::Apps(list) => {
+                let before: Vec<_> = self.apps.iter().flat_map(|a| &a.windows).map(|w| w.id).collect();
                 self.on_apps(list, fx);
+                self.layout_apps(now, &before, fx);
             }
             Event::Net(net) => {
                 self.net = net;
@@ -1077,6 +1093,7 @@ impl App {
             | Action::ShelfReveal(_)
             | Action::ShelfRemove(_)
             | Action::ShelfClear => self.shelf_action(now, action, fx),
+            Action::Layout(what) => self.layout_do(now, mon, what, fx),
             Action::Set(_) | Action::Awake(_) | Action::Sys(_) | Action::CopyIp => self.control_do(action, fx),
             Action::StatusClick => {
                 self.on_action(now, mon, Action::Toggle(Place::Card(Card::Control(ControlPage::Main))), fx);
@@ -1134,15 +1151,7 @@ impl App {
                     fx.push(Effect::Save(Box::new(self.saved.clone())));
                 }
             }
-            Action::TodoAdd(text) => {
-                let text = text.trim();
-                if text.is_empty() {
-                    return;
-                }
-                let id = self.saved.todos.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
-                self.saved.todos.push(Todo { id, text: text.into(), done: false });
-                fx.push(Effect::Save(Box::new(self.saved.clone())));
-            }
+            Action::TodoAdd(text) => self.add_todo(&text, fx),
             Action::TodoToggle(id) => {
                 if let Some(t) = self.saved.todos.iter_mut().find(|t| t.id == id) {
                     t.done = !t.done;
@@ -1204,6 +1213,16 @@ impl App {
                 fx.push(Effect::Quit);
             }
         }
+    }
+
+    pub(crate) fn add_todo(&mut self, text: &str, fx: &mut Vec<Effect>) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let id = self.saved.todos.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
+        self.saved.todos.push(Todo { id, text: text.into(), done: false });
+        fx.push(Effect::Save(Box::new(self.saved.clone())));
     }
 
     /// Khoá máy thì thôi đọc số chi tiết của thẻ đang mở, mở máy lại thì đọc tiếp.
@@ -1581,6 +1600,7 @@ fn default_theme() -> Theme {
         top: Color::rgb(0x1f2229),
         deep: Color::rgb(0x0d0f13),
         backdrop: None,
+        strip: None,
         thumb: None,
     }
 }

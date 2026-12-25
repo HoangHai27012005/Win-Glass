@@ -1,0 +1,79 @@
+ten = "Google Analytics"
+mo_ta = "Người dùng hôm nay, 7 ngày, 28 ngày và trang xem nhiều"
+nhom = "Trên mạng"
+icon = "i-google-analytics"
+nhip = 900
+huong_dan = "https://analytics.google.com/"
+
+[[o]]
+khoa = "khoa_json"
+ten = "Khoá JSON của tài khoản dịch vụ Google (dán nội dung hoặc đường dẫn file)"
+goi_y = "C:\\duong-dan\\khoa.json"
+bi_mat = true
+
+[[o]]
+khoa = "ma"
+ten = "Mã property GA4 (chỉ phần số)"
+goi_y = "123456789"
+
+[google]
+khoa = "khoa_json"
+quyen = ["https://www.googleapis.com/auth/analytics.readonly"]
+
+[[hoi]]
+ten = "ba"
+url = "https://analyticsdata.googleapis.com/v1beta/properties/{o.ma|url}:batchRunReports"
+cach = "POST"
+dau = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
+than = '{"requests":[{"dateRanges":[{"startDate":"today","endDate":"today"}],"metrics":[{"name":"activeUsers"},{"name":"screenPageViews"}]},{"dateRanges":[{"startDate":"6daysAgo","endDate":"today"}],"metrics":[{"name":"activeUsers"}]},{"dateRanges":[{"startDate":"27daysAgo","endDate":"today"}],"metrics":[{"name":"activeUsers"},{"name":"screenPageViews"}]},{"dateRanges":[{"startDate":"27daysAgo","endDate":"today"}],"dimensions":[{"name":"date"}],"metrics":[{"name":"activeUsers"}],"orderBys":[{"dimension":{"dimensionName":"date"}}]},{"dateRanges":[{"startDate":"27daysAgo","endDate":"today"}],"dimensions":[{"name":"pagePath"}],"metrics":[{"name":"screenPageViews"}],"orderBys":[{"metric":{"metricName":"screenPageViews"},"desc":true}],"limit":5}]}'
+
+[thanh]
+manh = [
+  { so = "{ba.reports[0].rows[0].metricValues[0].value|hoac:0|gon}" },
+  { mo = "hôm nay" },
+  { cot = "ba.reports[3].rows[-14:].metricValues.value|phang" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-google-analytics"
+gia_tri = "{ba.reports[0].rows[0].metricValues[0].value|hoac:0|so}"
+don_vi = "người hôm nay"
+ghi_chu = "{ba.reports[0].rows[0].metricValues[1].value|hoac:0|gon} lượt xem · GA4 {o.ma}"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{ba.reports[1].rows[0].metricValues[0].value|hoac:0|gon}", nhan = "7 ngày" },
+  { gia_tri = "{ba.reports[2].rows[0].metricValues[0].value|hoac:0|gon}", nhan = "28 ngày" },
+  { gia_tri = "{ba.reports[2].rows[0].metricValues[1].value|hoac:0|gon}", nhan = "Lượt xem", ghi_chu = "28 ngày" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "ba.reports[3].rows.metricValues.value|phang"
+cot = true
+nhan = ["{nay|lui:27|ngay}", "{nay|lui:14|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "Trang xem nhiều"
+neu = "{ba.reports[4].rows[0].dimensionValues[0].value}"
+
+[[the]]
+loai = "dong"
+lap = "ba.reports[4].rows"
+toi_da = 5
+tieu_de = "{dimensionValues[0].value|cat:36}"
+gia_tri = "{metricValues[0].value|so}"
+thanh_duoi = "{metricValues[0].value|phan:ba.reports[4].rows.metricValues.value}"
+
+[[the]]
+loai = "ghi_chu"
+chu = "Thêm email của tài khoản dịch vụ với quyền Người xem trong quản trị property GA4."
+
+[[the]]
+loai = "nut"
+muc = [
+  { ten = "Mở Google Analytics", url = "https://analytics.google.com/analytics/web/#/p{o.ma|url}/reports/intelligenthome", chinh = true },
+]

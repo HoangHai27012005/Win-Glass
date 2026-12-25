@@ -217,6 +217,16 @@ impl LyricsState {
         lyr.line_at(media_position(media, now))
     }
 
+    /// Câu dùng để chọn bề rộng pill cho cả bài: chín phần mười số câu không dài hơn nó. Vài câu dài khác thường
+    /// thì không tính, để cả bài khỏi phải rộng theo.
+    pub fn typical_long_line(&self, media: &Media) -> Option<&str> {
+        let lyr = self.get(&track_key(media)?)?.as_ref()?;
+        let mut lines: Vec<_> = lyr.lines.iter().map(|l| (l.text.chars().count(), l.text.as_str())).collect();
+        lines.retain(|l| l.0 > 0);
+        lines.sort_unstable();
+        lines.get(lines.len() * 9 / 10).map(|l| l.1)
+    }
+
     /// Mốc đồng hồ `Ms` tiếp theo cần dựng lại pill khi câu đổi. `None` khi dừng nhạc hoặc hết câu.
     pub fn next_wake(&self, media: &Media, now: Ms) -> Option<Ms> {
         if !media.playing {

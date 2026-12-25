@@ -270,6 +270,30 @@ fn location(tool: Tool) -> Option<PathBuf> {
     root.is_absolute().then(|| root.join(file))
 }
 
+/// Các cặp `(tên công cụ, đường dẫn file cấu hình)` mà Pilune hỗ trợ gắn hook.
+pub(crate) fn configured_files() -> Vec<(String, PathBuf)> {
+    TOOLS
+        .into_iter()
+        .filter_map(|(tool, key, _)| location(tool).map(|path| (key.to_owned(), path)))
+        .collect()
+}
+
+/// Nếu file đã có hook của Pilune thì sửa đường dẫn sang `exe`; chưa bật thì giữ nguyên.
+pub(crate) fn relink_file(path: &Path, key: &str, exe: &Path) -> std::io::Result<bool> {
+    let exe = exe.to_str().ok_or(std::io::ErrorKind::InvalidInput)?;
+    config::update(path, key, exe, None)
+}
+
+/// Gỡ hook của Pilune khỏi file cấu hình nếu đang bật.
+pub(crate) fn remove_file(path: &Path, key: &str) -> std::io::Result<bool> {
+    config::update(path, key, "", Some(false))
+}
+
+#[cfg(test)]
+pub(crate) fn relink_or_enable_for_test(path: &Path, key: &str, exe: &Path) {
+    config::update(path, key, exe.to_str().unwrap(), Some(true)).unwrap();
+}
+
 /// Tiến trình --hook luôn thoát thành công, kể cả khi công cụ không đóng stdin.
 pub fn relay(tool: &str) -> ExitCode {
     relay_to(tool, pipe::name)

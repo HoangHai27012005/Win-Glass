@@ -1,0 +1,80 @@
+ten = "Instagram"
+mo_ta = "Người theo dõi và số bài của tài khoản chuyên nghiệp"
+nhom = "Trên mạng"
+icon = "i-instagram"
+nhip = 3600
+huong_dan = "https://developers.facebook.com/docs/instagram-platform"
+
+[[o]]
+khoa = "khoa"
+ten = "Access token của tài khoản chuyên nghiệp (Business hoặc Creator)"
+goi_y = "IGAA…"
+bi_mat = true
+
+[[hoi]]
+ten = "u"
+url = "https://graph.instagram.com/me?fields=id,username,followers_count,media_count&access_token={o.khoa|url}"
+
+[[nho]]
+ten = "theo_doi"
+gia_tri = "{u.followers_count}"
+
+[thanh]
+manh = [
+  { so = "{u.followers_count|gon}" },
+  { chu = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
+  { duong = "nho.theo_doi.so", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-instagram"
+gia_tri = "{u.followers_count|so}"
+don_vi = "người theo dõi"
+ghi_chu = "@{u.username} · {nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+} trong {nho.theo_doi|dem|tru:1} ngày"
+neu = "{nho.theo_doi[1].ngay}"
+
+[[the]]
+loai = "so_lon"
+icon = "i-instagram"
+gia_tri = "{u.followers_count|so}"
+don_vi = "người theo dõi"
+ghi_chu = "@{u.username}"
+neu = "{nho.theo_doi[1].ngay|doi:=1,*=}"
+
+[[the]]
+loai = "o_nho"
+neu = "{nho.theo_doi[1].ngay}"
+muc = [
+  { gia_tri = "{u.media_count|so}", nhan = "Bài viết" },
+  { gia_tri = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}", nhan = "Thay đổi", ghi_chu = "từ {nho.theo_doi[0].ngay|ngay}" },
+]
+
+[[the]]
+loai = "dong"
+neu = "{nho.theo_doi[1].ngay|doi:=1,*=}"
+muc = [
+  { tieu_de = "Bài viết", gia_tri = "{u.media_count|so}" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "nho.theo_doi.so"
+cot = false
+nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
+neu = "{nho.theo_doi[1].ngay}"
+
+[[the]]
+loai = "ghi_chu"
+chu = "Lưu mỗi ngày một lần từ {nho.theo_doi[0].ngay|ngay}: Instagram chỉ trả số hiện tại, không trả lịch sử."
+neu = "{nho.theo_doi[0].ngay}"
+
+[[the]]
+loai = "ghi_chu"
+chu = "Instagram chỉ trả số liệu cho tài khoản chuyên nghiệp (Doanh nghiệp hoặc Nhà sáng tạo)."
+
+[[the]]
+loai = "nut"
+muc = [
+  { ten = "Mở Instagram", url = "https://www.instagram.com/{u.username|url}/", chinh = true },
+]

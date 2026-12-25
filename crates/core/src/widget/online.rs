@@ -173,6 +173,52 @@ pub enum Ask {
     SearchCity(String),
 }
 
+/// Tóm tắt thời tiết cho thẻ ở đầu bảng chính: hiện tại và tối đa bốn giờ tới.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeWeather {
+    pub city: String,
+    pub icon: &'static str,
+    pub temp: String,
+    pub condition: &'static str,
+    pub next_hours: Vec<(String, &'static str, String)>,
+}
+
+/// `None` khi chưa chọn nơi hoặc chưa có số liệu dự báo.
+pub fn home_weather(app: &App) -> Option<HomeWeather> {
+    let city = app.config.thoi_tiet.noi.trim();
+    if city.is_empty() {
+        return None;
+    }
+    let rep = app.widgets.online.weather.as_ref()?;
+    let fc = rep.forecast.as_ref()?;
+    let fmt_deg = |v: f32| format!("{}°", v.round() as i32);
+    let now = app.unix();
+    let mut future: Vec<&HourWeather> = if now > 0 {
+        fc.hourly.iter().filter(|h| h.time > now).take(4).collect()
+    } else {
+        Vec::new()
+    };
+    if future.is_empty() {
+        let skip = usize::from(fc.hourly.len() > 4);
+        future = fc.hourly.iter().skip(skip).take(4).collect();
+    }
+    let next_hours = future
+        .into_iter()
+        .map(|h| {
+            let sec = (h.time + i64::from(rep.utc_offset)).rem_euclid(86_400);
+            let hour = (sec / 3_600) as u8;
+            (format!("{hour}h"), weather::wmo_icon(h.code, h.is_day), fmt_deg(h.temp))
+        })
+        .collect();
+    Some(HomeWeather {
+        city: city.to_string(),
+        icon: weather::wmo_icon(fc.code, fc.is_day),
+        temp: fmt_deg(fc.temp),
+        condition: weather::wmo_label(fc.code),
+        next_hours,
+    })
+}
+
 /// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
@@ -297,5 +343,51 @@ pub(crate) fn act(app: &mut App, _now: Ms, what: Do, fx: &mut Vec<Effect>) {
                 st.money_to = Some(to);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::data::{Clock, Saved};
+
+    #[test]
+    fn home_weather_returns_current_and_four_next_hours() {
+        let mut app = App::new(Config::default(), Saved::default());
+        app.clock = Clock { unix: 1_798_095_900, year: 2026, month: 12, day: 24, weekday: 3, hour: 14, minute: 5 };
+        assert!(home_weather(&app).is_none());
+
+        app.config.thoi_tiet.noi = "Hà Nội".into();
+        let base = 1_798_095_600; // 14:00
+        app.widgets.online.weather = Some(WeatherReport {
+            lat: 21.02,
+            lon: 105.84,
+            utc_offset: 7 * 3_600,
+            read_at: base,
+            stale: false,
+            forecast: Some(Forecast {
+                temp: 21.4,
+                code: 1,
+                is_day: true,
+                hourly: (0..6)
+                    .map(|i| HourWeather {
+                        time: base + i * 3_600,
+                        temp: 21.0 + i as f32,
+                        code: 1,
+                        is_day: true,
+                        rain_prob: 0,
+                    })
+                    .collect(),
+                ..Forecast::default()
+            }),
+            air: None,
+        });
+        let hw = home_weather(&app).expect("phải có tóm tắt thời tiết");
+        assert_eq!(hw.city, "Hà Nội");
+        assert_eq!(hw.temp, "21°");
+        assert_eq!(hw.condition, "Ít mây");
+        let hours: Vec<&str> = hw.next_hours.iter().map(|h| h.0.as_str()).collect();
+        assert_eq!(hours, ["15h", "16h", "17h", "18h"]);
     }
 }

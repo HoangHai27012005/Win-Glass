@@ -2,7 +2,9 @@
 
 pub mod agents;
 pub mod apps;
+pub mod arrange;
 pub mod autostart;
+mod busy;
 pub mod catalog;
 pub mod clean;
 pub mod clips;
@@ -12,10 +14,12 @@ pub mod dev;
 pub mod files;
 pub mod find;
 pub mod github;
+pub mod google;
 pub mod hooks;
 pub mod http;
 pub mod icons;
 pub mod idle;
+pub mod install;
 pub mod keys;
 pub mod lyrics;
 pub mod machine;

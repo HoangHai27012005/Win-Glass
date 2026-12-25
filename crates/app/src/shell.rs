@@ -7,13 +7,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pilune_core::app::{App, Pill};
+use pilune_core::app::{App, Open, Pill};
 use pilune_core::config::{Config, Edit};
 use pilune_core::data::{MonitorId, Rect, TrayId};
 use pilune_core::msg::{Action, Card, Effect, Emit, Event, Menu, Msg, Place, Why};
-use pilune_core::{settings, widget};
+use pilune_core::{layout, settings, widget};
 use pilune_platform::agents::T3;
 use pilune_platform::apps::{self, Apps};
+use pilune_platform::arrange::Arrange;
 use pilune_platform::catalog::{self, Catalog};
 use pilune_platform::clips::Clips;
 use pilune_platform::control::ControlCenter;
@@ -58,7 +59,7 @@ use windows::core::w;
 
 use crate::check::Check;
 use crate::frames;
-use crate::view::{self, ARROW, Cluster, Cx, tray_key};
+use crate::view::{self, ARROW, Cluster, Cx, LYRIC_W, lyric_room, tray_key};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -86,9 +87,11 @@ enum Role {
 }
 
 enum Item {
+    MailSaved(Result<(), &'static str>),
     Msg(Msg),
     Pick(Pick),
     FocusLost(Role),
+    WantKeys(Role),
     ScreensChanged,
 }
 
@@ -132,6 +135,7 @@ struct Monitor {
     pill_rect: RectF,
     bar_frames: Vec<Frame<Action>>,
     pill_frames: Vec<Frame<Action>>,
+    lyric_room: f32,
 }
 
 /// Các nguồn dữ liệu. Thứ tự khai báo là thứ tự dừng: trả phím và khay trước, taskbar sau cùng.
@@ -172,6 +176,7 @@ struct Shell {
     files: Files,
     worker: Worker,
     emit: Emit,
+    arrange: Arc<Arrange>,
     queue: Arc<Queue>,
     host: HWND,
     ui: Rc<Ui>,
@@ -236,6 +241,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     let screens = screens::screens()?;
     let worker = Worker::start();
     let (files, mut config, saved) = Files::open(emit.clone());
+    let first_open = files.config_created();
     first_run(&files, &mut config, !opt.check);
 
     // Ẩn taskbar trước rồi mới nhận khay, để icon khay không nháy trên taskbar cũ.
@@ -310,12 +316,21 @@ fn start(opt: Options) -> windows::core::Result<()> {
     app.name = desktop::display_name();
     app.taskbar_shown = src.hidden.is_none();
     app.autostart = autostart::enabled();
+    if first_open && !opt.check {
+        app.settings = Some(settings::Settings {
+            tab: settings::Tab::Hello,
+            hello: true,
+            ..settings::Settings::default()
+        });
+        app.settings_up = true;
+    }
     let mut shell = Shell {
         app,
         src,
         files,
         worker,
         emit,
+        arrange: Arc::default(),
         queue: queue.clone(),
         host,
         ui,
@@ -402,6 +417,7 @@ fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
         Input::Close => Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Close))),
         Input::Escape => Item::Msg(Msg::Do(monitor, Action::Back)),
         Input::FocusLost => Item::FocusLost(role),
+        Input::WantKeys => Item::WantKeys(role),
         Input::FileDrop(FileDrop::Enter) => Item::Msg(Msg::Do(monitor, Action::ShelfDrag(true))),
         Input::FileDrop(FileDrop::Leave) => Item::Msg(Msg::Do(monitor, Action::ShelfDrag(false))),
         Input::FileDrop(FileDrop::Drop(paths)) => Item::Msg(Msg::Do(monitor, Action::ShelfDrop(paths))),
@@ -418,6 +434,11 @@ impl Shell {
             let mut effects = Vec::new();
             for item in items {
                 match item {
+                    Item::MailSaved(result) => {
+                        if let Some(s) = &mut self.app.settings {
+                            s.mail_err = result.err().map(String::from);
+                        }
+                    }
                     Item::Msg(msg) => self.feed(msg, &mut effects),
                     Item::Pick(Pick::Move { x, y, area }) => self.loupe(x, y, &area),
                     Item::Pick(Pick::Done(color)) => {
@@ -434,6 +455,16 @@ impl Shell {
                             self.feed(Msg::Do(0, Action::Dismiss), &mut effects);
                         }
                     }
+                    // Bấm ô gõ trong bảng mở bằng rê chuột: giữ bảng lại để `move_typing` cấp quyền gõ ngay.
+                    Item::WantKeys(Role::Pill(mon)) => {
+                        if matches!(
+                            self.app.open,
+                            Some(Open { monitor: m, place: Place::Panel(_), held: false }) if m == mon
+                        ) {
+                            self.feed(Msg::Do(mon, Action::PillClick), &mut effects);
+                        }
+                    }
+                    Item::WantKeys(_) => {}
                     Item::ScreensChanged => {
                         if let Ok(screens) = screens::screens()
                             && let Err(e) = self.set_screens(screens, &mut effects)
@@ -560,6 +591,7 @@ impl Shell {
                     pill_rect: RectF::default(),
                     bar_frames: Vec::new(),
                     pill_frames: Vec::new(),
+                    lyric_room: LYRIC_W,
                 });
             }
             let m = &mut self.monitors[i];
@@ -601,6 +633,11 @@ impl Shell {
             let on = !self.app.fullscreen.get(i).copied().unwrap_or(false) && (i == 0 || self.app.config.thanh.man_phu);
             if on {
                 let w = self.logical_width(i);
+                if matches!(self.app.pill, Pill::Media(_)) && self.app.lyric_for_width().is_some() {
+                    let room = lyric_room(&self.cx(i), w);
+                    let m = &mut self.monitors[i];
+                    m.lyric_room = frames::steady_room(m.lyric_room, room);
+                }
                 let (bar, clusters) = frames::bar(&self.cx(i), w);
                 let m = &mut self.monitors[i];
                 m.clusters = clusters;
@@ -623,7 +660,8 @@ impl Shell {
     }
 
     fn cx(&self, monitor: MonitorId) -> Cx<'_> {
-        Cx { wave: self.wave, ..Cx::new(&self.app, monitor, self.ui.ink()) }
+        let lyric_room = self.monitors.get(monitor).map_or(LYRIC_W, |m| m.lyric_room);
+        Cx { wave: self.wave, lyric_room, ..Cx::new(&self.app, monitor, self.ui.ink()) }
     }
 
     fn render_pill(&mut self, i: MonitorId) {
@@ -996,10 +1034,19 @@ impl Shell {
             }
             Effect::Widget(widget::Ask::PickColor) => self.pick_color(),
             Effect::Widget(what) => self.src.widgets.ask(what),
+            Effect::Settings(settings::Ask::Secret(owner, entry, password)) if owner == settings::MAIL => {
+                let queue = self.queue.clone();
+                self.src.widgets.save_mail(&self.files, entry, password, move |result| {
+                    queue.push(Item::MailSaved(result));
+                });
+            }
             Effect::Settings(what) => {
-                if let settings::Ask::Secret(owner, key, value) = &what {
+                if let settings::Ask::Secret(owner, key, value) = &what
+                    && matches!(owner.as_str(), settings::CALENDARS | settings::MAIL)
+                {
                     self.try_to("khoa", secrets::set(owner, key, value));
                     self.src.widgets.secret(owner);
+                    return;
                 }
                 if what == settings::Ask::Minimize
                     && let Some(win) = &self.settings
@@ -1012,6 +1059,16 @@ impl Shell {
             Effect::ShelfRemove(path) => self.src.shelf.remove(path),
             Effect::ShelfClear => self.src.shelf.clear(),
             Effect::ShelfRefresh => self.src.shelf.refresh(),
+            Effect::Layout(what) => {
+                let (arrange, emit) = (self.arrange.clone(), self.emit.clone());
+                let screens = self.app.monitors.iter().map(|m| (m.rect, m.scale)).collect();
+                Arrange::enqueue(&self.worker, move || match what {
+                    layout::Ask::Read(ids) => emit(Event::Spots(arrange.read(&ids, &screens))),
+                    layout::Ask::Grid(grid, monitor, ids) => arrange.grid(grid, monitor, &ids, &screens),
+                    layout::Ask::Put(list, fresh) => arrange.put(&list, fresh, &screens),
+                    layout::Ask::Undo => arrange.undo(),
+                });
+            }
             Effect::RevealFile(path) => self.aside("ke-file", move || shelf::reveal(&path)),
             Effect::FetchLyrics(key) => self.src.lyrics.fetch(key),
             Effect::KeepAwake(on) => system::keep_awake(on),

@@ -375,6 +375,13 @@ fn result(cx: &Cx, i: usize, f: &Found, on: bool, w: f32) -> Node<Action> {
     let line = |image, name: &str, sub: &str, act| Line { image, name: name.into(), sub: sub.into(), act };
     let t3 = cx.app.config.t3code.enabled;
     let l = match f {
+        Found::Event(w) => line(
+            icon("k-calendar", 25.0),
+            &w.title,
+            &pilune_core::when::summary(w, &cx.app.clock),
+            "Thêm",
+        ),
+        Found::Todo(text) => line(plain("f-checkmark-circle"), text, "Việc cần làm", "Thêm"),
         Found::App(id) => line(app_icon(cx, id, 26.0), app_name(cx, id), "Ứng dụng", "Mở"),
         Found::Repo(path) => {
             let repo = cx.app.start.repos.iter().find(|r| r.path == *path);
@@ -390,6 +397,7 @@ fn result(cx: &Cx, i: usize, f: &Found, on: bool, w: f32) -> Node<Action> {
                 Setting::Display => "f-desktop",
                 Setting::Sound => "f-speaker-2",
                 Setting::CleanRam => "f-broom",
+                Setting::Layouts => "f-layout-column-two-split-right",
                 Setting::Pilune => "f-settings",
             };
             let name = SETTINGS.iter().find(|x| x.0 == *s).map_or("", |x| x.1);

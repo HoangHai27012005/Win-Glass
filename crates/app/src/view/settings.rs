@@ -2,13 +2,14 @@
 
 use pilune_core::color::{BLACK, Color, MUTED, TILE, WARN, WHITE};
 use pilune_core::config::{Edge, Magnify, OpenBy, Shape as BarShape, Value};
+use pilune_core::data::Tool;
 use pilune_core::msg::Action;
 use pilune_core::settings::{self, Do, LEFT_END, RIGHT_END, Settings, Side, Slot, Tab};
 use pilune_core::widget::{ALL, Glyph, Group, Plugin, PluginField, PluginState, WidgetId, find};
-use pilune_ui::node::{Align, Fill, Key, Kind, Len, Live, Motion, Node, TextStyle, col, icon, row, space, stack, text};
+use pilune_ui::node::{Align, Fill, Key, Kind, Len, Live, Motion, Node, TextStyle, col, icon, row, stack, text};
 
 use super::cards::{blank, switch, title};
-use super::{Cx, ellipsis, small_button, tool_badge};
+use super::{Cx, ellipsis, small_button, tool_badge, tool_logo};
 
 /// Cỡ cửa sổ, chưa nhân tỉ lệ hiển thị.
 pub const SIZE: (f32, f32) = (900.0, 640.0);
@@ -56,6 +57,7 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
 
 fn tab_icon(t: Tab) -> &'static str {
     match t {
+        Tab::Hello => "k-w-sunrise",
         Tab::Bar => "k-apps-list",
         Tab::Look => "k-paint-brush",
         Tab::Pill => "k-clock-alarm",
@@ -73,24 +75,28 @@ fn tab_icon(t: Tab) -> &'static str {
 
 fn side(cx: &Cx, s: &Settings) -> N {
     const H: f32 = 36.0;
-    let at = Tab::ALL.iter().position(|&t| t == s.tab).unwrap_or(0) as f32;
+    let list = s.tabs();
+    let at = list.iter().position(|&t| t == s.tab).unwrap_or(0) as f32;
     let mark = blank(Len::Px(SIDE_W - 24.0), H).bg(WHITE.alpha(0.13)).radius(10.0).key(Key::of("settings-tab"), Motion::Stretch);
-    let tabs = Tab::ALL.map(|t| {
-        row([icon(tab_icon(t), 19.0), text(t.name(), 14.0, if t == s.tab { 600 } else { 500 })])
-            .gap(11.0)
-            .pad(11.0, 0.0, 11.0, 0.0)
-            .h(Len::Px(H))
-            .w(Len::Px(SIDE_W - 24.0))
-            .radius(10.0)
-            .hover(HOVER)
-            .button(t.name(), act(Do::Open(t)))
-    });
+    let tabs: Vec<N> = list
+        .iter()
+        .map(|&t| {
+            row([icon(tab_icon(t), 19.0), text(t.name(), 14.0, if t == s.tab { 600 } else { 500 })])
+                .gap(11.0)
+                .pad(11.0, 0.0, 11.0, 0.0)
+                .h(Len::Px(H))
+                .w(Len::Px(SIDE_W - 24.0))
+                .radius(10.0)
+                .hover(HOVER)
+                .button(t.name(), act(Do::Open(t)))
+        })
+        .collect();
     let name = &cx.app.name;
     let who = if name.is_empty() { "Pilune".to_string() } else { name.clone() };
     col([
         row([text("Cài đặt", 16.0, 600)]).h(Len::Px(HEAD_H)).pad(11.0, 0.0, 0.0, 0.0),
         stack([row([mark]).pad(0.0, at * H, 0.0, 0.0), col(tabs)]),
-        blank(Len::Px(1.0), SIZE.1 - HEAD_H - H * 12.0 - 44.0),
+        blank(Len::Px(1.0), (SIZE.1 - HEAD_H - H * list.len() as f32 - 44.0).max(8.0)),
         row([ellipsis(who, 13.0, 500).color(MUTED)]).pad(11.0, 0.0, 11.0, 0.0),
     ])
     .pad(12.0, 0.0, 12.0, 0.0)
@@ -119,6 +125,7 @@ fn head(cx: &Cx, s: &Settings) -> N {
 
 fn body(cx: &Cx, s: &Settings) -> Vec<N> {
     match s.tab {
+        Tab::Hello => hello(cx, s),
         Tab::Bar => bar(cx),
         Tab::Look => look(cx, s),
         Tab::Pill => pill(cx, s),
@@ -212,8 +219,12 @@ fn button(label: &str, a: Action) -> N {
     small_button(label, a)
 }
 
-/// Ô gõ đang mở, kèm nút Lưu.
+/// Ô gõ đang mở, kèm nút Lưu (hoặc nhãn tuỳ chọn như "Tiếp").
 fn typing(cx: &Cx, s: &Settings, hint: &str, secret: bool) -> N {
+    typing_with(cx, s, hint, secret, "Lưu")
+}
+
+fn typing_with(cx: &Cx, s: &Settings, hint: &str, secret: bool, save_label: &str) -> N {
     let field = Node::new(Kind::Input {
         hint: hint.into(),
         style: TextStyle::new(14.0, 500),
@@ -224,14 +235,14 @@ fn typing(cx: &Cx, s: &Settings, hint: &str, secret: bool) -> N {
     .grow()
     .key(Key::of("settings-field"), Motion::Slide);
     let field = row([field]).h(Len::Px(34.0)).pad(11.0, 0.0, 11.0, 0.0).bg(BLACK.alpha(0.35)).radius(10.0).grow();
-    let save = row([text("Lưu", 13.0, 600).color(BLACK)])
+    let save = row([text(save_label, 13.0, 600).color(BLACK)])
         .h(Len::Px(30.0))
         .pad(13.0, 0.0, 13.0, 0.0)
         .center()
         .bg(cx.theme().accent)
         .hover(WHITE.alpha(0.15))
         .radius(9.0)
-        .button("Lưu", act(Do::Save));
+        .button(save_label, act(Do::Save));
     line(vec![field, save, button("Thôi", act(Do::Edit(None)))]).gap(8.0).h(Len::Px(50.0))
 }
 
@@ -292,6 +303,140 @@ fn cluster_icon(cx: &Cx, id: &str, size: f32) -> N {
         Some(g) => super::widget::glyph(cx, g, size),
         None => icon("k-puzzle-piece", size),
     }
+}
+
+// ---- Bắt đầu ----
+
+fn hello_tool_name(t: Tool) -> &'static str {
+    match t {
+        Tool::Claude => "Claude Code",
+        Tool::Codex => "Codex",
+        Tool::Antigravity => "Antigravity",
+        Tool::OpenCode => "OpenCode",
+        Tool::Other => "Công cụ khác",
+    }
+}
+
+/// Ô nơi xem thời tiết, dùng chung cho trang Bắt đầu và trang Lịch và thời tiết.
+fn weather_rows(cx: &Cx, s: &Settings) -> Vec<N> {
+    let c = &cx.app.config;
+    let st = &cx.app.widgets.online;
+    let mut rows = vec![];
+    if s.editing == Some(Slot::City) {
+        rows.push(typing(cx, s, "Gõ tên thành phố, ví dụ Hà Nội", false));
+    } else if c.thoi_tiet.noi.is_empty() {
+        rows.push(setting(
+            "Nơi xem thời tiết",
+            "Chưa chọn",
+            button("Chọn", act(Do::Edit(Some(Slot::City)))),
+        ));
+    } else {
+        rows.push(setting(
+            "Nơi xem thời tiết",
+            &c.thoi_tiet.noi,
+            row([
+                button("Chọn lại", act(Do::Edit(Some(Slot::City)))),
+                button("Xoá", choose("thoi_tiet", "noi", "")),
+            ])
+            .gap(8.0),
+        ));
+    }
+    if st.city_searching {
+        rows.push(line(vec![text("Đang tìm thành phố…", 13.0, 500).color(MUTED)]).h(Len::Px(36.0)));
+    } else if let Some(err) = &st.city_err {
+        rows.push(line(vec![ellipsis(format!("Không tìm được: {err}"), 13.0, 500).color(WARN)]).h(Len::Px(36.0)));
+    } else if !st.city_hits.is_empty() {
+        for (i, h) in st.city_hits.iter().enumerate() {
+            let sub = match (h.region.is_empty() || h.region == h.name, h.country.is_empty()) {
+                (false, false) => format!("{}, {}", h.region, h.country),
+                (false, true) => h.region.clone(),
+                (true, false) => h.country.clone(),
+                (true, true) => format!("{:.2}, {:.2}", h.lat, h.lon),
+            };
+            rows.push(setting(
+                &h.name,
+                &sub,
+                button(
+                    "Chọn",
+                    Action::Widget(pilune_core::widget::Do::Online(
+                        pilune_core::widget::online::Do::CityPick(i),
+                    )),
+                ),
+            ));
+        }
+    } else if st.city_searched {
+        rows.push(line(vec![text("Không tìm thấy nơi nào khớp.", 13.0, 500).color(MUTED)]).h(Len::Px(36.0)));
+    }
+    rows
+}
+
+fn hello(cx: &Cx, s: &Settings) -> Vec<N> {
+    let app = cx.app;
+    let c = &app.config;
+    let edge = |name, e: Edge, key| (name, c.thanh.vi_tri == e, choose("thanh", "vi_tri", key));
+    let shape = |name, v: BarShape, key| (name, c.pill.dang == v, choose("pill", "dang", key));
+
+    let mut tools: Vec<Tool> = vec![];
+    for q in &app.quotas {
+        if !tools.contains(&q.tool) {
+            tools.push(q.tool);
+        }
+    }
+    let ai_sub = if tools.is_empty() {
+        "Chưa thấy công cụ AI nào trên máy".to_string()
+    } else {
+        let names: Vec<&str> = tools.iter().map(|&t| hello_tool_name(t)).collect();
+        format!("Đã thấy {}", names.join(", "))
+    };
+    let ai_right = if tools.is_empty() {
+        button("AI và GitHub", act(Do::Open(Tab::Ai)))
+    } else {
+        row(tools.iter().map(|&t| tool_logo(t, 18.0)).collect::<Vec<_>>()).gap(8.0)
+    };
+
+    let mut quick = vec![
+        setting(
+            "Vị trí thanh",
+            "",
+            segments(cx, "Vị trí", &[edge("Trên", Edge::Tren, "tren"), edge("Dưới", Edge::Duoi, "duoi")]),
+        ),
+        setting(
+            "Dáng của pill",
+            "Notch dính mép trên, chỉ dùng khi thanh ở trên",
+            segments(cx, "Dáng", &[shape("Nổi", BarShape::Noi, "noi"), shape("Notch", BarShape::Notch, "notch")]),
+        ),
+        setting(
+            "Chạy cùng Windows",
+            "",
+            onoff(cx, "Chạy cùng Windows", app.autostart, Action::Autostart(!app.autostart)),
+        ),
+    ];
+    quick.extend(weather_rows(cx, s));
+    quick.push(setting("Công cụ AI", &ai_sub, ai_right));
+
+    let tips = [
+        ("Trỏ vào pill", "Mở bảng chính với nhạc, hẹn giờ, lịch và thông báo"),
+        ("Phím Win", "Mở Start để tìm app, dự án và file"),
+        ("Alt+Tab", "Chuyển nhanh cửa sổ, có hình xem trước và gõ để lọc"),
+        ("Bấm phải vào pill", "Mở lại Cài đặt hoặc hiện taskbar của Windows"),
+    ]
+    .map(|(title, sub)| line(vec![words(title, sub)]).h(Len::Px(48.0)))
+    .into();
+
+    let done = row([text("Xong", 14.0, 600).color(BLACK)])
+        .h(Len::Px(36.0))
+        .pad(24.0, 0.0, 24.0, 0.0)
+        .center()
+        .bg(cx.theme().accent)
+        .hover(WHITE.alpha(0.15))
+        .radius(10.0)
+        .button("Xong", act(Do::Close));
+
+    vec![
+        group("", quick),
+        group("Bốn thao tác hay dùng", tips),
+        row([done]).w(Len::Px(W)).justify(Align::End),
+    ]
 }
 
 // ---- Thanh ----
@@ -437,6 +582,14 @@ fn pill(cx: &Cx, s: &Settings) -> Vec<N> {
                     "Mở bảng chính khi",
                     "",
                     segments(cx, "Mở bảng", &[open("Trỏ chuột", OpenBy::ReChuot, "re_chuot"), open("Bấm", OpenBy::Bam, "bam")]),
+                ),
+                toggle(
+                    cx,
+                    "Thẻ Hôm nay trong bảng chính",
+                    "Lịch tuần, sự kiện và ô thêm nhanh ở cuối bảng",
+                    c.pill.hom_nay,
+                    "pill",
+                    "hom_nay",
                 ),
                 toggle(cx, "Lời bài hát", "Chạy theo nhạc trên pill, tìm ở lrclib.net", c.nhac.loi, "nhac", "loi"),
                 toggle(cx, "Kho tạm", "Nhớ 30 thứ vừa chép, chỉ giữ trong RAM", c.kho_tam.bat, "kho_tam", "bat"),
@@ -698,27 +851,102 @@ fn clock(cx: &Cx, s: &Settings) -> Vec<N> {
         .iter()
         .map(|name| (name.clone(), "Địa chỉ đã lưu trong Windows".to_string(), act(Do::RemoveCalendar(name.clone()))))
         .collect();
-    let place = if c.thoi_tiet.noi.is_empty() { "Chưa chọn. Bật tiện ích Thời tiết rồi gõ tên thành phố trong thẻ" } else { &c.thoi_tiet.noi };
     let mut rows = vec![toggle(cx, "Ngày âm lịch", "", c.lich.am_lich, "lich", "am_lich")];
     rows.extend(list(cx, s, &calendars, "Nối thêm lịch", "Tên rồi tới địa chỉ, ví dụ Việc https://….ics", Slot::Calendar));
+    let mut mail_rows = mail_group_rows(cx, s);
+    if let Some(err) = &s.mail_err {
+        mail_rows.push(
+            Node::new(Kind::Text(err.clone(), TextStyle { lines: 3, line: 1.35, ..TextStyle::new(13.0, 500) }))
+                .color(WARN)
+                .w(Len::Px(W - 30.0))
+                .pad(15.0, 2.0, 15.0, 6.0),
+        );
+    }
     vec![
         group("Lịch", rows),
         note("Google Lịch: Cài đặt, chọn lịch, chép Địa chỉ bí mật ở định dạng iCal. Outlook: Cài đặt, Lịch dùng chung, Phát hành lịch, chép liên kết ICS."),
         blank(Len::Px(1.0), 20.0),
-        group(
-            "Thời tiết",
-            vec![{
-                let reset = button("Chọn lại", choose("thoi_tiet", "noi", ""));
-                let right = if c.thoi_tiet.noi.is_empty() { space().w(Len::Px(1.0)) } else { reset };
-                setting("Nơi xem thời tiết", place, right)
-            }],
-        ),
+        group("Thư", mail_rows),
+        note(pilune_core::widget::mail::READ_ONLY_NOTE),
+        note("Gmail: vào Tài khoản Google, mục Bảo mật, bật Xác minh 2 bước rồi tạo Mật khẩu ứng dụng tại myaccount.google.com/apppasswords. Tên miền riêng: ghi địa chỉ rồi cách ra tên máy chủ IMAP. Outlook và Hotmail không còn hỗ trợ cách này."),
+        blank(Len::Px(1.0), 20.0),
+        group("Thời tiết", weather_rows(cx, s)),
         group(
             "Giờ thế giới",
             plain_list(cx, s, &c.gio_the_gioi.noi, "gio_the_gioi", "noi", "Thêm thành phố", "Tên tiếng Anh, ví dụ Paris"),
         ),
         group("Nguồn tin", plain_list(cx, s, &c.tin.nguon, "tin", "nguon", "Thêm trang", "Địa chỉ RSS hoặc Atom")),
     ]
+}
+
+fn mail_group_rows(cx: &Cx, s: &Settings) -> Vec<N> {
+    use pilune_core::widget::mail::{ParseBox, parse_box};
+    let mut rows: Vec<N> = cx
+        .app
+        .config
+        .thu
+        .hop
+        .iter()
+        .map(|entry| {
+            let (name, sub, can_pw) = match parse_box(entry) {
+                ParseBox::Ok(spec) => {
+                    (spec.email, format!("{} · mật khẩu nằm trong Windows", spec.host), true)
+                }
+                ParseBox::Unsupported { email, reason } => (email, reason.to_string(), false),
+                ParseBox::NeedsHost { email } => (email, "Thiếu tên máy chủ IMAP".to_string(), false),
+                ParseBox::Invalid(reason) => (entry.clone(), reason.to_string(), false),
+            };
+            let drop = row([icon("f-dismiss", 12.0).color(MUTED)])
+                .size(30.0, 30.0)
+                .center()
+                .radius(9.0)
+                .hover(CHIP)
+                .button(format!("Bỏ {name}"), act(Do::RemoveMail(entry.clone())));
+            let right = if can_pw {
+                let change = button(
+                    "Đổi mật khẩu",
+                    act(Do::Edit(Some(Slot::MailPassword { entry: entry.clone(), email: name.clone() }))),
+                );
+                row([change, drop]).gap(6.0)
+            } else {
+                drop
+            };
+            setting(&name, &sub, right)
+        })
+        .collect();
+    match &s.editing {
+        Some(Slot::MailAddress) => {
+            rows.push(typing_with(
+                cx,
+                s,
+                "Bước 1/2: ten@gmail.com hoặc ten@congty.vn imap.congty.vn",
+                false,
+                "Tiếp",
+            ));
+        }
+        Some(Slot::MailPassword { email, .. }) => {
+            rows.push(typing_with(
+                cx,
+                s,
+                &format!("Bước 2/2: mật khẩu ứng dụng cho {email}"),
+                true,
+                "Lưu",
+            ));
+        }
+        _ => {
+            let plus = row([icon("f-add", 14.0), text("Thêm hòm thư", 13.0, 600)]).gap(8.0);
+            rows.push(
+                row([plus])
+                    .h(Len::Px(40.0))
+                    .pad(15.0, 0.0, 15.0, 0.0)
+                    .w(Len::Px(W))
+                    .radius(10.0)
+                    .hover(HOVER)
+                    .button("Thêm hòm thư", act(Do::Edit(Some(Slot::MailAddress)))),
+            );
+        }
+    }
+    rows
 }
 
 // ---- Dọn RAM ----
@@ -765,9 +993,25 @@ fn privacy(cx: &Cx) -> Vec<N> {
     add(c.nhac.loi, "Lời bài hát", "lrclib.net: tên bài, ca sĩ và độ dài");
     add(!c.theo_doi.server.is_empty(), "Theo dõi server", "Các địa chỉ bạn thêm, mỗi phút một lần");
     add(!c.lich.nguon.is_empty(), "Lịch", "Địa chỉ của từng lịch, 15 phút một lần");
+    let mut mail_hosts: Vec<String> = c
+        .thu
+        .hop
+        .iter()
+        .filter_map(|e| match pilune_core::widget::mail::parse_box(e) {
+            pilune_core::widget::mail::ParseBox::Ok(spec) => Some(format!("{}:993", spec.host)),
+            _ => None,
+        })
+        .collect();
+    mail_hosts.sort();
+    mail_hosts.dedup();
+    add(
+        cx.app.side_of("thu").is_some() && !mail_hosts.is_empty(),
+        "Thư",
+        &format!("{}, 5 phút một lần qua IMAP", mail_hosts.join(", ")),
+    );
     for id in cx.app.on_bar() {
         if let Some(i) = find(id).filter(|i| !i.net.is_empty()) {
-            let off = i.id == "github" && !c.github.bat || i.id == "lich" || i.id == "server";
+            let off = i.id == "github" && !c.github.bat || i.id == "lich" || i.id == "server" || i.id == "thu";
             add(!off, i.name, i.net);
         }
         if let Some(p) = cx.app.widgets.plugins.iter().find(|p| p.id == id) {
@@ -778,7 +1022,8 @@ fn privacy(cx: &Cx) -> Vec<N> {
         note("Pilune không có thống kê sử dụng và không gửi gì về cho người làm ra nó. Dưới đây là mọi nơi đang được hỏi, theo đúng những gì bạn đang bật."),
         blank(Len::Px(1.0), 14.0),
         group("Đang gửi ra mạng", rows.iter().map(|(a, b)| line(vec![words(a, b)]).h(Len::Px(52.0))).collect()),
-        note("Thông báo, mã đăng nhập, kho tạm và những gì gõ vào Đồ nghề chỉ nằm trong RAM. Khoá API và địa chỉ lịch nằm trong Credential Manager của Windows."),
+        note(pilune_core::widget::mail::READ_ONLY_NOTE),
+        note("Thông báo, mã đăng nhập, kho tạm, tiêu đề thư và những gì gõ vào Đồ nghề chỉ nằm trong RAM. Khoá API, địa chỉ lịch và mật khẩu ứng dụng thư nằm trong Credential Manager của Windows."),
     ]
 }
 

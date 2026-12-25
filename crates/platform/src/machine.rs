@@ -1,8 +1,9 @@
 //! Số liệu nhẹ trên Worker; PDH chỉ được nạp động bên trong --probe.
 use crate::worker::{PollHandle, Worker};
 use pilune_core::{
-    data::{Amount, Detail, Gpu, Pic, Ram, Sample, TopApp},
+    data::{Amount, Detail, Gpu, Ram, Sample, TopApp},
     msg::{Emit, Event, Tab},
+    widget::Glyph,
 };
 use serde_json::{Value, json};
 use std::{
@@ -540,7 +541,7 @@ impl Machine {
 }
 
 /// Tên hiển thị và icon đã tra, theo tên exe.
-type Known = HashMap<String, Option<(String, Option<Pic>)>>;
+type Known = HashMap<String, Option<(String, Option<Glyph>)>>;
 
 fn detail(tab: Tab, v: &Value, cards: &[Adapter], known: &mut Known) -> Detail {
     let mut apps = |key: &str, n, bytes| {
@@ -555,7 +556,7 @@ fn detail(tab: Tab, v: &Value, cards: &[Adapter], known: &mut Known) -> Detail {
         for app in &mut list {
             let found = known.entry(app.name.to_lowercase()).or_insert_with(|| {
                 let pid = names.iter().find(|(_, name)| *name == app.name)?.0;
-                crate::apps::describe_process(pid)
+                Some(crate::busy::describe(pid, &app.name))
             });
             if let Some((name, icon)) = found {
                 (app.name, app.icon) = (name.clone(), icon.clone());

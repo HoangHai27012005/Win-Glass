@@ -9,9 +9,9 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
-const RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE_NAME: PCWSTR = w!("Pilune");
 
 struct RegKey(HKEY);
@@ -41,12 +41,17 @@ fn encode_wide_nul(s: &str) -> Vec<u8> {
 }
 
 pub fn enabled() -> bool {
+    enabled_at(RUN_KEY)
+}
+
+pub(crate) fn enabled_at(subkey: &str) -> bool {
+    let subkey = HSTRING::from(subkey);
     let mut size = 0u32;
-    // SAFETY: Truy vấn kích thước giá trị REG_SZ tại HKCU\...\Run\Pilune.
+    // SAFETY: Truy vấn kích thước giá trị REG_SZ tại khoá Run đã chỉ định.
     let err = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            RUN_SUBKEY,
+            &subkey,
             VALUE_NAME,
             RRF_RT_REG_SZ,
             None,
@@ -63,7 +68,7 @@ pub fn enabled() -> bool {
     let err = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            RUN_SUBKEY,
+            &subkey,
             VALUE_NAME,
             RRF_RT_REG_SZ,
             None,
@@ -82,13 +87,22 @@ pub fn enabled() -> bool {
 pub fn set(on: bool) -> io::Result<()> {
     if on {
         let exe = env::current_exe()?;
-        let data = encode_wide_nul(&command_for(&exe));
+        set_at(RUN_KEY, &exe, true)
+    } else {
+        set_at(RUN_KEY, Path::new(""), false)
+    }
+}
+
+pub(crate) fn set_at(subkey: &str, exe: &Path, on: bool) -> io::Result<()> {
+    let subkey = HSTRING::from(subkey);
+    if on {
+        let data = encode_wide_nul(&command_for(exe));
         let mut raw = HKEY::default();
         // SAFETY: Mở hoặc tạo khoá Run trong HKCU với quyền ghi giá trị.
         let err = unsafe {
             RegCreateKeyExW(
                 HKEY_CURRENT_USER,
-                RUN_SUBKEY,
+                &subkey,
                 None,
                 None,
                 REG_OPTION_NON_VOLATILE,
@@ -112,7 +126,7 @@ pub fn set(on: bool) -> io::Result<()> {
         let mut raw = HKEY::default();
         // SAFETY: Mở khoá Run trong HKCU để xoá giá trị Pilune nếu có.
         let err =
-            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, None, KEY_SET_VALUE, &mut raw) };
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &subkey, None, KEY_SET_VALUE, &mut raw) };
         if err == ERROR_FILE_NOT_FOUND {
             return Ok(());
         }

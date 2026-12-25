@@ -481,6 +481,12 @@ fn scan_apps() -> Vec<Installed> {
         .collect()
 }
 
+/// Mã trong Start của app có đúng tên này. Quét lại mọi app nên chỉ gọi khi không còn cách khác.
+pub(crate) fn id_by_name(name: &str) -> Option<String> {
+    let app = scan_apps_detailed().into_iter().find(|a| a.installed.name.eq_ignore_ascii_case(name))?;
+    Some(app.installed.id)
+}
+
 fn scan_apps_detailed() -> Vec<ScannedApp> {
     let _com = ComGuard::init();
     let aliases = windows_apps_exe_aliases();

@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::control::{Awake, Control};
 use crate::data::*;
 use crate::msg::{Card, ControlPage, Place};
+use crate::widget::Glyph;
 use crate::switch::Switch;
 
 /// 14:05, thứ 5, 24/12/2026, giờ Việt Nam.
@@ -99,6 +100,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
             }),
             uses: vec![],
             code: vec![],
+            layouts: vec![],
             widgets: Default::default(),
         },
     );
@@ -113,6 +115,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         top: Color::rgb(0x2d1c12),
         deep: Color::rgb(0x160d09),
         backdrop: Some(pic("backdrop")),
+        strip: crate::color::strip(&pic("backdrop").0),
         thumb: None,
     }];
     app.fullscreen = vec![false];
@@ -183,10 +186,10 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         mhz: 2500,
         temp: Some(49),
         top: vec![
-            TopApp { name: "cargo build".into(), icon: Some(pic("i-rust")), amount: Amount::Percent(9.2) },
-            TopApp { name: "T3 Code".into(), icon: Some(pic("i-app-t3")), amount: Amount::Percent(3.1) },
-            TopApp { name: "Microsoft Edge".into(), icon: Some(pic("i-app-edge")), amount: Amount::Percent(1.8) },
-            TopApp { name: "Visual Studio Code".into(), icon: Some(pic("i-app-vscode")), amount: Amount::Percent(1.2) },
+            TopApp { name: "cargo build".into(), icon: Some(Glyph::Icon("m-rust")), amount: Amount::Percent(9.2) },
+            TopApp { name: "T3 Code".into(), icon: Some(Glyph::Pic(pic("i-app-t3"))), amount: Amount::Percent(3.1) },
+            TopApp { name: "Microsoft Edge".into(), icon: Some(Glyph::Pic(pic("i-app-edge"))), amount: Amount::Percent(1.8) },
+            TopApp { name: "Visual Studio Code".into(), icon: Some(Glyph::Pic(pic("i-app-vscode"))), amount: Amount::Percent(1.2) },
         ],
     });
     app.cleaning = CleanState::Idle;
@@ -195,7 +198,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
 
 /// Phần chi tiết của ô GPU, RAM và trang chọn vùng dọn.
 pub fn detail_gpu(pic: &dyn Fn(&str) -> Pic) -> Detail {
-    let top = |name: &str, icon: &str, p| TopApp { name: name.into(), icon: Some(pic(icon)), amount: Amount::Percent(p) };
+    let top = |name: &str, icon: &str, p| TopApp { name: name.into(), icon: Some(Glyph::Pic(pic(icon))), amount: Amount::Percent(p) };
     Detail::Gpu {
         gpus: vec![
             Gpu {
@@ -224,7 +227,7 @@ pub fn detail_gpu(pic: &dyn Fn(&str) -> Pic) -> Detail {
 }
 
 pub fn detail_ram(pic: &dyn Fn(&str) -> Pic) -> Detail {
-    let top = |name: &str, icon: &str, b| TopApp { name: name.into(), icon: Some(pic(icon)), amount: Amount::Bytes(b) };
+    let top = |name: &str, icon: &str, b| TopApp { name: name.into(), icon: Some(Glyph::Pic(pic(icon))), amount: Amount::Bytes(b) };
     Detail::Ram {
         top: vec![
             top("Microsoft Edge", "i-app-edge", 19 * GB / 10),

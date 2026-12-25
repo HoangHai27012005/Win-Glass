@@ -97,6 +97,8 @@ pub enum Event {
     Plugins(Vec<widget::Plugin>),
     /// Danh sách file đang nằm trên Kệ file.
     Shelf(Vec<ShelfItem>),
+    /// Chỗ đứng của các cửa sổ, trả lời [`crate::layout::Ask::Read`].
+    Spots(Vec<(WindowId, crate::layout::Spot)>),
     /// Kết quả tìm lời bài hát cho một bài.
     Lyrics(TrackKey, Option<Lyrics>),
     /// Tai nghe hoặc loa Bluetooth vừa kết nối.
@@ -133,6 +135,8 @@ pub enum Page {
     Hooks,
     /// File đã thả vào pill.
     Shelf,
+    /// Xếp cửa sổ và các bố cục đã lưu.
+    Layouts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -376,6 +380,8 @@ pub enum Action {
     ShelfRemove(String),
     ShelfClear,
 
+    Layout(crate::layout::Do),
+
     Set(Set),
     Awake(Awake),
     /// Khởi động lại và tắt máy phải nhận hai lần trong 3 giây.
@@ -472,6 +478,7 @@ pub enum Effect {
     ShelfRemove(String),
     ShelfClear,
     ShelfRefresh,
+    Layout(crate::layout::Ask),
     /// Mở thư mục chứa file và chọn sẵn file đó.
     RevealFile(String),
     FetchLyrics(TrackKey),

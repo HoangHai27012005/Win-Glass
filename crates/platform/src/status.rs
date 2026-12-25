@@ -2250,16 +2250,8 @@ fn resolve_package_display_name(pfn: &str) -> String {
             );
             if let Some(raw) = read_reg_string(HKEY_CURRENT_USER, &pkg_path, "DisplayName") {
                 if raw.starts_with('@') {
-                    let src_w = wide(&raw);
-                    let mut out = [0u16; 256];
-                    // SAFETY: Giải chuỗi tài nguyên `@ms-resource:` sang tên hiển thị thật của gói.
-                    if unsafe { SHLoadIndirectString(PCWSTR(src_w.as_ptr()), &mut out, None) }
-                        .is_ok()
-                    {
-                        let resolved = utf16_z(&out).trim().to_string();
-                        if !resolved.is_empty() {
-                            return resolved;
-                        }
+                    if let Some(resolved) = resource_string(&raw) {
+                        return resolved;
                     }
                 } else if !raw.trim().is_empty() {
                     return raw.trim().to_string();
@@ -2310,7 +2302,17 @@ fn read_reg_u64(root: HKEY, subkey: &str, value: &str) -> Option<u64> {
     (rc == ERROR_SUCCESS).then_some(out)
 }
 
-fn read_reg_string(root: HKEY, subkey: &str, value: &str) -> Option<String> {
+/// Giải địa chỉ tài nguyên của Windows (`@{…?ms-resource:…}`) ra chữ hoặc đường dẫn file thật.
+pub(crate) fn resource_string(raw: &str) -> Option<String> {
+    let src = wide(raw);
+    let mut out = [0u16; 512];
+    // SAFETY: `src` kết thúc bằng NUL, `out` là vùng ghi hợp lệ cùng độ dài đã báo.
+    unsafe { SHLoadIndirectString(PCWSTR(src.as_ptr()), &mut out, None) }.ok()?;
+    let text = utf16_z(&out).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+pub(crate) fn read_reg_string(root: HKEY, subkey: &str, value: &str) -> Option<String> {
     let sub_w = wide(subkey);
     let val_w = wide(value);
     let mut size = 0u32;

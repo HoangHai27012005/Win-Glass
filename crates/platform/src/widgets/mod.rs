@@ -18,6 +18,7 @@ use pilune_core::widget::{Ask, WidgetId};
 use crate::worker::Worker;
 
 mod calendar;
+mod mail;
 mod money;
 mod news;
 mod weather;
@@ -73,6 +74,7 @@ static KINDS: &[Kind] = &[
 ];
 
 pub struct Widgets {
+    mail: mail::Mail,
     ctx: Ctx,
     /// Cùng thứ tự với [`KINDS`].
     running: Vec<Option<(Box<dyn Source>, bool)>>,
@@ -80,11 +82,13 @@ pub struct Widgets {
 
 impl Widgets {
     pub fn new(ctx: Ctx) -> Self {
-        Self { ctx, running: KINDS.iter().map(|_| None).collect() }
+        Self { mail: mail::Mail::new(&ctx), ctx, running: KINDS.iter().map(|_| None).collect() }
     }
 
     /// `on` là các tiện ích trên thanh, `open` là tiện ích đang mở thẻ.
     pub fn want(&mut self, on: &[WidgetId], open: Option<WidgetId>) {
+        let opened = open == Some("thu");
+        self.mail.want(&self.ctx, opened || on.contains(&"thu"), opened);
         for (kind, slot) in KINDS.iter().zip(&mut self.running) {
             let opened = open.is_some_and(|id| kind.ids.contains(&id));
             if !opened && !on.iter().any(|id| kind.ids.contains(id)) {
@@ -100,10 +104,20 @@ impl Widgets {
     }
 
     pub fn config(&mut self, config: &Config) {
+        if self.ctx.config.thu != config.thu {
+            self.mail.config(config);
+        }
         self.ctx.config = config.clone();
         for (source, _) in self.running.iter_mut().flatten() {
             source.config(config);
         }
+    }
+
+    pub fn save_mail(
+        &self, files: &crate::files::Files, entry: String, password: String,
+        done: impl FnOnce(Result<(), &'static str>) + Send + 'static,
+    ) {
+        self.mail.save(&self.ctx, files, entry, password, done);
     }
 
     pub fn secret(&mut self, owner: &str) {

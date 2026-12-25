@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::data::Unix;
@@ -22,6 +22,8 @@ const SECRET_MASK: &str = "••••";
 
 /// Tối đa số trang cho một bước `[[hoi]]` có phân trang.
 pub const MAX_PAGES: usize = 10;
+/// Số ngày tối đa giữ lại cho mỗi mục `[[nho]]`.
+pub const MAX_HISTORY_DAYS: usize = 90;
 
 /// Mốc thời gian hiện tại và độ lệch múi giờ của máy (giây, dương về phía đông UTC, ví dụ `+25200` cho UTC+7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +50,37 @@ pub struct Spec {
     pub command: Vec<String>,
     pub requests: Vec<RequestSpec>,
     pub fields: Vec<FieldSpec>,
+    pub keeps: Vec<KeepSpec>,
+    pub google: Option<GoogleSpec>,
     bar: BarSpec,
     card: Vec<BlockSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoogleSpec {
+    pub key_field: String,
+    pub scopes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeepSpec {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HistoryPoint {
+    pub ngay: String,
+    pub so: f64,
+}
+
+/// Lịch sử số liệu theo ngày của một plugin, lưu thành file JSON ở `%LOCALAPPDATA%\Pilune\plugin-nho\<tên>.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct History {
+    #[serde(default)]
+    pub sig: u64,
+    #[serde(default)]
+    pub day: BTreeMap<String, Vec<HistoryPoint>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,8 +147,24 @@ struct RawSpec {
     lenh: Vec<String>,
     o: Vec<RawField>,
     hoi: Vec<RawRequest>,
+    nho: Vec<RawKeep>,
+    google: Option<RawGoogle>,
     thanh: BarSpec,
     the: Vec<BlockSpec>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawGoogle {
+    khoa: String,
+    quyen: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawKeep {
+    ten: String,
+    gia_tri: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -324,7 +371,7 @@ impl Spec {
             });
         }
 
-        // Ô bí mật chỉ được xuất hiện trong dau, than và url của [[hoi]].
+        // Ô bí mật và {google.token} chỉ được xuất hiện trong dau, than và url của [[hoi]].
         for arg in &raw.lenh {
             if uses_any_secret(arg, &secret_keys) {
                 return Err("ô bí mật không được đặt trong lệnh".into());
@@ -332,6 +379,51 @@ impl Spec {
         }
         if bar_uses_secret(&raw.thanh, &secret_keys) || blocks_use_secret(&raw.the, &secret_keys) {
             return Err("ô bí mật chỉ dùng được trong dau, than và url".into());
+        }
+
+        let google = match raw.google {
+            Some(g) => {
+                if !raw.lenh.is_empty() {
+                    return Err("đăng nhập Google chỉ dùng với hoi".into());
+                }
+                let key_field = g.khoa.trim().to_string();
+                if key_field.is_empty() || !secret_keys.contains(&key_field) {
+                    return Err("ô khoá Google phải là một ô bi_mat = true".into());
+                }
+                let scopes: Vec<String> = g
+                    .quyen
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if scopes.is_empty()
+                    || scopes.iter().any(|s| s.chars().any(|c| c.is_whitespace() || c.is_control()))
+                {
+                    return Err("quyền Google không hợp lệ".into());
+                }
+                Some(GoogleSpec { key_field, scopes })
+            }
+            None => None,
+        };
+
+        let mut keeps = Vec::with_capacity(raw.nho.len());
+        let mut seen_keeps = BTreeSet::new();
+        for k in raw.nho {
+            let kname = k.ten.trim().to_string();
+            if kname.is_empty() || !kname.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                return Err("tên mục nhớ không hợp lệ".into());
+            }
+            if !seen_keeps.insert(kname.clone()) {
+                return Err("trùng tên mục nhớ".into());
+            }
+            let val = k.gia_tri.trim().to_string();
+            if val.is_empty() {
+                return Err("mục nhớ thiếu gia_tri".into());
+            }
+            if uses_any_secret(&val, &secret_keys) || expr_uses_secret(&val, &secret_keys) {
+                return Err("ô bí mật không được đặt trong nho".into());
+            }
+            keeps.push(KeepSpec { name: kname, value: val });
         }
 
         let mut requests = Vec::with_capacity(raw.hoi.len());
@@ -343,6 +435,12 @@ impl Spec {
                 return Err("tên bước hỏi mạng không hợp lệ".into());
             }
             let host_rule = validate_url_template(&r.url, &domain_keys, &secret_keys)?;
+            if google.is_some() && !matches!(&host_rule, HostRule::Fixed { secure: true, authority }
+                if authority.eq_ignore_ascii_case("searchconsole.googleapis.com")
+                    || authority.eq_ignore_ascii_case("analyticsdata.googleapis.com"))
+            {
+                return Err("chỉ gửi token Google tới Search Console hoặc Analytics".into());
+            }
             let method = if r.cach.trim().is_empty() {
                 "GET".to_string()
             } else {
@@ -389,6 +487,8 @@ impl Spec {
             command: raw.lenh,
             requests,
             fields,
+            keeps,
+            google,
             bar: raw.thanh,
             card: raw.the,
         })
@@ -419,6 +519,9 @@ impl Spec {
             if !host.is_empty() && !out.iter().any(|h: &String| h.eq_ignore_ascii_case(&host)) {
                 out.push(host);
             }
+        }
+        if self.google.is_some() && !out.iter().any(|h| h.eq_ignore_ascii_case("oauth2.googleapis.com")) {
+            out.push("oauth2.googleapis.com".into());
         }
         out
     }
@@ -473,6 +576,9 @@ impl Spec {
     ) -> Vec<(String, String)> {
         let mut out = Vec::with_capacity(self.fields.len());
         for f in &self.fields {
+            if self.google.as_ref().is_some_and(|g| g.key_field == f.key) {
+                continue;
+            }
             let val = if f.secret {
                 secrets.get(&f.key).cloned().unwrap_or_default()
             } else {
@@ -501,10 +607,14 @@ impl Spec {
         prev: &Map<String, Value>,
         cfg: &BTreeMap<String, String>,
         secrets: &BTreeMap<String, String>,
+        google_token: Option<&str>,
         now: Now,
     ) -> Map<String, Value> {
         let mut all_fields = Map::new();
         for f in &self.fields {
+            if self.google.as_ref().is_some_and(|g| g.key_field == f.key) {
+                continue;
+            }
             let val = if f.secret {
                 secrets.get(&f.key).cloned().unwrap_or_default()
             } else {
@@ -514,6 +624,12 @@ impl Spec {
             all_fields.insert(f.key.clone(), Value::String(val));
         }
         let mut root_map = prev.clone();
+        root_map.remove("google");
+        if let Some(tok) = google_token {
+            let mut g = Map::new();
+            g.insert("token".into(), Value::String(tok.to_string()));
+            root_map.insert("google".into(), Value::Object(g));
+        }
         root_map.insert("o".into(), Value::Object(all_fields));
         root_map.insert("nay".into(), Value::from(now.unix));
         root_map
@@ -527,8 +643,20 @@ impl Spec {
         secrets: &BTreeMap<String, String>,
         now: Now,
     ) -> Result<Option<PreparedRequest>, String> {
+        self.prepare_request_with_google(index, prev, cfg, secrets, None, now)
+    }
+
+    pub fn prepare_request_with_google(
+        &self,
+        index: usize,
+        prev: &Map<String, Value>,
+        cfg: &BTreeMap<String, String>,
+        secrets: &BTreeMap<String, String>,
+        google_token: Option<&str>,
+        now: Now,
+    ) -> Result<Option<PreparedRequest>, String> {
         let req = self.requests.get(index).ok_or_else(|| "bước hỏi mạng không tồn tại".to_string())?;
-        let root = Value::Object(self.request_root(prev, cfg, secrets, now));
+        let root = Value::Object(self.request_root(prev, cfg, secrets, google_token, now));
         if let Some(cond) = &req.cond
             && render_template(cond, &root, None, now).trim().is_empty()
         {
@@ -549,6 +677,21 @@ impl Spec {
         secrets: &BTreeMap<String, String>,
         now: Now,
     ) -> Result<Option<PreparedRequest>, String> {
+        self.next_page_request_with_google(index, page_num, current_page, prev, cfg, secrets, None, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn next_page_request_with_google(
+        &self,
+        index: usize,
+        page_num: usize,
+        current_page: &Value,
+        prev: &Map<String, Value>,
+        cfg: &BTreeMap<String, String>,
+        secrets: &BTreeMap<String, String>,
+        google_token: Option<&str>,
+        now: Now,
+    ) -> Result<Option<PreparedRequest>, String> {
         if !(2..=MAX_PAGES).contains(&page_num) {
             return Ok(None);
         }
@@ -556,7 +699,7 @@ impl Spec {
         let Some(more_tpl) = &req.page_more else {
             return Ok(None);
         };
-        let mut root_map = self.request_root(prev, cfg, secrets, now);
+        let mut root_map = self.request_root(prev, cfg, secrets, google_token, now);
         root_map.insert("trang".into(), current_page.clone());
         root_map.insert("trang_so".into(), Value::from(page_num as u64));
         let root = Value::Object(root_map);
@@ -610,7 +753,7 @@ impl Spec {
             }
             headers.push((k.clone(), expanded));
         }
-        let body = req.body.as_ref().map(|b| render_with(b, root, None, now, |v| json_inner(&v)));
+        let body = req.body.as_ref().map(|b| render_with(b, root, None, now, |_, v| json_inner(&v)));
 
         Ok(PreparedRequest {
             name: req.name.clone(),
@@ -623,8 +766,9 @@ impl Spec {
     }
 
     pub fn render(&self, data: &Map<String, Value>, cfg: &BTreeMap<String, String>, now: Now) -> Face {
-        // Không bao giờ đưa ô bí mật vào ngữ cảnh dựng giao diện.
+        // Không bao giờ đưa ô bí mật hoặc token Google vào ngữ cảnh dựng giao diện.
         let mut root_map = data.clone();
+        root_map.remove("google");
         let pub_fields = self
             .public_field_values(cfg)
             .into_iter()
@@ -678,6 +822,104 @@ impl Spec {
             out.insert(f.key.clone(), val);
         }
         out
+    }
+}
+
+impl History {
+    /// Ghi lại số hôm nay cho từng mục `[[nho]]`. Đổi `sig` (đổi tài khoản/ô nhập) thì bỏ lịch sử cũ.
+    /// Trả về `true` nếu có thay đổi cần lưu xuống đĩa.
+    pub fn record(
+        &mut self,
+        spec: &Spec,
+        data: &Map<String, Value>,
+        cfg: &BTreeMap<String, String>,
+        sig: u64,
+        now: Now,
+    ) -> bool {
+        if spec.keeps.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        if self.sig != sig {
+            self.day.clear();
+            self.sig = sig;
+            changed = true;
+        }
+        let valid_names: BTreeSet<&str> = spec.keeps.iter().map(|k| k.name.as_str()).collect();
+        let before_keys = self.day.len();
+        self.day.retain(|k, _| valid_names.contains(k.as_str()));
+        if self.day.len() != before_keys {
+            changed = true;
+        }
+
+        let mut root_map = data.clone();
+        root_map.remove("google");
+        let pub_fields = spec
+            .public_field_values(cfg)
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        root_map.insert("o".into(), Value::Object(pub_fields));
+        root_map.insert("nay".into(), Value::from(now.unix));
+        let root = Value::Object(root_map);
+
+        let today_day = (now.unix + now.tz).div_euclid(86_400);
+        let (y, m, d) = time::date_of(today_day);
+        let today = format!("{y:04}-{m:02}-{d:02}");
+        let min_day = today_day - (MAX_HISTORY_DAYS as i64 - 1);
+
+        for k in &spec.keeps {
+            let val = as_f64(&eval_pipeline(strip_braces(&k.value), &root, None, now)).or_else(|| {
+                render_template(&k.value, &root, None, now)
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+            });
+            let Some(val) = val else { continue };
+            let list = self.day.entry(k.name.clone()).or_default();
+            if let Some(existing) = list.iter_mut().find(|p| p.ngay == today) {
+                if (existing.so - val).abs() > f64::EPSILON {
+                    existing.so = val;
+                    changed = true;
+                }
+            } else {
+                list.push(HistoryPoint { ngay: today.clone(), so: val });
+                list.sort_by(|a, b| a.ngay.cmp(&b.ngay));
+                changed = true;
+            }
+            let before = list.len();
+            list.retain(|p| {
+                parse_iso_date_prefix(&p.ngay)
+                    .is_some_and(|(py, pm, pd)| time::day_number(py, pm, pd) >= min_day)
+            });
+            if list.len() > MAX_HISTORY_DAYS {
+                let extra = list.len() - MAX_HISTORY_DAYS;
+                list.drain(..extra);
+            }
+            if list.len() != before {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Đổi sang giá trị JSON để đưa vào mẫu tại `nho.<tên>` (mảng `{ngay, so}` cũ trước).
+    pub fn to_value(&self) -> Value {
+        let mut out = Map::new();
+        for (name, points) in &self.day {
+            let arr = points
+                .iter()
+                .map(|p| {
+                    let mut obj = Map::new();
+                    obj.insert("ngay".into(), Value::String(p.ngay.clone()));
+                    obj.insert("so".into(), number_value(p.so));
+                    Value::Object(obj)
+                })
+                .collect();
+            out.insert(name.clone(), Value::Array(arr));
+        }
+        Value::Object(out)
     }
 }
 
@@ -829,7 +1071,26 @@ fn expand_request_url(req: &RequestSpec, root: &Value, append: Option<&str>, now
 }
 
 fn render_url_tail(tail: &str, root: &Value, now: Now) -> String {
-    render_with(tail, root, None, now, |val| percent_encode_url_part(&val))
+    render_with(tail, root, None, now, |expr, val| {
+        if expr.rsplit('|').next().is_some_and(|f| f.trim() == "url") {
+            val
+        } else {
+            percent_encode_url_part(&val)
+        }
+    })
+}
+
+/// Mã hoá nghiêm ngặt toàn bộ ký tự ngoài nhóm không dành riêng của RFC 3986 (dùng cho một đoạn đường dẫn hay tham số).
+fn percent_encode_strict(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Chữ đặt giữa hai dấu nháy của một chuỗi JSON.
@@ -976,16 +1237,13 @@ pub fn next_delay(base_secs: u64, consecutive_errors: u32) -> u64 {
         base
     } else {
         let mult = 1u64.checked_shl(consecutive_errors.min(10)).unwrap_or(u64::MAX);
-        base.saturating_mul(mult).min(MAX_BACKOFF)
+        base.saturating_mul(mult).min(MAX_BACKOFF.max(base))
     }
 }
 
 // ---- Quét ô bí mật trong cấu hình hiển thị ----
 
 fn uses_any_secret(text: &str, secrets: &BTreeSet<String>) -> bool {
-    if secrets.is_empty() {
-        return false;
-    }
     let mut found = false;
     scan_placeholders(text, |expr| {
         if expr_uses_secret(expr, secrets) {
@@ -1009,6 +1267,9 @@ fn expr_uses_secret(expr: &str, secrets: &BTreeSet<String>) -> bool {
             .or_else(|| p.strip_prefix("nhan_voi:="))
             .unwrap_or(p)
             .trim();
+        if candidate == "google" || candidate.starts_with("google.") || candidate.starts_with("google[") {
+            return true;
+        }
         if let Some(rest) = candidate.strip_prefix("o.") {
             let key = rest.split(['.', '[']).next().unwrap_or("");
             if secrets.contains(key) {
@@ -1044,9 +1305,6 @@ fn bool_uses_secret(opt: &Option<BoolOrTemplate>, secrets: &BTreeSet<String>) ->
 }
 
 fn bar_uses_secret(bar: &BarSpec, secrets: &BTreeSet<String>) -> bool {
-    if secrets.is_empty() {
-        return false;
-    }
     bar.manh.iter().any(|b| {
         opt_uses_secret(&b.neu, secrets)
             || opt_uses_secret(&b.so, secrets)
@@ -1063,9 +1321,6 @@ fn bar_uses_secret(bar: &BarSpec, secrets: &BTreeSet<String>) -> bool {
 }
 
 fn blocks_use_secret(blocks: &[BlockSpec], secrets: &BTreeSet<String>) -> bool {
-    if secrets.is_empty() {
-        return false;
-    }
     blocks.iter().any(|b| {
         opt_uses_secret(&b.neu, secrets)
             || opt_uses_secret(&b.gia_tri, secrets)
@@ -1150,7 +1405,7 @@ fn find_placeholder_end(tpl: &str, start: usize) -> Option<usize> {
 }
 
 pub fn render_template(tpl: &str, root: &Value, item: Option<&Value>, now: Now) -> String {
-    render_with(tpl, root, item, now, |s| s)
+    render_with(tpl, root, item, now, |_, s| s)
 }
 
 fn render_with(
@@ -1158,7 +1413,7 @@ fn render_with(
     root: &Value,
     item: Option<&Value>,
     now: Now,
-    transform: impl Fn(String) -> String,
+    transform: impl Fn(&str, String) -> String,
 ) -> String {
     let mut out = String::with_capacity(tpl.len());
     let bytes = tpl.as_bytes();
@@ -1169,8 +1424,9 @@ fn render_with(
             && let Some(end) = find_placeholder_end(tpl, i)
         {
             out.push_str(&tpl[last..i]);
-            let val = eval_pipeline(&tpl[i + 1..end], root, item, now);
-            out.push_str(&transform(value_to_text(&val)));
+            let expr = &tpl[i + 1..end];
+            let val = eval_pipeline(expr, root, item, now);
+            out.push_str(&transform(expr, value_to_text(&val)));
             i = end + 1;
             last = i;
             continue;
@@ -1264,6 +1520,7 @@ fn apply_step(val: Value, step: &Step<'_>) -> Value {
                 .into_iter()
                 .filter_map(|el| match el {
                     Value::Object(mut m) => m.remove(*k),
+                    Value::Array(inner) => Some(apply_step(Value::Array(inner), step)),
                     _ => None,
                 })
                 .collect();
@@ -1394,14 +1651,23 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
             }
             _ => Value::Null,
         },
-        "gon" => as_f64(&val).map_or(Value::Null, |v| Value::String(format_compact(v))),
+        "gon" => as_f64(&val).map_or(Value::Null, |v| {
+            let plus = if v > 0.0 && arg.is_some_and(|a| a.trim() == "+") { "+" } else { "" };
+            Value::String(format!("{plus}{}", format_compact(v)))
+        }),
         "so" => {
             let Some(v) = as_f64(&val) else { return Value::Null };
-            let text = match arg.and_then(|a| a.trim().parse::<usize>().ok()) {
+            let raw = arg.map(str::trim).unwrap_or("");
+            let (signed, dec) = match raw.strip_prefix('+') {
+                Some(rest) => (true, rest.trim_start_matches(':')),
+                None => (false, raw),
+            };
+            let plus = if signed && v > 0.0 { "+" } else { "" };
+            let text = match dec.parse::<usize>().ok() {
                 Some(k) => format_vi(v, k.min(6)),
                 None => format_auto(v),
             };
-            Value::String(text)
+            Value::String(format!("{plus}{text}"))
         }
         "tien" => {
             let Some(v) = as_f64(&val) else { return Value::Null };
@@ -1422,6 +1688,10 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
         "hoa" => {
             let s = value_to_text(&val);
             if s.is_empty() { Value::Null } else { Value::String(s.to_uppercase()) }
+        }
+        "url" => {
+            let s = value_to_text(&val);
+            if s.is_empty() { Value::Null } else { Value::String(percent_encode_strict(&s)) }
         }
         "luc" => parse_timestamp(&val).map_or(Value::Null, |ts| Value::String(fmt::ago(ts, now.unix))),
         "ngay" => parse_ymd(&val, now.tz).map_or(Value::Null, |(y, m, d)| {
@@ -2838,6 +3108,7 @@ manh = [{ chu = "{a.user}" }]
         assert!(!is_safe_icon_path("C:\\a.png"));
         assert!(!is_safe_icon_path("icon.svg"));
 
+        assert_eq!(next_delay(21600, 3), 21600);
         assert_eq!(next_delay(30, 0), 30);
         assert_eq!(next_delay(30, 1), 60);
         assert_eq!(next_delay(30, 2), 120);
@@ -2903,5 +3174,216 @@ cot = false
         data.insert("a".into(), json!({"values": [{"close": "40.0"}, {"close": "20.0"}, {"close": "10.0"}]}));
         let face = spec.render(&data, &BTreeMap::new(), NOW);
         assert!(matches!(&face.card[0], Block::Chart(c) if !c.bars && c.points == [0.0, 1.0 / 3.0, 1.0]));
+    }
+
+    #[test]
+    fn daily_history_records_overwrites_trims_90_days_and_resets_on_input_change() {
+        // Ô bí mật không được đưa vào [[nho]].
+        let bad = r#"
+ten = "X"
+[[o]]
+khoa = "khoa"
+bi_mat = true
+[[hoi]]
+ten = "u"
+url = "https://api.x.com/2/users/by/username/a"
+dau = { Authorization = "Bearer {o.khoa}" }
+[[nho]]
+ten = "theo_doi"
+gia_tri = "{o.khoa}"
+"#;
+        assert!(Spec::parse("x-bad", bad).is_err());
+
+        let toml = r#"
+ten = "X"
+[[hoi]]
+ten = "u"
+url = "https://api.x.com/2/users/by/username/a"
+[[nho]]
+ten = "theo_doi"
+gia_tri = "{u.followers}"
+[thanh]
+manh = [
+  { so = "{u.followers|gon}" },
+  { chu = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
+]
+[[the]]
+loai = "bieu_do"
+diem = "nho.theo_doi.so"
+nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
+"#;
+        let spec = Spec::parse("x", toml).unwrap();
+        assert_eq!(spec.keeps.len(), 1);
+        assert_eq!(spec.keeps[0].name, "theo_doi");
+
+        let mut hist = History::default();
+        let cfg = BTreeMap::new();
+
+        // Ngày 1: ghi 100, sau đó đọc lại trong cùng ngày -> ghi đè thành 120.
+        let mut d1 = Map::new();
+        d1.insert("u".into(), json!({"followers": 100}));
+        assert!(hist.record(&spec, &d1, &cfg, 111, NOW));
+        assert_eq!(hist.day["theo_doi"].len(), 1);
+        assert_eq!(hist.day["theo_doi"][0].so, 100.0);
+
+        d1.insert("u".into(), json!({"followers": 120}));
+        assert!(hist.record(&spec, &d1, &cfg, 111, Now { unix: NOW.unix + 3_600, tz: 0 }));
+        assert_eq!(hist.day["theo_doi"].len(), 1);
+        assert_eq!(hist.day["theo_doi"][0].so, 120.0);
+        // Giá trị không đổi trong ngày thì không cần ghi lại.
+        assert!(!hist.record(&spec, &d1, &cfg, 111, Now { unix: NOW.unix + 7_200, tz: 0 }));
+
+        // Qua ngày 2: giữ ngày 1 (cũ trước) và thêm ngày 2.
+        let day2 = Now::utc(NOW.unix + 86_400);
+        let mut d2 = Map::new();
+        d2.insert("u".into(), json!({"followers": 170}));
+        assert!(hist.record(&spec, &d2, &cfg, 111, day2));
+        assert_eq!(hist.day["theo_doi"].len(), 2);
+        assert_eq!(hist.day["theo_doi"][0].ngay, "2026-12-25");
+        assert_eq!(hist.day["theo_doi"][1].ngay, "2026-12-26");
+
+        // Dựng giao diện dùng `nho.theo_doi` để tính chênh lệch và vẽ biểu đồ.
+        d2.insert("nho".into(), hist.to_value());
+        let face = spec.render(&d2, &cfg, day2);
+        assert_eq!(face.chip[1], Bit::Text("+50".into(), Tone::Good));
+        assert!(matches!(&face.card[0], Block::Chart(c) if c.points == [0.0, 1.0] && c.labels == ["25/12", "Hôm nay"]));
+
+        // 95 ngày liên tiếp -> chỉ giữ đúng 90 ngày gần nhất.
+        let mut hist90 = History::default();
+        for i in 0..95_i64 {
+            let mut d = Map::new();
+            d.insert("u".into(), json!({"followers": 1000 + i}));
+            hist90.record(&spec, &d, &cfg, 111, Now::utc(NOW.unix + i * 86_400));
+        }
+        assert_eq!(hist90.day["theo_doi"].len(), MAX_HISTORY_DAYS);
+        assert_eq!(hist90.day["theo_doi"].first().unwrap().so, 1005.0);
+        assert_eq!(hist90.day["theo_doi"].last().unwrap().so, 1094.0);
+
+        // Đổi tài khoản (sig khác) -> bỏ toàn bộ lịch sử cũ.
+        let mut d_new = Map::new();
+        d_new.insert("u".into(), json!({"followers": 50}));
+        assert!(hist90.record(&spec, &d_new, &cfg, 222, Now::utc(NOW.unix + 95 * 86_400)));
+        assert_eq!(hist90.sig, 222);
+        assert_eq!(hist90.day["theo_doi"].len(), 1);
+        assert_eq!(hist90.day["theo_doi"][0].so, 50.0);
+    }
+
+    #[test]
+    fn google_service_account_spec_isolates_token_and_url_filter_encodes_segment() {
+        // Ô khoá Google phải là ô bí mật.
+        let non_secret = r#"
+ten = "GSC"
+[[o]]
+khoa = "khoa_json"
+[google]
+khoa = "khoa_json"
+quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[hoi]]
+ten = "t"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/a/searchAnalytics/query"
+"#;
+        assert!(Spec::parse("gsc-bad", non_secret).is_err());
+
+        // Không được đưa {google.token} lên thanh, thẻ hay [[nho]].
+        let leak_bar = r#"
+ten = "GSC"
+[[o]]
+khoa = "khoa_json"
+bi_mat = true
+[google]
+khoa = "khoa_json"
+quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[hoi]]
+ten = "t"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/a/searchAnalytics/query"
+[thanh]
+manh = [{ chu = "{google.token}" }]
+"#;
+        assert!(Spec::parse("gsc-leak", leak_bar).is_err());
+
+        let leak_keep = r#"
+ten = "GSC"
+[[o]]
+khoa = "khoa_json"
+bi_mat = true
+[google]
+khoa = "khoa_json"
+quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[hoi]]
+ten = "t"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/a/searchAnalytics/query"
+[[nho]]
+ten = "x"
+gia_tri = "{google.token}"
+"#;
+        assert!(Spec::parse("gsc-leak-keep", leak_keep).is_err());
+
+        let ok = r#"
+ten = "Search Console"
+[[o]]
+khoa = "khoa_json"
+bi_mat = true
+[[o]]
+khoa = "trang"
+[google]
+khoa = "khoa_json"
+quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[hoi]]
+ten = "tong"
+cach = "POST"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{o.trang|url}/searchAnalytics/query"
+dau = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
+than = '{"startDate":"2026-12-01","endDate":"2026-12-25"}'
+[thanh]
+manh = [{ so = "{tong.rows[0].clicks|so}" }]
+[[the]]
+loai = "bieu_do"
+diem = "ga.rows.metricValues.value|phang"
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở", url = "https://search.google.com/search-console?resource_id={o.trang|url}" }]
+"#;
+        assert!(Spec::parse("other", &ok.replace("searchconsole.googleapis.com", "example.org")).is_err());
+        let spec = Spec::parse("search-console", ok).unwrap();
+        let g = spec.google.as_ref().expect("phải có cấu hình google");
+        assert_eq!(g.key_field, "khoa_json");
+        let private = BTreeMap::from([(g.key_field.clone(), "private-json".to_string())]);
+        assert!(!spec.env_vars(&BTreeMap::new(), &private).iter().any(|(_, v)| v == "private-json"));
+        let root = spec.request_root(&Map::new(), &BTreeMap::new(), &private, None, NOW);
+        assert!(!Value::Object(root).to_string().contains("private-json"));
+        assert_eq!(g.scopes, vec!["https://www.googleapis.com/auth/webmasters.readonly"]);
+        let hosts = spec.hosts(&BTreeMap::new());
+        assert!(hosts.iter().any(|h| h == "searchconsole.googleapis.com"));
+        assert!(hosts.iter().any(|h| h == "oauth2.googleapis.com"));
+
+        let cfg = BTreeMap::from([("trang".into(), "https://example.com/".into())]);
+        let req = spec
+            .prepare_request_with_google(0, &Map::new(), &cfg, &BTreeMap::new(), Some("ya29.tok_secret"), NOW)
+            .unwrap()
+            .unwrap();
+        assert!(req.uses_secret, "token Google phải kích hoạt SameHost redirect như bí mật");
+        assert_eq!(
+            req.url,
+            "https://searchconsole.googleapis.com/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F/searchAnalytics/query"
+        );
+        assert!(req.headers.contains(&("Authorization".into(), "Bearer ya29.tok_secret".into())));
+
+        // Kiểm tra lọc url trong nút và chiếu khoá qua mảng lồng nhau cho GA4.
+        let mut data = Map::new();
+        data.insert("google".into(), json!({"token": "ya29.tok_secret"}));
+        data.insert("tong".into(), json!({"rows": [{"clicks": 42}]}));
+        data.insert(
+            "ga".into(),
+            json!({"rows": [
+                {"metricValues": [{"value": "10"}]},
+                {"metricValues": [{"value": "30"}]}
+            ]}),
+        );
+        let face = spec.render(&data, &cfg, NOW);
+        assert!(matches!(&face.card[0], Block::Chart(c) if c.points == [0.0, 1.0]));
+        assert!(matches!(
+            &face.card[1],
+            Block::Buttons(b) if b[0].action == Action::Url("https://search.google.com/search-console?resource_id=https%3A%2F%2Fexample.com%2F".into())
+        ));
     }
 }

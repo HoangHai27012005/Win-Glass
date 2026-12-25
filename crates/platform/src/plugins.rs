@@ -1,9 +1,11 @@
 //! Plugin: đọc thư mục `%APPDATA%\Pilune\plugin` và các plugin kèm sẵn, chạy những cái đang nằm trên thanh.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::windows::{
+    ffi::OsStringExt,
     fs::OpenOptionsExt,
     io::{AsRawHandle, FromRawHandle, OwnedHandle},
     process::CommandExt,
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use pilune_core::config::Config;
 use pilune_core::data::{Bitmap, Pic, Unix};
 use pilune_core::msg::{Emit, Event};
-use pilune_core::plugin::{self, IconRef, MAX_PAGES, Now, PreparedRequest, Spec};
+use pilune_core::plugin::{self, History, IconRef, MAX_PAGES, Now, PreparedRequest, Spec};
 use pilune_core::settings::Ask;
 use pilune_core::widget::{self, Face, Glyph, Plugin, PluginState, WidgetId, intern, time};
 use serde_json::{Map, Value};
@@ -31,7 +33,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
     FILE_NOTIFY_CHANGE_SIZE, ReadDirectoryChangesW,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
@@ -47,12 +49,14 @@ use windows::Win32::System::Threading::{
     OpenThread, ResumeThread, SetEvent, THREAD_SUSPEND_RESUME, WaitForMultipleObjects,
 };
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::Shell::{
+    FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHCreateMemStream, SHGetKnownFolderPath,
+};
 
 use crate::http::{self, Redirects};
 use crate::icons::ComGuard;
 use crate::worker::Worker;
-use crate::{desktop, secrets};
+use crate::{desktop, google, secrets};
 
 /// Ghi một dòng vào nhật ký của Pilune: tên nguồn, rồi tới lý do ngắn không có khoá hay địa chỉ đầy đủ.
 pub type Log = Box<dyn Fn(&str, &str) + Send>;
@@ -70,7 +74,9 @@ pub const BUNDLED: &[(&str, &str)] = bundled![
     "deepseek",
     "dodo",
     "dub",
+    "google-analytics",
     "gumroad",
+    "instagram",
     "leetcode",
     "lemon-squeezy",
     "linear",
@@ -81,12 +87,14 @@ pub const BUNDLED: &[(&str, &str)] = bundled![
     "polar",
     "pypi",
     "resend",
+    "search-console",
     "sentry",
     "shopify",
     "stripe",
     "supabase",
     "trang-thai",
     "vercel",
+    "x",
     "youtube",
 ];
 
@@ -147,13 +155,15 @@ muc = [
 ]
 ";
 
-type SecretReader = fn(&str, &str) -> Option<String>;
+type SecretReader = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
+type SecretWriter = Arc<dyn Fn(&str, &str, &str) -> Result<(), String> + Send + Sync>;
 
 struct Entry {
     id: WidgetId,
     spec: Spec,
     dir: Option<PathBuf>,
     bundled: bool,
+    owner: String,
     icon: Option<Glyph>,
     face: Face,
     state: PluginState,
@@ -162,16 +172,45 @@ struct Entry {
     next_run: Option<Instant>,
     errors: u32,
     input_sig: u64,
+    history: History,
+    google_token: Option<google::CachedToken>,
+    secret_error: Option<String>,
+}
+
+impl Entry {
+    fn due(&self, now: Instant, is_open: bool) -> bool {
+        let due_open = is_open
+            && self.errors == 0
+            && self.last_ok.is_none_or(|(at, _)| now.saturating_duration_since(at) >= OPEN_STALE)
+            && self.last_attempt.is_none_or(|at| now.saturating_duration_since(at) >= OPEN_STALE);
+        let due_sched = self.next_run.is_none_or(|t| now >= t);
+
+        due_open || due_sched
+    }
+}
+
+/// Khoá của plugin tự cài gắn với nơi nó gửi tới và lệnh nó chạy, nên bản khác trùng tên không đọc được khoá cũ.
+fn secret_owner(spec: &Spec, bundled: bool, cfg: &BTreeMap<String, String>) -> String {
+    if bundled {
+        return spec.id.clone();
+    }
+    // Có cả ô ký, để không đổi ô ký thành ô bí mật thường rồi đọc lại JSON riêng được.
+    let scope = serde_json::json!([spec.hosts(cfg), spec.command, spec.google.as_ref().map(|g| &g.key_field)]);
+    // Không băm được thì dùng số 0: khoá đã cất vẫn an toàn, chỉ là không tìm thấy.
+    let hash = crate::google::sha256(scope.to_string().as_bytes()).unwrap_or_default();
+    let short: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}~{short}", spec.id)
 }
 
 struct Shared {
     folder: PathBuf,
+    history_dir: PathBuf,
     config: Config,
     on: Vec<WidgetId>,
     open: Option<WidgetId>,
     reload: bool,
     config_dirty: bool,
-    secret_owner: Option<String>,
+    pending_secrets: Vec<(String, String, String)>,
     stopped: bool,
 }
 
@@ -201,26 +240,69 @@ pub struct Plugins {
 impl Plugins {
     /// `folder` là nơi người dùng đặt plugin của mình, chưa có thì chưa cần tạo.
     pub fn start(_worker: &Worker, folder: PathBuf, config: &Config, emit: Emit, log: Log) -> Self {
-        Self::start_with(folder, config, emit, log, secrets::get, true)
+        let reader: SecretReader = Arc::new(secrets::get);
+        let writer: SecretWriter = Arc::new(|owner, key, value| {
+            secrets::set(owner, key, value).map_err(|_| "không lưu được khoá vào Credential Manager".to_string())
+        });
+        Self::start_with_store(folder, default_history_dir(), config, emit, log, reader, writer, true)
     }
 
+    #[cfg(test)]
     fn start_with(
         folder: PathBuf,
         config: &Config,
         emit: Emit,
         log: Log,
+        read_secret: fn(&str, &str) -> Option<String>,
+        include_bundled: bool,
+    ) -> Self {
+        let history_dir = folder.join("_plugin-nho");
+        Self::start_with_history(folder, history_dir, config, emit, log, read_secret, include_bundled)
+    }
+
+    #[cfg(test)]
+    fn start_with_history(
+        folder: PathBuf,
+        history_dir: PathBuf,
+        config: &Config,
+        emit: Emit,
+        log: Log,
+        read_secret: fn(&str, &str) -> Option<String>,
+        include_bundled: bool,
+    ) -> Self {
+        Self::start_with_store(
+            folder,
+            history_dir,
+            config,
+            emit,
+            log,
+            Arc::new(read_secret),
+            Arc::new(|_, _, _| Ok(())),
+            include_bundled,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_with_store(
+        folder: PathBuf,
+        history_dir: PathBuf,
+        config: &Config,
+        emit: Emit,
+        log: Log,
         read_secret: SecretReader,
+        write_secret: SecretWriter,
         include_bundled: bool,
     ) -> Self {
         let shared = Arc::new((
             Mutex::new(Shared {
                 folder: folder.clone(),
+                history_dir,
                 config: config.clone(),
                 on: Vec::new(),
                 open: None,
                 reload: false,
                 config_dirty: false,
-                secret_owner: None,
+                pending_secrets: Vec::new(),
                 stopped: false,
             }),
             Condvar::new(),
@@ -229,7 +311,7 @@ impl Plugins {
         let s = shared.clone();
         let thread = thread::Builder::new()
             .name("plugin".into())
-            .spawn(move || run_loop(s, emit, log, read_secret, include_bundled))
+            .spawn(move || run_loop(s, emit, log, read_secret, write_secret, include_bundled))
             .expect("không tạo được luồng plugin");
         Self { shared, watcher, thread: Some(thread) }
     }
@@ -280,9 +362,9 @@ impl Plugins {
                 }
                 desktop::open_file(&folder);
             }
-            Ask::Secret(owner, _key, _value) => {
+            Ask::Secret(owner, key, value) => {
                 let mut st = self.shared.0.lock().unwrap();
-                st.secret_owner = Some(owner.clone());
+                st.pending_secrets.push((owner.clone(), key.clone(), value.clone()));
                 self.shared.1.notify_one();
             }
             Ask::Minimize => {}
@@ -327,12 +409,21 @@ fn run_loop(
     emit: Emit,
     log: Log,
     read_secret: SecretReader,
+    write_secret: SecretWriter,
     include_bundled: bool,
 ) {
     let mut entries = {
         let st = shared.0.lock().unwrap();
-        let entries = load_all(&st.folder, &st.config, read_secret, include_bundled, Vec::new(), &*log);
-        emit_all(&emit, &entries, &st.config, read_secret);
+        let entries = load_all(
+            &st.folder,
+            &st.history_dir,
+            &st.config,
+            &read_secret,
+            include_bundled,
+            Vec::new(),
+            &*log,
+        );
+        emit_all(&emit, &entries, &st.config, &read_secret);
         entries
     };
 
@@ -340,29 +431,65 @@ fn run_loop(
         let job = {
             let mut st = shared.0.lock().unwrap();
             loop {
-                if st.stopped {
+                if st.stopped && st.pending_secrets.is_empty() {
                     return;
                 }
                 let mut changed = false;
 
+                // Xử lý theo đúng thứ tự và chủ khoá trước khi nạp lại plugin.
+                if !st.pending_secrets.is_empty() {
+                    let batch = std::mem::take(&mut st.pending_secrets);
+                    drop(st);
+                    for (id, key, value) in batch {
+                        let Some(e) = entries.iter_mut().find(|e| e.id == id) else { continue };
+                        if !e.spec.fields.iter().any(|f| f.secret && f.key == key) {
+                            continue;
+                        }
+                        let prepared = if !value.is_empty() && e.spec.google.as_ref().is_some_and(|g| g.key_field == key) {
+                            google::prepare_secret(&value)
+                        } else {
+                            Ok(value)
+                        };
+                        match prepared.and_then(|v| write_secret(&e.owner, &key, &v)) {
+                            Ok(()) => {
+                                e.secret_error = None;
+                                e.google_token = None;
+                                e.state = PluginState::Off;
+                            }
+                            Err(why) => {
+                                let short = plugin::sanitize_error(&why, &[]);
+                                log("plugin", &format!("{id}: {short}"));
+                                e.secret_error = Some(short);
+                            }
+                        }
+                        changed = true;
+                    }
+                    st = shared.0.lock().unwrap();
+                    st.config_dirty = true;
+                    if !st.pending_secrets.is_empty() || st.stopped {
+                        continue;
+                    }
+                }
                 if st.reload {
                     st.reload = false;
                     let old = std::mem::take(&mut entries);
-                    entries = load_all(&st.folder, &st.config, read_secret, include_bundled, old, &*log);
+                    entries = load_all(
+                        &st.folder,
+                        &st.history_dir,
+                        &st.config,
+                        &read_secret,
+                        include_bundled,
+                        old,
+                        &*log,
+                    );
                     changed = true;
                 }
                 if st.config_dirty {
                     st.config_dirty = false;
-                    if refresh_inputs(&mut entries, &st.config, read_secret, None) {
+                    if refresh_inputs(&mut entries, &st.history_dir, &st.config, &read_secret) {
                         changed = true;
                     }
                 }
-                if let Some(owner) = st.secret_owner.take()
-                    && refresh_inputs(&mut entries, &st.config, read_secret, Some(owner.as_str()))
-                {
-                    changed = true;
-                }
-
                 let now = Instant::now();
                 let mut pick: Option<usize> = None;
                 let mut earliest: Option<Instant> = None;
@@ -378,7 +505,7 @@ fn run_loop(
                         continue;
                     }
                     let cfg = cfg_for(&st.config, e.id);
-                    let secs = secrets_for(&e.spec, read_secret);
+                    let secs = secrets_for(&e.spec, &e.owner, &read_secret);
                     let (_, needs_setup) = e.spec.effective_fields(cfg, &secs);
                     if needs_setup {
                         if e.state != PluginState::NeedsSetup {
@@ -396,12 +523,7 @@ fn run_loop(
                         changed = true;
                     }
 
-                    let due_open = is_open
-                        && e.last_ok.is_none_or(|(at, _)| now.saturating_duration_since(at) >= OPEN_STALE)
-                        && e.last_attempt.is_none_or(|at| now.saturating_duration_since(at) >= OPEN_STALE);
-                    let due_sched = e.next_run.is_none_or(|t| now >= t);
-
-                    if due_open || due_sched {
+                    if e.due(now, is_open) {
                         if pick.is_none() {
                             pick = Some(idx);
                         }
@@ -416,19 +538,23 @@ fn run_loop(
                         changed = true;
                     }
                     if changed {
-                        emit_all(&emit, &entries, &st.config, read_secret);
+                        emit_all(&emit, &entries, &st.config, &read_secret);
                     }
                     let e = &entries[idx];
                     let id = e.id;
                     let spec = e.spec.clone();
                     let dir = e.dir.clone();
                     let cfg = cfg_for(&st.config, id).clone();
-                    let secs = secrets_for(&spec, read_secret);
-                    break Some((id, spec, dir, cfg, secs));
+                    let secs = secrets_for(&spec, &e.owner, &read_secret);
+                    let sig = e.input_sig;
+                    let hist = e.history.clone();
+                    let history_dir = st.history_dir.clone();
+                    let google_token = e.google_token.clone();
+                    break Some((id, spec, dir, cfg, secs, sig, hist, history_dir, google_token));
                 }
 
                 if changed {
-                    emit_all(&emit, &entries, &st.config, read_secret);
+                    emit_all(&emit, &entries, &st.config, &read_secret);
                 }
 
                 st = match earliest {
@@ -445,28 +571,37 @@ fn run_loop(
             }
         };
 
-        let Some((id, spec, dir, cfg, secs)) = job else { continue };
-        let result = execute_plugin(&spec, dir.as_deref(), &cfg, &secs);
+        let Some((id, spec, dir, cfg, secs, sig, hist, history_dir, google_token)) = job else { continue };
+        let (result, updated_token) =
+            execute_plugin_with(&spec, dir.as_deref(), &cfg, &secs, sig, hist, &history_dir, google_token, &*log);
         let finished = Instant::now();
         let finished_unix = unix_now();
 
         let st = shared.0.lock().unwrap();
         if st.stopped {
-            return;
+            continue;
         }
         if let Some(e) = entries.iter_mut().find(|e| e.id == id) {
+            if e.input_sig != sig {
+                continue;
+            }
+            e.google_token = updated_token;
             let wanted = st.open == Some(id) || st.on.contains(&id);
             e.last_attempt = Some(finished);
             match result {
-                Ok(face) => {
+                Ok((face, history)) => {
                     e.face = face;
+                    e.history = history;
                     e.last_ok = Some((finished, finished_unix));
                     e.errors = 0;
                     e.next_run = Some(finished + Duration::from_secs(e.spec.interval));
                     e.state = if wanted { PluginState::Ok(finished_unix) } else { PluginState::Off };
                 }
                 Err(raw_reason) => {
-                    let secret_refs: Vec<&str> = secs.values().map(String::as_str).collect();
+                    let mut secret_refs: Vec<&str> = secs.values().map(String::as_str).collect();
+                    if let Some(tok) = e.google_token.as_ref().map(google::CachedToken::token) {
+                        secret_refs.push(tok);
+                    }
                     let short = plugin::sanitize_error(&raw_reason, &secret_refs);
                     let short = if short.is_empty() { "không đọc được dữ liệu".into() } else { short };
                     e.errors = e.errors.saturating_add(1);
@@ -477,7 +612,9 @@ fn run_loop(
                     log("plugin", &format!("{id}: {short}"));
                 }
             }
-            emit_all(&emit, &entries, &st.config, read_secret);
+            if !st.config_dirty && !st.reload && st.pending_secrets.is_empty() {
+                emit_all(&emit, &entries, &st.config, &read_secret);
+            }
         }
     }
 }
@@ -487,11 +624,11 @@ fn cfg_for<'a>(config: &'a Config, id: &str) -> &'a BTreeMap<String, String> {
     config.plugin.get(id).unwrap_or(&EMPTY)
 }
 
-fn secrets_for(spec: &Spec, read_secret: SecretReader) -> BTreeMap<String, String> {
+fn secrets_for(spec: &Spec, owner: &str, read_secret: &SecretReader) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for f in &spec.fields {
         if f.secret
-            && let Some(v) = read_secret(&spec.id, &f.key)
+            && let Some(v) = read_secret(owner, &f.key)
             && !v.is_empty()
         {
             out.insert(f.key.clone(), v);
@@ -522,35 +659,41 @@ fn input_signature(spec: &Spec, cfg: &BTreeMap<String, String>, secs: &BTreeMap<
 
 fn refresh_inputs(
     entries: &mut [Entry],
+    history_dir: &Path,
     config: &Config,
-    read_secret: SecretReader,
-    only: Option<&str>,
+    read_secret: &SecretReader,
 ) -> bool {
     let mut changed = false;
     for e in entries {
-        if only.is_some_and(|o| o != e.id) {
-            continue;
-        }
         let cfg = cfg_for(config, e.id);
-        let secs = secrets_for(&e.spec, read_secret);
+        e.owner = secret_owner(&e.spec, e.bundled, cfg);
+        let secs = secrets_for(&e.spec, &e.owner, read_secret);
         let sig = input_signature(&e.spec, cfg, &secs);
         if sig != e.input_sig {
             e.input_sig = sig;
+            e.face = Face::default();
+            e.last_ok = None;
+            e.state = PluginState::Off;
             e.errors = 0;
             e.next_run = None;
             e.last_attempt = None;
+            e.google_token = None;
+            if !e.spec.keeps.is_empty() {
+                e.history = History { sig, day: BTreeMap::new() };
+                remove_history(history_dir, e.id);
+            }
             changed = true;
         }
     }
     changed
 }
 
-fn emit_all(emit: &Emit, entries: &[Entry], config: &Config, read_secret: SecretReader) {
+fn emit_all(emit: &Emit, entries: &[Entry], config: &Config, read_secret: &SecretReader) {
     let list: Vec<Plugin> = entries
         .iter()
         .map(|e| {
             let cfg = cfg_for(config, e.id);
-            let secs = secrets_for(&e.spec, read_secret);
+            let secs = secrets_for(&e.spec, &e.owner, read_secret);
             let (fields, _) = e.spec.effective_fields(cfg, &secs);
             Plugin {
                 id: e.id,
@@ -563,7 +706,7 @@ fn emit_all(emit: &Emit, entries: &[Entry], config: &Config, read_secret: Secret
                 command: e.spec.command_display(),
                 fields,
                 help: e.spec.help.clone(),
-                state: e.state.clone(),
+                state: e.secret_error.clone().map_or_else(|| e.state.clone(), PluginState::Failed),
                 face: e.face.clone(),
             }
         })
@@ -573,8 +716,9 @@ fn emit_all(emit: &Emit, entries: &[Entry], config: &Config, read_secret: Secret
 
 fn load_all(
     folder: &Path,
+    history_dir: &Path,
     config: &Config,
-    read_secret: SecretReader,
+    read_secret: &SecretReader,
     include_bundled: bool,
     old: Vec<Entry>,
     log: &(dyn Fn(&str, &str) + Send),
@@ -592,7 +736,7 @@ fn load_all(
                 Ok(spec) => {
                     let id = intern(name);
                     let icon = resolve_icon(&spec, None);
-                    out.push(merge_entry(id, spec, None, true, icon, config, read_secret, old_map.remove(id)));
+                    out.push(merge_entry(id, spec, None, true, icon, history_dir, config, read_secret, old_map.remove(id)));
                 }
                 Err(why) => log("plugin", &format!("{name}: {}", plugin::sanitize_error(&why, &[]))),
             }
@@ -614,6 +758,10 @@ fn load_all(
         dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
         for (name, dir) in dirs {
+            if BUNDLED.iter().any(|(id, _)| name.eq_ignore_ascii_case(id)) {
+                log("plugin", &format!("{name}: trùng tên với plugin có sẵn"));
+                continue;
+            }
             if widget::find(&name).is_some() {
                 log("plugin", &format!("{name}: trùng tên tiện ích có sẵn"));
                 continue;
@@ -631,13 +779,9 @@ fn load_all(
                     let id = intern(&name);
                     let icon = resolve_icon(&spec, Some(&dir));
                     let prev = old_map.remove(id);
-                    let entry = merge_entry(id, spec, Some(dir), false, icon, config, read_secret, prev);
+                    let entry = merge_entry(id, spec, Some(dir), false, icon, history_dir, config, read_secret, prev);
                     // Nếu trùng mã với plugin kèm sẵn thì bản của người dùng thay thế bản kèm sẵn.
-                    if let Some(slot) = out.iter_mut().find(|e| e.id == id) {
-                        *slot = entry;
-                    } else {
-                        out.push(entry);
-                    }
+                    out.push(entry);
                 }
                 Err(why) => log("plugin", &format!("{name}: {}", plugin::sanitize_error(&why, &[]))),
             }
@@ -654,25 +798,34 @@ fn merge_entry(
     dir: Option<PathBuf>,
     bundled: bool,
     icon: Option<Glyph>,
+    history_dir: &Path,
     config: &Config,
-    read_secret: SecretReader,
+    read_secret: &SecretReader,
     prev: Option<Entry>,
 ) -> Entry {
     let cfg = cfg_for(config, id);
-    let secs = secrets_for(&spec, read_secret);
+    let owner = secret_owner(&spec, bundled, cfg);
+    let secs = secrets_for(&spec, &owner, read_secret);
     let sig = input_signature(&spec, cfg, &secs);
     if let Some(old) = prev
+        && old.owner == owner
         && old.spec == spec
         && old.dir == dir
         && old.input_sig == sig
     {
         return Entry { icon, bundled, ..old };
     }
+    let history = if spec.keeps.is_empty() {
+        History::default()
+    } else {
+        load_history(history_dir, id, sig)
+    };
     Entry {
         id,
         spec,
         dir,
         bundled,
+        owner,
         icon,
         face: Face::default(),
         state: PluginState::Off,
@@ -681,6 +834,71 @@ fn merge_entry(
         next_run: None,
         errors: 0,
         input_sig: sig,
+        history,
+        google_token: None,
+        secret_error: None,
+    }
+}
+
+fn default_history_dir() -> PathBuf {
+    // SAFETY: Shell cấp chuỗi UTF-16 kết thúc NUL, sao chép ra trước khi giải phóng bằng CoTaskMemFree.
+    let local = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None)
+            .ok()
+            .map(|ptr| {
+                let path = PathBuf::from(OsString::from_wide(ptr.as_wide()));
+                CoTaskMemFree(Some(ptr.0.cast()));
+                path
+            })
+    }
+    .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+    .unwrap_or_else(std::env::temp_dir);
+    local.join("Pilune").join("plugin-nho")
+}
+
+fn history_file(dir: &Path, id: &str) -> Option<PathBuf> {
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', ':', '\0']) {
+        return None;
+    }
+    Some(dir.join(format!("{id}.json")))
+}
+
+fn load_history(dir: &Path, id: &str, expected_sig: u64) -> History {
+    let Some(path) = history_file(dir, id) else {
+        return History { sig: expected_sig, day: BTreeMap::new() };
+    };
+    let Ok(bytes) = fs::read(&path) else {
+        return History { sig: expected_sig, day: BTreeMap::new() };
+    };
+    match serde_json::from_slice::<History>(&bytes) {
+        Ok(hist) if hist.sig == expected_sig => hist,
+        _ => History { sig: expected_sig, day: BTreeMap::new() },
+    }
+}
+
+fn save_history(dir: &Path, id: &str, hist: &History) -> io::Result<()> {
+    let Some(path) = history_file(dir, id) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "tên plugin không hợp lệ"));
+    };
+    fs::create_dir_all(dir)?;
+    let bytes = serde_json::to_vec(hist).map_err(io::Error::other)?;
+    let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
+    let res = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &path)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+fn remove_history(dir: &Path, id: &str) {
+    if let Some(path) = history_file(dir, id) {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -761,6 +979,15 @@ fn fetch_json(req: &PreparedRequest) -> Result<Value, String> {
         _ => "không kết nối được".to_string(),
     })?;
     if !(200..300).contains(&reply.status) {
+        // Meta/Instagram trả HTTP 400 kèm OAuthException khi access token sai hoặc hết hạn.
+        if reply.status == 400
+            && let Ok(v) = serde_json::from_slice::<Value>(&reply.body)
+            && v.get("error")
+                .and_then(|e| e.get("type").and_then(Value::as_str))
+                .is_some_and(|t| t == "OAuthException")
+        {
+            return Err("khoá không hợp lệ hoặc bị từ chối".into());
+        }
         return Err(match reply.status {
             401 | 403 => "khoá không hợp lệ hoặc bị từ chối".into(),
             400 | 422 => format!("thông tin đã điền không đúng (HTTP {})", reply.status),
@@ -772,12 +999,90 @@ fn fetch_json(req: &PreparedRequest) -> Result<Value, String> {
     serde_json::from_slice::<Value>(&reply.body).map_err(|_| "phản hồi không phải JSON".to_string())
 }
 
+#[cfg(test)]
 fn execute_plugin(
     spec: &Spec,
     dir: Option<&Path>,
     cfg: &BTreeMap<String, String>,
     secrets: &BTreeMap<String, String>,
 ) -> Result<Face, String> {
+    execute_plugin_with_google_token(spec, dir, cfg, secrets, None)
+}
+
+#[cfg(test)]
+fn execute_plugin_with_google_token(
+    spec: &Spec,
+    dir: Option<&Path>,
+    cfg: &BTreeMap<String, String>,
+    secrets: &BTreeMap<String, String>,
+    google_token: Option<&str>,
+) -> Result<Face, String> {
+    let data = collect_data(spec, dir, cfg, secrets, google_token)?;
+    Ok(spec.render(&data, cfg, local_now()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_plugin_with(
+    spec: &Spec,
+    dir: Option<&Path>,
+    cfg: &BTreeMap<String, String>,
+    secrets: &BTreeMap<String, String>,
+    sig: u64,
+    mut history: History,
+    history_dir: &Path,
+    mut google_cache: Option<google::CachedToken>,
+    log: &(dyn Fn(&str, &str) + Send),
+) -> (Result<(Face, History), String>, Option<google::CachedToken>) {
+    let token_str = if let Some(g) = &spec.google {
+        let Some(raw) = secrets.get(&g.key_field).filter(|s| !s.is_empty()) else {
+            return (Err("thiếu khoá JSON của Google".into()), None);
+        };
+        match google::access_token(raw, &g.scopes, sig, google_cache.as_ref()) {
+            Ok((tok, fresh)) => {
+                if let Some(c) = fresh {
+                    google_cache = Some(c);
+                }
+                Some(tok)
+            }
+            Err(e) => return (Err(e), None),
+        }
+    } else {
+        None
+    };
+
+    let mut data = match collect_data(spec, dir, cfg, secrets, token_str.as_deref()) {
+        Ok(d) => d,
+        Err(e) => {
+            // Token bị từ chối thì bỏ cache trong RAM để lần sau xin token mới.
+            if e.contains("từ chối") {
+                google_cache = None;
+            }
+            let cleaned = match token_str.as_deref() {
+                Some(tok) => plugin::sanitize_error(&e, &[tok]),
+                None => e,
+            };
+            return (Err(cleaned), google_cache);
+        }
+    };
+    let now = local_now();
+    if !spec.keeps.is_empty() {
+        if history.record(spec, &data, cfg, sig, now)
+            && save_history(history_dir, &spec.id, &history).is_err()
+        {
+            log("plugin", &format!("{}: không ghi được lịch sử ngày", spec.id));
+        }
+        data.insert("nho".into(), history.to_value());
+    }
+    (Ok((spec.render(&data, cfg, now), history)), google_cache)
+}
+
+fn collect_data(
+    spec: &Spec,
+    dir: Option<&Path>,
+    cfg: &BTreeMap<String, String>,
+    secrets: &BTreeMap<String, String>,
+    google_token: Option<&str>,
+) -> Result<Map<String, Value>, String> {
     let now = local_now();
     if !spec.command.is_empty() {
         let cwd = dir.ok_or_else(|| "plugin lệnh phải nằm trong thư mục riêng".to_string())?;
@@ -785,13 +1090,13 @@ fn execute_plugin(
         let value = run_command_with_timeout(cwd, &spec.command, &env, CMD_TIMEOUT)?;
         let mut data = Map::new();
         data.insert("lenh".into(), value);
-        return Ok(spec.render(&data, cfg, local_now()));
+        return Ok(data);
     }
 
     let mut data = Map::new();
     for i in 0..spec.requests.len() {
         let allow_error = spec.requests[i].allow_error;
-        let req = match spec.prepare_request(i, &data, cfg, secrets, now) {
+        let req = match spec.prepare_request_with_google(i, &data, cfg, secrets, google_token, now) {
             Ok(Some(req)) => req,
             Ok(None) => continue,
             Err(_) if allow_error => continue,
@@ -806,7 +1111,16 @@ fn execute_plugin(
         if let Some(array_path) = spec.page_array(i) {
             let mut cur_page = merged.clone();
             for page_num in 2..=MAX_PAGES {
-                let next_req = match spec.next_page_request(i, page_num, &cur_page, &data, cfg, secrets, now) {
+                let next_req = match spec.next_page_request_with_google(
+                    i,
+                    page_num,
+                    &cur_page,
+                    &data,
+                    cfg,
+                    secrets,
+                    google_token,
+                    now,
+                ) {
                     Ok(Some(r)) => r,
                     Ok(None) => break,
                     Err(_) if allow_error => break,
@@ -826,7 +1140,7 @@ fn execute_plugin(
         }
         data.insert(name, merged);
     }
-    Ok(spec.render(&data, cfg, local_now()))
+    Ok(data)
 }
 
 fn create_kill_job() -> Option<OwnedHandle> {
@@ -1166,23 +1480,29 @@ mod tests {
         )
         .unwrap();
 
+        fs::create_dir_all(target.join("x")).unwrap();
+        fs::write(target.join("x/plugin.toml"), SAMPLE_PLUGIN).unwrap();
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
         let logs_c = logs.clone();
+        let no_sec: SecretReader = Arc::new(no_secrets);
         let entries = load_all(
             &target,
+            &dir.0.join("plugin-nho"),
             &Config::default(),
-            no_secrets,
+            &no_sec,
             false,
             vec![],
             &move |src, msg| logs_c.lock().unwrap().push(format!("{src}: {msg}")),
         );
+        assert!(!entries.iter().any(|e| e.id == "x"));
+        assert!(logs.lock().unwrap().iter().any(|l| l.contains("trùng tên với plugin có sẵn")));
         assert!(entries.iter().any(|e| e.id == "vi-du"));
         assert!(!entries.iter().any(|e| e.id == "mang"));
         assert!(logs.lock().unwrap().iter().any(|l| l.contains("mang") && l.contains("trùng")));
     }
 
     #[test]
-    fn runs_only_when_wanted_keeps_old_face_on_error_and_decodes_png_icon() {
+    fn runs_only_when_wanted_clears_face_on_change_and_decodes_png_icon() {
         let dir = Temp::new();
         let plug_dir = dir.0.join("local-demo");
         fs::create_dir_all(&plug_dir).unwrap();
@@ -1285,7 +1605,7 @@ gia_tri = "{{d.n|so}}"
         assert_eq!(ok_plug.face.chip, vec![Bit::Number("1.234".into())]);
         assert!(matches!(ok_plug.face.card.first(), Some(Block::Hero(h)) if h.value == "1.234"));
 
-        // Đổi cấu hình để gọi lại lần 2 (nhận HTTP 500) -> giữ mặt cũ, báo lỗi ngắn, không lộ URL.
+        // Đổi cấu hình để gọi lại lần 2 (nhận HTTP 500) -> bỏ mặt cũ, báo lỗi ngắn, không lộ URL.
         let mut cfg2 = Config::default();
         cfg2.plugin.insert("local-demo".into(), BTreeMap::from([("v".into(), "2".into())]));
         plugins.config(&cfg2);
@@ -1295,7 +1615,7 @@ gia_tri = "{{d.n|so}}"
                 break list.into_iter().next().unwrap();
             }
         };
-        assert_eq!(failed_plug.face.chip, vec![Bit::Number("1.234".into())], "lỗi phải giữ mặt cũ");
+        assert_eq!(failed_plug.face, Face::default());
         let PluginState::Failed(why) = &failed_plug.state else { unreachable!() };
         assert!(why.contains("500") && !why.contains("http://"), "lỗi không gọn: {why}");
         assert!(logs.lock().unwrap().iter().any(|l| l.contains("local-demo") && l.contains("500") && !l.contains("http://")));
@@ -1406,6 +1726,312 @@ manh = [{{ chu = "{{chinh.ok}}" }}]
         assert_eq!(face.chip, vec![Bit::Text("sống".into(), pilune_core::widget::Tone::Plain)]);
     }
 
+    #[test]
+    fn daily_history_persists_to_disk_and_resets_on_account_change() {
+        let dir = Temp::new();
+        let plug_dir = dir.0.join("social-demo");
+        let hist_dir = dir.0.join("plugin-nho");
+        fs::create_dir_all(&plug_dir).unwrap();
+
+        let listener = TcpListener::bind("localhost:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for count in [150_u32, 175, 20] {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let body = format!(r#"{{"followers":{count}}}"#);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let toml = format!(
+            r#"
+ten = "Social Demo"
+nhip = 3600
+
+[[o]]
+khoa = "ten"
+ten = "Tài khoản"
+mac_dinh = "alice"
+
+[[hoi]]
+ten = "u"
+url = "http://localhost:{port}/u/{{o.ten}}"
+
+[[nho]]
+ten = "theo_doi"
+gia_tri = "{{u.followers}}"
+
+[thanh]
+manh = [
+  {{ so = "{{u.followers|so}}" }},
+  {{ chu = "{{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}}", neu = "{{nho.theo_doi[1].ngay}}" }},
+]
+"#
+        );
+        fs::write(plug_dir.join("plugin.toml"), &toml).unwrap();
+
+        // Ghi sẵn 1 điểm của hôm qua cho tài khoản `alice` để kiểm tra gộp qua ngày.
+        let spec = Spec::parse("social-demo", &toml).unwrap();
+        let sig_alice = input_signature(&spec, &BTreeMap::new(), &BTreeMap::new());
+        let yesterday = {
+            let now = local_now();
+            let (y, m, d) = time::date_of((now.unix + now.tz).div_euclid(86_400) - 1);
+            format!("{y:04}-{m:02}-{d:02}")
+        };
+        let mut seed = plugin::History { sig: sig_alice, day: BTreeMap::new() };
+        seed.day.insert("theo_doi".into(), vec![plugin::HistoryPoint { ngay: yesterday, so: 100.0 }]);
+        save_history(&hist_dir, "social-demo", &seed).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |ev| {
+            if let Event::Plugins(list) = ev {
+                let _ = tx.send(list);
+            }
+        });
+        let mut plugins = Plugins::start_with_history(
+            dir.0.clone(),
+            hist_dir.clone(),
+            &Config::default(),
+            emit,
+            Box::new(|_, _| {}),
+            no_secrets,
+            false,
+        );
+        let id = intern("social-demo");
+        plugins.want(&[id], None);
+
+        // Lần 1: 150 -> chênh lệch +50 so với 100 hôm qua, đã ghi ra đĩa.
+        let p1 = loop {
+            let list = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if matches!(list[0].state, PluginState::Ok(_)) {
+                break list.into_iter().next().unwrap();
+            }
+        };
+        assert_eq!(
+            p1.face.chip,
+            vec![Bit::Number("150".into()), Bit::Text("+50".into(), pilune_core::widget::Tone::Plain)]
+        );
+        let saved1 = load_history(&hist_dir, "social-demo", sig_alice);
+        assert_eq!(saved1.day["theo_doi"].len(), 2);
+        assert_eq!(saved1.day["theo_doi"][1].so, 150.0);
+
+        // Đổi nhịp trong plugin.toml (không đổi tài khoản) rồi Reload -> đọc lại lần 2 (175) ghi đè hôm nay, vẫn 2 điểm.
+        fs::write(plug_dir.join("plugin.toml"), toml.replace("nhip = 3600", "nhip = 3500")).unwrap();
+        plugins.ask(&Ask::Reload);
+        let p2 = loop {
+            let list = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if list[0].face.chip.first() == Some(&Bit::Number("175".into())) {
+                break list.into_iter().next().unwrap();
+            }
+        };
+        assert_eq!(
+            p2.face.chip,
+            vec![Bit::Number("175".into()), Bit::Text("+75".into(), pilune_core::widget::Tone::Plain)]
+        );
+        let saved2 = load_history(&hist_dir, "social-demo", sig_alice);
+        assert_eq!(saved2.day["theo_doi"].len(), 2);
+        assert_eq!(saved2.day["theo_doi"][1].so, 175.0);
+
+        // Đổi sang tài khoản `bob` -> lịch sử cũ phải bị bỏ, chỉ còn 1 điểm của hôm nay (20).
+        let mut cfg_bob = Config::default();
+        cfg_bob.plugin.insert("social-demo".into(), BTreeMap::from([("ten".into(), "bob".into())]));
+        plugins.config(&cfg_bob);
+        let p3 = loop {
+            let list = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if list[0].face.chip.first() == Some(&Bit::Number("20".into())) {
+                break list.into_iter().next().unwrap();
+            }
+        };
+        assert_eq!(p3.face.chip, vec![Bit::Number("20".into())]);
+        let sig_bob = input_signature(&spec, cfg_for(&cfg_bob, "social-demo"), &BTreeMap::new());
+        let saved3 = load_history(&hist_dir, "social-demo", sig_bob);
+        assert_eq!(saved3.day["theo_doi"].len(), 1);
+        assert_eq!(saved3.day["theo_doi"][0].so, 20.0);
+    }
+
+    #[test]
+    fn account_change_clears_face_and_timestamp() {
+        let dir = Temp::new();
+        let reader: SecretReader = Arc::new(no_secrets);
+        let mut cfg = Config::default();
+        let spec = Spec::parse("demo", SAMPLE_PLUGIN).unwrap();
+        let mut e = merge_entry("demo", spec, None, false, None, &dir.0, &cfg, &reader, None);
+        e.face.chip.push(widget::Bit::Text("A".into(), widget::Tone::Plain));
+        e.last_ok = Some((Instant::now(), 123));
+        cfg.plugin.entry("demo".into()).or_default().insert("goi".into(), "B".into());
+        assert!(refresh_inputs(std::slice::from_mut(&mut e), &dir.0, &cfg, &reader));
+        assert!(e.face.chip.is_empty() && e.last_ok.is_none());
+    }
+
+    #[test]
+    fn reopen_respects_backoff() {
+        let dir = Temp::new();
+        let reader: SecretReader = Arc::new(no_secrets);
+        let spec = Spec::parse("demo", SAMPLE_PLUGIN).unwrap();
+        let mut e = merge_entry("demo", spec, None, false, None, &dir.0, &Config::default(), &reader, None);
+        let now = Instant::now();
+        e.errors = 1;
+        e.last_attempt = Some(now - OPEN_STALE);
+        e.next_run = Some(now + OPEN_STALE);
+        assert!(!e.due(now, true));
+        assert!(e.due(now + OPEN_STALE, true));
+    }
+
+    #[test]
+    fn credential_scope_follows_destination() {
+        let cfg = BTreeMap::new();
+        let mut spec = Spec::parse("demo", SAMPLE_PLUGIN).unwrap();
+        let owner = secret_owner(&spec, false, &cfg);
+        assert_eq!(owner.len(), "demo~".len() + 16);
+        assert_eq!(secret_owner(&spec, true, &cfg), "demo");
+        let other = Spec::parse("demo", &SAMPLE_PLUGIN.replace("api.npmjs.org", "example.org")).unwrap();
+        assert_ne!(owner, secret_owner(&other, false, &cfg));
+        spec.command = vec!["tool".into(), "a b".into()];
+        let first = secret_owner(&spec, false, &cfg);
+        spec.command = vec!["tool".into(), "a".into(), "b".into()];
+        assert_ne!(first, secret_owner(&spec, false, &cfg));
+    }
+
+    #[test]
+    fn google_secret_compacts_preserves_valid_key_and_forgets_in_order() {
+        let dir = Temp::new();
+        let plug_dir = dir.0.join("g-demo");
+        fs::create_dir_all(&plug_dir).unwrap();
+        fs::write(
+            plug_dir.join("plugin.toml"),
+            r#"
+ten = "Google Demo"
+[[o]]
+khoa = "khoa_json"
+ten = "Khoá JSON"
+bi_mat = true
+[[o]]
+khoa = "api"
+bi_mat = true
+[google]
+khoa = "khoa_json"
+quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[hoi]]
+ten = "t"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/a/searchAnalytics/query"
+dau = { Authorization = "Bearer {google.token}" }
+[thanh]
+manh = [{ so = "{t.clicks}" }]
+"#,
+        )
+        .unwrap();
+
+        let store = Arc::new(Mutex::new(HashMap::<(String, String), String>::new()));
+        let s_r = store.clone();
+        let s_w = store.clone();
+        let reader: SecretReader = Arc::new(move |o, k| s_r.lock().unwrap().get(&(o.into(), k.into())).cloned());
+        let writer: SecretWriter = Arc::new(move |o, k, v| {
+            if v == "write-failure" {
+                return Err("không ghi được".into());
+            }
+            let mut m = s_w.lock().unwrap();
+            if v.is_empty() {
+                m.remove(&(o.into(), k.into()));
+            } else {
+                m.insert((o.into(), k.into()), v.into());
+            }
+            Ok(())
+        });
+
+        let (tx, rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |ev| {
+            if let Event::Plugins(list) = ev {
+                let _ = tx.send(list);
+            }
+        });
+        let mut plugins = Plugins::start_with_store(
+            dir.0.clone(),
+            dir.0.join("nho"),
+            &Config::default(),
+            emit,
+            Box::new(|_, _| {}),
+            reader,
+            writer,
+            false,
+        );
+        let _ = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        // 1. Dán đường dẫn tới file JSON đầy đủ -> tự đọc file một lần và cất bản rút gọn chỉ còn client_email + private_key.
+        let (pem_2048, _) = google::test_generate_rsa_pem(2048);
+        let sa_path = dir.0.join("sa.json");
+        let full = serde_json::json!({
+            "type": "service_account",
+            "project_id": "demo",
+            "token_uri": "https://evil.example/token",
+            "client_email": "bot@demo.iam.gserviceaccount.com",
+            "private_key": pem_2048
+        })
+        .to_string();
+        fs::write(&sa_path, &full).unwrap();
+        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), sa_path.to_string_lossy().into_owned()));
+
+        let ok_p = loop {
+            let list = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if !list[0].fields[0].value.is_empty() {
+                break list.into_iter().next().unwrap();
+            }
+        };
+        assert_eq!(ok_p.state, PluginState::Off);
+        let saved = {
+            let map = store.lock().unwrap();
+            let ((owner, key), value) = map.iter().next().unwrap();
+            assert!(owner.starts_with("g-demo~") && key == "khoa_json");
+            value.clone()
+        };
+        assert!(saved.len() <= google::CRED_MAX_BYTES && !saved.contains("evil.example"));
+
+        // 2. Dán khoá quá dài (> 2.560 byte) -> báo lỗi rõ ràng, không giữ giá trị lỗi.
+        let (pem_4096, _) = google::test_generate_rsa_pem(4096);
+        let big = serde_json::json!({
+            "client_email": "bot@demo.iam.gserviceaccount.com",
+            "private_key": pem_4096
+        })
+        .to_string();
+        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), big));
+        let bad_p = loop {
+            let list = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if matches!(list[0].state, PluginState::Failed(_)) {
+                break list.into_iter().next().unwrap();
+            }
+        };
+        let PluginState::Failed(why) = &bad_p.state else { unreachable!() };
+        assert!(why.contains("2.560") && !why.contains("BEGIN PRIVATE KEY"), "{why}");
+        assert!(store.lock().unwrap().values().any(|v| *v == saved));
+        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), "missing-file.json".into()));
+        let failed = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(failed[0].state, PluginState::Failed(_)));
+        assert!(store.lock().unwrap().values().any(|v| *v == saved));
+        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), full));
+        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), String::new()));
+        loop {
+            let list = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if list[0].fields[0].value.is_empty() { break; }
+        }
+        assert!(store.lock().unwrap().is_empty());
+
+        // Khoá thường cũng chỉ ghi và xoá trên luồng plugin.
+        let set = |plugins: &mut Plugins, value: &str| {
+            plugins.ask(&Ask::Secret("g-demo".into(), "api".into(), value.into()));
+            rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        assert!(!set(&mut plugins, "demo-key")[0].fields[1].value.is_empty());
+        assert!(matches!(set(&mut plugins, "write-failure")[0].state, PluginState::Failed(_)));
+        assert!(store.lock().unwrap().values().any(|v| v == "demo-key"));
+        assert!(set(&mut plugins, "")[0].fields[1].value.is_empty());
+        assert!(store.lock().unwrap().is_empty());
+    }
+
     /// Hỏi các dịch vụ thật không cần khoá. Chạy bằng tay: `cargo test -p pilune-platform live_plugins -- --ignored --nocapture`.
     #[test]
     #[ignore = "gọi ra mạng"]
@@ -1423,14 +2049,72 @@ manh = [{{ chu = "{{chinh.ok}}" }}]
     #[test]
     #[ignore = "gọi ra mạng"]
     fn live_plugins_reach_the_key_check() {
-        let extra = [("cua_hang", "pilune-khong-co-that.myshopify.com"), ("du_an", "abcdefghijklmnopqrst"), ("to_chuc", "pilune"), ("trang", "example.com"), ("kenh", "@youtube")];
+        let extra = [
+            ("cua_hang", "pilune-khong-co-that.myshopify.com"),
+            ("du_an", "abcdefghijklmnopqrst"),
+            ("to_chuc", "pilune"),
+            ("trang", "example.com"),
+            ("kenh", "@youtube"),
+            ("ma", "123456789"),
+            ("ten", "x"),
+        ];
         let cfg: BTreeMap<String, String> = extra.iter().map(|&(k, v)| (k.into(), v.into())).collect();
         let secrets = BTreeMap::from([("khoa".to_string(), "pilune_test_000000000000000000000000".to_string())]);
         for (id, src) in BUNDLED {
             let spec = Spec::parse(id, src).unwrap();
-            if spec.fields.iter().any(|f| f.secret) {
+            if spec.google.is_some() {
+                println!(
+                    "{id}: {:?}",
+                    execute_plugin_with_google_token(&spec, None, &cfg, &secrets, Some("ya29.pilune_fake"))
+                        .map(|f| f.chip)
+                );
+            } else if spec.fields.iter().any(|f| f.secret) {
                 println!("{id}: {:?}", execute_plugin(&spec, None, &cfg, &secrets).map(|f| f.chip));
             }
+        }
+    }
+
+    /// Bốn dịch vụ mới (Search Console, Google Analytics, X, Instagram) phải trả đúng lỗi thiếu quyền với khoá bịa.
+    #[test]
+    #[ignore = "gọi ra mạng"]
+    fn live_dot_5_plugins_reject_fake_credentials() {
+        // 1. OAuth2 token endpoint thật từ chối tài khoản dịch vụ giả đã ký JWT RS256 hợp lệ.
+        let (pem, _) = google::test_generate_rsa_pem(2048);
+        let fake_sa = serde_json::json!({
+            "client_email": "pilune-test@pilune-khong-co-that.iam.gserviceaccount.com",
+            "private_key": pem
+        })
+        .to_string();
+        let oauth_err = google::access_token(
+            &fake_sa,
+            &["https://www.googleapis.com/auth/webmasters.readonly".into()],
+            1,
+            None,
+        )
+        .expect_err("oauth2.googleapis.com phải từ chối tài khoản dịch vụ bịa");
+        println!("google-oauth2: {oauth_err}");
+        assert!(oauth_err.contains("từ chối") || oauth_err.contains("không hợp lệ"), "{oauth_err}");
+
+        // 2. Bốn địa chỉ API thật phải trả lỗi thiếu quyền khi gửi khoá bịa.
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], Option<&'a str>);
+        let cases: &[Case<'_>] = &[
+            ("search-console", &[("trang", "https://example.com/")], Some("ya29.pilune_fake_token")),
+            ("google-analytics", &[("ma", "123456789")], Some("ya29.pilune_fake_token")),
+            ("x", &[("ten", "x")], None),
+            ("instagram", &[], None),
+        ];
+        let fake_sec = BTreeMap::from([("khoa".to_string(), "pilune_fake_token_000000000000".to_string())]);
+        for &(id, fields, g_tok) in cases {
+            let src = BUNDLED.iter().find(|b| b.0 == id).expect("phải có plugin").1;
+            let spec = Spec::parse(id, src).unwrap();
+            let cfg: BTreeMap<String, String> = fields.iter().map(|&(k, v)| (k.into(), v.into())).collect();
+            let err = execute_plugin_with_google_token(&spec, None, &cfg, &fake_sec, g_tok)
+                .expect_err(&format!("{id}: khoá bịa không được thành công"));
+            println!("{id}: {err}");
+            assert!(
+                err.contains("khoá không hợp lệ") || err.contains("từ chối"),
+                "{id}: phải trả đúng lỗi thiếu quyền, nhưng nhận: {err}"
+            );
         }
     }
 }

@@ -134,7 +134,8 @@ fn compute_theme(
             };
             let backdrop = blur(&small);
             // `small` rơi khỏi phạm vi ngay sau dòng này, chỉ giữ ảnh mờ nhỏ trong `Theme`.
-            Theme { thumb: Some(small.0.shrunk(THUMB)), ..color::theme(&small.0, Some(backdrop)) }
+            let (thumb, strip) = (Some(small.0.shrunk(THUMB)), color::strip(&small.0));
+            Theme { thumb, strip, ..color::theme(&small.0, Some(backdrop)) }
         }
     }
 }
@@ -468,7 +469,7 @@ mod tests {
         for (_, theme) in out {
             // Vẫn có ảnh nhỏ một màu, để mở được thẻ hình nền từ thanh.
             assert!(theme.thumb.is_some());
-            assert_eq!(Theme { thumb: None, ..theme }, expected);
+            assert_eq!(Theme { thumb: None, strip: None, ..theme }, expected);
         }
     }
 

@@ -136,11 +136,14 @@ fn mockup_bars_match() {
 
     let mut app_clock_notch = sample_app(&ink);
     app_clock_notch.config.pill.dang = Shape::Notch;
+    // Ảnh mẫu vẽ trên một hình nền khác, nên so với dải tối dùng khi chưa có hình nền.
+    app_clock_notch.themes[0].strip = None;
     app_clock_notch.pill = Pill::Date;
     let d3 = check_bar(&ink, &app_clock_notch, "thanh-clock-notch");
 
     let mut app_music_notch = sample_app(&ink);
     app_music_notch.config.pill.dang = Shape::Notch;
+    app_music_notch.themes[0].strip = None;
     let d4 = check_bar(&ink, &app_music_notch, "thanh-music-notch");
 
     eprintln!(

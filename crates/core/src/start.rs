@@ -291,6 +291,7 @@ impl App {
             uses: &self.saved.uses,
             plugins: &self.widgets.plugins,
             now: self.unix(),
+            clock: self.clock,
         };
         let mut found = search::find(&self.start.query, &src);
         if !found.is_empty() {
@@ -343,6 +344,11 @@ impl App {
                     Setting::Display => Card::Control(ControlPage::Display),
                     Setting::Sound => Card::Control(ControlPage::Sound),
                     Setting::CleanRam => Card::Machine(Tab::Clean),
+                    Setting::Layouts => {
+                        let place = Place::Panel(crate::msg::Page::Layouts);
+                        self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
+                        return;
+                    }
                     Setting::Pilune => return self.settings_do(mon, settings::Do::Open(settings::Tab::Bar), fx),
                 };
                 self.set_open(Some(Open { monitor: mon, place: Place::Card(card), held: true }), fx);
@@ -363,6 +369,18 @@ impl App {
             _ => self.set_open(None, fx),
         }
         match found {
+            Found::Event(w) => {
+                let message = if crate::widget::time::add_event(self, w, fx) {
+                    "Đã thêm vào lịch"
+                } else {
+                    "Ngày đã qua hơn 60 ngày"
+                };
+                self.state.pill.show_said(now, message.into(), FEEDBACK_MS);
+            }
+            Found::Todo(text) => {
+                self.add_todo(&text, fx);
+                self.state.pill.show_said(now, "Đã thêm việc".into(), FEEDBACK_MS);
+            }
             Found::Calc { value, .. } => {
                 self.state.pill.show_said(now, format!("Đã chép {value}"), FEEDBACK_MS);
                 fx.push(Effect::Copy(value));
@@ -830,5 +848,39 @@ mod tests {
         assert!(is_new(&app(Some(1_000)), 1_000 + 3 * 86_400 - 1));
         assert!(!is_new(&app(Some(1_000)), 1_000 + 3 * 86_400));
         assert!(!is_new(&app(None), 0));
+    }
+
+    #[test]
+    fn start_adds_calendar_event_and_todo_on_enter() {
+        use crate::data::Clock;
+
+        let mut app = app(1080);
+        app.on(0, Msg::Event(Event::Clock(Clock {
+            unix: 1_798_182_300,
+            year: 2026,
+            month: 12,
+            day: 25,
+            weekday: 4,
+            hour: 14,
+            minute: 5,
+        })));
+        act(&mut app, 10, Action::StartButton);
+        act(&mut app, 20, Action::StartType("họp nhóm t6 14h".into()));
+        assert!(matches!(app.start.found.first(), Some(Found::Event(_))));
+        let fx = act(&mut app, 30, Action::StartNav(ENTER));
+        assert!(app.open.is_none());
+        assert_eq!(app.saved.widgets.time.events.len(), 1);
+        assert_eq!(app.saved.widgets.time.events[0].title, "họp nhóm");
+        assert_eq!(app.pill, crate::app::Pill::Said("Đã thêm vào lịch".into()));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(_))));
+
+        act(&mut app, 40, Action::StartButton);
+        act(&mut app, 50, Action::StartType("việc mua sữa".into()));
+        assert_eq!(app.start.found.first(), Some(&Found::Todo("mua sữa".into())));
+        let fx = act(&mut app, 60, Action::StartNav(ENTER));
+        assert!(app.open.is_none());
+        assert_eq!(app.saved.todos.len(), 1);
+        assert_eq!(app.saved.todos[0].text, "mua sữa");
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(_))));
     }
 }

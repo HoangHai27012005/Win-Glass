@@ -18,11 +18,14 @@ use crate::data::{Ms, Pic, TimerKind, Unix};
 use crate::fmt;
 use crate::msg::{Action, Card, Effect, Page, Place};
 
+pub mod chat;
 pub mod days;
 pub mod ics;
 pub mod lunar;
 pub mod machine;
+pub mod mail;
 pub mod online;
+pub mod quote;
 pub mod time;
 pub mod tools;
 pub use time::zones;
@@ -389,8 +392,12 @@ pub static ALL: &[Info] = &[
     info("kho_tam", "Kho tạm", Group::Work, "k-clipboard", "30 thứ vừa chép").page(Page::Clips),
     info("ke", "Kệ file", Group::Work, "f-folder", "File thả vào pill, để đó dùng sau").page(Page::Shelf),
     info("doi_don_vi", "Đổi đơn vị", Group::Work, "f-scales", "Dài, nặng, dung lượng, nhiệt độ và hơn thế"),
+    info("cau_noi", "Mỗi ngày một câu", Group::Work, "f-sparkle", "Ca dao, tục ngữ và danh ngôn mỗi ngày"),
     info("tien_te", "Tỷ giá", Group::Online, "k-coin-multiple", "Đổi tiền, có đồng Việt Nam").net("cdn.jsdelivr.net"),
     info("tin_tuc", "Tin tức", Group::Online, "k-news", "Tin mới từ các trang RSS bạn chọn").net("các trang bạn chọn"),
+    info("thu", "Thư", Group::Online, "k-mail", "Số thư chưa đọc và thư mới nhất qua IMAP")
+        .net("máy chủ IMAP của hòm thư đã thêm"),
+    info("tin_nhan", "Tin nhắn", Group::Online, "f-chat", "Tin mới từ Zalo, Messenger, WhatsApp, Telegram và các app chat"),
 ];
 
 pub fn find(id: &str) -> Option<&'static Info> {
@@ -419,7 +426,9 @@ pub fn intern(id: &str) -> WidgetId {
 #[derive(Default)]
 pub struct Widgets {
     pub machine: machine::State,
+    pub mail: mail::State,
     pub online: online::State,
+    pub quote: quote::State,
     pub time: time::State,
     pub tools: tools::State,
     pub plugins: Vec<Plugin>,
@@ -476,6 +485,7 @@ pub enum PluginState {
 #[derive(Clone, Debug)]
 pub enum Data {
     Machine(machine::Data),
+    Mail(mail::Data),
     Online(online::Data),
     Time(time::Data),
     /// Màu vừa lấy, `None` là người dùng bỏ giữa chừng.
@@ -488,6 +498,7 @@ pub enum Do {
     Tab(WidgetId, usize),
     Machine(machine::Do),
     Online(online::Do),
+    Quote(quote::Do),
     Time(time::Do),
     Tools(tools::Do),
 }
@@ -520,7 +531,10 @@ impl App {
         }
         find(id)?;
         machine::face(self, id)
+            .or_else(|| mail::face(self, id))
+            .or_else(|| chat::face(self, id))
             .or_else(|| online::face(self, id))
+            .or_else(|| quote::face(self, id))
             .or_else(|| time::face(self, id))
             .or_else(|| days::face(self, id))
             .or_else(|| tools::face(self, id))
@@ -584,6 +598,7 @@ impl App {
     pub(crate) fn widget_event(&mut self, now: Ms, data: Data, fx: &mut Vec<Effect>) {
         match data {
             Data::Machine(d) => machine::event(self, now, d, fx),
+            Data::Mail(d) => mail::event(self, now, d, fx),
             Data::Online(d) => online::event(self, now, d, fx),
             Data::Time(d) => time::event(self, now, d, fx),
             Data::Color(c) => tools::color(self, now, c, fx),
@@ -598,6 +613,7 @@ impl App {
             }
             Do::Machine(d) => machine::act(self, now, d, fx),
             Do::Online(d) => online::act(self, now, d, fx),
+            Do::Quote(d) => quote::act(self, now, d, fx),
             Do::Time(d) => time::act(self, now, d, fx),
             Do::Tools(d) => tools::act(self, now, d, fx),
         }
@@ -615,6 +631,12 @@ impl App {
         on.dedup();
         let open = match self.open.as_ref().map(|o| &o.place) {
             Some(Place::Card(Card::Widget(id))) if !self.away => Some(*id),
+            // Mở bảng chính khi đã chọn nơi xem thời tiết: bật nguồn để đọc nếu số đã cũ, đóng bảng thì thôi.
+            Some(Place::Panel(Page::Home))
+                if !self.away && !self.config.thoi_tiet.noi.trim().is_empty() =>
+            {
+                Some(intern("thoi_tiet"))
+            }
             _ => None,
         };
         if (&on, &open) != (&self.widgets.wanted.0, &self.widgets.wanted.1) {
@@ -649,5 +671,25 @@ mod tests {
         let name = String::from("gia-coin");
         assert!(std::ptr::eq(intern(&name), intern("gia-coin")));
         assert!(std::ptr::eq(intern("mang"), find("mang").unwrap().id));
+    }
+
+    #[test]
+    fn opening_home_panel_activates_weather_source_only_when_city_is_set() {
+        use crate::config::Config;
+        use crate::data::Saved;
+        use crate::msg::Msg;
+
+        let mut app = App::new(Config::default(), Saved::default());
+        // Chưa chọn nơi -> mở bảng chính không bật nguồn thời tiết.
+        let fx = app.on(10, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Widgets(_, Some("thoi_tiet")))));
+        app.on(20, Msg::Do(0, Action::Dismiss));
+
+        // Đã chọn nơi -> mở bảng chính bật `open = Some("thoi_tiet")`, đóng bảng thì trả về `None`.
+        app.config.thoi_tiet.noi = "Hà Nội".into();
+        let fx = app.on(30, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Widgets(_, Some("thoi_tiet")))));
+        let fx = app.on(40, Msg::Do(0, Action::Dismiss));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Widgets(_, None))));
     }
 }

@@ -8,6 +8,7 @@ use pilune_core::data::{
 use pilune_core::app::CleanState;
 use pilune_core::fmt;
 use pilune_core::msg::{Action, Card, Menu, Place, Sys, Tab, Verb};
+use pilune_core::widget::Glyph;
 use pilune_core::settings;
 use pilune_ui::layout;
 use pilune_ui::node::{
@@ -234,7 +235,8 @@ fn busiest(cx: &Cx, top: &[TopApp], n: usize) -> Node<Action> {
             return blank(Len::Fill(1.0), 28.0);
         };
         let image = match &app.icon {
-            Some(p) => pic(p, 19.0, 19.0),
+            Some(Glyph::Pic(p)) => pic(p, 19.0, 19.0),
+            Some(g) => super::widget::glyph(cx, g, 19.0),
             None => blank(Len::Px(19.0), 19.0),
         };
         let value = match app.amount {

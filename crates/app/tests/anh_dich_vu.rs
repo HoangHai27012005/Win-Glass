@@ -49,7 +49,7 @@ fn every_service_draws_from_its_documented_reply() {
             group: spec.group.clone(),
             icon: Some(Glyph::Icon(intern(&spec.icon))),
             bundled: true,
-            hosts: vec![],
+            hosts: spec.hosts(&fields),
             command: String::new(),
             fields: spec
                 .fields
@@ -62,10 +62,13 @@ fn every_service_draws_from_its_documented_reply() {
         });
         ids.push(id);
     }
-    assert!(ids.len() >= 22, "{ids:?}");
+    assert!(ids.len() >= 26, "{ids:?}");
+    for required in ["search-console", "google-analytics", "x", "instagram"] {
+        assert!(ids.iter().any(|id| id == required), "thiếu plugin {required} trong {ids:?}");
+    }
     let cx = Cx::new(&app, 0, &ink);
     // Danh sách và trang chi tiết trong cửa sổ Cài đặt.
-    for plugin in [None, Some(intern("stripe")), Some(intern("plausible"))] {
+    for plugin in [None, Some(intern("stripe")), Some(intern("plausible")), Some(intern("search-console"))] {
         let s = Settings { tab: Tab::Plugins, plugin, ..Settings::default() };
         let f = pilune::frames::settings(&cx, &s);
         let n = f.content.fill(f.fill);

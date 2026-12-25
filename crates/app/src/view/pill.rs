@@ -15,10 +15,15 @@ use pilune_ui::node::{
     stack, text,
 };
 
+use pilune_ui::layout;
+
 use super::{Cx, digits, ellipsis, single_line, speaker_icon, tool_logo};
 
 const PILL_H: f32 = 34.0;
 const MAX_PILL_W: f32 = 440.0;
+/// Bề rộng của pill nhạc. Bài có câu hát dài thì rộng thêm, nhiều nhất tới [`LYRIC_MAX_W`].
+pub const LYRIC_W: f32 = 288.0;
+pub const LYRIC_MAX_W: f32 = 600.0;
 pub const SHOULDER_SZ: f32 = 9.0;
 pub const NOTCH_RADIUS: f32 = 13.0;
 const CODE_DURATION_MS: f32 = 60_000.0;
@@ -43,12 +48,16 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
     let notch = cx.notch();
     let drop_file = matches!(cx.app.pill, Pill::DropFile);
     let show_wait = cx.app.waiting && !matches!(cx.app.pill, Pill::AgentWaiting(_) | Pill::DropFile);
-    let max_w = if notch { MAX_PILL_W - SHOULDER_SZ * 2.0 } else { MAX_PILL_W };
+    let mut max_w = if notch { MAX_PILL_W - SHOULDER_SZ * 2.0 } else { MAX_PILL_W };
     let pill_h = if drop_file { DROP_PILL_H } else { PILL_H };
 
     let (name, content, fixed_w, edge) = match &cx.app.pill {
         Pill::Date => ("date", pill_date(cx), None, None),
-        Pill::Media(media) => ("media", pill_media(cx, media, show_wait), Some(288.0), None),
+        Pill::Media(media) => {
+            let w = lyric_pill_w(cx, show_wait);
+            max_w = w;
+            ("media", pill_media(cx, media, show_wait, w), Some(w), None)
+        }
         Pill::AgentWaiting(agent) => ("waiting", pill_agent_waiting(cx, agent), None, None),
         Pill::AgentDone(agent) => ("done", pill_agent_done(agent), None, None),
         Pill::TimeUp(kind) => ("time-up", pill_time_up(cx, *kind), None, None),
@@ -118,7 +127,34 @@ fn pill_date(cx: &Cx) -> Node<Action> {
         .pad(14.0, 0.0, 14.0, 0.0)
 }
 
-fn pill_media(cx: &Cx, media: &Media, show_wait: bool) -> Node<Action> {
+/// Bìa, sóng nhạc, lề và khe quanh chữ trong pill nhạc.
+fn around_lyric(show_wait: bool) -> f32 {
+    6.0 + 23.0 + 9.0 + 9.0 + 17.5 + if show_wait { 24.0 } else { 14.0 }
+}
+
+/// Đủ rộng cho phần lớn câu hát của bài, và giữ nguyên suốt bài để các cụm hai bên không xê dịch theo từng câu.
+fn lyric_pill_w(cx: &Cx, show_wait: bool) -> f32 {
+    let Some(line) = cx.app.lyric_for_width() else { return LYRIC_W };
+    let room = if cx.notch() { cx.lyric_room - SHOULDER_SZ * 2.0 } else { cx.lyric_room };
+    let text = layout(cx.ink, &ellipsis(line, 14.5, 600), f32::INFINITY, PILL_H).rect.w;
+    (text + around_lyric(show_wait)).ceil().min(room).max(LYRIC_W)
+}
+
+/// Câu hát dài hơn chỗ có thì xuống hai dòng chữ nhỏ, để vẫn đọc được trọn câu.
+fn lyric(cx: &Cx, line: &str, room: f32) -> Node<Action> {
+    let one = ellipsis(line, 14.5, 600);
+    if layout(cx.ink, &one, f32::INFINITY, PILL_H).rect.w <= room {
+        return one;
+    }
+    let small = |size: f32, lines: u32| {
+        let style = TextStyle { lines, line: 1.2, ..TextStyle::new(size, 600) };
+        Node::new(Kind::Text(single_line(line), style))
+    };
+    let fits = |size: f32| layout(cx.ink, &small(size, 3).w(Len::Px(room)), room, 100.0).rect.h < size * 1.2 * 2.5;
+    small(if fits(12.0) { 12.0 } else { 10.5 }, 2)
+}
+
+fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32) -> Node<Action> {
     let theme = cx.theme();
     let cover = match &media.cover {
         Some(p) => pic(p, 23.0, 23.0).radius(6.5),
@@ -139,14 +175,17 @@ fn pill_media(cx: &Cx, media: &Media, show_wait: bool) -> Node<Action> {
         .collect();
     let right_pad = if show_wait { 24.0 } else { 14.0 };
     let eq = row(bars).gap(2.5).h(Len::Px(14.0)).align(Align::Center);
-    let shown = cx.app.current_lyric().unwrap_or(&media.title);
-    let label = ellipsis(shown, 14.5, 600)
+    let label = match cx.app.current_lyric() {
+        Some(line) => lyric(cx, line, w - around_lyric(show_wait)),
+        None => ellipsis(&media.title, 14.5, 600),
+    };
+    let label = label
         .color(WHITE)
         .grow()
         .key(Key::of("pill-media-line"), Motion::Roll);
 
     row([cover, label, eq])
-        .size(288.0, PILL_H)
+        .size(w, PILL_H)
         .pad(6.0, 0.0, right_pad, 0.0)
         .gap(9.0)
 }

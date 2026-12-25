@@ -21,11 +21,11 @@ use pilune_core::msg::Action;
 use pilune_ui::Ink;
 use pilune_ui::node::{Key, Kind, Len, Motion, Node, icon, pic, row, text};
 
-pub use bar::{ARROW, Cluster, DOCK_H, bar, cluster, dock_pointer, notch_bar, tray_key};
+pub use bar::{ARROW, Cluster, DOCK_H, bar, cluster, dock_pointer, lyric_room, notch_bar, tray_key};
 pub use cards::{card, menu, quotas};
 pub use control::control;
 pub use panel::{PANEL_RAD, PANEL_W, panel};
-pub use pill::{NOTCH_RADIUS, SHOULDER_SZ, pill, pill_body, shoulders};
+pub use pill::{LYRIC_W, NOTCH_RADIUS, SHOULDER_SZ, pill, pill_body, shoulders};
 pub use start::{START_W, start};
 pub use switch::switch;
 
@@ -39,6 +39,8 @@ pub struct Cx<'a> {
     pub wave: [f32; 4],
     /// Chỗ của chuột trên hàng app, tính từ mép trái của ô đầu tiên lúc các icon đang ở cỡ thường.
     pub pointer: Option<f32>,
+    /// Pill hiện lời bài hát được rộng tới đây mà không đẩy mất cụm nào, xem [`lyric_room`].
+    pub lyric_room: f32,
 }
 
 static FALLBACK_THEME: Theme = Theme {
@@ -47,12 +49,13 @@ static FALLBACK_THEME: Theme = Theme {
     top: Color::rgb(0x202020),
     deep: Color::rgb(0x101010),
     backdrop: None,
+    strip: None,
     thumb: None,
 };
 
 impl<'a> Cx<'a> {
     pub fn new(app: &'a App, monitor: MonitorId, ink: &'a Ink) -> Self {
-        Self { app, monitor, ink, wave: [1.0; 4], pointer: None }
+        Self { app, monitor, ink, wave: [1.0; 4], pointer: None, lyric_room: LYRIC_W }
     }
 
     /// Dáng Notch dính vào mép trên, nên chỉ có khi thanh nằm ở trên.

@@ -1,6 +1,7 @@
 //! So sánh hai cây lớp để chỉ di chuyển hoặc vẽ lại đúng lớp đổi, và điều khiển chuyển động lớp
 //! bằng `Windows.UI.Composition` cho đủ 7 chế độ [`Motion`].
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -157,6 +158,35 @@ impl Hasher {
 /// Lớp sẽ phóng to thì vẽ sẵn gấp đôi cỡ, để lúc to vẫn nét.
 fn fineness<A>(n: &Node<A>) -> f32 {
     if n.zoom.is_some() { 2.0 } else { 1.0 }
+}
+
+/// Cạnh dài nhất của một mặt vẽ, pixel thật: giới hạn texture của Direct3D 11.
+const MAX_SIDE_PX: f32 = 16384.0;
+
+/// Nút cuộn vẽ hết phần nội dung của mình, kể cả phần đang khuất: lúc cuộn thì mặt vẽ chỉ trượt đi, còn cắt theo
+/// khung nhìn là việc của `holder`. Con nào là lớp riêng thì tự có mặt vẽ, nên không tính vào đây.
+fn unrolled<'a, A>(n: &Node<A>, l: &'a Laid, scale: f32) -> Cow<'a, Laid> {
+    let bottom = if n.scroll { painted_bottom(n, l) } else { 0.0 };
+    let h = (bottom - l.rect.y).min((MAX_SIDE_PX - 2.0 * LAYER_PAD_PX as f32) / scale);
+    if h <= l.rect.h {
+        return Cow::Borrowed(l);
+    }
+    Cow::Owned(Laid { rect: RectF { h, ..l.rect }, kids: l.kids.clone() })
+}
+
+/// Mép dưới của phần được vẽ vào mặt của nút này.
+fn painted_bottom<A>(n: &Node<A>, l: &Laid) -> f32 {
+    let own = if n.fill.is_some() { l.rect.y + l.rect.h } else { l.rect.y };
+    match &n.kind {
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => kids
+            .iter()
+            .zip(&l.kids)
+            .filter(|(k, _)| k.key.is_none() && !matches!(k.kind, Kind::Input { .. }))
+            .map(|(k, l)| painted_bottom(k, l))
+            .fold(own, f32::max),
+        Kind::Space => own,
+        _ => l.rect.y + l.rect.h,
+    }
 }
 
 /// Khối màu đặc bo góc: Windows tự vẽ từ bốn mép, nên đổi chỗ hay đổi cỡ đều không phải vẽ lại.
@@ -1371,6 +1401,15 @@ impl LayerSet {
         self.parent_container(parent).Children().unwrap().into_iter().map(key).collect()
     }
 
+    /// Chiều cao mặt vẽ riêng của một lớp, pixel thật.
+    #[cfg(test)]
+    pub(crate) fn surface_height(&self, key: Key) -> Option<i32> {
+        match &self.layers.get(&key)?.body {
+            LayerBody::Surface { current, .. } => current.as_ref().map(|s| s.phys_h),
+            _ => None,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn painted(&self) -> usize {
         self.layers.values().filter(|l| matches!(l.body, LayerBody::Surface { current: Some(_), .. })).count()
@@ -1943,9 +1982,10 @@ impl LayerSet {
     ) -> windows::core::Result<OwnedSurface> {
         let fine = fineness(nref.node);
         let scale = scale * fine;
+        let laid = unrolled(nref.node, nref.laid, scale);
         let (surface, phys_w, phys_h) =
-            painter.paint_surface(nref.laid.rect.w, nref.laid.rect.h, LAYER_PAD_PX, scale, &|rt| {
-                draw_layer_to_target(ink, rt, nref.node, nref.laid, scale, nref.color, true);
+            painter.paint_surface(laid.rect.w, laid.rect.h, LAYER_PAD_PX, scale, &|rt| {
+                draw_layer_to_target(ink, rt, nref.node, &laid, scale, nref.color, true);
             })?;
         let owned = Self::wrap_surface(comp, surface, phys_w, phys_h)?;
         if fine != 1.0 {
@@ -2182,6 +2222,7 @@ impl LayerSet {
                 let partial_digits = old_chars.len() == new_chars.len()
                     && !changed.is_empty()
                     && changed.len() < new_chars.len()
+                    && new_style.lines == 1
                     && old_style == *new_style;
 
                 if partial_digits {
@@ -2389,14 +2430,15 @@ impl LayerSet {
             dropped = true;
         }
         let fine = scale * fineness(nref.node);
-        let want_w = (nref.laid.rect.w * fine).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
-        let want_h = (nref.laid.rect.h * fine).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
+        let laid = unrolled(nref.node, nref.laid, fine);
+        let want_w = (laid.rect.w * fine).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
+        let want_h = (laid.rect.h * fine).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
         if let Some(cur) = current.as_ref()
             && cur.phys_w == want_w
             && cur.phys_h == want_h
         {
             painter.repaint_surface(&cur.surface, LAYER_PAD_PX, fine, &|rt| {
-                draw_layer_to_target(ink, rt, nref.node, nref.laid, fine, nref.color, true);
+                draw_layer_to_target(ink, rt, nref.node, &laid, fine, nref.color, true);
             })?;
         } else {
             let next = Self::paint_node_surface(comp, painter, ink, nref, scale)?;

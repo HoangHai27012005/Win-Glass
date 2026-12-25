@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -34,6 +35,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoC
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     CreateEventW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, SetEvent,
@@ -60,9 +62,15 @@ const MAX_NOTICES: usize = 30;
 const COALESCE_WIN_EVENT: Duration = Duration::from_millis(60);
 /// Giới hạn dung lượng logo đọc từ `AppDisplayInfo`.
 const MAX_LOGO_BYTES: usize = 2 * 1024 * 1024;
+/// Lấy icon lớn hơn chỗ vẽ một chút, thu nhỏ thì nét hơn là phóng to.
+const SHELL_PX: u32 = 48;
+const DEFAULT_SYSTEM_ICON: &str = "ms-resource://Windows.UI.ShellCommon/Files/Images/DefaultSystemNotification.png";
 /// Số app tối đa giữ trong bộ đệm icon.
 const MAX_ICON_CACHE: usize = 128;
 
+use crate::catalog;
+use crate::icons;
+use crate::status::{read_reg_string, resource_string};
 use crate::worker::Worker;
 
 type WalStamp = (u32, u32, u64);
@@ -451,7 +459,7 @@ fn read_notice(
             if let Some(cached) = icons.get(&app_id) {
                 cached.clone()
             } else {
-                let loaded = load_app_icon(info, wic, logo_px);
+                let loaded = sender_icon(&app_id, &app, info, wic, logo_px);
                 if icons.len() >= MAX_ICON_CACHE {
                     icons.clear();
                 }
@@ -499,6 +507,39 @@ fn extract_texts(item: &UserNotification) -> Vec<String> {
         }
     }
     lines
+}
+
+/// Icon thật của nơi gửi. Hỏi Shell trước như hàng app trên thanh: `GetLogo` không trả gì cho app thường (Discord,
+/// NVIDIA), và trả ảnh có lề rộng cho app đóng gói nên logo chỉ còn một chấm.
+fn sender_icon(app_id: &str, name: &str, info: &AppInfo, wic: Option<&IWICImagingFactory>, px: u32) -> Option<Pic> {
+    icons::icon_of(app_id, px.max(SHELL_PX))
+        .or_else(|| registered_icon(app_id, wic?, px))
+        // Edge gửi thông báo bằng mã khác mã trong Start, nên tìm app đã cài có cùng tên.
+        .or_else(|| icons::icon_of(&catalog::id_by_name(name)?, px.max(SHELL_PX)))
+        .or_else(|| load_app_icon(info, wic, px))
+}
+
+/// Icon mà nơi gửi khai với Windows, như Wi-Fi hay Windows Security: chúng không phải app nên Shell không biết.
+fn registered_icon(app_id: &str, wic: &IWICImagingFactory, px: u32) -> Option<Pic> {
+    let key = format!(r"Software\Classes\AppUserModelId\{app_id}");
+    let uri = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .find_map(|root| read_reg_string(root, &key, "IconUri").filter(|v| !v.trim().is_empty()))
+        // Phần của Windows mà không khai icon thì chính Windows cũng hiện hình chuông này.
+        .or_else(|| app_id.starts_with("Windows.").then(|| DEFAULT_SYSTEM_ICON.into()))?;
+    let path = match uri.trim() {
+        u if u.starts_with("ms-resource:") => resource_string(&format!("@{{Windows?{u}}}"))?,
+        u if u.starts_with("@{") => resource_string(u)?,
+        u => u.strip_prefix("file:///").unwrap_or(u).to_string(),
+    };
+    // Chỉ nhận file trên ổ đĩa của máy, không hỏi mạng.
+    if !icons::looks_like_path(&path) || path.starts_with(r"\\") {
+        return None;
+    }
+    if fs::metadata(&path).ok()?.len() > MAX_LOGO_BYTES as u64 {
+        return None;
+    }
+    decode_logo_wic(wic, &fs::read(&path).ok()?, px.max(SHELL_PX))
 }
 
 fn load_app_icon(app_info: &AppInfo, wic: Option<&IWICImagingFactory>, px: u32) -> Option<Pic> {
@@ -921,6 +962,40 @@ mod tests {
             body: format!("Nội dung {id}"),
             at,
         }
+    }
+
+    #[test]
+    fn parts_of_windows_have_the_icon_windows_shows() {
+        let _com = icons::ComGuard::init();
+        // SAFETY: COM vừa khởi tạo trên luồng này.
+        let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.unwrap();
+        for id in ["Windows.SystemToast.WiFiNetworkManager", "Windows.SystemToast.AutoPlay", "Windows.Defender.SecurityCenter"] {
+            let pic = registered_icon(id, &wic, 25).unwrap_or_else(|| panic!("{id} không có icon"));
+            let shown = pic.0.px.as_chunks::<4>().0.iter().filter(|c| c[3] > 20).count() * 100 / (pic.0.w * pic.0.h) as usize;
+            assert!(pic.0.w >= 25 && shown >= 10, "{id}: {}x{}, thấy được {shown}%", pic.0.w, pic.0.h);
+        }
+        assert_eq!(registered_icon("Khong.Co.App.Nay", &wic, 25), None, "không có icon thì để trống");
+    }
+
+    /// Đọc thông báo thật đang có trên máy, chỉ in tên app và cỡ icon.
+    #[test]
+    #[ignore = "cần quyền đọc thông báo và có sẵn vài thông báo"]
+    fn every_sender_on_this_machine_has_an_icon() {
+        // SAFETY: Luồng thử, cùng kiểu COM với luồng `thong-bao` khi chạy thật.
+        let wic: IWICImagingFactory = unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED).unwrap();
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap()
+        };
+        let list = Listener::Current().unwrap().GetNotificationsAsync(NotificationKinds::Toast).unwrap().join().unwrap();
+        let mut cache = HashMap::new();
+        for i in 0..list.Size().unwrap() {
+            read_notice(&list.GetAt(i).unwrap(), i, 0, &mut cache, Some(&wic), 25);
+        }
+        for (id, pic) in &cache {
+            let shown = pic.as_ref().map(|p| p.0.px.as_chunks::<4>().0.iter().filter(|c| c[3] > 20).count() * 100 / (p.0.w * p.0.h) as usize);
+            println!("{id}: thấy được {shown:?}%");
+        }
+        assert!(cache.values().all(Option::is_some));
     }
 
     #[test]

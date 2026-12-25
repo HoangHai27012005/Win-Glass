@@ -332,7 +332,7 @@ pub enum Amount {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopApp {
     pub name: String,
-    pub icon: Option<Pic>,
+    pub icon: Option<crate::widget::Glyph>,
     pub amount: Amount,
 }
 
@@ -849,6 +849,7 @@ pub struct Saved {
     pub uses: Vec<Use>,
     /// Tám ngày gần nhất, cũ nhất trước.
     pub code: Vec<CodeDay>,
+    pub layouts: Vec<crate::layout::Layout>,
     pub widgets: crate::widget::Kept,
 }
 

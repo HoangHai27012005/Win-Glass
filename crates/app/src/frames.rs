@@ -64,7 +64,7 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
     let pill_w = match open_place(cx) {
         Some(Place::Panel(_)) => view::PANEL_W,
         Some(Place::Start) => view::START_W,
-        _ => layout(cx.ink, &view::pill(cx), 440.0, 100.0).rect.w,
+        _ => layout(cx.ink, &view::pill(cx), screen_w, 100.0).rect.w,
     };
     let cx = &Cx { pointer: view::dock_pointer(cx, screen_w, pill_w), ..*cx };
     let places = view::bar(cx, screen_w, pill_w);
@@ -98,6 +98,12 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
     (frames, places)
 }
 
+/// Chỗ cho pill hiện lời bài hát. Các cụm hai bên to nhỏ vài pixel theo số liệu, nên chỉ đổi khi không còn đủ chỗ
+/// hoặc dư ra hẳn, để pill khỏi co giãn liên tục.
+pub fn steady_room(old: f32, room: f32) -> f32 {
+    if (old..=old + 48.0).contains(&room) { old } else { ((room / 8.0).floor() * 8.0 - 8.0).max(view::LYRIC_W) }
+}
+
 /// Các khung của cửa sổ pill: pill, hoặc bảng chính khi đang mở trên màn hình này. Khung đầu là pill.
 pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
     let notch = cx.notch();
@@ -107,7 +113,7 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
         Some(Place::Start) => vec![grown(cx, view::start(cx), screen_w, y)],
         _ => {
             let mut body = view::pill_body(cx);
-            let size = layout(cx.ink, &body, 440.0, 100.0).rect;
+            let size = layout(cx.ink, &body, screen_w, 100.0).rect;
             let rect = at_edge(cx, centered(screen_w, y, (size.w, size.h)));
             let (fill, radius) = lift(&mut body);
             let mut main = frame(Key::of("pill"), rect, body);

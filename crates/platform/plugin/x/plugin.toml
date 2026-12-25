@@ -1,0 +1,78 @@
+ten = "X"
+mo_ta = "Người theo dõi, đang theo và số bài trên X"
+nhom = "Trên mạng"
+icon = "i-x"
+nhip = 21600
+huong_dan = "https://developer.x.com/en/portal/dashboard"
+
+[[o]]
+khoa = "khoa"
+ten = "Bearer token của X API (X tính tiền mỗi lần hỏi)"
+goi_y = "AAAA…"
+bi_mat = true
+
+[[o]]
+khoa = "ten"
+ten = "Tên tài khoản (không có @)"
+goi_y = "northwind"
+
+[[hoi]]
+ten = "u"
+url = "https://api.x.com/2/users/by/username/{o.ten|url}?user.fields=public_metrics"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[[nho]]
+ten = "theo_doi"
+gia_tri = "{u.data.public_metrics.followers_count}"
+
+[thanh]
+manh = [
+  { so = "{u.data.public_metrics.followers_count|gon}" },
+  { chu = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
+  { duong = "nho.theo_doi.so", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-x"
+gia_tri = "{u.data.public_metrics.followers_count|so}"
+don_vi = "người theo dõi"
+ghi_chu = "@{u.data.username} · {nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+} trong {nho.theo_doi|dem|tru:1} ngày"
+neu = "{nho.theo_doi[1].ngay}"
+
+[[the]]
+loai = "so_lon"
+icon = "i-x"
+gia_tri = "{u.data.public_metrics.followers_count|so}"
+don_vi = "người theo dõi"
+ghi_chu = "@{u.data.username}"
+neu = "{nho.theo_doi[1].ngay|doi:=1,*=}"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{u.data.public_metrics.following_count|so}", nhan = "Đang theo" },
+  { gia_tri = "{u.data.public_metrics.tweet_count|so}", nhan = "Bài viết" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "nho.theo_doi.so"
+cot = false
+nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
+neu = "{nho.theo_doi[1].ngay}"
+
+[[the]]
+loai = "ghi_chu"
+chu = "Lưu mỗi ngày một lần từ {nho.theo_doi[0].ngay|ngay}: X chỉ trả số hiện tại, không trả lịch sử."
+neu = "{nho.theo_doi[0].ngay}"
+
+[[the]]
+loai = "ghi_chu"
+chu = "X tính tiền cho mỗi lần hỏi API. Pilune chỉ hỏi 6 giờ một lần để tránh tốn phí."
+
+[[the]]
+loai = "nut"
+muc = [
+  { ten = "Mở X", url = "https://x.com/{u.data.username|url}", chinh = true },
+]

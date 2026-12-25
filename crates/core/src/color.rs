@@ -1,5 +1,7 @@
 //! Màu và bộ màu lấy từ hình nền.
 
+use std::sync::Arc;
+
 use crate::data::{Bitmap, Pic};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,8 +45,10 @@ pub struct Theme {
     /// Màu thẻ ở mép trên (`--t1`) và màu nền tối nhất (`--t2`).
     pub top: Color,
     pub deep: Color,
-    /// Hình nền thu nhỏ rồi làm mờ, dùng cho nền bảng chính và dải Notch.
+    /// Hình nền thu nhỏ rồi làm mờ, dùng cho nền bảng chính.
     pub backdrop: Option<Pic>,
+    /// Nền của dải Notch, xem [`strip`]. `None` khi hình nền là một màu hoặc chưa đọc xong.
+    pub strip: Option<Pic>,
     /// Hình nền thu rất nhỏ, cho cụm ở góc trái. `None` khi chưa đọc xong.
     pub thumb: Option<Pic>,
 }
@@ -61,6 +65,7 @@ pub fn theme(bgra: &Bitmap, backdrop: Option<Pic>) -> Theme {
         top: FALLBACK_TOP,
         deep: FALLBACK_DEEP,
         backdrop: backdrop.clone(),
+        strip: None,
         thumb: None,
     };
 
@@ -145,8 +150,52 @@ pub fn theme(bgra: &Bitmap, backdrop: Option<Pic>) -> Theme {
         top: hsl_to_color(hue, 0.43, 0.124),
         deep: hsl_to_color(hue, 0.42, 0.061),
         backdrop,
+        strip: None,
         thumb: None,
     }
+}
+
+/// Dải nền của thanh ở dáng Notch: mép trên của hình nền đã làm mờ, tươi hơn một chút, và tối vừa đủ để chữ trắng luôn
+/// đọc rõ, như thanh menu của macOS. Ảnh chỉ cao một pixel vì dải đã mờ theo chiều dọc.
+pub fn strip(b: &Bitmap) -> Option<Pic> {
+    const N: usize = 60;
+    // Độ sáng cao nhất của nền: chữ trắng tương phản ít nhất 7:1.
+    const BRIGHTEST: f32 = 0.10;
+    let (w, h) = (b.w as usize, b.h as usize);
+    if w == 0 || h == 0 || b.px.len() < w * h * 4 {
+        return None;
+    }
+    // Ảnh cao hơn màn hình 16:9 thì Windows cắt đều trên dưới.
+    let seen = h.min(w * 9 / 16).max(1);
+    let (top, rows) = ((h - seen) / 2, (seen / 12).max(1));
+    let mut row: Vec<[f32; 3]> = (0..N)
+        .map(|i| {
+            let (from, to) = (i * w / N, ((i + 1) * w / N).max(i * w / N + 1));
+            let mut sum = [0.0; 3];
+            for p in (top..top + rows).flat_map(|y| (from..to).map(move |x| (y * w + x) * 4)) {
+                (0..3).for_each(|c| sum[c] += f32::from(b.px[p + c]));
+            }
+            sum.map(|v| v / (rows * (to - from)) as f32 / 255.0)
+        })
+        .collect();
+    // Ba lượt trung bình cộng cho ra gần như một vệt mờ Gauss, không để lại sọc dọc.
+    const BLUR: isize = 5;
+    for _ in 0..3 {
+        let near = |i: isize, c| (i - BLUR..=i + BLUR).map(|j| row[j.clamp(0, N as isize - 1) as usize][c]).sum::<f32>();
+        row = (0..N as isize).map(|i| [0, 1, 2].map(|c| near(i, c) / (2 * BLUR + 1) as f32)).collect();
+    }
+    let px = row.into_iter().flat_map(|[blue, green, red]| {
+        let gray = 0.114 * blue + 0.587 * green + 0.299 * red;
+        let mut v = [blue, green, red].map(|c| (gray + (c - gray) * 1.4).clamp(0.0, 1.0) * 0.82);
+        let light = 0.0722 * v[0].powf(2.2) + 0.7152 * v[1].powf(2.2) + 0.2126 * v[2].powf(2.2);
+        if light > BRIGHTEST {
+            let dim = (BRIGHTEST / light).powf(1.0 / 2.2);
+            v = v.map(|c| c * dim);
+        }
+        let [blue, green, red] = v.map(|c| (c * 255.0).round() as u8);
+        [blue, green, red, 255]
+    });
+    Some(Pic(Arc::new(Bitmap { w: N as u32, h: 1, px: px.collect() })))
 }
 
 /// Đọc `#8ab4ff` hoặc `8ab4ff`.
@@ -202,4 +251,25 @@ fn hsl_to_color(h: f32, s: f32, l: f32) -> Color {
     };
     let to_u8 = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
     Color { r: to_u8(r), g: to_u8(g), b: to_u8(b), a: 1.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notch_strip_keeps_white_text_readable_on_any_wallpaper() {
+        for bgr in [[255u8, 255, 255], [175, 195, 160], [0, 0, 255], [20, 20, 20]] {
+            let px = [bgr[0], bgr[1], bgr[2], 255].repeat(64 * 36);
+            let strip = strip(&Bitmap { w: 64, h: 36, px }).unwrap();
+            assert_eq!((strip.0.w, strip.0.h, strip.0.px.len()), (60, 1, 240));
+            for p in strip.0.px.as_chunks::<4>().0 {
+                let lin = |v: u8| (f32::from(v) / 255.0).powf(2.2);
+                let light = 0.0722 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.2126 * lin(p[2]);
+                assert!(1.05 / (light + 0.05) >= 6.9, "{bgr:?} ra {p:?}");
+                assert_eq!(p[3], 255);
+            }
+        }
+        assert!(strip(&Bitmap { w: 0, h: 0, px: vec![] }).is_none());
+    }
 }

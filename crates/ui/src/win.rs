@@ -442,6 +442,8 @@ pub enum FileDrop {
 pub enum Input<A> {
     Do(A),
     FocusLost,
+    /// Người dùng bấm vào ô gõ khi cửa sổ đang chưa nhận phím (như bảng mở bằng rê chuột).
+    WantKeys,
     /// Cửa sổ thường bị đóng bằng Alt+F4 hoặc từ thanh.
     Close,
     Escape,
@@ -2808,7 +2810,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
         // 3. Tạo mới, khôi phục khung cùng `id` đang đóng dở (giữ đà), hoặc cập nhật khung hiện có.
         let mut next_frames = Vec::with_capacity(frames.len());
-        let mut added = false;
+        let mut added = Vec::new();
         let scrolls_snapshot = st.scrolls.clone();
         for f in frames {
             let id = f.id;
@@ -2823,13 +2825,22 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             } else if let Ok(fv) =
                 FrameVisual::new(&self.ui, &self.host_root, f, scale, &scrolls_snapshot)
             {
+                added.push(next_frames.len());
                 next_frames.push(fv);
-                added = true;
             }
         }
         st.frames = next_frames;
 
-        // Khung mới nằm trên cùng, nên đưa các lớp phủ lên lại.
+        // Khung mới được tạo ở trên cùng, đưa nó xuống dưới khung đứng ngay sau nó trong danh sách.
+        if let Ok(kids) = self.host_root.Children() {
+            for &i in added.iter().rev() {
+                let Some(above) = st.frames.get(i + 1) else { continue };
+                let _ = kids.Remove(&st.frames[i].root);
+                let _ = kids.InsertBelow(&st.frames[i].root, &above.root);
+            }
+        }
+
+        // Rồi đưa các lớp phủ lên trên cùng lại.
         let overlays: [Option<Visual>; 4] = [
             st.hover_overlay.as_ref().and_then(|o| o.root.cast().ok()),
             st.focus_ring.as_ref().and_then(|o| o.visual.cast().ok()),
@@ -2837,7 +2848,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             st.ghost.as_ref().and_then(|o| o.visual.cast().ok()),
         ];
         if let Ok(kids) = self.host_root.Children()
-            && added
+            && !added.is_empty()
         {
             for v in overlays.iter().flatten() {
                 // Phải gỡ ra rồi chèn lại, Windows không cho chèn thứ đang có cha.
@@ -3848,6 +3859,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             if target.is_input {
                 self.activate_input_target(&mut st, tr, Some(lx));
                 need_focus = self.takes_keys.get();
+                if !need_focus {
+                    out.push(Input::WantKeys);
+                }
             } else {
                 // Bấm ra ngoài ô gõ -> rời trạng thái gõ nếu chuỗi rỗng. Ô tìm thì bấm đâu cũng gõ tiếp được.
                 if self.live(&st).is_none()
@@ -5411,6 +5425,28 @@ mod tests {
         assert_eq!(win.inner.handle_key_down(VK_RETURN.0), vec![Input::Do("abc".to_string())]);
     }
 
+    #[test]
+    fn clicking_input_in_hover_window_requests_keys() {
+        let ui = Ui::new().unwrap();
+        let win: Win<String> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let inp = Node::new(Kind::Input {
+            hint: "Thêm...".into(),
+            style: TextStyle::new(14.0, 500),
+            make: |s| s,
+            live: None,
+            secret: false,
+        })
+        .size(240.0, 36.0);
+        win.set(vec![at_origin(inp, 240.0, 36.0)]);
+        assert_eq!(win.inner.handle_lbutton_down(40, 18), vec![Input::WantKeys]);
+        assert!(win.inner.state.borrow().input_state.is_some());
+
+        // Khi đã được cấp quyền gõ thì không gửi lại `WantKeys`.
+        win.takes_keys(true);
+        assert_eq!(win.inner.handle_lbutton_down(40, 18), vec![]);
+    }
+
     #[derive(Clone, Debug, PartialEq)]
     enum Say {
         Typed(String),
@@ -5704,6 +5740,51 @@ mod tests {
         win.inner.handle_wheel(50, 50, -120);
         assert_eq!(win.inner.state.borrow().frames[0].view.painted(), 15);
         assert_eq!(show(99, 3, "hàng"), 10);
+    }
+
+    #[test]
+    fn a_frame_added_later_takes_its_place_in_the_stack() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let frame = |name: &str| Frame { id: Key::of(name), ..at_origin(text(name, 12.0, 500), 50.0, 20.0) };
+        let show = |names: &[&str]| {
+            win.set(names.iter().map(|n| frame(n)).collect());
+            let st = win.inner.state.borrow();
+            let roots: Vec<Visual> = win.inner.host_root.Children().unwrap().into_iter().collect();
+            let mine = |v: &Visual| st.frames.iter().position(|f| f.root.cast::<Visual>().unwrap() == *v);
+            roots.iter().filter_map(mine).collect::<Vec<_>>()
+        };
+        assert_eq!(show(&["a", "b"]), [0, 1]);
+        assert_eq!(show(&["nền", "a", "b"]), [0, 1, 2], "nền thêm sau vẫn nằm dưới cùng");
+        assert_eq!(show(&["nền", "x", "y", "a", "c", "b"]), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn what_is_below_the_fold_is_painted_even_when_rows_are_not_layers() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let list = Key::of("list");
+        let show = |word: &str, rows: usize| {
+            let line = |i| text(format!("{word} {i}"), 12.0, 500).size(100.0, 20.0);
+            let page = col((0..rows).map(line).collect::<Vec<_>>()).size(100.0, 100.0).key(list, Motion::Slide).scroll();
+            win.set(vec![at_origin(col([page]), 100.0, 100.0)]);
+            win.inner.state.borrow().frames[0].view.surface_height(list).unwrap()
+        };
+        let pad = 2;
+        assert_eq!(show("dòng", 20), 400 + pad);
+        assert_eq!(show("hàng", 20), 400 + pad, "vẽ lại vẫn đủ");
+        assert_eq!(show("hàng", 30), 600 + pad, "thêm dòng thì cao thêm");
+        assert_eq!(show("hàng", 3), 100 + pad, "vừa khung thì không cao hơn khung");
+
+        let line = |i| text(format!("hàng {i}"), 12.0, 500).size(100.0, 20.0).key(Key::at("line", i), Motion::Slide);
+        let head = text("tiêu đề", 12.0, 500).size(100.0, 20.0);
+        let rows = col((0..500).map(line).collect::<Vec<_>>());
+        let page = col([head, rows]).size(100.0, 100.0).key(list, Motion::Slide).scroll();
+        win.set(vec![at_origin(col([page]), 100.0, 100.0)]);
+        let tall = win.inner.state.borrow().frames[0].view.surface_height(list).unwrap();
+        assert_eq!(tall, 100 + pad, "dòng là lớp riêng thì không làm mặt chung cao thêm");
     }
 
     #[test]

@@ -139,6 +139,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pilune-setup"
+version = "0.1.0"
+dependencies = [
+ "pilune-core",
+ "pilune-platform",
+ "pilune-ui",
+ "windows",
+]
+
+[[package]]
 name = "pilune-ui"
 version = "0.1.0"
 dependencies = [

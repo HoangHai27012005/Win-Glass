@@ -1,7 +1,7 @@
 //! Chỗ đặt khung trên màn hình (Việc 17).
 
 use pilune::frames;
-use pilune::view::Cx;
+use pilune::view::{Cx, LYRIC_W, lyric_room};
 use pilune_core::app::{App, Open, Pill};
 use pilune_core::config::Shape;
 use pilune_core::data::Sample;
@@ -273,4 +273,39 @@ fn clusters_follow_the_order_in_the_config() {
         assert!(at.x <= apps.x + 0.01 && at.x + at.w >= apps.x + apps.w - 0.01, "{at:?}");
         assert!(at.w > apps.w + 5.0);
     }
+}
+
+/// Pill rộng ra cho lời bài hát thì không được làm mất cụm nào, kể cả khi hàng app đang phóng to.
+#[test]
+fn lyrics_take_only_the_free_space_beside_the_pill() {
+    let ink = Ink::new().unwrap();
+    for shape in [Shape::Noi, Shape::Notch] {
+        let mut app = app(&ink);
+        app.config.pill.dang = shape;
+        let names = |w: f32, pointer: Option<f32>, pill: f32| {
+            let cx = Cx { pointer, ..Cx::new(&app, 0, &ink) };
+            pilune::view::bar(&cx, w, pill).into_iter().map(|p| p.0).collect::<Vec<_>>()
+        };
+        let mut widest = 0.0_f32;
+        for w in [1280.0, 1536.0, 1920.0, 2560.0] {
+            let room = lyric_room(&Cx::new(&app, 0, &ink), w);
+            assert!(room >= LYRIC_W, "không hẹp hơn pill nhạc thường: {room}");
+            for pointer in [None, Some(0.0), Some(60.0), Some(200.0)] {
+                assert_eq!(names(w, pointer, room), names(w, pointer, LYRIC_W), "màn {w}, pill {room}: mất cụm");
+            }
+            widest = widest.max(room);
+        }
+        assert!(widest > 400.0, "màn rộng thì pill phải rộng thêm được: {widest}");
+    }
+}
+
+#[test]
+fn small_changes_beside_the_pill_do_not_resize_it() {
+    let first = frames::steady_room(LYRIC_W, 420.0);
+    assert_eq!(first, 408.0);
+    for room in [408.0, 412.0, 430.0, 456.0] {
+        assert_eq!(frames::steady_room(first, room), first);
+    }
+    assert!(frames::steady_room(first, 400.0) < 400.0, "hết chỗ thì phải thu lại ngay");
+    assert_eq!(frames::steady_room(first, 200.0), LYRIC_W);
 }

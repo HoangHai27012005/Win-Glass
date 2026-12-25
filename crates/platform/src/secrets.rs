@@ -52,12 +52,17 @@ pub fn get(owner: &str, key: &str) -> Option<String> {
     }
 }
 
+/// Nhiều luồng cùng ghi và xoá thì Credential Manager có lúc trả về thiếu mục, nên test nào chạm vào nó phải giữ khoá này.
+#[cfg(test)]
+pub(crate) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn keeps_replaces_and_removes() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let owner = format!("kiem-thu-{}", std::process::id());
         assert_eq!(get(&owner, "khoa"), None);
         set(&owner, "khoa", "một").unwrap();

@@ -9,7 +9,7 @@ use pilune_core::data::{DeviceKind, Headset, Media, ShelfItem};
 use pilune_core::lyrics::{parse_lrc, track_key};
 use pilune_core::msg::{Action, Event, Msg, Page};
 use pilune_core::sample;
-use pilune_ui::node::{Kind, Motion, Node};
+use pilune_ui::node::{Kind, Len, Motion, Node, TextStyle};
 use pilune_ui::{Ink, Laid, layout, paint, sample_pic, save_png};
 
 fn walk(n: &Node<Action>, l: &Laid, f: &mut impl FnMut(&Node<Action>, &Laid)) {
@@ -247,8 +247,25 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
     assert!((l_short.rect.w - 288.0).abs() < 0.01);
     assert!((l_long.rect.w - 288.0).abs() < 0.01);
 
+    // Hai bên còn chỗ thì pill rộng ra cho vừa câu, và rộng như nhau suốt bài.
+    let roomy = Cx { lyric_room: 416.0, ..Cx::new(&app, 0, &ink) };
+    let wide = view::pill(&roomy);
+    let l_wide = look("pill-loi-dai-rong", &ink, &wide, 600.0, 100.0);
+    assert_eq!(l_wide.rect.w, 416.0);
+    walk(&wide, &l_wide, &mut |n, l| {
+        if let Kind::Text(s, st) = &n.kind {
+            assert_eq!(st.lines, 2, "câu dài hơn chỗ thì xuống hai dòng");
+            let whole = Node::<Action>::new(Kind::Text(s.clone(), TextStyle { lines: 9, ..*st }));
+            let need = layout(&ink, &whole.w(Len::Px(l.rect.w)), l.rect.w, 200.0).rect.h;
+            assert!(need <= l.rect.h + 0.5, "phải thấy trọn câu: cần {need}, có {}", l.rect.h);
+            assert!(l.rect.y >= 0.0 && l.rect.y + l.rect.h <= 34.0, "chữ không tràn khỏi pill: {:?}", l.rect);
+        }
+    });
+
     // Đoạn không lời (t=18500, pos=22500): quay về tên bài.
     app.on(18_500, Msg::Event(Event::Wake));
+    let roomy = Cx { lyric_room: 416.0, ..Cx::new(&app, 0, &ink) };
+    assert_eq!(layout(&ink, &view::pill(&roomy), 600.0, 100.0).rect.w, 416.0, "đổi câu không đổi bề rộng");
     let p_gap = view::pill(&Cx::new(&app, 0, &ink));
     assert_eq!(collect_text(&p_gap), "Đêm Mưa Thành Phố");
 }

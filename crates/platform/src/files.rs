@@ -87,6 +87,7 @@ struct Shared {
 
 pub struct Files {
     data: Arc<Shared>,
+    config_created: bool,
     stop: Arc<OwnedHandle>,
     watcher: Option<JoinHandle<()>>,
     writer: Option<JoinHandle<()>>,
@@ -106,9 +107,12 @@ impl Files {
         let _ = fs::create_dir_all(&local);
         let path = roaming.join("config.toml");
         let _ = fs::create_dir_all(&roaming);
-        if let Ok(mut file) = File::create_new(&path) {
+        let config_created = if let Ok(mut file) = File::create_new(&path) {
             let _ = file.write_all(config::DEFAULT.as_bytes());
-        }
+            true
+        } else {
+            false
+        };
         let data = Arc::new(Shared {
             path,
             local,
@@ -153,6 +157,7 @@ impl Files {
         (
             Self {
                 data,
+                config_created,
                 stop,
                 watcher: Some(watcher),
                 writer: Some(writer),
@@ -161,6 +166,11 @@ impl Files {
             config,
             saved,
         )
+    }
+
+    /// `true` khi lần mở này vừa tạo mới file `config.toml` (lần chạy đầu).
+    pub fn config_created(&self) -> bool {
+        self.config_created
     }
 
     pub fn config_path(&self) -> &Path {
@@ -184,16 +194,29 @@ impl Files {
     }
 
     pub fn edit(&self, e: &Edit) {
-        let mut current = self.data.current.lock().unwrap();
-        let path = self.config_path();
+        self.data.edit(|_| e.clone());
+    }
+
+    pub(crate) fn editor(&self) -> impl FnOnce(&dyn Fn(&Config) -> Edit) -> bool + Send + 'static {
+        let data = self.data.clone();
+        move |make_edit| data.edit(make_edit)
+    }
+}
+
+impl Shared {
+    fn edit(&self, make_edit: impl FnOnce(&Config) -> Edit) -> bool {
+        let mut current = self.current.lock().unwrap();
+        let path = &self.path;
         let Ok(src) = fs::read_to_string(path) else {
-            return;
+            return false;
         };
         // edit giữ cả khoá lạ, nên phải kiểm tra ngữ nghĩa trước khi ghi.
         if src.trim().is_empty() {
-            return;
+            return false;
         }
-        let Ok(old) = parse(&src) else { return };
+        let Ok(old) = parse(&src) else { return false };
+        let edit = make_edit(&old);
+        let e = &edit;
         let pins = match e {
             Edit::PinnedApps(ids) => Some(Edit::PinnedApps(ids.iter().map(|id| portable(id)).collect())),
             Edit::StartPins(ids) => Some(Edit::StartPins(ids.iter().map(|id| portable(id)).collect())),
@@ -201,16 +224,19 @@ impl Files {
         };
         let text = match config::edit(&src, pins.as_ref().unwrap_or(e)) {
             Ok(text) => text,
-            Err(why) => return self.log("config", &why),
+            Err(why) => {
+                self.log("config", &why);
+                return false;
+            }
         };
         let Ok(new) = parse(&text) else {
-            return;
+            return false;
         };
         if text != src
             && let Err(err) = replace(path, text.as_bytes(), Some(&src))
         {
             self.log("config", &err.to_string());
-            return;
+            return false;
         }
         // Nếu người dùng vừa sửa mục khác, để luồng theo dõi gửi cả bản mới.
         if old == *current {
@@ -219,9 +245,10 @@ impl Files {
             drop(current);
             // Các sửa đổi khác thì `App` đã tự áp dụng trước khi ghi, còn cửa sổ Cài đặt chờ bản mới quay lại.
             if changed {
-                (self.data.emit)(Event::Config(Box::new(new)));
+                (self.emit)(Event::Config(Box::new(new)));
             }
         }
+        true
     }
 }
 
@@ -611,5 +638,15 @@ mod tests {
             fs::metadata(dir.0.join("pilune.log.1")).unwrap().len(),
             1024 * 1024
         );
+    }
+
+    #[test]
+    fn reports_whether_config_was_just_created() {
+        let dir = Temp::new();
+        let (first, _, _, _) = dir.open();
+        assert!(first.config_created(), "lần mở đầu vừa tạo config.toml");
+        drop(first);
+        let (second, _, _, _) = dir.open();
+        assert!(!second.config_created(), "lần mở sau không còn là lần đầu");
     }
 }
