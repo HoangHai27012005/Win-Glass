@@ -106,10 +106,12 @@ pub struct BatteryDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BtBattery {
+pub struct DeviceBattery {
     pub name: String,
     pub kind: DeviceKind,
-    pub percent: u8,
+    /// `None` là thiết bị không báo pin, hoặc đang ngủ nên chưa hỏi được.
+    pub percent: Option<u8>,
+    pub charging: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -136,7 +138,9 @@ pub struct State {
     pub bin_emptying: bool,
 
     pub battery: Option<BatteryDetail>,
-    pub bt_batteries: Option<Vec<BtBattery>>,
+    pub bt_batteries: Option<Vec<DeviceBattery>>,
+    /// Chuột và bàn phím nối qua đầu thu USB.
+    pub receiver_batteries: Option<Vec<DeviceBattery>>,
     pub about: Option<AboutInfo>,
 
     /// App đang ở trước và mốc đã cộng tới cho `thoi_gian_may`.
@@ -173,7 +177,8 @@ pub enum Data {
     DiskActivity(Option<DiskActivity>),
     Bin(BinInfo),
     Battery(BatteryDetail),
-    BtBatteries(Vec<BtBattery>),
+    BtBatteries(Vec<DeviceBattery>),
+    ReceiverBatteries(Vec<DeviceBattery>),
     About(AboutInfo),
 }
 
@@ -210,7 +215,7 @@ pub fn face(app: &App, id: &str) -> Option<Face> {
         "o_dia" => Some(disks_face(app)),
         "thung_rac" => Some(bin_face(app)),
         "pin" => Some(battery_face(app)),
-        "pin_thiet_bi" => Some(bt_batteries_face(app)),
+        "pin_thiet_bi" => Some(device_batteries_face(app)),
         "may_chay" => Some(uptime_face(app)),
         "thoi_gian_may" => Some(screen_time_face(app)),
         "nut_nhanh" => Some(quick_actions_face(app)),
@@ -253,9 +258,11 @@ pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) 
         Data::Battery(detail) => {
             st.battery = Some(detail);
         }
-        Data::BtBatteries(mut list) => {
-            list.sort_by(|a, b| a.percent.cmp(&b.percent).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        Data::BtBatteries(list) => {
             st.bt_batteries = Some(list);
+        }
+        Data::ReceiverBatteries(list) => {
+            st.receiver_batteries = Some(list);
         }
         Data::About(info) => {
             st.about = Some(info);
@@ -755,56 +762,63 @@ fn battery_face(app: &App) -> Face {
     Face { chip, card }
 }
 
-// ---- Pin thiết bị Bluetooth ----
+// ---- Pin thiết bị ----
 
-fn bt_batteries_face(app: &App) -> Face {
-    let Some(list) = &app.widgets.machine.bt_batteries else {
-        return Face {
-            chip: vec![Bit::Text("…".into(), Tone::Muted)],
-            card: vec![Block::Note("Đang đọc pin thiết bị Bluetooth…".into())],
+fn device_batteries_face(app: &App) -> Face {
+    let (bluetooth, receivers) = (&app.widgets.machine.bt_batteries, &app.widgets.machine.receiver_batteries);
+    let mut list: Vec<(&DeviceBattery, &str)> = Vec::new();
+    list.extend(bluetooth.iter().flatten().map(|d| (d, "đã nối")));
+    list.extend(receivers.iter().flatten().map(|d| (d, "đang ngủ")));
+    // Pin yếu nhất đứng trước, thiết bị chưa biết mức pin đứng cuối.
+    list.sort_by_key(|(d, _)| (d.percent.unwrap_or(u8::MAX), d.name.to_lowercase()));
+
+    let settings = Block::Buttons(vec![Button::new("Cài đặt Bluetooth", Action::Sys(Sys::SettingsBluetooth))]);
+    let Some((first, unknown)) = list.first() else {
+        let reading = bluetooth.is_none() || receivers.is_none();
+        let (chip, note) = match reading {
+            true => ("…", "Đang đọc pin thiết bị…"),
+            false => ("không có", "Chưa nối tai nghe, chuột hay bàn phím không dây nào."),
         };
+        return Face { chip: vec![Bit::Text(chip.into(), Tone::Muted)], card: vec![Block::Note(note.into()), settings] };
     };
 
-    let Some(lowest) = list.first() else {
-        return Face {
-            chip: vec![Bit::Text("không có".into(), Tone::Muted)],
-            card: vec![
-                Block::Note("Chưa có thiết bị Bluetooth nào báo pin cho Windows.".into()),
-                Block::Buttons(vec![Button::new("Cài đặt Bluetooth", Action::Sys(Sys::SettingsBluetooth))]),
-            ],
-        };
-    };
-
-    let chip = vec![
-        Bit::Number(format!("{}%", lowest.percent)),
-        Bit::Text(lowest.name.clone(), Tone::Muted),
-    ];
+    // Trên thanh chỉ có hai thiết bị yếu pin nhất, tên để trong thẻ: cụm rộng quá chỗ trống thì thanh ẩn cả cụm.
+    let mut chip: Vec<Bit> = list
+        .iter()
+        .filter_map(|(d, _)| Some((d.kind, d.percent?)))
+        .take(2)
+        .flat_map(|(kind, p)| [Bit::Glyph(Glyph::Icon(device_icon(kind))), Bit::Number(format!("{p}%"))])
+        .collect();
+    if chip.is_empty() {
+        chip = vec![Bit::Glyph(Glyph::Icon(device_icon(first.kind))), Bit::Text((*unknown).into(), Tone::Muted)];
+    }
 
     let lines = list
         .iter()
-        .map(|d| {
-            let tone = if d.percent <= 15 {
-                Tone::Bad
-            } else if d.percent <= 30 {
-                Tone::Warn
-            } else {
-                Tone::Plain
+        .map(|(d, unknown)| {
+            let mark = Glyph::Icon(device_icon(d.kind));
+            let Some(percent) = d.percent else {
+                return Line::new(&d.name, *unknown).mark(mark).tone(Tone::Muted);
             };
-            Line::new(&d.name, format!("{}%", d.percent))
-                .mark(Glyph::Icon(device_icon(d.kind)))
-                .tone(tone)
-                .track(Track::Under((f32::from(d.percent) / 100.0).clamp(0.0, 1.0)))
+            let tone = match percent {
+                _ if d.charging => Tone::Good,
+                0..=15 => Tone::Bad,
+                16..=30 => Tone::Warn,
+                _ => Tone::Plain,
+            };
+            let value = if d.charging { format!("đang sạc, {percent}%") } else { format!("{percent}%") };
+            Line::new(&d.name, value).mark(mark).tone(tone).track(Track::Under((f32::from(percent) / 100.0).clamp(0.0, 1.0)))
         })
         .collect();
 
-    Face {
-        chip,
-        card: vec![
-            Block::Lines(lines),
-            Block::Note("Chỉ hiện thiết bị Bluetooth có báo mức pin cho Windows.".into()),
-            Block::Buttons(vec![Button::new("Cài đặt Bluetooth", Action::Sys(Sys::SettingsBluetooth))]),
-        ],
+    let mut card = vec![Block::Lines(lines)];
+    if receivers.iter().flatten().any(|d| d.percent.is_none()) {
+        card.push(Block::Note("Thiết bị đang ngủ chưa báo pin. Di chuột hoặc gõ vài phím là có số.".into()));
+    } else if bluetooth.iter().flatten().any(|d| d.percent.is_none()) {
+        card.push(Block::Note("Thiết bị nào không báo pin cho Windows thì chỉ ghi đã nối.".into()));
     }
+    card.push(settings);
+    Face { chip, card }
 }
 
 fn device_icon(kind: DeviceKind) -> &'static str {
@@ -814,8 +828,9 @@ fn device_icon(kind: DeviceKind) -> &'static str {
         DeviceKind::Laptop => "f-laptop",
         DeviceKind::Monitor => "f-desktop",
         DeviceKind::Mouse => "f-mouse",
+        DeviceKind::Keyboard => "f-keyboard",
         DeviceKind::Phone => "f-phone",
-        DeviceKind::Keyboard | DeviceKind::Gamepad | DeviceKind::Other => "f-bluetooth",
+        DeviceKind::Gamepad | DeviceKind::Other => "f-bluetooth",
     }
 }
 
@@ -1287,25 +1302,65 @@ mod tests {
         assert!(dump.contains("142"));
     }
 
+    fn device(name: &str, kind: DeviceKind, percent: Option<u8>) -> DeviceBattery {
+        DeviceBattery { name: name.into(), kind, percent, charging: false }
+    }
+
+    fn machine(app: &mut App, data: Data) {
+        app.on(1_000, Msg::Event(Event::Widget(widget::Data::Machine(data))));
+    }
+
     #[test]
-    fn bt_batteries_picks_lowest_on_chip_and_lists_all() {
+    fn device_batteries_put_the_two_lowest_on_the_bar_and_list_all() {
         let mut app = app_with_bar(&["pin_thiet_bi"]);
-        app.on(
-            1_000,
-            Msg::Event(Event::Widget(widget::Data::Machine(Data::BtBatteries(vec![
-                BtBattery { name: "Chuột".into(), kind: DeviceKind::Mouse, percent: 100 },
-                BtBattery { name: "Tai nghe".into(), kind: DeviceKind::Headphones, percent: 25 },
-            ])))),
+        machine(
+            &mut app,
+            Data::BtBatteries(vec![
+                device("Loa", DeviceKind::Speaker, None),
+                device("Tai nghe", DeviceKind::Headphones, Some(100)),
+            ]),
+        );
+        machine(
+            &mut app,
+            Data::ReceiverBatteries(vec![
+                device("Chuột", DeviceKind::Mouse, Some(55)),
+                device("Bàn phím", DeviceKind::Keyboard, Some(27)),
+            ]),
         );
         let f = face(&app, "pin_thiet_bi").unwrap();
-        assert!(f.chip.iter().any(|b| matches!(b, Bit::Number(s) if s == "25%")));
-        assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s == "Tai nghe")));
+        assert_eq!(
+            f.chip,
+            [
+                Bit::Glyph(Glyph::Icon("f-keyboard")),
+                Bit::Number("27%".into()),
+                Bit::Glyph(Glyph::Icon("f-mouse")),
+                Bit::Number("55%".into())
+            ]
+        );
         let lines = f.card.iter().find_map(|b| match b {
             Block::Lines(l) => Some(l),
             _ => None,
         });
-        assert_eq!(lines.unwrap().len(), 2);
-        assert_eq!(lines.unwrap()[0].title, "Tai nghe");
+        let titles: Vec<_> = lines.unwrap().iter().map(|l| l.title.as_str()).collect();
+        assert_eq!(titles, ["Bàn phím", "Chuột", "Tai nghe", "Loa"]);
+    }
+
+    #[test]
+    fn device_batteries_tell_reading_none_asleep_and_charging_apart() {
+        let mut app = app_with_bar(&["pin_thiet_bi"]);
+        machine(&mut app, Data::BtBatteries(vec![]));
+        assert_eq!(face(&app, "pin_thiet_bi").unwrap().chip, [Bit::Text("…".into(), Tone::Muted)]);
+        machine(&mut app, Data::ReceiverBatteries(vec![]));
+        assert_eq!(face(&app, "pin_thiet_bi").unwrap().chip, [Bit::Text("không có".into(), Tone::Muted)]);
+
+        machine(&mut app, Data::ReceiverBatteries(vec![device("Chuột", DeviceKind::Mouse, None)]));
+        let f = face(&app, "pin_thiet_bi").unwrap();
+        assert_eq!(f.chip, [Bit::Glyph(Glyph::Icon("f-mouse")), Bit::Text("đang ngủ".into(), Tone::Muted)]);
+        assert!(format!("{:?}", f.card).contains("Di chuột hoặc gõ vài phím"));
+
+        let charging = DeviceBattery { charging: true, ..device("Chuột", DeviceKind::Mouse, Some(9)) };
+        machine(&mut app, Data::ReceiverBatteries(vec![charging]));
+        assert!(format!("{:?}", face(&app, "pin_thiet_bi").unwrap().card).contains("đang sạc, 9%"));
     }
 
     #[test]

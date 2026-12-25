@@ -162,8 +162,15 @@ pub fn typed(s: &str) -> Vec<String> {
     out
 }
 
+/// Mọi cách hiểu chữ vừa gõ: bỏ dấu, và trả về phím đã gõ khi UniKey đang bật.
+pub(crate) fn ways(query: &str) -> Vec<String> {
+    let mut ways = vec![bare(query)];
+    ways.extend(typed(query).into_iter().filter(|w| *w != ways[0]).collect::<Vec<_>>());
+    ways
+}
+
 /// Tên khớp tới đâu với một cách gõ. `name` và `words` đã bỏ dấu.
-fn matches(name: &str, words: &str, q: &str) -> f32 {
+pub(crate) fn matches(name: &str, words: &str, q: &str) -> f32 {
     let parts = || name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
     let long = |n: usize| q.chars().nth(n - 1).is_some();
     if name.starts_with(q) {
@@ -222,8 +229,7 @@ pub fn find(query: &str, src: &Source) -> Vec<Found> {
     if query.is_empty() {
         return vec![];
     }
-    let mut ways = vec![bare(query)];
-    ways.extend(typed(query).into_iter().filter(|w| *w != ways[0]).collect::<Vec<_>>());
+    let ways = ways(query);
 
     let mut hits: Vec<(f32, &str, Found)> = Vec::new();
     let mut add = |name: &str, shown, words: &str, extra: f32, found: &dyn Fn() -> Found| {

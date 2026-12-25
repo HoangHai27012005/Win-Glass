@@ -62,7 +62,7 @@ fn blank(w: f32, h: f32) -> Node<Action> {
 fn search_box(cx: &Cx) -> Node<Action> {
     let field = Node::new(Kind::Input {
         hint: "Tìm app, dự án, file, hoặc gõ lệnh".into(),
-        style: TextStyle::new(20.0, 500),
+        style: TextStyle::new(15.0, 500),
         make: Action::StartType,
         live: Some(Live {
             value: cx.app.start.query.clone(),
@@ -76,7 +76,7 @@ fn search_box(cx: &Cx) -> Node<Action> {
     .grow()
     .h(Len::Px(44.0))
     .align(Align::Center);
-    row([icon("f-search", 20.0).color(MUTED), field, kbd("esc")]).h(Len::Px(64.0)).gap(13.0).pad(PAD, 0.0, PAD, 0.0)
+    row([icon("f-search", 17.0).color(MUTED), field, kbd("esc")]).h(Len::Px(54.0)).gap(11.0).pad(PAD, 0.0, PAD, 0.0)
 }
 
 fn kbd(s: &str) -> Node<Action> {

@@ -21,7 +21,7 @@ use pilune_core::msg::Action;
 use pilune_ui::Ink;
 use pilune_ui::node::{Key, Kind, Len, Motion, Node, icon, pic, row, text};
 
-pub use bar::{ARROW, Cluster, DOCK_H, bar, cluster, dock_pointer, lyric_room, notch_bar, tray_key};
+pub use bar::{ARROW, Cluster, DOCK_H, bar, cluster, dock_pointer, lyric_room, movable, notch_bar, tray_key};
 pub use cards::{card, menu, quotas};
 pub use control::control;
 pub use panel::{PANEL_RAD, PANEL_W, panel};
@@ -66,6 +66,10 @@ impl<'a> Cx<'a> {
     /// Thanh nằm ở mép dưới màn hình.
     pub fn below(&self) -> bool {
         self.app.config.thanh.vi_tri == Edge::Duoi
+    }
+
+    pub fn screen_w(&self) -> f32 {
+        self.app.monitors.get(self.monitor).map_or(1920.0, |m| m.rect.w as f32 / m.scale)
     }
 
     pub fn screen_h(&self) -> f32 {

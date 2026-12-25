@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use pilune_core::color::Color;
 
 use crate::layout::{Laid, RectF};
-use crate::node::{Drag, Drop, Gesture, Key, Kind, Live, Node, TextStyle};
+use crate::node::{Drag, Drop, Gesture, Key, Kind, Live, Node, Sort, TextStyle};
 
 /// Vùng bấm tối thiểu theo tiêu chuẩn hình ảnh mục 4.6.
 pub const MIN_HIT_PX: f32 = 28.0;
@@ -33,6 +33,7 @@ pub struct Target<A> {
     pub drag: Option<Drag<A>>,
     pub carry: Option<u64>,
     pub accept: Option<Drop<A>>,
+    pub sort: Option<Sort<A>>,
     pub label: Option<String>,
     pub tip: bool,
     pub is_input: bool,
@@ -52,6 +53,7 @@ impl<A> Target<A> {
         !self.on.is_empty()
             || self.drag.is_some()
             || self.carry.is_some()
+            || self.sort.as_ref().is_some_and(|s| s.make.is_some())
             || (self.tip && self.label.is_some())
             || self.is_input
             || self.hover.is_some()
@@ -210,6 +212,7 @@ fn collect<A: Clone>(
         || n.drag.is_some()
         || n.carry.is_some()
         || n.accept.is_some()
+        || n.sort.is_some()
         || (n.tip && n.label.is_some())
         || n.hover.is_some()
         || is_input
@@ -231,6 +234,7 @@ fn collect<A: Clone>(
             drag: n.drag.clone(),
             carry: n.carry,
             accept: n.accept.clone(),
+            sort: n.sort.clone(),
             label: n.label.clone(),
             tip: n.tip,
             is_input,
@@ -331,6 +335,12 @@ pub fn at<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> 
     }
 
     best_exact.or_else(|| best_expanded.map(|(t, _)| t))
+}
+
+/// Nút sâu nhất chứa `(x, y)` mà `want` nhận, kể cả khi trên nó còn nút con khác.
+pub fn holding<A>(tree: &HitTree<A>, x: f32, y: f32, want: impl Fn(&Target<A>) -> bool) -> Option<&Target<A>> {
+    let seen = |t: &&Target<A>| rect_contains(t.rect, x, y) && t.clip.is_none_or(|c| rect_contains(c, x, y));
+    tree.targets.iter().filter(|t| want(t)).filter(seen).max_by_key(|t| t.depth)
 }
 
 /// Tìm nút sâu nhất nhận cuộn chuột (`wheel` hoặc `scroll`) tại `(x, y)`.

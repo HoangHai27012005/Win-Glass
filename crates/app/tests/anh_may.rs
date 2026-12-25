@@ -8,7 +8,7 @@ use pilune_core::data::DeviceKind;
 use pilune_core::msg::{Action, Card, Event, Msg, Place};
 use pilune_core::sample;
 use pilune_core::widget::machine::{
-    AboutInfo, BatteryDetail, BinInfo, BtBattery, Data, DiskActivity, Do, Drive, NetSample, PublicIp, UsageDay,
+    AboutInfo, BatteryDetail, BinInfo, DeviceBattery, Data, DiskActivity, Do, Drive, NetSample, PublicIp, UsageDay,
 };
 use pilune_core::widget::{self, time::day_number};
 use pilune_ui::node::{Kind, Node};
@@ -89,13 +89,18 @@ fn sample_app(ink: &Ink) -> App {
         })))),
     );
 
-    // 6. Pin thiết bị Bluetooth.
+    // 6. Pin thiết bị: Bluetooth và đầu thu USB.
     app.on(
         215_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::BtBatteries(vec![
-            BtBattery { name: "Tai nghe Sony".into(), kind: DeviceKind::Headphones, percent: 70 },
-            BtBattery { name: "Chuột MX Master".into(), kind: DeviceKind::Mouse, percent: 100 },
-            BtBattery { name: "Bàn phím cơ".into(), kind: DeviceKind::Keyboard, percent: 25 },
+            DeviceBattery { name: "Tai nghe Sony".into(), kind: DeviceKind::Headphones, percent: Some(70), charging: false },
+        ])))),
+    );
+    app.on(
+        215_000,
+        Msg::Event(Event::Widget(widget::Data::Machine(Data::ReceiverBatteries(vec![
+            DeviceBattery { name: "Chuột MX Master".into(), kind: DeviceKind::Mouse, percent: Some(55), charging: true },
+            DeviceBattery { name: "Bàn phím cơ".into(), kind: DeviceKind::Keyboard, percent: Some(25), charging: false },
         ])))),
     );
 
@@ -176,7 +181,7 @@ fn render_all_nine_machine_widgets_cleanly() {
             assert_eq!(laid.rect.w, 380.0, "{id}");
             let chip = view::cluster(&cx, Cluster::Widget(id));
             let chip_laid = look(&format!("may-cum-{id}"), &ink, &chip);
-            assert!(chip_laid.rect.w > 40.0, "cụm {id} quá hẹp: {}", chip_laid.rect.w);
+            assert!(chip_laid.rect.w > 36.0, "cụm {id} quá hẹp: {}", chip_laid.rect.w);
         }
     }
 

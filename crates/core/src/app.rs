@@ -162,11 +162,15 @@ pub struct App {
     pub shelf: Vec<ShelfItem>,
     /// Đang kéo file từ bên ngoài qua pill.
     pub shelf_drag: bool,
+    /// Việc vừa thêm trong lần mở bảng này, để danh sách cuộn tới nó.
+    pub new_todo: Option<u32>,
     pub layout: crate::layout::State,
     /// Lời bài hát đang đệm trong RAM.
     pub lyrics: LyricsState,
     /// Cửa sổ Cài đặt đang mở.
     pub settings: Option<Settings>,
+    /// Cụm trên thanh đang được kéo đi.
+    pub sorting: Option<crate::settings::Sorting>,
     /// Vừa có lệnh mở cửa sổ Cài đặt: đưa nó lên trước dù nó đang nằm dưới app khác. `app` xoá khi đã làm.
     pub settings_up: bool,
     pub(crate) state: State,
@@ -252,9 +256,11 @@ impl App {
             widgets: Widgets::default(),
             shelf: Vec::new(),
             shelf_drag: false,
+            new_todo: None,
             layout: Default::default(),
             lyrics: LyricsState::default(),
             settings: None,
+            sorting: None,
             settings_up: false,
             state: State {
                 pill: PillBox::default(),
@@ -1098,6 +1104,7 @@ impl App {
             Action::StatusClick => {
                 self.on_action(now, mon, Action::Toggle(Place::Card(Card::Control(ControlPage::Main))), fx);
             }
+            Action::NextKeyboard => fx.push(Effect::NextKeyboard),
             Action::Scroll(steps) => {
                 if steps == 0 {
                     return;
@@ -1222,6 +1229,7 @@ impl App {
         }
         let id = self.saved.todos.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
         self.saved.todos.push(Todo { id, text: text.into(), done: false });
+        self.new_todo = Some(id);
         fx.push(Effect::Save(Box::new(self.saved.clone())));
     }
 
@@ -1233,6 +1241,7 @@ impl App {
     }
 
     pub(crate) fn set_open(&mut self, next: Option<Open>, fx: &mut Vec<Effect>) {
+        self.new_todo = None;
         let old_tab = machine_tab(&self.open);
         let new_tab = machine_tab(&next);
         if old_tab != new_tab {

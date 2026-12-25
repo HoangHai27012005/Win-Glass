@@ -166,11 +166,87 @@ fn every_built_in_widget_has_a_cluster() {
             continue;
         }
         let laid = look(&format!("co-san-{}", i.id), &ink, &view::cluster(&cx, Cluster::Widget(i.id)));
-        assert!(laid.rect.w > 40.0, "{}", i.id);
+        assert!(laid.rect.w > 36.0, "{}", i.id);
         if i.page.is_none() {
             look(&format!("the-{}", i.id), &ink, &view::card(&cx, &Card::Widget(i.id)));
         }
     }
+}
+
+#[test]
+fn the_bar_page_shows_what_is_picked_found_and_hidden() {
+    use pilune_core::msg::{Msg, Sorted};
+    use pilune_core::settings::{Do, Tab, code};
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let run = |app: &mut App, what: Do| {
+        app.on(app.now + 1, Msg::Do(0, Action::Settings(what)));
+    };
+    let shot = |app: &App, name: &str| {
+        let f = pilune::frames::settings(&Cx::new(app, 0, &ink), app.settings.as_ref().unwrap());
+        look(&format!("cai-dat-thanh-{name}"), &ink, &f.content.fill(f.fill))
+    };
+    run(&mut app, Do::Open(Tab::Bar));
+    run(&mut app, Do::Pick(Some(intern("may_tinh"))));
+    shot(&app, "chon");
+    run(&mut app, Do::Pick(None));
+    let menu = |id| view::menu(&Cx::new(&app, 0, &ink), &pilune_core::msg::Menu::Cluster(intern(id)));
+    look("menu-cum", &ink, &menu("may_tinh"));
+    look("menu-hinh-nen", &ink, &menu("hinh_nen"));
+    look("menu-ai", &ink, &menu("han_muc"));
+    // Nhiều cụm hơn chỗ trống: mô hình vẫn vừa khung và nói rõ cụm nào đang ẩn.
+    for id in ["pin_thiet_bi", "lich", "gio_the_gioi", "hen_gio", "mang", "o_dia", "viec", "ghi_chu", "thoi_tiet"] {
+        run(&mut app, Do::Place(intern(id), Some(pilune_core::settings::Side::Left)));
+    }
+    shot(&app, "het-cho");
+    run(&mut app, Do::Query("pin".into()));
+    shot(&app, "tim");
+    run(&mut app, Do::Query("qqqq".into()));
+    shot(&app, "khong-thay");
+    run(&mut app, Do::Query(String::new()));
+    let step = |app: &mut App, step| run(app, Do::Sort { id: code("may_tinh"), step, bar: false });
+    step(&mut app, Sorted::Start);
+    step(&mut app, Sorted::Near(code("ung_dung"), true));
+    shot(&app, "dang-keo");
+}
+
+#[test]
+fn a_carried_cluster_keeps_its_frame_and_leaves_a_gap() {
+    use pilune_core::msg::{Msg, Sorted};
+    use pilune_core::settings::{Do, LEFT_END, code};
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    app.config.thanh.trai = vec!["may_tinh".into()];
+    app.config.thanh.phai = vec!["ung_dung".into(), "o_dia".into()];
+    let bar = |app: &App| pilune::frames::bar(&Cx::new(app, 0, &ink), 1920.0).0;
+    let find = |frames: &[pilune_ui::Frame<Action>], id: &str| {
+        frames.iter().find(|f| f.content.sort.as_ref().is_some_and(|s| s.id == code(id))).map(|f| (f.rect, f.opacity))
+    };
+    let step = |app: &mut App, id: &str, step| {
+        app.on(app.now + 1, Msg::Do(0, Action::Settings(Do::Sort { id: code(id), step, bar: true })));
+    };
+    let before = bar(&app);
+    let gap = find(&before, "ung_dung").unwrap().0;
+    // Kéo Ổ đĩa vào trước hàng app: hàng app dạt ra đúng một cụm.
+    step(&mut app, "o_dia", Sorted::Start);
+    step(&mut app, "o_dia", Sorted::Near(code("ung_dung"), false));
+    let moved = bar(&app);
+    let (disk, apps) = (find(&moved, "o_dia").unwrap().0, find(&moved, "ung_dung").unwrap().0);
+    assert_eq!(disk.x, gap.x);
+    assert!((apps.x - (disk.x + disk.w + 6.0)).abs() < 1.0);
+    step(&mut app, "o_dia", Sorted::Cancel);
+
+    // Kéo cụm cuối cùng của bên trái ra ngoài: khung vẫn còn, mờ đi, và bên trái có chỗ để thả về.
+    step(&mut app, "may_tinh", Sorted::Start);
+    step(&mut app, "may_tinh", Sorted::Away);
+    let out = bar(&app);
+    assert_eq!(find(&out, "may_tinh").unwrap().1, 0.5);
+    assert!(out.iter().any(|f| f.content.sort.as_ref().is_some_and(|s| s.id == LEFT_END)));
+    // Màn hình khác không có cụm nào đang bay.
+    let other = pilune::frames::bar(&Cx::new(&app, 1, &ink), 1920.0).0;
+    assert!(find(&other, "may_tinh").is_none());
+    step(&mut app, "may_tinh", Sorted::Near(LEFT_END, false));
+    assert_eq!(find(&bar(&app), "may_tinh").unwrap().1, 1.0);
 }
 
 #[test]

@@ -10,6 +10,8 @@ use crate::data::Zone;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub thanh: BarConfig,
+    pub may_tinh: MachineBar,
+    pub han_muc: QuotaBar,
     pub mau: ColorConfig,
     pub pill: PillConfig,
     pub dock: DockConfig,
@@ -59,6 +61,26 @@ impl Default for BarConfig {
             phai: list(&["ung_dung", "github"]),
         }
     }
+}
+
+/// Số nào hiện trên cụm Máy tính: `cpu`, `gpu`, `ram`. Thẻ của cụm luôn có đủ cả ba.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MachineBar {
+    pub hien: Vec<String>,
+}
+
+impl Default for MachineBar {
+    fn default() -> Self {
+        Self { hien: vec!["cpu".into()] }
+    }
+}
+
+/// Công cụ AI nào hiện trên cụm Hạn mức, theo [`crate::data::Tool::key`]. Trống là hai công cụ đầu tiên.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuotaBar {
+    pub hien: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -400,6 +422,14 @@ man_phu = true
 # Cụm ở mỗi bên của pill, từ trái sang phải. Cụm trạng thái luôn ở góc phải.
 trai = [\"hinh_nen\", \"du_an\", \"may_tinh\", \"han_muc\"]
 phai = [\"ung_dung\", \"github\"]
+
+[may_tinh]
+# Số hiện trên cụm Máy tính: \"cpu\", \"gpu\", \"ram\". Bấm vào cụm thì thẻ vẫn có đủ.
+hien = [\"cpu\"]
+
+[han_muc]
+# AI hiện trên cụm Hạn mức: \"claude\", \"codex\", \"antigravity\", \"opencode\". Để trống là hai AI đầu tiên.
+hien = []
 
 [mau]
 # Màu nhấn, ví dụ \"#8ab4ff\". Để trống là lấy theo hình nền.

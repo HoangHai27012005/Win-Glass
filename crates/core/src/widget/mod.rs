@@ -354,7 +354,7 @@ impl Info {
 pub static ALL: &[Info] = &[
     info("hinh_nen", "Hình nền", Group::Work, "k-image", "Đổi hình nền từng màn hình").net("openaccess-api.clevelandart.org, wallhaven.cc"),
     info("du_an", "Dự án", Group::Code, "k-branch", "Nhánh và file chưa commit của repo đang làm"),
-    info("may_tinh", "CPU, GPU, RAM", Group::Machine, "k-cpu", "Số đo của máy và nút dọn RAM"),
+    info("may_tinh", "Máy tính", Group::Machine, "k-cpu", "CPU, GPU, RAM đang chạy thế nào và nút dọn RAM"),
     info("han_muc", "Hạn mức AI", Group::Code, "k-bot-sparkle", "Claude, Codex và Antigravity còn bao nhiêu"),
     info("ung_dung", "Ứng dụng", Group::Work, "k-apps", "App ghim và app đang mở"),
     info("github", "GitHub", Group::Code, "m-github", "PR, review và CI của bạn").net("api.github.com, qua lệnh gh"),
@@ -370,7 +370,7 @@ pub static ALL: &[Info] = &[
     info("o_dia", "Ổ đĩa", Group::Machine, "f-hard-drive", "Còn trống bao nhiêu, đang đọc ghi thế nào"),
     info("thung_rac", "Thùng rác", Group::Machine, "f-delete", "Mở và dọn thùng rác"),
     info("pin", "Pin", Group::Machine, "f-battery-8", "Mức pin, công suất và độ chai"),
-    info("pin_thiet_bi", "Pin thiết bị", Group::Machine, "k-headphones", "Tai nghe, chuột và bàn phím Bluetooth"),
+    info("pin_thiet_bi", "Pin thiết bị", Group::Machine, "k-headphones", "Tai nghe, chuột và bàn phím không dây"),
     info("may_chay", "Máy chạy được", Group::Machine, "k-history", "Từ lúc bật máy tới giờ"),
     info("thoi_gian_may", "Thời gian dùng máy", Group::Machine, "k-data-line", "Hôm nay dùng app nào bao lâu"),
     info("nut_nhanh", "Nút nhanh", Group::Machine, "k-lightbulb", "Chụp màn hình, hiện desktop, bàn phím ảo và các việc hay làm"),

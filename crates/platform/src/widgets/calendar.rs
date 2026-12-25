@@ -161,15 +161,17 @@ fn unix_to_local_host(unix: Unix) -> (i64, u8, u8) {
 fn emit_zone_offsets(names: &[String], emit: &Emit) {
     let utc = utc_now_systemtime();
     let local = local_offset_at(&utc).unwrap_or(420);
-    let cities = names
-        .iter()
-        .filter_map(|name| {
-            let city = zones::find(name)?;
-            let off = zone_offset_at(city.tz, &utc).unwrap_or(city.offset);
-            Some((name.clone(), off))
-        })
-        .collect();
+    let offset = |c: &zones::City| zone_offset_at(c.tz, &utc).unwrap_or(c.offset);
+    // Danh sách chọn trong Cài đặt cần giờ của mọi nơi; tên trong cấu hình có thể viết khác đi một chút.
+    let known = zones::CITIES.iter().map(|c| (c.name.to_string(), offset(c)));
+    let written = names.iter().filter_map(|n| Some((n.clone(), offset(zones::find(n)?))));
+    let cities = known.chain(written).collect();
     emit(Event::Widget(Data::Time(time::Data::ZoneOffsets { local, cities })));
+}
+
+pub(super) fn read_zones(ctx: &Ctx) {
+    let (emit, names) = (ctx.emit.clone(), ctx.config.gio_the_gioi.noi.clone());
+    ctx.worker.run(move || emit_zone_offsets(&names, &emit));
 }
 
 struct ZonesSource {

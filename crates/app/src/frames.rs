@@ -3,6 +3,7 @@
 use pilune_core::color::{BLACK, Color};
 use pilune_core::config::{Config, Edge};
 use pilune_core::msg::{Action, Card, Menu, Place};
+use pilune_core::settings;
 use pilune_ui::node::{Fill, Key, Len, Motion, Node, row};
 use pilune_ui::{Frame, RectF, Shadow, layout};
 
@@ -67,7 +68,24 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         _ => layout(cx.ink, &view::pill(cx), screen_w, 100.0).rect.w,
     };
     let cx = &Cx { pointer: view::dock_pointer(cx, screen_w, pill_w), ..*cx };
-    let places = view::bar(cx, screen_w, pill_w);
+    let mut places = view::bar(cx, screen_w, pill_w);
+    let mut zones = vec![];
+    let carried = cx.app.sorting.as_ref().filter(|s| s.bar == Some(cx.monitor));
+    if let Some(s) = carried {
+        let (y, h) = places.last().map_or((0.0, 0.0), |p| (p.1.y, p.1.h));
+        let c = Cluster::of(s.id);
+        // Bên trái không còn cụm nào thì vẫn có chỗ để thả về.
+        let left = (screen_w - pill_w) * 0.5;
+        if !places.iter().any(|p| p.0 != Cluster::Walls && p.1.x < left) {
+            let zone = at_edge(cx, RectF { x: left - 60.0, y, w: 46.0, h });
+            zones.push(frame(Key::of("left-end"), zone, row([]).size(zone.w, h).sort(settings::LEFT_END, None)));
+        }
+        if !places.iter().any(|p| p.0 == c) {
+            // Đã ra khỏi hàng, hoặc nơi định thả không đủ chỗ: cụm vẫn nằm dưới chuột.
+            let w = layout(cx.ink, &view::cluster(cx, c), screen_w, h).rect.w;
+            places.push((c, RectF { x: EDGE, y, w, h }));
+        }
+    }
     let mut frames = Vec::with_capacity(places.len() + 1);
     if cx.notch() {
         let mut band = view::notch_bar(cx, screen_w);
@@ -81,20 +99,23 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         let (fill, radius) = lift(&mut content);
         // Icon phóng to thò ra ngoài cụm, nên hàng icon có khung riêng nằm trên nền của cụm.
         let dock = (c == Cluster::Apps).then(|| {
-            let icons = std::mem::replace(&mut content, row([]));
+            let icons = std::mem::replace(&mut content, view::movable(row([]), c.id()));
             let y = if cx.below() { rect.y + rect.h - view::DOCK_H } else { rect.y };
             let rect = RectF { y, h: view::DOCK_H, ..rect };
             let follow = |x: Option<f32>| Action::Dock(x.map(|x| x as i32));
             frame(Key::of("dock"), rect, icons.h(Len::Px(rect.h)).follow(follow))
         });
+        let away = carried.is_some_and(|s| s.away && s.id == c.id());
         frames.push(Frame {
             fill,
             radius: [radius; 4],
             shadow: if cx.notch() { Shadow::None } else { Shadow::Small },
+            opacity: if away { 0.5 } else { 1.0 },
             ..frame(cluster_key(c), rect, content)
         });
-        frames.extend(dock);
+        frames.extend(dock.map(|d| Frame { opacity: if away { 0.5 } else { 1.0 }, ..d }));
     }
+    frames.extend(zones);
     (frames, places)
 }
 
@@ -206,6 +227,7 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
                 Menu::App(id) | Menu::StartApp(id) => id.as_str(),
                 Menu::Pill => "",
                 Menu::Windows => "windows",
+                Menu::Cluster(id) => id,
             };
             ("menu", view::menu(cx, m).key(Key::at("menu", kind), Motion::Slide), false)
         }

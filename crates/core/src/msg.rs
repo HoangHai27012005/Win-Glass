@@ -193,8 +193,23 @@ pub enum Menu {
     Pill,
     /// Bấm phải nút Windows.
     Windows,
+    /// Bấm phải một cụm trên thanh.
+    Cluster(WidgetId),
     /// Bấm phải một app trong Start. Chỉ dùng để dựng hình khi `Start::menu` có giá trị, không nằm trong `App::open`.
     StartApp(String),
+}
+
+/// Từng bước khi kéo một món trong hàng để đổi chỗ, xem `Node::sort` của `ui`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sorted {
+    Start,
+    /// Đang ở ngay trước (`false`) hoặc ngay sau (`true`) món có mã này.
+    Near(u64, bool),
+    /// Đã kéo hẳn ra khỏi hàng.
+    Away,
+    Drop,
+    /// `Esc` hoặc chuột phải: trả về như lúc chưa kéo.
+    Cancel,
 }
 
 /// Phím Pilune giành từ Windows.
@@ -390,6 +405,8 @@ pub enum Action {
 
     /// Bấm vào cụm trạng thái, ngoài mũi tên và icon ghim.
     StatusClick,
+    /// Đổi sang bàn phím kế tiếp của Windows, như `Win+Cách`.
+    NextKeyboard,
     /// Số nấc cuộn, dương là lên.
     Scroll(i32),
 
@@ -486,6 +503,7 @@ pub enum Effect {
     KeepAwake(bool),
     Sys(Sys),
     SetVolume(u8),
+    NextKeyboard,
     TrayClick(TrayId, TrayClick, Rect),
     Media(MediaKey),
     /// Chép mã đăng nhập: không vào lịch sử clipboard. Trả lời bằng [`Event::Copied`].

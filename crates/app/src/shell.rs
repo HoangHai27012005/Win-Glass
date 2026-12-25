@@ -688,6 +688,7 @@ impl Shell {
             Place::Card(card) => cluster(frames::home(card)),
             Place::Menu(Menu::StartApp(id)) => m.pill.rect_of(Key::at("start-app", id)),
             Place::Menu(Menu::Windows) => key(Key::of("app-start")),
+            Place::Menu(Menu::Cluster(id)) => cluster(Cluster::of(id)),
             Place::Menu(Menu::Pill) | Place::Panel(_) | Place::Start => None,
         };
         found.unwrap_or(m.pill_rect)
@@ -979,6 +980,7 @@ impl Shell {
             Effect::CloseWindow(w) => apps::close(w),
             Effect::Launch(id) => self.aside("mo-app", move || apps::launch(&id)),
             Effect::OpenStart => status::open_start(),
+            Effect::NextKeyboard => status::next_keyboard(),
             Effect::LoadStart => {
                 self.src.repos.refresh();
                 self.src.finder.recent(self.app.start.repos.clone());

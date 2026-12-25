@@ -22,98 +22,108 @@ pub mod zones {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct City {
         pub name: &'static str,
+        /// Nước, hiện dưới tên.
+        pub place: &'static str,
+        /// Chữ thường không dấu để tìm: tên nước ngoài và những nơi khác cùng múi giờ.
+        near: &'static str,
         pub tz: &'static str,
         /// Độ lệch chuẩn theo phút so với UTC, dùng làm dự phòng trước khi Windows gửi số thật.
         pub offset: i16,
     }
 
-    const fn city(name: &'static str, tz: &'static str, offset: i16) -> City {
-        City { name, tz, offset }
+    const fn city(
+        name: &'static str, place: &'static str, near: &'static str, tz: &'static str, offset: i16,
+    ) -> City {
+        City { name, place, near, tz, offset }
     }
 
-    /// 64 thành phố lớn trên thế giới kèm mã múi giờ Windows chuẩn.
+    /// Gợi ý khi chưa gõ gì.
+    const POPULAR: [&str; 6] = ["New York", "San Francisco", "London", "Paris", "Tokyo", "Sydney"];
+    const SHOWN: usize = 6;
+
+    /// Các thành phố lớn lớn trên thế giới kèm mã múi giờ Windows chuẩn.
     pub static CITIES: &[City] = &[
         // Việt Nam và Đông Nam Á
-        city("Hà Nội", "SE Asia Standard Time", 420),
-        city("TP. Hồ Chí Minh", "SE Asia Standard Time", 420),
-        city("Bangkok", "SE Asia Standard Time", 420),
-        city("Jakarta", "SE Asia Standard Time", 420),
-        city("Singapore", "Singapore Standard Time", 480),
-        city("Kuala Lumpur", "Singapore Standard Time", 480),
-        city("Manila", "Singapore Standard Time", 480),
-        city("Yangon", "Myanmar Standard Time", 390),
+        city("Hà Nội", "Việt Nam", "hanoi hai phong vietnam", "SE Asia Standard Time", 420),
+        city("TP. Hồ Chí Minh", "Việt Nam", "ho chi minh city saigon sai gon hcm da nang can tho vietnam", "SE Asia Standard Time", 420),
+        city("Bangkok", "Thái Lan", "bang coc thailand", "SE Asia Standard Time", 420),
+        city("Jakarta", "Indonesia", "", "SE Asia Standard Time", 420),
+        city("Singapore", "Singapore", "xinh ga po", "Singapore Standard Time", 480),
+        city("Kuala Lumpur", "Malaysia", "ma lai", "Singapore Standard Time", 480),
+        city("Manila", "Philippines", "phi lip pin", "Singapore Standard Time", 480),
+        city("Yangon", "Myanmar", "mien dien", "Myanmar Standard Time", 390),
         // Đông Á
-        city("Tokyo", "Tokyo Standard Time", 540),
-        city("Osaka", "Tokyo Standard Time", 540),
-        city("Seoul", "Korea Standard Time", 540),
-        city("Bắc Kinh", "China Standard Time", 480),
-        city("Thượng Hải", "China Standard Time", 480),
-        city("Hồng Kông", "China Standard Time", 480),
-        city("Đài Bắc", "Taipei Standard Time", 480),
+        city("Tokyo", "Nhật Bản", "dong kinh japan", "Tokyo Standard Time", 540),
+        city("Osaka", "Nhật Bản", "kyoto japan", "Tokyo Standard Time", 540),
+        city("Seoul", "Hàn Quốc", "xo un busan korea", "Korea Standard Time", 540),
+        city("Bắc Kinh", "Trung Quốc", "beijing china", "China Standard Time", 480),
+        city("Thượng Hải", "Trung Quốc", "shanghai tham quyen quang chau shenzhen guangzhou china", "China Standard Time", 480),
+        city("Hồng Kông", "Trung Quốc", "hong kong huong cang macau ma cao", "China Standard Time", 480),
+        city("Đài Bắc", "Đài Loan", "taipei taiwan cao hung", "Taipei Standard Time", 480),
         // Nam Á và Trung Á
-        city("New Delhi", "India Standard Time", 330),
-        city("Mumbai", "India Standard Time", 330),
-        city("Bengaluru", "India Standard Time", 330),
-        city("Dhaka", "Bangladesh Standard Time", 360),
-        city("Kathmandu", "Nepal Standard Time", 345),
-        city("Karachi", "Pakistan Standard Time", 300),
-        city("Tashkent", "West Asia Standard Time", 300),
+        city("New Delhi", "Ấn Độ", "india", "India Standard Time", 330),
+        city("Mumbai", "Ấn Độ", "india", "India Standard Time", 330),
+        city("Bengaluru", "Ấn Độ", "bangalore india", "India Standard Time", 330),
+        city("Dhaka", "Bangladesh", "", "Bangladesh Standard Time", 360),
+        city("Kathmandu", "Nepal", "", "Nepal Standard Time", 345),
+        city("Karachi", "Pakistan", "islamabad lahore", "Pakistan Standard Time", 300),
+        city("Tashkent", "Uzbekistan", "", "West Asia Standard Time", 300),
         // Trung Đông và Châu Phi
-        city("Dubai", "Arabian Standard Time", 240),
-        city("Riyadh", "Arab Standard Time", 180),
-        city("Tehran", "Iran Standard Time", 210),
-        city("Jerusalem", "Israel Standard Time", 120),
-        city("Cairo", "Egypt Standard Time", 120),
-        city("Nairobi", "E. Africa Standard Time", 180),
-        city("Johannesburg", "South Africa Standard Time", 120),
-        city("Lagos", "W. Central Africa Standard Time", 60),
-        city("Casablanca", "Morocco Standard Time", 0),
+        city("Dubai", "Các Tiểu vương quốc Ả Rập Thống nhất", "uae abu dhabi emirates", "Arabian Standard Time", 240),
+        city("Riyadh", "Ả Rập Xê Út", "saudi arabia", "Arab Standard Time", 180),
+        city("Tehran", "Iran", "", "Iran Standard Time", 210),
+        city("Jerusalem", "Israel", "tel aviv", "Israel Standard Time", 120),
+        city("Cairo", "Ai Cập", "egypt", "Egypt Standard Time", 120),
+        city("Nairobi", "Kenya", "", "E. Africa Standard Time", 180),
+        city("Johannesburg", "Nam Phi", "south africa cape town", "South Africa Standard Time", 120),
+        city("Lagos", "Nigeria", "", "W. Central Africa Standard Time", 60),
+        city("Casablanca", "Ma Rốc", "morocco", "Morocco Standard Time", 0),
         // Châu Âu
-        city("London", "GMT Standard Time", 0),
-        city("Dublin", "GMT Standard Time", 0),
-        city("Lisbon", "GMT Standard Time", 0),
-        city("Reykjavik", "Greenwich Standard Time", 0),
-        city("Paris", "Romance Standard Time", 60),
-        city("Madrid", "Romance Standard Time", 60),
-        city("Brussels", "Romance Standard Time", 60),
-        city("Amsterdam", "W. Europe Standard Time", 60),
-        city("Berlin", "W. Europe Standard Time", 60),
-        city("Rome", "W. Europe Standard Time", 60),
-        city("Zurich", "W. Europe Standard Time", 60),
-        city("Vienna", "W. Europe Standard Time", 60),
-        city("Stockholm", "W. Europe Standard Time", 60),
-        city("Prague", "Central Europe Standard Time", 60),
-        city("Warsaw", "Central European Standard Time", 60),
-        city("Athens", "GTB Standard Time", 120),
-        city("Helsinki", "FLE Standard Time", 120),
-        city("Kyiv", "FLE Standard Time", 120),
-        city("Istanbul", "Turkey Standard Time", 180),
-        city("Moscow", "Russian Standard Time", 180),
+        city("London", "Anh", "luan don england uk vuong quoc anh manchester scotland", "GMT Standard Time", 0),
+        city("Dublin", "Ireland", "ai len", "GMT Standard Time", 0),
+        city("Lisbon", "Bồ Đào Nha", "portugal lisboa", "GMT Standard Time", 0),
+        city("Reykjavik", "Iceland", "bang dao", "Greenwich Standard Time", 0),
+        city("Paris", "Pháp", "pa ri france", "Romance Standard Time", 60),
+        city("Madrid", "Tây Ban Nha", "spain barcelona", "Romance Standard Time", 60),
+        city("Brussels", "Bỉ", "belgium", "Romance Standard Time", 60),
+        city("Amsterdam", "Hà Lan", "netherlands holland", "W. Europe Standard Time", 60),
+        city("Berlin", "Đức", "germany munich frankfurt hamburg", "W. Europe Standard Time", 60),
+        city("Rome", "Ý", "italy italia milan roma", "W. Europe Standard Time", 60),
+        city("Zurich", "Thụy Sĩ", "thuy si switzerland geneva", "W. Europe Standard Time", 60),
+        city("Vienna", "Áo", "austria vien", "W. Europe Standard Time", 60),
+        city("Stockholm", "Thụy Điển", "sweden oslo na uy norway copenhagen dan mach denmark", "W. Europe Standard Time", 60),
+        city("Prague", "Séc", "czech tiep khac praha budapest hungary", "Central Europe Standard Time", 60),
+        city("Warsaw", "Ba Lan", "poland", "Central European Standard Time", 60),
+        city("Athens", "Hy Lạp", "greece", "GTB Standard Time", 120),
+        city("Helsinki", "Phần Lan", "finland", "FLE Standard Time", 120),
+        city("Kyiv", "Ukraina", "ukraine kiev", "FLE Standard Time", 120),
+        city("Istanbul", "Thổ Nhĩ Kỳ", "turkey ankara", "Turkey Standard Time", 180),
+        city("Moscow", "Nga", "russia mat xco va matxcova", "Russian Standard Time", 180),
         // Châu Mỹ
-        city("New York", "Eastern Standard Time", -300),
-        city("Boston", "Eastern Standard Time", -300),
-        city("Toronto", "Eastern Standard Time", -300),
-        city("Miami", "Eastern Standard Time", -300),
-        city("Chicago", "Central Standard Time", -360),
-        city("Mexico City", "Central Standard Time (Mexico)", -360),
-        city("Denver", "Mountain Standard Time", -420),
-        city("Phoenix", "US Mountain Standard Time", -420),
-        city("San Francisco", "Pacific Standard Time", -480),
-        city("Los Angeles", "Pacific Standard Time", -480),
-        city("Seattle", "Pacific Standard Time", -480),
-        city("Vancouver", "Pacific Standard Time", -480),
-        city("Anchorage", "Alaskan Standard Time", -540),
-        city("Honolulu", "Hawaiian Standard Time", -600),
-        city("São Paulo", "E. South America Standard Time", -180),
-        city("Buenos Aires", "Argentina Standard Time", -180),
-        city("Santiago", "Pacific SA Standard Time", -240),
-        city("Bogotá", "SA Pacific Standard Time", -300),
-        city("Lima", "SA Pacific Standard Time", -300),
+        city("New York", "Mỹ", "usa hoa ky nyc washington philadelphia", "Eastern Standard Time", -300),
+        city("Boston", "Mỹ", "usa hoa ky massachusetts", "Eastern Standard Time", -300),
+        city("Toronto", "Canada", "ottawa montreal", "Eastern Standard Time", -300),
+        city("Miami", "Mỹ", "usa hoa ky florida atlanta georgia", "Eastern Standard Time", -300),
+        city("Chicago", "Mỹ", "usa hoa ky illinois texas houston dallas austin", "Central Standard Time", -360),
+        city("Mexico City", "Mexico", "me hi co", "Central Standard Time (Mexico)", -360),
+        city("Denver", "Mỹ", "usa hoa ky colorado", "Mountain Standard Time", -420),
+        city("Phoenix", "Mỹ", "usa hoa ky arizona", "US Mountain Standard Time", -420),
+        city("San Francisco", "Mỹ", "usa hoa ky california silicon valley san jose sf", "Pacific Standard Time", -480),
+        city("Los Angeles", "Mỹ", "usa hoa ky california la san diego las vegas", "Pacific Standard Time", -480),
+        city("Seattle", "Mỹ", "usa hoa ky washington portland", "Pacific Standard Time", -480),
+        city("Vancouver", "Canada", "", "Pacific Standard Time", -480),
+        city("Anchorage", "Mỹ", "usa hoa ky alaska", "Alaskan Standard Time", -540),
+        city("Honolulu", "Mỹ", "usa hoa ky hawaii", "Hawaiian Standard Time", -600),
+        city("São Paulo", "Brazil", "rio de janeiro bra xin", "E. South America Standard Time", -180),
+        city("Buenos Aires", "Argentina", "ac hen ti na", "Argentina Standard Time", -180),
+        city("Santiago", "Chile", "chi le", "Pacific SA Standard Time", -240),
+        city("Bogotá", "Colombia", "", "SA Pacific Standard Time", -300),
+        city("Lima", "Peru", "", "SA Pacific Standard Time", -300),
         // Châu Đại Dương
-        city("Perth", "W. Australia Standard Time", 480),
-        city("Sydney", "AUS Eastern Standard Time", 600),
-        city("Melbourne", "AUS Eastern Standard Time", 600),
-        city("Auckland", "New Zealand Standard Time", 720),
+        city("Perth", "Úc", "uc australia", "W. Australia Standard Time", 480),
+        city("Sydney", "Úc", "uc australia canberra", "AUS Eastern Standard Time", 600),
+        city("Melbourne", "Úc", "uc australia", "AUS Eastern Standard Time", 600),
+        city("Auckland", "New Zealand", "wellington niu di lan", "New Zealand Standard Time", 720),
     ];
 
     pub fn find(name: &str) -> Option<&'static City> {
@@ -127,6 +137,27 @@ pub mod zones {
             _ => name.trim(),
         };
         CITIES.iter().find(|c| c.name.eq_ignore_ascii_case(alias))
+    }
+
+    /// Thành phố khớp với chữ đang gõ, khớp nhất đứng trước: theo tên, tên nước, hoặc nơi khác cùng múi giờ. Bỏ những
+    /// nơi đã có trong `have`. Chưa gõ gì thì gợi ý vài nơi quen thuộc.
+    pub fn search(query: &str, have: &[String]) -> Vec<&'static City> {
+        use crate::search::{bare, matches, ways};
+        let query = query.trim();
+        let left = CITIES.iter().filter(|c| !have.iter().any(|h| find(h) == Some(*c)));
+        if query.is_empty() {
+            return left.filter(|c| POPULAR.contains(&c.name)).take(SHOWN).collect();
+        }
+        let ways = ways(query);
+        let mut hits: Vec<(f32, &City)> = left
+            .filter_map(|c| {
+                let (name, words) = (bare(c.name), format!("{} {}", bare(c.place), c.near));
+                let best = ways.iter().map(|q| matches(&name, &words, q)).fold(0.0, f32::max);
+                (best > 0.0).then_some((best, c))
+            })
+            .collect();
+        hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+        hits.into_iter().take(SHOWN).map(|h| h.1).collect()
     }
 }
 
@@ -256,7 +287,10 @@ pub enum Do {
 
 /// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Ask {}
+pub enum Ask {
+    /// Đọc độ lệch giờ hiện tại của mọi thành phố, để hiện giờ ngay trong danh sách chọn.
+    Zones,
+}
 
 /// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
@@ -918,6 +952,21 @@ pub(crate) fn local_utc_offset(app: &App) -> i16 {
     420
 }
 
+/// Giờ và phút đang là mấy ở `name`, kèm ngày và chênh lệch với máy này. `None` khi không rõ múi giờ.
+pub fn city_now(app: &App, name: &str) -> Option<((u8, u8), String)> {
+    let known = app.widgets.time.city_offsets.get(name).copied();
+    let off = known.or_else(|| zones::find(name).map(|z| z.offset))?;
+    let diff = i32::from(off) - i32::from(local_utc_offset(app));
+    let total = i32::from(app.clock.hour) * 60 + i32::from(app.clock.minute) + diff;
+    let day = match total.div_euclid(1_440) {
+        ..=-1 => "Hôm qua",
+        0 => "Hôm nay",
+        _ => "Ngày mai",
+    };
+    let minutes = total.rem_euclid(1_440);
+    Some((((minutes / 60) as u8, (minutes % 60) as u8), format!("{day}, {}", diff_label(diff))))
+}
+
 fn world_clocks(app: &App) -> Face {
     let list = &app.config.gio_the_gioi.noi;
     if list.is_empty() {
@@ -927,37 +976,15 @@ fn world_clocks(app: &App) -> Face {
         };
     }
 
-    let c = &app.clock;
-    let local_off = i32::from(local_utc_offset(app));
-    let host_min = i32::from(c.hour) * 60 + i32::from(c.minute);
     let picked = app.widgets.time.picked_city.min(list.len().saturating_sub(1));
 
-    let mut entries = Vec::with_capacity(list.len());
-    for name in list {
-        let off = app
-            .widgets
-            .time
-            .city_offsets
-            .get(name)
-            .copied()
-            .or_else(|| zones::find(name).map(|z| z.offset));
-        let Some(off) = off else {
-            entries.push((name.as_str(), None, "Không rõ múi giờ".to_string()));
-            continue;
-        };
-        let diff = i32::from(off) - local_off;
-        let total = host_min + diff;
-        let day_shift = total.div_euclid(1_440);
-        let min_in_day = total.rem_euclid(1_440);
-        let h = (min_in_day / 60) as u8;
-        let m = (min_in_day % 60) as u8;
-        let day_str = match day_shift {
-            ..=-1 => "Hôm qua",
-            0 => "Hôm nay",
-            _ => "Ngày mai",
-        };
-        entries.push((name.as_str(), Some((h, m)), format!("{day_str}, {}", diff_label(diff))));
-    }
+    let entries: Vec<_> = list
+        .iter()
+        .map(|name| match city_now(app, name) {
+            Some((at, about)) => (name.as_str(), Some(at), about),
+            None => (name.as_str(), None, "Không rõ múi giờ".to_string()),
+        })
+        .collect();
 
     let time_text = |t: Option<(u8, u8)>| t.map_or("—".into(), |(h, m)| format!("{h:02}:{m:02}"));
     let chip = vec![Bit::Text(entries[0].0.into(), Tone::Plain), Bit::Number(time_text(entries[0].1))];
@@ -1129,6 +1156,26 @@ mod tests {
         // Sau 10 giây thì hết hiện.
         app.on(due + 10_000, Msg::Event(Event::Wake));
         assert_ne!(app.pill, Pill::Said("Đứng dậy một chút".into()));
+    }
+
+    #[test]
+    fn cities_are_found_by_name_country_or_neighbour_with_or_without_telex() {
+        let names = |q: &str, have: &[String]| zones::search(q, have).iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(names("lon", &[])[0], "London");
+        assert_eq!(names("Nhật Bản", &[]), ["Tokyo", "Osaka"]);
+        assert_eq!(names("đức", &[])[0], "Berlin");
+        assert_eq!(names("texas", &[])[0], "Chicago");
+        assert_eq!(names("sai gon", &[]), ["TP. Hồ Chí Minh"]);
+        assert_eq!(names("Mỹ", &[]).len(), 6);
+        // UniKey đang bật biến "paris" thành "pải".
+        assert_eq!(names("pải", &[])[0], "Paris");
+        assert_eq!(names("", &["London".into()]), ["Tokyo", "Paris", "New York", "San Francisco", "Sydney"]);
+        assert!(names("tokyo", &["Tokyo".into()]).is_empty());
+        assert!(names("qqqq", &[]).is_empty());
+        // Bấm một dòng trong danh sách là gửi lại đúng tên nơi đó.
+        for c in zones::CITIES {
+            assert_eq!(names(c.name, &[])[0], c.name);
+        }
     }
 
     #[test]

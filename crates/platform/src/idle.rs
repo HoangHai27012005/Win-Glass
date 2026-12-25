@@ -10,7 +10,7 @@ const AWAY_MS: u32 = 120_000;
 /// 30 giây xem một lần, tính bằng nhịp 2 giây.
 const EVERY: u32 = 15;
 
-fn still_ms() -> u32 {
+pub(crate) fn still_ms() -> u32 {
     let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
     // SAFETY: `info` có kích thước đúng và chỉ được ghi trong lời gọi.
     unsafe { if GetLastInputInfo(&mut info).as_bool() { GetTickCount().wrapping_sub(info.dwTime) } else { 0 } }

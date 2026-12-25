@@ -15,6 +15,7 @@ pub mod files;
 pub mod find;
 pub mod github;
 pub mod google;
+mod hid;
 pub mod hooks;
 pub mod http;
 pub mod icons;

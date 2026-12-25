@@ -6,6 +6,7 @@ mod battery;
 mod bin;
 mod disks;
 mod ping;
+mod receiver;
 mod traffic;
 
 use std::path::PathBuf;
@@ -54,7 +55,7 @@ static KINDS: &[Kind] = &[
     Kind { ids: &["o_dia"], start: disks::start },
     Kind { ids: &["thung_rac"], start: bin::start },
     Kind { ids: &["pin"], start: battery::start_battery },
-    Kind { ids: &["pin_thiet_bi"], start: battery::start_bt_batteries },
+    Kind { ids: &["pin_thiet_bi"], start: receiver::start },
     Kind { ids: &["may_chay"], start: about::start },
     Kind { ids: &["lich"], start: calendar::start_calendar },
     Kind { ids: &["gio_the_gioi"], start: calendar::start_zones },
@@ -142,7 +143,7 @@ impl Widgets {
                     weather::search_city(&self.ctx.emit, query);
                 }
             },
-            Ask::Time(a) => match a {},
+            Ask::Time(pilune_core::widget::time::Ask::Zones) => calendar::read_zones(&self.ctx),
             // Cần một lớp phủ của giao diện nên `app` tự làm.
             Ask::PickColor => {}
         }

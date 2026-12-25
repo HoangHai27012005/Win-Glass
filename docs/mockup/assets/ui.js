@@ -8,8 +8,8 @@ const ring=(a,b,s=18)=>{const c=s/2,o=(r,v,col,w)=>`<circle cx="${c}" cy="${c}" 
 /* Số đóng góp mỗi ngày trong 26 tuần, mỗi tuần bắt đầu từ thứ hai, hôm nay là thứ năm. */
 const HM=(()=>{let s=7;return Array.from({length:182},(_,i)=>{s=(s*1103515245+12345)%2147483648;const v=s/2147483648*(i%7>4?.45:1);return i>177?(i==178?13:0):v<.24?0:Math.min(16,Math.round(v*(.35+.65*i/182)*16))})})();
 const I={
-  pc:()=>`<span class="pt" data-pt="cpu">${k('cpu')}18%</span><span class="pt" data-pt="gpu">${k('gpu')}<span style="min-width:26.97px">7%</span></span><span class="pt" data-pt="ram">${k('ram')}<span><i data-r="p">62</i>%</span> <span class="meter"><i style="width:62%"></i></span></span>`,
-  ai:()=>`${logo('claude')}${ring(23,62)}23%<span style="width:1px"></span>${logo('codex')}${ring(8,31)}8%`,
+  pc:()=>`<span class="pt" data-pt="cpu">${k('cpu')}18%</span>`,
+  ai:()=>[['claude',23],['codex',8]].map(([n,v])=>`<span class="pt"><span class="rl"><svg width="22" height="22" viewBox="0 0 22 22"><circle cx="11" cy="11" r="9.6" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="2"/><circle cx="11" cy="11" r="9.6" fill="none" stroke="var(--acl)" stroke-width="2" stroke-linecap="round" pathLength="100" stroke-dasharray="${v} 100" transform="rotate(-90 11 11)"/></svg>${logo(n)}</span>${v}%</span>`).join(''),
   tray:()=>I.quick(),
   weather:()=>`${k('cloud')}28°`,
   quick:()=>`<span class="trb" role="button" tabindex="0" data-tray aria-label="Biểu tượng ẩn">${f('chevron-down')}</span><span class="pins">${pins()}</span><span class="prv" title="Discord đang dùng micro">${f('mic')}</span><span class="net">${f('wifi-1')}</span><span class="spk">${f('speaker-2')}</span><span class="bn">84</span><span class="bat"><i style="width:84%"></i></span><span class="dt g">T5 24/12</span><span>14:05</span>`,
@@ -150,7 +150,7 @@ desk.innerHTML=`<div class="bar"><div class="cor trai">${isl('walls')}${isl('wea
 const pill=$('#pill'),lay=$('#lay');
 /* Thiếu chỗ thì cụm kém quan trọng nhất ẩn trước, tính theo độ rộng pill sắp có. Cụm góc phải không bao giờ ẩn. */
 const room=w=>{desk.toggleAttribute('data-idle',pill.dataset.s=='clock');const free=(desk.clientWidth-w)/2-14,all=[...desk.querySelectorAll('.bar .isl')],was=all.map(e=>e.classList.contains('gone')||e.classList.contains('off'));all.forEach(e=>{clearTimeout(e._h);e.classList.remove('gone','off')});
-  for(const o of[['ai','pc','repo','weather','walls'],['quick','apps','github']]){let sum=14;for(const n of o){const e=desk.querySelector(`.bar .isl[data-card=${n}]`),d=e.offsetWidth+8,hide=n!='quick'&&sum+d>free;if(!hide)sum+=d;
+  for(const o of[['ai','pc','repo','weather','walls'],['quick','apps','github']]){let sum=14;for(const n of o){const e=desk.querySelector(`.bar .isl[data-card=${n}]`),d=e.offsetWidth+6,hide=n!='quick'&&sum+d>free;if(!hide)sum+=d;
     if(hide){e.classList.add('off');if(was[all.indexOf(e)])e.classList.add('gone');else e._h=later(()=>e.classList.add('gone'),130)}else if(was[all.indexOf(e)])play(e,'back',300)}}};
 const size=v=>{const w=v.offsetWidth,g=v.offsetHeight;pill.classList.toggle('shrink',w*g<pill.offsetWidth*pill.offsetHeight);pill.style.width=w+'px';pill.style.height=g+'px';room(w)};
 const radius=()=>{const r=RAD[pill.dataset.s];pill.style.setProperty('--rad',(st.shape=='notch'&&r==17?13:r)+'px')};

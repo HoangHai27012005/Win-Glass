@@ -9,7 +9,7 @@
 
 use pilune_core::color::{Color, WHITE};
 use pilune_core::data::{Pic, WindowId};
-use pilune_core::msg::Nav;
+use pilune_core::msg::{Nav, Sorted};
 
 /// Tên icon, trùng tên class trong `docs/mockup/assets/icons.css`:
 /// `f-…` là icon đặc một màu và `m-…` là logo một màu, tô theo [`Node::color`]. `k-…` là icon màu, `i-…` là logo.
@@ -195,6 +195,8 @@ pub struct Node<A> {
     /// Kéo nút đi chỗ khác, thả ở đâu thì nút có cùng nhóm nhận: xem [`Drop`].
     pub carry: Option<u64>,
     pub accept: Option<Drop<A>>,
+    /// Món trong một hàng kéo đổi chỗ được, xem [`Sort`].
+    pub sort: Option<Sort<A>>,
     /// Kéo nút này ra ngoài để thả file vào ứng dụng khác (`DoDragDrop`, `CF_HDROP`).
     pub drag_file: Option<String>,
     /// Phóng to cả lớp của nút này, như icon trên Dock. Cần có khoá.
@@ -252,6 +254,16 @@ pub struct Drop<A> {
     pub slot: u64,
 }
 
+/// Món trong một hàng ngang mà người dùng kéo để đổi chỗ. Trong lúc kéo, `make` được báo mỗi khi món tới gần một món khác,
+/// nên bên ngoài xếp lại hàng ngay và các món kia dạt ra. Nút gốc của khung thì cả khung đi theo chuột, nút khác thì là
+/// bóng của nó.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sort<A> {
+    pub id: u64,
+    /// `None` là món đứng yên, chỉ làm mốc cho món khác.
+    pub make: Option<fn(u64, Sorted) -> A>,
+}
+
 impl<A> Node<A> {
     pub fn new(kind: Kind<A>) -> Self {
         Self {
@@ -279,6 +291,7 @@ impl<A> Node<A> {
             drag: None,
             carry: None,
             accept: None,
+            sort: None,
             drag_file: None,
             zoom: None,
             follow: None,
@@ -382,6 +395,10 @@ impl<A> Node<A> {
     }
     pub fn drag(mut self, slot: u64, inset: f32, make: fn(u64, f32) -> A) -> Self {
         self.drag = Some(Drag { make, slot, inset });
+        self
+    }
+    pub fn sort(mut self, id: u64, make: Option<fn(u64, Sorted) -> A>) -> Self {
+        self.sort = Some(Sort { id, make });
         self
     }
     pub fn carry(mut self, id: u64) -> Self {

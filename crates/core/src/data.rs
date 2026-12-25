@@ -166,6 +166,24 @@ pub struct TrayIcon {
     pub icon: Option<Pic>,
 }
 
+impl TrayIcon {
+    /// Bộ gõ tiếng Việt đang bật (`true`) hay tắt, đọc từ lời nhắc của icon: UniKey ghi "Click to turn off Vietnamese
+    /// mode" khi đang gõ tiếng Việt. `None` là icon khác, hoặc bộ gõ không nói rõ.
+    pub fn vietnamese(&self) -> Option<bool> {
+        let tip = crate::search::bare(&self.tip);
+        let says = |words: [&str; 2]| words.iter().any(|w| tip.contains(w));
+        if !tip.contains("viet") {
+            None
+        } else if says(["turn off", "de tat"]) {
+            Some(true)
+        } else if says(["turn on", "de bat"]) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayClick {
     Left,
@@ -211,6 +229,19 @@ pub enum Tool {
     Antigravity,
     OpenCode,
     Other,
+}
+
+impl Tool {
+    /// Tên trong file cấu hình.
+    pub fn key(self) -> &'static str {
+        match self {
+            Tool::Claude => "claude",
+            Tool::Codex => "codex",
+            Tool::Antigravity => "antigravity",
+            Tool::OpenCode => "opencode",
+            Tool::Other => "khac",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

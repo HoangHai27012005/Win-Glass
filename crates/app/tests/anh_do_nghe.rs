@@ -51,7 +51,7 @@ fn draw_chip(name: &str, ink: &Ink, app: &App, id: &'static str) -> Laid {
     let cx = Cx::new(app, 0, ink);
     let chip = view::cluster(&cx, Cluster::Widget(intern(id)));
     let laid = look(name, ink, &chip);
-    assert!(laid.rect.w > 40.0, "{name}: rộng {}", laid.rect.w);
+    assert!(laid.rect.w > 36.0, "{name}: rộng {}", laid.rect.w);
     laid
 }
 

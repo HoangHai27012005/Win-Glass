@@ -7,6 +7,7 @@ use pilune_core::color::{BLACK, MUTED, OK, WARN, WHITE};
 use pilune_core::config::Magnify;
 use pilune_core::data::{AppEntry, Battery, Bitmap, Pic, Quota, QuotaKind, QuotaState, Rect, TrayClick, TrayIcon, TrayId};
 use pilune_core::msg::{Action, Card, Menu, Place, Tab};
+use pilune_core::settings::{self, Part};
 use pilune_core::widget::{WidgetId, intern};
 use pilune_ui::node::{Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, icon, pic, row, shape, stack, text};
 use pilune_ui::{RectF, layout};
@@ -17,7 +18,9 @@ use super::{Cx, digits, key_const, library, speaker_icon, tool_logo, widget, wif
 const FLOAT_H: f32 = 34.0;
 const FLOAT_Y: f32 = 10.0;
 const NOTCH_H: f32 = 32.0;
-const CLUSTER_GAP: f32 = 8.0;
+const CLUSTER_GAP: f32 = 6.0;
+/// Lề hai đầu của một cụm ở dáng Nổi.
+const PAD_X: f32 = 11.0;
 const APP_ICON_SZ: f32 = 22.0;
 const APP_SLOT_W: f32 = 31.0;
 const TRAY_ICON_MAX: f32 = 17.0;
@@ -63,14 +66,14 @@ impl Cluster {
         }
     }
 
-    fn of(id: WidgetId) -> Self {
+    pub fn of(id: WidgetId) -> Self {
         const DRAWN: [Cluster; 6] =
             [Cluster::Machine, Cluster::Quota, Cluster::Apps, Cluster::Project, Cluster::GitHub, Cluster::Walls];
         DRAWN.into_iter().find(|c| c.id() == id).unwrap_or(Cluster::Widget(id))
     }
 
     /// Có gì để hiện.
-    fn shows(self, cx: &Cx) -> bool {
+    pub(super) fn shows(self, cx: &Cx) -> bool {
         match self {
             Cluster::Quota => !visible_quotas(cx).is_empty(),
             Cluster::Project => cx.app.coding.project.is_some(),
@@ -99,17 +102,31 @@ pub fn notch_bar(cx: &Cx, screen_w: f32) -> Node<Action> {
     Node::new(Kind::Space).size(screen_w, NOTCH_H).fill(fill)
 }
 
-/// Dựng cây giao diện của một cụm trên thanh.
+/// Dựng cây giao diện của một cụm trên thanh. Cầm vào đâu cũng kéo được cả cụm; hình nền và cụm trạng thái nằm yên ở góc.
 pub fn cluster(cx: &Cx, c: Cluster) -> Node<Action> {
+    let n = body(cx, c);
+    match c {
+        Cluster::Status => n.sort(settings::RIGHT_END, None),
+        Cluster::Walls => n.on(Gesture::Right, Action::Open(Place::Menu(Menu::Cluster(c.id())))),
+        _ => movable(n, c.id()).on(Gesture::Right, Action::Open(Place::Menu(Menu::Cluster(c.id())))),
+    }
+}
+
+/// Cho kéo `n` như cụm `id` trên thanh.
+pub fn movable(n: Node<Action>, id: WidgetId) -> Node<Action> {
+    n.sort(settings::code(id), Some(|id, step| Action::Settings(settings::Do::Sort { id, step, bar: true })))
+}
+
+fn body(cx: &Cx, c: Cluster) -> Node<Action> {
     match c {
         Cluster::Machine => cluster_machine(cx),
         Cluster::Quota => cluster_quota(cx),
         Cluster::Apps => cluster_apps(cx),
         Cluster::Status => cluster_status(cx),
-        Cluster::Project => island(cx, library::project_cluster(cx), 13.0, 7.0),
-        Cluster::GitHub => island(cx, library::github_cluster(cx), 13.0, 7.0),
+        Cluster::Project => island(cx, library::project_cluster(cx), PAD_X, 7.0),
+        Cluster::GitHub => island(cx, library::github_cluster(cx), PAD_X, 7.0),
         Cluster::Walls => island(cx, library::walls_cluster(cx), 4.0, 4.0),
-        Cluster::Widget(id) => island(cx, widget::cluster(cx, id).unwrap_or_else(|| row([])), 13.0, 7.0),
+        Cluster::Widget(id) => island(cx, widget::cluster(cx, id).unwrap_or_else(|| row([])), PAD_X, 7.0),
     }
 }
 
@@ -270,56 +287,20 @@ fn bar_h(cx: &Cx) -> f32 {
 }
 
 fn cluster_machine(cx: &Cx) -> Node<Action> {
-    let h = bar_h(cx);
     let s = cx.app.sample;
-    let theme = cx.theme();
-    let ram_pct = s.ram.percent().min(100);
-
-    let cpu = row([
-        icon("k-cpu", 17.0),
-        percent(cx, "bar-cpu", s.cpu),
-    ])
-    .h(Len::Px(h))
-    .gap(7.0)
-    .button("CPU", Action::Toggle(Place::Card(Card::Machine(Tab::Cpu))));
-
-    let mut items = vec![cpu];
-
-    if let Some(g) = s.gpu {
-        let gpu = row([
-            icon("k-gpu", 17.0),
-            percent(cx, "bar-gpu", g),
-        ])
-        .h(Len::Px(h))
-        .gap(7.0)
-        .button("GPU", Action::Toggle(Place::Card(Card::Machine(Tab::Gpu))));
-        items.push(gpu);
-    }
-
-    let ram_bar = shape(
-        Shape::Bar {
-            value: f32::from(ram_pct) / 100.0,
-            color: theme.accent_light,
-            track: WHITE.alpha(0.2),
-        },
-        Len::Px(32.0),
-        Len::Px(6.0),
-    )
-    .key(Key::of("bar-ram"), Motion::Value);
-
-    let ram = row([
-        icon("k-ram", 17.0),
-        percent(cx, "bar-ram-d", ram_pct),
-        // `.pt` gap 7 + `.meter` margin-left 1 = 8 px.
-        row([ram_bar]).pad(1.0, 0.0, 0.0, 0.0),
-    ])
-    .h(Len::Px(h))
-    .gap(7.0)
-    .button("RAM", Action::Toggle(Place::Card(Card::Machine(Tab::Ram))));
-    items.push(ram);
-
-    // `.isl` gap 8 + `.pt + .pt` margin-left 7 = 15 px giữa các phần tử.
-    island(cx, row(items).gap(15.0), 13.0, 7.0)
+    let shown = cx.app.bar_parts("may_tinh").into_iter().filter(|p| p.1);
+    let items = shown.map(|(part, _)| {
+        let (tab, name, image, value) = match part {
+            Part::Machine(Tab::Gpu) => (Tab::Gpu, "GPU", "k-gpu", s.gpu.unwrap_or(0)),
+            Part::Machine(Tab::Ram) => (Tab::Ram, "RAM", "k-ram", s.ram.percent().min(100)),
+            _ => (Tab::Cpu, "CPU", "k-cpu", s.cpu),
+        };
+        row([icon(image, 17.0), percent(cx, &format!("bar-{name}"), value)])
+            .h(Len::Px(bar_h(cx)))
+            .gap(6.0)
+            .button(name, Action::Toggle(Place::Card(Card::Machine(tab))))
+    });
+    island(cx, row(items.collect::<Vec<_>>()).gap(12.0), PAD_X, 7.0)
 }
 
 /// Số dưới 10 vẫn chiếm chỗ của hai chữ số, để cụm không xê dịch mỗi lần CPU lên xuống quanh 10%.
@@ -332,76 +313,38 @@ fn percent(cx: &Cx, prefix: &str, value: u8) -> Node<Action> {
 }
 
 fn visible_quotas<'a>(cx: &Cx<'a>) -> Vec<&'a Quota> {
-    cx.app
-        .quotas
-        .iter()
-        .filter(|q| q.state != QuotaState::NotSignedIn && !q.windows.is_empty())
-        .take(2)
-        .collect()
+    let shown: Vec<Part> = cx.app.bar_parts("han_muc").into_iter().filter(|p| p.1).map(|p| p.0).collect();
+    cx.app.quotas.iter().filter(|q| shown.contains(&Part::Quota(q.tool))).collect()
 }
 
+/// Mỗi AI là logo nằm trong vòng của kỳ tuần, kèm số. Kỳ 5 giờ xem trong thẻ, ở đây chỉ đổi màu vòng khi sắp hết.
 fn cluster_quota(cx: &Cx) -> Node<Action> {
-    let theme = cx.theme();
-    let list = visible_quotas(cx);
-    let mut kids = Vec::new();
-
-    for (idx, q) in list.iter().enumerate() {
-        if idx > 0 {
-            // `<span style="width:1px"></span>` giữa hai mục tạo khoảng 8 + 1 + 8 = 17 px.
-            kids.push(Node::new(Kind::Space).size(1.0, 1.0));
-        }
-        let find = |ok: fn(&QuotaKind) -> bool| q.windows.iter().find(|w| ok(&w.kind));
+    const NEARLY: u8 = 90;
+    let items = visible_quotas(cx).into_iter().enumerate().map(|(idx, q)| {
+        let find = |ok: fn(&QuotaKind) -> bool| q.windows.iter().find(|w| ok(&w.kind)).map(|w| w.used.min(100));
         // Thiếu kỳ nào thì vòng đó trống, không lấy số của kỳ khác hay nhóm khác thế vào.
         let week = find(|k| matches!(k, QuotaKind::Week)).or_else(|| find(|k| matches!(k, QuotaKind::Other(_))));
-        let five = find(|k| matches!(k, QuotaKind::FiveHours));
-
-        let outer_pct = week.map_or(0, |w| w.used.min(100));
-        let inner_pct = five.map_or(0, |w| w.used.min(100));
-        let dim = if q.state == QuotaState::Stale { 0.55 } else { 1.0 };
-
-        let outer_ring = shape(
+        let week = week.unwrap_or(0);
+        let five = find(|k| matches!(k, QuotaKind::FiveHours)).unwrap_or(0);
+        let ring = shape(
             Shape::Ring {
-                radius: 7.6,
-                width: 2.4,
-                value: f32::from(outer_pct) / 100.0,
-                color: theme.accent_light,
+                radius: 9.6,
+                width: 2.0,
+                value: f32::from(week) / 100.0,
+                color: if week.max(five) >= NEARLY { WARN } else { cx.theme().accent_light },
                 track: WHITE.alpha(0.18),
             },
-            Len::Px(18.0),
-            Len::Px(18.0),
+            Len::Px(22.0),
+            Len::Px(22.0),
         )
         .key(Key::at("quota-w", idx), Motion::Value);
-
-        let mut rings = vec![outer_ring];
-        if five.is_some() {
-            rings.push(
-                shape(
-                    Shape::Ring {
-                        radius: 3.9,
-                        width: 2.0,
-                        value: f32::from(inner_pct) / 100.0,
-                        color: WHITE,
-                        track: WHITE.alpha(0.18),
-                    },
-                    Len::Px(18.0),
-                    Len::Px(18.0),
-                )
-                .key(Key::at("quota-5h", idx), Motion::Value),
-            );
-        }
-
-        let item = row([
-            tool_logo(q.tool, 17.0),
-            stack(rings).size(18.0, 18.0),
-            digits(&format!("quota-d-{idx}"), &format!("{outer_pct}%"), 14.5, 600, WHITE),
-        ])
-        .gap(8.0)
-        .opacity(dim);
-        kids.push(item);
-    }
-
-    island(cx, row(kids).gap(8.0), 13.0, 7.0)
-        .button("Hạn mức AI", Action::Toggle(Place::Card(Card::Quota)))
+        let logo = row([tool_logo(q.tool, 12.0)]).size(22.0, 22.0).center();
+        let number = digits(&format!("quota-d-{idx}"), &format!("{week}%"), 14.5, 600, WHITE);
+        row([stack([ring, logo]).size(22.0, 22.0), number])
+            .gap(6.0)
+            .opacity(if q.state == QuotaState::Stale { 0.55 } else { 1.0 })
+    });
+    island(cx, row(items.collect::<Vec<_>>()).gap(12.0), PAD_X, 7.0)
 }
 
 /// App hiện trên thanh, và app không đủ chỗ. App đã ghim luôn hiện, app chưa ghim ở cuối bị cắt trước.
@@ -584,7 +527,7 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
     }
 
     if let Some(kb) = &cx.app.keyboard {
-        info_kids.push(text(kb, 14.5, 600).color(WHITE));
+        info_kids.push(typing_badge(kb, kb == "VI").button("Đổi bàn phím", Action::NextKeyboard).tip("Đổi bàn phím"));
     }
 
     info_kids.push(icon(wifi_icon(cx.app.net), 17.0).color(WHITE));
@@ -617,7 +560,7 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
     let info_pad_r = if notch { 7.0 } else { 13.0 };
     let status_btn = row(info_kids)
         .h(Len::Px(h))
-        .gap(CLUSTER_GAP)
+        .gap(8.0)
         .pad(info_pad_l, 0.0, info_pad_r, 0.0)
         .button("Trạng thái", Action::StatusClick);
     outer_kids.push(status_btn);
@@ -655,15 +598,26 @@ fn tray_arrow(h: f32) -> Node<Action> {
         .button("Biểu tượng ẩn", Action::Toggle(Place::Card(Card::Tray)))
 }
 
+/// Ngôn ngữ đang gõ, như ô bộ gõ trên thanh menu của macOS. Nền trắng là đang gõ tiếng Việt.
+fn typing_badge(code: &str, vietnamese: bool) -> Node<Action> {
+    let (back, ink) = if vietnamese { (WHITE.alpha(0.94), BLACK) } else { (WHITE.alpha(0.20), WHITE) };
+    row([text(code, 11.5, 700).color(ink)]).size(24.0, 17.0).center().radius(5.0).bg(back)
+}
+
 fn tray_pin_cell(t: &TrayIcon) -> Node<Action> {
     let zero_rect = Rect { x: 0, y: 0, w: 0, h: 0 };
-    row([super::tray_image(t, TRAY_ICON_MAX)])
+    let (image, tip) = match t.vietnamese() {
+        Some(true) => (typing_badge("VI", true), "Đang gõ tiếng Việt, bấm để chuyển sang tiếng Anh"),
+        Some(false) => (typing_badge("EN", false), "Đang gõ tiếng Anh, bấm để chuyển sang tiếng Việt"),
+        None => (super::tray_image(t, TRAY_ICON_MAX), t.tip.as_str()),
+    };
+    row([image])
         .size(28.0, 28.0)
         .radius(8.0)
         .hover(WHITE.alpha(0.14))
         .center()
         .key(tray_key(t.id), Motion::Slide)
-        .button(&t.tip, Action::TrayClick(t.id, TrayClick::Left, zero_rect))
+        .button(tip, Action::TrayClick(t.id, TrayClick::Left, zero_rect))
         .on(Gesture::Right, Action::TrayClick(t.id, TrayClick::Right, zero_rect))
         .on(Gesture::Middle, Action::TrayClick(t.id, TrayClick::Middle, zero_rect))
         .on(Gesture::Double, Action::TrayClick(t.id, TrayClick::Double, zero_rect))
@@ -671,7 +625,7 @@ fn tray_pin_cell(t: &TrayIcon) -> Node<Action> {
         .on(Gesture::Leave, Action::TrayClick(t.id, TrayClick::HoverOut, zero_rect))
         .carry(t.id)
         .accept(t.id, |carried, slot| Action::TrayDrop { id: carried, pinned: true, before: Some(slot) })
-        .tip(&t.tip)
+        .tip(tip)
 }
 
 fn battery_widget(bat: Battery) -> Node<Action> {

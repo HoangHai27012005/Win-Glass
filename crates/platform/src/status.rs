@@ -90,7 +90,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetKeyboardLayoutList, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    GetKeyboardLayout, GetKeyboardLayoutList, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A, VK_LWIN,
 };
 use windows::Win32::UI::Shell::SHLoadIndirectString;
@@ -101,7 +101,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW, SPI_GETCLIENTAREAANIMATION,
     SPI_SETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCoalescableTimer, SetTimer,
     SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-    WM_INPUTLANGCHANGE, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
+    WM_INPUTLANGCHANGE, WM_INPUTLANGCHANGEREQUEST, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
@@ -692,19 +692,7 @@ unsafe extern "system" fn host_wnd_proc(
             return LRESULT(0);
         }
         WM_INPUTLANGCHANGE => {
-            sync_fg_hook_on_ui_thread();
-            let slots = HOST.with(|c| {
-                c.borrow()
-                    .as_ref()
-                    .map(|h| h.status_slots.clone())
-                    .unwrap_or_default()
-            });
-            for slot in slots {
-                let ev = slot.borrow_mut().poll_keyboard(None);
-                if let Some((emit, kb)) = ev {
-                    emit(Event::Keyboard(kb));
-                }
-            }
+            keyboard_changed();
             return LRESULT(0);
         }
         WM_APP_AUDIO_REBIND => {
@@ -2737,6 +2725,39 @@ fn key_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() },
         },
+    }
+}
+
+/// Đọc lại bàn phím đang dùng. Gọi trên luồng giao diện khi Windows báo vừa đổi ngôn ngữ.
+pub(crate) fn keyboard_changed() {
+    sync_fg_hook_on_ui_thread();
+    let slots = HOST.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|h| h.status_slots.clone())
+            .unwrap_or_default()
+    });
+    for slot in slots {
+        let ev = slot.borrow_mut().poll_keyboard(None);
+        if let Some((emit, kb)) = ev {
+            emit(Event::Keyboard(kb));
+        }
+    }
+}
+
+/// Đổi cửa sổ đang gõ sang bàn phím kế tiếp trong danh sách của Windows.
+pub fn next_keyboard() {
+    let mut list = [HKL::default(); 32];
+    // SAFETY: `list` là mảng cục bộ, Windows ghi không quá độ dài của nó. Cửa sổ đang gõ chỉ nhận tin, không chờ trả lời.
+    unsafe {
+        let n = GetKeyboardLayoutList(Some(&mut list)).clamp(0, 32) as usize;
+        let front = GetForegroundWindow();
+        let now = GetKeyboardLayout(GetWindowThreadProcessId(front, None));
+        let at = list[..n].iter().position(|k| *k == now).map_or(0, |i| i + 1);
+        if n > 1 && !front.0.is_null() {
+            let next = LPARAM(list[at % n].0 as isize);
+            let _ = PostMessageW(Some(front), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), next);
+        }
     }
 }
 

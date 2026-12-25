@@ -1551,6 +1551,12 @@ impl LayerSet {
         let _ = self.root.Close();
     }
 
+    /// Khung chứa lớp `key` và chỗ của lớp trong khung đó. Thứ đặt vào đây trượt và bị cắt cùng với lớp.
+    pub(crate) fn place_of(&self, key: Key) -> Option<(ContainerVisual, RectF)> {
+        let spec = self.tree.layers.iter().find(|s| s.key == key)?;
+        Some((self.parent_container(spec.parent), spec.rect))
+    }
+
     fn parent_container(&self, parent_key: Option<Key>) -> ContainerVisual {
         parent_key
             .and_then(|k| self.layers.get(&k))

@@ -10,7 +10,7 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use pilune_core::color::{Color, WHITE};
-use pilune_core::msg::Nav;
+use pilune_core::msg::{Nav, Sorted};
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::System::DispatcherQueueController;
 use windows::UI::Color as UiColor;
@@ -66,7 +66,7 @@ use windows::Win32::UI::Input::Ime::{
     ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
     VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V,
 };
@@ -125,6 +125,10 @@ const TIP_DELAY_MS: u32 = 400;
 /// Dải trên cùng của cửa sổ thường, dùng để kéo đi.
 const GRIP_H: f32 = 52.0;
 const CARRY_THRESHOLD_PX: f32 = 6.0;
+/// Kéo một món cách hàng của nó xa hơn chừng này là đã ra khỏi hàng.
+const SORT_AWAY: f32 = 64.0;
+/// Khung đang được nhấc lên to thêm chừng này.
+const LIFT: f32 = 1.05;
 /// Dán cả một file vào ô tìm thì chỉ lấy phần đầu.
 const PASTE_MAX: usize = 16_000;
 /// Con được cuộn tới cách mép khung từng này.
@@ -513,6 +517,8 @@ struct FrameVisual<A> {
     press_track: TrackedSpring,
     opacity_until: Option<Instant>,
     exiting_until: Option<Instant>,
+    /// Đang bị kéo đi: khung nằm ở đây, chỗ của nó trong `frame` chỉ để trống chờ thả.
+    held: Option<RectF>,
 }
 
 /// Tham số hình cắt bo góc cho cả bo đều `[r, r, r, r]` và notch `[0, 0, r, r]`.
@@ -892,6 +898,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             press_track: TrackedSpring::settled(1.0),
             opacity_until,
             exiting_until: None,
+            held: None,
         })
     }
 
@@ -919,8 +926,10 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         let new_hit =
             hit::build_with_root(next.id, &next.content, &new_laid, (next.rect.x, next.rect.y), scrolls);
 
-        let tx = (next.rect.x * scale).round();
-        let ty = (next.rect.y * scale).round();
+        // Khung đang bị kéo thì đứng nguyên dưới chuột, chỉ cỡ và nội dung đổi theo.
+        let at = self.held.map_or((next.rect.x, next.rect.y), |h| (h.x, h.y));
+        let tx = (at.0 * scale).round();
+        let ty = (at.1 * scale).round();
         let tw = (next.rect.w * scale).round().max(1.0);
         let th = (next.rect.h * scale).round().max(1.0);
 
@@ -1305,6 +1314,34 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         Ok(())
     }
 
+    /// Đặt cả khung ở `(x, y)` ngay lập tức, bỏ qua chỗ của nó trong bố cục cho tới khi [`Self::let_go`].
+    fn hold_at(&mut self, x: f32, y: f32, scale: f32) {
+        self.held = Some(RectF { x, y, ..self.frame.rect });
+        let at = Vector2 { x: (x * scale).round(), y: (y * scale).round() };
+        self.pos_track.snap(at);
+        for v in [self.shell_outer.cast::<Visual>(), self.shadow_visual.cast()].into_iter().flatten() {
+            let _ = v.StopAnimation(h!("Offset"));
+            let _ = v.SetOffset(Vector3 { x: at.x, y: at.y, z: 0.0 });
+        }
+    }
+
+    /// Thả ra: khung trượt từ dưới chuột về chỗ của nó.
+    fn let_go(&mut self, comp: &Compositor, scale: f32, reduced: bool) {
+        self.held = None;
+        let RectF { x, y, .. } = self.frame.rect;
+        if reduced {
+            self.hold_at(x, y, scale);
+            self.held = None;
+            return;
+        }
+        let to = Vector2 { x: (x * scale).round(), y: (y * scale).round() };
+        self.pos_track.retarget(Spring::Open, to, Instant::now());
+        if let Ok(anim) = Spring::Open.vector3(comp, Vector3 { x: to.x, y: to.y, z: 0.0 }, None) {
+            let _ = self.shell_outer.StartAnimation(h!("Offset"), &anim);
+            let _ = self.shadow_visual.StartAnimation(h!("Offset"), &anim);
+        }
+    }
+
     fn set_frame_press(&mut self, comp: &Compositor, target_scale: f32, reduced: bool) {
         let now = Instant::now();
         let sz = self.size_track.target;
@@ -1624,6 +1661,38 @@ fn clipboard_text(hwnd: HWND) -> Option<String> {
         _ = CloseClipboard();
         text
     }
+}
+
+fn escape_down() -> bool {
+    // SAFETY: Chỉ đọc trạng thái phím. Thanh không bao giờ giữ bàn phím nên không nhận được `WM_KEYDOWN`.
+    unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) < 0 }
+}
+
+/// Món mà chuột đang ở gần nhất theo chiều ngang. `None` khi đó chính là chỗ của món đang kéo.
+fn sort_near<A>(st: &WinState<A>, id: u64, x: f32, y: f32) -> Option<Sorted> {
+    let away = st.active_press.as_ref()?.sort.as_ref()?.last == Some(Sorted::Away);
+    let marks = st.frames.iter().flat_map(|f| &f.hit.targets).filter_map(|t| Some((t.sort.as_ref()?.id, t.rect)));
+    let off = |r: RectF| (r.x - x).max(x - r.x - r.w).max(0.0);
+    let (near, r) = marks.filter(|m| !away || m.0 != id).min_by(|a, b| off(a.1).total_cmp(&off(b.1)))?;
+    if (r.y - y).max(y - r.y - r.h) > SORT_AWAY {
+        return Some(Sorted::Away);
+    }
+    (near != id).then_some(Sorted::Near(near, x > r.x + r.w * 0.5))
+}
+
+/// Phần cửa sổ mà một khung đang được nhấc lên chiếm, kể cả bóng đổ.
+fn lifted_rect(r: RectF) -> RectF {
+    RectF { x: r.x - 32.0, y: r.y - 24.0, w: r.w + 64.0, h: r.h + 64.0 }
+}
+
+/// Nút có [`crate::node::Sort`] mang mã `id`.
+fn find_sort<'a, A>(n: &'a Node<A>, l: &'a Laid, id: u64, inherited: Color) -> Option<(&'a Node<A>, &'a Laid, Color)> {
+    let color = n.color.unwrap_or(inherited);
+    if n.sort.as_ref().is_some_and(|s| s.id == id) {
+        return Some((n, l, color));
+    }
+    let (Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids)) = &n.kind else { return None };
+    kids.iter().zip(&l.kids).find_map(|(n, l)| find_sort(n, l, id, color))
 }
 
 fn find_node_by_rect<'a, A>(
@@ -2097,7 +2166,7 @@ impl GhostOverlay {
 }
 
 struct InputOverlay {
-    /// Nội dung của khung chứa ô gõ, nên chữ bị cắt, mờ và trượt cùng khung.
+    /// Khung hoặc phần cuộn chứa ô gõ, nên chữ bị cắt, mờ và trượt cùng ô.
     parent: ContainerVisual,
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
@@ -2231,13 +2300,25 @@ struct TargetRef {
     target_id: usize,
 }
 
-struct ActivePress {
+struct ActivePress<A> {
     target: TargetRef,
     layer_key: Option<Key>,
     frame_press: bool,
     press_scale: f32,
     drag: bool,
     carry: Option<(u64, (f32, f32), RectF, bool)>,
+    sort: Option<SortPress<A>>,
+}
+
+/// Một món [`crate::node::Sort`] đang bị nhấn hoặc đang được kéo.
+struct SortPress<A> {
+    id: u64,
+    make: fn(u64, Sorted) -> A,
+    down: (f32, f32),
+    /// Các khung đi theo chuột và chỗ của chúng lúc bắt đầu kéo. Trống là dùng bóng.
+    held: Vec<(Key, RectF)>,
+    /// Bước báo gần nhất. `None` là chưa kéo đủ xa.
+    last: Option<Sorted>,
 }
 
 // ---- Trạng thái bên trong cửa sổ `Win<A>` ----
@@ -2266,7 +2347,7 @@ struct WinState<A> {
     hover_overlay: Option<HoverOverlay>,
     focus_ring: Option<FocusRingOverlay>,
     kbd_focus: Option<TargetRef>,
-    active_press: Option<ActivePress>,
+    active_press: Option<ActivePress<A>>,
     ghost: Option<GhostOverlay>,
     input_state: Option<InputFieldState>,
     input_overlay: Option<InputOverlay>,
@@ -2936,6 +3017,13 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         if f.view.scrolled(ui.compositor(), ui.painter(), ui.ink(), &f.frame.content, &f.laid, &st.scrolls) == Ok(true) {
             ui.schedule_trim();
         }
+        // Bảng chọn chữ của bộ gõ và chỗ bấm chuột đi theo ô.
+        if let Some(inp) = st.input_state.as_mut().filter(|i| i.frame_id == f.id)
+            && let Some(t) = f.hit.targets.iter().find(|t| t.is_input && t.input_layer_key == inp.layer_key)
+        {
+            inp.rect = t.rect;
+            self.update_ime_position(st);
+        }
     }
 
     /// Đặt ảnh cửa sổ vào đúng chỗ theo khung hiện tại.
@@ -2999,7 +3087,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     fn sync_hwnd_bounds(&self, st: &mut WinState<A>, allow_shrink: bool) {
         let mut union: Option<RectF> = None;
         for f in &st.frames {
-            let r = if allow_shrink {
+            let r = if let Some(h) = f.held {
+                lifted_rect(h)
+            } else if allow_shrink {
                 f.settled_padded_rect()
             } else {
                 f.padded_rect()
@@ -3350,9 +3440,13 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     fn redraw_input_overlay(&self, st: &mut WinState<A>) {
         let found = st.input_state.clone().and_then(|inp| {
             let f = st.frames.iter().find(|f| f.id == inp.frame_id)?;
-            Some((inp, f.view.root.clone(), f.frame.rect))
+            let (parent, r) = inp.layer_key.and_then(|k| f.view.place_of(k)).unwrap_or_else(|| {
+                let at = f.frame.rect;
+                (f.view.root.clone(), RectF { x: inp.rect.x - at.x, y: inp.rect.y - at.y, ..inp.rect })
+            });
+            Some((inp, parent, r))
         });
-        let Some((inp, parent, frame)) = found else {
+        let Some((inp, parent, r)) = found else {
             if let Some(io) = st.input_overlay.take() {
                 io.close();
                 self.ui.schedule_trim();
@@ -3360,7 +3454,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return;
         };
         let scale = st.scale;
-        let r = RectF { x: inp.rect.x - frame.x, y: inp.rect.y - frame.y, ..inp.rect };
         let ir = RectF {
             x: inp.pad[0],
             y: inp.pad[1],
@@ -3612,6 +3705,11 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             {
                 out.push(Input::Do(drag.at(lx - t.rect.x, t.rect.w)));
             }
+            return out;
+        }
+
+        // Đang kéo một món để đổi chỗ trong hàng (`sort`).
+        if let Some(out) = self.sort_moved(&mut st, lx, ly) {
             return out;
         }
 
@@ -3901,6 +3999,14 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     }
                 }
 
+                // Cầm vào nút nào trong món cũng kéo được cả món, trừ nút tự có kiểu kéo riêng.
+                let own = target.drag.is_some() || target.carry.is_some();
+                let sort = st.frames.iter().find(|f| f.id == fid).filter(|_| !own).and_then(|f| {
+                    let movable = |t: &hit::Target<A>| t.sort.as_ref().is_some_and(|s| s.make.is_some());
+                    let s = hit::holding(&f.hit, lx, ly, movable)?.sort.as_ref()?;
+                    Some(SortPress { id: s.id, make: s.make?, down: (lx, ly), held: vec![], last: None })
+                });
+
                 let drag = target.drag.is_some();
                 if let Some(drag) = &target.drag {
                     out.push(Input::Do(drag.at(lx - target.rect.x, target.rect.w)));
@@ -3913,6 +4019,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     press_scale: target.press,
                     drag,
                     carry: target.carry.map(|cid| (cid, (lx, ly), target.rect, false)),
+                    sort,
                 });
             }
         }
@@ -3934,6 +4041,96 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         out
     }
 
+    /// Chuột đi trong lúc nhấn một món của hàng. `None` là chưa kéo gì, chuột được xử lý như thường.
+    fn sort_moved(&self, st: &mut WinState<A>, lx: f32, ly: f32) -> Option<Vec<Input<A>>> {
+        let (scale, reduced) = (st.scale, self.ui.is_reduced_motion());
+        let comp = self.ui.compositor();
+        let press = st.active_press.as_mut()?;
+        let sort = press.sort.as_mut()?;
+        let (id, make, down) = (sort.id, sort.make, sort.down);
+        let mut out = vec![];
+        if sort.last.is_none() {
+            if (lx - down.0).hypot(ly - down.1) < CARRY_THRESHOLD_PX {
+                return None;
+            }
+            sort.last = Some(Sorted::Start);
+            out.push(Input::Do(make(id, Sorted::Start)));
+            let (pressed, layer) = (press.target.frame_id, press.layer_key.filter(|_| press.press_scale < 0.999));
+            self.cancel_tip(st);
+            if let Some(ho) = &mut st.hover_overlay {
+                ho.hide(comp, true);
+            }
+            st.hovered_target = None;
+            let mut held = vec![];
+            for f in &mut st.frames {
+                if let Some(lk) = layer.filter(|lk| f.id == pressed && f.view.has_layer(*lk)) {
+                    f.view.set_press(comp, lk, 1.0, reduced);
+                }
+                if f.frame.content.sort.as_ref().is_some_and(|s| s.id == id) {
+                    held.push((f.id, f.frame.rect));
+                    f.set_frame_press(comp, LIFT, reduced);
+                    if let Ok(kids) = self.host_root.Children() {
+                        let _ = kids.Remove(&f.root);
+                        let _ = kids.InsertAtTop(&f.root);
+                    }
+                }
+            }
+            if held.is_empty() {
+                let f = st.frames.iter().find(|f| f.id == pressed)?;
+                let at = hit::holding(&f.hit, down.0, down.1, |t| t.sort.as_ref().is_some_and(|s| s.id == id))?.rect;
+                let (node, laid, color) = find_sort(&f.frame.content, &f.laid, id, INK)?;
+                let grab = (down.0 - at.x, down.1 - at.y);
+                st.ghost = GhostOverlay::show(&self.ui, &self.host_root, node, laid, color, grab, (lx, ly), scale).ok();
+            }
+            st.active_press.as_mut()?.sort.as_mut()?.held = held;
+        }
+        if escape_down() {
+            out.extend(self.sort_end(st, Sorted::Cancel));
+            return Some(out);
+        }
+
+        if let Some(g) = &st.ghost {
+            g.move_to((lx, ly), scale);
+            let r = g.rect_at((lx, ly));
+            self.expand_hwnd_to_include(st, r);
+        }
+        let held = std::mem::take(&mut st.active_press.as_mut()?.sort.as_mut()?.held);
+        for (key, from) in &held {
+            let at = RectF { x: from.x + lx - down.0, y: from.y + ly - down.1, ..*from };
+            self.expand_hwnd_to_include(st, lifted_rect(at));
+            if let Some(f) = st.frames.iter_mut().find(|f| f.id == *key) {
+                f.hold_at(at.x, at.y, scale);
+            }
+        }
+        let near = sort_near(st, id, lx, ly);
+        let sort = st.active_press.as_mut()?.sort.as_mut()?;
+        sort.held = held;
+        if let Some(step) = near.filter(|n| sort.last != Some(*n)) {
+            sort.last = Some(step);
+            out.push(Input::Do(make(id, step)));
+        }
+        Some(out)
+    }
+
+    /// Thôi kéo món của hàng, nếu đang kéo: nó trượt về chỗ đang trống chờ nó.
+    fn sort_end(&self, st: &mut WinState<A>, how: Sorted) -> Option<Input<A>> {
+        let press = st.active_press.take_if(|p| p.sort.as_ref().is_some_and(|s| s.last.is_some()))?;
+        let sort = press.sort?;
+        let (comp, reduced, scale) = (self.ui.compositor(), self.ui.is_reduced_motion(), st.scale);
+        for (key, _) in &sort.held {
+            if let Some(f) = st.frames.iter_mut().find(|f| f.id == *key) {
+                f.let_go(comp, scale, reduced);
+                f.set_frame_press(comp, 1.0, reduced);
+            }
+        }
+        if let Some(g) = st.ghost.take() {
+            g.close(&self.host_root);
+            self.ui.schedule_trim();
+        }
+        self.arm_settle_timer(st, Instant::now());
+        Some(Input::Do((sort.make)(sort.id, how)))
+    }
+
     /// Nút nhận thả ở toạ độ này, nếu có.
     fn drop_at(&self, st: &WinState<A>, carry_id: u64, lx: f32, ly: f32) -> Option<Input<A>> {
         let frame = st.frames.iter().rev().find(|f| hit::rect_contains(f.frame.rect, lx, ly))?;
@@ -3948,6 +4145,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             let mut st = self.state.borrow_mut();
             let (lx, ly) = self.client_to_logical(&st, cx, cy);
 
+            out.extend(self.sort_end(&mut st, if escape_down() { Sorted::Cancel } else { Sorted::Drop }));
             let pressed = st.active_press.take();
             let reduced = self.ui.is_reduced_motion();
             if let Some(p) = pressed {
@@ -4004,6 +4202,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
     fn handle_button_action(&self, cx: i32, cy: i32, g: Gesture) -> Vec<Input<A>> {
         let mut out = Vec::new();
+        // Bấm phải trong lúc đang kéo là thôi kéo, như mọi nơi khác trong Windows.
+        let cancelled = self.sort_end(&mut self.state.borrow_mut(), Sorted::Cancel);
+        if cancelled.is_some() {
+            out.extend(cancelled);
+            return out;
+        }
         let st = self.state.borrow();
         let (lx, ly) = self.client_to_logical(&st, cx, cy);
         if self.find_frame_at(&st, lx, ly).is_none() {
@@ -4012,10 +4216,13 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
             return out;
         }
-        if let Some((_, t)) = self.find_target_at(&st, lx, ly)
-            && let Some(a) = t.gesture(g)
-        {
-            out.push(Input::Do(a.clone()));
+        if let Some((id, t)) = self.find_target_at(&st, lx, ly) {
+            // Nút không nhận cử chỉ này thì hỏi nút bao ngoài: bấm phải ở đâu trong cụm cũng mở menu của cụm.
+            let around = || {
+                let f = st.frames.iter().find(|f| f.id == id)?;
+                hit::holding(&f.hit, lx, ly, |t| t.gesture(g).is_some())?.gesture(g)
+            };
+            out.extend(t.gesture(g).or_else(around).map(|a| Input::Do(a.clone())));
         }
         out
     }
@@ -4477,9 +4684,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 Some(LRESULT(isize::from(taken)))
             }
             WM_CAPTURECHANGED => {
-                if let Ok(mut st) = self.state.try_borrow_mut() {
+                let cancelled = self.state.try_borrow_mut().ok().and_then(|mut st| {
+                    let cancelled = self.sort_end(&mut st, Sorted::Cancel);
                     self.release_active_press(&mut st);
-                }
+                    cancelled
+                });
+                self.emit(cancelled.into_iter().collect());
                 Some(LRESULT(0))
             }
             // Alt+F4 trên thẻ chỉ đóng thẻ. Cửa sổ còn dùng lại, chỉ `Drop` mới được huỷ.
@@ -5349,6 +5559,91 @@ mod tests {
         assert!(win.inner.state.borrow().ghost.is_none());
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Row {
+        Click(u64),
+        Sort(u64, Sorted),
+        Menu(u64),
+    }
+
+    /// Ba khung cạnh nhau như các cụm trên thanh: món `order[i]` rộng `40 + 20 * mã`, cách nhau 10.
+    fn row_of(order: &[u64]) -> Vec<Frame<Row>> {
+        let mut x = 0.0;
+        let frame = |&id: &u64| {
+            let w = 40.0 + 20.0 * id as f32;
+            let button = Node::new(Kind::Space).size(w - 10.0, 30.0).button("nút", Row::Click(id));
+            let content = row([button]).size(w, 30.0).on(Gesture::Right, Row::Menu(id)).sort(id, Some(Row::Sort));
+            let rect = RectF { x, y: 0.0, w, h: 30.0 };
+            x += w + 10.0;
+            Frame { id: Key::at("cụm", id), rect, ..at_origin(content, w, 30.0) }
+        };
+        order.iter().map(frame).collect()
+    }
+
+    #[test]
+    fn a_dragged_frame_follows_the_pointer_and_reports_its_neighbours() {
+        let ui = Ui::new().unwrap();
+        let win: Win<Row> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        // 1 ở 0..60, 2 ở 70..150, 3 ở 160..260.
+        win.set(row_of(&[1, 2, 3]));
+        let sort = |s| [Input::Do(Row::Sort(1, s))];
+        let x_of = |id: u64| {
+            let st = win.inner.state.borrow();
+            st.frames.iter().find(|f| f.id == Key::at("cụm", id)).unwrap().pos_track.target.x
+        };
+
+        // Nhích chưa tới 6 px vẫn là bấm.
+        win.inner.handle_lbutton_down(20, 15);
+        assert_eq!(win.inner.handle_mouse_move(24, 15), []);
+        assert_eq!(win.inner.handle_lbutton_up(24, 15), [Input::Do(Row::Click(1))]);
+
+        // Kéo quá 6 px: khung đi theo chuột, chưa qua giữa món bên cạnh thì chưa báo gì thêm.
+        win.inner.handle_lbutton_down(20, 15);
+        assert_eq!(win.inner.handle_mouse_move(40, 15), sort(Sorted::Start));
+        assert_eq!(x_of(1), 20.0);
+        assert_eq!(win.inner.handle_mouse_move(80, 15), sort(Sorted::Near(2, false)));
+        assert_eq!(win.inner.handle_mouse_move(115, 15), sort(Sorted::Near(2, true)));
+        // Bên ngoài xếp lại hàng: món kia dạt đi, món đang cầm vẫn dưới chuột.
+        win.set(row_of(&[2, 1, 3]));
+        assert_eq!((x_of(2), x_of(1), x_of(3)), (0.0, 95.0, 160.0));
+        assert_eq!(win.inner.handle_mouse_move(116, 15), [], "đang ở đúng chỗ trống của nó");
+        // Thả ra thì trượt về chỗ đó.
+        assert_eq!(win.inner.handle_lbutton_up(116, 15), sort(Sorted::Drop));
+        assert_eq!(x_of(1), 90.0);
+
+        // Kéo xuống khỏi hàng, rồi đưa về; bấm phải là thôi.
+        win.inner.handle_lbutton_down(100, 15);
+        assert_eq!(win.inner.handle_mouse_move(100, 120), [Sorted::Start, Sorted::Away].map(|s| Input::Do(Row::Sort(1, s))));
+        assert_eq!(win.inner.handle_mouse_move(100, 130), []);
+        assert_eq!(win.inner.handle_mouse_move(165, 15), sort(Sorted::Near(3, false)));
+        assert_eq!(win.inner.handle_button_action(165, 15, Gesture::Right), sort(Sorted::Cancel));
+        assert_eq!(win.inner.handle_lbutton_up(165, 15), []);
+        assert_eq!(x_of(1), 90.0);
+
+        // Bấm phải lên nút con mở menu của cả cụm.
+        assert_eq!(win.inner.handle_button_action(20, 15, Gesture::Right), [Input::Do(Row::Menu(2))]);
+    }
+
+    #[test]
+    fn a_dragged_node_inside_a_frame_uses_a_ghost() {
+        let ui = Ui::new().unwrap();
+        let win: Win<Row> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let chip = |id: u64| Node::new(Kind::Space).size(40.0, 40.0).bg(OK).sort(id, Some(Row::Sort));
+        let fixed = Node::new(Kind::Space).size(40.0, 40.0).sort(9, None);
+        win.set(vec![at_origin(row([chip(1), chip(2), fixed]), 120.0, 40.0)]);
+        win.inner.handle_lbutton_down(10, 10);
+        let sort = |s| Input::Do(Row::Sort(1, s));
+        assert_eq!(win.inner.handle_mouse_move(90, 10), [sort(Sorted::Start), sort(Sorted::Near(9, false))]);
+        assert!(win.inner.state.borrow().ghost.is_some());
+        assert_eq!(win.inner.handle_lbutton_up(90, 10), [sort(Sorted::Drop)]);
+        assert!(win.inner.state.borrow().ghost.is_none());
+        // Món đứng yên thì không kéo được.
+        win.inner.handle_lbutton_down(90, 10);
+        assert_eq!(win.inner.handle_mouse_move(10, 10), []);
+    }
+
     #[test]
     fn vietnamese_input_typing_and_enter_submit() {
         let ui = Ui::new().unwrap();
@@ -5602,6 +5897,38 @@ mod tests {
         assert_eq!(win.inner.handle_char('b' as u16), typed("ab"));
         let st = win.inner.state.borrow();
         assert!(st.input_overlay.as_ref().unwrap().parent == st.frames[0].view.root);
+    }
+
+    #[test]
+    fn typed_text_scrolls_with_its_box() {
+        let ui = Ui::new().unwrap();
+        let win: Win<Say> = Win::new(&ui, true, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let gap = || Node::new(Kind::Space).size(240.0, 90.0);
+        let page = col([gap(), search("", 0, |_| None), gap()]).size(240.0, 100.0).key(Key::of("page"), Motion::Slide).scroll();
+        win.set(vec![at_origin(col([page]), 240.0, 100.0)]);
+        win.inner.autofocus_input(&mut win.inner.state.borrow_mut());
+        let boxed = || win.rect_of(Key::of("search")).unwrap().y;
+        // Chỗ thật của chữ: cộng dồn vị trí của mọi khung chứa nó.
+        let drawn = || {
+            let st = win.inner.state.borrow();
+            let io = st.input_overlay.as_ref().unwrap();
+            let mut y = io.visual.Offset().unwrap().y + LAYER_PAD_PX as f32;
+            let mut up = io.visual.Parent().ok();
+            while let Some(v) = up {
+                y += v.Offset().unwrap().y;
+                up = v.Parent().ok();
+            }
+            y
+        };
+        assert_eq!((boxed(), drawn()), (90.0, 90.0));
+        win.inner.handle_wheel(50, 50, -120);
+        assert_eq!((boxed(), drawn()), (50.0, 50.0));
+        win.inner.handle_char('a' as u16);
+        assert_eq!((boxed(), drawn()), (50.0, 50.0));
+        // Cuộn khuất thì chữ bị cắt cùng ô, không nằm đè lên phần khác của cửa sổ.
+        let st = win.inner.state.borrow();
+        assert!(st.input_overlay.as_ref().unwrap().parent != st.frames[0].view.root);
     }
 
     #[test]

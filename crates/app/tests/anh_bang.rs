@@ -754,3 +754,39 @@ fn home_weather_and_today_cards_render_three_scenes_and_interactions() {
     let t_off = collect_text(&panel(&Cx::new(&full, 0, &ink), Page::Home));
     assert!(!t_off.contains("Thêm: khám răng 15h, hoặc một việc"));
 }
+
+/// Danh sách dài tới đâu thì ô nhập cũng đứng yên dưới đáy bảng, và việc vừa thêm luôn hiện ra.
+#[test]
+fn the_todo_field_stays_put_however_long_the_list_is() {
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Todos))));
+    let field = |app: &App| {
+        let (node, laid, bmp) = render_panel(&ink, app, Page::Todos);
+        let mut out = (f32::NAN, None);
+        walk_laid(&node, &laid, &mut |n, l| {
+            if matches!(n.kind, Kind::Input { .. }) {
+                out.0 = laid.rect.h - (l.rect.y + l.rect.h);
+            }
+            if n.scroll {
+                assert!(l.rect.y + l.rect.h <= laid.rect.h - 72.0 + 0.5, "danh sách không được tràn xuống ô nhập");
+                out.1 = n.reveal.map(|r| r.key);
+            }
+        });
+        assert!(laid.rect.h <= 1080.0);
+        (out.0, out.1, bmp)
+    };
+    let (short, reveal, _) = field(&app);
+    assert_eq!(reveal, None, "mới mở thì đứng ở đầu danh sách");
+    for i in 0..69 {
+        app.on(10 + i, Msg::Do(0, Action::TodoAdd(format!("việc {i}"))));
+    }
+    let (long, reveal, bmp) = field(&app);
+    assert_eq!(short, long, "ô nhập phải cách đáy bảng như cũ");
+    assert_eq!(reveal, Some(Key::at("todo", app.saved.todos.last().unwrap().id)));
+    if let Ok(dir) = std::env::var("RA") {
+        save_png(&bmp, &std::path::Path::new(&dir).join("viec-dai.png")).unwrap();
+    }
+    app.on(100, Msg::Do(0, Action::Open(Place::Panel(Page::Todos))));
+    assert_eq!(field(&app).1, None);
+}

@@ -1,12 +1,12 @@
-//! Nguồn pin máy tính (`IOCTL_BATTERY_*`) và pin thiết bị Bluetooth (dùng lại `control/radio.rs`).
+//! Nguồn pin máy tính (`IOCTL_BATTERY_*`). Pin thiết bị do `control/radio.rs` (Bluetooth) và `receiver.rs` (đầu thu USB) báo.
 
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pilune_core::msg::Event;
 use pilune_core::widget::Data as WidgetData;
-use pilune_core::widget::machine::{BatteryDetail, BtBattery, Data};
+use pilune_core::widget::machine::{BatteryDetail, Data};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
@@ -26,12 +26,10 @@ use windows::Win32::System::Power::{
 use windows::core::PCWSTR;
 
 use super::{Ctx, Source};
-use crate::control::radio;
 use crate::worker::PollHandle;
 
-/// Pin máy: 5 nhịp = 10 giây. Pin thiết bị Bluetooth: 15 nhịp = 30 giây.
+/// 5 nhịp = 10 giây.
 const BATTERY_TICKS: u32 = 5;
-const BT_TICKS: u32 = 15;
 
 struct PollSource {
     alive: Arc<AtomicBool>,
@@ -58,54 +56,6 @@ pub(super) fn start_battery(ctx: &Ctx) -> Box<dyn Source> {
             emit(Event::Widget(WidgetData::Machine(Data::Battery(detail))));
         }
     });
-    Box::new(PollSource { alive, _poll: poll })
-}
-
-pub(super) fn start_bt_batteries(ctx: &Ctx) -> Box<dyn Source> {
-    let alive = Arc::new(AtomicBool::new(true));
-    let in_flight = Arc::new(AtomicBool::new(false));
-    let last: Arc<Mutex<Option<Vec<BtBattery>>>> = Arc::default();
-    let worker = ctx.worker.clone();
-    let emit = ctx.emit.clone();
-    let alive_poll = alive.clone();
-
-    let poll = ctx.worker.every(BT_TICKS, move || {
-        if !alive_poll.load(Ordering::Acquire) || in_flight.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let alive = alive_poll.clone();
-        let busy = in_flight.clone();
-        let last = last.clone();
-        let emit = emit.clone();
-        // `read_bt_batteries` dùng WinRT MTA nên chạy trên luồng chậm, không đổi apartment STA của luồng `nen`.
-        worker.slow(move || {
-            struct Reset(Arc<AtomicBool>);
-            impl Drop for Reset {
-                fn drop(&mut self) {
-                    self.0.store(false, Ordering::Release);
-                }
-            }
-            let _reset = Reset(busy);
-            if !alive.load(Ordering::Acquire) {
-                return;
-            }
-            let mut list: Vec<BtBattery> = radio::read_bt_batteries()
-                .into_iter()
-                .filter_map(|d| Some(BtBattery { name: d.name, kind: d.kind, percent: d.battery? }))
-                .collect();
-            list.sort_by(|a, b| a.percent.cmp(&b.percent).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-            if !alive.load(Ordering::Acquire) {
-                return;
-            }
-            let mut slot = last.lock().unwrap();
-            if slot.as_ref() != Some(&list) {
-                *slot = Some(list.clone());
-                drop(slot);
-                emit(Event::Widget(WidgetData::Machine(Data::BtBatteries(list))));
-            }
-        });
-    });
-
     Box::new(PollSource { alive, _poll: poll })
 }
 
@@ -367,11 +317,5 @@ mod tests {
         if info.present {
             assert!(info.percent <= 100);
         }
-    }
-
-    #[test]
-    fn reads_bluetooth_batteries_without_hanging() {
-        let list = radio::read_bt_batteries();
-        assert!(list.iter().all(|d| d.battery.is_some_and(|b| b <= 100)));
     }
 }

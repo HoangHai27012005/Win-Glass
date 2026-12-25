@@ -225,6 +225,12 @@ impl PillBox {
         self.overlay = Some(Overlay { kind: OverlayKind::Said(text), ends: now.saturating_add(dur) });
     }
 
+    pub(crate) fn clear_said(&mut self) {
+        if matches!(self.overlay, Some(Overlay { kind: OverlayKind::Said(_), .. })) {
+            self.overlay = None;
+        }
+    }
+
     pub(crate) fn clear_volume(&mut self) {
         if matches!(self.overlay, Some(Overlay { kind: OverlayKind::Volume(_), .. })) {
             self.overlay = None;

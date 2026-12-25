@@ -12,7 +12,7 @@ use pilune_core::data::{
 use pilune_core::msg::{Action, Card, Event, Msg, Place};
 use pilune_core::sample;
 use pilune_ui::node::{Icon, Key, Kind, Motion, Node, Shape as UiShape, row, stack};
-use pilune_ui::{Diff, Ink, Laid, compare_with, layout, paint, sample_pic};
+use pilune_ui::{Diff, Ink, Laid, compare_with, layout, paint, sample_pic, save_png};
 
 const TOL: Diff = Diff { mean: 4.0, edge: 1.0 };
 
@@ -642,15 +642,18 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     });
     assert!(!first_app_has_pic_or_icon, "icon app None phải để trống ô, không vẽ hình thay thế");
 
-    // 5. Thanh RAM có khoá.
-    let mach = view::cluster(&Cx::new(&app, 0, &ink), Cluster::Machine);
-    let mut ram_bar_keyed = false;
-    walk_nodes(&mach, &mut |n| {
-        if n.key.is_some() && matches!(n.kind, Kind::Shape(UiShape::Bar { .. })) {
-            ram_bar_keyed = true;
-        }
-    });
-    assert!(ram_bar_keyed, "thanh RAM phải có khoá");
+    // 5. Cụm máy tính chỉ có những số được chọn, và chọn thêm thì rộng ra.
+    let machine = |app: &App| {
+        let n = view::cluster(&Cx::new(app, 0, &ink), Cluster::Machine);
+        let icons = ["k-cpu", "k-gpu", "k-ram"].map(|i| has_icon(&n, i));
+        (icons, layout(&ink, &n, 1920.0, 34.0).rect.w)
+    };
+    let (icons, narrow) = machine(&app);
+    assert_eq!(icons, [true, false, false]);
+    app.config.may_tinh.hien = vec!["ram".into(), "gpu".into()];
+    let (icons, wide) = machine(&app);
+    assert_eq!(icons, [false, true, true]);
+    assert!(narrow < 90.0 && wide > narrow, "{narrow} {wide}");
 
     // 6. Event::ConfigError qua App::on hiện icon f-error-circle và dòng lỗi.
     let mut err_app = App::new(Config::default(), Saved::default());
@@ -673,4 +676,41 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     assert_all_hit_targets_at_least_28(&ink, &sm, 100.0, 40.0, "small_button");
     let ib = view::icon_button("f-dismiss", 14.0, "Đóng", Action::Dismiss);
     assert_all_hit_targets_at_least_28(&ink, &ib, 100.0, 40.0, "icon_button");
+}
+
+/// Bộ gõ nói rõ đang bật hay tắt thì thanh hiện VI hoặc EN thay cho icon, bấm trái vẫn là bấm vào icon của bộ gõ.
+#[test]
+fn typing_mode_shows_as_vi_or_en() {
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    let cases = [
+        ("UniKey 4.6: Click to turn off Vietnamese mode", Some("VI")),
+        ("Click to turn on Vietnamese mode", Some("EN")),
+        ("Bấm để tắt gõ tiếng Việt", Some("VI")),
+        ("UniKey", None),
+        ("Click to turn on the lights", None),
+    ];
+    for (tip, code) in cases {
+        app.tray_pinned[0].tip = tip.into();
+        assert_eq!(app.tray_pinned[0].vietnamese().map(|on| if on { "VI" } else { "EN" }), code, "{tip}");
+        let id = app.tray_pinned[0].id;
+        let mut found = false;
+        let mut clicks = false;
+        walk_nodes(&view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status), &mut |n| {
+            found |= matches!(&n.kind, Kind::Text(t, _) if t == "VI" || t == "EN");
+            clicks |= n.on.iter().any(|(_, a)| matches!(a, Action::TrayClick(i, pilune_core::data::TrayClick::Left, _) if *i == id));
+        });
+        assert_eq!((found, clicks), (code.is_some(), true), "{tip}");
+        if let (Some(code), Ok(dir)) = (code, std::env::var("RA")) {
+            let bmp = render_bar(&ink, &app, 1920.0);
+            save_png(&bmp, &std::path::Path::new(&dir).join(format!("go-{code}.png"))).unwrap();
+        }
+    }
+    // Máy có nhiều bàn phím của Windows: bấm mã ngôn ngữ là đổi.
+    app.keyboard = Some("VI".into());
+    let mut switches = false;
+    walk_nodes(&view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status), &mut |n| {
+        switches |= n.on.iter().any(|(_, a)| *a == Action::NextKeyboard);
+    });
+    assert!(switches);
 }

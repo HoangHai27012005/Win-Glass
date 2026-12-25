@@ -9,7 +9,7 @@ use pilune_core::app::CleanState;
 use pilune_core::fmt;
 use pilune_core::msg::{Action, Card, Menu, Place, Sys, Tab, Verb};
 use pilune_core::widget::Glyph;
-use pilune_core::settings;
+use pilune_core::settings::{self, Part, Side};
 use pilune_ui::layout;
 use pilune_ui::node::{
     Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, col, icon, pic, row, shape, space, stack, text,
@@ -543,6 +543,16 @@ pub(crate) fn tool_name(t: Tool) -> &'static str {
         Tool::Antigravity => "Antigravity",
         Tool::OpenCode => "OpenCode",
         Tool::Other => "Công cụ khác",
+    }
+}
+
+/// Tên một phần của cụm để người dùng chọn hiện hay ẩn.
+pub(crate) fn part_name(part: Part) -> &'static str {
+    match part {
+        Part::Machine(Tab::Gpu) => "GPU",
+        Part::Machine(Tab::Ram) => "RAM",
+        Part::Machine(_) => "CPU",
+        Part::Quota(tool) => tool_name(tool),
     }
 }
 
@@ -1092,6 +1102,33 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 go("Quản lý ổ đĩa", Some("f-hard-drive"), Sys::Disks),
                 go("Quản lý thiết bị", None, Sys::Devices),
             ]
+        }
+        Menu::Cluster(id) => {
+            let set = |what| Action::Settings(what);
+            let mut kids = vec![];
+            let parts = cx.app.bar_parts(id);
+            if !parts.is_empty() {
+                kids.push(row([text("Hiện trên thanh", 12.5, 600).color(MUTED)]).h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0));
+                kids.extend(parts.into_iter().map(|(part, on)| {
+                    item(part_name(part), on.then_some("f-checkmark"), set(settings::Do::Part(id, part)))
+                }));
+                kids.push(rule());
+            }
+            // Hình nền luôn nằm ở góc trái nên không đổi bên được.
+            if let Some(side) = cx.app.side_of(id).filter(|_| *id != "hinh_nen") {
+                let (name, to) = match side {
+                    Side::Left => ("Chuyển sang bên phải", Side::Right),
+                    Side::Right => ("Chuyển sang bên trái", Side::Left),
+                };
+                kids.push(item(name, Some("f-arrow-swap"), set(settings::Do::Place(id, Some(to)))));
+            }
+            kids.push(item("Bỏ khỏi thanh", Some("f-dismiss"), set(settings::Do::Place(id, None))));
+            kids.push(rule());
+            if cx.app.widgets.plugins.iter().any(|p| p.id == *id) {
+                kids.push(item("Cài đặt plugin này", Some("f-settings"), set(settings::Do::Plugin(Some(id)))));
+            }
+            kids.push(item("Thêm tiện ích", Some("f-add"), set(settings::Do::Open(settings::Tab::Bar))));
+            kids
         }
         Menu::Pill => {
             let auto = cx.app.autostart;

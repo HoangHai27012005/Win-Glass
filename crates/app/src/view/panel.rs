@@ -921,6 +921,22 @@ pub(super) fn sub_page(
     col([header, body]).w(Len::Px(PANEL_W))
 }
 
+/// Trang có ô nhập: ô đứng yên dưới đáy, chỉ danh sách ở trên cuộn. `newest` là dòng vừa thêm, để cuộn tới nó.
+fn page_with_input(
+    slug: &'static str, header: Node<Action>, items: Vec<Node<Action>>, newest: Option<(Key, u32)>, input: Node<Action>, max_h: f32,
+) -> Node<Action> {
+    const FOOT_H: f32 = 72.0;
+    let mut body = col(items)
+        .pad(18.0, 2.0, 18.0, 0.0)
+        .max_h((max_h - SUB_HEADER_H - FOOT_H).max(0.0))
+        .scroll()
+        .key(Key::at("panel-scroll", slug), Motion::Slide);
+    if let Some((key, turn)) = newest {
+        body = body.reveal(key, turn, false);
+    }
+    col([header, body, col([input]).h(Len::Px(FOOT_H)).pad(18.0, 10.0, 18.0, 18.0)]).w(Len::Px(PANEL_W))
+}
+
 pub(super) fn empty_state(msg: &'static str) -> Node<Action> {
     row([text(msg, 14.0, 500).color(MUTED)])
         .center()
@@ -1233,7 +1249,7 @@ fn page_todos(cx: &Cx, max_h: f32) -> Node<Action> {
     let right = if open > 0 { Some(format!("{open} việc")) } else { None };
     let header = sub_header("Việc cần làm", right);
 
-    let mut items: Vec<Node<Action>> = if cx.app.saved.todos.is_empty() {
+    let items: Vec<Node<Action>> = if cx.app.saved.todos.is_empty() {
         vec![empty_state("Chưa có việc nào")]
     } else {
         cx.app
@@ -1244,10 +1260,8 @@ fn page_todos(cx: &Cx, max_h: f32) -> Node<Action> {
             .collect()
     };
 
-    items.push(Node::new(Kind::Space).size(1.0, 10.0));
-    items.push(input_bar("f-add", "Thêm việc", Action::TodoAdd));
-
-    sub_page("todos", header, items, 2.0, max_h)
+    let newest = cx.app.new_todo.map(|id| (Key::at("todo", id), id));
+    page_with_input("todos", header, items, newest, input_bar("f-add", "Thêm việc", Action::TodoAdd), max_h)
 }
 
 fn todo_row(cx: &Cx, todo: &Todo) -> Node<Action> {
@@ -1409,9 +1423,8 @@ fn page_layouts(cx: &Cx, max_h: f32) -> Node<Action> {
 
     let mut items = vec![row(grids).gap(8.0), Node::new(Kind::Space).size(1.0, 14.0)];
     items.extend(cx.app.saved.layouts.iter().map(|l| layout_row(cx, l)));
-    items.push(Node::new(Kind::Space).size(1.0, 10.0));
-    items.push(input_bar("f-add", "Đặt tên để nhớ chỗ các cửa sổ lúc này", |s| Action::Layout(Do::Save(s))));
-    sub_page("layouts", sub_header_with("Bố cục cửa sổ", undo), items, 2.0, max_h)
+    let input = input_bar("f-add", "Đặt tên để nhớ chỗ các cửa sổ lúc này", |s| Action::Layout(Do::Save(s)));
+    page_with_input("layouts", sub_header_with("Bố cục cửa sổ", undo), items, None, input, max_h)
 }
 
 /// Hình nhỏ của một kiểu xếp, tỉ lệ 16:10.

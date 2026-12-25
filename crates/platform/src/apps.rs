@@ -56,7 +56,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_MINIMIZESTART, EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GWL_STYLE,
     GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetLastActivePopup,
     GetShellWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, GW_OWNER, HSHELL_HIGHBIT, HSHELL_REDRAW, HSHELL_WINDOWACTIVATED,
+    GetWindowThreadProcessId, GW_OWNER, HSHELL_HIGHBIT, HSHELL_LANGUAGE, HSHELL_REDRAW, HSHELL_WINDOWACTIVATED,
     IsIconic, IsWindow, IsWindowVisible, IsZoomed, KillTimer, OBJID_WINDOW, PostMessageW,
     RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SW_MINIMIZE, SW_RESTORE,
     SW_SHOWNORMAL, SetForegroundWindow, SetTimer, ShowWindow, ShowWindowAsync, SwitchToThisWindow,
@@ -643,6 +643,9 @@ impl Inner {
     }
 
     fn on_shell_hook(&mut self, code: usize, wid: WindowId, weak: &Weak<RefCell<Inner>>) {
+        if code == HSHELL_LANGUAGE as usize {
+            return crate::status::keyboard_changed();
+        }
         if wid == 0 || self.is_own(wid) {
             return;
         }

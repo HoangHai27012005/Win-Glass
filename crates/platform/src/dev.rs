@@ -607,7 +607,9 @@ mod tests {
         assert!(!kill_verified(pid, start, |_| false) && guard.0.try_wait().unwrap().is_none());
         assert!(kill_verified(pid, start, |_| true));
         let deadline = Instant::now() + Duration::from_secs(2);
-        while guard.0.try_wait().unwrap().is_none() && Instant::now() < deadline { thread::sleep(Duration::from_millis(30)); }
-        assert!(guard.0.try_wait().unwrap().is_some() && descendant_handles(pid, start).is_empty());
+        // Windows tắt tiến trình con không tức thì, nên phải chờ cả cây.
+        let mut gone = || guard.0.try_wait().unwrap().is_some() && descendant_handles(pid, start).is_empty();
+        while !gone() && Instant::now() < deadline { thread::sleep(Duration::from_millis(30)); }
+        assert!(gone());
     }
 }

@@ -3,11 +3,12 @@
 //! Mọi thay đổi đi qua [`Edit::Put`]: ghi vào file rồi cấu hình mới quay lại bằng [`crate::msg::Event::Config`],
 //! nên sửa bằng tay hay bằng cửa sổ này đều cho cùng kết quả.
 
-use crate::app::App;
+use crate::app::{App, Open};
 use crate::config::{Edit, Value};
 use crate::data::{MonitorId, Tool};
-use crate::msg::Effect;
-use crate::widget::{Group, WidgetId, find, intern};
+use crate::msg::{Effect, Menu, Place, Sorted};
+use crate::pill::FEEDBACK_MS;
+use crate::widget::{self, Group, Info, WidgetId, find, intern, zones};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tab {
@@ -16,7 +17,6 @@ pub enum Tab {
     Bar,
     Look,
     Pill,
-    Widgets,
     Plugins,
     Apps,
     Start,
@@ -28,11 +28,10 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 12] = [
+    pub const ALL: [Tab; 11] = [
         Tab::Bar,
         Tab::Look,
         Tab::Pill,
-        Tab::Widgets,
         Tab::Plugins,
         Tab::Apps,
         Tab::Start,
@@ -43,12 +42,11 @@ impl Tab {
         Tab::About,
     ];
 
-    pub const ALL_WITH_HELLO: [Tab; 13] = [
+    pub const ALL_WITH_HELLO: [Tab; 12] = [
         Tab::Hello,
         Tab::Bar,
         Tab::Look,
         Tab::Pill,
-        Tab::Widgets,
         Tab::Plugins,
         Tab::Apps,
         Tab::Start,
@@ -62,10 +60,9 @@ impl Tab {
     pub fn name(self) -> &'static str {
         match self {
             Tab::Hello => "Bắt đầu",
-            Tab::Bar => "Thanh",
+            Tab::Bar => "Thanh và tiện ích",
             Tab::Look => "Giao diện",
             Tab::Pill => "Pill",
-            Tab::Widgets => "Tiện ích",
             Tab::Plugins => "Plugin",
             Tab::Apps => "Ứng dụng",
             Tab::Start => "Start và phím",
@@ -86,8 +83,11 @@ pub struct Settings {
     pub hello: bool,
     /// Lần chuyển gần nhất là quay lại, nên trang mới vào từ bên trái.
     pub back: bool,
-    /// Nhóm đang lọc trong trang Tiện ích.
+    /// Nhóm đang lọc và chữ đang tìm trong kho tiện ích.
     pub group: Option<Group>,
+    pub query: String,
+    /// Cụm đang chọn trong mô hình của thanh.
+    pub picked: Option<WidgetId>,
     /// Plugin đang xem chi tiết.
     pub plugin: Option<WidgetId>,
     /// Ô đang gõ, chữ trong ô, và số lần mở ô để ô biết lúc nào phải lấy chữ mới.
@@ -118,12 +118,44 @@ pub enum Slot {
     Calendar,
     /// Tìm thành phố cho nơi xem thời tiết.
     City,
+    /// Chọn thành phố cho Giờ thế giới.
+    Zone,
     /// Bước 1 thêm hòm thư: địa chỉ (kèm máy chủ IMAP nếu tên miền riêng).
     MailAddress,
     /// Bước 2 thêm hoặc đổi mật khẩu ứng dụng của hòm thư.
     MailPassword { entry: String, email: String },
     /// Khoá bí mật của plugin.
     Secret(WidgetId, String),
+}
+
+/// Cụm đang được kéo đi, ngay trên thanh hoặc trong Cài đặt. Thứ tự trong `config` đổi theo từng bước kéo, thả ra mới ghi.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sorting {
+    pub id: WidgetId,
+    /// Màn hình có thanh đang bị kéo. `None` là kéo trong Cài đặt.
+    pub bar: Option<MonitorId>,
+    /// Đã ra khỏi hàng: thả tay là bỏ cụm.
+    pub away: bool,
+    /// Thứ tự lúc chưa kéo.
+    before: (Vec<String>, Vec<String>),
+}
+
+/// Một phần của cụm mà người dùng chọn hiện hay không trên thanh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Machine(crate::msg::Tab),
+    Quota(Tool),
+}
+
+impl Part {
+    fn key(self) -> &'static str {
+        match self {
+            Part::Machine(crate::msg::Tab::Gpu) => "gpu",
+            Part::Machine(crate::msg::Tab::Ram) => "ram",
+            Part::Machine(_) => "cpu",
+            Part::Quota(tool) => tool.key(),
+        }
+    }
 }
 
 /// Bên nào của pill.
@@ -148,8 +180,14 @@ pub enum Do {
     RemoveMail(String),
     /// Đặt lên thanh, hoặc bỏ xuống khi `None`.
     Place(WidgetId, Option<Side>),
-    /// Thả cụm có mã `carried` vào trước cụm có mã `slot`. Hai mã đặc biệt [`LEFT_END`] và [`RIGHT_END`] là cuối mỗi bên.
-    Move(u64, u64),
+    /// Hiện hoặc ẩn một phần của cụm trên thanh. Phần cuối cùng còn lại thì không ẩn được.
+    Part(WidgetId, Part),
+    /// Một bước kéo cụm có mã `id`. Mốc có thể là một cụm khác, hoặc [`LEFT_END`], [`RIGHT_END`].
+    Sort { id: u64, step: Sorted, bar: bool },
+    /// Chữ trong ô tìm tiện ích.
+    Query(String),
+    /// Chọn một cụm trong mô hình của thanh.
+    Pick(Option<WidgetId>),
     Edit(Option<Slot>),
     /// Chữ trong ô vừa đổi.
     Typing(String),
@@ -177,10 +215,11 @@ pub enum Ask {
     Minimize,
 }
 
+/// Mốc ở cuối bên trái (sát pill) và cuối bên phải, cho lúc bên đó không còn cụm nào.
 pub const LEFT_END: u64 = 0;
 pub const RIGHT_END: u64 = 1;
 
-/// Mã số của một cụm, dùng khi kéo thả.
+/// Mã số của một cụm, dùng khi kéo đổi chỗ.
 pub fn code(id: &str) -> u64 {
     id.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)) | 2
 }
@@ -223,6 +262,10 @@ impl App {
                 }
             }
             Do::Plugin(id) => {
+                // Mở từ kho tiện ích hay từ menu trên thanh thì phải sang trang Plugin trước.
+                if id.is_some() && self.settings.as_ref().is_none_or(|s| s.tab != Tab::Plugins) {
+                    self.settings_do(mon, Do::Open(Tab::Plugins), fx);
+                }
                 if let Some(s) = &mut self.settings {
                     s.back = id.is_none();
                     s.plugin = id;
@@ -249,6 +292,9 @@ impl App {
                 fx.push(Effect::Settings(Ask::Secret(MAIL.into(), entry, String::new())));
             }
             Do::Place(id, side) => {
+                if matches!(self.open, Some(Open { place: Place::Menu(Menu::Cluster(_)), .. })) {
+                    self.set_open(None, fx);
+                }
                 let c = &mut self.config.thanh;
                 c.trai.retain(|x| x != id);
                 c.phai.retain(|x| x != id);
@@ -263,9 +309,39 @@ impl App {
                 }
                 self.put_bar(fx);
             }
-            Do::Move(carried, slot) => self.move_cluster(carried, slot, fx),
+            Do::Part(id, part) => {
+                let mut on: Vec<Part> = self.bar_parts(id).into_iter().filter(|p| p.1).map(|p| p.0).collect();
+                match on.iter().position(|p| *p == part) {
+                    Some(i) => _ = on.remove(i),
+                    None => on.push(part),
+                }
+                if on.is_empty() {
+                    return;
+                }
+                let list: Vec<String> = on.iter().map(|p| p.key().into()).collect();
+                match part {
+                    Part::Machine(_) => self.config.may_tinh.hien = list.clone(),
+                    Part::Quota(_) => self.config.han_muc.hien = list.clone(),
+                }
+                put(fx, id, "hien", Value::List(list));
+            }
+            Do::Sort { id, step, bar } => self.sort_cluster(id, step, bar.then_some(mon), fx),
+            Do::Query(text) => {
+                if let Some(s) = &mut self.settings {
+                    s.query = text;
+                }
+            }
+            Do::Pick(id) => {
+                if let Some(s) = &mut self.settings {
+                    s.picked = id;
+                }
+            }
             Do::Edit(slot) => {
                 let text = slot.as_ref().map(|s| self.text_of(s)).unwrap_or_default();
+                if slot == Some(Slot::Zone) {
+                    use crate::widget::{Ask, time};
+                    fx.push(Effect::Widget(Ask::Time(time::Ask::Zones)));
+                }
                 if let Some(s) = &mut self.settings {
                     (s.editing, s.text, s.mail_err) = (slot, text, None);
                     s.turn += 1;
@@ -287,6 +363,11 @@ impl App {
                     s.mail_err = None;
                 }
                 Some(s) if s.plugin.is_some() => (s.plugin, s.back) = (None, true),
+                Some(s) if !s.query.is_empty() => {
+                    s.query.clear();
+                    s.turn += 1;
+                }
+                Some(s) if s.picked.is_some() => s.picked = None,
                 _ => self.settings = None,
             },
             Do::Minimize => fx.push(Effect::Settings(Ask::Minimize)),
@@ -326,22 +407,60 @@ impl App {
         put(fx, "thanh", "phai", Value::List(c.phai.clone()));
     }
 
-    fn move_cluster(&mut self, carried: u64, slot: u64, fx: &mut Vec<Effect>) {
-        let c = &mut self.config.thanh;
-        let Some(id) = c.trai.iter().chain(&c.phai).find(|x| code(x) == carried).cloned() else { return };
-        if carried == slot {
+    fn sort_cluster(&mut self, carried: u64, step: Sorted, bar: Option<MonitorId>, fx: &mut Vec<Effect>) {
+        if step == Sorted::Start {
+            let c = &self.config.thanh;
+            let Some(id) = c.trai.iter().chain(&c.phai).find(|x| code(x) == carried) else { return };
+            self.sorting =
+                Some(Sorting { id: intern(id), bar, away: false, before: (c.trai.clone(), c.phai.clone()) });
+            self.dock = None;
+            self.set_open(None, fx);
             return;
         }
-        c.trai.retain(|x| *x != id);
-        c.phai.retain(|x| *x != id);
-        let at = |list: &[String]| list.iter().position(|x| code(x) == slot);
-        match (slot, at(&c.trai), at(&c.phai)) {
-            (LEFT_END, ..) => c.trai.push(id),
-            (_, Some(i), _) => c.trai.insert(i, id),
-            (_, _, Some(i)) => c.phai.insert(i, id),
-            _ => c.phai.push(id),
+        let Some(sorting) = &mut self.sorting else { return };
+        let (id, c) = (sorting.id, &mut self.config.thanh);
+        let name = |app: &Self| app.cluster_name(id).to_string();
+        match step {
+            Sorted::Start => {}
+            Sorted::Near(slot, after) => {
+                if std::mem::take(&mut sorting.away) {
+                    self.state.pill.clear_said();
+                }
+                c.trai.retain(|x| x != id);
+                c.phai.retain(|x| x != id);
+                let at = |list: &[String]| list.iter().position(|x| code(x) == slot).map(|i| i + usize::from(after));
+                match (slot, at(&c.trai), at(&c.phai)) {
+                    (LEFT_END, ..) => c.trai.push(id.into()),
+                    (_, Some(i), _) => c.trai.insert(i, id.into()),
+                    (_, _, Some(i)) => c.phai.insert(i, id.into()),
+                    _ => c.phai.push(id.into()),
+                }
+            }
+            Sorted::Away => {
+                sorting.away = true;
+                c.trai.retain(|x| x != id);
+                c.phai.retain(|x| x != id);
+                let hint = format!("Thả tay để bỏ {}", name(self));
+                self.state.pill.show_said(self.now, hint, 10 * FEEDBACK_MS);
+            }
+            Sorted::Cancel => {
+                (c.trai, c.phai) = std::mem::take(&mut sorting.before);
+                self.sorting = None;
+                self.state.pill.clear_said();
+            }
+            Sorted::Drop => {
+                let moved = sorting.before != (c.trai.clone(), c.phai.clone());
+                let away = sorting.away;
+                self.sorting = None;
+                if moved {
+                    self.put_bar(fx);
+                }
+                if away {
+                    let said = format!("Đã bỏ {} khỏi thanh", name(self));
+                    self.state.pill.show_said(self.now, said, FEEDBACK_MS);
+                }
+            }
         }
-        self.put_bar(fx);
     }
 
     /// Danh sách đang có của một khoá mà cửa sổ Cài đặt cho thêm bớt từng dòng.
@@ -408,6 +527,21 @@ impl App {
                         crate::widget::Do::Online(crate::widget::online::Do::CitySearch(text.into())),
                         fx,
                     );
+                }
+            }
+            Slot::Zone => {
+                let mut list = self.config.gio_the_gioi.noi.clone();
+                // Không khớp nơi nào thì giữ ô để gõ lại, không thêm một dòng không ra giờ.
+                match zones::search(text, &list).first().filter(|_| !text.is_empty()) {
+                    Some(city) => {
+                        list.push(city.name.into());
+                        put(fx, "gio_the_gioi", "noi", Value::List(list));
+                    }
+                    None => {
+                        if let Some(s) = &mut self.settings {
+                            s.editing = Some(Slot::Zone);
+                        }
+                    }
                 }
             }
             Slot::MailAddress => {
@@ -480,11 +614,50 @@ impl App {
         find(id).map(|i| i.name).or_else(plugin).unwrap_or(id)
     }
 
+    /// Các phần chọn được của cụm `id`, và phần nào đang hiện trên thanh. Luôn có ít nhất một phần hiện.
+    pub fn bar_parts(&self, id: &str) -> Vec<(Part, bool)> {
+        use crate::data::QuotaState;
+        use crate::msg::Tab;
+        let (all, chosen, usual): (Vec<Part>, &[String], usize) = match id {
+            "may_tinh" => {
+                let gpu = self.sample.gpu.is_some();
+                let all = [Tab::Cpu, Tab::Gpu, Tab::Ram].into_iter().filter(|t| *t != Tab::Gpu || gpu);
+                (all.map(Part::Machine).collect(), &self.config.may_tinh.hien, 1)
+            }
+            "han_muc" => {
+                let ready = self.quotas.iter().filter(|q| q.state != QuotaState::NotSignedIn && !q.windows.is_empty());
+                (ready.map(|q| Part::Quota(q.tool)).collect(), &self.config.han_muc.hien, 2)
+            }
+            _ => return vec![],
+        };
+        let on = |p: &Part| chosen.iter().any(|k| k == p.key());
+        let any = all.iter().any(on);
+        all.iter().enumerate().map(|(i, p)| (*p, if any { on(p) } else { i < usual })).collect()
+    }
+
     /// Mọi cụm trên thanh theo thứ tự đang hiện.
     pub fn bar_order(&self) -> (Vec<WidgetId>, Vec<WidgetId>) {
         let ids = |v: &[String]| v.iter().map(|x| intern(x)).collect();
         (ids(&self.config.thanh.trai), ids(&self.config.thanh.phai))
     }
+}
+
+/// Tiện ích khớp với chữ đang tìm: theo tên trước, rồi theo lời giới thiệu và nhóm.
+pub fn search(query: &str) -> Vec<&'static Info> {
+    let mut hits: Vec<(f32, &Info)> = widget::ALL
+        .iter()
+        .filter_map(|i| Some((fits(query, i.name, &format!("{} {}", i.about, i.group.name()))?, i)))
+        .collect();
+    hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+    hits.into_iter().map(|h| h.1).collect()
+}
+
+/// Một món tên `name` có lời giới thiệu `about` khớp tới đâu với chữ đang tìm.
+pub fn fits(query: &str, name: &str, about: &str) -> Option<f32> {
+    use crate::search::{bare, matches, ways};
+    let (name, about) = (bare(name), bare(about));
+    let best = ways(query.trim()).iter().map(|q| matches(&name, &about, q)).fold(0.0, f32::max);
+    (best > 0.0).then_some(best)
 }
 
 fn put(fx: &mut Vec<Effect>, section: &str, key: &str, value: Value) {
@@ -529,17 +702,96 @@ mod tests {
     }
 
     #[test]
-    fn dragging_puts_a_cluster_before_the_one_it_lands_on() {
+    fn dragging_reorders_live_and_saves_only_on_drop() {
         let mut app = app();
-        run(&mut app, Do::Move(code("github"), code("may_tinh")));
+        let step = |app: &mut App, id: &str, step| run(app, Do::Sort { id: code(id), step, bar: true });
+        let (left, right) = (app.config.thanh.trai.clone(), app.config.thanh.phai.clone());
+
+        step(&mut app, "github", Sorted::Start);
+        assert_eq!(step(&mut app, "github", Sorted::Near(code("may_tinh"), false)), [], "chưa thả thì chưa ghi file");
         assert_eq!(app.config.thanh.trai, ["hinh_nen", "du_an", "github", "may_tinh", "han_muc"]);
+        step(&mut app, "github", Sorted::Near(code("may_tinh"), true));
+        assert_eq!(app.config.thanh.trai, ["hinh_nen", "du_an", "may_tinh", "github", "han_muc"]);
         assert_eq!(app.config.thanh.phai, ["ung_dung"]);
-        run(&mut app, Do::Move(code("github"), RIGHT_END));
-        assert_eq!(app.config.thanh.phai, ["ung_dung", "github"]);
-        run(&mut app, Do::Move(code("du_an"), LEFT_END));
+        // Esc trả về đúng như cũ, không ghi gì.
+        assert_eq!(step(&mut app, "github", Sorted::Cancel), []);
+        assert_eq!((&app.config.thanh.trai, &app.config.thanh.phai), (&left, &right));
+        assert_eq!(app.sorting, None);
+
+        // Kéo qua bên kia, tới mốc cuối mỗi bên.
+        step(&mut app, "du_an", Sorted::Start);
+        step(&mut app, "du_an", Sorted::Near(RIGHT_END, false));
+        assert_eq!(app.config.thanh.phai, ["ung_dung", "github", "du_an"]);
+        step(&mut app, "du_an", Sorted::Near(LEFT_END, true));
         assert_eq!(app.config.thanh.trai, ["hinh_nen", "may_tinh", "han_muc", "du_an"]);
-        assert!(run(&mut app, Do::Move(code("du_an"), code("du_an"))).is_empty());
-        assert!(run(&mut app, Do::Move(12, code("du_an"))).is_empty(), "mã lạ thì bỏ qua");
+        assert_eq!(step(&mut app, "du_an", Sorted::Drop).len(), 2, "ghi cả hai bên");
+
+        // Nhấc lên rồi đặt lại chỗ cũ thì không ghi, mã lạ thì bỏ qua.
+        step(&mut app, "du_an", Sorted::Start);
+        assert_eq!(step(&mut app, "du_an", Sorted::Drop), []);
+        step(&mut app, "khong_co", Sorted::Start);
+        assert_eq!(app.sorting, None);
+    }
+
+    #[test]
+    fn dragging_a_cluster_off_the_bar_removes_it() {
+        let mut app = app();
+        let step = |app: &mut App, step| run(app, Do::Sort { id: code("github"), step, bar: true });
+        step(&mut app, Sorted::Start);
+        step(&mut app, Sorted::Away);
+        assert!(app.sorting.as_ref().unwrap().away);
+        assert_eq!(app.pill, crate::app::Pill::Said("Thả tay để bỏ GitHub".into()));
+        // Đưa về lại thì vẫn còn.
+        step(&mut app, Sorted::Near(code("ung_dung"), true));
+        assert_eq!(app.config.thanh.phai, ["ung_dung", "github"]);
+        step(&mut app, Sorted::Away);
+        assert_eq!(step(&mut app, Sorted::Drop).len(), 2);
+        assert_eq!(app.side_of("github"), None);
+        assert_eq!(app.pill, crate::app::Pill::Said("Đã bỏ GitHub khỏi thanh".into()));
+    }
+
+    #[test]
+    fn parts_of_a_cluster_are_chosen_one_by_one_and_never_all_hidden() {
+        use crate::msg::Tab as Card;
+        let mut app = app();
+        let (cpu, gpu, ram) = (Part::Machine(Card::Cpu), Part::Machine(Card::Gpu), Part::Machine(Card::Ram));
+        app.sample.gpu = Some(5);
+        assert_eq!(app.bar_parts("may_tinh"), [(cpu, true), (gpu, false), (ram, false)]);
+        let id = intern("may_tinh");
+        let fx = run(&mut app, Do::Part(id, ram));
+        let list = |v: &[&str]| Value::List(v.iter().map(|s| s.to_string()).collect());
+        assert_eq!(fx, [Effect::EditConfig(Edit::Put("may_tinh".into(), "hien".into(), list(&["cpu", "ram"])))]);
+        run(&mut app, Do::Part(id, cpu));
+        assert_eq!(app.bar_parts("may_tinh"), [(cpu, false), (gpu, false), (ram, true)]);
+        assert_eq!(run(&mut app, Do::Part(id, ram)), [], "phần cuối cùng thì giữ lại");
+
+        // Máy không có GPU rời mà cấu hình chỉ chọn GPU: vẫn có gì đó để hiện.
+        app.config.may_tinh.hien = vec!["gpu".into()];
+        app.sample.gpu = None;
+        assert_eq!(app.bar_parts("may_tinh"), [(cpu, true), (ram, false)]);
+    }
+
+    #[test]
+    fn widgets_are_found_by_name_then_by_what_they_do() {
+        let ids = |q: &str| search(q).iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids("pin")[..2], ["pin", "pin_thiet_bi"]);
+        assert!(ids("bàn phím").contains(&"pin_thiet_bi"));
+        assert!(ids("json").contains(&"do_nghe"));
+        assert!(ids("qqqq").is_empty());
+    }
+
+    #[test]
+    fn escape_clears_the_search_before_closing() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Bar));
+        run(&mut app, Do::Query("lịch".into()));
+        run(&mut app, Do::Pick(Some(intern("github"))));
+        run(&mut app, Do::Escape);
+        assert_eq!(app.settings.as_ref().unwrap().query, "");
+        run(&mut app, Do::Escape);
+        assert_eq!(app.settings.as_ref().unwrap().picked, None);
+        run(&mut app, Do::Escape);
+        assert!(app.settings.is_none());
     }
 
     #[test]
@@ -607,6 +859,27 @@ mod tests {
         let s = app.settings.as_ref().unwrap();
         assert!(!s.hello);
         assert!(!s.tabs().contains(&Tab::Hello));
+    }
+
+    #[test]
+    fn world_clock_city_is_picked_from_the_list() {
+        let mut app = app();
+        app.config.gio_the_gioi.noi = vec!["Tokyo".into()];
+        run(&mut app, Do::Open(Tab::Clock));
+        let fx = run(&mut app, Do::Edit(Some(Slot::Zone)));
+        assert_eq!(fx, [Effect::Widget(crate::widget::Ask::Time(crate::widget::time::Ask::Zones))]);
+        // Gõ tên nước cũng ra, và ghi tên thật của thành phố.
+        let fx = run(&mut app, Do::Typed("đức".into()));
+        let list = |items: &[&str]| Value::List(items.iter().map(|s| s.to_string()).collect());
+        assert_eq!(fx, [Effect::EditConfig(Edit::Put("gio_the_gioi".into(), "noi".into(), list(&["Tokyo", "Berlin"])))]);
+        assert_eq!(app.settings.as_ref().unwrap().editing, None);
+
+        // Gõ thứ không có, hay chưa gõ gì, thì ô vẫn mở và không thêm gì.
+        for text in ["qqqq", ""] {
+            run(&mut app, Do::Edit(Some(Slot::Zone)));
+            assert_eq!(run(&mut app, Do::Typed(text.into())), []);
+            assert_eq!(app.settings.as_ref().unwrap().editing, Some(Slot::Zone));
+        }
     }
 
     #[test]

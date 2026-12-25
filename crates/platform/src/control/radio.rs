@@ -3,6 +3,7 @@ use crate::{status::wifi_bars, worker::{self, Worker}};
 use pilune_core::{
     data::{BtDevice, DeviceKind, Headset, Radios, Wifi, WifiNet},
     msg::{ControlPage, Emit, Event, Set, Sys},
+    widget::{Data as WidgetData, machine::{DeviceBattery, Data}},
 };
 use std::{
     collections::HashSet,
@@ -621,6 +622,8 @@ const MAJOR: &str = "System.Devices.Aep.Bluetooth.Cod.Major";
 const MINOR: &str = "System.Devices.Aep.Bluetooth.Cod.Minor";
 const APPEARANCE: &str = "System.Devices.Aep.Bluetooth.Le.Appearance";
 const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+/// Các nút PnP của thiết bị Bluetooth. Windows chỉ ghi mức pin của tai nghe vào đây, không ghi vào `AssociationEndpoint`.
+const PNP_NODES: &str = r#"System.Devices.DeviceInstanceId:~<"BTHENUM\" OR System.Devices.DeviceInstanceId:~<"BTHLE""#;
 fn prop(info: &Info, key: &str) -> Option<IPropertyValue> {
     info.Properties().ok()?.Lookup(&HSTRING::from(key)).ok()?.cast().ok()
 }
@@ -682,7 +685,7 @@ fn start_bt_watchers(tx: &Arc<Sender<Job>>, seq: u64) -> Vec<DeviceWatcher> {
         if let Ok(w) = watch_devices(query, DeviceInformationKind::AssociationEndpoint, tx, seq) { watchers.push(w); }
     }
     // Một số trình điều khiển chỉ công bố pin trên nút PnP cùng container.
-    let pnp = HSTRING::from(r#"System.Devices.EnumeratorName:="BTHENUM" OR System.Devices.EnumeratorName:="BTHLE" OR System.Devices.EnumeratorName:="BTHLEDEVICE""#);
+    let pnp = HSTRING::from(PNP_NODES);
     if let Ok(w) = watch_devices(pnp, DeviceInformationKind::Device, tx, seq) { watchers.push(w); }
     watchers
 }
@@ -750,42 +753,6 @@ fn build_bluetooth(list: &[Info], which: ControlPage) -> Vec<BtDevice> {
     }
     out.sort_by(|a, b| (!a.connected).cmp(&!b.connected).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
     out
-}
-
-/// Đọc một lần danh sách thiết bị Bluetooth đang kết nối có báo pin (dùng cho tiện ích `pin_thiet_bi`).
-pub(crate) fn read_bt_batteries() -> Vec<BtDevice> {
-    let _rt = Runtime::init();
-    let mut infos = Vec::new();
-    let mut collect = |query: HSTRING, kind: DeviceInformationKind| {
-        let keys: windows::Foundation::Collections::IIterable<HSTRING> = if kind == DeviceInformationKind::Device {
-            vec!["System.Devices.ContainerId", BATTERY]
-        } else {
-            vec![CONNECTED, CONTAINER, MAJOR, MINOR, APPEARANCE, BATTERY]
-        }
-        .into_iter()
-        .map(HSTRING::from)
-        .collect::<Vec<_>>()
-        .into();
-        if let Ok(found) =
-            Info::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&query, &keys, kind).and_then(|op| op.join())
-        {
-            infos.extend(found);
-        }
-    };
-    for query in [
-        BluetoothDevice::GetDeviceSelectorFromPairingState(true),
-        BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        collect(query, DeviceInformationKind::AssociationEndpoint);
-    }
-    let pnp = HSTRING::from(
-        r#"System.Devices.EnumeratorName:="BTHENUM" OR System.Devices.EnumeratorName:="BTHLE" OR System.Devices.EnumeratorName:="BTHLEDEVICE""#,
-    );
-    collect(pnp, DeviceInformationKind::Device);
-    build_bluetooth(&infos, ControlPage::Main).into_iter().filter(|d| d.battery.is_some()).collect()
 }
 
 fn try_endpoints<T>(items: impl IntoIterator<Item = T>, mut run: impl FnMut(T) -> bool) -> bool {
@@ -871,7 +838,8 @@ enum HeadsetJob {
     Stop,
 }
 
-/// Theo dõi liên tục thiết bị Bluetooth âm thanh bằng `DeviceWatcher`. Máy không có Bluetooth thì thoát ngay.
+/// Theo dõi liên tục thiết bị Bluetooth bằng `DeviceWatcher`: báo tai nghe vừa nối cho pill, và danh sách thiết bị đang nối
+/// kèm mức pin cho tiện ích `pin_thiet_bi`. Máy không có Bluetooth thì thoát ngay.
 struct HeadsetWatcher {
     tx: Option<Sender<HeadsetJob>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -956,8 +924,9 @@ fn watch_headset_devices(
 
 fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: Emit) {
     let Some(_rt) = Runtime::init() else { return };
+    let report = |list: Vec<DeviceBattery>| emit(Event::Widget(WidgetData::Machine(Data::BtBatteries(list))));
     if states(&radios()).bluetooth.is_none() {
-        return;
+        return report(Vec::new());
     }
     let tx_shared = Arc::new(tx);
     let mut watchers = Vec::new();
@@ -972,9 +941,7 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
             watchers.push(w);
         }
     }
-    let pnp = HSTRING::from(
-        r#"System.Devices.EnumeratorName:="BTHENUM" OR System.Devices.EnumeratorName:="BTHLE" OR System.Devices.EnumeratorName:="BTHLEDEVICE""#,
-    );
+    let pnp = HSTRING::from(PNP_NODES);
     if let Ok(w) = watch_headset_devices(pnp, DeviceInformationKind::Device, &tx_shared) {
         watchers.push(w);
     }
@@ -984,6 +951,7 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
 
     let mut devices: Vec<Info> = Vec::new();
     let mut tracker = HeadsetTracker::default();
+    let mut reported = None;
     let mut pending = watchers.len();
     let mut dirty = false;
     let mut flush_at: Option<Instant> = None;
@@ -1050,6 +1018,9 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
             for h in tracker.observe(&list) {
                 emit(Event::Headset(h));
             }
+            let on = list.into_iter().filter(|d| d.connected);
+            let on = on.map(|d| DeviceBattery { name: d.name, kind: d.kind, percent: d.battery, charging: false }).collect();
+            emit_if_changed(&mut reported, on, report);
         }
     }
 
@@ -1063,6 +1034,32 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Windows từ chối câu lọc sai mà mã thì chỉ thấy "không có thiết bị nào", nên phải hỏi Windows thật.
+    #[test]
+    fn windows_accepts_the_device_query() {
+        let _rt = Runtime::init();
+        let keys: windows::Foundation::Collections::IIterable<HSTRING> = vec![HSTRING::from("System.Devices.DeviceInstanceId")].into();
+        let kind = DeviceInformationKind::Device;
+        let found = Info::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&HSTRING::from(PNP_NODES), &keys, kind)
+            .and_then(|op| op.join())
+            .expect("câu lọc phải hợp lệ");
+        for i in found {
+            let id = i.Id().unwrap().to_string_lossy();
+            assert!(id.starts_with("BTHENUM\\") || id.starts_with("BTHLE"), "nút ngoài Bluetooth");
+        }
+    }
+    #[test]
+    fn connected_devices_are_reported_right_after_start() {
+        let (tx, rx) = mpsc::channel();
+        let _watcher = HeadsetWatcher::start(Arc::new(move |e| {
+            if let Event::Widget(WidgetData::Machine(Data::BtBatteries(list))) = e {
+                let _ = tx.send(list);
+            }
+        }));
+        let list = rx.recv_timeout(Duration::from_secs(10)).expect("phải báo danh sách, kể cả khi trống");
+        println!("đang nối {}, báo pin {}", list.len(), list.iter().filter(|d| d.percent.is_some()).count());
+        assert!(list.iter().all(|d| d.percent.is_none_or(|p| p <= 100)));
+    }
     #[test]
     fn bars_from_quality() {
         assert_eq!([0, 24, 25, 50, 75, 100].map(wifi_bars), [1, 1, 2, 3, 4, 4]);
