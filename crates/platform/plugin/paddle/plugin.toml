@@ -1,0 +1,77 @@
+ten = "Paddle"
+mo_ta = "Giao dịch và phần nhận về"
+nhom = "Bán hàng"
+icon = "i-paddle"
+nhip = 600
+huong_dan = "https://vendors.paddle.com/authentication-v2"
+
+[[o]]
+khoa = "khoa"
+ten = "API key, chỉ cần quyền đọc Transactions"
+goi_y = "pdl_live_apikey_…"
+bi_mat = true
+
+[[hoi]]
+ten = "gd"
+url = "https://api.paddle.com/transactions?status=completed&per_page=200&billed_at%5BGTE%5D={nay|lui:31|iso}"
+dau = { Authorization = "Bearer {o.khoa}" }
+mang = "data"
+con = "{trang.meta.pagination.has_more}"
+them = "&after={trang.data[-1].id}"
+
+[thanh]
+manh = [
+  { so = "{gd.data|theo_ngay:billed_at:details.payout_totals.grand_total:1|cong|xu:=gd.data[0].details.payout_totals.currency_code}" },
+  { mo = "{gd.data|theo_ngay:billed_at::1|cong|so} giao dịch" },
+  { duong = "gd.data|theo_ngay:billed_at:details.payout_totals.grand_total:14", mau = "nhan" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-paddle"
+gia_tri = "{gd.data|theo_ngay:billed_at:details.payout_totals.grand_total:1|cong|xu:=gd.data[0].details.payout_totals.currency_code}"
+don_vi = "hôm nay"
+ghi_chu = "{gd.data|theo_ngay:billed_at::1|cong|so} giao dịch"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{gd.data|theo_ngay:billed_at:details.payout_totals.grand_total:7|cong|xu:=gd.data[0].details.payout_totals.currency_code}", nhan = "7 ngày", ghi_chu = "{gd.data|theo_ngay:billed_at::7|cong|so} giao dịch" },
+  { gia_tri = "{gd.data|theo_ngay:billed_at:details.payout_totals.grand_total:30|cong|xu:=gd.data[0].details.payout_totals.currency_code}", nhan = "30 ngày", ghi_chu = "{gd.data|theo_ngay:billed_at::30|cong|so} giao dịch" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "gd.data|theo_ngay:billed_at:details.payout_totals.grand_total:30"
+cot = true
+nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "30 ngày qua"
+
+[[the]]
+loai = "dong"
+muc = [
+  { tieu_de = "Doanh thu", gia_tri = "{gd.data|theo_ngay:billed_at:details.payout_totals.grand_total:30|cong|xu:=gd.data[0].details.payout_totals.currency_code}" },
+  { tieu_de = "Thuế", gia_tri = "{gd.data|theo_ngay:billed_at:details.payout_totals.tax:30|cong|nhan_voi:-1|xu:=gd.data[0].details.payout_totals.currency_code}" },
+  { tieu_de = "Phí Paddle", gia_tri = "{gd.data|theo_ngay:billed_at:details.payout_totals.fee:30|cong|nhan_voi:-1|xu:=gd.data[0].details.payout_totals.currency_code}" },
+  { tieu_de = "Nhận về", gia_tri = "{gd.data|theo_ngay:billed_at:details.payout_totals.earnings:30|cong|xu:=gd.data[0].details.payout_totals.currency_code}" },
+]
+
+[[the]]
+loai = "ten_phan"
+ten = "Mới nhất"
+neu = "{gd.data|dem|doi:0=,*=1}"
+
+[[the]]
+loai = "dong"
+lap = "gd.data"
+toi_da = 4
+tieu_de = "{details.line_items[0].product.name|hoac:Giao dịch|cat:40}"
+phu = "{billed_at|luc}"
+gia_tri = "{details.totals.grand_total|xu:=muc.currency_code}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Paddle", url = "https://vendors.paddle.com", chinh = true }]

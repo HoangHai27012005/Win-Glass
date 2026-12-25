@@ -1,0 +1,44 @@
+ten = "DeepSeek"
+mo_ta = "Số dư API còn lại"
+nhom = "Viết code"
+icon = "i-deepseek"
+nhip = 900
+huong_dan = "https://platform.deepseek.com/api_keys"
+
+[[o]]
+khoa = "khoa"
+ten = "API key"
+goi_y = "sk-…"
+bi_mat = true
+
+[[hoi]]
+ten = "du"
+url = "https://api.deepseek.com/user/balance"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[thanh]
+manh = [
+  { so = "{du.balance_infos[0].total_balance|tien:=du.balance_infos[0].currency}" },
+  { chu = "hết tiền", mau = "xau", neu = "{du.is_available|doi:true=,false=1}" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-deepseek"
+gia_tri = "{du.balance_infos[0].total_balance|tien:=du.balance_infos[0].currency}"
+don_vi = "còn lại"
+ghi_chu = "{du.is_available|doi:true=Đang dùng được,false=Không đủ để gọi API}"
+
+[[the]]
+loai = "dong"
+muc = [
+  { tieu_de = "Đã nạp", gia_tri = "{du.balance_infos[0].topped_up_balance|tien:=du.balance_infos[0].currency}" },
+  { tieu_de = "Được tặng", gia_tri = "{du.balance_infos[0].granted_balance|tien:=du.balance_infos[0].currency}" },
+]
+
+[[the]]
+loai = "nut"
+muc = [
+  { ten = "Nạp thêm", url = "https://platform.deepseek.com/top_up", chinh = true },
+  { ten = "Xem mức dùng", url = "https://platform.deepseek.com/usage" },
+]

@@ -1,0 +1,62 @@
+ten = "Tiền số"
+mo_ta = "Giá, biến động 24 giờ và đường 7 ngày từ CoinGecko"
+nhom = "Trên mạng"
+icon = "k-coin-multiple"
+nhip = 300
+
+[[o]]
+khoa = "ma"
+ten = "Các đồng"
+goi_y = "bitcoin,ethereum,solana"
+mac_dinh = "bitcoin,ethereum,solana"
+
+[[hoi]]
+ten = "gia"
+url = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids={o.ma}&sparkline=true&price_change_percentage=24h"
+
+[thanh]
+manh = [
+  { so = "{gia[0].current_price|tien:USD}" },
+  { chu = "{gia[0].price_change_percentage_24h|phan_tram:+}", mau = "{gia[0].price_change_percentage_24h|dau}" },
+]
+
+[[the]]
+loai = "so_lon"
+gia_tri = "{gia[0].current_price|tien:USD}"
+don_vi = "{gia[0].symbol|hoa}"
+ghi_chu = "{gia[0].name} · 24h {gia[0].price_change_percentage_24h|phan_tram:+}"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{gia[0].high_24h|tien:USD}", nhan = "Cao 24h" },
+  { gia_tri = "{gia[0].low_24h|tien:USD}", nhan = "Thấp 24h" },
+  { gia_tri = "{gia[0].market_cap|gon}", nhan = "Vốn hoá" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "gia[0].sparkline_in_7d.price"
+cot = false
+nhan = ["7 ngày", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "Thị trường"
+
+[[the]]
+loai = "dong"
+lap = "gia"
+toi_da = 6
+tieu_de = "{name}"
+phu = "{symbol|hoa} · {price_change_percentage_24h|phan_tram:+}"
+gia_tri = "{current_price|tien:USD}"
+mau = "{price_change_percentage_24h|dau}"
+duong = "sparkline_in_7d.price"
+bam = "https://www.coingecko.com/en/coins/{id}"
+
+[[the]]
+loai = "nut"
+muc = [
+  { ten = "Mở CoinGecko", url = "https://www.coingecko.com", chinh = true },
+]

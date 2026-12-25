@@ -7,7 +7,7 @@ const G='<style>.bar .isl[data-card=walls],.bar .isl[data-card=weather],.bar .is
 +'.ba{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.ba button{height:69px;border-radius:17px;background:var(--tile);text-align:center;font-size:13px;font-weight:600;color:var(--g)}.ba b{display:block;font-size:20px;font-weight:650;color:#fff}'
 +'.nhap{display:flex;align-items:center;gap:10px;height:44px;border-radius:14px;background:var(--tile);padding:0 14px;margin-top:10px;font-size:14px;color:var(--g)}.nhap .m{font-size:16px}'
 +'.vc{display:flex;align-items:center;gap:12px;height:44px;border-radius:14px;padding:0 8px 0 12px;font-size:14px;font-weight:600}.vc:hover,.vc.re{background:var(--tile)}.vc i.o{width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 2px rgba(255,255,255,.45);display:grid;place-items:center;flex:none}.vc.xong{color:var(--g);font-weight:500;text-decoration:line-through}.vc.xong i.o{background:var(--ac);box-shadow:none;color:#000}.vc.xong i.o .m{font-size:13px}.vc .x{margin-left:auto;width:28px;height:28px;display:grid;place-items:center;color:var(--g)}.vc .x .m{font-size:14px}'
-+'.card.cs{width:300px;padding:13px 9px 9px}.card.cs h3{margin:0 8px 8px}.card.cs .op{height:40px}.card.cs .op .x{margin-left:auto;margin-right:-4px;width:28px;height:28px;border-radius:9px;display:grid;place-items:center;color:var(--g)}.card.cs .op .x .m{font-size:14px}.card.cs .op.on{background:var(--tile)}'
++'.xt{display:flex;padding:5px 6px 6px}.xc{width:234px;box-sizing:border-box;padding:5px 7px 7px;display:grid;gap:5px}.xd{display:flex;align-items:center;gap:8px;height:28px;padding-left:3px;font-size:13px;font-weight:600}.xd .el{flex:1}.xd .x{width:28px;height:28px;display:grid;place-items:center;color:var(--g)}.xd .x .m{font-size:12px}.xh{height:136px;border-radius:12px;background:#111;display:grid;place-items:center}'
 +'</style>';
 document.head.insertAdjacentHTML('beforeend',G);
 const bk=(t,r='')=>`<div class="bk"><button aria-label="Quay lại">${f('chevron-left')}</button><b>${t}</b>${r?`<span class="r">${r}</span>`:''}</div>`;
@@ -42,13 +42,13 @@ const S={
 const the=(html,x)=>{const e=document.createElement('div');e.className='sf pop';e.id='d1the';e.style.cssText=`left:${x}px;top:52px;--rad:22px`;e.innerHTML=html;lay.append(e)};
 const mn=(L,x)=>{const e=document.createElement('div');e.className='mnu own';e.id='d1the';e.style.cssText=`left:${x}px;top:52px`;e.innerHTML=L.map(a=>a?`<button>${f(a[1])}${a[0]}</button>`:'<hr>').join('');lay.append(e)};
 const C1={
-  cuaso:()=>the(`<div class="card cs"><h3>Visual Studio Code</h3>${[['login.tsx, du-an-web',1],['session.ts, api-server',0]].map(a=>`<button class="op ${a[1]?'on':''}"><span class="el">${a[0]}</span><span class="x">${f('dismiss')}</span></button>`).join('')}</div>`,1100),
+  cuaso:()=>the(`<div class="xt">${[['login.tsx, du-an-web',1],['session.ts, api-server',0]].map(a=>`<div class="xc"><div class="xd"><i class="c i-app-vscode" style="width:16px;height:16px"></i><span class="el" style="color:${a[1]?'#fff':'var(--g)'}">${a[0]}</span><span class="x">${f('dismiss')}</span></div><div class="xh"><i class="c i-app-vscode" style="width:58px;height:58px"></i></div></div>`).join('')}</div>`,1100),
   menuapp:()=>mn([['Cửa sổ mới','add'],['Bỏ ghim khỏi thanh','pin-off'],0,['Đóng tất cả cửa sổ','dismiss']],1100),
-  menupill:()=>mn([['Mở file cấu hình','document'],['Hiện taskbar Windows','desktop'],['Chạy cùng Windows','checkmark'],0,['Thoát Pilune','power']],860),
+  menupill:()=>mn([['Cài đặt Pilune','settings'],['Hiện taskbar Windows','desktop'],['Chạy cùng Windows','checkmark'],0,['Thoát Pilune','power']],860),
 };
 /* Nhóm: thanh (chụp dải 60 px), pill, bang, the */
 const ten={thanh:['clock','music'],pill:['clock','music','agent','code','vol','done','timer','msg',...Object.keys(S)],bang:Object.keys(P),the:['ai','pc/cpu','pc/gpu','pc/ram','pc/clean','tray',...Object.keys(C1)]};
-window.D1={ten,mo:(nhom,t,dang='float')=>{lay.querySelectorAll('#d1the').forEach(e=>e.remove());
+window.D1={ten,nhac,mo:(nhom,t,dang='float')=>{lay.querySelectorAll('#d1the').forEach(e=>e.remove());
   if(nhom=='bang'){V.home=P[t];go({state:'music',card:null,shape:dang});go({state:'home'});return'#pill'}
   if(C1[t]){go({state:'music',card:null,shape:dang});C1[t]();return'#d1the'}
   if(nhom=='the'){const[c,v]=t.split('/');go({state:'music',card:null,shape:dang});go({card:c,view:v||null});return'.pop'}

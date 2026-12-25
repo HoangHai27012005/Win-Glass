@@ -1,0 +1,6067 @@
+//! Cửa sổ `Windows.UI.Composition`, điều phối khung chuyển động lò xo, chuột, phím và IME.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::mem::{ManuallyDrop, size_of};
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
+
+use pilune_core::color::{Color, WHITE};
+use pilune_core::msg::Nav;
+use windows::Foundation::Numerics::{Vector2, Vector3};
+use windows::System::DispatcherQueueController;
+use windows::UI::Color as UiColor;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{
+    CompositionBitmapInterpolationMode, CompositionBorderMode, CompositionBrush,
+    CompositionDrawingSurface, CompositionGeometricClip, CompositionMappingMode,
+    CompositionNineGridBrush, CompositionRoundedRectangleGeometry, CompositionStretch,
+    CompositionSurfaceBrush, Compositor, ContainerVisual, DropShadow, ShapeVisual, SpriteVisual,
+    Visual,
+};
+use windows::Win32::Foundation::{
+    DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
+    DV_E_FORMATETC, E_NOTIMPL, GlobalFree, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT,
+    OLE_E_ADVISENOTSUPPORTED, POINT, POINTL, RECT, S_OK, WPARAM,
+};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Gdi::{
+    CreateRectRgn, DeleteObject, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
+};
+use windows::Win32::System::Com::{
+    DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl,
+    IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Ole::{
+    CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
+    DoDragDrop, IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl, OleInitialize,
+    RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+};
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::UI::Shell::{
+    BHID_DataObject, DROPFILES, DragQueryFileW, HDROP, IShellItem, SHCreateItemFromParsingName,
+    SHCreateStdEnumFmtEtc,
+};
+use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::System::WinRT::{
+    CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
+    RO_INIT_SINGLETHREADED, RoInitialize,
+};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
+    DwmSetWindowAttribute,
+};
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::Input::Ime::{
+    CFS_POINT, COMPOSITIONFORM, GCS_COMPSTR, GCS_RESULTSTR, ImmGetCompositionStringW,
+    ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
+    GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+    GetWindowRect, HTCAPTION, HTCLIENT, IsIconic, SW_MINIMIZE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
+    IsWindow, KillTimer, LoadCursorW, LoadIconW, SendMessageW, MA_NOACTIVATE, MSG, PostMessageW, RegisterClassExW,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    HTTRANSPARENT, WM_ERASEBKGND, WM_IME_COMPOSITION, WM_NCHITTEST, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
+};
+use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, Ref, h, implement, w};
+
+use crate::hit::{self, Dir, HitTree};
+use crate::layer::{self, LAYER_PAD_PX, LayerSet, start_scalar_fade, to_ui_color};
+use crate::layout::{Laid, RectF, layout};
+use crate::node::{Follow, Align, Fill, Gesture, INK, Key, Kind, Live, Motion, Node, TextStyle};
+use crate::paint::{Ink, draw_layer_to_target, draw_pic_cover, draw_rrect_mask, draw_text_in, solid_brush};
+use crate::painter::WarpPainter;
+use crate::spring::{Spring, TrackedSpring, TrackedSpring2};
+use crate::thumbs::{self, Thumbs};
+
+const HOST_CLASS: PCWSTR = w!("PiluneUiWin");
+const LISTENER_CLASS: PCWSTR = w!("PiluneUiDisplayListener");
+const TRIM_CLASS: PCWSTR = w!("PiluneUiTrimHost");
+const WM_APP_DISPLAY_CHANGE: u32 = WM_APP + 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Thứ đang kéo được thả lên một cửa sổ khác của Pilune: `wparam` là giá trị `carry`, `lparam` là toạ độ màn hình.
+const WM_APP_DROP: u32 = WM_APP + 2;
+/// Hỏi một cửa sổ khác của Pilune có khung nào ở toạ độ màn hình `lparam` không.
+const WM_APP_COVERS: u32 = WM_APP + 3;
+
+type DropHook = Rc<dyn Fn(FileDrop)>;
+
+thread_local! {
+    /// Các cửa sổ `Win` đang sống trên luồng này, để thả qua lại giữa thẻ và thanh.
+    static HOSTS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+    static DROP_HOOKS: RefCell<HashMap<isize, DropHook>> = RefCell::new(HashMap::new());
+}
+
+const TIMER_SETTLE: usize = 1;
+const TIMER_TIP: usize = 2;
+const TIMER_HIDDEN_DISCARD: usize = 3;
+const TIMER_THUMBS: usize = 4;
+const TIMER_TRIM: usize = 10;
+
+const TRIM_DELAY_MS: u32 = 15_000;
+const TIP_DELAY_MS: u32 = 400;
+/// Dải trên cùng của cửa sổ thường, dùng để kéo đi.
+const GRIP_H: f32 = 52.0;
+const CARRY_THRESHOLD_PX: f32 = 6.0;
+/// Dán cả một file vào ô tìm thì chỉ lấy phần đầu.
+const PASTE_MAX: usize = 16_000;
+/// Con được cuộn tới cách mép khung từng này.
+const REVEAL_MARGIN: f32 = 8.0;
+
+static DPI_INIT: Once = Once::new();
+static REGISTER_CLASSES: Once = Once::new();
+
+thread_local! {
+    static DISPATCHER: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
+    static OLE_READY: Cell<bool> = const { Cell::new(false) };
+}
+
+fn ensure_ole() -> windows::core::Result<()> {
+    OLE_READY.with(|ready| {
+        if ready.get() {
+            return Ok(());
+        }
+        // SAFETY: Khởi tạo OLE trên luồng STA hiện tại cho `RegisterDragDrop` và `DoDragDrop`.
+        unsafe { OleInitialize(None)? };
+        ready.set(true);
+        Ok(())
+    })
+}
+
+fn ensure_dpi_aware() {
+    DPI_INIT.call_once(|| {
+        // SAFETY: Bật nhận biết DPI từng màn hình V2 cho tiến trình một lần.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    });
+}
+
+fn ensure_dispatcher() -> windows::core::Result<()> {
+    ensure_dpi_aware();
+    DISPATCHER.with(|slot| {
+        if slot.borrow().is_some() {
+            return Ok(());
+        }
+        // SAFETY: Khởi tạo WinRT/COM STA trên luồng giao diện hiện tại.
+        unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+        }
+        let _ = ensure_ole();
+        let options = DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        };
+        // SAFETY: options.dwSize khớp DispatcherQueueOptions và luồng chưa có DispatcherQueueController.
+        let controller = unsafe { CreateDispatcherQueueController(options)? };
+        *slot.borrow_mut() = Some(controller);
+        Ok(())
+    })
+}
+
+fn ensure_window_classes() -> windows::core::Result<HINSTANCE> {
+    // SAFETY: GetModuleHandleW(None) trả module của tiến trình hiện tại.
+    let hmodule = unsafe { GetModuleHandleW(None)? };
+    let hinstance: HINSTANCE = hmodule.into();
+
+    REGISTER_CLASSES.call_once(|| {
+        // SAFETY: Tải con trỏ mũi tên mặc định của hệ thống.
+        let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
+        // SAFETY: Số 1 là tên của icon trong file chạy. File không có icon thì hàm báo lỗi và dùng icon trống.
+        let icon = unsafe { LoadIconW(Some(hinstance), PCWSTR(1 as _)).unwrap_or_default() };
+
+        let host_wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(win_wnd_proc),
+            hInstance: hinstance,
+            hIcon: icon,
+            hCursor: cursor,
+            hbrBackground: HBRUSH::default(),
+            lpszClassName: HOST_CLASS,
+            ..Default::default()
+        };
+        // SAFETY: host_wc có cbSize khớp kích thước struct và lpszClassName là chuỗi tĩnh hợp lệ.
+        unsafe {
+            RegisterClassExW(&host_wc);
+        }
+
+        let listener_wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(listener_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: LISTENER_CLASS,
+            ..Default::default()
+        };
+        // SAFETY: listener_wc hợp lệ.
+        unsafe {
+            RegisterClassExW(&listener_wc);
+        }
+
+        let trim_wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(trim_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: TRIM_CLASS,
+            ..Default::default()
+        };
+        // SAFETY: trim_wc hợp lệ.
+        unsafe {
+            RegisterClassExW(&trim_wc);
+        }
+    });
+
+    Ok(hinstance)
+}
+
+/// Compositor, thiết bị vẽ D3D11 WARP và `Ink`; một cái dùng chung cho cả tiến trình.
+pub struct Ui {
+    compositor: Compositor,
+    painter: Rc<WarpPainter>,
+    ink: Rc<Ink>,
+    reduced_motion: Cell<bool>,
+    trim_hwnd: HWND,
+    trim_armed: Rc<Cell<bool>>,
+    /// Đang kéo file từ kệ ra. Chung cho mọi cửa sổ, để thả lại vào pill ở màn hình khác cũng không nhận.
+    dragging_out: Arc<AtomicBool>,
+}
+
+struct TrimState {
+    painter: Weak<WarpPainter>,
+    armed: Rc<Cell<bool>>,
+}
+
+impl Ui {
+    pub fn new() -> windows::core::Result<Rc<Self>> {
+        ensure_dispatcher()?;
+        let hinstance = ensure_window_classes()?;
+        let ink = Ink::new()?;
+        let compositor = Compositor::new()?;
+        let painter = Rc::new(WarpPainter::new(&compositor, &ink.d2d)?);
+
+        // SAFETY: Tạo cửa sổ chỉ nhận tin nhắn (`HWND_MESSAGE`) để hẹn dọn bộ nhớ một lần sau 15 giây.
+        let trim_hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                TRIM_CLASS,
+                w!(""),
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                Some(hinstance),
+                None,
+            )?
+        };
+        let trim_armed = Rc::new(Cell::new(false));
+        let state = Box::into_raw(Box::new(TrimState {
+            painter: Rc::downgrade(&painter),
+            armed: trim_armed.clone(),
+        }));
+        // SAFETY: Lưu con trỏ `TrimState` vào `GWLP_USERDATA`; giải phóng trong `WM_NCDESTROY`.
+        unsafe {
+            SetWindowLongPtrW(trim_hwnd, GWLP_USERDATA, state as isize);
+        }
+
+        Ok(Rc::new(Self {
+            compositor,
+            painter,
+            ink,
+            reduced_motion: Cell::new(false),
+            trim_hwnd,
+            trim_armed,
+            dragging_out: Arc::default(),
+        }))
+    }
+
+    pub fn ink(&self) -> &Rc<Ink> {
+        &self.ink
+    }
+
+    pub fn reduced_motion(&self, on: bool) {
+        self.reduced_motion.set(on);
+    }
+
+    pub(crate) fn compositor(&self) -> &Compositor {
+        &self.compositor
+    }
+
+    pub(crate) fn painter(&self) -> &WarpPainter {
+        &self.painter
+    }
+
+    pub(crate) fn is_reduced_motion(&self) -> bool {
+        self.reduced_motion.get()
+    }
+
+    /// Ghi nhận có mặt vẽ vừa được bỏ: hẹn dọn một lần. Đã hẹn rồi thì giữ nguyên giờ cũ, vì thanh đổi con số mỗi
+    /// giây cũng bỏ mặt vẽ, lùi hẹn theo nó thì không bao giờ tới lượt.
+    pub(crate) fn schedule_trim(&self) {
+        if self.trim_armed.replace(true) {
+            return;
+        }
+        // SAFETY: `trim_hwnd` sống suốt vòng đời của `Ui`.
+        unsafe {
+            let _ = SetTimer(Some(self.trim_hwnd), TIMER_TRIM, TRIM_DELAY_MS, None);
+        }
+    }
+}
+
+impl Drop for Ui {
+    fn drop(&mut self) {
+        // SAFETY: Hủy cửa sổ hẹn Trim khi `Ui` kết thúc.
+        unsafe {
+            if IsWindow(Some(self.trim_hwnd)).as_bool() {
+                let _ = KillTimer(Some(self.trim_hwnd), TIMER_TRIM);
+                let _ = DestroyWindow(self.trim_hwnd);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn trim_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_TIMER if wparam.0 == TIMER_TRIM => {
+            // SAFETY: Hủy timer ngay để chỉ chạy đúng một lần, không đánh thức CPU khi rảnh.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_TRIM);
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TrimState;
+                if !ptr.is_null()
+                    && let Some(painter) = (*ptr).painter.upgrade()
+                {
+                    (*ptr).armed.set(false);
+                    painter.trim(Duration::from_millis(TRIM_DELAY_MS.into()));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            // SAFETY: Thu hồi `Box<TrimState>` đúng một lần khi cửa sổ bị hủy.
+            unsafe {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrimState;
+                if !ptr.is_null() {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    drop(Box::from_raw(ptr));
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        // SAFETY: Chuyển tiếp thông điệp khác cho Windows.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+// ---- Kiểu công khai theo hợp đồng Task 3 ----
+
+/// `Small`: `0 2 10` đen 18%. `Large`: `0 22 60` đen 42%.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shadow {
+    #[default]
+    None,
+    Small,
+    Large,
+}
+
+impl Shadow {
+    /// Phần đệm (trái, trên, phải, dưới) theo DIP để bóng đổ không bị mép cửa sổ cắt mất.
+    fn margin(self) -> [f32; 4] {
+        match self {
+            Self::None => [0.0; 4],
+            Self::Small => [20.0, 14.0, 20.0, 22.0],
+            Self::Large => [64.0, 38.0, 64.0, 90.0],
+        }
+    }
+
+    fn params(self) -> Option<(f32, f32, u8)> {
+        match self {
+            Self::None => None,
+            Self::Small => Some((2.0, 10.0, 46)),  // 0 2 10 đen 18%
+            Self::Large => Some((22.0, 60.0, 107)), // 0 22 60 đen 42%
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame<A> {
+    pub id: Key,
+    pub rect: RectF,
+    /// Trên trái, trên phải, dưới phải, dưới trái.
+    pub radius: [f32; 4],
+    pub fill: Fill,
+    pub shadow: Shadow,
+    pub opacity: f32,
+    /// Lần đầu hiện thì chảy ra từ đây.
+    pub from: Option<RectF>,
+    /// Khi biến mất thì thu về đây.
+    pub into: Option<RectF>,
+    pub content: Node<A>,
+    pub enter: Option<A>,
+    pub leave: Option<A>,
+}
+
+/// Kéo thả file từ Explorer hoặc ứng dụng khác vào cửa sổ.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileDrop {
+    Enter,
+    Leave,
+    Drop(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input<A> {
+    Do(A),
+    FocusLost,
+    /// Cửa sổ thường bị đóng bằng Alt+F4 hoặc từ thanh.
+    Close,
+    Escape,
+    /// Kéo thả file từ bên ngoài vào cửa sổ đã đăng ký [`Win::accept_files`].
+    FileDrop(FileDrop),
+}
+
+// ---- Nội bộ từng khung hình trong cửa sổ ----
+
+struct FadingView {
+    set: LayerSet,
+    expires_at: Instant,
+}
+
+struct OwnedMask {
+    surface: CompositionDrawingSurface,
+    source: CompositionSurfaceBrush,
+    nine_grid: CompositionNineGridBrush,
+    key: ([i32; 4], i32),
+}
+
+impl OwnedMask {
+    fn close(self) {
+        let _ = self.nine_grid.SetSource(None::<&CompositionBrush>);
+        let _ = self.nine_grid.Close();
+        let _ = self.source.Close();
+        let _ = self.surface.Close();
+    }
+}
+
+struct BgSurface {
+    surface: CompositionDrawingSurface,
+    brush: CompositionSurfaceBrush,
+}
+
+impl BgSurface {
+    fn close(self) {
+        let _ = self.brush.Close();
+        let _ = self.surface.Close();
+    }
+}
+
+struct FrameVisual<A> {
+    id: Key,
+    frame: Frame<A>,
+    laid: Laid,
+    hit: HitTree<A>,
+    root: ContainerVisual,
+    shadow_visual: SpriteVisual,
+    shadow: DropShadow,
+    shadow_mask: Option<OwnedMask>,
+    shell_outer: ContainerVisual,
+    outer_clip: windows::UI::Composition::InsetClip,
+    shell: ContainerVisual,
+    clip_geom: CompositionRoundedRectangleGeometry,
+    _clip: CompositionGeometricClip,
+    bg_visual: SpriteVisual,
+    bg_brush: CompositionBrush,
+    bg_surface: Option<BgSurface>,
+    view: LayerSet,
+    fading_views: Vec<FadingView>,
+    pos_track: TrackedSpring2,
+    size_track: TrackedSpring2,
+    rad_track: TrackedSpring2,
+    clip_off_track: TrackedSpring2,
+    clip_size_track: TrackedSpring2,
+    press_track: TrackedSpring,
+    opacity_until: Option<Instant>,
+    exiting_until: Option<Instant>,
+}
+
+/// Tham số hình cắt bo góc cho cả bo đều `[r, r, r, r]` và notch `[0, 0, r, r]`.
+fn clip_geom_target(w_px: f32, h_px: f32, rad: [f32; 4], scale: f32) -> (Vector2, Vector2, Vector2) {
+    let r_tl = (rad[0] * scale).max(0.0);
+    let r_tr = (rad[1] * scale).max(0.0);
+    let r_br = (rad[2] * scale).max(0.0);
+    let r_bl = (rad[3] * scale).max(0.0);
+
+    let top_zero = r_tl < 0.01 && r_tr < 0.01;
+    let bot_zero = r_br < 0.01 && r_bl < 0.01;
+
+    if top_zero && !bot_zero {
+        let r = r_br.max(r_bl).min(w_px * 0.5).min(h_px);
+        (
+            Vector2 { x: 0.0, y: -r },
+            Vector2 { x: w_px, y: h_px + r },
+            Vector2 { x: r, y: r },
+        )
+    } else if bot_zero && !top_zero {
+        let r = r_tl.max(r_tr).min(w_px * 0.5).min(h_px);
+        (
+            Vector2::zero(),
+            Vector2 { x: w_px, y: h_px + r },
+            Vector2 { x: r, y: r },
+        )
+    } else {
+        let r = r_tl
+            .max(r_tr)
+            .max(r_br)
+            .max(r_bl)
+            .min(w_px * 0.5)
+            .min(h_px * 0.5);
+        (
+            Vector2::zero(),
+            Vector2 { x: w_px, y: h_px },
+            Vector2 { x: r, y: r },
+        )
+    }
+}
+
+fn attach_top_center_expr(
+    comp: &Compositor,
+    shell_outer: &ContainerVisual,
+    view_root: &ContainerVisual,
+    view_w_px: f32,
+) -> windows::core::Result<()> {
+    let expr = comp.CreateExpressionAnimationWithExpression(h!(
+        "Vector3((outer.Size.X - vw) * 0.5, 0.0, 0.0)"
+    ))?;
+    expr.SetReferenceParameter(h!("outer"), shell_outer)?;
+    expr.SetScalarParameter(h!("vw"), view_w_px)?;
+    view_root.StartAnimation(h!("Offset"), &expr)?;
+    Ok(())
+}
+
+fn build_fill_brush(
+    ui: &Ui,
+    fill: &Fill,
+    scale: f32,
+) -> windows::core::Result<(CompositionBrush, Option<BgSurface>)> {
+    let comp = ui.compositor();
+    match fill {
+        Fill::Color(c) => Ok((comp.CreateColorBrushWithColor(to_ui_color(*c))?.cast()?, None)),
+        Fill::Down(stops) => {
+            if stops.is_empty() {
+                return Ok((
+                    comp.CreateColorBrushWithColor(UiColor { A: 0, R: 0, G: 0, B: 0 })?
+                        .cast()?,
+                    None,
+                ));
+            }
+            if stops.len() == 1 || (stops.last().unwrap().0 - stops[0].0).abs() < 1e-4 {
+                return Ok((
+                    comp.CreateColorBrushWithColor(to_ui_color(stops.last().unwrap().1))?
+                        .cast()?,
+                    None,
+                ));
+            }
+            let y0 = stops[0].0;
+            let span = stops.last().unwrap().0 - y0;
+            let brush = comp.CreateLinearGradientBrush()?;
+            brush.SetMappingMode(CompositionMappingMode::Absolute)?;
+            brush.SetStartPoint(Vector2 { x: 0.0, y: y0 * scale })?;
+            brush.SetEndPoint(Vector2 {
+                x: 0.0,
+                y: (y0 + span) * scale,
+            })?;
+            let list = brush.ColorStops()?;
+            for &(y, c) in stops {
+                let off = ((y - y0) / span).clamp(0.0, 1.0);
+                let stop = comp.CreateColorGradientStopWithOffsetAndColor(off, to_ui_color(c))?;
+                list.Append(&stop)?;
+            }
+            Ok((brush.cast()?, None))
+        }
+        Fill::Fade(stops) => {
+            if stops.is_empty() {
+                return Ok((
+                    comp.CreateColorBrushWithColor(UiColor { A: 0, R: 0, G: 0, B: 0 })?
+                        .cast()?,
+                    None,
+                ));
+            }
+            let brush = comp.CreateLinearGradientBrush()?;
+            brush.SetMappingMode(CompositionMappingMode::Relative)?;
+            brush.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
+            brush.SetEndPoint(Vector2 { x: 0.0, y: 1.0 })?;
+            let list = brush.ColorStops()?;
+            for &(t, c) in stops {
+                let stop =
+                    comp.CreateColorGradientStopWithOffsetAndColor(t.clamp(0.0, 1.0), to_ui_color(c))?;
+                list.Append(&stop)?;
+            }
+            Ok((brush.cast()?, None))
+        }
+        Fill::Pic(pic) => {
+            let pw = pic.0.w.max(1) as f32;
+            let ph = pic.0.h.max(1) as f32;
+            let (surface, _, _) = ui.painter().paint_surface(pw, ph, 0, 1.0, &|rt| {
+                draw_pic_cover(rt, pic, RectF { x: 0.0, y: 0.0, w: pw, h: ph }, 1.0);
+            })?;
+            let sb = comp.CreateSurfaceBrushWithSurface(&surface)?;
+            sb.SetStretch(CompositionStretch::UniformToFill)?;
+            sb.SetHorizontalAlignmentRatio(0.5)?;
+            sb.SetVerticalAlignmentRatio(0.0)?;
+            sb.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
+            let cast_brush: CompositionBrush = sb.cast()?;
+            Ok((cast_brush, Some(BgSurface { surface, brush: sb })))
+        }
+    }
+}
+
+fn build_shadow_mask(
+    ui: &Ui,
+    rad: [f32; 4],
+    scale: f32,
+) -> windows::core::Result<OwnedMask> {
+    let key = (
+        [
+            (rad[0] * 10.0).round() as i32,
+            (rad[1] * 10.0).round() as i32,
+            (rad[2] * 10.0).round() as i32,
+            (rad[3] * 10.0).round() as i32,
+        ],
+        (scale * 100.0).round() as i32,
+    );
+    // Dùng mặt nạ 9 lưới cỡ `(2r+2)×(2r+2)` thay vì toàn khung để tiết kiệm ~50 lần bộ nhớ
+    // và giữ nguyên bán kính góc khi khung co giãn.
+    let left = (rad[0].max(rad[3]) * scale).ceil().max(0.0);
+    let right = (rad[1].max(rad[2]) * scale).ceil().max(0.0);
+    let top = (rad[0].max(rad[1]) * scale).ceil().max(0.0);
+    let bottom = (rad[2].max(rad[3]) * scale).ceil().max(0.0);
+    let pw = (left + right + 2.0).max(4.0);
+    let ph = (top + bottom + 2.0).max(4.0);
+    let lw = pw / scale;
+    let lh = ph / scale;
+
+    let ink = ui.ink();
+    let (surface, _, _) = ui.painter().paint_surface(lw, lh, 0, scale, &|rt| {
+        draw_rrect_mask(ink, rt, lw, lh, rad);
+    })?;
+    let comp = ui.compositor();
+    let source = comp.CreateSurfaceBrushWithSurface(&surface)?;
+    source.SetStretch(CompositionStretch::Fill)?;
+    let nine_grid = comp.CreateNineGridBrush()?;
+    nine_grid.SetSource(&source)?;
+    nine_grid.SetInsetsWithValues(left, top, right, bottom)?;
+    Ok(OwnedMask {
+        surface,
+        source,
+        nine_grid,
+        key,
+    })
+}
+
+impl<A: Clone + PartialEq> FrameVisual<A> {
+    fn new(
+        ui: &Ui,
+        parent: &ContainerVisual,
+        frame: Frame<A>,
+        scale: f32,
+        scrolls: &HashMap<Key, f32>,
+    ) -> windows::core::Result<Self> {
+        let comp = ui.compositor();
+        let now = Instant::now();
+        let reduced = ui.is_reduced_motion();
+
+        let laid = layout(ui.ink(), &frame.content, frame.rect.w, frame.rect.h);
+        let hit = hit::build_with_root(
+            frame.id,
+            &frame.content,
+            &laid,
+            (frame.rect.x, frame.rect.y),
+            scrolls,
+        );
+
+        let start_rect = if !reduced {
+            frame.from.unwrap_or(frame.rect)
+        } else {
+            frame.rect
+        };
+        let sx = (start_rect.x * scale).round();
+        let sy = (start_rect.y * scale).round();
+        let sw = (start_rect.w * scale).round().max(1.0);
+        let sh = (start_rect.h * scale).round().max(1.0);
+
+        let tx = (frame.rect.x * scale).round();
+        let ty = (frame.rect.y * scale).round();
+        let tw = (frame.rect.w * scale).round().max(1.0);
+        let th = (frame.rect.h * scale).round().max(1.0);
+
+        let root = comp.CreateContainerVisual()?;
+        root.SetOpacity(frame.opacity)?;
+
+        // Bóng đổ nằm phía sau `shell_outer`.
+        let shadow = comp.CreateDropShadow()?;
+        let shadow_visual = comp.CreateSpriteVisual()?;
+        shadow_visual.SetOffset(Vector3 { x: sx, y: sy, z: 0.0 })?;
+        shadow_visual.SetSize(Vector2 { x: sw, y: sh })?;
+        let shadow_mask = if let Some((off_y, blur, alpha)) = frame.shadow.params() {
+            let mask = build_shadow_mask(ui, frame.radius, scale)?;
+            shadow.SetMask(&mask.nine_grid)?;
+            shadow.SetColor(UiColor {
+                A: alpha,
+                R: 0,
+                G: 0,
+                B: 0,
+            })?;
+            shadow.SetBlurRadius((blur * scale).min(100.0))?;
+            shadow.SetOffset(Vector3 {
+                x: 0.0,
+                y: off_y * scale,
+                z: 0.0,
+            })?;
+            shadow_visual.SetShadow(&shadow)?;
+            shadow_visual.SetOpacity(1.0)?;
+            Some(mask)
+        } else {
+            shadow_visual.SetOpacity(0.0)?;
+            None
+        };
+        root.Children()?.InsertAtTop(&shadow_visual)?;
+
+        // Khung cắt ngoài (`InsetClip`) bảo đảm cạnh phẳng (notch) sắc nét, và cung cấp `Size` cho biểu thức.
+        let shell_outer = comp.CreateContainerVisual()?;
+        shell_outer.SetOffset(Vector3 { x: sx, y: sy, z: 0.0 })?;
+        shell_outer.SetSize(Vector2 { x: sw, y: sh })?;
+        let outer_clip = comp.CreateInsetClip()?;
+        shell_outer.SetClip(&outer_clip)?;
+
+        let shell = comp.CreateContainerVisual()?;
+        shell.SetSize(Vector2 {
+            x: sw.max(tw),
+            y: sh.max(th),
+        })?;
+        shell.SetBorderMode(CompositionBorderMode::Soft)?;
+
+        let (start_coff, start_csize, start_crad) = clip_geom_target(sw, sh, frame.radius, scale);
+        let (tgt_coff, tgt_csize, tgt_crad) = clip_geom_target(tw, th, frame.radius, scale);
+
+        let clip_geom = comp.CreateRoundedRectangleGeometry()?;
+        clip_geom.SetOffset(start_coff)?;
+        clip_geom.SetSize(start_csize)?;
+        clip_geom.SetCornerRadius(start_crad)?;
+        let clip = comp.CreateGeometricClipWithGeometry(&clip_geom)?;
+        shell.SetClip(&clip)?;
+        shell_outer.Children()?.InsertAtTop(&shell)?;
+
+        // Nền của khung: gắn biểu thức theo kích thước `shell_outer`, không vẽ lại khi đổi cỡ.
+        let (bg_brush, bg_surface) = build_fill_brush(ui, &frame.fill, scale)?;
+        let bg_visual = comp.CreateSpriteVisual()?;
+        bg_visual.SetSize(Vector2 { x: sw, y: sh })?;
+        bg_visual.SetBrush(&bg_brush)?;
+        let bg_size_expr = comp.CreateExpressionAnimationWithExpression(h!("outer.Size"))?;
+        bg_size_expr.SetReferenceParameter(h!("outer"), &shell_outer)?;
+        bg_visual.StartAnimation(h!("Size"), &bg_size_expr)?;
+        shell.Children()?.InsertAtBottom(&bg_visual)?;
+
+        // Nội dung lớp, luôn canh giữa mép trên theo `shell_outer.Size.X`.
+        let view = LayerSet::new(
+            comp,
+            ui.painter(),
+            ui.ink(),
+            frame.id,
+            &frame.content,
+            &laid,
+            scale,
+            scrolls,
+        )?;
+        attach_top_center_expr(comp, &shell_outer, &view.root, view.width_px)?;
+        shell.Children()?.InsertAtTop(&view.root)?;
+
+        root.Children()?.InsertAtTop(&shell_outer)?;
+        parent.Children()?.InsertAtTop(&root)?;
+
+        let mut pos_track = TrackedSpring2::settled(Vector2 { x: sx, y: sy });
+        let mut size_track = TrackedSpring2::settled(Vector2 { x: sw, y: sh });
+        let mut rad_track = TrackedSpring2::settled(start_crad);
+        let mut clip_off_track = TrackedSpring2::settled(start_coff);
+        let mut clip_size_track = TrackedSpring2::settled(start_csize);
+        let mut opacity_until = None;
+
+        // Nếu có `from` (chảy ra từ cụm), chạy lò xo Mở từ `from` tới `rect` + `.v` vào.
+        if !reduced && frame.from.is_some() {
+            let t_pos = Vector2 { x: tx, y: ty };
+            let t_size = Vector2 { x: tw, y: th };
+            pos_track.retarget(Spring::Open, t_pos, now);
+            size_track.retarget(Spring::Open, t_size, now);
+            rad_track.retarget(Spring::Open, tgt_crad, now);
+            clip_off_track.retarget(Spring::Open, tgt_coff, now);
+            clip_size_track.retarget(Spring::Open, tgt_csize, now);
+
+            shell_outer.StartAnimation(
+                h!("Offset"),
+                &Spring::Open.vector3(comp, Vector3 { x: tx, y: ty, z: 0.0 }, None)?,
+            )?;
+            shell_outer.StartAnimation(h!("Size"), &Spring::Open.vector2(comp, t_size, None)?)?;
+            shadow_visual.StartAnimation(
+                h!("Offset"),
+                &Spring::Open.vector3(comp, Vector3 { x: tx, y: ty, z: 0.0 }, None)?,
+            )?;
+            shadow_visual.StartAnimation(h!("Size"), &Spring::Open.vector2(comp, t_size, None)?)?;
+
+            clip_geom.StartAnimation(h!("Offset"), &Spring::Open.vector2(comp, tgt_coff, None)?)?;
+            clip_geom.StartAnimation(h!("Size"), &Spring::Open.vector2(comp, tgt_csize, None)?)?;
+            clip_geom.StartAnimation(
+                h!("CornerRadius"),
+                &Spring::Open.vector2(comp, tgt_crad, None)?,
+            )?;
+
+            // Nội dung vào: scale 0.86 -> 1 quanh đỉnh giữa + mờ 0 -> 1 trong 190ms (không blur).
+            view.root.SetCenterPoint(Vector3 {
+                x: view.width_px * 0.5,
+                y: 0.0,
+                z: 0.0,
+            })?;
+            view.root.SetScale(Vector3 {
+                x: 0.86,
+                y: 0.86,
+                z: 1.0,
+            })?;
+            view.root.SetOpacity(0.0)?;
+            view.root.StartAnimation(
+                h!("Scale"),
+                &Spring::Open.vector3(comp, Vector3 { x: 1.0, y: 1.0, z: 1.0 }, None)?,
+            )?;
+            let vv: Visual = view.root.cast()?;
+            start_scalar_fade(comp, &vv, h!("Opacity"), Some(0.0), 1.0, 190, 0);
+            opacity_until = Some(now + Duration::from_millis(200));
+        }
+
+        Ok(Self {
+            id: frame.id,
+            frame,
+            laid,
+            hit,
+            root,
+            shadow_visual,
+            shadow,
+            shadow_mask,
+            shell_outer,
+            outer_clip,
+            shell,
+            clip_geom,
+            _clip: clip,
+            bg_visual,
+            bg_brush,
+            bg_surface,
+            view,
+            fading_views: Vec::new(),
+            pos_track,
+            size_track,
+            rad_track,
+            clip_off_track,
+            clip_size_track,
+            press_track: TrackedSpring::settled(1.0),
+            opacity_until,
+            exiting_until: None,
+        })
+    }
+
+    fn update(
+        &mut self,
+        ui: &Ui,
+        next: Frame<A>,
+        scale: f32,
+        scale_changed: bool,
+        revived: bool,
+        scrolls: &HashMap<Key, f32>,
+    ) -> windows::core::Result<bool> {
+        let comp = ui.compositor();
+        let now = Instant::now();
+        let reduced = ui.is_reduced_motion();
+        let mut discarded = false;
+
+        let old_rect = self.frame.rect;
+        let old_rad = self.frame.radius;
+        let old_fill = self.frame.fill.clone();
+        let old_shadow = self.frame.shadow;
+        let old_opacity = self.frame.opacity;
+
+        let new_laid = layout(ui.ink(), &next.content, next.rect.w, next.rect.h);
+        let new_hit =
+            hit::build_with_root(next.id, &next.content, &new_laid, (next.rect.x, next.rect.y), scrolls);
+
+        let tx = (next.rect.x * scale).round();
+        let ty = (next.rect.y * scale).round();
+        let tw = (next.rect.w * scale).round().max(1.0);
+        let th = (next.rect.h * scale).round().max(1.0);
+
+        let size_changed = (next.rect.w - old_rect.w).abs() > 0.5
+            || (next.rect.h - old_rect.h).abs() > 0.5;
+        let geom_changed = revived
+            || size_changed
+            || (next.rect.x - old_rect.x).abs() > 0.5
+            || (next.rect.y - old_rect.y).abs() > 0.5
+            || old_rad != next.radius
+            || scale_changed;
+
+        // Khung lớn lên (hoặc đang đóng thì mở lại) dùng lò xo Mở, nhỏ đi dùng lò xo Đóng.
+        let old_area = old_rect.w * old_rect.h;
+        let new_area = next.rect.w * next.rect.h;
+        let spring = if !revived && new_area < old_area - 1.0 {
+            Spring::Close
+        } else {
+            Spring::Open
+        };
+
+        // 1. Nền khung: chỉ đổi brush khi `fill` hoặc `scale` đổi, không bao giờ vẽ lại khi chỉ đổi cỡ.
+        if next.fill != old_fill || scale_changed {
+            let (brush, surf) = build_fill_brush(ui, &next.fill, scale)?;
+            self.bg_visual.SetBrush(&brush)?;
+            let old_brush = std::mem::replace(&mut self.bg_brush, brush);
+            let _ = old_brush.Close();
+            if let Some(old_bg) = std::mem::replace(&mut self.bg_surface, surf) {
+                old_bg.close();
+                discarded = true;
+            }
+        }
+
+        // 2. Bóng đổ khung.
+        if next.shadow != old_shadow || next.radius != old_rad || scale_changed {
+            if let Some((off_y, blur, alpha)) = next.shadow.params() {
+                let want_key = (
+                    [
+                        (next.radius[0] * 10.0).round() as i32,
+                        (next.radius[1] * 10.0).round() as i32,
+                        (next.radius[2] * 10.0).round() as i32,
+                        (next.radius[3] * 10.0).round() as i32,
+                    ],
+                    (scale * 100.0).round() as i32,
+                );
+                if self.shadow_mask.as_ref().is_none_or(|m| m.key != want_key) {
+                    let mask = build_shadow_mask(ui, next.radius, scale)?;
+                    self.shadow.SetMask(&mask.nine_grid)?;
+                    if let Some(old_m) = self.shadow_mask.replace(mask) {
+                        old_m.close();
+                        discarded = true;
+                    }
+                }
+                self.shadow.SetColor(UiColor {
+                    A: alpha,
+                    R: 0,
+                    G: 0,
+                    B: 0,
+                })?;
+                self.shadow.SetOffset(Vector3 {
+                    x: 0.0,
+                    y: off_y * scale,
+                    z: 0.0,
+                })?;
+                if reduced {
+                    self.shadow.SetBlurRadius((blur * scale).min(100.0))?;
+                } else {
+                    let ba = spring.scalar(comp, (blur * scale).min(100.0), None)?;
+                    self.shadow.StartAnimation(h!("BlurRadius"), &ba)?;
+                }
+                self.shadow_visual.SetShadow(&self.shadow)?;
+                self.shadow_visual.SetOpacity(1.0)?;
+            } else {
+                self.shadow_visual.SetOpacity(0.0)?;
+                if let Some(old_m) = self.shadow_mask.take() {
+                    let _ = self.shadow.SetMask(None::<&CompositionBrush>);
+                    old_m.close();
+                    discarded = true;
+                }
+            }
+        }
+
+        // 3. Hình học khung (Offset, Size, CornerRadius) với giữ vận tốc giải tích.
+        if geom_changed {
+            let (tgt_coff, tgt_csize, tgt_crad) = clip_geom_target(tw, th, next.radius, scale);
+            let t_pos = Vector2 { x: tx, y: ty };
+            let t_size = Vector2 { x: tw, y: th };
+
+            // Đảm bảo shell đủ rộng chứa cả kích thước đang chuyển và đích.
+            let (cur_sz, _) = self.size_track.current(now);
+            self.shell.SetSize(Vector2 {
+                x: cur_sz.x.max(tw) + 64.0,
+                y: cur_sz.y.max(th) + 64.0,
+            })?;
+
+            if reduced || scale_changed {
+                self.pos_track.snap(t_pos);
+                self.size_track.snap(t_size);
+                self.rad_track.snap(tgt_crad);
+                self.clip_off_track.snap(tgt_coff);
+                self.clip_size_track.snap(tgt_csize);
+
+                self.shell_outer.SetOffset(Vector3 { x: tx, y: ty, z: 0.0 })?;
+                self.shell_outer.SetSize(t_size)?;
+                self.shadow_visual.SetOffset(Vector3 { x: tx, y: ty, z: 0.0 })?;
+                self.shadow_visual.SetSize(t_size)?;
+                self.clip_geom.SetOffset(tgt_coff)?;
+                self.clip_geom.SetSize(tgt_csize)?;
+                self.clip_geom.SetCornerRadius(tgt_crad)?;
+            } else {
+                let v_pos = self.pos_track.retarget(spring, t_pos, now);
+                let v_size = self.size_track.retarget(spring, t_size, now);
+                let v_rad = self.rad_track.retarget(spring, tgt_crad, now);
+                let v_coff = self.clip_off_track.retarget(spring, tgt_coff, now);
+                let v_csize = self.clip_size_track.retarget(spring, tgt_csize, now);
+
+                self.shell_outer.StartAnimation(
+                    h!("Offset"),
+                    &spring.vector3(
+                        comp,
+                        Vector3 { x: tx, y: ty, z: 0.0 },
+                        Some(Vector3 {
+                            x: v_pos.x,
+                            y: v_pos.y,
+                            z: 0.0,
+                        }),
+                    )?,
+                )?;
+                self.shell_outer.StartAnimation(
+                    h!("Size"),
+                    &spring.vector2(comp, t_size, Some(v_size))?,
+                )?;
+                self.shadow_visual.StartAnimation(
+                    h!("Offset"),
+                    &spring.vector3(
+                        comp,
+                        Vector3 { x: tx, y: ty, z: 0.0 },
+                        Some(Vector3 {
+                            x: v_pos.x,
+                            y: v_pos.y,
+                            z: 0.0,
+                        }),
+                    )?,
+                )?;
+                self.shadow_visual.StartAnimation(
+                    h!("Size"),
+                    &spring.vector2(comp, t_size, Some(v_size))?,
+                )?;
+
+                self.clip_geom.StartAnimation(
+                    h!("Offset"),
+                    &spring.vector2(comp, tgt_coff, Some(v_coff))?,
+                )?;
+                self.clip_geom.StartAnimation(
+                    h!("Size"),
+                    &spring.vector2(comp, tgt_csize, Some(v_csize))?,
+                )?;
+                self.clip_geom.StartAnimation(
+                    h!("CornerRadius"),
+                    &spring.vector2(comp, tgt_crad, Some(v_rad))?,
+                )?;
+            }
+        }
+
+        // 4. Opacity khung.
+        if revived || (next.opacity - old_opacity).abs() > 1e-3 {
+            if reduced {
+                self.root.SetOpacity(next.opacity)?;
+                self.opacity_until = None;
+            } else {
+                let rv: Visual = self.root.cast()?;
+                start_scalar_fade(comp, &rv, h!("Opacity"), None, next.opacity, 150, 0);
+                self.opacity_until = Some(now + Duration::from_millis(160));
+            }
+        }
+
+        // 5. Nội dung khung:
+        // Khoá của nút gốc đổi là sang nội dung khác hẳn -> canh giữa mép trên và mờ chéo như `.v` và `.v.out`
+        // (không blur). Cùng khoá thì chỉ so từng lớp, dù số liệu làm khung rộng hẹp vài pixel.
+        if !reduced && next.content.key != self.frame.content.key {
+            // Đóng ngay các bản mờ cũ hơn để đổi nhanh 50 lần không tích lũy mặt vẽ.
+            for old_f in self.fading_views.drain(..) {
+                old_f.set.close(&self.shell);
+                discarded = true;
+            }
+
+            let new_view = LayerSet::new(
+                comp,
+                ui.painter(),
+                ui.ink(),
+                next.id,
+                &next.content,
+                &new_laid,
+                scale,
+                scrolls,
+            )?;
+            attach_top_center_expr(comp, &self.shell_outer, &new_view.root, new_view.width_px)?;
+            self.shell.Children()?.InsertAtTop(&new_view.root)?;
+
+            let old_view = std::mem::replace(&mut self.view, new_view);
+
+            // Chiều trượt trang con (nếu gốc đặt PageForward/PageBack) hoặc scale `.v`/`.v.out`.
+            match next.content.motion {
+                Motion::PageForward | Motion::PageBack => {
+                    let dx = if next.content.motion == Motion::PageForward {
+                        34.0 * scale
+                    } else {
+                        -34.0 * scale
+                    };
+                    if let Ok(p_out) = comp.CreatePropertySet() {
+                        let _ = p_out.InsertScalar(h!("dx"), 0.0);
+                        if let Ok(expr) = comp.CreateExpressionAnimationWithExpression(h!(
+                            "Vector3((outer.Size.X - vw) * 0.5 + p.dx, 0.0, 0.0)"
+                        )) {
+                            let _ = expr.SetReferenceParameter(h!("outer"), &self.shell_outer);
+                            let _ = expr.SetScalarParameter(h!("vw"), old_view.width_px);
+                            let _ = expr.SetReferenceParameter(h!("p"), &p_out);
+                            let _ = old_view.root.StartAnimation(h!("Offset"), &expr);
+                        }
+                        if let Ok(anim) = comp.CreateScalarKeyFrameAnimation() {
+                            let _ = anim.SetDuration(windows::Foundation::TimeSpan {
+                                duration: 2_000_000,
+                            });
+                            let _ = anim.InsertKeyFrame(0.0, 0.0);
+                            let _ = anim.InsertKeyFrame(1.0, -dx);
+                            let _ = p_out.StartAnimation(h!("dx"), &anim);
+                        }
+                    }
+                    let ov: Visual = old_view.root.cast()?;
+                    start_scalar_fade(comp, &ov, h!("Opacity"), None, 0.0, 200, 0);
+
+                    if let Ok(p_in) = comp.CreatePropertySet() {
+                        let _ = p_in.InsertScalar(h!("dx"), dx);
+                        if let Ok(expr) = comp.CreateExpressionAnimationWithExpression(h!(
+                            "Vector3((outer.Size.X - vw) * 0.5 + p.dx, 0.0, 0.0)"
+                        )) {
+                            let _ = expr.SetReferenceParameter(h!("outer"), &self.shell_outer);
+                            let _ = expr.SetScalarParameter(h!("vw"), self.view.width_px);
+                            let _ = expr.SetReferenceParameter(h!("p"), &p_in);
+                            let _ = self.view.root.StartAnimation(h!("Offset"), &expr);
+                        }
+                        if let Ok(anim) = Spring::Slide.scalar(comp, 0.0, None) {
+                            let _ = p_in.StartAnimation(h!("dx"), &anim);
+                        }
+                    }
+                    let nv: Visual = self.view.root.cast()?;
+                    self.view.root.SetOpacity(0.0)?;
+                    start_scalar_fade(comp, &nv, h!("Opacity"), Some(0.0), 1.0, 220, 30);
+                }
+                _ => {
+                    // `.v.out`: mờ 0 và thu nhẹ 0.94 trong 180 ms (không blur).
+                    old_view.root.SetCenterPoint(Vector3 {
+                        x: old_view.width_px * 0.5,
+                        y: 0.0,
+                        z: 0.0,
+                    })?;
+                    let ov: Visual = old_view.root.cast()?;
+                    start_scalar_fade(comp, &ov, h!("Opacity"), None, 0.0, 180, 0);
+                    start_scalar_fade(comp, &ov, h!("Scale.X"), None, 0.94, 180, 0);
+                    start_scalar_fade(comp, &ov, h!("Scale.Y"), None, 0.94, 180, 0);
+
+                    // `.v`: scale 0.86 -> 1 quanh đỉnh giữa bằng lò xo khung, mờ 0 -> 1 trong 190 ms.
+                    self.view.root.SetCenterPoint(Vector3 {
+                        x: self.view.width_px * 0.5,
+                        y: 0.0,
+                        z: 0.0,
+                    })?;
+                    self.view.root.SetScale(Vector3 {
+                        x: 0.86,
+                        y: 0.86,
+                        z: 1.0,
+                    })?;
+                    self.view.root.SetOpacity(0.0)?;
+                    self.view.root.StartAnimation(
+                        h!("Scale"),
+                        &spring.vector3(comp, Vector3 { x: 1.0, y: 1.0, z: 1.0 }, None)?,
+                    )?;
+                    let nv: Visual = self.view.root.cast()?;
+                    start_scalar_fade(comp, &nv, h!("Opacity"), Some(0.0), 1.0, 190, 0);
+                }
+            }
+
+            self.fading_views.push(FadingView {
+                set: old_view,
+                expires_at: now + Duration::from_millis(210),
+            });
+        } else {
+            let old_w = self.view.width_px;
+            let d = self.view.sync(
+                comp,
+                ui.painter(),
+                ui.ink(),
+                &next.content,
+                &new_laid,
+                scale,
+                scrolls,
+                reduced,
+                false,
+            )?;
+            discarded |= d;
+            if (self.view.width_px - old_w).abs() > 0.5 {
+                attach_top_center_expr(comp, &self.shell_outer, &self.view.root, self.view.width_px)?;
+            }
+        }
+
+        self.frame = next;
+        self.laid = new_laid;
+        self.hit = new_hit;
+        Ok(discarded)
+    }
+
+    fn begin_exit(&mut self, ui: &Ui, scale: f32) -> windows::core::Result<()> {
+        let comp = ui.compositor();
+        let now = Instant::now();
+        let rv: Visual = self.root.cast()?;
+
+        if let Some(into) = self.frame.into {
+            let tx = (into.x * scale).round();
+            let ty = (into.y * scale).round();
+            let tw = (into.w * scale).round().max(1.0);
+            let th = (into.h * scale).round().max(1.0);
+            let (tgt_coff, tgt_csize, tgt_crad) = clip_geom_target(tw, th, self.frame.radius, scale);
+            let t_pos = Vector2 { x: tx, y: ty };
+            let t_size = Vector2 { x: tw, y: th };
+
+            let v_pos = self.pos_track.retarget(Spring::Close, t_pos, now);
+            let v_size = self.size_track.retarget(Spring::Close, t_size, now);
+            let v_rad = self.rad_track.retarget(Spring::Close, tgt_crad, now);
+            let v_coff = self.clip_off_track.retarget(Spring::Close, tgt_coff, now);
+            let v_csize = self.clip_size_track.retarget(Spring::Close, tgt_csize, now);
+
+            self.shell_outer.StartAnimation(
+                h!("Offset"),
+                &Spring::Close.vector3(
+                    comp,
+                    Vector3 { x: tx, y: ty, z: 0.0 },
+                    Some(Vector3 {
+                        x: v_pos.x,
+                        y: v_pos.y,
+                        z: 0.0,
+                    }),
+                )?,
+            )?;
+            self.shell_outer.StartAnimation(
+                h!("Size"),
+                &Spring::Close.vector2(comp, t_size, Some(v_size))?,
+            )?;
+            self.shadow_visual.StartAnimation(
+                h!("Offset"),
+                &Spring::Close.vector3(
+                    comp,
+                    Vector3 { x: tx, y: ty, z: 0.0 },
+                    Some(Vector3 {
+                        x: v_pos.x,
+                        y: v_pos.y,
+                        z: 0.0,
+                    }),
+                )?,
+            )?;
+            self.shadow_visual.StartAnimation(
+                h!("Size"),
+                &Spring::Close.vector2(comp, t_size, Some(v_size))?,
+            )?;
+            self.clip_geom.StartAnimation(
+                h!("Offset"),
+                &Spring::Close.vector2(comp, tgt_coff, Some(v_coff))?,
+            )?;
+            self.clip_geom.StartAnimation(
+                h!("Size"),
+                &Spring::Close.vector2(comp, tgt_csize, Some(v_csize))?,
+            )?;
+            self.clip_geom.StartAnimation(
+                h!("CornerRadius"),
+                &Spring::Close.vector2(comp, tgt_crad, Some(v_rad))?,
+            )?;
+            start_scalar_fade(comp, &rv, h!("Opacity"), None, 0.0, 200, 0);
+            self.exiting_until = Some(now + Duration::from_millis(Spring::Close.max_settle_ms()));
+        } else {
+            start_scalar_fade(comp, &rv, h!("Opacity"), None, 0.0, 160, 0);
+            self.exiting_until = Some(now + Duration::from_millis(180));
+        }
+        Ok(())
+    }
+
+    fn set_frame_press(&mut self, comp: &Compositor, target_scale: f32, reduced: bool) {
+        let now = Instant::now();
+        let sz = self.size_track.target;
+        let _ = self.shell_outer.SetCenterPoint(Vector3 {
+            x: sz.x * 0.5,
+            y: 0.0,
+            z: 0.0,
+        });
+        if reduced {
+            self.press_track.snap(target_scale);
+            let _ = self.shell_outer.SetScale(Vector3 {
+                x: target_scale,
+                y: target_scale,
+                z: 1.0,
+            });
+            return;
+        }
+        let vel = self.press_track.retarget(Spring::Press, target_scale, now);
+        if let Ok(anim) = Spring::Press.vector3(
+            comp,
+            Vector3 {
+                x: target_scale,
+                y: target_scale,
+                z: 1.0,
+            },
+            Some(Vector3 {
+                x: vel,
+                y: vel,
+                z: 0.0,
+            }),
+        ) {
+            let _ = self.shell_outer.StartAnimation(h!("Scale"), &anim);
+        }
+    }
+
+    fn cleanup(&mut self, painter: &WarpPainter, now: Instant) -> bool {
+        let mut discarded = self.view.cleanup(painter, now);
+        if self.opacity_until.is_some_and(|t| now >= t) {
+            self.opacity_until = None;
+        }
+        let mut keep = Vec::new();
+        for fv in self.fading_views.drain(..) {
+            if now >= fv.expires_at {
+                fv.set.close(&self.shell);
+                discarded = true;
+            } else {
+                keep.push(fv);
+            }
+        }
+        self.fading_views = keep;
+        discarded
+    }
+
+    fn is_settled(&self, now: Instant) -> bool {
+        self.pos_track.is_settled(now)
+            && self.size_track.is_settled(now)
+            && self.rad_track.is_settled(now)
+            && self.clip_off_track.is_settled(now)
+            && self.clip_size_track.is_settled(now)
+            && self.press_track.is_settled(now, 0.002, 0.02)
+            && self.opacity_until.is_none_or(|t| now >= t)
+            && self.fading_views.is_empty()
+            && self.view.is_settled(now)
+    }
+
+    fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        let mut best: Option<Instant> = None;
+        let mut consider = |d: Option<Instant>| {
+            if let Some(t) = d
+                && t > now
+            {
+                best = Some(best.map_or(t, |b| b.min(t)));
+            }
+        };
+        if !self.pos_track.is_settled(now) {
+            consider(self.pos_track.settle_deadline());
+        }
+        if !self.size_track.is_settled(now) {
+            consider(self.size_track.settle_deadline());
+        }
+        if !self.rad_track.is_settled(now) {
+            consider(self.rad_track.settle_deadline());
+        }
+        if !self.press_track.is_settled(now, 0.002, 0.02) {
+            consider(self.press_track.settle_deadline());
+        }
+        consider(self.opacity_until);
+        consider(self.exiting_until);
+        for fv in &self.fading_views {
+            consider(Some(fv.expires_at));
+        }
+        consider(self.view.next_deadline(now));
+        best
+    }
+
+    /// Còn cách chỗ đích một khoảng nhìn thấy được.
+    fn is_travelling(&self, now: Instant) -> bool {
+        [&self.pos_track, &self.size_track].iter().any(|t| {
+            let (at, _) = t.current(now);
+            (at.x - t.target.x).abs() > 3.0 || (at.y - t.target.y).abs() > 3.0
+        })
+    }
+
+    fn padded_rect(&self) -> RectF {
+        let m = self.frame.shadow.margin();
+        let mut r = self.frame.rect;
+        if let Some(from) = self.frame.from {
+            r = rect_union(r, from);
+        }
+        if let Some(into) = self.frame.into {
+            r = rect_union(r, into);
+        }
+        // Dư nhẹ khi lò xo Mở nảy vượt biên (~3%), sẽ thu về đúng mép khi đứng yên.
+        let ox = (r.w * 0.04).max(8.0);
+        let oy = (r.h * 0.04).max(8.0);
+        RectF {
+            x: r.x - m[0].max(ox),
+            y: r.y - m[1].max(oy),
+            w: r.w + m[0].max(ox) + m[2].max(ox),
+            h: r.h + m[1].max(oy) + m[3].max(oy),
+        }
+    }
+
+    fn settled_padded_rect(&self) -> RectF {
+        let m = self.frame.shadow.margin();
+        let r = self.frame.rect;
+        RectF {
+            x: r.x - m[0],
+            y: r.y - m[1],
+            w: r.w + m[0] + m[2],
+            h: r.h + m[1] + m[3],
+        }
+    }
+
+    fn close(mut self, parent: &ContainerVisual) {
+        let _ = self.bg_visual.StopAnimation(h!("Size"));
+        let _ = self.shell_outer.StopAnimation(h!("Offset"));
+        let _ = self.shell_outer.StopAnimation(h!("Size"));
+        let _ = self.shell_outer.StopAnimation(h!("Scale"));
+        let _ = self.shadow_visual.StopAnimation(h!("Offset"));
+        let _ = self.shadow_visual.StopAnimation(h!("Size"));
+        let _ = self.clip_geom.StopAnimation(h!("Offset"));
+        let _ = self.clip_geom.StopAnimation(h!("Size"));
+        let _ = self.clip_geom.StopAnimation(h!("CornerRadius"));
+        let _ = self.shadow.StopAnimation(h!("BlurRadius"));
+        let _ = self.root.StopAnimation(h!("Opacity"));
+
+        for fv in self.fading_views.drain(..) {
+            fv.set.close(&self.shell);
+        }
+        self.view.close(&self.shell);
+        let _ = self.bg_visual.SetBrush(None::<&CompositionBrush>);
+        let _ = self.bg_brush.Close();
+        if let Some(bg) = self.bg_surface.take() {
+            bg.close();
+        }
+        let _ = self.shadow.SetMask(None::<&CompositionBrush>);
+        if let Some(m) = self.shadow_mask.take() {
+            m.close();
+        }
+        let _ = self.shell.SetClip(None::<&windows::UI::Composition::CompositionClip>);
+        let _ = self
+            .shell_outer
+            .SetClip(None::<&windows::UI::Composition::CompositionClip>);
+        let _ = self.shadow_visual.SetShadow(None::<&windows::UI::Composition::CompositionShadow>);
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.root);
+        }
+        let _ = self.bg_visual.Close();
+        let _ = self._clip.Close();
+        let _ = self.clip_geom.Close();
+        let _ = self.outer_clip.Close();
+        let _ = self.shell.Close();
+        let _ = self.shell_outer.Close();
+        let _ = self.shadow.Close();
+        let _ = self.shadow_visual.Close();
+        let _ = self.root.Close();
+    }
+}
+
+/// Khung không cập nhật được thì đứng hình ở trạng thái cũ, nên lúc thử phải lộ ra ngay.
+fn updated(result: windows::core::Result<bool>) -> bool {
+    debug_assert!(result.is_ok(), "không cập nhật được khung: {result:?}");
+    result.unwrap_or(false)
+}
+
+fn rect_union(a: RectF, b: RectF) -> RectF {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = (a.x + a.w).max(b.x + b.w);
+    let y1 = (a.y + a.h).max(b.y + b.h);
+    RectF {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(0.0),
+        h: (y1 - y0).max(0.0),
+    }
+}
+
+fn find_key_rect<A>(
+    node: &Node<A>,
+    laid: &Laid,
+    id: Key,
+    offset: (f32, f32),
+    scrolls: &HashMap<Key, f32>,
+) -> Option<RectF> {
+    let rect = RectF {
+        x: laid.rect.x + offset.0,
+        y: laid.rect.y + offset.1,
+        w: laid.rect.w,
+        h: laid.rect.h,
+    };
+    if node.key == Some(id) {
+        return Some(rect);
+    }
+    let scroll_y = if node.scroll {
+        node.key.and_then(|k| scrolls.get(&k).copied()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let child_off = (offset.0, offset.1 - scroll_y);
+    match &node.kind {
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => {
+            for (c, cl) in kids.iter().zip(laid.kids.iter()) {
+                if let Some(found) = find_key_rect(c, cl, id, child_off, scrolls) {
+                    return Some(found);
+                }
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+/// Vị trí của con mà một nút cuộn muốn cho thấy, tính từ đầu nội dung.
+struct Want {
+    turn: u32,
+    top: bool,
+    y0: f32,
+    y1: f32,
+    view_h: f32,
+    max: f32,
+    /// Trong nút có ảnh cửa sổ. Ảnh không trượt theo lò xo được nên cả nút phải nhảy tới nơi.
+    live: bool,
+}
+
+impl Want {
+    fn scroll_from(&self, cur: f32) -> f32 {
+        let to = if self.top {
+            self.y0
+        } else if self.y0 >= cur && self.y1 <= cur + self.view_h {
+            cur
+        } else if self.y0 < cur || self.y1 - self.y0 > self.view_h - 2.0 * REVEAL_MARGIN {
+            self.y0 - REVEAL_MARGIN
+        } else {
+            self.y1 - self.view_h + REVEAL_MARGIN
+        };
+        to.clamp(0.0, self.max)
+    }
+}
+
+/// Mọi nút cuộn trong cây, kèm con mà nút đó muốn cho thấy.
+fn find_scrolls<A>(n: &Node<A>, l: &Laid, out: &mut Vec<(Key, Option<Want>)>) {
+    if n.scroll
+        && let Some(key) = n.key
+    {
+        let top = l.rect.y + n.pad[1];
+        let bottom = l.kids.iter().map(|k| k.rect.y + k.rect.h).fold(top, f32::max);
+        let view_h = (l.rect.h - n.pad[1] - n.pad[3]).max(0.0);
+        let want = n.reveal.and_then(|r| {
+            let at = find_key_rect(n, l, r.key, (0.0, 0.0), &HashMap::new())?;
+            Some(Want {
+                turn: r.turn,
+                top: r.top,
+                y0: at.y - top,
+                y1: at.y + at.h - top,
+                view_h,
+                max: (bottom - top - view_h).max(0.0),
+                live: has_window(n),
+            })
+        });
+        out.push((key, want));
+    }
+    if let Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) = &n.kind {
+        for (n, l) in kids.iter().zip(&l.kids) {
+            find_scrolls(n, l, out);
+        }
+    }
+}
+
+fn has_window<A>(n: &Node<A>) -> bool {
+    match &n.kind {
+        Kind::Window(_) => true,
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => kids.iter().any(has_window),
+        _ => false,
+    }
+}
+
+/// Chữ trong clipboard. App khác đang giữ clipboard thì thôi, không chờ.
+fn clipboard_text(hwnd: HWND) -> Option<String> {
+    // SAFETY: Vùng nhớ chỉ đọc giữa `GlobalLock` và `GlobalUnlock`, không quá `GlobalSize`, trước khi đóng clipboard.
+    unsafe {
+        OpenClipboard(Some(hwnd)).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT.0.into()).ok().and_then(|h| {
+            let mem = HGLOBAL(h.0);
+            let p = GlobalLock(mem).cast::<u16>();
+            if p.is_null() {
+                return None;
+            }
+            let all = std::slice::from_raw_parts(p, GlobalSize(mem) / 2);
+            // Mỗi ký tự dài nhất hai đơn vị, nên không cần giải mã cả file.
+            let end = all.iter().take(PASTE_MAX * 4).take_while(|c| **c != 0).count();
+            let text = String::from_utf16_lossy(&all[..end]);
+            _ = GlobalUnlock(mem);
+            Some(text)
+        });
+        _ = CloseClipboard();
+        text
+    }
+}
+
+fn find_node_by_rect<'a, A>(
+    node: &'a Node<A>,
+    laid: &'a Laid,
+    target_rect: RectF,
+    offset: (f32, f32),
+    scrolls: &HashMap<Key, f32>,
+) -> Option<(&'a Node<A>, &'a Laid, Color)> {
+    find_node_by_rect_rec(node, laid, target_rect, offset, scrolls, INK)
+}
+
+fn find_node_by_rect_rec<'a, A>(
+    node: &'a Node<A>,
+    laid: &'a Laid,
+    target_rect: RectF,
+    offset: (f32, f32),
+    scrolls: &HashMap<Key, f32>,
+    inherited: Color,
+) -> Option<(&'a Node<A>, &'a Laid, Color)> {
+    let color = node.color.unwrap_or(inherited);
+    let r = RectF {
+        x: laid.rect.x + offset.0,
+        y: laid.rect.y + offset.1,
+        w: laid.rect.w,
+        h: laid.rect.h,
+    };
+    if node.carry.is_some()
+        && (r.x - target_rect.x).abs() < 0.5
+        && (r.y - target_rect.y).abs() < 0.5
+        && (r.w - target_rect.w).abs() < 0.5
+        && (r.h - target_rect.h).abs() < 0.5
+    {
+        return Some((node, laid, color));
+    }
+    let scroll_y = if node.scroll {
+        node.key.and_then(|k| scrolls.get(&k).copied()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let child_off = (offset.0, offset.1 - scroll_y);
+    match &node.kind {
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => {
+            for (c, cl) in kids.iter().zip(laid.kids.iter()) {
+                if let Some(hit) = find_node_by_rect_rec(c, cl, target_rect, child_off, scrolls, color)
+                {
+                    return Some(hit);
+                }
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+// ---- Lớp phụ (rê chuột, vòng chọn phím, tooltip, bóng kéo thả, ô gõ IME) ----
+
+struct HoverOverlay {
+    root: ContainerVisual,
+    visual: ShapeVisual,
+    geom: CompositionRoundedRectangleGeometry,
+    visible: bool,
+    /// Chỗ, vùng cắt, góc bo, màu và tỉ lệ đang vẽ.
+    drawn: Option<(RectF, Option<RectF>, f32, Color, f32)>,
+}
+
+impl HoverOverlay {
+    fn new(comp: &Compositor, parent: &ContainerVisual) -> windows::core::Result<Self> {
+        let root = comp.CreateContainerVisual()?;
+        root.SetOpacity(0.0)?;
+        let geom = comp.CreateRoundedRectangleGeometry()?;
+        let sprite = comp.CreateSpriteShapeWithGeometry(&geom)?;
+        let visual = comp.CreateShapeVisual()?;
+        visual.SetBorderMode(CompositionBorderMode::Soft)?;
+        visual.Shapes()?.Append(&sprite)?;
+        root.Children()?.InsertAtTop(&visual)?;
+        parent.Children()?.InsertAtTop(&root)?;
+        Ok(Self {
+            root,
+            visual,
+            geom,
+            visible: false,
+            drawn: None,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show(
+        &mut self,
+        comp: &Compositor,
+        rect: RectF,
+        clip: Option<RectF>,
+        radius: f32,
+        color: Color,
+        scale: f32,
+        reduced: bool,
+    ) {
+        let now = Some((rect, clip, radius, color, scale));
+        if self.visible && self.drawn == now {
+            return;
+        }
+        self.drawn = now;
+        let x = (rect.x * scale).round();
+        let y = (rect.y * scale).round();
+        let w = (rect.w * scale).round().max(1.0);
+        let h = (rect.h * scale).round().max(1.0);
+        let r = (radius * scale).min(w * 0.5).min(h * 0.5).max(0.0);
+
+        if let Some(c) = clip {
+            let cx = (c.x * scale).round();
+            let cy = (c.y * scale).round();
+            let cw = (c.w * scale).round().max(1.0);
+            let ch = (c.h * scale).round().max(1.0);
+            let _ = self.root.SetOffset(Vector3 { x: cx, y: cy, z: 0.0 });
+            let _ = self.root.SetSize(Vector2 { x: cw, y: ch });
+            if let Ok(ic) = comp.CreateInsetClip() {
+                let _ = self.root.SetClip(&ic);
+            }
+            let _ = self.visual.SetOffset(Vector3 {
+                x: x - cx,
+                y: y - cy,
+                z: 0.0,
+            });
+        } else {
+            let _ = self.root.SetClip(None::<&windows::UI::Composition::CompositionClip>);
+            let _ = self.root.SetOffset(Vector3::zero());
+            let _ = self.root.SetSize(Vector2 { x: 4096.0, y: 4096.0 });
+            let _ = self.visual.SetOffset(Vector3 { x, y, z: 0.0 });
+        }
+        let _ = self.visual.SetSize(Vector2 { x: w, y: h });
+        let _ = self.geom.SetSize(Vector2 { x: w, y: h });
+        let _ = self.geom.SetCornerRadius(Vector2 { x: r, y: r });
+        if let Ok(shapes) = self.visual.Shapes()
+            && let Ok(first) = shapes.GetAt(0)
+            && let Ok(ss) = first.cast::<windows::UI::Composition::CompositionSpriteShape>()
+            && let Ok(brush) = comp.CreateColorBrushWithColor(to_ui_color(color))
+        {
+            let _ = ss.SetFillBrush(&brush);
+        }
+        if !self.visible {
+            self.visible = true;
+            if reduced {
+                let _ = self.root.SetOpacity(1.0);
+            } else if let Ok(v) = self.root.cast::<Visual>() {
+                start_scalar_fade(comp, &v, h!("Opacity"), None, 1.0, 120, 0);
+            }
+        }
+    }
+
+    fn hide(&mut self, comp: &Compositor, reduced: bool) {
+        if !self.visible {
+            return;
+        }
+        self.visible = false;
+        if reduced {
+            let _ = self.root.SetOpacity(0.0);
+        } else if let Ok(v) = self.root.cast::<Visual>() {
+            start_scalar_fade(comp, &v, h!("Opacity"), None, 0.0, 120, 0);
+        }
+    }
+
+    fn close(self, parent: &ContainerVisual) {
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.root);
+        }
+        let _ = self.geom.Close();
+        let _ = self.visual.Close();
+        let _ = self.root.Close();
+    }
+}
+
+struct FocusRingOverlay {
+    visual: ShapeVisual,
+    geom: CompositionRoundedRectangleGeometry,
+}
+
+impl FocusRingOverlay {
+    fn new(comp: &Compositor, parent: &ContainerVisual) -> windows::core::Result<Self> {
+        let geom = comp.CreateRoundedRectangleGeometry()?;
+        let sprite = comp.CreateSpriteShapeWithGeometry(&geom)?;
+        let brush = comp.CreateColorBrushWithColor(UiColor {
+            A: 210,
+            R: 255,
+            G: 255,
+            B: 255,
+        })?;
+        sprite.SetStrokeBrush(&brush)?;
+        sprite.SetStrokeThickness(2.0)?;
+        let visual = comp.CreateShapeVisual()?;
+        visual.SetBorderMode(CompositionBorderMode::Soft)?;
+        visual.SetOpacity(0.0)?;
+        visual.Shapes()?.Append(&sprite)?;
+        parent.Children()?.InsertAtTop(&visual)?;
+        Ok(Self { visual, geom })
+    }
+
+    fn show(&self, rect: RectF, radius: f32, scale: f32) {
+        let x = (rect.x * scale).round();
+        let y = (rect.y * scale).round();
+        let w = (rect.w * scale).round().max(1.0);
+        let h = (rect.h * scale).round().max(1.0);
+        let r = (radius * scale).max(6.0 * scale).min(w * 0.5).min(h * 0.5);
+        let thick = (2.0 * scale).max(1.5);
+        let _ = self.visual.SetOffset(Vector3 { x, y, z: 0.0 });
+        let _ = self.visual.SetSize(Vector2 { x: w, y: h });
+        let _ = self.geom.SetOffset(Vector2 {
+            x: thick * 0.5,
+            y: thick * 0.5,
+        });
+        let _ = self.geom.SetSize(Vector2 {
+            x: (w - thick).max(1.0),
+            y: (h - thick).max(1.0),
+        });
+        let _ = self.geom.SetCornerRadius(Vector2 { x: r, y: r });
+        if let Ok(shapes) = self.visual.Shapes()
+            && let Ok(first) = shapes.GetAt(0)
+            && let Ok(ss) = first.cast::<windows::UI::Composition::CompositionSpriteShape>()
+        {
+            let _ = ss.SetStrokeThickness(thick);
+        }
+        let _ = self.visual.SetOpacity(1.0);
+    }
+
+    fn hide(&self) {
+        let _ = self.visual.SetOpacity(0.0);
+    }
+
+    fn close(self, parent: &ContainerVisual) {
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.visual);
+        }
+        let _ = self.geom.Close();
+        let _ = self.visual.Close();
+    }
+}
+
+struct TipOverlay {
+    root: ContainerVisual,
+    visual: SpriteVisual,
+    surface: CompositionDrawingSurface,
+    brush: CompositionSurfaceBrush,
+    rect: RectF,
+}
+
+impl TipOverlay {
+    fn show(
+        ui: &Ui,
+        parent: &ContainerVisual,
+        label: &str,
+        anchor: RectF,
+        scale: f32,
+        (screen_w, screen_h): (f32, f32),
+    ) -> windows::core::Result<Self> {
+        let style = TextStyle::new(13.0, 500);
+        let (tw, th) = crate::text::measure(label, style, 240.0).unwrap_or((60.0, 16.0));
+        let pad_x = 10.0;
+        let pad_y = 6.0;
+        let w = (tw + pad_x * 2.0).clamp(24.0, 260.0);
+        let h = th + pad_y * 2.0;
+
+        // Đặt tooltip ngay phía dưới (hoặc trên nếu quá sát đáy) căn giữa theo nút.
+        let tx = (anchor.x + (anchor.w - w) * 0.5).min(screen_w - w - 4.0).max(4.0);
+        let under = anchor.y + anchor.h + 8.0;
+        let ty = if under + h > screen_h { anchor.y - h - 8.0 } else { under };
+        let rect = RectF { x: tx, y: ty, w, h };
+
+        let bg = Color::rgb(0x2b2b2e);
+        let (surface, pw, ph) = ui.painter().paint_surface(w, h, LAYER_PAD_PX, scale, &|rt| {
+            // SAFETY: Vẽ hộp tooltip bo góc 10 px và chữ trắng 13 px.
+            unsafe {
+                if let Some(b) = solid_brush(rt, bg) {
+                    rt.FillRoundedRectangle(
+                        &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: 0.0,
+                                top: 0.0,
+                                right: w,
+                                bottom: h,
+                            },
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        },
+                        &b,
+                    );
+                }
+            }
+            draw_text_in(
+                rt,
+                label,
+                style,
+                RectF {
+                    x: pad_x,
+                    y: pad_y,
+                    w: (w - pad_x * 2.0).max(1.0),
+                    h: (h - pad_y * 2.0).max(1.0),
+                },
+                Align::Start,
+                Align::Center,
+                WHITE,
+            );
+        })?;
+
+        let comp = ui.compositor();
+        let root = comp.CreateContainerVisual()?;
+        root.SetOffset(Vector3 {
+            x: (tx * scale).round(),
+            y: (ty * scale).round(),
+            z: 0.0,
+        })?;
+        root.SetSize(Vector2 {
+            x: (w * scale).round(),
+            y: (h * scale).round(),
+        })?;
+
+        let brush = comp.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(CompositionStretch::None)?;
+        let visual = comp.CreateSpriteVisual()?;
+        visual.SetSize(Vector2 {
+            x: pw as f32,
+            y: ph as f32,
+        })?;
+        visual.SetOffset(Vector3 {
+            x: -(LAYER_PAD_PX as f32),
+            y: -(LAYER_PAD_PX as f32),
+            z: 0.0,
+        })?;
+        visual.SetBrush(&brush)?;
+
+        let shadow = comp.CreateDropShadow()?;
+        shadow.SetColor(UiColor {
+            A: 102,
+            R: 0,
+            G: 0,
+            B: 0,
+        })?;
+        shadow.SetBlurRadius((20.0 * scale).min(100.0))?;
+        shadow.SetOffset(Vector3 {
+            x: 0.0,
+            y: 6.0 * scale,
+            z: 0.0,
+        })?;
+        visual.SetShadow(&shadow)?;
+
+        root.Children()?.InsertAtTop(&visual)?;
+        if !ui.is_reduced_motion() {
+            root.SetOpacity(0.0)?;
+            let v: Visual = root.cast()?;
+            start_scalar_fade(comp, &v, h!("Opacity"), Some(0.0), 1.0, 140, 0);
+        }
+        parent.Children()?.InsertAtTop(&root)?;
+        Ok(Self {
+            root,
+            visual,
+            surface,
+            brush,
+            rect,
+        })
+    }
+
+    fn close(self, parent: &ContainerVisual) {
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.root);
+        }
+        let _ = self.visual.SetBrush(None::<&CompositionBrush>);
+        let _ = self.brush.Close();
+        let _ = self.surface.Close();
+        let _ = self.visual.Close();
+        let _ = self.root.Close();
+    }
+}
+
+struct GhostOverlay {
+    visual: SpriteVisual,
+    surface: CompositionDrawingSurface,
+    brush: CompositionSurfaceBrush,
+    size: (f32, f32),
+    grab_offset: (f32, f32),
+}
+
+impl GhostOverlay {
+    #[allow(clippy::too_many_arguments)]
+    fn show<A>(
+        ui: &Ui,
+        parent: &ContainerVisual,
+        node: &Node<A>,
+        laid: &Laid,
+        color: Color,
+        grab_offset: (f32, f32),
+        cursor: (f32, f32),
+        scale: f32,
+    ) -> windows::core::Result<Self> {
+        let ink = ui.ink();
+        let (surface, pw, ph) =
+            ui.painter()
+                .paint_surface(laid.rect.w, laid.rect.h, LAYER_PAD_PX, scale, &|rt| {
+                    draw_layer_to_target(ink, rt, node, laid, scale, color, false);
+                })?;
+        let comp = ui.compositor();
+        let brush = comp.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(CompositionStretch::None)?;
+        let visual = comp.CreateSpriteVisual()?;
+        visual.SetSize(Vector2 {
+            x: pw as f32,
+            y: ph as f32,
+        })?;
+        visual.SetCenterPoint(Vector3 {
+            x: pw as f32 * 0.5,
+            y: ph as f32 * 0.5,
+            z: 0.0,
+        })?;
+        visual.SetScale(Vector3 {
+            x: 1.12,
+            y: 1.12,
+            z: 1.0,
+        })?;
+        visual.SetBrush(&brush)?;
+
+        let shadow = comp.CreateDropShadow()?;
+        shadow.SetColor(UiColor {
+            A: 128,
+            R: 0,
+            G: 0,
+            B: 0,
+        })?;
+        shadow.SetBlurRadius((10.0 * scale).min(100.0))?;
+        shadow.SetOffset(Vector3 {
+            x: 0.0,
+            y: 6.0 * scale,
+            z: 0.0,
+        })?;
+        visual.SetShadow(&shadow)?;
+
+        let gx = ((cursor.0 - grab_offset.0) * scale).round() - LAYER_PAD_PX as f32;
+        let gy = ((cursor.1 - grab_offset.1) * scale).round() - LAYER_PAD_PX as f32;
+        visual.SetOffset(Vector3 { x: gx, y: gy, z: 0.0 })?;
+        parent.Children()?.InsertAtTop(&visual)?;
+
+        Ok(Self {
+            visual,
+            surface,
+            brush,
+            size: (laid.rect.w, laid.rect.h),
+            grab_offset,
+        })
+    }
+
+    fn move_to(&self, cursor: (f32, f32), scale: f32) {
+        let gx = ((cursor.0 - self.grab_offset.0) * scale).round() - LAYER_PAD_PX as f32;
+        let gy = ((cursor.1 - self.grab_offset.1) * scale).round() - LAYER_PAD_PX as f32;
+        let _ = self.visual.SetOffset(Vector3 { x: gx, y: gy, z: 0.0 });
+    }
+
+    fn rect_at(&self, cursor: (f32, f32)) -> RectF {
+        RectF {
+            x: cursor.0 - self.grab_offset.0 - 16.0,
+            y: cursor.1 - self.grab_offset.1 - 16.0,
+            w: self.size.0 + 32.0,
+            h: self.size.1 + 40.0,
+        }
+    }
+
+    fn close(self, parent: &ContainerVisual) {
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.visual);
+        }
+        let _ = self.visual.SetBrush(None::<&CompositionBrush>);
+        let _ = self.brush.Close();
+        let _ = self.surface.Close();
+        let _ = self.visual.Close();
+    }
+}
+
+struct InputOverlay {
+    /// Nội dung của khung chứa ô gõ, nên chữ bị cắt, mờ và trượt cùng khung.
+    parent: ContainerVisual,
+    visual: SpriteVisual,
+    surface: CompositionDrawingSurface,
+    brush: CompositionSurfaceBrush,
+    phys_w: i32,
+    phys_h: i32,
+}
+
+impl InputOverlay {
+    fn raise(&self) {
+        if let Ok(kids) = self.parent.Children() {
+            let _ = kids.Remove(&self.visual);
+            let _ = kids.InsertAtTop(&self.visual);
+        }
+    }
+
+    fn close(self) {
+        if let Ok(kids) = self.parent.Children() {
+            let _ = kids.Remove(&self.visual);
+        }
+        let _ = self.visual.SetBrush(None::<&CompositionBrush>);
+        let _ = self.brush.Close();
+        let _ = self.surface.Close();
+        let _ = self.visual.Close();
+    }
+}
+
+#[derive(Clone, Debug)]
+struct InputFieldState {
+    frame_id: Key,
+    target_id: usize,
+    layer_key: Option<Key>,
+    rect: RectF,
+    pad: [f32; 4],
+    hint: String,
+    secret: bool,
+    style: TextStyle,
+    text: String,
+    caret: usize,
+    comp: String,
+    high_surrogate: Option<u16>,
+    /// Chữ đã báo ra ngoài lần cuối, chỉ cho ô báo từng thay đổi.
+    told: String,
+    /// `Live::turn` đã làm theo.
+    turn: u32,
+}
+
+impl InputFieldState {
+    /// Bên ngoài vừa tự đổi nội dung thì ô hiện theo.
+    fn give(&mut self, value: &str, turn: u32) {
+        if turn != self.turn {
+            self.turn = turn;
+            self.comp.clear();
+            self.text = value.into();
+            self.caret = value.chars().count();
+            self.told = value.into();
+        }
+    }
+
+    /// Xoá tới đầu từ, như Ctrl+Backspace ở mọi nơi khác.
+    fn delete_word(&mut self) {
+        let before = |s: &Self| s.caret.checked_sub(1).and_then(|i| s.text.chars().nth(i));
+        while before(self).is_some_and(char::is_whitespace) {
+            self.backspace();
+        }
+        while before(self).is_some_and(|c| !c.is_whitespace()) {
+            self.backspace();
+        }
+    }
+
+    fn insert_str(&mut self, s: &str) {
+        let byte_idx = self.char_to_byte(self.caret);
+        self.text.insert_str(byte_idx, s);
+        self.caret += s.chars().count();
+    }
+
+    fn backspace(&mut self) {
+        if self.caret == 0 {
+            return;
+        }
+        let end = self.char_to_byte(self.caret);
+        let start = self.char_to_byte(self.caret - 1);
+        self.text.replace_range(start..end, "");
+        self.caret -= 1;
+    }
+
+    fn delete(&mut self) {
+        let len = self.text.chars().count();
+        if self.caret >= len {
+            return;
+        }
+        let start = self.char_to_byte(self.caret);
+        let end = self.char_to_byte(self.caret + 1);
+        self.text.replace_range(start..end, "");
+    }
+
+    fn char_to_byte(&self, char_idx: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(char_idx)
+            .map_or(self.text.len(), |(b, _)| b)
+    }
+
+    fn display_text(&self) -> (String, usize, usize) {
+        if self.secret {
+            return ("•".repeat(self.text.chars().count()), self.caret, self.caret);
+        }
+        if self.comp.is_empty() {
+            return (self.text.clone(), self.caret, self.caret);
+        }
+        let b = self.char_to_byte(self.caret);
+        let mut s = String::with_capacity(self.text.len() + self.comp.len());
+        s.push_str(&self.text[..b]);
+        s.push_str(&self.comp);
+        s.push_str(&self.text[b..]);
+        let comp_end = self.caret + self.comp.chars().count();
+        (s, self.caret, comp_end)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CursorKind {
+    Arrow,
+    Hand,
+    IBeam,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TargetRef {
+    frame_id: Key,
+    target_id: usize,
+}
+
+struct ActivePress {
+    target: TargetRef,
+    layer_key: Option<Key>,
+    frame_press: bool,
+    press_scale: f32,
+    drag: bool,
+    carry: Option<(u64, (f32, f32), RectF, bool)>,
+}
+
+// ---- Trạng thái bên trong cửa sổ `Win<A>` ----
+
+struct WinState<A> {
+    origin: (i32, i32),
+    scale: f32,
+    visible: bool,
+    discarded_while_hidden: bool,
+    saved_frames: Vec<Frame<A>>,
+    hwnd_rect: RECT,
+    /// Phần cửa sổ được vẽ và nhận chuột, theo toạ độ màn hình. Ngoài phần này thì chuột rơi xuống app bên dưới.
+    area: RECT,
+    frames: Vec<FrameVisual<A>>,
+    exiting_frames: Vec<FrameVisual<A>>,
+    scrolls: HashMap<Key, f32>,
+    tracking_mouse: bool,
+    hovered_frame: Option<Key>,
+    /// Khung đang được báo chỗ của chuột, xem [`Node::follow`].
+    following: Option<(Key, Follow<A>)>,
+    hovered_target: Option<TargetRef>,
+    /// Chỗ con chuột ở lần rê gần nhất.
+    pointer: (f32, f32),
+    tip_pending: Option<(TargetRef, String, RectF)>,
+    tip_overlay: Option<TipOverlay>,
+    hover_overlay: Option<HoverOverlay>,
+    focus_ring: Option<FocusRingOverlay>,
+    kbd_focus: Option<TargetRef>,
+    active_press: Option<ActivePress>,
+    ghost: Option<GhostOverlay>,
+    input_state: Option<InputFieldState>,
+    input_overlay: Option<InputOverlay>,
+    /// Số `turn` đã làm theo của từng nút cuộn.
+    reveals: HashMap<Key, u32>,
+    thumbs: Thumbs,
+    /// Có khung chứa ảnh cửa sổ còn đang trượt: đứng yên rồi mới đặt ảnh, vì ảnh không đi theo khung được.
+    thumbs_wait: bool,
+    cursor: CursorKind,
+    wheel_accum: i32,
+}
+
+struct WinInner<A> {
+    ui: Rc<Ui>,
+    hwnd: HWND,
+    takes_keys: Cell<bool>,
+    /// Cửa sổ thường: có trong Alt+Tab, kéo đi được, không nằm đè lên app khác. Khung duy nhất của nó đặt ở (0, 0).
+    framed: bool,
+    file_drop_registered: Cell<bool>,
+    dragging_out: Arc<AtomicBool>,
+    host_root: ContainerVisual,
+    on: Box<dyn Fn(Input<A>)>,
+    state: RefCell<WinState<A>>,
+}
+
+/// Khối lưu trong `GWLP_USERDATA` để định tuyến WndProc về đúng `WinInner<A>` mà không dính kiểu tĩnh.
+struct WndDispatch {
+    target: DesktopWindowTarget,
+    handle: Box<dyn Fn(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>>,
+}
+
+pub struct Win<A: Clone + PartialEq + 'static> {
+    inner: Rc<WinInner<A>>,
+}
+
+impl<A: Clone + PartialEq + 'static> Drop for Win<A> {
+    fn drop(&mut self) {
+        HOSTS.with_borrow_mut(|h| h.retain(|w| *w != self.inner.hwnd));
+        DROP_HOOKS.with_borrow_mut(|m| m.remove(&(self.inner.hwnd.0 as isize)));
+        // Giải phóng toàn bộ mặt vẽ Composition trước khi đóng HWND.
+        {
+            let mut st = self.inner.state.borrow_mut();
+            let mut discarded = false;
+            if let Some(tip) = st.tip_overlay.take() {
+                tip.close(&self.inner.host_root);
+                discarded = true;
+            }
+            if let Some(g) = st.ghost.take() {
+                g.close(&self.inner.host_root);
+                discarded = true;
+            }
+            if let Some(io) = st.input_overlay.take() {
+                io.close();
+                discarded = true;
+            }
+            st.thumbs.clear();
+            if let Some(h) = st.hover_overlay.take() {
+                h.close(&self.inner.host_root);
+            }
+            if let Some(fr) = st.focus_ring.take() {
+                fr.close(&self.inner.host_root);
+            }
+            for f in st.frames.drain(..) {
+                f.close(&self.inner.host_root);
+                discarded = true;
+            }
+            for f in st.exiting_frames.drain(..) {
+                f.close(&self.inner.host_root);
+                discarded = true;
+            }
+            if discarded {
+                self.inner.ui.schedule_trim();
+            }
+        }
+        // SAFETY: Kiểm tra IsWindow trước khi DestroyWindow; WM_NCDESTROY sẽ giải phóng WndDispatch.
+        unsafe {
+            if self.inner.file_drop_registered.replace(false) && IsWindow(Some(self.inner.hwnd)).as_bool() {
+                let _ = RevokeDragDrop(self.inner.hwnd);
+            }
+            if IsWindow(Some(self.inner.hwnd)).as_bool() {
+                let _ = KillTimer(Some(self.inner.hwnd), TIMER_SETTLE);
+                let _ = KillTimer(Some(self.inner.hwnd), TIMER_TIP);
+                let _ = KillTimer(Some(self.inner.hwnd), TIMER_HIDDEN_DISCARD);
+                let _ = DestroyWindow(self.inner.hwnd);
+            }
+        }
+    }
+}
+
+impl<A: Clone + PartialEq + 'static> Win<A> {
+    pub fn new(
+        ui: &Rc<Ui>,
+        takes_keys: bool,
+        on: impl Fn(Input<A>) + 'static,
+    ) -> windows::core::Result<Self> {
+        Self::build(ui, takes_keys, None, on)
+    }
+
+    /// Cửa sổ thường của app, ví dụ Cài đặt. Bóng và góc bo do Windows vẽ, 52 px trên cùng dùng để kéo.
+    pub fn window(ui: &Rc<Ui>, title: &str, on: impl Fn(Input<A>) + 'static) -> windows::core::Result<Self> {
+        Self::build(ui, true, Some(title), on)
+    }
+
+    fn build(
+        ui: &Rc<Ui>,
+        takes_keys: bool,
+        title: Option<&str>,
+        on: impl Fn(Input<A>) + 'static,
+    ) -> windows::core::Result<Self> {
+        let hinstance = ensure_window_classes()?;
+        let framed = title.is_some();
+        let (style, mut ex_style) = if framed {
+            (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW)
+        } else {
+            (WS_POPUP, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST)
+        };
+        if !takes_keys {
+            ex_style |= WS_EX_NOACTIVATE;
+        }
+        let title = HSTRING::from(title.unwrap_or_default());
+
+        // SAFETY: HOST_CLASS đã được đăng ký qua ensure_window_classes().
+        let hwnd = unsafe {
+            CreateWindowExW(
+                ex_style,
+                HOST_CLASS,
+                &title,
+                style,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(hinstance),
+                None,
+            )?
+        };
+
+        let setup = (|| -> windows::core::Result<(
+            DesktopWindowTarget,
+            ContainerVisual,
+            HoverOverlay,
+            FocusRingOverlay,
+        )> {
+            let comp = ui.compositor();
+            let interop: ICompositorDesktopInterop = comp.cast()?;
+            // SAFETY: hwnd thuộc luồng hiện tại đã có DispatcherQueueController.
+            let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true)? };
+            let root = comp.CreateContainerVisual()?;
+            root.SetSize(Vector2 { x: 1.0, y: 1.0 })?;
+            let host_root = comp.CreateContainerVisual()?;
+            host_root.SetSize(Vector2 { x: 4096.0, y: 4096.0 })?;
+            root.Children()?.InsertAtTop(&host_root)?;
+            target.SetRoot(&root)?;
+            let hover_overlay = HoverOverlay::new(comp, &host_root)?;
+            let focus_ring = FocusRingOverlay::new(comp, &host_root)?;
+            Ok((target, host_root, hover_overlay, focus_ring))
+        })();
+
+        let (target, host_root, hover_overlay, focus_ring) = match setup {
+            Ok(v) => v,
+            Err(e) => {
+                // SAFETY: Dọn HWND vừa tạo nếu gắn Composition thất bại.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return Err(e);
+            }
+        };
+
+        let inner = Rc::new(WinInner {
+            ui: Rc::clone(ui),
+            hwnd,
+            takes_keys: Cell::new(takes_keys),
+            framed,
+            file_drop_registered: Cell::new(false),
+            dragging_out: Arc::clone(&ui.dragging_out),
+            host_root,
+            on: Box::new(on),
+            state: RefCell::new(WinState {
+                origin: (0, 0),
+                scale: 1.0,
+                visible: false,
+                discarded_while_hidden: false,
+                saved_frames: Vec::new(),
+                hwnd_rect: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1,
+                    bottom: 1,
+                },
+                area: RECT { left: 0, top: 0, right: 1, bottom: 1 },
+                frames: Vec::new(),
+                exiting_frames: Vec::new(),
+                scrolls: HashMap::new(),
+                tracking_mouse: false,
+                hovered_frame: None,
+                following: None,
+                hovered_target: None,
+                pointer: (0.0, 0.0),
+                tip_pending: None,
+                tip_overlay: None,
+                hover_overlay: Some(hover_overlay),
+                focus_ring: Some(focus_ring),
+                kbd_focus: None,
+                active_press: None,
+                ghost: None,
+                input_state: None,
+                input_overlay: None,
+                reveals: HashMap::new(),
+                thumbs: Thumbs::default(),
+                thumbs_wait: false,
+                cursor: CursorKind::Arrow,
+                wheel_accum: 0,
+            }),
+        });
+
+        let weak: Weak<WinInner<A>> = Rc::downgrade(&inner);
+        let dispatch = Rc::new(WndDispatch {
+            target,
+            handle: Box::new(move |hwnd, msg, wparam, lparam| {
+                let inner = weak.upgrade()?;
+                inner.on_msg(hwnd, msg, wparam, lparam)
+            }),
+        });
+        let raw = Rc::into_raw(dispatch);
+        // SAFETY: Lưu con trỏ `WndDispatch` vào `GWLP_USERDATA`; thu hồi đúng một lần trong `WM_NCDESTROY`.
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw as isize);
+        }
+        HOSTS.with_borrow_mut(|h| h.push(hwnd));
+        if framed {
+            let (round, dark, frame) = (DWMWCP_ROUND, BOOL(1), MARGINS { cyTopHeight: 1, ..Default::default() });
+            // SAFETY: Cửa sổ vừa tạo, các giá trị sống qua lời gọi. Không đặt được thì chỉ mất bóng hoặc góc bo.
+            unsafe {
+                let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4);
+                let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &frame);
+                // Tính lại khung sau khi đã có chỗ xử lý WM_NCCALCSIZE, để thanh tiêu đề gốc biến mất.
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+        }
+
+        Ok(Self { inner })
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.inner.hwnd
+    }
+
+    /// Đăng ký cửa sổ nhận kéo thả file (`CF_HDROP`) qua `RegisterDragDrop`.
+    /// Trả về `IDropTarget` đã đăng ký để kiểm thử có thể gọi thẳng các hàm kéo thả.
+    pub fn accept_files(&self) -> windows::core::Result<IDropTarget> {
+        ensure_ole()?;
+        if self.inner.file_drop_registered.replace(false) {
+            // SAFETY: Huỷ bản đăng ký cũ trước khi đăng ký lại trên cùng cửa sổ.
+            unsafe {
+                let _ = RevokeDragDrop(self.inner.hwnd);
+            }
+        }
+        let weak_emit = Rc::downgrade(&self.inner);
+        let key = self.inner.hwnd.0 as isize;
+        DROP_HOOKS.with_borrow_mut(|m| {
+            m.insert(
+                key,
+                Rc::new(move |ev| {
+                    if let Some(inner) = weak_emit.upgrade() {
+                        inner.emit(vec![Input::FileDrop(ev)]);
+                    }
+                }),
+            );
+        });
+        let target: IDropTarget = FileDropTarget {
+            hwnd: key,
+            dragging_out: Arc::clone(&self.inner.dragging_out),
+            accepted: AtomicBool::new(false),
+        }
+        .into();
+        // SAFETY: `self.inner.hwnd` thuộc luồng STA hiện tại đã `OleInitialize`; `Drop` của `Win` sẽ gọi `RevokeDragDrop`.
+        if let Err(e) = unsafe { RegisterDragDrop(self.inner.hwnd, &target) } {
+            DROP_HOOKS.with_borrow_mut(|m| m.remove(&key));
+            return Err(e);
+        }
+        self.inner.file_drop_registered.set(true);
+        Ok(target)
+    }
+
+    /// Góc trên trái màn hình (pixel thật) và tỉ lệ hiển thị (`1.0` = 100%).
+    pub fn origin(&self, x: i32, y: i32, scale: f32) {
+        let s = if scale > 0.0 && scale.is_finite() {
+            scale
+        } else {
+            1.0
+        };
+        let mut st = self.inner.state.borrow_mut();
+        let scale_changed = (st.scale - s).abs() > 1e-4;
+        let origin_changed = st.origin != (x, y);
+        st.origin = (x, y);
+        st.scale = s;
+
+        if scale_changed && !st.frames.is_empty() {
+            let frames: Vec<Frame<A>> = st.frames.iter().map(|f| f.frame.clone()).collect();
+            drop(st);
+            self.inner.apply_frames(frames, true);
+        } else if origin_changed {
+            self.inner.sync_hwnd_bounds(&mut st, true);
+        }
+    }
+
+    /// So sánh với lần trước rồi chuyển động tới.
+    pub fn set(&self, frames: Vec<Frame<A>>) {
+        self.inner.apply_frames(frames, false);
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.inner.state.borrow().visible
+    }
+
+    pub fn visible(&self, on: bool) {
+        let (show_cmd, need_rebuild) = {
+            let mut st = self.inner.state.borrow_mut();
+            if st.visible == on {
+                return;
+            }
+            st.visible = on;
+            if on {
+                // SAFETY: Huỷ bộ hẹn bỏ mặt vẽ khi mở lại trước 15 giây.
+                unsafe {
+                    let _ = KillTimer(Some(self.inner.hwnd), TIMER_HIDDEN_DISCARD);
+                }
+                let rebuild = st.discarded_while_hidden;
+                st.discarded_while_hidden = false;
+                let saved = if rebuild {
+                    Some(st.saved_frames.clone())
+                } else {
+                    None
+                };
+                self.inner.sync_hwnd_bounds(&mut st, true);
+                self.inner.sync_thumbs(&mut st);
+                (SW_SHOWNOACTIVATE, saved)
+            } else {
+                // Dọn trạng thái tương tác tạm và hẹn bỏ mặt vẽ sau 15 giây nếu vẫn ẩn.
+                st.saved_frames = st.frames.iter().map(|f| f.frame.clone()).collect();
+                st.thumbs.clear();
+                st.hovered_frame = None;
+                st.hovered_target = None;
+                st.tip_pending = None;
+                st.kbd_focus = None;
+                if let Some(fr) = &st.focus_ring {
+                    fr.hide();
+                }
+                let reduced = self.inner.ui.is_reduced_motion();
+                if let Some(ho) = &mut st.hover_overlay {
+                    ho.hide(self.inner.ui.compositor(), reduced);
+                }
+                if let Some(tip) = st.tip_overlay.take() {
+                    tip.close(&self.inner.host_root);
+                }
+                if let Some(g) = st.ghost.take() {
+                    g.close(&self.inner.host_root);
+                }
+                // SAFETY: Huỷ timer tooltip và đặt timer bỏ mặt vẽ sau 15 giây.
+                unsafe {
+                    let _ = KillTimer(Some(self.inner.hwnd), TIMER_TIP);
+                    let _ = SetTimer(
+                        Some(self.inner.hwnd),
+                        TIMER_HIDDEN_DISCARD,
+                        TRIM_DELAY_MS,
+                        None,
+                    );
+                }
+                (SW_HIDE, None)
+            }
+        };
+
+        // Gọi ShowWindow ngoài `borrow_mut` để tránh tái nhập WndProc.
+        // SAFETY: Hiện (không cướp tiêu điểm) hoặc ẩn cửa sổ thuộc tiến trình hiện tại.
+        unsafe {
+            let _ = ShowWindow(self.inner.hwnd, show_cmd);
+        }
+
+        if let Some(frames) = need_rebuild {
+            self.inner.apply_frames(frames, true);
+        }
+    }
+
+    /// Cho phép hay thôi lấy quyền gõ khi được bấm. Bảng mở bằng rê chuột thì không, mở bằng cách bấm thì có.
+    pub fn takes_keys(&self, on: bool) {
+        self.inner.takes_keys.set(on);
+    }
+
+    /// Đưa cửa sổ thường lên trước, kể cả khi đang thu nhỏ.
+    pub fn bring(&self) {
+        // SAFETY: Cửa sổ thuộc tiến trình hiện tại.
+        unsafe {
+            let _ = ShowWindow(self.inner.hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(self.inner.hwnd);
+            let _ = SetFocus(Some(self.inner.hwnd));
+        }
+    }
+
+    pub fn minimize(&self) {
+        // SAFETY: Cửa sổ thuộc tiến trình hiện tại.
+        unsafe {
+            let _ = ShowWindow(self.inner.hwnd, SW_MINIMIZE);
+        }
+    }
+
+    pub fn focus(&self) {
+        if !self.inner.takes_keys.get() {
+            return;
+        }
+        // SAFETY: Đưa cửa sổ nhận phím lên trước và gán tiêu điểm bàn phím.
+        unsafe {
+            let _ = SetForegroundWindow(self.inner.hwnd);
+            let _ = SetFocus(Some(self.inner.hwnd));
+        }
+        let mut st = self.inner.state.borrow_mut();
+        self.inner.autofocus_input(&mut st);
+    }
+
+    /// Chỗ đích của nút hoặc khung, tính từ `origin` (không phải vị trí đang trượt qua).
+    pub fn rect_of(&self, id: Key) -> Option<RectF> {
+        let st = self.inner.state.borrow();
+        for f in &st.frames {
+            if f.id == id {
+                return Some(f.frame.rect);
+            }
+            if let Some(r) = find_key_rect(
+                &f.frame.content,
+                &f.laid,
+                id,
+                (f.frame.rect.x, f.frame.rect.y),
+                &st.scrolls,
+            ) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    pub fn settled(&self) -> bool {
+        let mut st = self.inner.state.borrow_mut();
+        self.inner.cleanup_expired(&mut st);
+        let now = Instant::now();
+        let all_done = st.exiting_frames.is_empty() && st.frames.iter().all(|f| f.is_settled(now));
+        if all_done {
+            self.inner.sync_hwnd_bounds(&mut st, true);
+        }
+        all_done
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_clip_size(&self, id: Key) -> Option<(f32, f32)> {
+        let st = self.inner.state.borrow();
+        let f = st.frames.iter().find(|f| f.id == id)?;
+        let sz = f.size_track.target;
+        Some((sz.x, sz.y))
+    }
+}
+
+impl<A: Clone + PartialEq + 'static> WinInner<A> {
+    fn emit(&self, inputs: Vec<Input<A>>) {
+        for inp in inputs {
+            (self.on)(inp);
+        }
+    }
+
+    fn apply_frames(&self, mut frames: Vec<Frame<A>>, force_scale_refresh: bool) {
+        for f in &mut frames {
+            layer::lift(&mut f.content, f.id);
+        }
+        let mut st = self.state.borrow_mut();
+        st.discarded_while_hidden = false;
+        let now = Instant::now();
+        let scale = st.scale;
+        let reduced = self.ui.is_reduced_motion();
+        let mut discarded = false;
+
+        // Xoá ngay các khung đang rời đã hết hạn.
+        let mut keep_exit = Vec::new();
+        for ef in st.exiting_frames.drain(..) {
+            if ef.exiting_until.is_none_or(|t| now >= t) {
+                ef.close(&self.host_root);
+                discarded = true;
+            } else {
+                keep_exit.push(ef);
+            }
+        }
+        st.exiting_frames = keep_exit;
+
+        let new_ids: HashSet<Key> = frames.iter().map(|f| f.id).collect();
+        let mut existing: HashMap<Key, FrameVisual<A>> =
+            st.frames.drain(..).map(|f| (f.id, f)).collect();
+
+        // 1. Khung biến mất khỏi danh sách mới -> thu về `into` hoặc mờ đi.
+        let mut removed = Vec::new();
+        existing.retain(|k, _| {
+            let keep = new_ids.contains(k);
+            if !keep {
+                removed.push(*k);
+            }
+            true
+        });
+        for key in removed {
+            if let Some(mut old) = existing.remove(&key) {
+                if reduced || !st.visible {
+                    old.close(&self.host_root);
+                    discarded = true;
+                } else if old.begin_exit(&self.ui, scale).is_ok() {
+                    st.exiting_frames.push(old);
+                } else {
+                    old.close(&self.host_root);
+                    discarded = true;
+                }
+            }
+        }
+
+        // 2. Nới cửa sổ TRƯỚC khi mở khung mới / khung lớn hơn để không bị cắt hình lúc trượt.
+        let mut pre_union: Option<RectF> = None;
+        for f in &frames {
+            let m = f.shadow.margin();
+            let mut r = f.rect;
+            if let Some(from) = f.from
+                && !existing.contains_key(&f.id)
+            {
+                r = rect_union(r, from);
+            }
+            let padded = RectF {
+                x: r.x - m[0],
+                y: r.y - m[1],
+                w: r.w + m[0] + m[2],
+                h: r.h + m[1] + m[3],
+            };
+            pre_union = Some(pre_union.map_or(padded, |u| rect_union(u, padded)));
+        }
+        if let Some(u) = pre_union {
+            self.expand_hwnd_to_include(&mut st, u);
+        }
+
+        // 3. Tạo mới, khôi phục khung cùng `id` đang đóng dở (giữ đà), hoặc cập nhật khung hiện có.
+        let mut next_frames = Vec::with_capacity(frames.len());
+        let mut added = false;
+        let scrolls_snapshot = st.scrolls.clone();
+        for f in frames {
+            let id = f.id;
+            if let Some(mut fv) = existing.remove(&id) {
+                discarded |= updated(fv.update(&self.ui, f, scale, force_scale_refresh, false, &scrolls_snapshot));
+                next_frames.push(fv);
+            } else if let Some(pos) = st.exiting_frames.iter().position(|ef| ef.id == id) {
+                let mut fv = st.exiting_frames.remove(pos);
+                fv.exiting_until = None;
+                discarded |= updated(fv.update(&self.ui, f, scale, force_scale_refresh, true, &scrolls_snapshot));
+                next_frames.push(fv);
+            } else if let Ok(fv) =
+                FrameVisual::new(&self.ui, &self.host_root, f, scale, &scrolls_snapshot)
+            {
+                next_frames.push(fv);
+                added = true;
+            }
+        }
+        st.frames = next_frames;
+
+        // Khung mới nằm trên cùng, nên đưa các lớp phủ lên lại.
+        let overlays: [Option<Visual>; 4] = [
+            st.hover_overlay.as_ref().and_then(|o| o.root.cast().ok()),
+            st.focus_ring.as_ref().and_then(|o| o.visual.cast().ok()),
+            st.tip_overlay.as_ref().and_then(|o| o.root.cast().ok()),
+            st.ghost.as_ref().and_then(|o| o.visual.cast().ok()),
+        ];
+        if let Ok(kids) = self.host_root.Children()
+            && added
+        {
+            for v in overlays.iter().flatten() {
+                // Phải gỡ ra rồi chèn lại, Windows không cho chèn thứ đang có cha.
+                let _ = kids.Remove(v);
+                let _ = kids.InsertAtTop(v);
+            }
+        }
+
+        // Đồng bộ lại trạng thái ô gõ nếu vẫn còn tồn tại.
+        self.sync_input_after_frames(&mut st);
+        self.reveal_kids(&mut st);
+        self.refresh_hover(&mut st);
+
+        // Nếu mọi lò xo đã đứng yên ngay (như reduced_motion hoặc không có animation) thì thu cửa sổ luôn.
+        let all_done = st.exiting_frames.is_empty() && st.frames.iter().all(|f| f.is_settled(now));
+        if all_done {
+            self.sync_hwnd_bounds(&mut st, true);
+            // SAFETY: Không còn chuyển động nào đang chạy -> hủy timer settle.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SETTLE);
+            }
+        } else {
+            self.arm_settle_timer(&st, now);
+        }
+
+        self.sync_thumbs(&mut st);
+        if discarded {
+            self.ui.schedule_trim();
+        }
+    }
+
+    /// Nội dung vừa đổi dưới con chuột đứng yên: vệt sáng phải theo nút đang nằm ở đó, không giữ cỡ của nút cũ.
+    fn refresh_hover(&self, st: &mut WinState<A>) {
+        if st.hovered_target.is_none() {
+            return;
+        }
+        let (x, y) = st.pointer;
+        let lit = self.find_target_at(st, x, y).and_then(|(_, t)| Some((t.rect, t.clip, t.radius, t.hover?)));
+        let (comp, reduced, scale) = (self.ui.compositor(), self.ui.is_reduced_motion(), st.scale);
+        let Some(ho) = &mut st.hover_overlay else { return };
+        match lit {
+            Some((rect, clip, radius, color)) => ho.show(comp, rect, clip, radius, color, scale, reduced),
+            None => ho.hide(comp, reduced),
+        }
+    }
+
+    /// Cuộn tới con mà nút cuộn muốn cho thấy, và quên vị trí cuộn của những nút không còn nữa.
+    fn reveal_kids(&self, st: &mut WinState<A>) {
+        let mut seen = HashSet::new();
+        for i in 0..st.frames.len() {
+            let mut wants = Vec::new();
+            let f = &st.frames[i];
+            find_scrolls(&f.frame.content, &f.laid, &mut wants);
+            for (key, want) in wants {
+                seen.insert(key);
+                let Some(w) = want else { continue };
+                if st.reveals.insert(key, w.turn) == Some(w.turn) {
+                    continue;
+                }
+                let cur = st.scrolls.get(&key).copied().unwrap_or(0.0);
+                let next = w.scroll_from(cur);
+                if (next - cur).abs() > 0.1 {
+                    self.scroll(st, i, key, next, !w.live);
+                }
+            }
+        }
+        st.scrolls.retain(|k, _| seen.contains(k));
+        st.reveals.retain(|k, _| seen.contains(k));
+    }
+
+    fn scroll(&self, st: &mut WinState<A>, frame: usize, key: Key, to: f32, glide: bool) {
+        let from = st.scrolls.insert(key, to).unwrap_or(0.0);
+        let f = &mut st.frames[frame];
+        if glide && st.visible && !self.ui.is_reduced_motion() {
+            // Chỗ cách đích quá một khung nhìn không được vẽ, nên nhảy tới gần rồi mới trượt đoạn cuối.
+            if let Some(h) = f.view.view_height(key) {
+                f.view.set_scroll(key, from.clamp(to - h, to + h));
+            }
+            f.view.glide_scroll(self.ui.compositor(), key, to);
+        } else {
+            f.view.set_scroll(key, to);
+        }
+        f.hit = hit::build_with_root(f.id, &f.frame.content, &f.laid, (f.frame.rect.x, f.frame.rect.y), &st.scrolls);
+        let ui = &self.ui;
+        if f.view.scrolled(ui.compositor(), ui.painter(), ui.ink(), &f.frame.content, &f.laid, &st.scrolls) == Ok(true) {
+            ui.schedule_trim();
+        }
+    }
+
+    /// Đặt ảnh cửa sổ vào đúng chỗ theo khung hiện tại.
+    fn sync_thumbs(&self, st: &mut WinState<A>) {
+        let now = Instant::now();
+        st.thumbs.soft = std::mem::take(&mut st.thumbs_wait);
+        let mut slots = vec![];
+        for f in st.frames.iter().filter(|_| st.visible) {
+            let at = (f.frame.rect.x, f.frame.rect.y);
+            let found = thumbs::slots(&f.frame.content, &f.laid, at, &st.scrolls, &f.frame.fill);
+            if !found.is_empty() && f.is_travelling(now) {
+                st.thumbs_wait = true;
+            } else {
+                slots.extend(found);
+            }
+        }
+        if slots.is_empty() && st.thumbs.is_empty() && !st.thumbs_wait {
+            return;
+        }
+        let client = (st.hwnd_rect.left, st.hwnd_rect.top);
+        let still = self.ui.is_reduced_motion();
+        if st.thumbs.sync(self.hwnd, &slots, st.origin, client, st.scale, still) || st.thumbs_wait {
+            // SAFETY: Hẹn giờ trên cửa sổ của mình, tắt khi độ mờ đã tới nơi.
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_THUMBS, thumbs::FADE_STEP_MS, None);
+            }
+        }
+        for s in &slots {
+            for f in &st.frames {
+                f.view.set_layer_hidden(Key::no_shot(s.window), st.thumbs.shows(s.window));
+            }
+        }
+    }
+
+    fn expand_hwnd_to_include(&self, st: &mut WinState<A>, logical: RectF) {
+        if self.framed {
+            return;
+        }
+        let req = self.logical_to_screen_rect(st.origin, st.scale, logical);
+        let cur = st.area;
+        let need_expand = req.left < cur.left
+            || req.top < cur.top
+            || req.right > cur.right
+            || req.bottom > cur.bottom;
+        if !need_expand {
+            return;
+        }
+        let expanded = if cur.right - cur.left <= 1 && cur.bottom - cur.top <= 1 {
+            req
+        } else {
+            RECT {
+                left: cur.left.min(req.left),
+                top: cur.top.min(req.top),
+                right: cur.right.max(req.right),
+                bottom: cur.bottom.max(req.bottom),
+            }
+        };
+        self.apply_area(st, expanded);
+    }
+
+    fn sync_hwnd_bounds(&self, st: &mut WinState<A>, allow_shrink: bool) {
+        let mut union: Option<RectF> = None;
+        for f in &st.frames {
+            let r = if allow_shrink {
+                f.settled_padded_rect()
+            } else {
+                f.padded_rect()
+            };
+            union = Some(union.map_or(r, |u| rect_union(u, r)));
+        }
+        for ef in &st.exiting_frames {
+            let r = ef.padded_rect();
+            union = Some(union.map_or(r, |u| rect_union(u, r)));
+        }
+        if let Some(tip) = st.tip_overlay.as_ref().filter(|_| !self.framed) {
+            let tr = RectF {
+                x: tip.rect.x - 24.0,
+                y: tip.rect.y - 16.0,
+                w: tip.rect.w + 48.0,
+                h: tip.rect.h + 44.0,
+            };
+            union = Some(union.map_or(tr, |u| rect_union(u, tr)));
+        }
+
+        let target = match union {
+            Some(u) => self.logical_to_screen_rect(st.origin, st.scale, u),
+            None => RECT {
+                left: st.origin.0,
+                top: st.origin.1,
+                right: st.origin.0 + 1,
+                bottom: st.origin.1 + 1,
+            },
+        };
+
+        let next = if allow_shrink {
+            target
+        } else {
+            RECT {
+                left: st.area.left.min(target.left),
+                top: st.area.top.min(target.top),
+                right: st.area.right.max(target.right),
+                bottom: st.area.bottom.max(target.bottom),
+            }
+        };
+
+        if next != st.area {
+            self.apply_area(st, next);
+        }
+    }
+
+    fn logical_to_screen_rect(&self, origin: (i32, i32), scale: f32, r: RectF) -> RECT {
+        let x0 = origin.0 + (r.x * scale).floor() as i32;
+        let y0 = origin.1 + (r.y * scale).floor() as i32;
+        let x1 = origin.0 + ((r.x + r.w) * scale).ceil() as i32;
+        let y1 = origin.1 + ((r.y + r.h) * scale).ceil() as i32;
+        RECT {
+            left: x0,
+            top: y0,
+            right: x1.max(x0 + 1),
+            bottom: y1.max(y0 + 1),
+        }
+    }
+
+    /// Góc trên trái của cửa sổ luôn ghim ở gốc toạ độ. Windows dời cửa sổ và dời hình bên trong ở hai lúc khác nhau,
+    /// nên dời góc thì có khung hình cả thẻ nằm sai chỗ. Chỉ vùng nhận chuột là co giãn theo thẻ.
+    fn apply_area(&self, st: &mut WinState<A>, area: RECT) {
+        st.area = area;
+        let (left, top) = st.origin;
+        let rect = RECT { left, top, right: area.right.max(left + 1), bottom: area.bottom.max(top + 1) };
+        if rect != st.hwnd_rect {
+            st.hwnd_rect = rect;
+            let (w, h) = (rect.right - left, rect.bottom - top);
+            let _ = self.host_root.SetSize(Vector2 { x: w as f32, y: h as f32 });
+            let mut flags = SWP_NOACTIVATE | SWP_NOZORDER;
+            if st.visible {
+                flags |= SWP_SHOWWINDOW;
+            }
+            // SAFETY: Đổi vị trí/cỡ cửa sổ thuộc tiến trình hiện tại mà không cướp tiêu điểm.
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), left, top, w, h, flags);
+            }
+        }
+        // Cửa sổ thường luôn vừa khít khung của nó, và đặt vùng thì Windows bỏ mất bóng.
+        if !self.framed {
+            // SAFETY: Cửa sổ của tiến trình hiện tại. Đặt được thì Windows giữ vùng và tự huỷ.
+            unsafe {
+                let shape = CreateRectRgn(area.left - left, area.top - top, area.right - left, area.bottom - top);
+                if SetWindowRgn(self.hwnd, Some(shape), false) == 0 {
+                    let _ = DeleteObject(shape.into());
+                }
+            }
+        }
+        if !st.thumbs.is_empty() {
+            self.sync_thumbs(st);
+        }
+    }
+
+    fn cleanup_expired(&self, st: &mut WinState<A>) -> bool {
+        let now = Instant::now();
+        let mut discarded = false;
+
+        for f in &mut st.frames {
+            discarded |= f.cleanup(self.ui.painter(), now);
+        }
+
+        let mut keep = Vec::new();
+        for ef in st.exiting_frames.drain(..) {
+            if ef.exiting_until.is_none_or(|t| now >= t) {
+                ef.close(&self.host_root);
+                discarded = true;
+            } else {
+                keep.push(ef);
+            }
+        }
+        st.exiting_frames = keep;
+
+        if discarded {
+            self.ui.schedule_trim();
+        }
+        discarded
+    }
+
+    fn arm_settle_timer(&self, st: &WinState<A>, now: Instant) {
+        let mut earliest: Option<Instant> = None;
+        for f in &st.frames {
+            if let Some(d) = f.next_deadline(now) {
+                earliest = Some(earliest.map_or(d, |b| b.min(d)));
+            }
+        }
+        for ef in &st.exiting_frames {
+            if let Some(d) = ef.exiting_until
+                && d > now
+            {
+                earliest = Some(earliest.map_or(d, |b| b.min(d)));
+            }
+        }
+        if let Some(due) = earliest {
+            let ms = due
+                .saturating_duration_since(now)
+                .as_millis()
+                .clamp(20, 2000) as u32;
+            // SAFETY: Hẹn một lần để dọn mặt vẽ mờ và thu cửa sổ ngay khi lò xo đứng yên.
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_SETTLE, ms, None);
+            }
+        } else {
+            // SAFETY: Không còn deadline -> tắt timer settle để CPU rảnh bằng 0.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SETTLE);
+            }
+        }
+    }
+
+    /// Mép phải và mép dưới của chỗ vẽ được, tính từ gốc toạ độ.
+    fn room(&self, st: &WinState<A>) -> (f32, f32) {
+        // Cửa sổ thường cắt mọi thứ ở mép của nó.
+        if let (true, Some(f)) = (self.framed, st.frames.first()) {
+            return (f.frame.rect.w, f.frame.rect.h);
+        }
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: `info` có kích thước đúng và là vùng ghi hợp lệ.
+        let ok = unsafe { GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool();
+        if !ok {
+            return (f32::INFINITY, f32::INFINITY);
+        }
+        let logical = |px: i32| px as f32 / st.scale;
+        (logical(info.rcMonitor.right - st.origin.0), logical(info.rcMonitor.bottom - st.origin.1))
+    }
+
+    fn client_to_logical(&self, st: &WinState<A>, cx: i32, cy: i32) -> (f32, f32) {
+        let px = cx + (st.hwnd_rect.left - st.origin.0);
+        let py = cy + (st.hwnd_rect.top - st.origin.1);
+        (px as f32 / st.scale, py as f32 / st.scale)
+    }
+
+    /// Có khung nào ở toạ độ màn hình này không, không kể bóng đổ.
+    fn covers(&self, at: LPARAM) -> bool {
+        let (x, y) = ((at.0 & 0xffff) as i16 as i32, ((at.0 >> 16) & 0xffff) as i16 as i32);
+        self.state.try_borrow().is_ok_and(|st| {
+            let logical = |v: i32, o: i32| (v - o) as f32 / st.scale;
+            st.visible && self.find_frame_at(&st, logical(x, st.origin.0), logical(y, st.origin.1)).is_some()
+        })
+    }
+
+    fn find_frame_at<'a>(&self, st: &'a WinState<A>, lx: f32, ly: f32) -> Option<&'a FrameVisual<A>> {
+        // Vùng bóng đổ nằm ngoài `frame.rect`, nên chỉ tính điểm bên trong `frame.rect`.
+        st.frames
+            .iter()
+            .rev()
+            .find(|f| hit::rect_contains(f.frame.rect, lx, ly))
+    }
+
+    fn find_target_at<'a>(
+        &self,
+        st: &'a WinState<A>,
+        lx: f32,
+        ly: f32,
+    ) -> Option<(Key, &'a hit::Target<A>)> {
+        // Trong lúc mờ chéo, `fading_views` không nằm trong `hit`, nên bấm chỉ tính cho nội dung mới.
+        for f in st.frames.iter().rev() {
+            if !hit::rect_contains(f.frame.rect, lx, ly) {
+                continue;
+            }
+            if let Some(t) = hit::at(&f.hit, lx, ly) {
+                return Some((f.id, t));
+            }
+            return None;
+        }
+        None
+    }
+
+    fn get_target<'a>(&self, st: &'a WinState<A>, tr: TargetRef) -> Option<&'a hit::Target<A>> {
+        st.frames
+            .iter()
+            .find(|f| f.id == tr.frame_id)
+            .and_then(|f| f.hit.targets.get(tr.target_id))
+    }
+
+    fn autofocus_input(&self, st: &mut WinState<A>) {
+        if st.input_state.is_some() {
+            return;
+        }
+        for f in &st.frames {
+            for t in &f.hit.targets {
+                if t.is_input {
+                    let tr = TargetRef {
+                        frame_id: f.id,
+                        target_id: t.id,
+                    };
+                    self.activate_input_target(st, tr, None);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn sync_input_after_frames(&self, st: &mut WinState<A>) {
+        let Some(cur) = st.input_state.clone() else {
+            return;
+        };
+        // Tìm lại ô gõ tương ứng (theo key hoặc cùng frame) để giữ nguyên chữ đang gõ.
+        let found = st
+            .frames
+            .iter()
+            .find(|f| f.id == cur.frame_id)
+            .and_then(|f| {
+                f.hit
+                    .targets
+                    .iter()
+                    .find(|t| t.is_input && t.input_layer_key == cur.layer_key)
+                    .map(|t| (f.id, t.clone()))
+            });
+        if let Some((fid, t)) = found {
+            if let Some(inp) = st.input_state.as_mut() {
+                inp.frame_id = fid;
+                inp.target_id = t.id;
+                inp.rect = t.rect;
+                inp.pad = t.input_pad;
+                if let Some(h) = t.input_hint {
+                    inp.hint = h;
+                }
+                if let Some(style) = t.input_style {
+                    inp.style = style;
+                }
+                if let Some(live) = &t.input_live {
+                    inp.give(&live.value, live.turn);
+                }
+            }
+            // Nội dung khung có thể vừa được dựng lại, khi đó lớp gốc của ô gõ lại hiện ra.
+            if let Some(lk) = t.input_layer_key
+                && let Some(f) = st.frames.iter().find(|f| f.id == fid)
+            {
+                f.view.set_layer_hidden(lk, true);
+            }
+            self.redraw_input_overlay(st);
+            if let Some(io) = &st.input_overlay {
+                io.raise();
+            }
+        } else {
+            // Khung đang đóng hoặc đang mờ đi thì hiện lại lớp gốc, để chữ mờ theo chứ không biến mất trước.
+            if let Some(lk) = cur.layer_key {
+                for f in st.frames.iter().chain(&st.exiting_frames).filter(|f| f.id == cur.frame_id) {
+                    f.view.set_layer_hidden(lk, false);
+                    f.fading_views.iter().for_each(|v| v.set.set_layer_hidden(lk, false));
+                }
+            }
+            st.input_state = None;
+            if let Some(io) = st.input_overlay.take() {
+                io.close();
+                self.ui.schedule_trim();
+            }
+        }
+    }
+
+    fn activate_input_target(&self, st: &mut WinState<A>, tr: TargetRef, click_x: Option<f32>) {
+        let Some(t) = self.get_target(st, tr).cloned() else {
+            return;
+        };
+        if !t.is_input {
+            return;
+        }
+        let style = t.input_style.unwrap_or_else(|| TextStyle::new(14.0, 500));
+        let hint = t.input_hint.unwrap_or_default();
+        let inner_w = (t.rect.w - t.input_pad[0] - t.input_pad[2]).max(1.0);
+
+        let same = st
+            .input_state
+            .as_ref()
+            .is_some_and(|s| s.frame_id == tr.frame_id && s.target_id == tr.target_id);
+        if !same {
+            let text = t.input_live.as_ref().map(|l| l.value.clone()).unwrap_or_default();
+            // Hiện lại lớp gốc của ô gõ cũ (nếu có).
+            if let Some(old) = st.input_state.take()
+                && let Some(lk) = old.layer_key
+                && let Some(f) = st.frames.iter().find(|f| f.id == old.frame_id)
+            {
+                f.view.set_layer_hidden(lk, false);
+            }
+            st.input_state = Some(InputFieldState {
+                frame_id: tr.frame_id,
+                target_id: tr.target_id,
+                layer_key: t.input_layer_key,
+                rect: t.rect,
+                pad: t.input_pad,
+                hint,
+                secret: t.input_secret,
+                style,
+                caret: text.chars().count(),
+                told: text.clone(),
+                turn: t.input_live.as_ref().map_or(0, |l| l.turn),
+                text,
+                comp: String::new(),
+                high_surrogate: None,
+            });
+        }
+        if let Some(inp) = st.input_state.as_mut() {
+            if let Some(cx) = click_x {
+                let rel_x = (cx - inp.rect.x - inp.pad[0]).max(0.0);
+                inp.caret = crate::text::char_index_at_x(&inp.text, inp.style, inner_w, rel_x);
+            }
+            if let Some(lk) = inp.layer_key
+                && let Some(f) = st.frames.iter().find(|f| f.id == inp.frame_id)
+            {
+                f.view.set_layer_hidden(lk, true);
+            }
+        }
+        st.kbd_focus = Some(tr);
+        self.redraw_input_overlay(st);
+        self.update_ime_position(st);
+    }
+
+    fn redraw_input_overlay(&self, st: &mut WinState<A>) {
+        let found = st.input_state.clone().and_then(|inp| {
+            let f = st.frames.iter().find(|f| f.id == inp.frame_id)?;
+            Some((inp, f.view.root.clone(), f.frame.rect))
+        });
+        let Some((inp, parent, frame)) = found else {
+            if let Some(io) = st.input_overlay.take() {
+                io.close();
+                self.ui.schedule_trim();
+            }
+            return;
+        };
+        let scale = st.scale;
+        let r = RectF { x: inp.rect.x - frame.x, y: inp.rect.y - frame.y, ..inp.rect };
+        let ir = RectF {
+            x: inp.pad[0],
+            y: inp.pad[1],
+            w: (r.w - inp.pad[0] - inp.pad[2]).max(1.0),
+            h: (r.h - inp.pad[1] - inp.pad[3]).max(1.0),
+        };
+        let (disp, comp_start, comp_end) = inp.display_text();
+        let caret_px = crate::text::caret_x(&disp, inp.style, ir.w, comp_end);
+        let comp_x0 = crate::text::caret_x(&disp, inp.style, ir.w, comp_start);
+
+        let draw = |rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget| {
+            if disp.is_empty() {
+                draw_text_in(
+                    rt,
+                    &inp.hint,
+                    inp.style,
+                    ir,
+                    Align::Start,
+                    Align::Center,
+                    WHITE.alpha(0.55),
+                );
+            } else {
+                draw_text_in(rt, &disp, inp.style, ir, Align::Start, Align::Center, WHITE);
+                if comp_end > comp_start
+                    && let Some(b) = solid_brush(rt, WHITE.alpha(0.75))
+                {
+                    let line_h = inp.style.size * inp.style.line;
+                    let uy = ir.y + (ir.h + line_h) * 0.5 - 1.0;
+                    // SAFETY: Gạch chân chuỗi đang tổ hợp IME tiếng Việt.
+                    unsafe {
+                        rt.FillRectangle(
+                            &D2D_RECT_F {
+                                left: ir.x + comp_x0,
+                                top: uy,
+                                right: ir.x + caret_px.max(comp_x0 + 2.0),
+                                bottom: uy + 1.0,
+                            },
+                            &b,
+                        );
+                    }
+                }
+            }
+            // Con trỏ tĩnh sắc nét (không dùng timer nhấp nháy để CPU lúc rảnh bằng 0).
+            if let Some(cb) = solid_brush(rt, WHITE) {
+                let line_h = (inp.style.size * inp.style.line).min(ir.h);
+                let cy = ir.y + (ir.h - line_h) * 0.5;
+                let cx = (ir.x + caret_px).min(ir.x + ir.w - 1.5);
+                // SAFETY: Vẽ vạch con trỏ trong phiên vẽ Direct2D hợp lệ.
+                unsafe {
+                    rt.FillRectangle(
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: cy,
+                            right: cx + 1.5,
+                            bottom: cy + line_h,
+                        },
+                        &cb,
+                    );
+                }
+            }
+        };
+
+        let want_w = (r.w * scale).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
+        let want_h = (r.h * scale).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
+        let ox = (r.x * scale).round() - LAYER_PAD_PX as f32;
+        let oy = (r.y * scale).round() - LAYER_PAD_PX as f32;
+
+        if let Some(io) = st.input_overlay.as_mut()
+            && io.phys_w == want_w
+            && io.phys_h == want_h
+            && io.parent == parent
+        {
+            let _ = self
+                .ui
+                .painter()
+                .repaint_surface(&io.surface, LAYER_PAD_PX, scale, &draw);
+            let _ = io.visual.SetOffset(Vector3 { x: ox, y: oy, z: 0.0 });
+            return;
+        }
+
+        if let Ok((surface, pw, ph)) =
+            self.ui
+                .painter()
+                .paint_surface(r.w, r.h, LAYER_PAD_PX, scale, &draw)
+        {
+            let comp = self.ui.compositor();
+            if let (Ok(brush), Ok(visual)) = (
+                comp.CreateSurfaceBrushWithSurface(&surface),
+                comp.CreateSpriteVisual(),
+            ) {
+                let _ = brush.SetStretch(CompositionStretch::None);
+                let _ = visual.SetSize(Vector2 {
+                    x: pw as f32,
+                    y: ph as f32,
+                });
+                let _ = visual.SetOffset(Vector3 { x: ox, y: oy, z: 0.0 });
+                let _ = visual.SetBrush(&brush);
+                if let Ok(kids) = parent.Children() {
+                    let _ = kids.InsertAtTop(&visual);
+                }
+                if let Some(old) = st.input_overlay.replace(InputOverlay {
+                    parent,
+                    visual,
+                    surface,
+                    brush,
+                    phys_w: pw,
+                    phys_h: ph,
+                }) {
+                    old.close();
+                    self.ui.schedule_trim();
+                }
+            }
+        }
+    }
+
+    /// Chữ trong ô vừa đổi: vẽ lại, và báo ra ngoài nếu ô muốn biết từng thay đổi.
+    fn edited(&self, st: &mut WinState<A>) -> Option<Input<A>> {
+        self.redraw_input_overlay(st);
+        self.update_ime_position(st);
+        let live = self.live(st)?;
+        let inp = st.input_state.as_mut()?;
+        if inp.told == inp.text {
+            return None;
+        }
+        inp.told.clone_from(&inp.text);
+        Some(Input::Do((live.typed)(inp.text.clone())))
+    }
+
+    /// Cách báo của ô đang gõ, nếu ô đó báo từng thay đổi.
+    fn live(&self, st: &WinState<A>) -> Option<Live<A>> {
+        let inp = st.input_state.as_ref()?;
+        self.get_target(st, TargetRef { frame_id: inp.frame_id, target_id: inp.target_id })?.input_live.clone()
+    }
+
+    fn update_ime_position(&self, st: &WinState<A>) {
+        let Some(inp) = &st.input_state else {
+            return;
+        };
+        let (disp, _, comp_end) = inp.display_text();
+        let inner_w = (inp.rect.w - inp.pad[0] - inp.pad[2]).max(1.0);
+        let cx_dip = inp.rect.x + inp.pad[0] + crate::text::caret_x(&disp, inp.style, inner_w, comp_end);
+        let cy_dip = inp.rect.y + inp.rect.h;
+        let client_x = (cx_dip * st.scale).round() as i32 + (st.origin.0 - st.hwnd_rect.left);
+        let client_y = (cy_dip * st.scale).round() as i32 + (st.origin.1 - st.hwnd_rect.top);
+
+        // SAFETY: Đặt vị trí cửa sổ ứng viên IME theo con trỏ ô gõ; luôn giải phóng HIMC ngay sau đó.
+        unsafe {
+            let himc = ImmGetContext(self.hwnd);
+            if !himc.is_invalid() {
+                let cf = COMPOSITIONFORM {
+                    dwStyle: CFS_POINT,
+                    ptCurrentPos: POINT {
+                        x: client_x,
+                        y: client_y,
+                    },
+                    rcArea: RECT::default(),
+                };
+                let _ = ImmSetCompositionWindow(himc, &cf);
+                let _ = ImmReleaseContext(self.hwnd, himc);
+            }
+        }
+    }
+
+    fn read_ime_string(himc: windows::Win32::UI::Input::Ime::HIMC, kind: windows::Win32::UI::Input::Ime::IME_COMPOSITION_STRING) -> Option<String> {
+        // SAFETY: Hỏi độ dài byte rồi đọc đúng số byte đó từ IME context đang mở.
+        unsafe {
+            let bytes = ImmGetCompositionStringW(himc, kind, None, 0);
+            if bytes <= 0 {
+                return None;
+            }
+            let len = (bytes as usize) / 2;
+            let mut buf = vec![0u16; len];
+            let got = ImmGetCompositionStringW(
+                himc,
+                kind,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                bytes as u32,
+            );
+            if got <= 0 {
+                return None;
+            }
+            buf.truncate((got as usize) / 2);
+            Some(String::from_utf16_lossy(&buf))
+        }
+    }
+
+    fn cancel_tip(&self, st: &mut WinState<A>) {
+        st.tip_pending = None;
+        // SAFETY: Hủy hẹn tooltip của cửa sổ hiện tại.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
+        }
+        if let Some(tip) = st.tip_overlay.take() {
+            tip.close(&self.host_root);
+            self.ui.schedule_trim();
+        }
+    }
+
+    fn release_active_press(&self, st: &mut WinState<A>) {
+        if let Some(p) = st.active_press.take() {
+            let reduced = self.ui.is_reduced_motion();
+            if p.press_scale < 0.999
+                && let Some(f) = st.frames.iter_mut().find(|f| f.id == p.target.frame_id)
+            {
+                if let Some(lk) = p.layer_key
+                    && f.view.has_layer(lk)
+                {
+                    f.view.set_press(self.ui.compositor(), lk, 1.0, reduced);
+                } else if p.frame_press {
+                    f.set_frame_press(self.ui.compositor(), 1.0, reduced);
+                }
+            }
+        }
+        if let Some(g) = st.ghost.take() {
+            g.close(&self.host_root);
+            self.ui.schedule_trim();
+        }
+    }
+
+    fn handle_mouse_move(&self, cx: i32, cy: i32) -> Vec<Input<A>> {
+        let mut out = Vec::new();
+        let mut st = self.state.borrow_mut();
+
+        if !st.tracking_mouse {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: Đăng ký nhận `WM_MOUSELEAVE` cho `self.hwnd`.
+            unsafe {
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            st.tracking_mouse = true;
+        }
+
+        let (lx, ly) = self.client_to_logical(&st, cx, cy);
+        st.pointer = (lx, ly);
+        let scale = st.scale;
+        let reduced = self.ui.is_reduced_motion();
+
+        // 1. Đang kéo thanh trượt (`drag`).
+        if let Some(ap) = st.active_press.as_ref()
+            && ap.drag
+        {
+            if let Some(t) = self.get_target(&st, ap.target)
+                && let Some(drag) = &t.drag
+            {
+                out.push(Input::Do(drag.at(lx - t.rect.x, t.rect.w)));
+            }
+            return out;
+        }
+
+        // 2. Đang kéo thả (`carry`, ngưỡng 6 px, bóng đi theo chuột hoặc `DoDragDrop` cho file).
+        let carry_info = st
+            .active_press
+            .as_ref()
+            .and_then(|ap| ap.carry.map(|c| (ap.target, c)));
+        if let Some((tr, (_carry_id, down_pt, target_rect, started))) = carry_info {
+            let dist = (lx - down_pt.0).hypot(ly - down_pt.1);
+            if !started && dist >= CARRY_THRESHOLD_PX {
+                let drag_file = st.frames.iter().find(|f| f.id == tr.frame_id).and_then(|f| {
+                    let (node, _, _) = find_node_by_rect(
+                        &f.frame.content,
+                        &f.laid,
+                        target_rect,
+                        (f.frame.rect.x, f.frame.rect.y),
+                        &st.scrolls,
+                    )?;
+                    node.drag_file.clone()
+                });
+                if let Some(path) = drag_file {
+                    self.cancel_tip(&mut st);
+                    self.release_active_press(&mut st);
+                    drop(st);
+                    // SAFETY: Thả bắt chuột trước khi giao vòng lặp kéo cho OLE `DoDragDrop`.
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    self.drag_file_out(&path);
+                    return out;
+                }
+                // Bắt đầu kéo thả thật sự: tạo bóng đi theo chuột.
+                if let Some(ap) = st.active_press.as_mut()
+                    && let Some(c) = ap.carry.as_mut()
+                {
+                    c.3 = true;
+                }
+                self.cancel_tip(&mut st);
+                let ghost = st.frames.iter().find(|f| f.id == tr.frame_id).and_then(|f| {
+                    let (node, laid, color) = find_node_by_rect(
+                        &f.frame.content,
+                        &f.laid,
+                        target_rect,
+                        (f.frame.rect.x, f.frame.rect.y),
+                        &st.scrolls,
+                    )?;
+                    let grab = (down_pt.0 - target_rect.x, down_pt.1 - target_rect.y);
+                    GhostOverlay::show(&self.ui, &self.host_root, node, laid, color, grab, (lx, ly), scale)
+                        .ok()
+                });
+                if let Some(g) = ghost {
+                    let grect = g.rect_at((lx, ly));
+                    st.ghost = Some(g);
+                    self.expand_hwnd_to_include(&mut st, grect);
+                }
+                return out;
+            }
+            if started {
+                if let Some(g) = &st.ghost {
+                    g.move_to((lx, ly), scale);
+                    let grect = g.rect_at((lx, ly));
+                    self.expand_hwnd_to_include(&mut st, grect);
+                }
+                return out;
+            }
+        }
+
+        // 3. Rê vào / rời khung (vùng bóng đổ tính là bên ngoài).
+        let new_frame = self.find_frame_at(&st, lx, ly).map(|f| f.id);
+        if new_frame != st.hovered_frame {
+            if let Some(old_fid) = st.hovered_frame
+                && let Some(old_f) = st.frames.iter().find(|f| f.id == old_fid)
+                && let Some(a) = &old_f.frame.leave
+            {
+                out.push(Input::Do(a.clone()));
+            }
+            if let Some(new_fid) = new_frame
+                && let Some(new_f) = st.frames.iter().find(|f| f.id == new_fid)
+                && let Some(a) = &new_f.frame.enter
+            {
+                out.push(Input::Do(a.clone()));
+            }
+            st.hovered_frame = new_frame;
+        }
+
+        // 4. Rê nút bên trong khung.
+        let hit_now = self
+            .find_target_at(&st, lx, ly)
+            .map(|(fid, t)| (TargetRef { frame_id: fid, target_id: t.id }, t.clone()));
+        let new_tr = hit_now.as_ref().map(|(tr, _)| *tr);
+
+        let following = new_tr.and_then(|tr| {
+            let f = st.frames.iter().find(|f| f.id == tr.frame_id)?;
+            Some((f.id, f.frame.content.follow?))
+        });
+        if let Some((old, make)) = st.following
+            && following.is_none_or(|(new, _)| new != old)
+        {
+            out.push(Input::Do(make(None)));
+        }
+        if let Some((_, make)) = following {
+            out.push(Input::Do(make(Some(lx))));
+        }
+        st.following = following;
+
+        if new_tr != st.hovered_target {
+            if let Some(old_tr) = st.hovered_target
+                && let Some(old_t) = self.get_target(&st, old_tr)
+                && let Some(a) = old_t.gesture(Gesture::Leave)
+            {
+                out.push(Input::Do(a.clone()));
+            }
+            self.cancel_tip(&mut st);
+
+            if let Some((tr, t)) = hit_now {
+                if let Some(a) = t.gesture(Gesture::Enter) {
+                    out.push(Input::Do(a.clone()));
+                }
+                if let Some(hc) = t.hover {
+                    if let Some(ho) = &mut st.hover_overlay {
+                        ho.show(
+                            self.ui.compositor(),
+                            t.rect,
+                            t.clip,
+                            t.radius,
+                            hc,
+                            scale,
+                            reduced,
+                        );
+                    }
+                } else if let Some(ho) = &mut st.hover_overlay {
+                    ho.hide(self.ui.compositor(), reduced);
+                }
+                st.cursor = if t.is_input {
+                    CursorKind::IBeam
+                } else if t.is_clickable() {
+                    CursorKind::Hand
+                } else {
+                    CursorKind::Arrow
+                };
+                if t.tip
+                    && let Some(label) = t.label
+                {
+                    st.tip_pending = Some((tr, label, t.rect));
+                    // SAFETY: Hẹn hiện tên nút sau 0,4 giây rê chuột.
+                    unsafe {
+                        let _ = SetTimer(Some(self.hwnd), TIMER_TIP, TIP_DELAY_MS, None);
+                    }
+                }
+            } else {
+                if let Some(ho) = &mut st.hover_overlay {
+                    ho.hide(self.ui.compositor(), reduced);
+                }
+                st.cursor = CursorKind::Arrow;
+            }
+            st.hovered_target = new_tr;
+        }
+
+        out
+    }
+
+    fn drag_file_out(&self, path: &str) {
+        // File ở máy khác mà máy đó đang tắt thì hỏi có còn hay không cũng treo hàng chục giây.
+        let remote = path.starts_with(r"\\");
+        if (!remote && !std::path::Path::new(path).exists()) || ensure_ole().is_err() {
+            return;
+        }
+        struct DragGuard<'a>(&'a AtomicBool);
+        impl Drop for DragGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        self.dragging_out.store(true, Ordering::Release);
+        let _guard = DragGuard(&self.dragging_out);
+        let data_obj = if remote { hdrop_data_object(&[path.to_string()]) } else { file_data_object(path) };
+        let source: IDropSource = FileDropSource.into();
+        let mut effect = DROPEFFECT_NONE;
+        // SAFETY: Luồng STA đã `OleInitialize`; chỉ cho phép chép và tạo liên kết, không cho chuyển đi.
+        unsafe {
+            let _ = DoDragDrop(&data_obj, &source, DRAG_OUT_EFFECTS, &mut effect);
+        }
+    }
+
+    fn handle_mouse_leave(&self) -> Vec<Input<A>> {
+        let mut out = Vec::new();
+        let mut st = self.state.borrow_mut();
+        st.tracking_mouse = false;
+        let reduced = self.ui.is_reduced_motion();
+        self.cancel_tip(&mut st);
+        if let Some(ho) = &mut st.hover_overlay {
+            ho.hide(self.ui.compositor(), reduced);
+        }
+        st.cursor = CursorKind::Arrow;
+        if let Some((_, make)) = st.following.take() {
+            out.push(Input::Do(make(None)));
+        }
+
+        if let Some(old_tr) = st.hovered_target.take()
+            && let Some(old_t) = self.get_target(&st, old_tr)
+            && let Some(a) = old_t.gesture(Gesture::Leave)
+        {
+            out.push(Input::Do(a.clone()));
+        }
+        if let Some(old_fid) = st.hovered_frame.take()
+            && let Some(old_f) = st.frames.iter().find(|f| f.id == old_fid)
+            && let Some(a) = &old_f.frame.leave
+        {
+            out.push(Input::Do(a.clone()));
+        }
+        out
+    }
+
+    fn handle_lbutton_down(&self, cx: i32, cy: i32) -> Vec<Input<A>> {
+        let mut out = Vec::new();
+        let mut need_capture = false;
+        let mut need_focus = false;
+        {
+            let mut st = self.state.borrow_mut();
+            self.cancel_tip(&mut st);
+            if let Some(fr) = &st.focus_ring {
+                fr.hide();
+            }
+
+            let (lx, ly) = self.client_to_logical(&st, cx, cy);
+            // Vùng bóng đổ quanh thẻ tính là bên ngoài -> mất tiêu điểm / đóng thẻ.
+            if self.find_frame_at(&st, lx, ly).is_none() {
+                if self.takes_keys.get() {
+                    out.push(Input::FocusLost);
+                }
+                return out;
+            }
+
+            let Some((fid, target)) =
+                self.find_target_at(&st, lx, ly).map(|(f, t)| (f, t.clone()))
+            else {
+                return out;
+            };
+            let tr = TargetRef {
+                frame_id: fid,
+                target_id: target.id,
+            };
+
+            if target.is_input {
+                self.activate_input_target(&mut st, tr, Some(lx));
+                need_focus = self.takes_keys.get();
+            } else {
+                // Bấm ra ngoài ô gõ -> rời trạng thái gõ nếu chuỗi rỗng. Ô tìm thì bấm đâu cũng gõ tiếp được.
+                if self.live(&st).is_none()
+                    && let Some(inp) = st.input_state.as_ref()
+                    && inp.text.is_empty()
+                    && inp.comp.is_empty()
+                    && let Some(old) = st.input_state.take()
+                {
+                    if let Some(lk) = old.layer_key
+                        && let Some(f) = st.frames.iter().find(|f| f.id == old.frame_id)
+                    {
+                        f.view.set_layer_hidden(lk, false);
+                    }
+                    if let Some(io) = st.input_overlay.take() {
+                        io.close();
+                        self.ui.schedule_trim();
+                    }
+                }
+
+                need_capture = true;
+
+                let mut frame_press = false;
+                let reduced = self.ui.is_reduced_motion();
+                if target.press < 0.999
+                    && let Some(f) = st.frames.iter_mut().find(|f| f.id == fid)
+                {
+                    if let Some(lk) = target.key
+                        && f.view.has_layer(lk)
+                    {
+                        f.view
+                            .set_press(self.ui.compositor(), lk, target.press, reduced);
+                    } else if target.rect.w >= f.frame.rect.w * 0.8
+                        && target.rect.h >= f.frame.rect.h * 0.8
+                    {
+                        frame_press = true;
+                        f.set_frame_press(self.ui.compositor(), target.press, reduced);
+                    }
+                }
+
+                let drag = target.drag.is_some();
+                if let Some(drag) = &target.drag {
+                    out.push(Input::Do(drag.at(lx - target.rect.x, target.rect.w)));
+                }
+
+                st.active_press = Some(ActivePress {
+                    target: tr,
+                    layer_key: target.key,
+                    frame_press,
+                    press_scale: target.press,
+                    drag,
+                    carry: target.carry.map(|cid| (cid, (lx, ly), target.rect, false)),
+                });
+            }
+        }
+
+        // Gọi SetFocus / SetCapture ngoài `borrow_mut` vì Windows gửi WM_ACTIVATE / WM_CAPTURECHANGED đồng bộ.
+        if need_focus {
+            // SAFETY: Đặt tiêu điểm bàn phím vào cửa sổ để nhận gõ và IME.
+            unsafe {
+                let _ = SetFocus(Some(self.hwnd));
+            }
+        }
+        if need_capture {
+            // SAFETY: Giữ bắt chuột để kéo hoặc thả tay ngoài cửa sổ vẫn nhận đủ sự kiện.
+            unsafe {
+                let _ = SetCapture(self.hwnd);
+            }
+        }
+
+        out
+    }
+
+    /// Nút nhận thả ở toạ độ này, nếu có.
+    fn drop_at(&self, st: &WinState<A>, carry_id: u64, lx: f32, ly: f32) -> Option<Input<A>> {
+        let frame = st.frames.iter().rev().find(|f| hit::rect_contains(f.frame.rect, lx, ly))?;
+        let spec = hit::at_accept(&frame.hit, lx, ly)?.accept.as_ref()?;
+        Some(Input::Do((spec.make)(carry_id, spec.slot)))
+    }
+
+    fn handle_lbutton_up(&self, cx: i32, cy: i32) -> Vec<Input<A>> {
+        let mut out = Vec::new();
+        let mut elsewhere = None;
+        {
+            let mut st = self.state.borrow_mut();
+            let (lx, ly) = self.client_to_logical(&st, cx, cy);
+
+            let pressed = st.active_press.take();
+            let reduced = self.ui.is_reduced_motion();
+            if let Some(p) = pressed {
+                if p.press_scale < 0.999
+                    && let Some(f) = st.frames.iter_mut().find(|f| f.id == p.target.frame_id)
+                {
+                    if let Some(lk) = p.layer_key
+                        && f.view.has_layer(lk)
+                    {
+                        f.view.set_press(self.ui.compositor(), lk, 1.0, reduced);
+                    } else if p.frame_press {
+                        f.set_frame_press(self.ui.compositor(), 1.0, reduced);
+                    }
+                }
+
+                if let Some(g) = st.ghost.take() {
+                    g.close(&self.host_root);
+                    self.ui.schedule_trim();
+                }
+
+                if let Some((carry_id, _, _, true)) = p.carry {
+                    // Thả kéo-thả: nút `accept` sâu nhất trong cửa sổ này, không có thì hỏi các cửa sổ khác.
+                    match self.drop_at(&st, carry_id, lx, ly) {
+                        Some(input) => out.push(input),
+                        None => elsewhere = Some((carry_id, cx + st.hwnd_rect.left, cy + st.hwnd_rect.top)),
+                    }
+                } else if !p.drag
+                    && let Some(t) = self.get_target(&st, p.target)
+                    && hit::rect_contains(hit::expanded_rect(t.rect), lx, ly)
+                    && let Some(a) = t.gesture(Gesture::Click)
+                {
+                    out.push(Input::Do(a.clone()));
+                }
+            }
+        }
+        if let Some((carry_id, x, y)) = elsewhere {
+            let at = LPARAM((y as i16 as u16 as isize) << 16 | (x as i16 as u16 as isize));
+            for hwnd in HOSTS.with_borrow(|h| h.clone()) {
+                // SAFETY: Các cửa sổ cùng luồng, cùng lớp; chỉ truyền số, không truyền con trỏ.
+                let taken = hwnd != self.hwnd
+                    && unsafe { SendMessageW(hwnd, WM_APP_DROP, Some(WPARAM(carry_id as usize)), Some(at)) }.0 == 1;
+                if taken {
+                    break;
+                }
+            }
+        }
+        // Thả bắt chuột sau khi đã trả `borrow_mut`, vì ReleaseCapture gửi WM_CAPTURECHANGED đồng bộ.
+        // SAFETY: Thả bắt chuột sau khi nhả phím trái.
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        out
+    }
+
+    fn handle_button_action(&self, cx: i32, cy: i32, g: Gesture) -> Vec<Input<A>> {
+        let mut out = Vec::new();
+        let st = self.state.borrow();
+        let (lx, ly) = self.client_to_logical(&st, cx, cy);
+        if self.find_frame_at(&st, lx, ly).is_none() {
+            if self.takes_keys.get() && g == Gesture::Right {
+                out.push(Input::FocusLost);
+            }
+            return out;
+        }
+        if let Some((_, t)) = self.find_target_at(&st, lx, ly)
+            && let Some(a) = t.gesture(g)
+        {
+            out.push(Input::Do(a.clone()));
+        }
+        out
+    }
+
+    fn handle_wheel(&self, cx: i32, cy: i32, delta: i32) -> Vec<Input<A>> {
+        let mut out = Vec::new();
+        let mut st = self.state.borrow_mut();
+        // WM_MOUSEWHEEL truyền toạ độ màn hình; quy đổi về `origin`.
+        let lx = (cx - st.origin.0) as f32 / st.scale;
+        let ly = (cy - st.origin.1) as f32 / st.scale;
+
+        let wheel_hit = st.frames.iter().rev().find_map(|f| {
+            if !hit::rect_contains(f.frame.rect, lx, ly) {
+                return None;
+            }
+            hit::at_wheel(&f.hit, lx, ly).map(|t| (f.id, t.wheel, t.scroll_key, t.scroll_max))
+        });
+
+        let Some((fid, wheel_fn, scroll_key, scroll_max)) = wheel_hit else {
+            return out;
+        };
+
+        if let Some(wf) = wheel_fn {
+            st.wheel_accum += delta;
+            let steps = st.wheel_accum / 120;
+            if steps != 0 {
+                st.wheel_accum -= steps * 120;
+                out.push(Input::Do(wf(steps)));
+            }
+        } else if let Some(sk) = scroll_key
+            && scroll_max > 0.0
+        {
+            let cur = st.scrolls.get(&sk).copied().unwrap_or(0.0);
+            let next = (cur - (delta as f32) * 40.0 / 120.0).clamp(0.0, scroll_max);
+            if (next - cur).abs() > 0.1
+                && let Some(i) = st.frames.iter().position(|f| f.id == fid)
+            {
+                self.scroll(&mut st, i, sk, next, false);
+                self.sync_thumbs(&mut st);
+            }
+        }
+
+        out
+    }
+
+    fn handle_key_down(&self, vk: u16) -> Vec<Input<A>> {
+        let mut out = Vec::new();
+        let mut st = self.state.borrow_mut();
+
+        if vk == VK_ESCAPE.0 {
+            if let Some(inp) = st.input_state.as_mut()
+                && !inp.comp.is_empty()
+            {
+                inp.comp.clear();
+                self.redraw_input_overlay(&mut st);
+                return out;
+            }
+            out.push(Input::Escape);
+            return out;
+        }
+
+        // SAFETY: Chỉ đọc trạng thái phím của luồng này.
+        let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(k.0)) } < 0;
+        let ctrl = held(VK_CONTROL);
+
+        // Ô tìm dùng mũi tên và Enter để chọn kết quả. Trái phải thì chỉ khi chưa gõ gì, còn lại là đi trong chữ.
+        if let Some(live) = self.live(&st) {
+            let empty = st.input_state.as_ref().is_some_and(|i| i.text.is_empty() && i.comp.is_empty());
+            let nav = match vk {
+                v if v == VK_UP.0 => Some(Nav::Up),
+                v if v == VK_DOWN.0 => Some(Nav::Down),
+                v if v == VK_LEFT.0 && empty => Some(Nav::Left),
+                v if v == VK_RIGHT.0 && empty => Some(Nav::Right),
+                v if v == VK_RETURN.0 => Some(Nav::Enter { ctrl, shift: held(VK_SHIFT) }),
+                _ => None,
+            };
+            if let Some(a) = nav.and_then(live.nav) {
+                out.push(Input::Do(a));
+                return out;
+            }
+        }
+
+        // Phím chỉnh sửa khi đang đứng trong ô gõ một dòng.
+        if st.input_state.is_some() {
+            match vk {
+                v if v == VK_BACK.0 => {
+                    if let Some(inp) = st.input_state.as_mut() {
+                        if ctrl { inp.delete_word() } else { inp.backspace() }
+                    }
+                    out.extend(self.edited(&mut st));
+                    return out;
+                }
+                v if v == VK_DELETE.0 => {
+                    if let Some(inp) = st.input_state.as_mut() {
+                        inp.delete();
+                    }
+                    out.extend(self.edited(&mut st));
+                    return out;
+                }
+                v if v == VK_V.0 && ctrl => {
+                    // Đọc clipboard ngoài `borrow_mut`: app giữ clipboard có thể bắt Windows gửi tin tới đây.
+                    drop(st);
+                    if let Some(text) = clipboard_text(self.hwnd) {
+                        out.extend(self.paste(&text));
+                    }
+                    return out;
+                }
+                v if v == VK_LEFT.0 => {
+                    if let Some(inp) = st.input_state.as_mut() {
+                        inp.caret = inp.caret.saturating_sub(1);
+                    }
+                    self.redraw_input_overlay(&mut st);
+                    self.update_ime_position(&st);
+                    return out;
+                }
+                v if v == VK_RIGHT.0 => {
+                    if let Some(inp) = st.input_state.as_mut() {
+                        let max = inp.text.chars().count();
+                        inp.caret = (inp.caret + 1).min(max);
+                    }
+                    self.redraw_input_overlay(&mut st);
+                    self.update_ime_position(&st);
+                    return out;
+                }
+                v if v == VK_HOME.0 => {
+                    if let Some(inp) = st.input_state.as_mut() {
+                        inp.caret = 0;
+                    }
+                    self.redraw_input_overlay(&mut st);
+                    self.update_ime_position(&st);
+                    return out;
+                }
+                v if v == VK_END.0 => {
+                    if let Some(inp) = st.input_state.as_mut() {
+                        inp.caret = inp.text.chars().count();
+                    }
+                    self.redraw_input_overlay(&mut st);
+                    self.update_ime_position(&st);
+                    return out;
+                }
+                v if v == VK_RETURN.0 => {
+                    let submit = st.input_state.as_ref().and_then(|inp| {
+                        let tr = TargetRef {
+                            frame_id: inp.frame_id,
+                            target_id: inp.target_id,
+                        };
+                        let make = self.get_target(&st, tr)?.input_make?;
+                        Some((make, inp.text.clone()))
+                    });
+                    if let Some((make, text)) = submit {
+                        if let Some(inp) = st.input_state.as_mut() {
+                            inp.text.clear();
+                            inp.comp.clear();
+                            inp.caret = 0;
+                        }
+                        self.redraw_input_overlay(&mut st);
+                        self.update_ime_position(&st);
+                        out.push(Input::Do(make(text)));
+                    }
+                    return out;
+                }
+                _ => {}
+            }
+        }
+
+        // Điều hướng bàn phím: Tab, phím mũi tên, Enter / Space.
+        let Some(active_frame) = st.frames.last() else {
+            return out;
+        };
+        let fid = active_frame.id;
+        let cur_idx = st.kbd_focus.and_then(|k| (k.frame_id == fid).then_some(k.target_id));
+
+        let next_idx = match vk {
+            v if v == VK_TAB.0 => {
+                // Shift+Tab thì đi ngược.
+                hit::next_tab(&active_frame.hit, cur_idx, held(VK_SHIFT))
+            }
+            v if v == VK_UP.0 => hit::next_arrow(&active_frame.hit, cur_idx, Dir::Up),
+            v if v == VK_DOWN.0 => hit::next_arrow(&active_frame.hit, cur_idx, Dir::Down),
+            v if v == VK_LEFT.0 => hit::next_arrow(&active_frame.hit, cur_idx, Dir::Left),
+            v if v == VK_RIGHT.0 => hit::next_arrow(&active_frame.hit, cur_idx, Dir::Right),
+            v if v == VK_RETURN.0 || v == VK_SPACE.0 => {
+                if let Some(idx) = cur_idx
+                    && let Some(action) = hit::activate(&active_frame.hit, idx)
+                {
+                    out.push(Input::Do(action));
+                }
+                return out;
+            }
+            _ => return out,
+        };
+
+        if let Some(idx) = next_idx {
+            let tr = TargetRef {
+                frame_id: fid,
+                target_id: idx,
+            };
+            st.kbd_focus = Some(tr);
+            if let Some(t) = self.get_target(&st, tr).cloned() {
+                if t.is_input {
+                    if let Some(fr) = &st.focus_ring {
+                        fr.hide();
+                    }
+                    self.activate_input_target(&mut st, tr, None);
+                } else if let Some(fr) = &st.focus_ring {
+                    fr.show(t.rect, t.radius, st.scale);
+                }
+            }
+        }
+
+        out
+    }
+
+    /// Chèn chữ dán vào ô đang gõ. Ô chỉ có một dòng nên xuống dòng thành dấu cách.
+    fn paste(&self, text: &str) -> Option<Input<A>> {
+        let mut st = self.state.borrow_mut();
+        let text: String = text.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).take(PASTE_MAX).collect();
+        st.input_state.as_mut()?.insert_str(&text);
+        self.edited(&mut st)
+    }
+
+    fn handle_char(&self, unit: u16) -> Option<Input<A>> {
+        let mut st = self.state.borrow_mut();
+        let inp = st.input_state.as_mut()?;
+        // Bỏ qua ký tự điều khiển (Enter/Backspace/Esc đã xử lý trong WM_KEYDOWN).
+        if unit < 0x20 || unit == 0x7f {
+            return None;
+        }
+        // Ghép cặp surrogate UTF-16 để gõ được emoji và chữ ngoài BMP.
+        if (0xD800..=0xDBFF).contains(&unit) {
+            inp.high_surrogate = Some(unit);
+            return None;
+        }
+        let ch = if (0xDC00..=0xDFFF).contains(&unit) {
+            let hi = inp.high_surrogate.take()?;
+            let code = 0x10000 + (((u32::from(hi) - 0xD800) << 10) | (u32::from(unit) - 0xDC00));
+            char::from_u32(code)
+        } else {
+            inp.high_surrogate = None;
+            char::from_u32(u32::from(unit))
+        };
+        let mut buf = [0u8; 4];
+        inp.insert_str(ch?.encode_utf8(&mut buf));
+        self.edited(&mut st)
+    }
+
+    /// `None` khi không phải việc của ô gõ. Chữ đang soạn dở chỉ hiện, tới khi chốt mới báo ra ngoài.
+    fn handle_ime_composition(&self, lparam: isize) -> Option<Vec<Input<A>>> {
+        let mut st = self.state.borrow_mut();
+        st.input_state.as_ref()?;
+        let flags = lparam as u32;
+        let has_result = (flags & GCS_RESULTSTR.0) != 0;
+        let has_comp = (flags & GCS_COMPSTR.0) != 0;
+        if !has_result && !has_comp {
+            return None;
+        }
+
+        // SAFETY: Lấy HIMC của `self.hwnd` để đọc chuỗi IME rồi luôn giải phóng.
+        let (result_str, comp_str) = unsafe {
+            let himc = ImmGetContext(self.hwnd);
+            if himc.is_invalid() {
+                return None;
+            }
+            let res = if has_result {
+                Self::read_ime_string(himc, GCS_RESULTSTR)
+            } else {
+                None
+            };
+            let cmp = if has_comp {
+                Self::read_ime_string(himc, GCS_COMPSTR).or_else(|| Some(String::new()))
+            } else {
+                None
+            };
+            let _ = ImmReleaseContext(self.hwnd, himc);
+            (res, cmp)
+        };
+
+        if let Some(inp) = st.input_state.as_mut() {
+            if let Some(r) = result_str {
+                inp.comp.clear();
+                inp.insert_str(&r);
+            }
+            if let Some(c) = comp_str {
+                inp.comp = c;
+            }
+        }
+        Some(self.edited(&mut st).into_iter().collect())
+    }
+
+    /// Phần chỉ có ở cửa sổ thường: bỏ khung gốc, kéo bằng dải trên cùng, theo dõi chỗ đứng và tỉ lệ hiển thị.
+    fn framed_msg(&self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_NCCALCSIZE if wparam.0 != 0 => Some(LRESULT(0)),
+            // Mặc định Windows vẽ lại khung gốc khi đổi cửa sổ đang dùng. Tham số −1 là đừng vẽ.
+            // SAFETY: Chuyển tiếp đúng thông điệp của chính cửa sổ này.
+            WM_NCACTIVATE => Some(unsafe { DefWindowProcW(hwnd, msg, wparam, LPARAM(-1)) }),
+            WM_NCHITTEST => {
+                let grip = self.state.try_borrow().is_ok_and(|st| {
+                    let (x, y) = ((lparam.0 & 0xffff) as i16 as i32, ((lparam.0 >> 16) & 0xffff) as i16 as i32);
+                    let (x, y) = ((x - st.origin.0) as f32 / st.scale, (y - st.origin.1) as f32 / st.scale);
+                    y < GRIP_H && self.find_target_at(&st, x, y).is_none_or(|(_, t)| !t.has_pointer_action())
+                });
+                Some(LRESULT(if grip { HTCAPTION } else { HTCLIENT } as isize))
+            }
+            WM_WINDOWPOSCHANGED => {
+                // Đang tự đặt chỗ thì trạng thái đã đúng rồi, và đang bị mượn nên bỏ qua.
+                let mut r = RECT::default();
+                if let Ok(mut st) = self.state.try_borrow_mut()
+                    // SAFETY: Cửa sổ thuộc luồng này, `r` là vùng ghi hợp lệ.
+                    && unsafe { !IsIconic(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() }
+                {
+                    st.origin = (r.left, r.top);
+                    (st.hwnd_rect, st.area) = (r, r);
+                }
+                None
+            }
+            WM_DPICHANGED => {
+                // SAFETY: Với tin này Windows gửi con trỏ tới khung nên dùng ở tỉ lệ mới.
+                let r = unsafe { *(lparam.0 as *const RECT) };
+                let scale = (wparam.0 >> 16) as f32 / 96.0;
+                let frames: Vec<Frame<A>> = {
+                    // Đang tự dời cửa sổ sang màn hình khác tỉ lệ thì nơi gọi đã biết tỉ lệ mới rồi.
+                    let Ok(mut st) = self.state.try_borrow_mut() else { return Some(LRESULT(0)) };
+                    (st.origin, st.scale) = ((r.left, r.top), scale);
+                    st.frames.iter().map(|f| f.frame.clone()).collect()
+                };
+                self.apply_frames(frames, true);
+                Some(LRESULT(0))
+            }
+            _ => None,
+        }
+    }
+
+    fn on_msg(&self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        if self.framed
+            && let Some(done) = self.framed_msg(hwnd, msg, wparam, lparam)
+        {
+            return Some(done);
+        }
+        match msg {
+            WM_ERASEBKGND => Some(LRESULT(1)),
+            // Bóng đổ của thẻ phủ lên một phần thanh. Chuột ở đó là của thanh, không phải của thẻ.
+            WM_NCHITTEST if !self.covers(lparam) => {
+                let others = HOSTS.with_borrow(|h| h.clone());
+                // SAFETY: Các cửa sổ `Win` cùng luồng, tin trả lời ngay.
+                let ask = |h: HWND| unsafe { SendMessageW(h, WM_APP_COVERS, None, Some(lparam)) }.0 == 1;
+                others.into_iter().any(|h| h != hwnd && ask(h)).then_some(LRESULT(HTTRANSPARENT as isize))
+            }
+            WM_APP_COVERS => Some(LRESULT(isize::from(self.covers(lparam)))),
+            WM_MOUSEACTIVATE => {
+                if !self.takes_keys.get() {
+                    Some(LRESULT(MA_NOACTIVATE as isize))
+                } else {
+                    None
+                }
+            }
+            WM_SETCURSOR => {
+                let kind = self
+                    .state
+                    .try_borrow()
+                    .map(|s| s.cursor)
+                    .unwrap_or(CursorKind::Arrow);
+                let id = match kind {
+                    CursorKind::Arrow => IDC_ARROW,
+                    CursorKind::Hand => IDC_HAND,
+                    CursorKind::IBeam => IDC_IBEAM,
+                };
+                // SAFETY: Đặt con trỏ chuột hệ thống chuẩn tương ứng với vùng đang rê.
+                unsafe {
+                    if let Ok(c) = LoadCursorW(None, id) {
+                        SetCursor(Some(c));
+                    }
+                }
+                Some(LRESULT(1))
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let inputs = self.handle_mouse_move(x, y);
+                self.emit(inputs);
+                Some(LRESULT(0))
+            }
+            WM_MOUSELEAVE => {
+                let inputs = self.handle_mouse_leave();
+                self.emit(inputs);
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let inputs = self.handle_lbutton_down(x, y);
+                self.emit(inputs);
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let inputs = self.handle_lbutton_up(x, y);
+                self.emit(inputs);
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONDBLCLK => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let inputs = self.handle_button_action(x, y, Gesture::Double);
+                if inputs.is_empty() {
+                    let down = self.handle_lbutton_down(x, y);
+                    self.emit(down);
+                } else {
+                    self.emit(inputs);
+                }
+                Some(LRESULT(0))
+            }
+            WM_RBUTTONDOWN => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let st = self.state.borrow();
+                let (lx, ly) = self.client_to_logical(&st, x, y);
+                let outside = self.find_frame_at(&st, lx, ly).is_none();
+                drop(st);
+                if outside && self.takes_keys.get() {
+                    self.emit(vec![Input::FocusLost]);
+                }
+                Some(LRESULT(0))
+            }
+            WM_RBUTTONUP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let inputs = self.handle_button_action(x, y, Gesture::Right);
+                self.emit(inputs);
+                Some(LRESULT(0))
+            }
+            WM_MBUTTONUP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let inputs = self.handle_button_action(x, y, Gesture::Middle);
+                self.emit(inputs);
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let delta = ((wparam.0 >> 16) as i16) as i32;
+                let inputs = self.handle_wheel(x, y, delta);
+                self.emit(inputs);
+                Some(LRESULT(0))
+            }
+            WM_APP_DROP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let dropped = {
+                    let st = self.state.borrow();
+                    let lx = (x - st.origin.0) as f32 / st.scale;
+                    let ly = (y - st.origin.1) as f32 / st.scale;
+                    if st.visible { self.drop_at(&st, wparam.0 as u64, lx, ly) } else { None }
+                };
+                let taken = dropped.is_some();
+                self.emit(dropped.into_iter().collect());
+                Some(LRESULT(isize::from(taken)))
+            }
+            WM_CAPTURECHANGED => {
+                if let Ok(mut st) = self.state.try_borrow_mut() {
+                    self.release_active_press(&mut st);
+                }
+                Some(LRESULT(0))
+            }
+            // Alt+F4 trên thẻ chỉ đóng thẻ. Cửa sổ còn dùng lại, chỉ `Drop` mới được huỷ.
+            WM_CLOSE => {
+                self.emit(vec![if self.framed { Input::Close } else { Input::FocusLost }]);
+                Some(LRESULT(0))
+            }
+            WM_ACTIVATE => {
+                let active = (wparam.0 & 0xffff) as u32;
+                if self.takes_keys.get() && active == WA_INACTIVE {
+                    let visible = self.state.try_borrow().is_ok_and(|s| s.visible);
+                    if visible {
+                        self.emit(vec![Input::FocusLost]);
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN => {
+                let vk = (wparam.0 & 0xffff) as u16;
+                let inputs = self.handle_key_down(vk);
+                self.emit(inputs);
+                Some(LRESULT(0))
+            }
+            WM_CHAR => {
+                let unit = (wparam.0 & 0xffff) as u16;
+                let input = self.handle_char(unit);
+                self.emit(input.into_iter().collect());
+                Some(LRESULT(0))
+            }
+            WM_IME_STARTCOMPOSITION => {
+                let st = self.state.borrow();
+                self.update_ime_position(&st);
+                None
+            }
+            WM_IME_COMPOSITION => {
+                let inputs = self.handle_ime_composition(lparam.0)?;
+                self.emit(inputs);
+                Some(LRESULT(0))
+            }
+            WM_IME_ENDCOMPOSITION => {
+                let mut st = self.state.borrow_mut();
+                if let Some(inp) = st.input_state.as_mut()
+                    && !inp.comp.is_empty()
+                {
+                    inp.comp.clear();
+                    self.redraw_input_overlay(&mut st);
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER => {
+                match wparam.0 {
+                    TIMER_SETTLE => {
+                        let mut st = self.state.borrow_mut();
+                        self.cleanup_expired(&mut st);
+                        let now = Instant::now();
+                        let all_done = st.exiting_frames.is_empty()
+                            && st.frames.iter().all(|f| f.is_settled(now));
+                        if all_done {
+                            // SAFETY: Mọi lò xo đã đứng yên -> tắt timer settle và thu cửa sổ.
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_SETTLE);
+                            }
+                            self.sync_hwnd_bounds(&mut st, true);
+                        } else {
+                            self.arm_settle_timer(&st, now);
+                        }
+                    }
+                    TIMER_THUMBS => {
+                        let mut st = self.state.borrow_mut();
+                        if st.thumbs_wait {
+                            self.sync_thumbs(&mut st);
+                        }
+                        if !st.thumbs.step() && !st.thumbs_wait {
+                            // SAFETY: Mọi ảnh đã tới độ mờ của nó -> tắt hẹn giờ.
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_THUMBS);
+                            }
+                        }
+                    }
+                    TIMER_TIP => {
+                        // SAFETY: Tắt timer tooltip ngay để chỉ bắn một lần.
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_TIP);
+                        }
+                        let mut st = self.state.borrow_mut();
+                        if let Some((tr, label, anchor)) = st.tip_pending.take()
+                            && st.hovered_target == Some(tr)
+                            && st.active_press.is_none()
+                        {
+                            if let Some(old) = st.tip_overlay.take() {
+                                old.close(&self.host_root);
+                            }
+                            let scale = st.scale;
+                            if let Ok(tip) = TipOverlay::show(
+                                &self.ui,
+                                &self.host_root,
+                                &label,
+                                anchor,
+                                scale,
+                                self.room(&st),
+                            ) {
+                                let tr_pad = RectF {
+                                    x: tip.rect.x - 24.0,
+                                    y: tip.rect.y - 16.0,
+                                    w: tip.rect.w + 48.0,
+                                    h: tip.rect.h + 44.0,
+                                };
+                                st.tip_overlay = Some(tip);
+                                self.expand_hwnd_to_include(&mut st, tr_pad);
+                            }
+                        }
+                    }
+                    TIMER_HIDDEN_DISCARD => {
+                        // SAFETY: Tắt timer sau khi kích hoạt một lần.
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_HIDDEN_DISCARD);
+                        }
+                        let mut st = self.state.borrow_mut();
+                        if !st.visible && !st.frames.is_empty() {
+                            st.saved_frames = st.frames.iter().map(|f| f.frame.clone()).collect();
+                            for f in st.frames.drain(..) {
+                                f.close(&self.host_root);
+                            }
+                            for ef in st.exiting_frames.drain(..) {
+                                ef.close(&self.host_root);
+                            }
+                            st.discarded_while_hidden = true;
+                            self.ui.schedule_trim();
+                        }
+                    }
+                    _ => {}
+                }
+                Some(LRESULT(0))
+            }
+            _ => None,
+        }
+    }
+}
+
+unsafe extern "system" fn win_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        // SAFETY: Thu hồi `Rc<WndDispatch>` và đóng `DesktopWindowTarget` đúng một lần khi cửa sổ bị hủy.
+        unsafe {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WndDispatch;
+            if !ptr.is_null() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let disp = Rc::from_raw(ptr);
+                let _ = disp.target.Close();
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+    }
+    // SAFETY: Đọc con trỏ `WndDispatch` còn sống cho đến `WM_NCDESTROY` trên cùng luồng STA.
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WndDispatch;
+    if !ptr.is_null() {
+        // SAFETY: `ptr` lấy từ `Rc::into_raw`. Giữ riêng một bản, vì cửa sổ có thể bị huỷ ngay trong lời gọi này
+        // (kéo file ra ngoài chạy một vòng tin lồng bên trong).
+        let disp = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
+        if let Some(res) = (disp.handle)(hwnd, msg, wparam, lparam) {
+            return res;
+        }
+    }
+    // SAFETY: Thông điệp chưa xử lý giao cho Windows.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+// ---- Vòng lặp tin nhắn chung và lắng nghe đổi màn hình / DPI ----
+
+struct ListenerGuard(HWND);
+
+impl Drop for ListenerGuard {
+    fn drop(&mut self) {
+        // SAFETY: Hủy cửa sổ lắng nghe khi `run()` thoát.
+        unsafe {
+            if IsWindow(Some(self.0)).as_bool() {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+}
+
+pub fn run(mut on_display_change: impl FnMut()) -> windows::core::Result<()> {
+    ensure_dpi_aware();
+    let hinstance = ensure_window_classes()?;
+    // SAFETY: Tạo cửa sổ top-level ẩn (không phải HWND_MESSAGE) để nhận broadcast WM_DISPLAYCHANGE / WM_DPICHANGED.
+    let listener = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            LISTENER_CLASS,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )?
+    };
+    let _guard = ListenerGuard(listener);
+
+    let pending = Arc::new(AtomicBool::new(false));
+    let raw_pending = Arc::into_raw(Arc::clone(&pending));
+    // SAFETY: Lưu bản sao Arc<AtomicBool> vào GWLP_USERDATA; WM_NCDESTROY sẽ thu hồi bằng Arc::from_raw.
+    unsafe {
+        SetWindowLongPtrW(listener, GWLP_USERDATA, raw_pending as isize);
+    }
+
+    let mut msg = MSG::default();
+    loop {
+        // SAFETY: Ngủ hoàn toàn trong `GetMessageW` khi rảnh (0% CPU).
+        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if ret.0 == -1 {
+            return Err(windows::core::Error::from_thread());
+        }
+        if ret.0 == 0 {
+            break;
+        }
+        // SAFETY: `msg` lấy trực tiếp từ `GetMessageW`.
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        // Xét cờ chứ không xét tin: lúc đang kéo file hay kéo cửa sổ, vòng tin của Windows lấy mất tin đánh thức.
+        if pending.swap(false, Ordering::AcqRel) {
+            on_display_change();
+        }
+    }
+
+    Ok(())
+}
+
+unsafe extern "system" fn listener_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            // SAFETY: Đọc `Arc<AtomicBool>` sống cho tới `WM_NCDESTROY`.
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const AtomicBool;
+            if !ptr.is_null() {
+                // SAFETY: `ptr` hợp lệ vì `WM_NCDESTROY` luôn chạy cuối cùng trên cùng luồng.
+                let pending = unsafe { &*ptr };
+                if !pending.swap(true, Ordering::AcqRel) {
+                    // SAFETY: Tin này chỉ để đánh thức `run()`, nơi gọi `on_display_change` ngoài WndProc.
+                    unsafe {
+                        let _ = PostMessageW(Some(hwnd), WM_APP_DISPLAY_CHANGE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            // SAFETY: Thu hồi bản sao `Arc<AtomicBool>` đúng một lần.
+            unsafe {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const AtomicBool;
+                if !ptr.is_null() {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    drop(Arc::from_raw(ptr));
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        // SAFETY: Chuyển tiếp thông điệp khác cho Windows.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+// ---- Kéo thả file OLE (IDropTarget nhận CF_HDROP, DoDragDrop kéo file ra ngoài) ----
+
+/// Chỉ cho chép và tạo liên kết khi kéo file ra khỏi Kệ file, không cho chuyển đi.
+const DRAG_OUT_EFFECTS: DROPEFFECT = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0);
+
+fn hdrop_format() -> FORMATETC {
+    FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    }
+}
+
+fn choose_drop_effect(pdweffect: *mut DROPEFFECT) -> DROPEFFECT {
+    if pdweffect.is_null() {
+        return DROPEFFECT_NONE;
+    }
+    // SAFETY: `pdweffect` là con trỏ đầu ra hợp lệ do OLE truyền vào `IDropTarget`.
+    let allowed = unsafe { *pdweffect };
+    if (allowed.0 & DROPEFFECT_COPY.0) != 0 {
+        DROPEFFECT_COPY
+    } else if (allowed.0 & DROPEFFECT_LINK.0) != 0 {
+        DROPEFFECT_LINK
+    } else {
+        DROPEFFECT_NONE
+    }
+}
+
+fn set_drop_effect(pdweffect: *mut DROPEFFECT, effect: DROPEFFECT) {
+    if !pdweffect.is_null() {
+        // SAFETY: `pdweffect` là con trỏ ghi hợp lệ do OLE truyền vào `IDropTarget`.
+        unsafe {
+            *pdweffect = effect;
+        }
+    }
+}
+
+fn has_hdrop(obj: &IDataObject) -> bool {
+    let fmt = hdrop_format();
+    // SAFETY: `obj` là đối tượng COM hợp lệ trên luồng STA; chỉ hỏi khả năng cung cấp `CF_HDROP`.
+    unsafe { obj.QueryGetData(&fmt) }.is_ok()
+}
+
+fn read_hdrop(obj: &IDataObject) -> Option<Vec<String>> {
+    let fmt = hdrop_format();
+    // SAFETY: `obj` hợp lệ; `ReleaseStgMedium` luôn được gọi trước khi trả về.
+    let mut medium = unsafe { obj.GetData(&fmt) }.ok()?;
+    let paths = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+        // SAFETY: `medium.tymed == TYMED_HGLOBAL` nên nhánh `hGlobal` đang hoạt động và trỏ tới `DROPFILES`.
+        unsafe {
+            let hdrop = HDROP(medium.u.hGlobal.0);
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, None) as usize;
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len + 1];
+                let got = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
+                if got > 0 {
+                    out.push(String::from_utf16_lossy(&buf[..got]));
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        }
+    } else {
+        None
+    };
+    // SAFETY: Giải phóng `STGMEDIUM` nhận từ `GetData`.
+    unsafe {
+        ReleaseStgMedium(&mut medium);
+    }
+    paths
+}
+
+#[implement(IDropTarget)]
+struct FileDropTarget {
+    hwnd: isize,
+    dragging_out: Arc<AtomicBool>,
+    accepted: AtomicBool,
+}
+
+impl FileDropTarget {
+    fn emit_drop(&self, ev: FileDrop) {
+        let hook = DROP_HOOKS.with_borrow(|m| m.get(&self.hwnd).cloned());
+        if let Some(f) = hook {
+            f(ev);
+        }
+    }
+}
+
+impl IDropTarget_Impl for FileDropTarget_Impl {
+    fn DragEnter(
+        &self,
+        pdataobj: Ref<IDataObject>,
+        _grfkeystate: MODIFIERKEYS_FLAGS,
+        _pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        let ok = !self.dragging_out.load(Ordering::Acquire) && pdataobj.as_ref().is_some_and(has_hdrop);
+        let effect = if ok { choose_drop_effect(pdweffect) } else { DROPEFFECT_NONE };
+        set_drop_effect(pdweffect, effect);
+        if effect != DROPEFFECT_NONE {
+            if !self.accepted.swap(true, Ordering::AcqRel) {
+                self.emit_drop(FileDrop::Enter);
+            }
+        } else if self.accepted.swap(false, Ordering::AcqRel) {
+            self.emit_drop(FileDrop::Leave);
+        }
+        Ok(())
+    }
+
+    fn DragOver(
+        &self,
+        _grfkeystate: MODIFIERKEYS_FLAGS,
+        _pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        let effect = if self.accepted.load(Ordering::Acquire) && !self.dragging_out.load(Ordering::Acquire) {
+            choose_drop_effect(pdweffect)
+        } else {
+            DROPEFFECT_NONE
+        };
+        set_drop_effect(pdweffect, effect);
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        if self.accepted.swap(false, Ordering::AcqRel) {
+            self.emit_drop(FileDrop::Leave);
+        }
+        Ok(())
+    }
+
+    fn Drop(
+        &self,
+        pdataobj: Ref<IDataObject>,
+        _grfkeystate: MODIFIERKEYS_FLAGS,
+        _pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        let was_accepted = self.accepted.swap(false, Ordering::AcqRel);
+        if self.dragging_out.load(Ordering::Acquire) {
+            set_drop_effect(pdweffect, DROPEFFECT_NONE);
+            return Ok(());
+        }
+        let paths = pdataobj.as_ref().and_then(read_hdrop).unwrap_or_default();
+        if !paths.is_empty() {
+            let effect = choose_drop_effect(pdweffect);
+            set_drop_effect(pdweffect, effect);
+            self.emit_drop(FileDrop::Drop(paths));
+        } else {
+            set_drop_effect(pdweffect, DROPEFFECT_NONE);
+            if was_accepted {
+                self.emit_drop(FileDrop::Leave);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[implement(IDropSource)]
+struct FileDropSource;
+
+impl IDropSource_Impl for FileDropSource_Impl {
+    fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if fescapepressed.as_bool() || (grfkeystate.0 & MK_RBUTTON.0) != 0 {
+            DRAGDROP_S_CANCEL
+        } else if (grfkeystate.0 & MK_LBUTTON.0) == 0 {
+            DRAGDROP_S_DROP
+        } else {
+            S_OK
+        }
+    }
+
+    fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+#[implement(IDataObject)]
+struct HdropDataObject {
+    paths: Vec<String>,
+}
+
+fn build_hdrop_global(paths: &[String]) -> windows::core::Result<HGLOBAL> {
+    let hdr = DROPFILES {
+        pFiles: size_of::<DROPFILES>() as u32,
+        pt: POINT::default(),
+        fNC: BOOL(0),
+        fWide: BOOL(1),
+    };
+    let mut bytes = Vec::with_capacity(size_of::<DROPFILES>() + paths.len() * 64 + 2);
+    // SAFETY: `DROPFILES` là struct C đóng gói 1 byte, không có padding chưa khởi tạo.
+    bytes.extend_from_slice(unsafe {
+        std::slice::from_raw_parts((&raw const hdr).cast::<u8>(), size_of::<DROPFILES>())
+    });
+    for p in paths {
+        for u in p.encode_utf16().chain([0]) {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+    }
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+
+    // SAFETY: Cấp khối `GMEM_MOVEABLE` đúng kích thước, khoá để chép rồi mở khoá; lỗi thì giải phóng ngay.
+    unsafe {
+        let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let ptr = GlobalLock(block).cast::<u8>();
+        if ptr.is_null() {
+            let err = windows::core::Error::from_thread();
+            let _ = GlobalFree(Some(block));
+            return Err(err);
+        }
+        ptr.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        let _ = GlobalUnlock(block);
+        Ok(block)
+    }
+}
+
+fn matches_hdrop_format(pformatetc: *const FORMATETC) -> bool {
+    if pformatetc.is_null() {
+        return false;
+    }
+    // SAFETY: Đã kiểm tra khác null; `FORMATETC` là struct POD của COM.
+    let fmt = unsafe { &*pformatetc };
+    fmt.cfFormat == CF_HDROP.0
+        && (fmt.tymed & TYMED_HGLOBAL.0 as u32) != 0
+        && fmt.dwAspect == DVASPECT_CONTENT.0
+}
+
+impl IDataObject_Impl for HdropDataObject_Impl {
+    fn GetData(&self, pformatetcin: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+        if !matches_hdrop_format(pformatetcin) {
+            return Err(DV_E_FORMATETC.into());
+        }
+        let hglobal = build_hdrop_global(&self.paths)?;
+        Ok(STGMEDIUM {
+            tymed: TYMED_HGLOBAL.0 as u32,
+            u: STGMEDIUM_0 { hGlobal: hglobal },
+            pUnkForRelease: ManuallyDrop::new(None),
+        })
+    }
+
+    fn GetDataHere(&self, _pformatetc: *const FORMATETC, _pmedium: *mut STGMEDIUM) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn QueryGetData(&self, pformatetc: *const FORMATETC) -> HRESULT {
+        if matches_hdrop_format(pformatetc) { S_OK } else { DV_E_FORMATETC }
+    }
+
+    fn GetCanonicalFormatEtc(
+        &self,
+        pformatectin: *const FORMATETC,
+        pformatetcout: *mut FORMATETC,
+    ) -> HRESULT {
+        if !pformatectin.is_null() && !pformatetcout.is_null() {
+            // SAFETY: Hai con trỏ hợp lệ do COM truyền vào.
+            unsafe {
+                *pformatetcout = *pformatectin;
+                (*pformatetcout).ptd = std::ptr::null_mut();
+            }
+        }
+        DATA_S_SAMEFORMATETC
+    }
+
+    fn SetData(
+        &self,
+        _pformatetc: *const FORMATETC,
+        _pmedium: *const STGMEDIUM,
+        _frelease: BOOL,
+    ) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn EnumFormatEtc(&self, dwdirection: u32) -> windows::core::Result<IEnumFORMATETC> {
+        if dwdirection != DATADIR_GET.0 as u32 {
+            return Err(E_NOTIMPL.into());
+        }
+        let fmts = [hdrop_format()];
+        // SAFETY: `fmts` sống hết lời gọi; Shell tự sao chép mảng định dạng.
+        unsafe { SHCreateStdEnumFmtEtc(&fmts) }
+    }
+
+    fn DAdvise(
+        &self,
+        _pformatetc: *const FORMATETC,
+        _advf: u32,
+        _padvsink: Ref<IAdviseSink>,
+    ) -> windows::core::Result<u32> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn DUnadvise(&self, _dwconnection: u32) -> windows::core::Result<()> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+}
+
+fn hdrop_data_object(paths: &[String]) -> IDataObject {
+    HdropDataObject { paths: paths.to_vec() }.into()
+}
+
+fn file_data_object(path: &str) -> IDataObject {
+    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    // SAFETY: Luồng STA đã khởi tạo COM/OLE; ưu tiên `IDataObject` chuẩn của Shell (có sẵn `CF_HDROP`).
+    let shell_obj = unsafe {
+        SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+            .and_then(|item| item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
+    };
+    match shell_obj {
+        Ok(obj) if has_hdrop(&obj) => obj,
+        _ => hdrop_data_object(&[path.to_string()]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::*;
+    use pilune_core::color::{BLACK, OK, WARN};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostQuitMessage, SendMessageW};
+
+    #[test]
+    fn run_exits_cleanly_on_quit() {
+        // SAFETY: Gửi WM_QUIT trước khi vào run() để kiểm tra thoát sạch.
+        unsafe {
+            PostQuitMessage(0);
+        }
+        let mut count = 0usize;
+        run(|| count += 1).expect("run() phải thoát sạch khi nhận WM_QUIT");
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn a_new_scale_that_arrives_while_the_window_is_being_moved_is_ignored() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::window(&ui, "Thử", |_| {}).unwrap();
+        let r = RECT { left: 10, top: 20, right: 310, bottom: 220 };
+        let send = || {
+            // SAFETY: Gửi thẳng cho cửa sổ của luồng này, `r` sống qua lời gọi.
+            unsafe { SendMessageW(win.hwnd(), WM_DPICHANGED, Some(WPARAM(144 << 16 | 144)), Some(LPARAM(&raw const r as isize))) }
+        };
+        let before = win.inner.state.borrow().scale;
+        {
+            let _moving = win.inner.state.borrow_mut();
+            send();
+        }
+        assert_eq!(win.inner.state.borrow().scale, before);
+        send();
+        assert_eq!(win.inner.state.borrow().scale, 1.5);
+    }
+
+    #[test]
+    fn rect_of_returns_destination_even_mid_flight() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(100, 100, 1.0);
+
+        let fid = Key::of("pill");
+        let btn_id = Key::of("btn");
+        let make = |w: f32, h: f32| Frame {
+            id: fid,
+            rect: RectF { x: 0.0, y: 0.0, w, h },
+            radius: [17.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::Small,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: row([Node::new(Kind::Space).size(40.0, 20.0).bg(OK).key(btn_id, Motion::Slide)])
+                .size(w, h)
+                .pad(12.0, 7.0, 12.0, 7.0),
+            enter: None,
+            leave: None,
+        };
+
+        win.set(vec![make(288.0, 34.0)]);
+        assert_eq!(
+            win.rect_of(fid),
+            Some(RectF { x: 0.0, y: 0.0, w: 288.0, h: 34.0 })
+        );
+
+        // Chuyển ngay sang cỡ bảng lớn (đang trượt lò xo): rect_of phải trả đúng đích 438x486 ngay lập tức.
+        win.set(vec![make(438.0, 486.0)]);
+        assert_eq!(
+            win.rect_of(fid),
+            Some(RectF { x: 0.0, y: 0.0, w: 438.0, h: 486.0 })
+        );
+        let br = win.rect_of(btn_id).expect("phải tìm thấy nút con có khoá");
+        assert!((br.x - 12.0).abs() < 0.01 && (br.w - 40.0).abs() < 0.01);
+        assert_eq!(win.debug_clip_size(fid), Some((438.0, 486.0)));
+    }
+
+    #[test]
+    fn reduced_motion_settles_immediately() {
+        let ui = Ui::new().unwrap();
+        ui.reduced_motion(true);
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        let fid = Key::of("card");
+        win.set(vec![Frame {
+            id: fid,
+            rect: RectF { x: 10.0, y: 10.0, w: 380.0, h: 240.0 },
+            radius: [22.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::Large,
+            opacity: 1.0,
+            from: Some(RectF { x: 10.0, y: 10.0, w: 80.0, h: 34.0 }),
+            into: Some(RectF { x: 10.0, y: 10.0, w: 80.0, h: 34.0 }),
+            content: Node::new(Kind::Space).size(380.0, 240.0).bg(WARN),
+            enter: None,
+            leave: None,
+        }]);
+        assert!(win.settled(), "reduced_motion(true) phải đứng yên ngay lập tức");
+    }
+
+    #[test]
+    fn non_activating_window_preserves_foreground() {
+        let ui = Ui::new().unwrap();
+        // SAFETY: Đọc cửa sổ foreground hiện tại trước và sau khi mở cửa sổ takes_keys = false.
+        let fg_before = unsafe { GetForegroundWindow() };
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(40, 40, 1.0);
+        win.set(vec![Frame {
+            id: Key::of("pill"),
+            rect: RectF { x: 0.0, y: 0.0, w: 288.0, h: 34.0 },
+            radius: [17.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::Small,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: text("Pilune", 14.5, 600).size(288.0, 34.0).center(),
+            enter: None,
+            leave: None,
+        }]);
+        win.visible(true);
+        // SAFETY: Đọc lại cửa sổ foreground sau khi hiện cửa sổ takes_keys = false.
+        let fg_after = unsafe { GetForegroundWindow() };
+        assert_eq!(fg_before, fg_after, "cửa sổ takes_keys=false không được cướp tiêu điểm");
+        win.visible(false);
+    }
+
+    #[test]
+    fn close_request_keeps_the_window_and_asks_to_dismiss() {
+        let ui = Ui::new().unwrap();
+        let got = Rc::new(Cell::new(0));
+        let seen = got.clone();
+        let win: Win<()> = Win::new(&ui, true, move |ev| {
+            assert!(matches!(ev, Input::FocusLost));
+            seen.set(seen.get() + 1);
+        })
+        .unwrap();
+        // SAFETY: Gửi thẳng tới cửa sổ của chính luồng này.
+        unsafe {
+            SendMessageW(win.hwnd(), WM_CLOSE, None, None);
+            assert!(IsWindow(Some(win.hwnd())).as_bool());
+        }
+        assert_eq!(got.get(), 1);
+    }
+
+    #[test]
+    fn shadow_margin_counts_as_outside_and_crossfade_hits_new_content_only() {
+        let ui = Ui::new().unwrap();
+        let got: Rc<RefCell<Vec<Input<&'static str>>>> = Rc::new(RefCell::new(Vec::new()));
+        let got_cb = Rc::clone(&got);
+        let win: Win<&'static str> = Win::new(&ui, true, move |ev| {
+            got_cb.borrow_mut().push(ev);
+        })
+        .unwrap();
+        win.origin(0, 0, 1.0);
+
+        let fid = Key::of("panel");
+        let f_small = Frame {
+            id: fid,
+            rect: RectF { x: 80.0, y: 80.0, w: 200.0, h: 40.0 },
+            radius: [17.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::Large,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: Node::new(Kind::Space).size(200.0, 40.0).key(Key::of("cu"), Motion::Slide).button("cu", "old"),
+            enter: None,
+            leave: None,
+        };
+        let f_big = Frame {
+            id: fid,
+            rect: RectF { x: 80.0, y: 80.0, w: 300.0, h: 200.0 },
+            radius: [22.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::Large,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: Node::new(Kind::Space).size(300.0, 200.0).key(Key::of("moi"), Motion::Slide).button("moi", "new"),
+            enter: None,
+            leave: None,
+        };
+        win.set(vec![f_small]);
+        win.set(vec![f_big]);
+
+        // Trong lúc đang mờ chéo giữa f_small và f_big:
+        // 1) Bấm vào vùng bóng đổ (x=50, y=90, ngoài frame.rect.x=80) -> tính là bên ngoài (FocusLost).
+        let (sx, sy) = {
+            let st = win.inner.state.borrow();
+            assert!(!st.frames[0].fading_views.is_empty(), "phải đang trong pha mờ chéo");
+            (50 - st.hwnd_rect.left, 90 - st.hwnd_rect.top)
+        };
+        let out_shadow = win.inner.handle_lbutton_down(sx, sy);
+        assert_eq!(out_shadow, vec![Input::FocusLost]);
+
+        // 2) Bấm vào vùng chồng nhau (120, 95) -> chỉ tính cho nội dung mới ("new"), không phải "old".
+        let (cx, cy) = {
+            let st = win.inner.state.borrow();
+            (120 - st.hwnd_rect.left, 95 - st.hwnd_rect.top)
+        };
+        let _ = win.inner.handle_lbutton_down(cx, cy);
+        let up = win.inner.handle_lbutton_up(cx, cy);
+        assert_eq!(up, vec![Input::Do("new")]);
+    }
+
+    #[test]
+    fn carry_threshold_6px_and_accept_drop() {
+        #[derive(Clone, Debug, PartialEq)]
+        enum Act {
+            Click,
+            Drop(u64, u64),
+        }
+        let ui = Ui::new().unwrap();
+        let win: Win<Act> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let content = row([
+            Node::new(Kind::Space)
+                .size(40.0, 40.0)
+                .bg(OK)
+                .button("keo", Act::Click)
+                .carry(7),
+            Node::new(Kind::Space)
+                .size(60.0, 40.0)
+                .bg(WARN)
+                .accept(99, Act::Drop),
+        ])
+        .gap(10.0);
+        win.set(vec![Frame {
+            id: Key::of("tray"),
+            rect: RectF { x: 0.0, y: 0.0, w: 110.0, h: 40.0 },
+            radius: [10.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::None,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content,
+            enter: None,
+            leave: None,
+        }]);
+
+        let to_client = |lx: i32, ly: i32| {
+            let st = win.inner.state.borrow();
+            (lx - st.hwnd_rect.left, ly - st.hwnd_rect.top)
+        };
+
+        // Kéo 3 px (< 6 px) rồi thả -> tính là Click, không tạo Drop.
+        let (x0, y0) = to_client(20, 20);
+        let (x1, y1) = to_client(23, 20);
+        let _ = win.inner.handle_lbutton_down(x0, y0);
+        let _ = win.inner.handle_mouse_move(x1, y1);
+        assert!(win.inner.state.borrow().ghost.is_none());
+        assert_eq!(win.inner.handle_lbutton_up(x1, y1), vec![Input::Do(Act::Click)]);
+
+        // Kéo sang ô nhận ở x=75 (>= 6 px) -> hiện bóng kéo và thả ra Drop(7, 99).
+        let (x2, y2) = to_client(75, 20);
+        let _ = win.inner.handle_lbutton_down(x0, y0);
+        let _ = win.inner.handle_mouse_move(x2, y2);
+        assert!(win.inner.state.borrow().ghost.is_some());
+        assert_eq!(
+            win.inner.handle_lbutton_up(x2, y2),
+            vec![Input::Do(Act::Drop(7, 99))]
+        );
+        assert!(win.inner.state.borrow().ghost.is_none());
+    }
+
+    #[test]
+    fn vietnamese_input_typing_and_enter_submit() {
+        let ui = Ui::new().unwrap();
+        let win: Win<String> = Win::new(&ui, true, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let inp = Node::new(Kind::Input {
+            hint: "Thêm việc...".into(),
+            style: TextStyle::new(14.0, 500),
+            make: |s| s,
+            live: None,
+        secret: false,
+        })
+        .size(240.0, 32.0)
+        .pad(8.0, 4.0, 8.0, 4.0);
+        win.set(vec![Frame {
+            id: Key::of("todo"),
+            rect: RectF { x: 0.0, y: 0.0, w: 240.0, h: 32.0 },
+            radius: [10.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::None,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: inp,
+            enter: None,
+            leave: None,
+        }]);
+        {
+            let mut st = win.inner.state.borrow_mut();
+            win.inner.autofocus_input(&mut st);
+        }
+        // Gõ "Tiếng Việt" theo từng mã UTF-16 (tương tự UniKey gửi WM_CHAR + VK_BACK).
+        for ch in "Tiếngx".encode_utf16() {
+            win.inner.handle_char(ch);
+        }
+        assert!(win.inner.handle_key_down(VK_BACK.0).is_empty());
+        for ch in " Việt".encode_utf16() {
+            win.inner.handle_char(ch);
+        }
+        let submitted = win.inner.handle_key_down(VK_RETURN.0);
+        assert_eq!(submitted, vec![Input::Do("Tiếng Việt".to_string())]);
+        assert_eq!(win.inner.handle_key_down(VK_ESCAPE.0), vec![Input::Escape]);
+    }
+
+    #[test]
+    fn typed_text_survives_a_new_frame() {
+        let ui = Ui::new().unwrap();
+        let win: Win<String> = Win::new(&ui, true, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        // Ô gõ không có khoá, và một dòng chữ khác đổi trong lúc đang gõ.
+        let frame = |clock: &str| Frame {
+            id: Key::of("todo"),
+            rect: RectF { x: 0.0, y: 0.0, w: 240.0, h: 60.0 },
+            radius: [10.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::None,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: col([
+                text(clock, 12.0, 500),
+                Node::new(Kind::Input { hint: "Thêm việc...".into(), style: TextStyle::new(14.0, 500), make: |s| s, live: None, secret: false })
+                    .size(240.0, 32.0),
+            ]),
+            enter: None,
+            leave: None,
+        };
+        win.set(vec![frame("19:30")]);
+        win.inner.autofocus_input(&mut win.inner.state.borrow_mut());
+        for ch in "abc".encode_utf16() {
+            win.inner.handle_char(ch);
+        }
+        win.set(vec![frame("19:31")]);
+        assert_eq!(win.inner.handle_key_down(VK_RETURN.0), vec![Input::Do("abc".to_string())]);
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Say {
+        Typed(String),
+        Nav(Nav),
+        Enter(String),
+    }
+
+    fn search(value: &str, turn: u32, nav: fn(Nav) -> Option<Say>) -> Node<Say> {
+        Node::new(Kind::Input {
+            hint: "Tìm".into(),
+            style: TextStyle::new(20.0, 500),
+            make: Say::Enter,
+            live: Some(Live { value: value.into(), turn, typed: Say::Typed, nav }),
+        secret: false,
+        })
+        .size(240.0, 32.0)
+        .key(Key::of("search"), Motion::Slide)
+    }
+
+    fn at_origin<A>(content: Node<A>, w: f32, h: f32) -> Frame<A> {
+        Frame {
+            id: Key::of("start"),
+            rect: RectF { x: 0.0, y: 0.0, w, h },
+            radius: [10.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::None,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content,
+            enter: None,
+            leave: None,
+        }
+    }
+
+    fn search_win(ui: &Rc<Ui>, nav: fn(Nav) -> Option<Say>) -> (Win<Say>, impl Fn(&str, u32) + use<>) {
+        let win: Win<Say> = Win::new(ui, true, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let inner = Rc::clone(&win.inner);
+        let show = move |v: &str, turn: u32| {
+            // Dòng kết quả phía dưới đổi theo từng phím.
+            let page = col([search(v, turn, nav), text(format!("kết quả {v}"), 14.0, 500)]);
+            inner.apply_frames(vec![at_origin(page, 240.0, 80.0)], false)
+        };
+        show("", 0);
+        win.inner.autofocus_input(&mut win.inner.state.borrow_mut());
+        (win, show)
+    }
+
+    fn typed(s: &str) -> Option<Input<Say>> {
+        Some(Input::Do(Say::Typed(s.into())))
+    }
+
+    fn text_of(win: &Win<Say>) -> (String, usize) {
+        let st = win.inner.state.borrow();
+        let i = st.input_state.as_ref().expect("ô tìm phải còn giữ quyền gõ");
+        (i.text.clone(), i.caret)
+    }
+
+    #[test]
+    fn live_input_reports_each_change_once() {
+        let ui = Ui::new().unwrap();
+        let (win, _) = search_win(&ui, |_| None);
+        let ch = |c: char| win.inner.handle_char(c as u16);
+        assert_eq!(ch('d'), typed("d"));
+        // UniKey sửa dấu bằng cách xoá rồi gõ lại.
+        assert_eq!(win.inner.handle_key_down(VK_BACK.0), [typed("").unwrap()]);
+        assert_eq!(ch('đ'), typed("đ"));
+        assert_eq!(win.inner.paste("ồ án\r\n  2 "), typed("đồ án    2"));
+        // Không đổi chữ thì không báo.
+        for vk in [VK_HOME, VK_LEFT, VK_BACK, VK_END, VK_DELETE] {
+            assert_eq!(win.inner.handle_key_down(vk.0), [], "{vk:?}");
+        }
+        assert_eq!(win.inner.paste(""), None);
+        win.inner.state.borrow_mut().input_state.as_mut().unwrap().delete_word();
+        assert_eq!(text_of(&win), ("đồ án    ".into(), 9));
+        win.inner.state.borrow_mut().input_state.as_mut().unwrap().delete_word();
+        assert_eq!(text_of(&win), ("đồ ".into(), 3));
+    }
+
+    #[test]
+    fn value_from_outside_replaces_text_without_echo() {
+        let ui = Ui::new().unwrap();
+        let (win, show) = search_win(&ui, |_| None);
+        for c in "abc".encode_utf16() {
+            win.inner.handle_char(c);
+        }
+        // Bên ngoài trả lời chậm hơn tay gõ: chữ mới hơn không được mất.
+        for late in ["", "a", "ab"] {
+            show(late, 0);
+            assert_eq!(text_of(&win), ("abc".into(), 3), "sau khi nhận '{late}'");
+        }
+        show("abc", 0);
+        // Bên ngoài xoá ô tìm.
+        show("", 1);
+        assert_eq!(text_of(&win), (String::new(), 0));
+        // Gõ rồi Esc trong cùng một lượt: bên ngoài đi từ rỗng về rỗng, nhưng ô thì đang có chữ.
+        assert_eq!(win.inner.handle_char('x' as u16), typed("x"));
+        show("", 2);
+        assert_eq!(text_of(&win), (String::new(), 0));
+        show("đổi hẳn", 3);
+        assert_eq!(text_of(&win), ("đổi hẳn".into(), 7));
+    }
+
+    #[test]
+    fn ime_composition_is_not_reported_until_committed() {
+        let ui = Ui::new().unwrap();
+        let (win, show) = search_win(&ui, |_| None);
+        let set = |text: &str, comp: &str| {
+            let mut st = win.inner.state.borrow_mut();
+            let i = st.input_state.as_mut().unwrap();
+            i.insert_str(text);
+            i.comp = comp.into();
+            win.inner.edited(&mut st)
+        };
+        assert_eq!(set("", "ti"), None);
+        // Danh sách đổi giữa lúc soạn không được làm mất chữ đang soạn.
+        show("", 0);
+        assert_eq!(win.inner.state.borrow().input_state.as_ref().unwrap().comp, "ti");
+        assert_eq!(set("tiếng", ""), typed("tiếng"));
+    }
+
+    #[test]
+    fn arrows_go_to_nav_and_left_right_only_when_empty() {
+        let ui = Ui::new().unwrap();
+        let (win, _) = search_win(&ui, |n| Some(Say::Nav(n)));
+        let key = |vk: VIRTUAL_KEY| win.inner.handle_key_down(vk.0);
+        let nav = |n| [Input::Do(Say::Nav(n))];
+        assert_eq!(key(VK_DOWN), nav(Nav::Down));
+        assert_eq!(key(VK_LEFT), nav(Nav::Left));
+        win.inner.handle_char('a' as u16);
+        assert_eq!(key(VK_LEFT), []);
+        assert_eq!(text_of(&win), ("a".into(), 0));
+        assert_eq!(key(VK_UP), nav(Nav::Up));
+        assert_eq!(key(VK_RETURN), nav(Nav::Enter { ctrl: false, shift: false }));
+        assert_eq!(text_of(&win).0, "a");
+
+        // Không nhận thì ô làm như ô thường.
+        let (win, _) = search_win(&ui, |_| None);
+        win.inner.handle_char('a' as u16);
+        assert_eq!(win.inner.handle_key_down(VK_RETURN.0), [Input::Do(Say::Enter("a".into()))]);
+    }
+
+    #[test]
+    fn focus_survives_a_rebuild() {
+        let ui = Ui::new().unwrap();
+        let (win, _) = search_win(&ui, |_| None);
+        win.inner.handle_char('a' as u16);
+        // Đổi hẳn nội dung khung nhưng ô tìm vẫn cùng khoá.
+        let page = col([text("Trang khác", 14.0, 500), search("a", 0, |_| None)]).key(Key::of("other"), Motion::Slide);
+        win.set(vec![at_origin(page, 240.0, 120.0)]);
+        assert_eq!(text_of(&win), ("a".into(), 1));
+        assert_eq!(win.inner.handle_char('b' as u16), typed("ab"));
+        let st = win.inner.state.borrow();
+        assert!(st.input_overlay.as_ref().unwrap().parent == st.frames[0].view.root);
+    }
+
+    #[test]
+    fn reveal_scrolls_only_when_needed() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        // 10 dòng cao 40 trong khung cao 100.
+        let show = |i: usize, turn: u32, top: bool| {
+            let line = |i| Node::new(Kind::Space).size(100.0, 40.0).key(Key::at("line", i), Motion::Slide);
+            let list = col((0..10).map(line).collect::<Vec<_>>()).size(100.0, 100.0);
+            let list = list.key(Key::of("list"), Motion::Slide).scroll().reveal(Key::at("line", i), turn, top);
+            win.set(vec![at_origin(col([list]), 100.0, 100.0)]);
+            win.inner.state.borrow().scrolls.get(&Key::of("list")).copied().unwrap_or(0.0)
+        };
+        assert_eq!(show(1, 1, false), 0.0);
+        assert_eq!(show(2, 2, false), 28.0);
+        assert_eq!(show(9, 3, false), 300.0);
+        assert_eq!(show(8, 4, false), 300.0);
+        assert_eq!(show(5, 5, false), 192.0);
+        assert_eq!(show(6, 6, true), 240.0);
+        // Chỗ bấm đi theo nội dung đã cuộn.
+        assert_eq!(win.rect_of(Key::at("line", 6)).unwrap().y, 0.0);
+        // Cùng số thì không giành với người dùng.
+        win.inner.handle_wheel(50, 50, 120);
+        assert_eq!(show(6, 6, true), 200.0);
+        // Nút cuộn mất rồi hiện lại thì bắt đầu từ đầu.
+        win.set(vec![at_origin(text("khác", 14.0, 500), 100.0, 100.0)]);
+        assert_eq!(show(0, 6, false), 0.0);
+    }
+
+    #[test]
+    fn a_late_layer_slips_in_at_its_place() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let dot = |name: &str| Node::new(Kind::Space).size(40.0, 40.0).bg(OK).key(Key::of(name), Motion::Slide);
+        let show = |names: &[&str]| {
+            win.set(vec![at_origin(stack(names.iter().map(|n| dot(n)).collect::<Vec<_>>()), 40.0, 40.0)]);
+            win.inner.state.borrow().frames[0].view.order(None)[1..].to_vec()
+        };
+        let keys = |names: &[&str]| names.iter().map(|n| Some(Key::of(n))).collect::<Vec<_>>();
+        assert_eq!(show(&["nút", "icon"]), keys(&["nút", "icon"]));
+        // Trạng thái tới muộn: nền xanh hiện ra giữa nút và icon.
+        assert_eq!(show(&["nút", "nền", "icon"]), keys(&["nút", "nền", "icon"]));
+        assert_eq!(show(&["dưới cùng", "nút", "nền", "icon"]), keys(&["dưới cùng", "nút", "nền", "icon"]));
+    }
+
+    #[test]
+    fn a_list_that_starts_or_stops_scrolling_keeps_every_row() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let line = |i: usize| text(format!("dòng {i}"), 12.0, 500).size(100.0, 20.0).key(Key::at("line", i), Motion::Slide);
+        // Tiêu đề không có khoá nên là hình của chính nút cuộn.
+        let show = |n: usize, scroll: bool, keyed: bool, word: &str| {
+            let mut kids = vec![text(word, 12.0, 500).size(100.0, 20.0)];
+            kids.extend((0..n).map(line));
+            let mut list = col(kids).size(100.0, 100.0);
+            if keyed {
+                list = list.key(Key::of("list"), Motion::Slide);
+            }
+            let list = if scroll { list.scroll() } else { list };
+            win.set(vec![at_origin(col([list]), 100.0, 100.0)]);
+            let st = win.inner.state.borrow();
+            let order = st.frames[0].view.order(scroll.then_some(Key::of("list")));
+            order.into_iter().flatten().filter(|k| *k != Key::of("list")).collect::<Vec<_>>()
+        };
+        let lines = |n: usize| (0..n).map(|i| Key::at("line", i)).collect::<Vec<_>>();
+        let ends_with = |got: Vec<Key>, n: usize| assert_eq!(got[got.len() - n..], lines(n));
+        // Cùng khoá: dữ liệu tới làm trang dài ra nên bắt đầu cuộn, rồi ngắn lại.
+        ends_with(show(2, false, true, "a"), 2);
+        ends_with(show(8, true, true, "a"), 8);
+        ends_with(show(3, false, true, "a"), 3);
+        // Nút cuộn chỉ có khi dài.
+        ends_with(show(3, false, false, "a"), 3);
+        ends_with(show(8, true, true, "a"), 8);
+        ends_with(show(2, false, false, "a"), 2);
+        // Tiêu đề vẽ lại vẫn nằm dưới các dòng, và dòng thêm sau đó vẫn đứng cuối.
+        show(7, true, true, "a");
+        show(7, true, true, "b");
+        show(8, true, true, "c");
+        let st = win.inner.state.borrow();
+        let order = st.frames[0].view.order(Some(Key::of("list")));
+        assert_eq!(order[0], None);
+        assert_eq!(order[1..], lines(8).into_iter().map(Some).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_hover_glow_follows_the_button_that_changes_under_a_still_pointer() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, true, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let show = |w: f32, hover: bool| {
+            let mut b = Node::new(Kind::Space).size(w, 28.0).radius(8.0);
+            if hover {
+                b = b.hover(Color::rgb(0xffffff));
+            }
+            win.inner.apply_frames(vec![at_origin(row([b.button("nút", ())]), 200.0, 40.0)], false);
+        };
+        let glow = || {
+            let st = win.inner.state.borrow();
+            let ho = st.hover_overlay.as_ref().unwrap();
+            ho.visible.then(|| ho.drawn.unwrap().0.w)
+        };
+        show(28.0, true);
+        let (x, y) = {
+            let st = win.inner.state.borrow();
+            (10 - st.hwnd_rect.left, 10 - st.hwnd_rect.top)
+        };
+        let _ = win.inner.handle_mouse_move(x, y);
+        assert_eq!(glow(), Some(28.0));
+        show(52.0, true);
+        assert_eq!(glow(), Some(52.0));
+        show(52.0, false);
+        assert_eq!(glow(), None);
+    }
+
+    #[test]
+    fn far_rows_are_painted_only_when_scrolled_near() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        // 100 dòng cao 20 trong khung cao 100: thấy 5, vẽ thêm một khung mỗi phía.
+        let show = |i: usize, turn: u32, word: &str| {
+            let line = |i| text(format!("{word} {i}"), 12.0, 500).size(100.0, 20.0).key(Key::at("line", i), Motion::Slide);
+            let list = col((0..100).map(line).collect::<Vec<_>>()).size(100.0, 100.0);
+            let list = list.key(Key::of("list"), Motion::Slide).scroll().reveal(Key::at("line", i), turn, true);
+            win.set(vec![at_origin(col([list]), 100.0, 100.0)]);
+            win.inner.state.borrow().frames[0].view.painted()
+        };
+        assert_eq!(show(0, 1, "dòng"), 10);
+        // Đổi chữ của mọi dòng cũng chỉ vẽ lại những dòng ở gần.
+        assert_eq!(show(0, 1, "hàng"), 10);
+        assert_eq!(show(50, 2, "hàng"), 15);
+        win.inner.handle_wheel(50, 50, -120);
+        assert_eq!(win.inner.state.borrow().frames[0].view.painted(), 15);
+        assert_eq!(show(99, 3, "hàng"), 10);
+    }
+
+    #[test]
+    fn window_slots_are_registered_once_and_released() {
+        let ui = Ui::new().unwrap();
+        // Nguồn là một cửa sổ khác của chính test.
+        let source: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        source.origin(0, 0, 1.0);
+        source.set(vec![at_origin(text("nguồn", 14.0, 500), 160.0, 90.0)]);
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let shot = |id: isize, on: bool| {
+            Node::new(Kind::Window(id)).size(80.0, 50.0).radius(12.0).opacity(if on { 1.0 } else { 0.5 })
+        };
+        let id = source.hwnd().0 as isize;
+        // Mã thứ hai không phải cửa sổ nào cả: bỏ qua, không lỗi.
+        let show = |on| win.set(vec![at_origin(row([shot(id, on), shot(1, on)]), 160.0, 50.0)]);
+        let ids = || win.inner.state.borrow().thumbs.ids();
+        show(true);
+        assert!(ids().is_empty(), "đang ẩn thì chưa đăng ký");
+        source.visible(true);
+        win.visible(true);
+        let first = ids();
+        assert_eq!(first.len(), 1);
+        show(false);
+        assert_eq!(ids(), first);
+        while win.inner.state.borrow_mut().thumbs.step() {}
+        assert_eq!(win.inner.state.borrow().thumbs.opacity(), Some(128));
+        win.set(vec![at_origin(text("không còn ảnh", 14.0, 500), 160.0, 50.0)]);
+        assert!(ids().is_empty());
+        show(true);
+        assert_eq!(ids().len(), 1);
+        win.visible(false);
+        assert!(ids().is_empty());
+        source.visible(false);
+    }
+
+    #[test]
+    fn quick_updates_are_never_dropped() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        for i in 0..5 {
+            let content = text(format!("lần {i}"), 14.0, 500);
+            win.set(vec![Frame {
+                id: Key::of("card"),
+                rect: RectF { x: 0.0, y: 0.0, w: 100.0, h: 20.0 },
+                radius: [0.0; 4],
+                fill: Fill::Color(BLACK),
+                shadow: Shadow::None,
+                opacity: 1.0,
+                from: None,
+                into: None,
+                content: content.clone(),
+                enter: None,
+                leave: None,
+            }]);
+            assert_eq!(win.inner.state.borrow().frames[0].frame.content, content);
+        }
+    }
+
+    /// Icon trên Dock: chuột đi tới đâu cũng báo, rời ra báo một lần, và phóng to không vẽ lại gì.
+    #[test]
+    fn dock_follows_the_pointer_and_zooms_without_repainting() {
+        #[derive(Clone, Debug, PartialEq)]
+        enum Act {
+            Click,
+            At(Option<i32>),
+        }
+        let ui = Ui::new().unwrap();
+        let win: Win<Act> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let icon = Key::of("icon");
+        let dock = |by: f32| Frame {
+            id: Key::of("dock"),
+            rect: RectF { x: 10.0, y: 0.0, w: 80.0, h: 54.0 },
+            radius: [0.0; 4],
+            fill: Fill::Color(BLACK.alpha(0.0)),
+            shadow: Shadow::None,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: row([row([Node::new(Kind::Space).size(31.0, 34.0).bg(OK).key(icon, Motion::Slide).zoom(by, 3.0)])
+                .size(40.0, 34.0)
+                .button("App", Act::Click)])
+            .align(crate::node::Align::Start)
+            .follow(|x| Act::At(x.map(|x| x as i32))),
+            enter: None,
+            leave: None,
+        };
+        win.set(vec![dock(1.0)]);
+        assert_eq!(win.inner.handle_mouse_move(20, 10), vec![Input::Do(Act::At(Some(20)))]);
+        assert_eq!(win.inner.handle_mouse_move(30, 10), vec![Input::Do(Act::At(Some(30)))]);
+        assert_eq!(win.inner.handle_mouse_move(80, 10), vec![Input::Do(Act::At(None))], "ra khỏi nút");
+        assert_eq!(win.inner.handle_mouse_move(82, 10), vec![]);
+        win.inner.handle_mouse_move(20, 10);
+        assert_eq!(win.inner.handle_mouse_leave(), vec![Input::Do(Act::At(None))]);
+
+        let zoom = || win.inner.state.borrow().frames[0].view.layer_zoom(icon).unwrap();
+        let before = zoom();
+        win.set(vec![dock(1.6)]);
+        assert_eq!((before.0, zoom().0), (1.0, 1.6));
+        assert_eq!(before.1, zoom().1, "phóng to mà phải vẽ lại");
+        // Nhấn xuống thì icon trong ô lún theo, không mất cỡ đang phóng.
+        win.inner.handle_lbutton_down(20, 10);
+        assert!((zoom().0 - 1.6 * 0.96).abs() < 1e-3);
+    }
+
+    /// Thẻ mở ngay dưới thanh: bóng của thẻ phủ lên thanh nhưng chuột ở đó vẫn là của thanh.
+    #[test]
+    fn shadow_over_the_bar_lets_the_pointer_through() {
+        let ui = Ui::new().unwrap();
+        let frame = |y: f32| Frame {
+            id: Key::of("f"),
+            rect: RectF { x: 100.0, y, w: 200.0, h: 34.0 },
+            radius: [0.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::Large,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: Node::<()>::new(Kind::Space).size(200.0, 34.0),
+            enter: None,
+            leave: None,
+        };
+        let make = |y: f32| {
+            let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+            win.origin(0, 0, 1.0);
+            win.set(vec![frame(y)]);
+            win.inner.state.borrow_mut().visible = true;
+            win
+        };
+        let (_bar, card) = (make(10.0), make(52.0));
+        let at = |x: i32, y: i32| {
+            let point = LPARAM(((y << 16) | (x & 0xffff)) as isize);
+            card.inner.on_msg(card.hwnd(), WM_NCHITTEST, WPARAM(0), point).map(|r| r.0 as i32)
+        };
+        assert_eq!(at(150, 20), Some(HTTRANSPARENT), "trên thanh");
+        assert_eq!(at(150, 60), None, "trên thẻ");
+        assert_eq!(at(150, 48), None, "khe giữa hai bên không thuộc về ai");
+    }
+
+    /// Windows dời cửa sổ và dời hình trong cửa sổ ở hai lúc khác nhau, nên dời góc là cả thẻ nhảy lệch một khung hình.
+    #[test]
+    fn window_corner_stays_put_and_clicks_pass_around_the_card() {
+        use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(100, 50, 1.0);
+        let card = |x: f32, label: &str| Frame {
+            id: Key::of("card"),
+            rect: RectF { x, y: 52.0, w: 200.0, h: 120.0 },
+            radius: [20.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::Large,
+            opacity: 1.0,
+            from: Some(RectF { x: x + 50.0, y: 10.0, w: 100.0, h: 34.0 }),
+            into: Some(RectF { x: x + 50.0, y: 10.0, w: 100.0, h: 34.0 }),
+            content: text(label, 14.0, 600).color(WHITE).key(Key::of("so"), Motion::Roll),
+            enter: None,
+            leave: None,
+        };
+        let corner = || {
+            let mut r = RECT::default();
+            // SAFETY: Cửa sổ còn sống, `r` là vùng ghi hợp lệ.
+            unsafe { GetWindowRect(win.hwnd(), &mut r).unwrap() };
+            (r.left, r.top)
+        };
+        for (x, label) in [(300.0, "37%"), (300.0, "38%"), (80.0, "39%"), (500.0, "40%")] {
+            win.set(vec![card(x, label)]);
+            assert_eq!(corner(), (100, 50), "{label}: vừa đổi");
+            std::thread::sleep(Duration::from_millis(900));
+            assert!(win.settled());
+            assert_eq!(corner(), (100, 50), "{label}: đã đứng yên");
+        }
+        // Chỉ thẻ và bóng của nó nhận chuột, chỗ khác vẫn bấm được vào app bên dưới.
+        let mut area = RECT::default();
+        // SAFETY: Cửa sổ còn sống, `area` là vùng ghi hợp lệ.
+        unsafe { GetWindowRgnBox(win.hwnd(), &mut area) };
+        let m = Shadow::Large.margin();
+        assert_eq!((area.left, area.top), ((500.0 - m[0]) as i32, (52.0 - m[1]).max(0.0) as i32));
+    }
+
+    /// Số liệu mới tới thì thứ đang xem đứng yên: không trượt lại từ mép, không tối đi rồi sáng lại.
+    #[test]
+    fn fresh_content_neither_slides_nor_dims() {
+        let ui = Ui::new().unwrap();
+        for motion in [Motion::Slide, Motion::PageForward, Motion::PageBack, Motion::Jump] {
+            let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+            win.origin(0, 0, 1.0);
+            let page = Key::of("page");
+            let mk = |label: &str| Frame {
+                id: Key::of("card"),
+                rect: RectF { x: 0.0, y: 0.0, w: 200.0, h: 40.0 },
+                radius: [0.0; 4],
+                fill: Fill::Color(BLACK),
+                shadow: Shadow::None,
+                opacity: 1.0,
+                from: None,
+                into: None,
+                content: col([text(label, 14.0, 600).color(WHITE)]).size(200.0, 40.0).key(page, motion),
+                enter: None,
+                leave: None,
+            };
+            let settled = || win.inner.state.borrow().frames[0].view.layer_settled(page, Instant::now()).unwrap();
+            win.set(vec![mk("37%")]);
+            std::thread::sleep(Duration::from_millis(700));
+            assert!(settled(), "{motion:?}: trang phải đứng yên trước khi thử");
+            win.set(vec![mk("38%")]);
+            assert!(settled(), "{motion:?}: đổi số liệu mà cả trang lại chuyển động");
+        }
+    }
+
+    #[test]
+    fn layer_repaint_mid_flight_preserves_momentum() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let fid = Key::of("bar");
+        let lk = Key::of("badge");
+
+        let mk = |left_pad: f32, label: &str| Frame {
+            id: fid,
+            rect: RectF { x: 0.0, y: 0.0, w: 300.0, h: 40.0 },
+            radius: [12.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::None,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: row([
+                Node::new(Kind::Space).size(left_pad, 20.0),
+                text(label, 14.0, 600).color(WHITE).key(lk, Motion::Slide),
+            ])
+            .size(300.0, 40.0),
+            enter: None,
+            leave: None,
+        };
+
+        win.set(vec![mk(10.0, "A")]);
+        // Bắt đầu trượt sang phải 160 px.
+        win.set(vec![mk(170.0, "A")]);
+        std::thread::sleep(Duration::from_millis(40));
+        let v_before = win
+            .inner
+            .state
+            .borrow()
+            .frames[0]
+            .view
+            .layer_velocity(lk, Instant::now())
+            .unwrap();
+        assert!(v_before.x > 100.0, "lớp phải đang có đà trượt sang phải: {}", v_before.x);
+
+        // Đổi nội dung lớp khi lớp đang trượt ở cùng đích 170 px -> KHÔNG làm mất đà.
+        win.set(vec![mk(170.0, "B")]);
+        let v_after = win
+            .inner
+            .state
+            .borrow()
+            .frames[0]
+            .view
+            .layer_velocity(lk, Instant::now())
+            .unwrap();
+        assert!(v_after.x > 100.0, "đổi nội dung không được đặt vận tốc về 0: {}", v_after.x);
+    }
+
+    #[test]
+    fn file_drop_target_enter_over_leave_and_drop_hdrop() {
+        use windows::Win32::System::Ole::DROPEFFECT_MOVE;
+
+        let ui = Ui::new().unwrap();
+        let events: Rc<RefCell<Vec<Input<()>>>> = Rc::new(RefCell::new(Vec::new()));
+        let buf = events.clone();
+        let win: Win<()> = Win::new(&ui, false, move |inp| buf.borrow_mut().push(inp)).unwrap();
+
+        let target = win.accept_files().expect("RegisterDragDrop phải thành công");
+        let paths = vec![
+            r"C:\thu-muc\báo cáo.pdf".to_string(),
+            r"D:\ảnh\hình mẫu.png".to_string(),
+        ];
+        let obj = hdrop_data_object(&paths);
+        let pt = POINTL { x: 10, y: 10 };
+
+        // DragEnter với CF_HDROP: nhận COPY (không nhận MOVE) và báo FileDrop::Enter.
+        let mut eff = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+        // SAFETY: Gọi trực tiếp hàm COM trên `IDropTarget` của cửa sổ thử.
+        unsafe { target.DragEnter(&obj, MK_LBUTTON, pt, &mut eff) }.unwrap();
+        assert_eq!(eff, DROPEFFECT_COPY);
+        assert_eq!(*events.borrow(), vec![Input::FileDrop(FileDrop::Enter)]);
+
+        // DragOver giữ nguyên COPY.
+        let mut eff2 = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        // SAFETY: Gọi trực tiếp `DragOver`.
+        unsafe { target.DragOver(MK_LBUTTON, pt, &mut eff2) }.unwrap();
+        assert_eq!(eff2, DROPEFFECT_COPY);
+
+        // DragLeave báo FileDrop::Leave.
+        // SAFETY: Gọi trực tiếp `DragLeave`.
+        unsafe { target.DragLeave() }.unwrap();
+        assert_eq!(
+            *events.borrow(),
+            vec![Input::FileDrop(FileDrop::Enter), Input::FileDrop(FileDrop::Leave)]
+        );
+        events.borrow_mut().clear();
+
+        // DragEnter rồi Drop: nhận đúng danh sách đường dẫn Unicode.
+        let mut eff3 = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        // SAFETY: Gọi trực tiếp `DragEnter` và `Drop`.
+        unsafe {
+            target.DragEnter(&obj, MK_LBUTTON, pt, &mut eff3).unwrap();
+            let mut drop_eff = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+            target.Drop(&obj, MK_LBUTTON, pt, &mut drop_eff).unwrap();
+            assert_eq!(drop_eff, DROPEFFECT_COPY);
+        }
+        assert_eq!(
+            *events.borrow(),
+            vec![Input::FileDrop(FileDrop::Enter), Input::FileDrop(FileDrop::Drop(paths.clone()))]
+        );
+        events.borrow_mut().clear();
+
+        // Khi đang kéo từ chính cửa sổ này ra ngoài -> từ chối thả ngược lại vào chính mình.
+        win.inner.dragging_out.store(true, Ordering::Release);
+        let mut eff_self = DROPEFFECT_COPY;
+        // SAFETY: Gọi trực tiếp `DragEnter` trong trạng thái tự kéo ra.
+        unsafe { target.DragEnter(&obj, MK_LBUTTON, pt, &mut eff_self) }.unwrap();
+        assert_eq!(eff_self, DROPEFFECT_NONE);
+        assert!(events.borrow().is_empty());
+        win.inner.dragging_out.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn file_drag_out_data_object_and_drop_source_copy_link_only() {
+        use windows::Win32::System::Ole::DROPEFFECT_MOVE;
+
+        assert_eq!(DRAG_OUT_EFFECTS, DROPEFFECT_COPY | DROPEFFECT_LINK);
+        assert_eq!(DRAG_OUT_EFFECTS.0 & DROPEFFECT_MOVE.0, 0);
+
+        let tmp = std::env::temp_dir().join(format!("pilune-drag-{}.txt", std::process::id()));
+        std::fs::write(&tmp, b"ke file").unwrap();
+        let path = tmp.to_string_lossy().into_owned();
+
+        let obj = file_data_object(&path);
+        assert!(has_hdrop(&obj), "IDataObject kéo ra phải có CF_HDROP");
+        let got = read_hdrop(&obj).expect("phải đọc lại được đường dẫn từ CF_HDROP");
+        assert_eq!(got.len(), 1);
+        assert!(got[0].eq_ignore_ascii_case(&path), "got={got:?}, want={path}");
+
+        let src: IDropSource = FileDropSource.into();
+        // SAFETY: Gọi trực tiếp hàm COM của `IDropSource`.
+        unsafe {
+            assert_eq!(src.QueryContinueDrag(true, MK_LBUTTON), DRAGDROP_S_CANCEL);
+            assert_eq!(src.QueryContinueDrag(false, MK_LBUTTON | MK_RBUTTON), DRAGDROP_S_CANCEL);
+            assert_eq!(src.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)), DRAGDROP_S_DROP);
+            assert_eq!(src.QueryContinueDrag(false, MK_LBUTTON), S_OK);
+            assert_eq!(src.GiveFeedback(DROPEFFECT_COPY), DRAGDROP_S_USEDEFAULTCURSORS);
+        }
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+}

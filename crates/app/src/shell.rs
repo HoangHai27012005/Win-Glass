@@ -1,0 +1,1211 @@
+//! Vòng chạy của thanh: nguồn báo sự kiện vào hàng đợi, luồng giao diện lấy hết một lượt, đưa qua
+//! [`App::on`], làm các [`Effect`] rồi dựng lại một lần.
+
+use std::cell::RefCell;
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use pilune_core::app::{App, Pill};
+use pilune_core::config::{Config, Edit};
+use pilune_core::data::{MonitorId, Rect, TrayId};
+use pilune_core::msg::{Action, Card, Effect, Emit, Event, Menu, Msg, Place, Why};
+use pilune_core::{settings, widget};
+use pilune_platform::agents::T3;
+use pilune_platform::apps::{self, Apps};
+use pilune_platform::catalog::{self, Catalog};
+use pilune_platform::clips::Clips;
+use pilune_platform::control::ControlCenter;
+use pilune_platform::dev::Dev;
+use pilune_platform::files::Files;
+use pilune_platform::find::Finder;
+use pilune_platform::github::GitHubSource;
+use pilune_platform::hooks::Hooks;
+use pilune_platform::keys::{Keys, Want};
+use pilune_platform::lyrics::LyricsSource;
+use pilune_platform::machine::Machine;
+use pilune_platform::media::MediaSource;
+use pilune_platform::notices::Notices;
+use pilune_platform::picker::{self, Pick, Picker};
+use pilune_platform::plugins::Plugins;
+use pilune_platform::quota::Quotas;
+use pilune_platform::repos::{self, Repos};
+use pilune_platform::screens::{self, Screen};
+use pilune_platform::shelf::{self, Shelf};
+use pilune_platform::sites::Sites;
+use pilune_platform::status::{self, Status};
+use pilune_platform::taskbar::Hidden;
+use pilune_platform::tokens::TokenCount;
+use pilune_platform::tray::{self, Tray};
+use pilune_platform::wallpaper::Wallpaper;
+use pilune_platform::walls::WallLibrary;
+use pilune_platform::widgets::{Ctx, Widgets};
+use pilune_platform::worker::{self, PollHandle, Worker};
+use pilune_platform::{autostart, clean, desktop, idle, secrets, system};
+use pilune_ui::node::Key;
+use pilune_ui::win::FileDrop;
+use pilune_ui::{Frame, Input, RectF, Ui, Win};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow, HWND_TOP, HWND_TOPMOST, KillTimer, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer,
+    SetWindowPos, WM_APP, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows::core::w;
+
+use crate::check::Check;
+use crate::frames;
+use crate::view::{self, ARROW, Cluster, Cx, tray_key};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Ẩn taskbar của Windows, nhận khay hệ thống và phím `Win`+số. Tắt để thử mà không đụng tới máy.
+    pub take_over: bool,
+    /// Tự mở mọi trang và thẻ, đo bộ nhớ rồi thoát.
+    pub check: bool,
+}
+
+const WM_QUEUE: u32 = WM_APP + 1;
+const TIMER_WAKE: usize = 1;
+const TIMER_WAVE: usize = 2;
+const TIMER_POP: usize = 3;
+const TIMER_CHECK: usize = 4;
+/// Mười lần mỗi giây. Đợt 0 đo được 15 lần làm `dwm.exe` tăng sát trần 0,5%.
+const WAVE_MS: u32 = 100;
+
+/// Cửa sổ nào của Pilune: thanh không bao giờ nhận phím, còn pill và thẻ thì có khi mở bằng cách bấm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Pill(MonitorId),
+    Pop(MonitorId),
+    /// Cửa sổ Cài đặt: tự nhận phím như mọi cửa sổ thường, nên không nằm trong phần giành và trả quyền gõ.
+    Settings,
+}
+
+enum Item {
+    Msg(Msg),
+    Pick(Pick),
+    FocusLost(Role),
+    ScreensChanged,
+}
+
+/// Hàng đợi từ mọi luồng về luồng giao diện. Nhiều tin dồn lại chỉ gửi một thông điệp Windows.
+#[derive(Default)]
+struct Queue {
+    items: Mutex<Vec<Item>>,
+    posted: AtomicBool,
+    host: AtomicIsize,
+}
+
+impl Queue {
+    fn push(&self, item: Item) {
+        self.items.lock().unwrap().push(item);
+        self.post();
+    }
+    fn post(&self) {
+        let host = self.host.load(Ordering::Acquire);
+        if host != 0 && !self.posted.swap(true, Ordering::AcqRel) {
+            // SAFETY: Chỉ gửi mã tin. Cửa sổ đã đóng thì Windows trả lỗi, không sao.
+            if unsafe { PostMessageW(Some(HWND(host as _)), WM_QUEUE, WPARAM(0), LPARAM(0)) }.is_err() {
+                self.posted.store(false, Ordering::Release);
+            }
+        }
+    }
+    fn take(&self) -> Vec<Item> {
+        self.posted.store(false, Ordering::Release);
+        std::mem::take(&mut self.items.lock().unwrap())
+    }
+}
+
+thread_local! {
+    static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
+}
+
+struct Monitor {
+    screen: Screen,
+    bar: Win<Action>,
+    pill: Win<Action>,
+    clusters: Vec<(Cluster, RectF)>,
+    pill_rect: RectF,
+    bar_frames: Vec<Frame<Action>>,
+    pill_frames: Vec<Frame<Action>>,
+}
+
+/// Các nguồn dữ liệu. Thứ tự khai báo là thứ tự dừng: trả phím và khay trước, taskbar sau cùng.
+struct Sources {
+    keys: Option<Keys>,
+    tray: Option<Tray>,
+    _status: Status,
+    wallpaper: Wallpaper,
+    apps: Apps,
+    media: MediaSource,
+    notices: Notices,
+    machine: Machine,
+    quotas: Quotas,
+    t3: Option<T3>,
+    catalog: Catalog,
+    repos: Repos,
+    finder: Finder,
+    control: ControlCenter,
+    github: GitHubSource,
+    dev: Dev,
+    _sites: Sites,
+    /// `None` khi người dùng tắt kho tạm.
+    clips: Option<Clips>,
+    walls: WallLibrary,
+    widgets: Widgets,
+    plugins: Plugins,
+    tokens: TokenCount,
+    hooks: Hooks,
+    shelf: Shelf,
+    lyrics: LyricsSource,
+    _idle: PollHandle,
+    hidden: Option<Hidden>,
+}
+
+struct Shell {
+    app: App,
+    src: Sources,
+    files: Files,
+    worker: Worker,
+    emit: Emit,
+    queue: Arc<Queue>,
+    host: HWND,
+    ui: Rc<Ui>,
+    monitors: Vec<Monitor>,
+    pop: Win<Action>,
+    pop_on: Option<MonitorId>,
+    /// Chỗ thẻ đang mở chảy ra, chốt từ lúc mở.
+    pop_anchor: Option<(Place, RectF)>,
+    pop_frames: Vec<Frame<Action>>,
+    /// Alt+Tab. Cửa sổ riêng vì ảnh trực tiếp đè lên mọi thứ khác trong cùng cửa sổ.
+    switch: Win<Action>,
+    switch_frames: Vec<Frame<Action>>,
+    /// Cửa sổ Cài đặt, chỉ tạo khi mở lần đầu rồi dùng lại.
+    settings: Option<Win<Action>>,
+    settings_frames: Vec<Frame<Action>>,
+    /// Đang lấy màu: cửa sổ nhận chuột, và cửa sổ của kính lúp.
+    picking: Option<(Picker, Win<Action>)>,
+    /// Cửa sổ đang giữ quyền gõ, và cửa sổ của app khác để trả lại khi đóng.
+    typing: Option<Role>,
+    focus_back: HWND,
+    placed: Vec<(TrayId, Rect)>,
+    wave: [f32; 4],
+    wave_step: usize,
+    wave_on: bool,
+    opt: Options,
+    check: Option<Check>,
+}
+
+fn now() -> u64 {
+    // SAFETY: Không có tham số. Cùng đồng hồ với `Media::at`.
+    unsafe { GetTickCount64() }
+}
+
+/// Chạy thanh tới khi người dùng thoát.
+pub fn run(opt: Options) -> ExitCode {
+    match start(opt) {
+        Ok(()) => {}
+        Err(e) => {
+            eprintln!("Không mở được Pilune: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let queue = SHELL.with_borrow(|s| s.as_ref().map(|s| s.queue.clone())).unwrap_or_default();
+    let result = pilune_ui::run(move || queue.push(Item::ScreensChanged));
+    let mut shell = SHELL.with_borrow_mut(Option::take);
+    let failed = shell.as_mut().and_then(|s| s.check.take()).map(Check::finish).unwrap_or_default();
+    drop(shell);
+    for f in &failed {
+        println!("LỖI: {f}");
+    }
+    if result.is_ok() && failed.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn start(opt: Options) -> windows::core::Result<()> {
+    let queue = Arc::new(Queue::default());
+    let emit: Emit = {
+        let queue = queue.clone();
+        Arc::new(move |ev| queue.push(Item::Msg(Msg::Event(ev))))
+    };
+    let ui = Ui::new()?;
+    let host = host_window()?;
+    let screens = screens::screens()?;
+    let worker = Worker::start();
+    let (files, mut config, saved) = Files::open(emit.clone());
+    first_run(&files, &mut config, !opt.check);
+
+    // Ẩn taskbar trước rồi mới nhận khay, để icon khay không nháy trên taskbar cũ.
+    let hidden = opt.take_over.then(|| Hidden::start(with_bar(&screens, &config), frames::reserved(&config), emit.clone()));
+    let hidden = match hidden {
+        Some(Err(reason)) => {
+            files.log("taskbar", &reason);
+            emit(Event::TaskbarBusy(reason));
+            None
+        }
+        other => other.and_then(Result::ok),
+    };
+    let log = |what: &str, e: String| files.log(what, &e);
+    let tray = opt.take_over.then(|| Tray::start(emit.clone()).map_err(|e| log("khay", e)).ok()).flatten();
+    let keys = opt.take_over.then(|| hot_keys(&queue, &config).map_err(|e| log("phim", e.to_string())).ok()).flatten();
+    let t3 = config.t3code.enabled.then(|| T3::start(&worker, emit.clone())).flatten();
+    let src = Sources {
+        keys,
+        tray,
+        _status: Status::start(&worker, emit.clone()),
+        wallpaper: Wallpaper::start(
+            &worker,
+            &screens,
+            |path, max| pilune_ui::load(path, max).ok(),
+            pilune_ui::backdrop,
+            emit.clone(),
+        ),
+        apps: Apps::start(&worker, emit.clone()),
+        media: MediaSource::start(emit.clone(), pilune_ui::load_cover),
+        notices: Notices::start(&worker, emit.clone()),
+        machine: Machine::start(&worker, emit.clone()),
+        quotas: Quotas::start(&worker, config.t3code.enabled, saved.quotas.clone(), emit.clone()),
+        t3,
+        catalog: Catalog::start(&worker, files.local().into(), emit.clone()),
+        repos: Repos::start(&worker, config.start.du_an.clone(), emit.clone()),
+        finder: Finder::start(emit.clone()),
+        control: ControlCenter::start(&worker, &screens, emit.clone()),
+        github: GitHubSource::start(&worker, config.github.bat, emit.clone()),
+        dev: Dev::start(&worker, config.cong_dev.them.clone(), emit.clone()),
+        _sites: Sites::start(&worker, config.theo_doi.server.clone(), emit.clone()),
+        clips: config.kho_tam.bat.then(|| Clips::start(emit.clone())),
+        walls: walls(&worker, &files, &config, &screens, &emit),
+        widgets: Widgets::new(Ctx {
+            worker: worker.clone(),
+            emit: emit.clone(),
+            local: files.local().into(),
+            config: config.clone(),
+        }),
+        plugins: Plugins::start(&worker, files.config_path().with_file_name("plugin"), &config, emit.clone(), Box::new(files.logger())),
+        tokens: TokenCount::start(&worker, config.t3code.enabled, emit.clone()),
+        hooks: Hooks::start(&worker, !config.t3code.enabled, emit.clone()),
+        shelf: Shelf::start(&worker, files.local().join("ke.json"), emit.clone()),
+        lyrics: LyricsSource::start(emit.clone()),
+        _idle: idle::watch(&worker, emit.clone()),
+        hidden,
+    };
+    src.apps.pinned(config.ung_dung.ghim.as_deref().unwrap_or_default());
+    src.quotas.refresh(Why::Idle);
+
+    let pop = {
+        let queue = queue.clone();
+        Win::new(&ui, true, move |input| {
+            // Thẻ chỉ mở ở một màn hình, nên màn hình thật được điền lúc lấy khỏi hàng đợi.
+            queue.push(item(input, Role::Pop(MonitorId::MAX), MonitorId::MAX));
+        })?
+    };
+    let switch = {
+        let queue = queue.clone();
+        Win::new(&ui, false, move |input| queue.push(item(input, Role::Pop(MonitorId::MAX), MonitorId::MAX)))?
+    };
+    let mut app = App::new(config, saved);
+    app.name = desktop::display_name();
+    app.taskbar_shown = src.hidden.is_none();
+    app.autostart = autostart::enabled();
+    let mut shell = Shell {
+        app,
+        src,
+        files,
+        worker,
+        emit,
+        queue: queue.clone(),
+        host,
+        ui,
+        monitors: Vec::new(),
+        pop,
+        pop_on: None,
+        pop_anchor: None,
+        pop_frames: Vec::new(),
+        switch,
+        switch_frames: Vec::new(),
+        settings: None,
+        settings_frames: Vec::new(),
+        picking: None,
+        typing: None,
+        focus_back: HWND::default(),
+        placed: Vec::new(),
+        wave: [0.0; 4],
+        wave_step: 0,
+        wave_on: false,
+        opt,
+        check: opt.check.then(Check::new),
+    };
+    let mut effects = Vec::new();
+    shell.set_screens(screens, &mut effects)?;
+    shell.render();
+    for effect in effects {
+        shell.perform(effect);
+    }
+    if opt.check {
+        shell.timer(TIMER_CHECK, Some(500));
+    }
+    SHELL.set(Some(shell));
+    queue.host.store(host.0 as isize, Ordering::Release);
+    queue.post();
+    Ok(())
+}
+
+/// Những màn hình có thanh.
+fn with_bar<'a>(screens: &'a [Screen], c: &Config) -> &'a [Screen] {
+    if c.thanh.man_phu { screens } else { &screens[..screens.len().min(1)] }
+}
+
+fn walls(worker: &Worker, files: &Files, config: &Config, screens: &[Screen], emit: &Emit) -> WallLibrary {
+    let folder = config.hinh_nen.thu_muc.clone();
+    WallLibrary::start(worker, files.local(), folder, screens, |path, max| pilune_ui::load(path, max).ok(), emit.clone())
+}
+
+/// Lần chạy đầu: chép app ghim và icon khay đang hiện từ taskbar của Windows vào file cấu hình.
+fn first_run(files: &Files, config: &mut Config, write: bool) {
+    if config.ung_dung.ghim.is_none() {
+        let pins = apps::taskbar_pins();
+        if write {
+            files.edit(&Edit::PinnedApps(pins.clone()));
+        }
+        config.ung_dung.ghim = Some(pins);
+    }
+    if config.khay.ghim.is_none() {
+        let pinned = tray::default_pins();
+        if write {
+            files.edit(&Edit::Tray { pinned: pinned.clone(), order: config.khay.thu_tu.clone() });
+        }
+        config.khay.ghim = Some(pinned);
+    }
+    if config.start.ghim.is_none() {
+        let pins = catalog::start_pins();
+        if write {
+            files.edit(&Edit::StartPins(pins.clone()));
+        }
+        config.start.ghim = Some(pins);
+    }
+}
+
+fn hot_keys(queue: &Arc<Queue>, config: &Config) -> std::io::Result<Keys> {
+    let queue = queue.clone();
+    let want = Want { win: config.start.phim_win, tab: config.start.alt_tab };
+    // Màn hình thật được điền lúc lấy khỏi hàng đợi.
+    Keys::start(want, move |key| queue.push(Item::Msg(Msg::Do(0, Action::Hot(key)))))
+}
+
+fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
+    match input {
+        Input::Do(a) => Item::Msg(Msg::Do(monitor, a)),
+        Input::Escape if role == Role::Settings => Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Escape))),
+        Input::Close => Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Close))),
+        Input::Escape => Item::Msg(Msg::Do(monitor, Action::Back)),
+        Input::FocusLost => Item::FocusLost(role),
+        Input::FileDrop(FileDrop::Enter) => Item::Msg(Msg::Do(monitor, Action::ShelfDrag(true))),
+        Input::FileDrop(FileDrop::Leave) => Item::Msg(Msg::Do(monitor, Action::ShelfDrag(false))),
+        Input::FileDrop(FileDrop::Drop(paths)) => Item::Msg(Msg::Do(monitor, Action::ShelfDrop(paths))),
+    }
+}
+
+impl Shell {
+    fn pump(&mut self) {
+        loop {
+            let items = self.queue.take();
+            if items.is_empty() {
+                break;
+            }
+            let mut effects = Vec::new();
+            for item in items {
+                match item {
+                    Item::Msg(msg) => self.feed(msg, &mut effects),
+                    Item::Pick(Pick::Move { x, y, area }) => self.loupe(x, y, &area),
+                    Item::Pick(Pick::Done(color)) => {
+                        self.picking = None;
+                        self.feed(Msg::Event(Event::Widget(widget::Data::Color(color))), &mut effects);
+                    }
+                    // Đổi từ thẻ sang bảng cũng làm thẻ mất quyền gõ: chỉ đóng khi đúng nơi đang mở bị mất.
+                    Item::FocusLost(role) => {
+                        let role = match role {
+                            Role::Pop(_) => Role::Pop(self.pop_on.unwrap_or(0)),
+                            role => role,
+                        };
+                        if self.wants_typing() == Some(role) {
+                            self.feed(Msg::Do(0, Action::Dismiss), &mut effects);
+                        }
+                    }
+                    Item::ScreensChanged => {
+                        if let Ok(screens) = screens::screens()
+                            && let Err(e) = self.set_screens(screens, &mut effects)
+                        {
+                            self.files.log("man-hinh", &e.to_string());
+                        }
+                    }
+                }
+            }
+            // Dựng lại trước, để thẻ trả quyền gõ rồi mới đưa cửa sổ khác lên.
+            self.render();
+            for effect in effects {
+                self.perform(effect);
+            }
+        }
+    }
+
+    fn feed(&mut self, msg: Msg, effects: &mut Vec<Effect>) {
+        let msg = match msg {
+            Msg::Do(MonitorId::MAX, action) => Msg::Do(self.pop_on.unwrap_or(0), action),
+            msg => msg,
+        };
+        let msg = match msg {
+            Msg::Do(m, Action::TrayClick(id, click, _)) => {
+                Msg::Do(m, Action::TrayClick(id, click, self.tray_rect(m, id)))
+            }
+            Msg::Do(_, Action::Hot(key)) => Msg::Do(self.under_cursor(), Action::Hot(key)),
+            msg => msg,
+        };
+        match &msg {
+            Msg::Event(Event::ReducedMotion(on)) => self.ui.reduced_motion(*on),
+            Msg::Event(Event::Away(on)) => self.worker.pause(*on),
+            _ => {}
+        }
+        let old = matches!(msg, Msg::Event(Event::Config(_))).then(|| self.app.config.clone());
+        effects.extend(self.app.on(now(), msg));
+        if let Some(old) = old {
+            self.config_changed(&old);
+        }
+    }
+
+    /// Màn hình đang có con trỏ chuột.
+    fn under_cursor(&self) -> MonitorId {
+        let mut at = POINT::default();
+        // SAFETY: `at` là vùng ghi hợp lệ.
+        let _ = unsafe { GetCursorPos(&mut at) };
+        let inside = |r: &Rect| (r.x..r.x + r.w).contains(&at.x) && (r.y..r.y + r.h).contains(&at.y);
+        let at = self.monitors.iter().position(|m| inside(&m.screen.info.rect)).unwrap_or(0);
+        if self.app.config.thanh.man_phu { at } else { 0 }
+    }
+
+    fn config_changed(&mut self, old: &Config) {
+        let c = &self.app.config;
+        if (c.start.phim_win, c.start.alt_tab) != (old.start.phim_win, old.start.alt_tab) && self.src.keys.take().is_some() {
+            self.src.keys = hot_keys(&self.queue, c).map_err(|e| self.files.log("phim", &e.to_string())).ok();
+        }
+        if c.start.du_an != old.start.du_an {
+            self.src.repos = Repos::start(&self.worker, c.start.du_an.clone(), self.emit.clone());
+        }
+        self.src.apps.pinned(c.ung_dung.ghim.as_deref().unwrap_or_default());
+        if c.github != old.github {
+            self.src.github = GitHubSource::start(&self.worker, c.github.bat, self.emit.clone());
+        }
+        if c.cong_dev != old.cong_dev {
+            self.src.dev = Dev::start(&self.worker, c.cong_dev.them.clone(), self.emit.clone());
+        }
+        if c.theo_doi != old.theo_doi {
+            self.src._sites = Sites::start(&self.worker, c.theo_doi.server.clone(), self.emit.clone());
+        }
+        if c.kho_tam != old.kho_tam {
+            self.src.clips = c.kho_tam.bat.then(|| Clips::start(self.emit.clone()));
+            (self.emit)(Event::Clips(vec![]));
+        }
+        if c.hinh_nen != old.hinh_nen {
+            let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
+            self.src.walls = walls(&self.worker, &self.files, c, &screens, &self.emit);
+        }
+        if (c.thanh.vi_tri, c.thanh.man_phu) != (old.thanh.vi_tri, old.thanh.man_phu)
+            && let Some(hidden) = &mut self.src.hidden
+        {
+            let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
+            hidden.update(with_bar(&screens, c), frames::reserved(c));
+        }
+        if c != old {
+            self.src.widgets.config(c);
+            self.src.plugins.config(c);
+        }
+        let t3 = c.t3code.enabled;
+        if t3 != old.t3code.enabled {
+            self.src.t3 = t3.then(|| T3::start(&self.worker, self.emit.clone())).flatten();
+            if !t3 {
+                (self.emit)(Event::Agents(None));
+            }
+            self.src.quotas = Quotas::start(&self.worker, t3, self.app.quotas.clone(), self.emit.clone());
+            self.src.quotas.refresh(Why::CardOpened);
+            self.src.tokens = TokenCount::start(&self.worker, t3, self.emit.clone());
+            self.src.hooks = Hooks::start(&self.worker, !t3, self.emit.clone());
+        }
+    }
+
+    // ---- Màn hình ----
+
+    fn set_screens(&mut self, screens: Vec<Screen>, effects: &mut Vec<Effect>) -> windows::core::Result<()> {
+        // Rút một màn hoặc các màn đổi thứ tự: đóng thẻ và huỷ lần rê chuột đang chờ, không để chúng nhảy sang màn khác.
+        let same = |(i, m): (usize, &Monitor)| screens.get(i).is_some_and(|s| s.device == m.screen.device);
+        if !self.monitors.iter().enumerate().all(same) {
+            effects.extend(self.app.on(now(), Msg::Do(0, Action::Dismiss)));
+        }
+        self.monitors.truncate(screens.len());
+        for (i, screen) in screens.iter().enumerate() {
+            if i == self.monitors.len() {
+                let queue = self.queue.clone();
+                let bar = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
+                let queue = self.queue.clone();
+                let pill = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
+                if let Err(e) = pill.accept_files() {
+                    self.files.log("ke-file", &e.to_string());
+                }
+                self.monitors.push(Monitor {
+                    screen: screen.clone(),
+                    bar,
+                    pill,
+                    clusters: Vec::new(),
+                    pill_rect: RectF::default(),
+                    bar_frames: Vec::new(),
+                    pill_frames: Vec::new(),
+                });
+            }
+            let m = &mut self.monitors[i];
+            m.screen = screen.clone();
+            let info = &screen.info;
+            for win in [&m.bar, &m.pill] {
+                win.origin(info.rect.x, info.rect.y, info.scale);
+            }
+            self.pop_anchor = None;
+            // Đổi tỉ lệ thì phải dựng lại dù cây giao diện không đổi.
+            m.bar_frames.clear();
+            m.pill_frames.clear();
+        }
+        let infos = screens.iter().map(|s| s.info.clone()).collect();
+        effects.extend(self.app.on(now(), Msg::Event(Event::Monitors(infos))));
+        self.src.apps.screens(&screens);
+        self.src.control.screens(&screens);
+        self.src.walls.screens(&screens);
+        let mut own: Vec<isize> = [self.pop.hwnd(), self.switch.hwnd(), self.host].map(|h| h.0 as isize).into();
+        own.extend(self.monitors.iter().flat_map(|m| [m.bar.hwnd().0 as isize, m.pill.hwnd().0 as isize]));
+        self.src.apps.own(&own);
+        self.src.wallpaper.screens(&screens);
+        if let Some(hidden) = &mut self.src.hidden {
+            let c = &self.app.config;
+            hidden.update(with_bar(&screens, c), frames::reserved(c));
+        }
+        Ok(())
+    }
+
+    fn logical_width(&self, i: MonitorId) -> f32 {
+        let info = &self.monitors[i].screen.info;
+        info.rect.w as f32 / info.scale
+    }
+
+    // ---- Dựng hình ----
+
+    fn render(&mut self) {
+        for i in 0..self.monitors.len() {
+            let on = !self.app.fullscreen.get(i).copied().unwrap_or(false) && (i == 0 || self.app.config.thanh.man_phu);
+            if on {
+                let w = self.logical_width(i);
+                let (bar, clusters) = frames::bar(&self.cx(i), w);
+                let m = &mut self.monitors[i];
+                m.clusters = clusters;
+                if m.bar_frames != bar {
+                    m.bar_frames.clone_from(&bar);
+                    m.bar.set(bar);
+                }
+                self.render_pill(i);
+            }
+            let m = &self.monitors[i];
+            show(&m.bar, on);
+            show(&m.pill, on);
+        }
+        self.render_pop();
+        self.render_switch();
+        self.render_settings();
+        self.move_typing();
+        self.place_tray();
+        self.set_wave();
+    }
+
+    fn cx(&self, monitor: MonitorId) -> Cx<'_> {
+        Cx { wave: self.wave, ..Cx::new(&self.app, monitor, self.ui.ink()) }
+    }
+
+    fn render_pill(&mut self, i: MonitorId) {
+        let pill = frames::pill(&self.cx(i), self.logical_width(i));
+        let m = &mut self.monitors[i];
+        m.pill_rect = pill[0].rect;
+        if m.pill_frames != pill {
+            m.pill_frames.clone_from(&pill);
+            m.pill.set(pill);
+        }
+    }
+
+    /// Nơi thẻ hoặc menu chảy ra.
+    fn anchor(&self, i: MonitorId, place: &Place) -> RectF {
+        let m = &self.monitors[i];
+        let key = |k: Key| m.bar.rect_of(k);
+        let cluster = |c: Cluster| m.clusters.iter().find(|p| p.0 == c).map(|p| p.1);
+        let found = match place {
+            Place::Card(Card::Tray) => key(ARROW).or_else(|| cluster(Cluster::Status)),
+            Place::Card(Card::Windows(id)) if id.is_empty() => key(Key::of("app-more")),
+            Place::Card(Card::Windows(id)) | Place::Menu(Menu::App(id)) => {
+                key(Key::at("app", id)).or_else(|| cluster(Cluster::Apps))
+            }
+            Place::Card(card) => cluster(frames::home(card)),
+            Place::Menu(Menu::StartApp(id)) => m.pill.rect_of(Key::at("start-app", id)),
+            Place::Menu(Menu::Windows) => key(Key::of("app-start")),
+            Place::Menu(Menu::Pill) | Place::Panel(_) | Place::Start => None,
+        };
+        found.unwrap_or(m.pill_rect)
+    }
+
+    fn render_pop(&mut self) {
+        let open = self.app.open.clone().and_then(|mut o| {
+            match (&o.place, &self.app.start.menu) {
+                (Place::Start, Some(id)) => o.place = Place::Menu(Menu::StartApp(id.clone())),
+                (Place::Start | Place::Panel(_), _) => return None,
+                _ => {}
+            }
+            Some(o)
+        });
+        let Some(open) = open.filter(|o| o.monitor < self.monitors.len()) else {
+            self.pop_anchor = None;
+            if !self.pop_frames.is_empty() {
+                self.pop_frames.clear();
+                self.pop.set(Vec::new());
+                self.timer(TIMER_POP, Some(150));
+            }
+            return;
+        };
+        let i = open.monitor;
+        if self.pop_on != Some(i) {
+            // Sang màn hình khác thì không trượt ngang qua hai màn: đóng hẳn rồi mở mới.
+            self.pop.set(Vec::new());
+            self.pop.visible(false);
+            self.pop_frames.clear();
+            self.pop_on = Some(i);
+            self.pop_anchor = None;
+        }
+        let info = &self.monitors[i].screen.info;
+        self.pop.origin(info.rect.x, info.rect.y, info.scale);
+        let kept = self.pop_anchor.take().filter(|(p, _)| frames::same_spot(p, &open.place));
+        let anchor = kept.map_or_else(|| self.anchor(i, &open.place), |(_, r)| r);
+        self.pop_anchor = Some((open.place.clone(), anchor));
+        let frame = frames::pop(&self.cx(i), &open.place, self.logical_width(i), anchor);
+        let frames: Vec<_> = frame.into_iter().collect();
+        self.timer(TIMER_POP, None);
+        if self.pop_frames != frames {
+            self.pop_frames.clone_from(&frames);
+            self.pop.set(frames);
+        }
+        show(&self.pop, true);
+    }
+
+    fn render_switch(&mut self) {
+        let on = self.app.switch.as_ref().map(|s| s.monitor).filter(|&i| i < self.monitors.len());
+        let frames = match on {
+            Some(i) => vec![frames::switch(&self.cx(i), self.logical_width(i))],
+            None => vec![],
+        };
+        if let Some(i) = on {
+            let info = &self.monitors[i].screen.info;
+            self.switch.origin(info.rect.x, info.rect.y, info.scale);
+        }
+        if self.switch_frames != frames {
+            self.switch_frames.clone_from(&frames);
+            self.switch.set(frames);
+        }
+        // Thả Alt là app được chọn phải thấy ngay, nên đóng không có chuyển động.
+        show(&self.switch, on.is_some());
+    }
+
+    fn render_settings(&mut self) {
+        let Some(s) = &self.app.settings else {
+            // Đóng là bỏ hẳn cửa sổ, để trả lại bộ nhớ vẽ của nó.
+            self.settings_frames.clear();
+            self.settings = None;
+            return;
+        };
+        let i = s.monitor.min(self.monitors.len().saturating_sub(1));
+        let frames = vec![frames::settings(&self.cx(i), s)];
+        if self.settings.is_none() {
+            let queue = self.queue.clone();
+            match Win::window(&self.ui, "Cài đặt Pilune", move |x| queue.push(item(x, Role::Settings, 0))) {
+                Ok(win) => self.settings = Some(win),
+                Err(e) => return self.files.log("cai-dat", &e.to_string()),
+            }
+        }
+        let Some(win) = &self.settings else { return };
+        let opening = !win.is_visible();
+        if opening {
+            // Giữa màn hình đang mở. Sau đó người dùng kéo đi đâu thì nằm đó.
+            let info = &self.monitors[i].screen.info;
+            let (w, h) = view::settings::SIZE;
+            let mid = |start: i32, room: i32, size: f32| start + (room - (size * info.scale) as i32) / 2;
+            win.origin(mid(info.rect.x, info.rect.w, w), mid(info.rect.y, info.rect.h, h), info.scale);
+        }
+        if self.settings_frames != frames {
+            self.settings_frames.clone_from(&frames);
+            win.set(frames);
+        }
+        if opening {
+            win.visible(true);
+        }
+        if std::mem::take(&mut self.app.settings_up) && !self.opt.check {
+            win.bring();
+        }
+    }
+
+    // ---- Lấy màu ----
+
+    fn pick_color(&mut self) {
+        let queue = self.queue.clone();
+        let started = Win::new(&self.ui, false, |_| {})
+            .and_then(|win| Ok((Picker::start(move |p| queue.push(Item::Pick(p)))?, win)));
+        match started {
+            Ok(both) => self.picking = Some(both),
+            Err(e) => self.files.log("lay-mau", &e.to_string()),
+        }
+    }
+
+    /// Kính lúp nằm chếch dưới con trỏ, sát mép màn hình thì đổi sang phía còn lại.
+    fn loupe(&self, x: i32, y: i32, area: &[u8]) {
+        let Some((_, win)) = &self.picking else { return };
+        let i = self.monitors.iter().position(|m| {
+            let r = m.screen.info.rect;
+            (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y)
+        });
+        let info = &self.monitors[i.unwrap_or(0)].screen.info;
+        let place = |at: i32, start: i32, room: i32, size: f32| {
+            const AWAY: f32 = 22.0;
+            let (size, away) = ((size * info.scale) as i32, (AWAY * info.scale) as i32);
+            if at + away + size > start + room { at - away - size } else { at + away }
+        };
+        let node = view::picker::loupe(area, picker::middle(area));
+        let size = pilune_ui::layout(self.ui.ink(), &node, 400.0, 400.0).rect;
+        // Dời cả cửa sổ chứ không dời khung bên trong: khung trượt theo lò xo nên sẽ đuổi theo sau chuột.
+        let (x, y) = (place(x, info.rect.x, info.rect.w, size.w), place(y, info.rect.y, info.rect.h, size.h));
+        win.origin(x, y, info.scale);
+        win.set(vec![frames::loupe(size, node)]);
+        show(win, true);
+    }
+
+    // ---- Quyền gõ ----
+
+    fn wants_typing(&self) -> Option<Role> {
+        let open = self.app.open.as_ref()?;
+        match open.place {
+            Place::Panel(_) => open.held.then_some(Role::Pill(open.monitor)),
+            Place::Start => Some(Role::Pill(open.monitor)),
+            // Hình xem trước hiện ra lúc rê chuột thì không được cướp chỗ đang gõ của app khác.
+            Place::Card(Card::Windows(_)) if !open.held => None,
+            _ => Some(Role::Pop(open.monitor)),
+        }
+    }
+
+    fn move_typing(&mut self) {
+        if self.check.as_ref().is_some_and(|c| !c.hovering()) {
+            return;
+        }
+        let want = self.wants_typing();
+        if want == self.typing {
+            return;
+        }
+        let had = std::mem::replace(&mut self.typing, want);
+        for (i, m) in self.monitors.iter().enumerate() {
+            m.pill.takes_keys(want == Some(Role::Pill(i)));
+        }
+        // Menu nằm đè lên Start thì không được lấy quyền gõ của ô tìm.
+        self.pop.takes_keys(matches!(want, Some(Role::Pop(_))));
+        // SAFETY: Chỉ đọc cửa sổ đang ở trước.
+        let front = unsafe { GetForegroundWindow() };
+        let ours = self.owns(front);
+        match want {
+            Some(role) => {
+                if had.is_none() && !ours {
+                    self.focus_back = front;
+                }
+                match role {
+                    Role::Pop(_) => self.pop.focus(),
+                    Role::Pill(i) => self.monitors[i].pill.focus(),
+                    Role::Settings => {}
+                }
+            }
+            // Đang ở app khác rồi thì không giành lại.
+            None if ours && !self.focus_back.is_invalid() => {
+                // SAFETY: Cửa sổ có thể đã đóng, khi đó Windows bỏ qua.
+                unsafe {
+                    let _ = SetForegroundWindow(self.focus_back);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn owns(&self, hwnd: HWND) -> bool {
+        hwnd == self.pop.hwnd() || self.monitors.iter().any(|m| hwnd == m.pill.hwnd() || hwnd == m.bar.hwnd())
+    }
+
+    // ---- Khay ----
+
+    fn to_screen(&self, i: MonitorId, r: RectF) -> Rect {
+        let info = &self.monitors[i].screen.info;
+        let px = |v: f32| (v * info.scale).round() as i32;
+        Rect { x: info.rect.x + px(r.x), y: info.rect.y + px(r.y), w: px(r.w), h: px(r.h) }
+    }
+
+    /// Chỗ của icon trên màn hình, để app đặt menu của nó sát icon.
+    fn tray_rect(&self, i: MonitorId, id: TrayId) -> Rect {
+        let i = i.min(self.monitors.len().saturating_sub(1));
+        let Some(m) = self.monitors.get(i) else {
+            return Rect { x: 0, y: 0, w: 0, h: 0 };
+        };
+        let in_card = (self.pop_on == Some(i)).then(|| self.pop.rect_of(tray_key(id))).flatten();
+        let rect = in_card.or_else(|| m.bar.rect_of(tray_key(id))).or_else(|| m.bar.rect_of(ARROW));
+        self.to_screen(i, rect.unwrap_or(m.pill_rect))
+    }
+
+    fn place_tray(&mut self) {
+        let (Some(tray), Some(m)) = (&self.src.tray, self.monitors.first()) else {
+            return;
+        };
+        let ids = self.app.tray_pinned.iter().map(|t| t.id);
+        let mut rects: Vec<_> = ids.filter_map(|id| Some((id, self.to_screen(0, m.bar.rect_of(tray_key(id))?)))).collect();
+        if let Some(r) = m.bar.rect_of(ARROW) {
+            rects.push((tray::ARROW, self.to_screen(0, r)));
+        }
+        if rects != self.placed {
+            tray.place(rects.clone());
+            self.placed = rects;
+        }
+    }
+
+    // ---- Sóng nhạc ----
+
+    fn set_wave(&mut self) {
+        let app = &self.app;
+        let pill_seen = |i: usize| {
+            !app.fullscreen.get(i).copied().unwrap_or(false)
+                && !app.open.as_ref().is_some_and(|o| o.monitor == i && matches!(o.place, Place::Panel(_)))
+        };
+        let on = matches!(&app.pill, Pill::Media(m) if m.playing)
+            && !app.away
+            && !app.reduced_motion
+            && (0..self.monitors.len()).any(pill_seen);
+        if on != self.wave_on {
+            self.wave_on = on;
+            self.timer(TIMER_WAVE, on.then_some(WAVE_MS));
+        }
+    }
+
+    /// Bốn cột theo độ lớn của tiếng đang phát. Mỗi cột một tỉ lệ khác nhau, xoay vòng để không lên xuống đều nhau.
+    fn wave_tick(&mut self) {
+        const SHAPE: [f32; 7] = [0.55, 1.0, 0.7, 0.9, 0.45, 0.8, 0.6];
+        let level = status::peak().clamp(0.0, 1.0).sqrt();
+        self.wave_step = self.wave_step.wrapping_add(1);
+        let target = std::array::from_fn(|i| {
+            let k = SHAPE[(self.wave_step * 3 + i * 2) % SHAPE.len()];
+            // Làm tròn theo pixel của cột cao 14 px, để lúc im tiếng thì không có gì phải vẽ lại.
+            ((0.15 + 0.85 * level * k) * 14.0).round() / 14.0
+        });
+        if target != self.wave {
+            self.wave = target;
+            for i in 0..self.monitors.len() {
+                if !self.app.fullscreen.get(i).copied().unwrap_or(false) {
+                    self.render_pill(i);
+                }
+            }
+        }
+    }
+
+    // ---- Việc phải làm ----
+
+    fn perform(&mut self, effect: Effect) {
+        // Kiểm tra thì không được đổi gì của người dùng.
+        if self.opt.check
+            && matches!(
+                effect,
+                Effect::Clean(_)
+                    | Effect::Save(_)
+                    | Effect::EditConfig(_)
+                    | Effect::ShelfAdd(_)
+                    | Effect::ShelfRemove(_)
+                    | Effect::ShelfClear
+                    | Effect::FetchLyrics(_)
+            )
+        {
+            return;
+        }
+        match effect {
+            Effect::Wake(at) => {
+                self.timer(TIMER_WAKE, at.map(|at| at.saturating_sub(now()).clamp(10, 86_400_000) as u32));
+            }
+            Effect::Activate(w) => apps::activate(w),
+            Effect::Minimize(w) => apps::minimize(w),
+            Effect::CloseWindow(w) => apps::close(w),
+            Effect::Launch(id) => self.aside("mo-app", move || apps::launch(&id)),
+            Effect::OpenStart => status::open_start(),
+            Effect::LoadStart => {
+                self.src.repos.refresh();
+                self.src.finder.recent(self.app.start.repos.clone());
+            }
+            Effect::LoadIcons(ids) => {
+                let scale = self.monitors.iter().map(|m| m.screen.info.scale).fold(1.0, f32::max);
+                self.src.catalog.icons(ids, (34.0 * scale).round() as u32);
+            }
+            Effect::FindFiles(seq, query) => self.src.finder.find(seq, query, self.app.start.repos.clone()),
+            Effect::AppVerb(id, verb) => self.aside("app", move || catalog::verb(&id, verb)),
+            Effect::OpenRepo(path, how) => {
+                let t3 = self.app.config.t3code.enabled;
+                self.aside("du-an", move || repos::open(&path, how, t3));
+            }
+            Effect::OpenFile(path) => self.aside("file", move || {
+                desktop::open_file(path.as_ref());
+                Ok::<_, std::io::Error>(())
+            }),
+            Effect::OpenUrl(url) => self.aside("web", move || system::open_url(&url)),
+            Effect::Look(look) => {
+                self.src.repos.look(look.project, look.changes);
+                self.src.github.look(look.github);
+                self.src.dev.look(look.ports, look.containers);
+                self.src.tokens.look(look.tokens);
+                self.src.walls.look(look.walls);
+            }
+            Effect::KillPort(port, pid) => self.src.dev.kill(port, pid),
+            Effect::ContainerRun(id, on) => self.src.dev.container(&id, on),
+            Effect::ClipCopy(id) => {
+                if let Some(clips) = &self.src.clips {
+                    clips.copy(id);
+                }
+            }
+            Effect::ClipDrop(id) => {
+                if let Some(clips) = &self.src.clips {
+                    clips.drop(id);
+                }
+            }
+            Effect::ClipClear => {
+                if let Some(clips) = &self.src.clips {
+                    clips.clear();
+                }
+            }
+            Effect::WallSet(monitor, id) => self.src.walls.set(monitor, id),
+            Effect::WallRandom(monitor, tab) => self.src.walls.random(monitor, tab),
+            Effect::WallUndo(monitor) => self.src.walls.undo(monitor),
+            Effect::Hook(tool, on) => self.src.hooks.set(tool, on),
+            Effect::WatchControl(page) => self.src.control.watch(page),
+            Effect::Set(set) => self.src.control.set(set),
+            Effect::Widgets(on, open) => {
+                self.src.widgets.want(&on, open);
+                self.src.plugins.want(&on, open);
+            }
+            Effect::Widget(widget::Ask::PickColor) => self.pick_color(),
+            Effect::Widget(what) => self.src.widgets.ask(what),
+            Effect::Settings(what) => {
+                if let settings::Ask::Secret(owner, key, value) = &what {
+                    self.try_to("khoa", secrets::set(owner, key, value));
+                    self.src.widgets.secret(owner);
+                }
+                if what == settings::Ask::Minimize
+                    && let Some(win) = &self.settings
+                {
+                    win.minimize();
+                }
+                self.src.plugins.ask(&what);
+            }
+            Effect::ShelfAdd(paths) => self.src.shelf.add(paths),
+            Effect::ShelfRemove(path) => self.src.shelf.remove(path),
+            Effect::ShelfClear => self.src.shelf.clear(),
+            Effect::ShelfRefresh => self.src.shelf.refresh(),
+            Effect::RevealFile(path) => self.aside("ke-file", move || shelf::reveal(&path)),
+            Effect::FetchLyrics(key) => self.src.lyrics.fetch(key),
+            Effect::KeepAwake(on) => system::keep_awake(on),
+            Effect::Sys(what) => self.aside("he-thong", move || system::run(what)),
+            Effect::SetVolume(v) => status::set_volume(v),
+            Effect::TrayClick(id, click, at) => {
+                if let Some(tray) = &self.src.tray {
+                    tray.click(id, click, at);
+                }
+            }
+            Effect::Media(key) => self.src.media.press(key),
+            Effect::CopyText(text) => {
+                let copied = desktop::copy_secret(self.host, &text);
+                (self.emit)(Event::Copied(text, copied.is_ok()));
+                if let Err(e) = copied {
+                    self.files.log("clipboard", &e.to_string());
+                }
+            }
+            Effect::Copy(text) => self.try_to("clipboard", desktop::copy(self.host, &text)),
+            Effect::OpenAgent(thread) => {
+                if let Some(t3) = &self.src.t3 {
+                    t3.open(&thread);
+                }
+            }
+            Effect::OpenNotice(id) => self.src.notices.open(id),
+            Effect::RefreshQuota(why) => self.src.quotas.refresh(why),
+            Effect::WatchDetail(tab) => self.src.machine.watch(tab),
+            Effect::Clean(zones) => {
+                let c = self.app.config.don_ram.clone();
+                let emit = self.emit.clone();
+                self.worker.slow(move || clean::clean(&zones, &c.loai_tru, c.khong_hoi_quyen, emit));
+            }
+            Effect::Chime => status::chime(),
+            Effect::Save(saved) => self.files.save(&saved),
+            Effect::EditConfig(edit) => {
+                self.files.edit(&edit);
+                self.src.apps.pinned(self.app.config.ung_dung.ghim.as_deref().unwrap_or_default());
+            }
+            Effect::OpenConfig => self.perform(Effect::OpenFile(self.files.config_path().to_string_lossy().into())),
+            Effect::OpenLicenses => {
+                let path = self.files.local().join("giay-phep.txt");
+                self.aside("giay-phep", move || {
+                    std::fs::write(&path, include_str!("../../../GIAY-PHEP.md"))?;
+                    desktop::open_file(&path);
+                    Ok::<_, std::io::Error>(())
+                });
+            }
+            Effect::ShowTaskbar => self.toggle_taskbar(),
+            Effect::SetAutostart(on) => {
+                if let Err(e) = autostart::set(on) {
+                    self.files.log("tu-chay", &e.to_string());
+                }
+                (self.emit)(Event::Autostart(autostart::enabled()));
+            }
+            // SAFETY: Kết thúc vòng lặp của chính luồng này.
+            Effect::Quit => unsafe { PostQuitMessage(0) },
+        }
+    }
+
+    /// Việc mở app có thể đứng chờ rất lâu, ví dụ tới khi người dùng trả lời hộp thoại xin quyền, nên không làm trên
+    /// luồng giao diện.
+    fn aside<E: std::fmt::Display>(&self, what: &'static str, job: impl FnOnce() -> Result<(), E> + Send + 'static) {
+        let log = self.files.logger();
+        worker::aside(move || {
+            if let Err(e) = job() {
+                log(what, &e.to_string());
+            }
+        });
+    }
+
+    fn try_to<E: std::fmt::Display>(&self, what: &str, result: Result<(), E>) {
+        if let Err(e) = result {
+            self.files.log(what, &e.to_string());
+        }
+    }
+
+    fn toggle_taskbar(&mut self) {
+        if self.src.hidden.take().is_none() && self.opt.take_over {
+            let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
+            let c = &self.app.config;
+            match Hidden::start(with_bar(&screens, c), frames::reserved(c), self.emit.clone()) {
+                Ok(h) => self.src.hidden = Some(h),
+                Err(reason) => (self.emit)(Event::TaskbarBusy(reason)),
+            }
+        }
+        self.app.taskbar_shown = self.src.hidden.is_none();
+    }
+
+    fn timer(&self, id: usize, after: Option<u32>) {
+        // SAFETY: Hẹn giờ thuộc cửa sổ `host` của luồng này. Đặt lại cùng số thì thay cho lần trước.
+        unsafe {
+            match after {
+                Some(ms) => {
+                    SetTimer(Some(self.host), id, ms, None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.host), id);
+                }
+            }
+        }
+    }
+
+    fn on_timer(&mut self, id: usize) {
+        match id {
+            TIMER_WAKE => {
+                self.timer(TIMER_WAKE, None);
+                self.queue.push(Item::Msg(Msg::Event(Event::Wake)));
+            }
+            TIMER_WAVE => self.wave_tick(),
+            // Thẻ đã thu xong thì ẩn cửa sổ, 15 giây sau mặt vẽ của nó được bỏ.
+            TIMER_POP if self.pop.settled() => {
+                self.timer(TIMER_POP, None);
+                self.pop.visible(false);
+                self.pop_on = None;
+            }
+            TIMER_CHECK => self.check_step(),
+            _ => {}
+        }
+    }
+
+    fn check_step(&mut self) {
+        let Some(check) = &mut self.check else { return };
+        let windows: Vec<HWND> = self.monitors.iter().flat_map(|m| [m.bar.hwnd(), m.pill.hwnd()]).collect();
+        let Some((action, wait)) = check.next(&self.app, &windows, self.pop_frames.len()) else {
+            return self.perform(Effect::Quit);
+        };
+        if let Some(action) = action {
+            self.queue.push(Item::Msg(Msg::Do(0, action)));
+        }
+        self.timer(TIMER_CHECK, Some(wait));
+    }
+}
+
+/// Hiện hay ẩn. Cửa sổ vừa hiện phải tự lên trên các cửa sổ luôn-ở-trên khác.
+fn show(win: &Win<Action>, on: bool) {
+    let was = win.is_visible();
+    win.visible(on);
+    if on && !was {
+        // SAFETY: Cửa sổ của chính luồng này. `HWND_TOPMOST` đặt nhóm, `HWND_TOP` đưa lên đầu nhóm.
+        unsafe {
+            for after in [HWND_TOPMOST, HWND_TOP] {
+                let _ = SetWindowPos(win.hwnd(), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+}
+
+fn host_window() -> windows::core::Result<HWND> {
+    // SAFETY: Lớp cửa sổ và tên là chuỗi tĩnh, hàm xử lý sống hết tiến trình.
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(host_proc),
+            hInstance: instance,
+            lpszClassName: w!("PiluneShell"),
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("PiluneShell"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
+unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_QUEUE | WM_TIMER => {
+            SHELL.with(|shell| {
+                // Một lời gọi Windows bên trong có thể chạy vòng tin riêng. Tin còn trong hàng đợi, lượt đang chạy lấy tiếp.
+                if let Ok(mut shell) = shell.try_borrow_mut()
+                    && let Some(shell) = shell.as_mut()
+                {
+                    if msg == WM_TIMER {
+                        shell.on_timer(wp.0);
+                    } else {
+                        shell.pump();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        // SAFETY: Tin khác giao lại cho Windows.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}

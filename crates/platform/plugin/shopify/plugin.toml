@@ -1,0 +1,84 @@
+ten = "Shopify"
+mo_ta = "Đơn hàng và doanh thu của cửa hàng"
+nhom = "Bán hàng"
+icon = "i-shopify"
+nhip = 600
+huong_dan = "https://help.shopify.com/manual/apps/app-types/custom-apps"
+
+[[o]]
+khoa = "cua_hang"
+ten = "Tên miền cửa hàng"
+goi_y = "ten-cua-hang.myshopify.com"
+la_ten_mien = true
+
+[[o]]
+khoa = "khoa"
+ten = "Admin API access token, cần quyền read_orders"
+goi_y = "shpat_…"
+bi_mat = true
+
+[[hoi]]
+ten = "don"
+url = "https://{o.cua_hang}/admin/api/2026-10/orders.json?status=any&limit=250&created_at_min={nay|lui:31|iso}&fields=id,name,created_at,total_price,current_total_price,currency,financial_status,cancelled_at"
+dau = { X-Shopify-Access-Token = "{o.khoa}" }
+
+[thanh]
+manh = [
+  { so = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at:total_price:1|cong|tien:=don.orders[0].currency}" },
+  { mo = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at::1|cong|so} đơn" },
+  { duong = "don.orders|loc:financial_status!=voided|theo_ngay:created_at:total_price:14", mau = "nhan" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-shopify"
+gia_tri = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at:total_price:1|cong|tien:=don.orders[0].currency}"
+don_vi = "hôm nay"
+ghi_chu = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at::1|cong|so} đơn"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at:total_price:7|cong|tien:=don.orders[0].currency}", nhan = "7 ngày", ghi_chu = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at::7|cong|so} đơn" },
+  { gia_tri = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at:total_price:30|cong|tien:=don.orders[0].currency}", nhan = "30 ngày", ghi_chu = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at::30|cong|so} đơn" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "don.orders|loc:financial_status!=voided|theo_ngay:created_at:total_price:30"
+cot = true
+nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "30 ngày qua"
+
+[[the]]
+loai = "dong"
+muc = [
+  { tieu_de = "Doanh thu", gia_tri = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at:total_price:30|cong|tien:=don.orders[0].currency}" },
+  { tieu_de = "Sau hoàn trả", gia_tri = "{don.orders|loc:financial_status!=voided|theo_ngay:created_at:current_total_price:30|cong|tien:=don.orders[0].currency}" },
+  { tieu_de = "Đơn đã huỷ", gia_tri = "{don.orders|loc:cancelled_at!=|dem|so}" },
+]
+
+[[the]]
+loai = "ten_phan"
+ten = "Mới nhất"
+neu = "{don.orders|loc:financial_status!=voided|dem|doi:0=,*=1}"
+
+[[the]]
+loai = "dong"
+lap = "don.orders|loc:financial_status!=voided"
+toi_da = 4
+tieu_de = "Đơn {name}"
+phu = "{financial_status|doi:paid=Đã trả tiền,pending=Chờ trả tiền,refunded=Đã hoàn,partially_refunded=Hoàn một phần,authorized=Đã giữ tiền} · {created_at|luc}"
+gia_tri = "{total_price|tien:=don.orders[0].currency}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Shopify", url = "https://admin.shopify.com", chinh = true }]
+
+[[the]]
+loai = "ghi_chu"
+chu = "Shopify trả tối đa 250 đơn mỗi lần, cửa hàng nhiều đơn hơn thì số 30 ngày chỉ tính 250 đơn mới nhất."
+neu = "{don.orders[249].id}"

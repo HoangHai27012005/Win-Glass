@@ -1,0 +1,1010 @@
+//! Đọc thông báo của Windows qua `UserNotificationListener` theo sự kiện và dự phòng bằng WAL.
+//! Nội dung thông báo chỉ nằm trong RAM, không in và không ghi ra log.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::mem::size_of;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use pilune_core::data::{Bitmap, Notice, Pic};
+use pilune_core::msg::{Emit, Event};
+use windows::ApplicationModel::AppInfo;
+use windows::Foundation::Size;
+use windows::Storage::Streams::{DataReader, RandomAccessStreamReference};
+use windows::UI::Notifications::Management::{
+    UserNotificationListener as Listener, UserNotificationListenerAccessStatus as Access,
+};
+use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnLoad,
+};
+use windows::Win32::Storage::FileSystem::{
+    GetFileAttributesExW, GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoCreateInstance};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Threading::{
+    CreateEventW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, SetEvent,
+};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::Shell::{
+    AO_NONE, ApplicationActivationManager, IApplicationActivationManager, SHCreateMemStream,
+    ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW,
+    EVENT_OBJECT_UNCLOAKED, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, MSG, MWMO_INPUTAVAILABLE,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindow, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, HSTRING, Interface, Owned, PCWSTR, Result, w};
+
+/// Số thông báo tối đa giữ trong danh sách `Event::Notices`.
+const MAX_NOTICES: usize = 30;
+/// Gộp các tín hiệu WinEvent bắn liền nhau của `ShellExperienceHost` trước khi đọc WinRT.
+const COALESCE_WIN_EVENT: Duration = Duration::from_millis(60);
+/// Giới hạn dung lượng logo đọc từ `AppDisplayInfo`.
+const MAX_LOGO_BYTES: usize = 2 * 1024 * 1024;
+/// Số app tối đa giữ trong bộ đệm icon.
+const MAX_ICON_CACHE: usize = 128;
+
+use crate::worker::Worker;
+
+type WalStamp = (u32, u32, u64);
+
+struct WakeEvent(Owned<HANDLE>);
+
+// SAFETY: Kernel event `HANDLE` của Windows an toàn khi `SetEvent` và chờ từ nhiều luồng khác nhau.
+unsafe impl Send for WakeEvent {}
+// SAFETY: `SetEvent` trên event handle của Windows là thread-safe.
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    fn new() -> Option<Self> {
+        // SAFETY: Tạo auto-reset event cục bộ không đặt tên, bọc bằng `Owned` để tự đóng khi thả.
+        let h = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.ok()?;
+        // SAFETY: `h` vừa được `CreateEventW` cấp phát thành công và thuộc quyền sở hữu duy nhất.
+        Some(Self(unsafe { Owned::new(h) }))
+    }
+
+    fn signal(&self) {
+        // SAFETY: `self.0` còn sống suốt vòng đời `Shared`.
+        let _ = unsafe { SetEvent(*self.0) };
+    }
+
+    fn raw(&self) -> HANDLE {
+        *self.0
+    }
+}
+
+struct Shared {
+    stop: AtomicBool,
+    wal_dirty: AtomicBool,
+    host_attached: AtomicBool,
+    reattach_due: AtomicBool,
+    last_wal: Mutex<Option<WalStamp>>,
+    open_queue: Mutex<Vec<u32>>,
+    wake: WakeEvent,
+}
+
+pub struct Notices {
+    shared: Option<Arc<Shared>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Notices {
+    pub fn start(worker: &Worker, emit: Emit) -> Self {
+        let Some(wake) = WakeEvent::new() else {
+            return Self {
+                shared: None,
+                thread: None,
+            };
+        };
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            wal_dirty: AtomicBool::new(false),
+            host_attached: AtomicBool::new(false),
+            reattach_due: AtomicBool::new(false),
+            last_wal: Mutex::new(None),
+            open_queue: Mutex::new(Vec::new()),
+            wake,
+        });
+        let s = shared.clone();
+        let worker = worker.clone();
+        let handle = thread::Builder::new()
+            .name("thong-bao".into())
+            .spawn(move || run(worker, s, emit))
+            .ok();
+        Self {
+            shared: Some(shared),
+            thread: handle,
+        }
+    }
+
+    pub fn open(&self, id: u32) {
+        if let Some(shared) = &self.shared {
+            shared.open_queue.lock().unwrap().push(id);
+            shared.wake.signal();
+        }
+    }
+}
+
+impl Drop for Notices {
+    fn drop(&mut self) {
+        if let Some(shared) = &self.shared {
+            shared.stop.store(true, Ordering::Release);
+            shared.wake.signal();
+        }
+        if let Some(h) = self.thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+struct RoGuard;
+
+impl RoGuard {
+    fn init() -> Option<Self> {
+        // SAFETY: Luồng nền mới chưa khởi tạo WinRT; `RoGuard` sẽ gọi `RoUninitialize` khi thoát.
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
+        Some(Self)
+    }
+}
+
+impl Drop for RoGuard {
+    fn drop(&mut self) {
+        // SAFETY: Gọi trên đúng luồng đã `RoInitialize`, sau khi mọi đối tượng WinRT/COM đã thả.
+        unsafe { RoUninitialize() };
+    }
+}
+
+thread_local! {
+    static CHANGED: Cell<bool> = const { Cell::new(false) };
+}
+
+extern "system" fn on_win_event(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    CHANGED.set(true);
+}
+
+struct Host {
+    process: Owned<HANDLE>,
+    _hooks: Vec<Owned<HWINEVENTHOOK>>,
+}
+
+#[derive(Default)]
+struct NoticeState {
+    tracker: NoticeTracker,
+    app_ids: HashMap<u32, String>,
+    icons: HashMap<String, Option<Pic>>,
+}
+
+fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
+    // Khai báo `_ro` trước để thả hết đối tượng WinRT/COM trước khi gọi `RoUninitialize`.
+    let Some(_ro) = RoGuard::init() else {
+        return;
+    };
+
+    let Ok(listener) = Listener::Current() else {
+        return;
+    };
+    let Ok(access) = listener.RequestAccessAsync().and_then(|op| op.join()) else {
+        return;
+    };
+    if access != Access::Allowed {
+        return;
+    }
+
+    // SAFETY: `RoInitialize(RO_INIT_MULTITHREADED)` đã khởi tạo COM cho luồng này; WIC hỗ trợ MTA.
+    let wic: Option<IWICImagingFactory> =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok();
+    let logo_px = max_logo_px();
+    let wal_file = wal_path();
+
+    let mut state = NoticeState::default();
+    refresh(
+        &listener,
+        &mut state,
+        &shared,
+        wal_file.as_deref(),
+        wic.as_ref(),
+        logo_px,
+        &emit,
+    );
+
+    let mut host = attach_host().ok().flatten();
+    shared
+        .host_attached
+        .store(host.is_some(), Ordering::Relaxed);
+
+    // Dự phòng bằng mốc sửa của `wpndatabase.db-wal` theo nhịp 2 giây chung của `Worker`.
+    let s_poll = shared.clone();
+    let poll_wal = wal_file.clone();
+    let mut detached_ticks = 0u32;
+    let _poll = worker.every(1, move || {
+        if s_poll.stop.load(Ordering::Acquire) {
+            return;
+        }
+        let mut wake = false;
+        if let Some(path) = &poll_wal
+            && let Some(stamp) = read_wal_stamp(path)
+        {
+            let changed = *s_poll.last_wal.lock().unwrap() != Some(stamp);
+            if changed {
+                s_poll.wal_dirty.store(true, Ordering::Release);
+                wake = true;
+            }
+        }
+        if !s_poll.host_attached.load(Ordering::Relaxed) {
+            detached_ticks = detached_ticks.wrapping_add(1);
+            if detached_ticks.is_multiple_of(5) {
+                s_poll.reattach_due.store(true, Ordering::Release);
+                wake = true;
+            }
+        } else {
+            detached_ticks = 0;
+        }
+        if wake {
+            s_poll.wake.signal();
+        }
+    });
+
+    let mut pending_read_at: Option<Instant> = None;
+
+    while !shared.stop.load(Ordering::Acquire) {
+        let mut handles = [shared.wake.raw(), HANDLE::default()];
+        let count = if let Some(h) = &host {
+            handles[1] = *h.process;
+            2
+        } else {
+            1
+        };
+        let timeout = match pending_read_at {
+            Some(deadline) => deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(u32::MAX as u128) as u32,
+            None => INFINITE,
+        };
+
+        // SAFETY: Mọi handle trong `handles[..count]` còn sống suốt lời gọi `MsgWaitForMultipleObjectsEx`.
+        let status = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                Some(&handles[..count]),
+                timeout,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+
+        if status == WAIT_OBJECT_0 {
+            if shared.stop.load(Ordering::Acquire) {
+                break;
+            }
+            let opens = std::mem::take(&mut *shared.open_queue.lock().unwrap());
+            for id in opens {
+                open_notice(
+                    &listener,
+                    &mut state,
+                    &shared,
+                    wal_file.as_deref(),
+                    id,
+                    &emit,
+                );
+            }
+            if shared.reattach_due.swap(false, Ordering::AcqRel) && host.is_none() {
+                host = attach_host().ok().flatten();
+                shared
+                    .host_attached
+                    .store(host.is_some(), Ordering::Relaxed);
+            }
+            if shared.wal_dirty.swap(false, Ordering::AcqRel) {
+                pending_read_at = None;
+                refresh(
+                    &listener,
+                    &mut state,
+                    &shared,
+                    wal_file.as_deref(),
+                    wic.as_ref(),
+                    logo_px,
+                    &emit,
+                );
+            }
+        } else if count == 2 && status.0 == WAIT_OBJECT_0.0 + 1 {
+            // `ShellExperienceHost.exe` vừa thoát hoặc khởi động lại: gỡ hook cũ trước khi gắn lại.
+            let _ = host.take();
+            host = attach_host().ok().flatten();
+            shared
+                .host_attached
+                .store(host.is_some(), Ordering::Relaxed);
+        } else if status.0 == WAIT_OBJECT_0.0 + count as u32 {
+            let mut msg = MSG::default();
+            // SAFETY: Chỉ bơm hàng đợi thông điệp của chính luồng này cho callback `SetWinEventHook`.
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+            if CHANGED.replace(false) {
+                pending_read_at.get_or_insert_with(|| Instant::now() + COALESCE_WIN_EVENT);
+            }
+        } else if status != WAIT_TIMEOUT {
+            break;
+        }
+
+        if pending_read_at.is_some_and(|d| Instant::now() >= d) {
+            pending_read_at = None;
+            refresh(
+                &listener,
+                &mut state,
+                &shared,
+                wal_file.as_deref(),
+                wic.as_ref(),
+                logo_px,
+                &emit,
+            );
+        }
+    }
+}
+
+fn refresh(
+    listener: &Listener,
+    state: &mut NoticeState,
+    shared: &Shared,
+    wal_file: Option<&Path>,
+    wic: Option<&IWICImagingFactory>,
+    logo_px: u32,
+    emit: &Emit,
+) {
+    let Ok(list) = listener
+        .GetNotificationsAsync(NotificationKinds::Toast)
+        .and_then(|op| op.join())
+    else {
+        return;
+    };
+    let count = list.Size().unwrap_or(0);
+    let mut entries = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let Ok(item) = list.GetAt(i) else {
+            continue;
+        };
+        let Ok(id) = item.Id() else {
+            continue;
+        };
+        let at = item.CreationTime().map(|d| d.unix_secs()).unwrap_or(0);
+        entries.push((item, id, at));
+    }
+    entries.sort_by_key(|&(_, id, at)| std::cmp::Reverse((at, id)));
+
+    let mut raw = Vec::with_capacity(entries.len().min(MAX_NOTICES));
+    let mut tail_ids = Vec::new();
+    let mut live_ids = HashMap::with_capacity(entries.len().min(MAX_NOTICES));
+
+    for (rank, (item, id, at)) in entries.into_iter().enumerate() {
+        // Chỉ đọc chữ và icon cho 30 mục mới nhất hoặc thông báo chưa từng thấy để tránh tốn CPU.
+        if rank < MAX_NOTICES || (state.tracker.is_initialized() && !state.tracker.has_seen(id)) {
+            let notice = read_notice(&item, id, at, &mut state.icons, wic, logo_px);
+            if !notice.app_id.is_empty() {
+                live_ids.insert(notice.id, notice.app_id.clone());
+            }
+            raw.push(notice);
+        } else {
+            tail_ids.push(id);
+        }
+    }
+
+    state.app_ids = live_ids;
+    // Đồng bộ mốc WAL sau khi đọc để nhịp 2 giây không đọc trùng lại cùng một lần thay đổi.
+    if let Some(path) = wal_file
+        && let Some(stamp) = read_wal_stamp(path)
+    {
+        *shared.last_wal.lock().unwrap() = Some(stamp);
+    }
+
+    let (toasts, updated_list) = state.tracker.update(raw);
+    state.tracker.mark_seen(tail_ids);
+    for notice in toasts {
+        emit(Event::Notice(notice));
+    }
+    if let Some(notices) = updated_list {
+        emit(Event::Notices(notices));
+    }
+}
+
+fn read_notice(
+    item: &UserNotification,
+    id: u32,
+    at: i64,
+    icons: &mut HashMap<String, Option<Pic>>,
+    wic: Option<&IWICImagingFactory>,
+    logo_px: u32,
+) -> Notice {
+    let app_info = item.AppInfo().ok();
+    let app_id = app_info
+        .as_ref()
+        .and_then(|a| a.AppUserModelId().ok())
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let app = app_info
+        .as_ref()
+        .and_then(|a| a.DisplayInfo().ok())
+        .and_then(|d| d.DisplayName().ok())
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+
+    let icon = match app_info.as_ref() {
+        Some(info) if !app_id.is_empty() => {
+            if let Some(cached) = icons.get(&app_id) {
+                cached.clone()
+            } else {
+                let loaded = load_app_icon(info, wic, logo_px);
+                if icons.len() >= MAX_ICON_CACHE {
+                    icons.clear();
+                }
+                icons.insert(app_id.clone(), loaded.clone());
+                loaded
+            }
+        }
+        Some(info) => load_app_icon(info, wic, logo_px),
+        None => None,
+    };
+
+    let lines = extract_texts(item);
+    let (title, body) = split_toast_texts(lines);
+
+    Notice {
+        id,
+        app_id,
+        app,
+        icon,
+        title,
+        body,
+        at,
+    }
+}
+
+fn extract_texts(item: &UserNotification) -> Vec<String> {
+    let Ok(visual) = item.Notification().and_then(|n| n.Visual()) else {
+        return Vec::new();
+    };
+    let binding = KnownNotificationBindings::ToastGeneric()
+        .ok()
+        .and_then(|k| visual.GetBinding(&k).ok())
+        .or_else(|| visual.Bindings().ok().and_then(|b| b.GetAt(0).ok()));
+    let Some(binding) = binding else {
+        return Vec::new();
+    };
+    let Ok(elems) = binding.GetTextElements() else {
+        return Vec::new();
+    };
+    let count = elems.Size().unwrap_or(0);
+    let mut lines = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        if let Ok(text) = elems.GetAt(i).and_then(|e| e.Text()) {
+            lines.push(text.to_string_lossy());
+        }
+    }
+    lines
+}
+
+fn load_app_icon(app_info: &AppInfo, wic: Option<&IWICImagingFactory>, px: u32) -> Option<Pic> {
+    let wic = wic?;
+    let display = app_info.DisplayInfo().ok()?;
+    let logo = display
+        .GetLogo(Size {
+            Width: px as f32,
+            Height: px as f32,
+        })
+        .ok()?;
+    let bytes = read_logo_bytes(&logo)?;
+    decode_logo_wic(wic, &bytes, px)
+}
+
+fn read_logo_bytes(logo: &RandomAccessStreamReference) -> Option<Vec<u8>> {
+    let stream = logo.OpenReadAsync().ok()?.join().ok()?;
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    let mut out = Vec::new();
+    const CHUNK: u32 = 32 * 1024;
+    loop {
+        let loaded = reader.LoadAsync(CHUNK).ok()?.join().ok()?;
+        if loaded == 0 {
+            break;
+        }
+        let n = loaded as usize;
+        if out.len().saturating_add(n) > MAX_LOGO_BYTES {
+            let _ = reader.Close();
+            let _ = stream.Close();
+            return None;
+        }
+        let start = out.len();
+        out.resize(start + n, 0);
+        if reader.ReadBytes(&mut out[start..]).is_err() {
+            let _ = reader.Close();
+            let _ = stream.Close();
+            return None;
+        }
+    }
+    let _ = reader.Close();
+    let _ = stream.Close();
+    (!out.is_empty()).then_some(out)
+}
+
+fn decode_logo_wic(wic: &IWICImagingFactory, bytes: &[u8], slot: u32) -> Option<Pic> {
+    if bytes.is_empty() || slot == 0 {
+        return None;
+    }
+    // SAFETY: `wic` là đối tượng COM hợp lệ trên luồng hiện tại; `bytes` sống suốt khi sao chép vào stream.
+    unsafe {
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let decoder = wic
+            .CreateDecoderFromStream(&stream, ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let converter = wic.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+
+        let mut w = 0u32;
+        let mut h = 0u32;
+        converter.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 || w > 2048 || h > 2048 {
+            return None;
+        }
+
+        let (dst_w, dst_h, source): (u32, u32, IWICBitmapSource) = if w > slot || h > slot {
+            let (dw, dh) = if w >= h {
+                (
+                    slot,
+                    ((h as f32 * slot as f32 / w as f32).round() as u32).clamp(1, slot),
+                )
+            } else {
+                (
+                    ((w as f32 * slot as f32 / h as f32).round() as u32).clamp(1, slot),
+                    slot,
+                )
+            };
+            let scaler = wic.CreateBitmapScaler().ok()?;
+            scaler
+                .Initialize(&converter, dw, dh, WICBitmapInterpolationModeFant)
+                .ok()?;
+            (dw, dh, scaler.cast().ok()?)
+        } else {
+            (w, h, converter.cast().ok()?)
+        };
+
+        let stride = dst_w.checked_mul(4)?;
+        let len = (stride as usize).checked_mul(dst_h as usize)?;
+        let mut px = vec![0u8; len];
+        source.CopyPixels(ptr::null(), stride, &mut px).ok()?;
+        Some(Pic(Arc::new(Bitmap {
+            w: dst_w,
+            h: dst_h,
+            px,
+        })))
+    }
+}
+
+fn open_notice(
+    listener: &Listener,
+    state: &mut NoticeState,
+    shared: &Shared,
+    wal_file: Option<&Path>,
+    id: u32,
+    emit: &Emit,
+) {
+    let aumid = state.app_ids.remove(&id).or_else(|| {
+        listener
+            .GetNotification(id)
+            .ok()
+            .and_then(|n| n.AppInfo().ok())
+            .and_then(|a| a.AppUserModelId().ok())
+            .map(|s| s.to_string_lossy())
+    });
+
+    if let Some(aumid) = aumid.as_deref()
+        && !aumid.is_empty()
+    {
+        activate_app(aumid);
+    }
+
+    let _ = listener.RemoveNotification(id);
+
+    if let Some(path) = wal_file
+        && let Some(stamp) = read_wal_stamp(path)
+    {
+        *shared.last_wal.lock().unwrap() = Some(stamp);
+    }
+
+    if let Some(notices) = state.tracker.remove(id) {
+        emit(Event::Notices(notices));
+    }
+}
+
+fn activate_app(aumid: &str) {
+    // SAFETY: Cho phép app sắp được kích hoạt nhận quyền lên cửa sổ trước.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    let wide = HSTRING::from(aumid);
+    // SAFETY: COM đã khởi tạo trên luồng; `ApplicationActivationManager` là máy chủ cục bộ của Shell.
+    let activated = unsafe {
+        CoCreateInstance::<_, IApplicationActivationManager>(
+            &ApplicationActivationManager,
+            None,
+            CLSCTX_LOCAL_SERVER,
+        )
+        .and_then(|mgr| mgr.ActivateApplication(&wide, PCWSTR::null(), AO_NONE))
+    };
+    match activated {
+        Ok(pid) if pid != 0 => bring_pid_to_foreground(pid),
+        Ok(_) => {}
+        Err(_) => {
+            // Dự phòng qua `shell:AppsFolder\<AUMID>` khi COM kích hoạt trả lỗi.
+            if !aumid.chars().any(|c| c.is_control() || c == '"') {
+                let target = HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
+                // SAFETY: Chuỗi UTF-16 `target` còn sống suốt lời gọi `ShellExecuteW`.
+                unsafe {
+                    ShellExecuteW(
+                        None,
+                        w!("open"),
+                        &target,
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn bring_pid_to_foreground(pid: u32) {
+    // SAFETY: Cho phép đúng tiến trình `pid` đưa cửa sổ lên trước.
+    unsafe {
+        let _ = AllowSetForegroundWindow(pid);
+    }
+    struct Target {
+        pid: u32,
+        hwnd: HWND,
+    }
+    unsafe extern "system" fn find_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` trỏ tới `Target` nằm trên stack trong suốt lời gọi đồng bộ `EnumWindows`.
+        let target = unsafe { &mut *(lparam.0 as *mut Target) };
+        // SAFETY: `hwnd` do `EnumWindows` cung cấp.
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        let mut wpid = 0u32;
+        // SAFETY: `wpid` là vùng ghi `u32` hợp lệ.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut wpid));
+        }
+        if wpid != target.pid {
+            return BOOL(1);
+        }
+        // SAFETY: Truy vấn chủ sở hữu và kiểu mở rộng của cửa sổ hợp lệ từ `EnumWindows`.
+        let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok_and(|o| !o.0.is_null());
+        // SAFETY: Truy vấn kiểu mở rộng của cửa sổ hợp lệ từ `EnumWindows`.
+        let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if has_owner || (ex & WS_EX_TOOLWINDOW.0) != 0 {
+            return BOOL(1);
+        }
+        target.hwnd = hwnd;
+        BOOL(0)
+    }
+
+    let mut target = Target {
+        pid,
+        hwnd: HWND::default(),
+    };
+    // SAFETY: `find_window` khớp chữ ký `WNDENUMPROC` và `target` sống suốt lời gọi.
+    let _ = unsafe { EnumWindows(Some(find_window), LPARAM((&raw mut target) as isize)) };
+    if !target.hwnd.0.is_null() {
+        // SAFETY: `target.hwnd` vừa tìm thấy từ `EnumWindows`.
+        unsafe {
+            if IsIconic(target.hwnd).as_bool() {
+                let _ = ShowWindow(target.hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(target.hwnd);
+        }
+    }
+}
+
+fn max_logo_px() -> u32 {
+    let scale = crate::screens::screens()
+        .ok()
+        .into_iter()
+        .flatten()
+        .map(|s| s.info.scale)
+        .fold(1.0_f32, f32::max);
+    (25.0 * scale).round().max(25.0) as u32
+}
+
+fn filetime_u64(t: FILETIME) -> u64 {
+    (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+}
+
+fn wal_path() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(env::var_os("LOCALAPPDATA")?)
+            .join(r"Microsoft\Windows\Notifications\wpndatabase.db-wal"),
+    )
+}
+
+fn read_wal_stamp(path: &Path) -> Option<WalStamp> {
+    let mut info = WIN32_FILE_ATTRIBUTE_DATA::default();
+    let wide = HSTRING::from(path.as_os_str());
+    // SAFETY: `info` đúng kích thước cho `GetFileExInfoStandard`, đường dẫn `wide` còn sống suốt lời gọi.
+    unsafe {
+        GetFileAttributesExW(&wide, GetFileExInfoStandard, (&raw mut info).cast()).ok()?;
+    }
+    Some((
+        info.nFileSizeHigh,
+        info.nFileSizeLow,
+        filetime_u64(info.ftLastWriteTime),
+    ))
+}
+
+fn session_of(pid: u32) -> Result<u32> {
+    let mut id = 0;
+    // SAFETY: `id` là vùng ghi `u32` hợp lệ.
+    unsafe { ProcessIdToSessionId(pid, &mut id)? }
+    Ok(id)
+}
+
+fn host_matches(name: &str, session: impl FnOnce() -> Option<u32>, ours: u32) -> bool {
+    name.eq_ignore_ascii_case("ShellExperienceHost.exe") && session() == Some(ours)
+}
+
+fn attach_host() -> Result<Option<Host>> {
+    let ours = session_of(std::process::id())?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Snapshot tiến trình và `entry` đúng kích thước cho `Process32FirstW`/`Process32NextW`;
+    // hook ngoài tiến trình được gỡ trên chính luồng này khi `Owned` thả.
+    unsafe {
+        let snapshot = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
+        if Process32FirstW(*snapshot, &mut entry).is_err() {
+            return Ok(None);
+        }
+        loop {
+            let pid = entry.th32ProcessID;
+            let name = String::from_utf16_lossy(
+                entry
+                    .szExeFile
+                    .split(|c| *c == 0)
+                    .next()
+                    .unwrap_or_default(),
+            );
+            if pid != 0 && host_matches(&name, || session_of(pid).ok(), ours) {
+                let Ok(proc_handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+                    return Ok(None);
+                };
+                let process = Owned::new(proc_handle);
+                let mut hooks = Vec::with_capacity(3);
+                for event in [
+                    EVENT_OBJECT_SHOW,
+                    EVENT_OBJECT_UNCLOAKED,
+                    EVENT_OBJECT_CREATE,
+                ] {
+                    let hook = SetWinEventHook(
+                        event,
+                        event,
+                        None,
+                        Some(on_win_event),
+                        pid,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    );
+                    if hook.is_invalid() {
+                        return Ok(None);
+                    }
+                    hooks.push(Owned::new(hook));
+                }
+                return Ok(Some(Host {
+                    process,
+                    _hooks: hooks,
+                }));
+            }
+            if Process32NextW(*snapshot, &mut entry).is_err() {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+fn split_toast_texts(lines: Vec<String>) -> (String, String) {
+    let mut iter = lines
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let title = iter.next().unwrap_or_default();
+    let body = iter.collect::<Vec<_>>().join("\n");
+    (title, body)
+}
+
+#[derive(Default)]
+struct NoticeTracker {
+    initialized: bool,
+    seen: HashSet<u32>,
+    last_list: Vec<Notice>,
+}
+
+impl NoticeTracker {
+    fn is_initialized(&self) -> bool {
+        self.initialized
+    }
+
+    fn has_seen(&self, id: u32) -> bool {
+        self.seen.contains(&id)
+    }
+
+    fn mark_seen(&mut self, ids: impl IntoIterator<Item = u32>) {
+        self.seen.extend(ids);
+    }
+
+    fn update(&mut self, mut raw: Vec<Notice>) -> (Vec<Notice>, Option<Vec<Notice>>) {
+        raw.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
+
+        if !self.initialized {
+            self.initialized = true;
+            for n in &raw {
+                self.seen.insert(n.id);
+            }
+            raw.truncate(MAX_NOTICES);
+            self.last_list = raw.clone();
+            return (Vec::new(), Some(raw));
+        }
+
+        let mut toasts = Vec::new();
+        for n in &raw {
+            if self.seen.insert(n.id) {
+                toasts.push(n.clone());
+            }
+        }
+        // Gửi thông báo mới theo thứ tự cũ đến mới để cái mới nhất lên đầu khi app chèn vào.
+        toasts.reverse();
+
+        raw.truncate(MAX_NOTICES);
+        let updated = if raw != self.last_list {
+            self.last_list = raw.clone();
+            Some(raw)
+        } else {
+            None
+        };
+        (toasts, updated)
+    }
+
+    fn remove(&mut self, id: u32) -> Option<Vec<Notice>> {
+        let before = self.last_list.len();
+        self.last_list.retain(|n| n.id != id);
+        (self.last_list.len() != before).then(|| self.last_list.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_notice(id: u32, at: i64) -> Notice {
+        Notice {
+            id,
+            app_id: format!("App.{id}"),
+            app: "Ứng dụng".into(),
+            icon: None,
+            title: format!("Tiêu đề {id}"),
+            body: format!("Nội dung {id}"),
+            at,
+        }
+    }
+
+    #[test]
+    fn old_notices_go_to_list_not_single_notice() {
+        let mut tracker = NoticeTracker::default();
+        let (toasts, list) = tracker.update(vec![fake_notice(1, 100), fake_notice(2, 200)]);
+        assert!(
+            toasts.is_empty(),
+            "thông báo cũ lúc khởi động không được vào Event::Notice"
+        );
+        let list = list.expect("lần đầu phải gửi Event::Notices");
+        let ids: Vec<u32> = list.iter().map(|n| n.id).collect();
+        assert_eq!(ids, [2, 1], "mới nhất phải đứng trước");
+    }
+
+    #[test]
+    fn same_id_only_emits_notice_once() {
+        let mut tracker = NoticeTracker::default();
+        let _ = tracker.update(vec![fake_notice(1, 100)]);
+
+        let (toasts1, list1) = tracker.update(vec![fake_notice(1, 100), fake_notice(2, 200)]);
+        assert_eq!(toasts1.len(), 1);
+        assert_eq!(toasts1[0].id, 2);
+        assert_eq!(
+            list1.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(),
+            [2, 1]
+        );
+
+        // Đọc lại với cùng id 2: không gửi lại Event::Notice và không gửi lại Event::Notices.
+        let (toasts2, list2) = tracker.update(vec![fake_notice(1, 100), fake_notice(2, 200)]);
+        assert!(toasts2.is_empty());
+        assert!(list2.is_none());
+    }
+
+    #[test]
+    fn caps_notices_at_30_and_never_realerts_older_shifted_items() {
+        let mut tracker = NoticeTracker::default();
+        let initial: Vec<Notice> = (1..=35)
+            .map(|i| fake_notice(i, i64::from(i) * 10))
+            .collect();
+        let (toasts, list) = tracker.update(initial);
+        assert!(toasts.is_empty());
+        let list = list.unwrap();
+        assert_eq!(list.len(), 30);
+        assert_eq!(list[0].id, 35);
+        assert_eq!(list[29].id, 6);
+
+        // Xoá id 35 làm id 5 trồi lên danh sách 30 mục: id 5 đã tồn tại từ đầu nên không được báo mới.
+        let shifted: Vec<Notice> = (1..=34)
+            .map(|i| fake_notice(i, i64::from(i) * 10))
+            .collect();
+        let (toasts2, list2) = tracker.update(shifted);
+        assert!(toasts2.is_empty());
+        let list2 = list2.unwrap();
+        assert_eq!(list2.len(), 30);
+        assert_eq!(list2[0].id, 34);
+        assert_eq!(list2[29].id, 5);
+
+        // Mở/gỡ một thông báo đang hiển thị: cập nhật danh sách ngay.
+        let after_remove = tracker
+            .remove(34)
+            .expect("phải cập nhật danh sách khi gỡ id 34");
+        assert_eq!(after_remove.len(), 29);
+        assert_eq!(after_remove[0].id, 33);
+        assert!(tracker.remove(999).is_none());
+    }
+
+    #[test]
+    fn splits_toast_text_lines_and_matches_session_host() {
+        assert_eq!(
+            split_toast_texts(vec![
+                "Minh".into(),
+                "Dòng 1".into(),
+                "".into(),
+                "Dòng 2".into()
+            ]),
+            ("Minh".into(), "Dòng 1\nDòng 2".into())
+        );
+        assert_eq!(
+            split_toast_texts(vec!["Chỉ tiêu đề".into()]),
+            ("Chỉ tiêu đề".into(), String::new())
+        );
+        assert!(host_matches("ShellExperienceHost.exe", || Some(1), 1));
+        assert!(!host_matches("ShellExperienceHost.exe", || Some(2), 1));
+        assert!(!host_matches("RuntimeBroker.exe", || Some(1), 1));
+    }
+}

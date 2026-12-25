@@ -1,0 +1,77 @@
+ten = "Lemon Squeezy"
+mo_ta = "Đơn hàng và doanh thu, tính ra USD"
+nhom = "Bán hàng"
+icon = "i-lemon"
+nhip = 600
+huong_dan = "https://app.lemonsqueezy.com/settings/api"
+
+[[o]]
+khoa = "khoa"
+ten = "API key"
+goi_y = "eyJ0eXAi…"
+bi_mat = true
+
+[[hoi]]
+ten = "don"
+url = "https://api.lemonsqueezy.com/v1/orders?page%5Bsize%5D=100"
+dau = { Authorization = "Bearer {o.khoa}", Accept = "application/vnd.api+json" }
+mang = "data"
+con = "{trang.links.next}"
+them = "&page%5Bnumber%5D={trang_so}"
+
+[thanh]
+manh = [
+  { so = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at:attributes.total_usd:1|cong|xu:USD}" },
+  { mo = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at::1|cong|so} đơn" },
+  { duong = "don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at:attributes.total_usd:14", mau = "nhan" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-lemon"
+gia_tri = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at:attributes.total_usd:1|cong|xu:USD}"
+don_vi = "hôm nay"
+ghi_chu = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at::1|cong|so} đơn"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at:attributes.total_usd:7|cong|xu:USD}", nhan = "7 ngày", ghi_chu = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at::7|cong|so} đơn" },
+  { gia_tri = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at:attributes.total_usd:30|cong|xu:USD}", nhan = "30 ngày", ghi_chu = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at::30|cong|so} đơn" },
+  { gia_tri = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|dem|so}", nhan = "Tất cả đơn", ghi_chu = "gần đây" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at:attributes.total_usd:30"
+cot = true
+nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "30 ngày qua"
+
+[[the]]
+loai = "dong"
+muc = [
+  { tieu_de = "Doanh thu", gia_tri = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at:attributes.total_usd:30|cong|xu:USD}" },
+  { tieu_de = "Thuế trong đó", gia_tri = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|theo_ngay:attributes.created_at:attributes.tax_usd:30|cong|xu:USD}" },
+  { tieu_de = "Đơn đã hoàn", gia_tri = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|loc:attributes.refunded=true|theo_ngay:attributes.created_at:attributes.total_usd:30|cong|xu:USD}" },
+]
+
+[[the]]
+loai = "ten_phan"
+ten = "Mới nhất"
+neu = "{don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed|dem|doi:0=,*=1}"
+
+[[the]]
+loai = "dong"
+lap = "don.data|loc:attributes.test_mode!=true|loc:attributes.status!=pending/failed"
+toi_da = 4
+tieu_de = "{attributes.first_order_item.product_name|cat:40}"
+phu = "{attributes.status|doi:paid=Đã trả tiền,refunded=Đã hoàn,partial_refund=Hoàn một phần,fraudulent=Gian lận} · {attributes.created_at|luc}"
+gia_tri = "{attributes.total_usd|xu:USD}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Lemon Squeezy", url = "https://app.lemonsqueezy.com/dashboard", chinh = true }]

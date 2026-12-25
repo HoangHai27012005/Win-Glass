@@ -1,0 +1,1050 @@
+//! Tiện ích ngày giờ tính ngay trong máy: tiến độ ngày, tháng, năm, bấm giờ, đếm ngược, nghỉ mắt, giờ thế giới.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::lunar::{self, LunarDate};
+use super::{Bit, Block, Button, Choice, End, Face, Field, Hero, Line, Mark, Tone, Track};
+use crate::app::{App, Open};
+use crate::data::{Clock, Ms, Unix};
+use crate::msg::{Action, Card, Effect, Place};
+
+/// Ngưỡng rời máy (5 phút) để tính là người dùng đã nghỉ mắt.
+const BREAK_RESET_MS: u64 = 5 * 60 * 1_000;
+const BREAK_PILL_MS: Ms = 10_000;
+const BREAK_SAY: &str = "Đứng dậy một chút";
+
+pub mod zones {
+    /// Một thành phố lớn kèm mã múi giờ Windows (`TimeZoneKeyName`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct City {
+        pub name: &'static str,
+        pub tz: &'static str,
+        /// Độ lệch chuẩn theo phút so với UTC, dùng làm dự phòng trước khi Windows gửi số thật.
+        pub offset: i16,
+    }
+
+    const fn city(name: &'static str, tz: &'static str, offset: i16) -> City {
+        City { name, tz, offset }
+    }
+
+    /// 64 thành phố lớn trên thế giới kèm mã múi giờ Windows chuẩn.
+    pub static CITIES: &[City] = &[
+        // Việt Nam và Đông Nam Á
+        city("Hà Nội", "SE Asia Standard Time", 420),
+        city("TP. Hồ Chí Minh", "SE Asia Standard Time", 420),
+        city("Bangkok", "SE Asia Standard Time", 420),
+        city("Jakarta", "SE Asia Standard Time", 420),
+        city("Singapore", "Singapore Standard Time", 480),
+        city("Kuala Lumpur", "Singapore Standard Time", 480),
+        city("Manila", "Singapore Standard Time", 480),
+        city("Yangon", "Myanmar Standard Time", 390),
+        // Đông Á
+        city("Tokyo", "Tokyo Standard Time", 540),
+        city("Osaka", "Tokyo Standard Time", 540),
+        city("Seoul", "Korea Standard Time", 540),
+        city("Bắc Kinh", "China Standard Time", 480),
+        city("Thượng Hải", "China Standard Time", 480),
+        city("Hồng Kông", "China Standard Time", 480),
+        city("Đài Bắc", "Taipei Standard Time", 480),
+        // Nam Á và Trung Á
+        city("New Delhi", "India Standard Time", 330),
+        city("Mumbai", "India Standard Time", 330),
+        city("Bengaluru", "India Standard Time", 330),
+        city("Dhaka", "Bangladesh Standard Time", 360),
+        city("Kathmandu", "Nepal Standard Time", 345),
+        city("Karachi", "Pakistan Standard Time", 300),
+        city("Tashkent", "West Asia Standard Time", 300),
+        // Trung Đông và Châu Phi
+        city("Dubai", "Arabian Standard Time", 240),
+        city("Riyadh", "Arab Standard Time", 180),
+        city("Tehran", "Iran Standard Time", 210),
+        city("Jerusalem", "Israel Standard Time", 120),
+        city("Cairo", "Egypt Standard Time", 120),
+        city("Nairobi", "E. Africa Standard Time", 180),
+        city("Johannesburg", "South Africa Standard Time", 120),
+        city("Lagos", "W. Central Africa Standard Time", 60),
+        city("Casablanca", "Morocco Standard Time", 0),
+        // Châu Âu
+        city("London", "GMT Standard Time", 0),
+        city("Dublin", "GMT Standard Time", 0),
+        city("Lisbon", "GMT Standard Time", 0),
+        city("Reykjavik", "Greenwich Standard Time", 0),
+        city("Paris", "Romance Standard Time", 60),
+        city("Madrid", "Romance Standard Time", 60),
+        city("Brussels", "Romance Standard Time", 60),
+        city("Amsterdam", "W. Europe Standard Time", 60),
+        city("Berlin", "W. Europe Standard Time", 60),
+        city("Rome", "W. Europe Standard Time", 60),
+        city("Zurich", "W. Europe Standard Time", 60),
+        city("Vienna", "W. Europe Standard Time", 60),
+        city("Stockholm", "W. Europe Standard Time", 60),
+        city("Prague", "Central Europe Standard Time", 60),
+        city("Warsaw", "Central European Standard Time", 60),
+        city("Athens", "GTB Standard Time", 120),
+        city("Helsinki", "FLE Standard Time", 120),
+        city("Kyiv", "FLE Standard Time", 120),
+        city("Istanbul", "Turkey Standard Time", 180),
+        city("Moscow", "Russian Standard Time", 180),
+        // Châu Mỹ
+        city("New York", "Eastern Standard Time", -300),
+        city("Boston", "Eastern Standard Time", -300),
+        city("Toronto", "Eastern Standard Time", -300),
+        city("Miami", "Eastern Standard Time", -300),
+        city("Chicago", "Central Standard Time", -360),
+        city("Mexico City", "Central Standard Time (Mexico)", -360),
+        city("Denver", "Mountain Standard Time", -420),
+        city("Phoenix", "US Mountain Standard Time", -420),
+        city("San Francisco", "Pacific Standard Time", -480),
+        city("Los Angeles", "Pacific Standard Time", -480),
+        city("Seattle", "Pacific Standard Time", -480),
+        city("Vancouver", "Pacific Standard Time", -480),
+        city("Anchorage", "Alaskan Standard Time", -540),
+        city("Honolulu", "Hawaiian Standard Time", -600),
+        city("São Paulo", "E. South America Standard Time", -180),
+        city("Buenos Aires", "Argentina Standard Time", -180),
+        city("Santiago", "Pacific SA Standard Time", -240),
+        city("Bogotá", "SA Pacific Standard Time", -300),
+        city("Lima", "SA Pacific Standard Time", -300),
+        // Châu Đại Dương
+        city("Perth", "W. Australia Standard Time", 480),
+        city("Sydney", "AUS Eastern Standard Time", 600),
+        city("Melbourne", "AUS Eastern Standard Time", 600),
+        city("Auckland", "New Zealand Standard Time", 720),
+    ];
+
+    pub fn find(name: &str) -> Option<&'static City> {
+        let alias = match name.trim().to_ascii_lowercase().as_str() {
+            "hanoi" => "Hà Nội",
+            "ho chi minh" | "ho chi minh city" | "saigon" => "TP. Hồ Chí Minh",
+            "beijing" => "Bắc Kinh",
+            "shanghai" => "Thượng Hải",
+            "hong kong" => "Hồng Kông",
+            "taipei" => "Đài Bắc",
+            _ => name.trim(),
+        };
+        CITIES.iter().find(|c| c.name.eq_ignore_ascii_case(alias))
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    /// Tháng đang xem trong thẻ Lịch (`None` là tháng hiện tại).
+    pub(crate) cal_view: Option<(i32, u8)>,
+    /// Ngày đang chọn trong thẻ Lịch (`None` là hôm nay).
+    pub(crate) cal_picked: Option<(i32, u8, u8)>,
+    /// Mốc `Ms` lúc bấm bắt đầu bấm giờ trong phiên hiện tại, để hiện mượt phần thập phân.
+    stopwatch_at: Option<Ms>,
+    /// Mốc bắt đầu tính chu kỳ nghỉ mắt hiện tại.
+    break_since: Option<Ms>,
+    /// Mốc bắt đầu khoá máy / tắt màn hình.
+    away_since: Option<Ms>,
+    /// Độ lệch phút so với UTC của máy và từng thành phố từ Windows.
+    local_offset: Option<i16>,
+    city_offsets: HashMap<String, i16>,
+    /// Thành phố đang chọn làm mặt đồng hồ kim trong thẻ Giờ thế giới.
+    picked_city: usize,
+    /// Sự kiện lịch đã trải từ các nguồn ICS. Chỉ giữ trong RAM, không ghi file hay log.
+    pub(crate) events: Vec<super::ics::CalendarEvent>,
+    /// Có nguồn lịch bị lỗi tải gần nhất.
+    pub(crate) cal_failed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StopwatchKept {
+    /// Phần đã đo được trước lần chạy hiện tại (ms).
+    pub elapsed_ms: u64,
+    /// Mốc Unix (giây) khi bắt đầu chạy; `None` là đang dừng.
+    pub started_unix: Option<Unix>,
+    /// Thời gian tổng tại từng lần bấm vòng (ms), theo thứ tự ghi.
+    pub laps: Vec<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Countdown {
+    pub id: u32,
+    pub title: String,
+    pub day: u8,
+    pub month: u8,
+    pub year: Option<i32>,
+    pub lunar: bool,
+}
+
+fn default_break_every() -> u16 {
+    50
+}
+
+/// Phần lưu qua các lần chạy.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    pub stopwatch: StopwatchKept,
+    pub countdowns: Vec<Countdown>,
+    /// Chu kỳ nghỉ mắt (25, 50, 90 phút; 0 là tắt).
+    #[serde(default = "default_break_every")]
+    pub break_every: u16,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self { stopwatch: StopwatchKept::default(), countdowns: Vec::new(), break_every: default_break_every() }
+    }
+}
+
+/// Số liệu từ `platform`.
+#[derive(Clone, Debug)]
+pub enum Data {
+    /// Độ lệch phút so với UTC của máy và từng thành phố (đã tính giờ mùa hè từ Windows).
+    ZoneOffsets { local: i16, cities: Vec<(String, i16)> },
+    /// Thời gian người dùng không đụng chuột phím (ms) hoặc vừa hết khoá/ngủ dài.
+    BreakIdle(u32),
+    /// Sự kiện từ các nguồn ICS đã trải sẵn (chỉ giữ trong RAM).
+    Calendar { events: Vec<super::ics::CalendarEvent>, failed: bool },
+}
+
+/// Việc người dùng làm trong thẻ.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Do {
+    MonthMove(i8),
+    PickDay(i32, u8, u8),
+    StopwatchStart,
+    StopwatchStop,
+    StopwatchLap,
+    StopwatchReset,
+    CountdownAdd(String),
+    CountdownRemove(u32),
+    BreakEvery(u16),
+    BreakDone,
+    PickCity(usize),
+}
+
+/// Việc `platform` phải làm.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {}
+
+/// `None` là tiện ích này không thuộc file này.
+pub fn face(app: &App, id: &str) -> Option<Face> {
+    match id {
+        "tien_do" => Some(progress(&app.clock)),
+        "bam_gio" => Some(stopwatch(app)),
+        "dem_nguoc" => Some(countdown(app)),
+        "nghi" => Some(breaks(app)),
+        "gio_the_gioi" => Some(world_clocks(app)),
+        _ => None,
+    }
+}
+
+pub(crate) fn event(app: &mut App, now: Ms, data: Data, _fx: &mut Vec<Effect>) {
+    match data {
+        Data::ZoneOffsets { local, cities } => {
+            app.widgets.time.local_offset = Some(local);
+            app.widgets.time.city_offsets = cities.into_iter().collect();
+        }
+        Data::BreakIdle(idle_ms) => {
+            if u64::from(idle_ms) >= BREAK_RESET_MS {
+                app.widgets.time.break_since = Some(now);
+            }
+        }
+        Data::Calendar { events, failed } => {
+            app.widgets.time.events = events;
+            app.widgets.time.cal_failed = failed;
+        }
+    }
+}
+
+pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
+    match what {
+        Do::MonthMove(delta) => {
+            let (y, m) = app.widgets.time.cal_view.unwrap_or((app.clock.year, app.clock.month));
+            if y == 0 || m == 0 {
+                return;
+            }
+            let total = y * 12 + i32::from(m) - 1 + i32::from(delta);
+            let next = (total.div_euclid(12), (total.rem_euclid(12) + 1) as u8);
+            app.back = delta < 0;
+            app.widgets.time.cal_view = Some(next);
+        }
+        Do::PickDay(y, m, d) => {
+            let cur = app.widgets.time.cal_view.unwrap_or((app.clock.year, app.clock.month));
+            if (y, m) != cur {
+                app.back = (y, m) < cur;
+                app.widgets.time.cal_view = Some((y, m));
+            }
+            app.widgets.time.cal_picked = Some((y, m, d));
+        }
+        Do::StopwatchStart => {
+            if app.saved.widgets.time.stopwatch.started_unix.is_none() {
+                app.saved.widgets.time.stopwatch.started_unix = Some(app.unix());
+                app.widgets.time.stopwatch_at = Some(now);
+                fx.push(Effect::Save(Box::new(app.saved.clone())));
+            }
+        }
+        Do::StopwatchStop => {
+            if app.saved.widgets.time.stopwatch.started_unix.is_some() {
+                let total = stopwatch_ms(app);
+                app.saved.widgets.time.stopwatch.elapsed_ms = total;
+                app.saved.widgets.time.stopwatch.started_unix = None;
+                app.widgets.time.stopwatch_at = None;
+                fx.push(Effect::Save(Box::new(app.saved.clone())));
+            }
+        }
+        Do::StopwatchLap => {
+            let total = stopwatch_ms(app);
+            if total > 0 || app.saved.widgets.time.stopwatch.started_unix.is_some() {
+                app.saved.widgets.time.stopwatch.laps.push(total);
+                fx.push(Effect::Save(Box::new(app.saved.clone())));
+            }
+        }
+        Do::StopwatchReset => {
+            let sw = &mut app.saved.widgets.time.stopwatch;
+            if sw.elapsed_ms > 0 || sw.started_unix.is_some() || !sw.laps.is_empty() {
+                *sw = StopwatchKept::default();
+                app.widgets.time.stopwatch_at = None;
+                fx.push(Effect::Save(Box::new(app.saved.clone())));
+            }
+        }
+        Do::CountdownAdd(raw) => {
+            if let Some((title, day, month, year, lunar)) = parse_countdown(&raw) {
+                let next_id = app
+                    .saved
+                    .widgets
+                    .time
+                    .countdowns
+                    .iter()
+                    .map(|c| c.id)
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                app.saved.widgets.time.countdowns.push(Countdown { id: next_id, title, day, month, year, lunar });
+                fx.push(Effect::Save(Box::new(app.saved.clone())));
+            }
+        }
+        Do::CountdownRemove(id) => {
+            let before = app.saved.widgets.time.countdowns.len();
+            app.saved.widgets.time.countdowns.retain(|c| c.id != id);
+            if app.saved.widgets.time.countdowns.len() != before {
+                fx.push(Effect::Save(Box::new(app.saved.clone())));
+            }
+        }
+        Do::BreakEvery(mins) => {
+            app.saved.widgets.time.break_every = mins;
+            app.widgets.time.break_since = Some(now);
+            fx.push(Effect::Save(Box::new(app.saved.clone())));
+        }
+        Do::BreakDone => {
+            app.widgets.time.break_since = Some(now);
+        }
+        Do::PickCity(idx) => {
+            if idx < app.config.gio_the_gioi.noi.len() {
+                app.widgets.time.picked_city = idx;
+            }
+        }
+    }
+}
+
+pub(crate) fn tick(app: &mut App, now: Ms, _fx: &mut Vec<Effect>) {
+    if app.away {
+        app.widgets.time.away_since.get_or_insert(now);
+        return;
+    }
+    if let Some(away_at) = app.widgets.time.away_since.take()
+        && now.saturating_sub(away_at) >= BREAK_RESET_MS
+    {
+        app.widgets.time.break_since = Some(now);
+    }
+
+    let every = app.saved.widgets.time.break_every;
+    if every == 0 || !is_visible(app, "nghi") {
+        return;
+    }
+    let since = *app.widgets.time.break_since.get_or_insert(now);
+    let period = u64::from(every) * 60_000;
+    if now.saturating_sub(since) >= period {
+        app.widgets.time.break_since = Some(now);
+        app.state.pill.show_said(now, BREAK_SAY.into(), BREAK_PILL_MS);
+    }
+}
+
+/// Mốc tiếp theo cần dựng lại: mỗi giây khi đang bấm giờ, và tới mốc nghỉ mắt.
+pub(crate) fn wake(app: &App, now: Ms) -> Option<Ms> {
+    if app.away {
+        return None;
+    }
+    let mut earliest: Option<Ms> = None;
+    let mut consider = |t: Ms| {
+        earliest = Some(earliest.map_or(t, |e| e.min(t)));
+    };
+
+    if app.saved.widgets.time.stopwatch.started_unix.is_some() && is_visible(app, "bam_gio") {
+        let base = app.widgets.time.stopwatch_at.unwrap_or(app.clock_at);
+        let elapsed = now.saturating_sub(base);
+        consider(base.saturating_add((elapsed / 1_000 + 1).saturating_mul(1_000)));
+    }
+
+    let every = app.saved.widgets.time.break_every;
+    if every > 0 && is_visible(app, "nghi") {
+        let since = app.widgets.time.break_since.unwrap_or(now);
+        consider(since.saturating_add(u64::from(every) * 60_000));
+    }
+
+    // Thức dậy đúng lúc sự kiện sắp bắt đầu rời khỏi cửa sổ nhắc 30 phút (hoặc bước vào cửa sổ).
+    if (app.side_of("lich").is_some() || !app.config.lich.nguon.is_empty()) && app.clock.unix > 0 {
+        let now_u = app.unix();
+        for ev in &app.widgets.time.events {
+            if ev.all_day || ev.start_unix <= now_u {
+                continue;
+            }
+            let target_u = if ev.start_unix - now_u > 30 * 60 { ev.start_unix - 30 * 60 } else { ev.start_unix };
+            if target_u > now_u {
+                let delta_ms = ((target_u - app.clock.unix) as u64).saturating_mul(1_000);
+                consider(app.clock_at.saturating_add(delta_ms));
+                break;
+            }
+        }
+    }
+
+    earliest
+}
+
+fn is_visible(app: &App, id: &str) -> bool {
+    app.side_of(id).is_some()
+        || matches!(app.open, Some(Open { place: Place::Card(Card::Widget(w)), .. }) if w == id)
+}
+
+/// Số ngày từ 1/1/1970 của một ngày dương lịch.
+pub fn day_number(year: i32, month: u8, day: u8) -> i64 {
+    let (y, m, d) = (i64::from(year) - i64::from(month <= 2), i64::from(month), i64::from(day));
+    let (era, shifted) = (y.div_euclid(400), (m + 9) % 12);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * shifted + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// Ngược lại với [`day_number`]: năm, tháng, ngày.
+pub fn date_of(day: i64) -> (i32, u8, u8) {
+    let z = day + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    ((yoe + era * 400 + i64::from(m <= 2)) as i32, m as u8, d as u8)
+}
+
+/// 0 là thứ hai.
+pub fn weekday_of(day: i64) -> u8 {
+    (day + 3).rem_euclid(7) as u8
+}
+
+pub fn days_in(year: i32, month: u8) -> u8 {
+    let next = if month == 12 { day_number(year + 1, 1, 1) } else { day_number(year, month + 1, 1) };
+    (next - day_number(year, month, 1)) as u8
+}
+
+// ---- Tiến độ ngày, tháng, năm ----
+
+fn progress(c: &Clock) -> Face {
+    if c.year == 0 {
+        return Face { chip: vec![Bit::Text("…".into(), Tone::Muted)], card: Vec::new() };
+    }
+    let (today, first) = (day_number(c.year, c.month, c.day), day_number(c.year, 1, 1));
+    let minutes = i64::from(c.hour) * 60 + i64::from(c.minute);
+    let day = minutes as f32 / 1_440.0;
+    let in_month = f32::from(days_in(c.year, c.month));
+    let in_year = (day_number(c.year + 1, 1, 1) - first) as f32;
+    let month = (f32::from(c.day.saturating_sub(1)) + day) / in_month;
+    let year = ((today - first) as f32 + day) / in_year;
+    let percent = |v: f32| format!("{}%", (v * 100.0).floor() as u32);
+    let left = |days: f32| format!("còn {} ngày", days as u32);
+    let rest = 1_440 - minutes;
+    let line = |name: String, v: f32, sub: String| Line::new(name, format!("{} · {sub}", percent(v))).track(Track::Under(v));
+    Face {
+        chip: vec![Bit::Ring(day), Bit::Number(percent(day)), Bit::Text(format!("còn {} giờ", rest / 60), Tone::Muted)],
+        card: vec![Block::Lines(vec![
+            line("Hôm nay".into(), day, format!("còn {} giờ {} phút", rest / 60, rest % 60)),
+            line(format!("Tháng {}", c.month), month, left(in_month - f32::from(c.day))),
+            line(format!("Năm {}", c.year), year, left(in_year - (today - first) as f32 - 1.0)),
+        ])],
+    }
+}
+
+// ---- Bấm giờ ----
+
+fn stopwatch_ms(app: &App) -> u64 {
+    let sw = &app.saved.widgets.time.stopwatch;
+    let Some(started_unix) = sw.started_unix else {
+        return sw.elapsed_ms;
+    };
+    if let Some(at) = app.widgets.time.stopwatch_at {
+        return sw.elapsed_ms.saturating_add(app.now.saturating_sub(at));
+    }
+    if app.clock.unix > 0 {
+        let delta_s = app.unix().saturating_sub(started_unix).max(0) as u64;
+        return sw.elapsed_ms.saturating_add(delta_s.saturating_mul(1_000));
+    }
+    sw.elapsed_ms
+}
+
+fn fmt_stopwatch_chip(ms: u64) -> String {
+    let total_s = ms / 1_000;
+    let h = total_s / 3_600;
+    let m = (total_s % 3_600) / 60;
+    let s = total_s % 60;
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+fn fmt_stopwatch_full(ms: u64) -> String {
+    let tenths = (ms % 1_000) / 100;
+    format!("{},{tenths}", fmt_stopwatch_chip(ms))
+}
+
+fn stopwatch(app: &App) -> Face {
+    let sw = &app.saved.widgets.time.stopwatch;
+    let running = sw.started_unix.is_some();
+    let total = stopwatch_ms(app);
+    let secs = (total / 1_000) % 60;
+    let ring = ((total % 60_000) as f32) / 60_000.0;
+
+    let chip = if running || total > 0 {
+        vec![Bit::Number(fmt_stopwatch_chip(total))]
+    } else {
+        vec![Bit::Text("0:00".into(), Tone::Muted)]
+    };
+
+    let note = if running {
+        "đang chạy"
+    } else if total > 0 {
+        "tạm dừng"
+    } else {
+        "sẵn sàng"
+    };
+
+    let act = |d: Do| Action::Widget(super::Do::Time(d));
+    let mut btns = Vec::new();
+    if running {
+        btns.push(Button::new("Dừng", act(Do::StopwatchStop)).main());
+        btns.push(Button::new("Vòng", act(Do::StopwatchLap)));
+        btns.push(Button::new("Xoá", act(Do::StopwatchReset)));
+    } else if total > 0 {
+        btns.push(Button::new("Tiếp tục", act(Do::StopwatchStart)).main());
+        btns.push(Button::new("Vòng", act(Do::StopwatchLap)));
+        btns.push(Button::new("Xoá", act(Do::StopwatchReset)));
+    } else {
+        btns.push(Button::new("Bắt đầu", act(Do::StopwatchStart)).main());
+    }
+
+    let mut card = vec![
+        Block::Hero(Hero::new(fmt_stopwatch_full(total), note).mark(Mark::Ring(ring, format!("{secs:02}")))),
+        Block::Buttons(btns),
+    ];
+
+    if !sw.laps.is_empty() {
+        let lines: Vec<Line> = sw
+            .laps
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, &lap_ms)| Line::new(format!("Vòng {}", i + 1), fmt_stopwatch_full(lap_ms)))
+            .collect();
+        card.push(Block::Lines(lines));
+    }
+
+    Face { chip, card }
+}
+
+// ---- Đếm ngược ----
+
+/// Đọc chuỗi dạng `"Bảo vệ đồ án 15/6"`, `"Tết 1/1 âm"`, `"Tết 1/1/2027 âm"`.
+pub fn parse_countdown(raw: &str) -> Option<(String, u8, u8, Option<i32>, bool)> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let lower = s.to_lowercase();
+    let (lunar, cut) = if lower.ends_with(" âm lịch") {
+        (true, " âm lịch".len())
+    } else if lower.ends_with(" âm") {
+        (true, " âm".len())
+    } else if lower.ends_with(" al") {
+        (true, " al".len())
+    } else {
+        (false, 0)
+    };
+    if lunar {
+        s = s[..s.len() - cut].trim_end();
+    }
+    let (title, date_tok) = s.rsplit_once(char::is_whitespace)?;
+    let title = title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let sep = if date_tok.contains('/') { '/' } else if date_tok.contains('-') { '-' } else { return None };
+    let mut parts = date_tok.split(sep);
+    let day: u8 = parts.next()?.parse().ok()?;
+    let month: u8 = parts.next()?.parse().ok()?;
+    let year: Option<i32> = match parts.next() {
+        Some(y) if !y.is_empty() => {
+            let y: i32 = y.parse().ok()?;
+            if !(1900..=2200).contains(&y) {
+                return None;
+            }
+            Some(y)
+        }
+        Some(_) => return None,
+        None => None,
+    };
+    if parts.next().is_some() || !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    if lunar {
+        if day > 30 {
+            return None;
+        }
+    } else {
+        let max_d = days_in(year.unwrap_or(2024), month);
+        if day > max_d {
+            return None;
+        }
+    }
+    Some((title.to_string(), day, month, year, lunar))
+}
+
+fn resolve_countdown_date(c: &Countdown, clock: &Clock) -> Option<(i32, u8, u8, i64)> {
+    let today = day_number(clock.year, clock.month, clock.day);
+    if c.lunar {
+        let start_y = c.year.unwrap_or_else(|| lunar::from_solar(clock.year, clock.month, clock.day).year);
+        let max_tries = if c.year.is_some() { 1 } else { 4 };
+        for dy in 0..max_tries {
+            let ly = start_y + dy;
+            // Tháng âm thiếu có thể không có ngày 30: lùi về 29 nếu tìm mốc lặp hằng năm.
+            let solar = lunar::to_solar(LunarDate { year: ly, month: c.month, day: c.day, leap: false }).or_else(|| {
+                (c.year.is_none() && c.day == 30)
+                    .then(|| lunar::to_solar(LunarDate { year: ly, month: c.month, day: 29, leap: false }))
+                    .flatten()
+            });
+            if let Some((sy, sm, sd)) = solar {
+                let diff = day_number(sy, sm, sd) - today;
+                if c.year.is_some() || diff >= 0 {
+                    return Some((sy, sm, sd, diff));
+                }
+            }
+        }
+        None
+    } else if let Some(y) = c.year {
+        if c.day > days_in(y, c.month) {
+            return None;
+        }
+        Some((y, c.month, c.day, day_number(y, c.month, c.day) - today))
+    } else {
+        for dy in 0..8 {
+            let y = clock.year + dy;
+            if c.day <= days_in(y, c.month) {
+                let diff = day_number(y, c.month, c.day) - today;
+                if diff >= 0 {
+                    return Some((y, c.month, c.day, diff));
+                }
+            }
+        }
+        None
+    }
+}
+
+fn countdown(app: &App) -> Face {
+    let c = &app.clock;
+    let field = Block::Field(Field {
+        hint: "Bảo vệ đồ án 15/6 hoặc Tết 1/1 âm".into(),
+        make: |s| Action::Widget(super::Do::Time(Do::CountdownAdd(s))),
+    });
+    if c.year == 0 || c.month == 0 || c.day == 0 {
+        return Face { chip: vec![Bit::Text("chưa có".into(), Tone::Muted)], card: vec![field] };
+    }
+
+    let mut items: Vec<_> = app
+        .saved
+        .widgets
+        .time
+        .countdowns
+        .iter()
+        .filter_map(|item| resolve_countdown_date(item, c).map(|r| (item, r)))
+        .collect();
+    items.sort_by_key(|(_, (_, _, _, diff))| (diff < &0, diff.abs()));
+
+    let nearest = items.iter().find(|(_, (_, _, _, d))| *d >= 0).or_else(|| items.first());
+    let chip = match nearest {
+        Some((item, (_, _, _, 0))) => vec![Bit::Text(item.title.clone(), Tone::Plain), Bit::Text("hôm nay".into(), Tone::Accent)],
+        Some((item, (_, _, _, d))) if *d > 0 => vec![
+            Bit::Text(item.title.clone(), Tone::Plain),
+            Bit::Number(d.to_string()),
+            Bit::Text("ngày".into(), Tone::Muted),
+        ],
+        Some((item, _)) => vec![Bit::Text(item.title.clone(), Tone::Muted), Bit::Text("đã qua".into(), Tone::Muted)],
+        None => vec![Bit::Text("chưa có".into(), Tone::Muted)],
+    };
+
+    let mut card = Vec::new();
+    if let Some((item, (sy, sm, sd, diff))) = nearest {
+        let sub_date = if item.lunar {
+            format!("{sd}/{sm}/{sy} · {}/{} âm", item.day, item.month)
+        } else {
+            format!("{sd}/{sm}/{sy}")
+        };
+        let hero = if *diff == 0 {
+            Hero::new("Hôm nay", format!("{} · {sub_date}", item.title))
+        } else if *diff > 0 {
+            Hero::new(diff.to_string(), format!("{} · {sub_date}", item.title)).unit("ngày")
+        } else {
+            Hero::new(format!("{} ngày trước", -diff), format!("{} · {sub_date}", item.title))
+        };
+        card.push(Block::Hero(hero));
+    }
+
+    if !items.is_empty() {
+        let lines = items
+            .iter()
+            .map(|(item, (sy, sm, sd, diff))| {
+                let sub = if item.lunar {
+                    format!("{sd}/{sm}/{sy} · {}/{} âm", item.day, item.month)
+                } else {
+                    format!("{sd}/{sm}/{sy}")
+                };
+                let (val, tone) = if *diff == 0 {
+                    ("Hôm nay".into(), Tone::Accent)
+                } else if *diff > 0 {
+                    (format!("{diff} ngày"), Tone::Plain)
+                } else {
+                    ("Đã qua".into(), Tone::Muted)
+                };
+                Line::new(&item.title, val)
+                    .under(sub)
+                    .tone(tone)
+                    .end(End::Remove(Action::Widget(super::Do::Time(Do::CountdownRemove(item.id)))))
+            })
+            .collect();
+        card.push(Block::Lines(lines));
+    } else {
+        card.push(Block::Note("Chưa có mốc nào. Gõ tên và ngày ở dưới, rồi nhấn Enter.".into()));
+    }
+
+    card.push(field);
+    Face { chip, card }
+}
+
+// ---- Nghỉ mắt ----
+
+fn breaks(app: &App) -> Face {
+    let every = app.saved.widgets.time.break_every;
+    let act = |d: Do| Action::Widget(super::Do::Time(d));
+
+    let choices = Block::Choices(
+        [(25, "25 phút"), (50, "50 phút"), (90, "90 phút"), (0, "Tắt")]
+            .into_iter()
+            .map(|(m, label)| Choice { label: label.into(), on: every == m, action: act(Do::BreakEvery(m)) })
+            .collect(),
+    );
+
+    if every == 0 {
+        return Face {
+            chip: vec![Bit::Text("tắt".into(), Tone::Muted)],
+            card: vec![Block::Hero(Hero::new("Đang tắt", "chọn khoảng thời gian bên dưới")), choices],
+        };
+    }
+
+    let period = u64::from(every) * 60_000;
+    let elapsed = app.widgets.time.break_since.map_or(0, |s| app.now.saturating_sub(s)).min(period);
+    let left_ms = period.saturating_sub(elapsed);
+    let left_min = left_ms.div_ceil(60_000).max(1);
+    let ring = (left_ms as f32 / period as f32).clamp(0.0, 1.0);
+
+    Face {
+        chip: vec![Bit::Number(left_min.to_string()), Bit::Text("phút".into(), Tone::Muted)],
+        card: vec![
+            Block::Hero(
+                Hero::new("Tới lần nghỉ", format!("mỗi {every} phút"))
+                    .mark(Mark::Ring(ring, format!("{left_min}p"))),
+            ),
+            choices,
+            Block::Buttons(vec![Button::new("Vừa nghỉ xong", act(Do::BreakDone)).main()]),
+        ],
+    }
+}
+
+// ---- Giờ thế giới ----
+
+fn diff_label(diff_min: i32) -> String {
+    if diff_min == 0 {
+        return "cùng giờ".into();
+    }
+    let dir = if diff_min > 0 { "nhanh hơn" } else { "chậm hơn" };
+    let abs = diff_min.abs();
+    let h = abs / 60;
+    let m = abs % 60;
+    match (h, m) {
+        (0, m) => format!("{dir} {m} phút"),
+        (h, 0) => format!("{dir} {h} giờ"),
+        (h, m) => format!("{dir} {h} giờ {m} phút"),
+    }
+}
+
+fn local_utc_offset(app: &App) -> i16 {
+    if let Some(off) = app.widgets.time.local_offset {
+        return off;
+    }
+    // Suy độ lệch giờ địa phương từ `Clock` khi `platform` chưa gửi bảng múi giờ.
+    let c = &app.clock;
+    if c.year > 0 && c.unix > 0 {
+        let local_secs = day_number(c.year, c.month, c.day) * 86_400 + i64::from(c.hour) * 3_600 + i64::from(c.minute) * 60;
+        let utc_minute_secs = c.unix - c.unix.rem_euclid(60);
+        let diff_min = (local_secs - utc_minute_secs) / 60;
+        if (-720..=840).contains(&diff_min) {
+            return diff_min as i16;
+        }
+    }
+    420
+}
+
+fn world_clocks(app: &App) -> Face {
+    let list = &app.config.gio_the_gioi.noi;
+    if list.is_empty() {
+        return Face {
+            chip: vec![Bit::Text("chưa chọn".into(), Tone::Muted)],
+            card: vec![Block::Note("Chưa có thành phố nào. Thêm thành phố trong Cài đặt.".into())],
+        };
+    }
+
+    let c = &app.clock;
+    let local_off = i32::from(local_utc_offset(app));
+    let host_min = i32::from(c.hour) * 60 + i32::from(c.minute);
+    let picked = app.widgets.time.picked_city.min(list.len().saturating_sub(1));
+
+    let mut entries = Vec::with_capacity(list.len());
+    for name in list {
+        let off = app
+            .widgets
+            .time
+            .city_offsets
+            .get(name)
+            .copied()
+            .or_else(|| zones::find(name).map(|z| z.offset));
+        let Some(off) = off else {
+            entries.push((name.as_str(), None, "Không rõ múi giờ".to_string()));
+            continue;
+        };
+        let diff = i32::from(off) - local_off;
+        let total = host_min + diff;
+        let day_shift = total.div_euclid(1_440);
+        let min_in_day = total.rem_euclid(1_440);
+        let h = (min_in_day / 60) as u8;
+        let m = (min_in_day % 60) as u8;
+        let day_str = match day_shift {
+            ..=-1 => "Hôm qua",
+            0 => "Hôm nay",
+            _ => "Ngày mai",
+        };
+        entries.push((name.as_str(), Some((h, m)), format!("{day_str}, {}", diff_label(diff))));
+    }
+
+    let time_text = |t: Option<(u8, u8)>| t.map_or("—".into(), |(h, m)| format!("{h:02}:{m:02}"));
+    let chip = vec![Bit::Text(entries[0].0.into(), Tone::Plain), Bit::Number(time_text(entries[0].1))];
+    let sel = entries[picked].1;
+
+    let lines = entries
+        .iter()
+        .enumerate()
+        .map(|(i, (name, at, sub))| {
+            let tone = if i == picked { Tone::Accent } else { Tone::Plain };
+            Line::new(*name, time_text(*at))
+                .under(sub.clone())
+                .tone(tone)
+                .action(Action::Widget(super::Do::Time(Do::PickCity(i))))
+        })
+        .collect();
+
+    let clock = sel.map(|(h, m)| Block::Clock(h, m));
+    Face { chip, card: clock.into_iter().chain([Block::Lines(lines)]).collect() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_city_nobody_knows_has_no_time() {
+        let mut app = base_app();
+        app.config.gio_the_gioi.noi = vec!["Tokio".into(), "Tokyo".into()];
+        let f = world_clocks(&app);
+        assert_eq!(f.chip[1], Bit::Number("—".into()));
+        let Some(Block::Lines(l)) = f.card.last() else { panic!() };
+        assert_eq!(l[0].sub, "Không rõ múi giờ");
+        assert_ne!(l[1].value, "—");
+        assert!(progress(&Clock::default()).card.is_empty(), "chưa có giờ thì chưa có tiến độ");
+    }
+
+    #[test]
+    fn dates_go_there_and_back() {
+        assert_eq!(day_number(1970, 1, 1), 0);
+        assert_eq!(weekday_of(0), 3, "1/1/1970 là thứ năm");
+        for day in (-200_000..200_000).step_by(37) {
+            let (y, m, d) = date_of(day);
+            assert_eq!(day_number(y, m, d), day);
+        }
+        assert_eq!((days_in(2024, 2), days_in(2026, 2), days_in(2026, 12)), (29, 28, 31));
+    }
+
+    #[test]
+    fn progress_of_the_first_of_december() {
+        let c = Clock { unix: 0, year: 2026, month: 12, day: 1, weekday: 1, hour: 12, minute: 18 };
+        let Some(Block::Lines(l)) = progress(&c).card.pop() else { panic!() };
+        let values: Vec<&str> = l.iter().map(|l| l.value.as_str()).collect();
+        assert_eq!(values, ["51% · còn 11 giờ 42 phút", "1% · còn 30 ngày", "91% · còn 30 ngày"]);
+    }
+
+    fn base_app() -> App {
+        use crate::config::Config;
+        use crate::data::Saved;
+        use crate::msg::{Event, Msg};
+        let mut app = App::new(Config::default(), Saved::default());
+        app.on(0, Msg::Event(Event::Clock(Clock {
+            unix: 1_798_182_300,
+            year: 2026,
+            month: 12,
+            day: 25,
+            weekday: 4,
+            hour: 14,
+            minute: 5,
+        })));
+        app
+    }
+
+    #[test]
+    fn stopwatch_counts_laps_persists_across_restart_and_only_wakes_when_visible() {
+        use crate::app::Open;
+        use crate::config::Config;
+        use crate::msg::{Action, Card, Event, Msg, Place};
+        use crate::widget::Do as WDo;
+
+        let mut app = base_app();
+        // Bắt đầu bấm giờ lúc t=1_000 ms (unix = 1_798_182_301).
+        app.on(1_000, Msg::Do(0, Action::Widget(WDo::Time(Do::StopwatchStart))));
+        // Không trên thanh, không mở thẻ -> không hẹn wake.
+        assert_eq!(wake(&app, 1_000), None);
+
+        // Mở thẻ bấm giờ -> hẹn wake ở giây kế tiếp.
+        app.open = Some(Open { monitor: 0, place: Place::Card(Card::Widget("bam_gio")), held: true });
+        assert_eq!(wake(&app, 1_200), Some(2_000));
+
+        // Ghi vòng lúc 65_400 ms sau khi bắt đầu (1:05,4).
+        app.on(66_400, Msg::Do(0, Action::Widget(WDo::Time(Do::StopwatchLap))));
+        let f = face(&app, "bam_gio").expect("phải có mặt bấm giờ");
+        let lines = f.card.iter().find_map(|b| match b { Block::Lines(l) => Some(l), _ => None }).expect("phải có danh sách vòng");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].value.contains("1:05"), "lap: {}", lines[0].value);
+
+        // Khởi động lại app với Saved giữ nguyên, đồng hồ chạy thêm 120 giây.
+        let saved = app.saved.clone();
+        let mut reopened = App::new(Config::default(), saved);
+        reopened.on(5_000, Msg::Event(Event::Clock(Clock {
+            unix: 1_798_182_301 + 120,
+            year: 2026,
+            month: 12,
+            day: 25,
+            weekday: 4,
+            hour: 14,
+            minute: 7,
+        })));
+        let f2 = face(&reopened, "bam_gio").unwrap();
+        let hero_val = f2.card.iter().find_map(|b| match b { Block::Hero(h) => Some(h.value.clone()), _ => None }).unwrap();
+        assert!(hero_val.starts_with("2:00"), "phải chạy đúng sau mở lại app: {hero_val}");
+
+        // Dừng rồi xoá.
+        reopened.on(6_000, Msg::Do(0, Action::Widget(WDo::Time(Do::StopwatchStop))));
+        reopened.on(7_000, Msg::Do(0, Action::Widget(WDo::Time(Do::StopwatchReset))));
+        let f3 = face(&reopened, "bam_gio").unwrap();
+        assert!(!f3.card.iter().any(|b| matches!(b, Block::Lines(_))));
+    }
+
+    #[test]
+    fn countdown_parses_solar_and_lunar_and_removes_items() {
+        use crate::msg::{Action, Msg};
+        use crate::widget::Do as WDo;
+
+        let mut app = base_app();
+        app.on(10, Msg::Do(0, Action::Widget(WDo::Time(Do::CountdownAdd("Bảo vệ đồ án 15/6".into())))));
+        app.on(20, Msg::Do(0, Action::Widget(WDo::Time(Do::CountdownAdd("Tết 1/1 âm".into())))));
+
+        let f = face(&app, "dem_nguoc").expect("phải có đếm ngược");
+        // Từ 25/12/2026 tới Tết 2027 (6/2/2027) là 43 ngày — gần nhất nên hiện trên chip.
+        let chip: String = f.chip.iter().filter_map(|b| match b { Bit::Text(s, _) | Bit::Number(s) => Some(s.as_str()), _ => None }).collect::<Vec<_>>().join(" ");
+        assert_eq!(chip, "Tết 43 ngày");
+
+        let lines = f.card.iter().find_map(|b| match b { Block::Lines(l) => Some(l), _ => None }).unwrap();
+        assert_eq!(lines.len(), 2);
+        // Xoá mốc đầu.
+        let crate::widget::End::Remove(remove_act) = lines[0].end.clone() else { panic!("phải có nút xoá") };
+        app.on(30, Msg::Do(0, remove_act));
+        let f2 = face(&app, "dem_nguoc").unwrap();
+        let lines2 = f2.card.iter().find_map(|b| match b { Block::Lines(l) => Some(l), _ => None }).unwrap();
+        assert_eq!(lines2.len(), 1);
+        assert_eq!(lines2[0].title, "Bảo vệ đồ án");
+    }
+
+    #[test]
+    fn break_widget_reminds_on_pill_without_chime_and_resets_after_5min_away() {
+        use crate::app::Pill;
+        use crate::msg::{Action, Effect, Event, Msg};
+        use crate::widget::{Data as WData, Do as WDo};
+
+        let mut app = base_app();
+        app.config.thanh.phai.push("nghi".into());
+        app.on(1_000, Msg::Do(0, Action::Widget(WDo::Time(Do::BreakEvery(25)))));
+        let f = face(&app, "nghi").expect("phải có nghỉ mắt");
+        assert!(f.card.iter().any(|b| matches!(b, Block::Choices(c) if c.len() == 4)));
+
+        // Sau 20 phút, rời máy 5 phút (300_000 ms) -> tính là đã nghỉ, không nhắc lúc phút 25.
+        app.on(1_000 + 20 * 60_000, Msg::Event(Event::Widget(WData::Time(Data::BreakIdle(300_000)))));
+        let fx_no = app.on(1_000 + 26 * 60_000, Msg::Event(Event::Wake));
+        assert!(!matches!(app.pill, Pill::Said(ref s) if s == "Đứng dậy một chút"));
+        assert!(!fx_no.contains(&Effect::Chime));
+
+        // Đủ 25 phút sau lần nghỉ đó -> pill báo "Đứng dậy một chút" 10 giây, không kêu.
+        let due = 1_000 + 20 * 60_000 + 25 * 60_000;
+        let fx_due = app.on(due, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Said("Đứng dậy một chút".into()));
+        assert!(!fx_due.contains(&Effect::Chime));
+        // Sau 10 giây thì hết hiện.
+        app.on(due + 10_000, Msg::Event(Event::Wake));
+        assert_ne!(app.pill, Pill::Said("Đứng dậy một chút".into()));
+    }
+
+    #[test]
+    fn world_clocks_lists_cities_shows_clock_and_relative_day_and_diff() {
+        use crate::msg::{Event, Msg};
+        use crate::widget::Data as WData;
+
+        assert!(zones::CITIES.len() >= 60, "cần khoảng 60 thành phố, hiện có {}", zones::CITIES.len());
+        let mut app = base_app();
+        // Hà Nội UTC+7 (+420), San Francisco UTC-8 (-480), London UTC+0 (0), Tokyo UTC+9 (+540).
+        app.on(
+            10,
+            Msg::Event(Event::Widget(WData::Time(Data::ZoneOffsets {
+                local: 420,
+                cities: vec![
+                    ("San Francisco".into(), -480),
+                    ("London".into(), 0),
+                    ("Tokyo".into(), 540),
+                ],
+            }))),
+        );
+        let f = face(&app, "gio_the_gioi").expect("phải có giờ thế giới");
+        // 14:05 ở VN (UTC+7) -> San Francisco (UTC-8, kém 15 giờ) là 23:05 hôm qua.
+        let chip: String = f.chip.iter().filter_map(|b| match b { Bit::Text(s, _) | Bit::Number(s) => Some(s.as_str()), _ => None }).collect::<Vec<_>>().join(" ");
+        assert_eq!(chip, "San Francisco 23:05");
+        assert!(f.card.iter().any(|b| matches!(b, Block::Clock(23, 5))));
+        let lines = f.card.iter().find_map(|b| match b { Block::Lines(l) => Some(l), _ => None }).unwrap();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].sub.contains("Hôm qua") && lines[0].sub.contains("chậm hơn 15 giờ"), "sf: {}", lines[0].sub);
+        assert!(lines[1].sub.contains("Hôm nay") && lines[1].sub.contains("chậm hơn 7 giờ"), "lon: {}", lines[1].sub);
+        assert!(lines[2].sub.contains("Hôm nay") && lines[2].sub.contains("nhanh hơn 2 giờ"), "tok: {}", lines[2].sub);
+    }
+}

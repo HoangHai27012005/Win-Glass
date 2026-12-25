@@ -1,7 +1,7 @@
 {"rong":200.13,"cao":159,"phan":[
 {"lop":"mnu own","x":0,"y":0,"w":200.13,"h":159,"nen":"rgb(38, 38, 42)","bo":"16px"},
-{"lop":"button","x":6,"y":6,"w":188.13,"h":34,"chu":"Mở file cấu hình","co":14,"dam":600,"mau":"rgb(255, 255, 255)","bo":"10px"},
-{"lop":"m f-document","x":16,"y":15,"w":16,"h":16,"mau":"rgba(255, 255, 255, 0.7)"},
+{"lop":"button","x":6,"y":6,"w":188.13,"h":34,"chu":"Cài đặt Pilune","co":14,"dam":600,"mau":"rgb(255, 255, 255)","bo":"10px"},
+{"lop":"m f-settings","x":16,"y":15,"w":16,"h":16,"mau":"rgba(255, 255, 255, 0.7)"},
 {"lop":"button","x":6,"y":40,"w":188.13,"h":34,"chu":"Hiện taskbar Windows","co":14,"dam":600,"mau":"rgb(255, 255, 255)","bo":"10px"},
 {"lop":"m f-desktop","x":16,"y":49,"w":16,"h":16,"mau":"rgba(255, 255, 255, 0.7)"},
 {"lop":"button","x":6,"y":74,"w":188.13,"h":34,"chu":"Chạy cùng Windows","co":14,"dam":600,"mau":"rgb(255, 255, 255)","bo":"10px"},

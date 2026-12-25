@@ -1,0 +1,1256 @@
+//! Bảng chính bung ra từ viên pill và các trang con.
+
+use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WHITE};
+use pilune_core::data::{
+    Agent, AgentState, Media, MediaKey, Notice, Quota, QuotaKind, QuotaState, QuotaWindow,
+    ShelfItem, Timer, TimerKind, Todo, Tool,
+};
+use pilune_core::fmt;
+use pilune_core::msg::{Action, Page, Place};
+use pilune_ui::node::{
+    Align, Fill, Key, Kind, Len, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape,
+    space, stack, text,
+};
+
+use super::{Cx, coding, ellipsis, single_line, tool_badge, tool_logo};
+
+pub const PANEL_W: f32 = 438.0;
+pub const PANEL_RAD: f32 = 30.0;
+const HOME_HEADER_H: f32 = 74.0;
+const SUB_HEADER_H: f32 = 62.0;
+const TILE_H: f32 = 69.0;
+const SCREEN_MARGIN_H: f32 = 56.0;
+
+/// Dựng bảng chính rộng 438 px cho trang `page`.
+pub fn panel(cx: &Cx, page: Page) -> Node<Action> {
+    let max_h = max_panel_h(cx);
+    let content = match page {
+        Page::Home => page_home(cx, max_h),
+        Page::Agents => page_agents(cx, max_h),
+        Page::Quota => page_quota(cx, max_h),
+        Page::Timer => page_timer(cx, TimerKind::Timer, max_h),
+        Page::Focus => page_timer(cx, TimerKind::Focus, max_h),
+        Page::Todos => page_todos(cx, max_h),
+        Page::Notices => page_notices(cx, max_h),
+        Page::Project => coding::project(cx, max_h),
+        Page::Ports => coding::ports(cx, max_h),
+        Page::Sites => coding::sites(cx, max_h),
+        Page::Clips => coding::clips(cx, max_h),
+        Page::Code => coding::code(cx, max_h),
+        Page::Hooks => coding::hooks(cx, max_h),
+        Page::Shelf => page_shelf(cx, max_h),
+    };
+    wrap_panel(cx, page, content, max_h)
+}
+
+fn max_panel_h(cx: &Cx) -> f32 {
+    let logical_h = cx
+        .app
+        .monitors
+        .get(cx.monitor)
+        .map(|m| {
+            let scale = if m.scale > 0.0 && m.scale.is_finite() { m.scale } else { 1.0 };
+            (m.rect.h as f32 / scale).max(0.0)
+        })
+        .unwrap_or(1080.0);
+    (logical_h - SCREEN_MARGIN_H).clamp(160.0, logical_h.max(160.0))
+}
+
+fn page_slug(page: Page) -> &'static str {
+    match page {
+        Page::Home => "home",
+        Page::Agents => "agents",
+        Page::Quota => "quota",
+        Page::Timer => "timer",
+        Page::Focus => "focus",
+        Page::Todos => "todos",
+        Page::Notices => "notices",
+        Page::Project => "project",
+        Page::Ports => "ports",
+        Page::Sites => "sites",
+        Page::Clips => "clips",
+        Page::Code => "code",
+        Page::Hooks => "hooks",
+        Page::Shelf => "shelf",
+    }
+}
+
+fn wrap_panel(cx: &Cx, page: Page, content: Node<Action>, max_h: f32) -> Node<Action> {
+    let notch = cx.notch();
+    let theme = cx.theme();
+    let page_motion = if page == Page::Home {
+        Motion::PageBack
+    } else {
+        Motion::PageForward
+    };
+    let page_node = content
+        .w(Len::Px(PANEL_W))
+        .key(Key::at("panel-page", page_slug(page)), page_motion);
+
+    let mut layers = Vec::with_capacity(4);
+    let base = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Fill(1.0));
+    layers.push(if notch {
+        base.bg(BLACK)
+    } else {
+        base.fill(Fill::Down(vec![(0.0, theme.top), (210.0, BLACK)]))
+    });
+
+    if let Some(bg) = &theme.backdrop {
+        layers.push(
+            Node::new(Kind::Space)
+                .w(Len::Fill(1.0))
+                .h(Len::Fill(1.0))
+                .fill(Fill::Pic(bg.clone())),
+        );
+        let scrim = if notch {
+            Fill::Fade(vec![
+                (0.0, BLACK),
+                (0.24, BLACK.alpha(0.25)),
+                (0.55, BLACK.alpha(0.20)),
+                (1.0, BLACK.alpha(0.94)),
+            ])
+        } else {
+            Fill::Fade(vec![
+                (0.0, BLACK.alpha(0.62)),
+                (0.22, BLACK.alpha(0.18)),
+                (0.55, BLACK.alpha(0.20)),
+                (1.0, BLACK.alpha(0.94)),
+            ])
+        };
+        layers.push(
+            Node::new(Kind::Space)
+                .w(Len::Fill(1.0))
+                .h(Len::Fill(1.0))
+                .fill(scrim),
+        );
+    }
+    layers.push(page_node);
+
+    let rounded = stack(layers).w(Len::Px(PANEL_W)).max_h(max_h).radius(PANEL_RAD);
+
+    if notch {
+        // Nền đen vuông 30 px mép trên để giữ hai góc trên vuông, hai góc dưới bo 30 px.
+        let top_cap = Node::new(Kind::Space)
+            .w(Len::Fill(1.0))
+            .h(Len::Px(PANEL_RAD))
+            .bg(BLACK);
+        stack([top_cap, rounded])
+            .w(Len::Px(PANEL_W))
+            .max_h(max_h)
+            .key(Key::of("panel"), Motion::Slide)
+    } else {
+        rounded.key(Key::of("panel"), Motion::Slide)
+    }
+}
+
+/// Tách từng chữ số có `TextStyle` riêng thành nút có khoá `Motion::Roll`.
+fn digits_styled(prefix: &str, s: &str, style: TextStyle, color: Color) -> Node<Action> {
+    let chars: Vec<char> = s.chars().collect();
+    let len = chars.len();
+    let nodes: Vec<Node<Action>> = chars
+        .into_iter()
+        .enumerate()
+        .map(|(i, ch)| {
+            let n = Node::new(Kind::Text(ch.to_string(), style)).color(color);
+            if ch.is_ascii_digit() {
+                // Đánh chỉ số từ phải sang trái để hàng đơn vị giữ khoá khi số tăng/giảm chữ số.
+                n.key(Key::at(prefix, len - 1 - i), Motion::Roll)
+            } else {
+                n
+            }
+        })
+        .collect();
+    row(nodes).gap(0.0)
+}
+
+fn fmt_mmss(secs: u32) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+// ---- Trang chủ ----
+
+fn page_home(cx: &Cx, max_h: f32) -> Node<Action> {
+    let header = home_header(cx);
+    let mut body_items = Vec::new();
+    if let Some(media) = &cx.app.media {
+        body_items.push(home_media(cx, media));
+    }
+    body_items.push(home_grid(cx));
+
+    let body = col(body_items)
+        .pad(18.0, 0.0, 18.0, 14.0)
+        .max_h((max_h - HOME_HEADER_H).max(0.0))
+        .scroll()
+        .key(Key::at("panel-scroll", "home"), Motion::Slide);
+
+    col([header, body]).w(Len::Px(PANEL_W))
+}
+
+fn home_header(cx: &Cx) -> Node<Action> {
+    let c = &cx.app.clock;
+    let base_greet = fmt::greeting(c.hour);
+    let trimmed_name = single_line(cx.app.name.trim());
+    let greet = if trimmed_name.is_empty() {
+        base_greet.to_string()
+    } else {
+        format!("{base_greet}, {trimmed_name}")
+    };
+
+    let greet_style = TextStyle {
+        size: 20.0,
+        weight: 650,
+        spacing: -0.24,
+        line: 1.2,
+        lines: 1,
+    };
+    let left = col([
+        Node::new(Kind::Text(greet, greet_style)).color(WHITE),
+        ellipsis(fmt::date(c), 14.0, 500).color(MUTED),
+    ])
+    .gap(2.0)
+    .grow();
+
+    let clock_style = TextStyle {
+        size: 27.0,
+        weight: 700,
+        spacing: -0.27,
+        line: 1.25,
+        lines: 1,
+    };
+    let clock = digits_styled(
+        "home-clock",
+        &format!("{:02}:{:02}", c.hour, c.minute),
+        clock_style,
+        WHITE,
+    );
+
+    row([left, clock])
+        .w(Len::Px(PANEL_W))
+        .h(Len::Px(HOME_HEADER_H))
+        .pad(20.0, 0.0, 20.0, 0.0)
+        .gap(10.0)
+}
+
+fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
+    let cover = match &media.cover {
+        Some(p) => pic(p, 65.0, 65.0).radius(14.0),
+        None => Node::new(Kind::Space).size(65.0, 65.0).bg(TILE).radius(14.0),
+    };
+
+    let mut info_kids = vec![
+        ellipsis(&media.title, 16.0, 600).color(WHITE),
+        ellipsis(&media.artist, 14.0, 500).color(MUTED),
+    ];
+
+    if media.length > 0 {
+        let elapsed = if media.playing {
+            media.position.saturating_add(cx.app.now.saturating_sub(media.at))
+        } else {
+            media.position
+        }
+        .min(media.length);
+        let frac = (elapsed as f32 / media.length as f32).clamp(0.0, 1.0);
+        let seek_bar = shape(
+            Shape::Bar {
+                value: frac,
+                color: WHITE,
+                track: WHITE.alpha(0.28),
+            },
+            Len::Fill(1.0),
+            Len::Px(5.0),
+        )
+        .key(Key::of("home-media-seek"), Motion::Value);
+
+        let seek = row([
+            text(fmt_mmss((elapsed / 1_000) as u32), 13.0, 500).color(MUTED),
+            seek_bar,
+            text(fmt_mmss((media.length / 1_000) as u32), 13.0, 500).color(MUTED),
+        ])
+        .w(Len::Px(174.0))
+        .gap(8.0)
+        .pad(0.0, 7.0, 0.0, 0.0);
+        info_kids.push(seek);
+    }
+
+    let info = col(info_kids).w(Len::Px(174.0)).gap(0.0);
+
+    let prev = media_ctl_btn("f-rewind", "Bài trước", MediaKey::Prev, media.can_prev);
+    let toggle = media_ctl_btn(
+        if media.playing { "f-pause" } else { "f-play" },
+        if media.playing { "Tạm dừng" } else { "Phát" },
+        MediaKey::Toggle,
+        true,
+    );
+    let next = media_ctl_btn("f-fast-forward", "Bài sau", MediaKey::Next, media.can_next);
+    let controls = row([prev, toggle, next]).gap(7.0);
+
+    let left_group = row([cover, info]).gap(14.0);
+    // `.now` cao 65 px + margin-bottom 16 px = 81 px.
+    row([left_group, space(), controls])
+        .h(Len::Px(81.0))
+        .gap(0.0)
+        .pad(0.0, 0.0, 0.0, 16.0)
+}
+
+fn media_ctl_btn(
+    ic: &'static str,
+    label: &'static str,
+    key: MediaKey,
+    enabled: bool,
+) -> Node<Action> {
+    let base = row([icon(ic, 25.0).color(WHITE)])
+        .size(36.0, 36.0)
+        .radius(10.0)
+        .center();
+    if enabled {
+        base.hover(WHITE.alpha(0.12)).button(label, Action::Media(key))
+    } else {
+        base.opacity(0.4)
+    }
+}
+
+fn home_grid(cx: &Cx) -> Node<Action> {
+    let mut rows = Vec::new();
+
+    if let Some(agents) = &cx.app.agents {
+        rows.push(tile_agents(agents));
+    } else if !cx.app.coding.hooks.is_empty() {
+        rows.push(coding::tile_agent_setup());
+    }
+
+    let has_project = cx.app.coding.project.is_some();
+    let has_ports = coding::has_ports(cx);
+    let has_clips = coding::has_clips(cx);
+    let has_code = coding::has_code(cx);
+    let has_sites = !cx.app.coding.sites.is_empty();
+    let has_shelf = !cx.app.shelf.is_empty();
+    let has_coding = has_project || has_ports || has_clips || has_code || has_sites || has_shelf;
+
+    if !has_coding {
+        // Giữ nguyên bố cục Đợt 1 khi chưa có dự án và các nguồn mới.
+        if !cx.app.quotas.is_empty() {
+            rows.push(tile_quota(cx, true));
+        }
+        if let Some(timer) = &cx.app.saved.timer {
+            rows.push(tile_running_timer(cx, timer));
+        } else {
+            rows.push(row([tile_timer_idle().grow(), tile_focus_idle().grow()]).gap(10.0));
+        }
+        rows.push(row([tile_todos(cx).grow(), tile_notices(cx).grow()]).gap(10.0));
+        return col(rows).gap(10.0);
+    }
+
+    let mut pending: Option<Node<Action>> = None;
+    let push_half = |rows: &mut Vec<Node<Action>>, pending: &mut Option<Node<Action>>, tile: Node<Action>| {
+        if let Some(left) = pending.take() {
+            rows.push(row([left.grow(), tile.grow()]).gap(10.0));
+        } else {
+            *pending = Some(tile);
+        }
+    };
+
+    if let Some(project) = &cx.app.coding.project {
+        push_half(&mut rows, &mut pending, coding::tile_project(project));
+    }
+    if !cx.app.quotas.is_empty() {
+        if pending.is_none() && cx.app.saved.timer.is_some() {
+            rows.push(tile_quota(cx, true));
+        } else {
+            push_half(&mut rows, &mut pending, tile_quota(cx, false));
+        }
+    }
+    if let Some(timer) = &cx.app.saved.timer {
+        if let Some(left) = pending.take() {
+            rows.push(left);
+        }
+        rows.push(tile_running_timer(cx, timer));
+    } else {
+        push_half(&mut rows, &mut pending, tile_timer_idle());
+        push_half(&mut rows, &mut pending, tile_focus_idle());
+    }
+    push_half(&mut rows, &mut pending, tile_todos(cx));
+    push_half(&mut rows, &mut pending, tile_notices(cx));
+    if has_ports {
+        push_half(&mut rows, &mut pending, coding::tile_ports(cx));
+    }
+    if has_clips {
+        push_half(&mut rows, &mut pending, coding::tile_clips(cx));
+    }
+    if has_shelf {
+        push_half(&mut rows, &mut pending, tile_shelf(cx));
+    }
+    if has_code {
+        push_half(&mut rows, &mut pending, coding::tile_code(cx));
+    }
+    if has_sites {
+        push_half(&mut rows, &mut pending, coding::tile_sites(cx));
+    }
+    if let Some(last) = pending {
+        rows.push(last);
+    }
+
+    col(rows).gap(10.0)
+}
+
+pub(super) fn tile_frame(
+    ic: &'static str,
+    title: &'static str,
+    right: Option<String>,
+    val: Node<Action>,
+    label: &'static str,
+    action: Action,
+) -> Node<Action> {
+    let mut lb_kids = vec![
+        icon(ic, 15.0).color(MUTED),
+        ellipsis(title, 14.0, 600).color(MUTED),
+    ];
+    if let Some(r) = right {
+        lb_kids.push(space());
+        lb_kids.push(ellipsis(r, 14.0, 500).color(MUTED));
+    }
+    let lb = row(lb_kids).gap(7.0).h(Len::Px(17.5));
+    col([lb, val])
+        .h(Len::Px(TILE_H))
+        .pad(14.0, 11.0, 14.0, 0.0)
+        .gap(8.0)
+        .bg(TILE)
+        .hover(WHITE.alpha(0.13))
+        .radius(17.0)
+        .button(label, action)
+}
+
+fn tile_agents(agents: &[Agent]) -> Node<Action> {
+    let waiting = agents
+        .iter()
+        .filter(|a| matches!(a.state, AgentState::WaitingCommand | AgentState::WaitingInput))
+        .count();
+    let running = agents.iter().filter(|a| a.state == AgentState::Running).count();
+
+    let right = if waiting > 0 {
+        Some(format!("{waiting} chờ duyệt"))
+    } else if running > 0 {
+        Some(format!("{running} đang chạy"))
+    } else if !agents.is_empty() {
+        Some(format!("{} vừa xong", agents.len()))
+    } else {
+        None
+    };
+
+    let top = agents
+        .iter()
+        .find(|a| matches!(a.state, AgentState::WaitingCommand | AgentState::WaitingInput))
+        .or_else(|| agents.iter().find(|a| a.state == AgentState::Running))
+        .or_else(|| agents.first());
+
+    let val = match top {
+        Some(a) => {
+            let mut kids = vec![
+                tool_logo(a.tool, 16.0),
+                ellipsis(&a.title, 16.0, 600).color(WHITE).grow(),
+            ];
+            if !a.project.is_empty() {
+                kids.push(ellipsis(&a.project, 14.0, 500).color(MUTED).max_w(140.0));
+            }
+            row(kids).gap(7.0).h(Len::Px(20.0))
+        }
+        None => row([ellipsis("Chưa có agent nào", 16.0, 500).color(MUTED)]).h(Len::Px(20.0)),
+    };
+
+    tile_frame("f-bot", "Agent", right, val, "Agent", Action::Open(Place::Panel(Page::Agents)))
+}
+
+fn pick_hot_quota(quotas: &[Quota]) -> Option<(&Quota, &QuotaWindow)> {
+    quotas
+        .iter()
+        .filter(|q| q.state != QuotaState::NotSignedIn)
+        .flat_map(|q| q.windows.iter().map(move |w| (q, w)))
+        .max_by_key(|(_, w)| w.used)
+}
+
+fn tool_name(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Claude => "Claude",
+        Tool::Codex => "Codex",
+        Tool::Antigravity => "Antigravity",
+        Tool::OpenCode => "OpenCode",
+        Tool::Other => "AI",
+    }
+}
+
+fn window_name(kind: &QuotaKind) -> &str {
+    match kind {
+        QuotaKind::FiveHours => "5 giờ",
+        QuotaKind::Week => "Tuần",
+        QuotaKind::ClaudeGptFiveHours => "Claude và GPT 5 giờ",
+        QuotaKind::ClaudeGptWeek => "Claude và GPT tuần",
+        QuotaKind::Other(s) => s.as_str(),
+    }
+}
+
+fn short_window_name(kind: &QuotaKind) -> &str {
+    match kind {
+        QuotaKind::FiveHours | QuotaKind::ClaudeGptFiveHours => "5 giờ",
+        QuotaKind::Week | QuotaKind::ClaudeGptWeek => "Tuần",
+        QuotaKind::Other(s) => s.as_str(),
+    }
+}
+
+fn tile_quota(cx: &Cx, wide: bool) -> Node<Action> {
+    let (right, val) = if let Some((q, w)) = pick_hot_quota(&cx.app.quotas) {
+        let right = if wide {
+            Some(format!("{}, {}", tool_name(q.tool), window_name(&w.kind)))
+        } else {
+            Some(short_window_name(&w.kind).into())
+        };
+        let mut kids = vec![
+            tool_logo(q.tool, 16.0),
+            ellipsis(format!("Đã dùng {}%", w.used.min(100)), 16.0, 600)
+                .color(WHITE)
+                .grow(),
+        ];
+        if wide
+            && let Some(at) = w.resets_at
+        {
+            kids.push(
+                text(format!("làm mới lúc {}", fmt::reset(&cx.app.clock, at)), 14.0, 500)
+                    .color(MUTED),
+            );
+        }
+        (right, row(kids).gap(7.0).h(Len::Px(20.0)))
+    } else {
+        let first = &cx.app.quotas[0];
+        let msg = match first.state {
+            QuotaState::NotSignedIn => "Chưa đăng nhập",
+            _ => "Không đọc được",
+        };
+        (
+            wide.then(|| tool_name(first.tool).into()),
+            row([ellipsis(msg, 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0)),
+        )
+    };
+
+    tile_frame(
+        "f-data-usage",
+        "Hạn mức AI",
+        right,
+        val,
+        "Hạn mức AI",
+        Action::Open(Place::Panel(Page::Quota)),
+    )
+}
+
+fn tile_timer_idle() -> Node<Action> {
+    let val = row([ellipsis("Đặt một hẹn giờ", 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
+    tile_frame("f-timer", "Hẹn giờ", None, val, "Hẹn giờ", Action::Open(Place::Panel(Page::Timer)))
+}
+
+fn tile_focus_idle() -> Node<Action> {
+    let val = row([ellipsis("Bắt đầu một phiên", 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
+    tile_frame(
+        "f-weather-moon",
+        "Tập trung",
+        None,
+        val,
+        "Tập trung",
+        Action::Open(Place::Panel(Page::Focus)),
+    )
+}
+
+fn tile_running_timer(cx: &Cx, timer: &Timer) -> Node<Action> {
+    let (ic, title, page) = match timer.kind {
+        TimerKind::Timer => ("f-timer", "Hẹn giờ", Page::Timer),
+        TimerKind::Focus => ("f-weather-moon", "Tập trung", Page::Focus),
+    };
+    let left = timer.ends_at.saturating_sub(cx.app.unix()).max(0) as u32;
+    let val = digits_styled("home-timer", &fmt_mmss(left), TextStyle::new(16.0, 600), WHITE)
+        .h(Len::Px(20.0));
+
+    let base = tile_frame(ic, title, None, val, title, Action::Open(Place::Panel(page)))
+        .w(Len::Fill(1.0));
+
+    // Nút "Dừng" đặt lớp trên góc phải với vùng bấm cao 28 px, chữ vẫn khớp y = 324 của `.lb .r`.
+    // Dùng ô Space hai bên thay `pad` để tránh lỗi mất 1 ULP khi `Row` một con chữ `Fit` có `pad`.
+    let stop_btn = row([
+        Node::new(Kind::Space).size(8.0, 1.0),
+        text("Dừng", 14.0, 500).color(MUTED),
+        Node::new(Kind::Space).size(14.0, 1.0),
+    ])
+    .h(Len::Px(28.0))
+    .center()
+    .radius(9.0)
+    .hover(WHITE.alpha(0.10))
+    .button("Dừng", Action::StopTimer);
+    let stop_overlay = row([stop_btn])
+        .w(Len::Fill(1.0))
+        .h(Len::Px(TILE_H))
+        .justify(Align::End)
+        .align(Align::Start)
+        .pad(0.0, 5.75, 0.0, 0.0);
+
+    stack([base, stop_overlay]).h(Len::Px(TILE_H))
+}
+
+fn tile_todos(cx: &Cx) -> Node<Action> {
+    let open: Vec<_> = cx.app.saved.todos.iter().filter(|t| !t.done).collect();
+    let right = if open.is_empty() {
+        None
+    } else {
+        Some(format!("{} việc", open.len()))
+    };
+    let val = match open.first() {
+        Some(t) => row([ellipsis(&t.text, 16.0, 600).color(WHITE).grow()]).h(Len::Px(20.0)),
+        None => row([ellipsis("Chưa có việc nào", 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0)),
+    };
+    tile_frame(
+        "f-checkmark-circle",
+        "Việc cần làm",
+        right,
+        val,
+        "Việc cần làm",
+        Action::Open(Place::Panel(Page::Todos)),
+    )
+}
+
+fn tile_notices(cx: &Cx) -> Node<Action> {
+    let right = if cx.app.notices.is_empty() {
+        None
+    } else {
+        Some(format!("{} mới", cx.app.notices.len()))
+    };
+    let val = match cx.app.notices.first() {
+        Some(n) => {
+            let lead = if n.title.is_empty() { &n.app } else { &n.title };
+            let body = single_line(&n.body);
+            let line = if body.is_empty() {
+                single_line(lead)
+            } else {
+                format!("{}: {body}", single_line(lead))
+            };
+            row([ellipsis(line, 16.0, 600).color(WHITE).grow()]).h(Len::Px(20.0))
+        }
+        None => {
+            row([ellipsis("Không có thông báo", 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0))
+        }
+    };
+    tile_frame(
+        "f-alert",
+        "Thông báo",
+        right,
+        val,
+        "Thông báo",
+        Action::Open(Place::Panel(Page::Notices)),
+    )
+}
+
+// ---- Phần dùng chung cho trang con ----
+
+pub(super) fn sub_header_with(title: &'static str, right: Option<Node<Action>>) -> Node<Action> {
+    let back = row([icon("f-chevron-left", 16.0).color(WHITE)])
+        .size(28.0, 28.0)
+        .bg(WHITE.alpha(0.12))
+        .hover(WHITE.alpha(0.18))
+        .radius(14.0)
+        .center()
+        .button("Quay lại", Action::Back);
+
+    let mut kids = vec![back, ellipsis(title, 16.0, 600).color(WHITE)];
+    if let Some(r) = right {
+        kids.push(space());
+        kids.push(r);
+    }
+    row(kids)
+        .w(Len::Px(PANEL_W))
+        .h(Len::Px(SUB_HEADER_H))
+        .pad(18.0, 0.0, 18.0, 0.0)
+        .gap(10.0)
+}
+
+pub(super) fn sub_header(title: &'static str, right: Option<String>) -> Node<Action> {
+    sub_header_with(title, right.map(|r| text(r, 14.0, 500).color(MUTED)))
+}
+
+pub(super) fn sub_page(
+    slug: &'static str,
+    header: Node<Action>,
+    items: Vec<Node<Action>>,
+    top_pad: f32,
+    max_h: f32,
+) -> Node<Action> {
+    let body = col(items)
+        .pad(18.0, top_pad, 18.0, 18.0)
+        .max_h((max_h - SUB_HEADER_H).max(0.0))
+        .scroll()
+        .key(Key::at("panel-scroll", slug), Motion::Slide);
+    col([header, body]).w(Len::Px(PANEL_W))
+}
+
+pub(super) fn empty_state(msg: &'static str) -> Node<Action> {
+    row([text(msg, 14.0, 500).color(MUTED)])
+        .center()
+        .pad(0.0, 20.0, 0.0, 20.0)
+}
+
+pub(super) fn short_ago(from: i64, now: i64) -> String {
+    fmt::ago(from, now).trim_end_matches(" trước").to_string()
+}
+
+// ---- Trang Agent ----
+
+fn page_agents(cx: &Cx, max_h: f32) -> Node<Action> {
+    let header = if !cx.app.coding.hooks.is_empty() {
+        let gear = row([icon("f-settings", 16.0).color(WHITE)])
+            .size(28.0, 28.0)
+            .bg(WHITE.alpha(0.12))
+            .hover(WHITE.alpha(0.18))
+            .radius(14.0)
+            .center()
+            .button("Cài đặt báo trạng thái agent", Action::Open(Place::Panel(Page::Hooks)));
+        sub_header_with("Agent", Some(gear))
+    } else {
+        sub_header("Agent", Some("từ T3 Code".into()))
+    };
+    let list = cx.app.agents.as_deref().unwrap_or(&[]);
+
+    if list.is_empty() {
+        return sub_page("agents", header, vec![empty_state("Chưa có agent nào")], 2.0, max_h);
+    }
+
+    let waiting: Vec<&Agent> = list
+        .iter()
+        .filter(|a| matches!(a.state, AgentState::WaitingCommand | AgentState::WaitingInput))
+        .collect();
+    let running: Vec<&Agent> = list
+        .iter()
+        .filter(|a| a.state == AgentState::Running)
+        .collect();
+    let done: Vec<&Agent> = list
+        .iter()
+        .filter(|a| matches!(a.state, AgentState::Done | AgentState::Failed))
+        .collect();
+
+    let now = cx.app.unix();
+    let mut items: Vec<Node<Action>> = Vec::new();
+
+    for (i, a) in waiting.iter().enumerate() {
+        if i > 0 {
+            items.push(Node::new(Kind::Space).size(1.0, 12.0));
+        }
+        items.push(agent_waiting_block(cx, a));
+    }
+
+    if !running.is_empty() {
+        if !items.is_empty() {
+            items.push(Node::new(Kind::Space).size(1.0, 16.0));
+        }
+        items.push(text("Đang chạy", 13.0, 600).color(MUTED));
+        items.push(Node::new(Kind::Space).size(1.0, 7.0));
+        for a in running {
+            items.push(agent_list_row(a, short_ago(a.since, now)));
+        }
+    }
+
+    if !done.is_empty() {
+        if !items.is_empty() {
+            items.push(Node::new(Kind::Space).size(1.0, 16.0));
+        }
+        items.push(text("Vừa xong", 13.0, 600).color(MUTED));
+        items.push(Node::new(Kind::Space).size(1.0, 7.0));
+        for a in done {
+            items.push(agent_list_row(a, fmt::ago(a.since, now)));
+        }
+    }
+
+    sub_page("agents", header, items, 2.0, max_h)
+}
+
+fn agent_waiting_block(cx: &Cx, a: &Agent) -> Node<Action> {
+    let reason = match a.state {
+        AgentState::WaitingInput => "đang hỏi bạn",
+        _ => "chờ bạn duyệt một lệnh",
+    };
+    let sub = if a.project.is_empty() {
+        reason.to_string()
+    } else {
+        format!("{}, {reason}", single_line(&a.project))
+    };
+
+    let info = col([
+        ellipsis(&a.title, 16.0, 600).color(WHITE),
+        ellipsis(sub, 13.0, 500).color(MUTED),
+    ])
+    .gap(0.0)
+    .grow();
+
+    let hero = row([tool_badge(a.tool, true), info])
+        .gap(11.0)
+        .pad(0.0, 0.0, 0.0, 8.0)
+        .button(&a.title, Action::AgentClick(a.id.clone()));
+
+    // Phiên báo qua hook thì không có chỗ để mở.
+    if !cx.app.config.t3code.enabled {
+        return col([hero]).key(Key::at("agent", &a.id), Motion::Slide);
+    }
+    let cta = row([text("Mở trong T3 Code", 14.0, 600).color(BLACK)])
+        .h(Len::Px(36.0))
+        .bg(cx.theme().accent)
+        .hover(cx.theme().accent_light)
+        .radius(12.0)
+        .center()
+        .button("Mở trong T3 Code", Action::AgentClick(a.id.clone()));
+
+    col([hero, Node::new(Kind::Space).size(1.0, 8.0), cta])
+        .key(Key::at("agent", &a.id), Motion::Slide)
+}
+
+fn agent_list_row(a: &Agent, time_str: String) -> Node<Action> {
+    let (sub_text, sub_col) = if a.state == AgentState::Failed {
+        let s = if a.project.is_empty() {
+            "Bị lỗi".to_string()
+        } else {
+            format!("{}, bị lỗi", single_line(&a.project))
+        };
+        (s, BAD)
+    } else {
+        (single_line(&a.project), MUTED)
+    };
+
+    let info = col([
+        ellipsis(&a.title, 14.0, 600).color(WHITE),
+        ellipsis(sub_text, 13.0, 500).color(sub_col),
+    ])
+    .gap(0.0)
+    .grow();
+
+    row([
+        tool_badge(a.tool, false),
+        info,
+        ellipsis(time_str, 13.0, 500).color(MUTED).max_w(110.0),
+    ])
+    .gap(11.0)
+    .pad(0.0, 8.0, 0.0, 8.0)
+    .radius(12.0)
+    .hover(WHITE.alpha(0.08))
+    .key(Key::at("agent", &a.id), Motion::Slide)
+    .button(&a.title, Action::AgentClick(a.id.clone()))
+}
+
+// ---- Trang Hạn mức AI ----
+
+fn page_quota(cx: &Cx, max_h: f32) -> Node<Action> {
+    let header = sub_header("Hạn mức AI", None);
+    let items = super::quotas(cx);
+    sub_page("quota", header, items, 2.0, max_h)
+}
+
+// ---- Trang Hẹn giờ và Tập trung ----
+
+fn parse_minutes(raw: &str) -> u32 {
+    raw.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|m| (1..=600).contains(m))
+        .unwrap_or(0)
+}
+
+fn make_timer_minutes(s: String) -> Action {
+    Action::StartTimer(TimerKind::Timer, parse_minutes(&s))
+}
+
+fn make_focus_minutes(s: String) -> Action {
+    Action::StartTimer(TimerKind::Focus, parse_minutes(&s))
+}
+
+fn input_bar(ic: &'static str, hint: &'static str, make: fn(String) -> Action) -> Node<Action> {
+    let field = Node::new(Kind::Input {
+        hint: hint.into(),
+        style: TextStyle::new(14.0, 500),
+        make,
+        live: None,
+        secret: false,
+    })
+    .color(MUTED)
+    .grow()
+    .h(Len::Px(44.0))
+    .align(Align::Center);
+
+    row([icon(ic, 16.0).color(MUTED), field])
+        .h(Len::Px(44.0))
+        .pad(14.0, 0.0, 14.0, 0.0)
+        .gap(10.0)
+        .bg(TILE)
+        .radius(14.0)
+}
+
+fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
+    let make_input: fn(String) -> Action = match kind {
+        TimerKind::Timer => make_timer_minutes,
+        TimerKind::Focus => make_focus_minutes,
+    };
+    let (slug, title, ic, presets, footer) = match kind {
+        TimerKind::Timer => ("timer", "Hẹn giờ", "f-timer", [5u32, 10, 25], None),
+        TimerKind::Focus => (
+            "focus",
+            "Tập trung",
+            "f-weather-moon",
+            [25u32, 45, 60],
+            Some("Trong phiên, pill chỉ báo mã đăng nhập, hết giờ và agent chờ duyệt"),
+        ),
+    };
+
+    let header = sub_header(title, None);
+
+    if let Some(timer) = cx.app.saved.timer.as_ref().filter(|t| t.kind == kind) {
+        let left = timer.ends_at.saturating_sub(cx.app.unix()).max(0) as u32;
+        let frac = if timer.total > 0 {
+            (left as f32 / timer.total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let ring = shape(
+            Shape::Ring {
+                radius: 68.0,
+                width: 9.0,
+                value: frac,
+                color: cx.theme().accent,
+                track: WHITE.alpha(0.14),
+            },
+            Len::Px(148.0),
+            Len::Px(148.0),
+        )
+        .key(Key::of("timer-ring"), Motion::Value);
+
+        let big_style = TextStyle {
+            size: 27.0,
+            weight: 700,
+            spacing: -0.27,
+            line: 1.25,
+            lines: 1,
+        };
+        let center_text = col([
+            digits_styled("timer-big", &fmt_mmss(left), big_style, WHITE),
+            text(format!("xong lúc {}", fmt::reset(&cx.app.clock, timer.ends_at)), 13.0, 500)
+                .color(MUTED),
+        ])
+        .gap(2.0)
+        .align(Align::Center);
+
+        let dial = row([stack([ring, center_text]).size(148.0, 148.0).center()])
+            .justify(Align::Center);
+
+        let stop = row([text("Dừng", 14.0, 600).color(WHITE)])
+            .h(Len::Px(36.0))
+            .bg(WHITE.alpha(0.12))
+            .hover(WHITE.alpha(0.18))
+            .radius(12.0)
+            .center()
+            .button("Dừng", Action::StopTimer);
+
+        return sub_page(
+            slug,
+            header,
+            vec![dial, Node::new(Kind::Space).size(1.0, 16.0), stop],
+            6.0,
+            max_h,
+        );
+    }
+
+    let preset_btns: Vec<Node<Action>> = presets
+        .into_iter()
+        .map(|m| {
+            col([
+                text(m.to_string(), 20.0, 650).color(WHITE),
+                text("phút", 13.0, 600).color(MUTED),
+            ])
+            .gap(0.0)
+            .center()
+            .h(Len::Px(TILE_H))
+            .grow()
+            .bg(TILE)
+            .hover(WHITE.alpha(0.14))
+            .radius(17.0)
+            .button(format!("{m} phút"), Action::StartTimer(kind, m))
+        })
+        .collect();
+
+    let mut items = vec![
+        row(preset_btns).gap(10.0),
+        Node::new(Kind::Space).size(1.0, 10.0),
+        input_bar(ic, "Số phút khác", make_input),
+    ];
+
+    if let Some(note) = footer {
+        let mut st = TextStyle::new(13.0, 500);
+        st.lines = 2;
+        // Chừa 12,75 px (khớp làm tròn `offsetHeight = 234` của `bang-tap` thay vì 234,25 -> 235).
+        items.push(Node::new(Kind::Space).size(1.0, 12.75));
+        items.push(Node::new(Kind::Text(note.into(), st)).color(MUTED));
+    }
+
+    sub_page(slug, header, items, 2.0, max_h)
+}
+
+// ---- Trang Việc cần làm ----
+
+fn page_todos(cx: &Cx, max_h: f32) -> Node<Action> {
+    let open = cx.app.saved.todos.iter().filter(|t| !t.done).count();
+    let right = if open > 0 { Some(format!("{open} việc")) } else { None };
+    let header = sub_header("Việc cần làm", right);
+
+    let mut items: Vec<Node<Action>> = if cx.app.saved.todos.is_empty() {
+        vec![empty_state("Chưa có việc nào")]
+    } else {
+        cx.app
+            .saved
+            .todos
+            .iter()
+            .map(|t| todo_row(cx, t))
+            .collect()
+    };
+
+    items.push(Node::new(Kind::Space).size(1.0, 10.0));
+    items.push(input_bar("f-add", "Thêm việc", Action::TodoAdd));
+
+    sub_page("todos", header, items, 2.0, max_h)
+}
+
+fn todo_row(cx: &Cx, todo: &Todo) -> Node<Action> {
+    let check = if todo.done {
+        row([icon("f-checkmark", 13.0).color(BLACK)])
+            .size(20.0, 20.0)
+            .bg(cx.theme().accent)
+            .radius(10.0)
+            .center()
+    } else {
+        shape(
+            Shape::Ring {
+                radius: 9.0,
+                width: 2.0,
+                value: 0.0,
+                color: WHITE.alpha(0.45),
+                track: WHITE.alpha(0.45),
+            },
+            Len::Px(20.0),
+            Len::Px(20.0),
+        )
+    };
+
+    let label = if todo.done {
+        let strike = Node::new(Kind::Space)
+            .w(Len::Fill(1.0))
+            .h(Len::Px(1.0))
+            .bg(MUTED);
+        let txt = ellipsis(&todo.text, 14.0, 500).color(MUTED);
+        row([stack([txt, strike]).align(Align::Center)]).grow()
+    } else {
+        ellipsis(&todo.text, 14.0, 600).color(WHITE).grow()
+    };
+
+    let toggle = row([check, label])
+        .h(Len::Px(44.0))
+        .gap(12.0)
+        .grow()
+        .button(&todo.text, Action::TodoToggle(todo.id));
+
+    let del = row([icon("f-dismiss", 14.0).color(MUTED)])
+        .size(28.0, 28.0)
+        .radius(8.0)
+        .hover(WHITE.alpha(0.14))
+        .center()
+        .button("Xoá việc", Action::TodoRemove(todo.id));
+
+    row([toggle, del])
+        .h(Len::Px(44.0))
+        .pad(12.0, 0.0, 8.0, 0.0)
+        .gap(4.0)
+        .radius(14.0)
+        .hover(TILE)
+        .key(Key::at("todo", todo.id), Motion::Slide)
+}
+
+// ---- Trang Thông báo ----
+
+fn page_notices(cx: &Cx, max_h: f32) -> Node<Action> {
+    let right = if cx.app.notices.is_empty() {
+        None
+    } else {
+        Some(format!("{} mới", cx.app.notices.len()))
+    };
+    let header = sub_header("Thông báo", right);
+
+    if cx.app.notices.is_empty() {
+        return sub_page("notices", header, vec![empty_state("Không có thông báo")], 2.0, max_h);
+    }
+
+    let now = cx.app.unix();
+    let items: Vec<Node<Action>> = cx
+        .app
+        .notices
+        .iter()
+        .map(|n| notice_row(n, now))
+        .collect();
+
+    sub_page("notices", header, items, 2.0, max_h)
+}
+
+fn notice_row(n: &Notice, now: i64) -> Node<Action> {
+    let inner_pic = match &n.icon {
+        Some(p) => pic(p, 25.0, 25.0),
+        None => Node::new(Kind::Space).size(25.0, 25.0),
+    };
+    let icon_box = row([inner_pic])
+        .size(38.0, 38.0)
+        .bg(WHITE.alpha(0.12))
+        .radius(11.0)
+        .center();
+
+    let title = if n.title.is_empty() { &n.app } else { &n.title };
+    let mut info_kids = vec![ellipsis(title, 14.0, 600).color(WHITE)];
+    if !n.body.trim().is_empty() {
+        info_kids.push(ellipsis(&n.body, 13.0, 500).color(MUTED));
+    }
+    let info = col(info_kids).gap(0.0).grow();
+
+    row([
+        icon_box,
+        info,
+        ellipsis(short_ago(n.at, now), 13.0, 500).color(MUTED).max_w(110.0),
+    ])
+    .gap(11.0)
+    .pad(0.0, 8.0, 0.0, 8.0)
+    .radius(12.0)
+    .hover(WHITE.alpha(0.08))
+    .key(Key::at("notice", n.id), Motion::Slide)
+    .button(title, Action::NoticeClick(n.id))
+}
+
+// ---- Ô và trang Kệ file ----
+
+fn tile_shelf(cx: &Cx) -> Node<Action> {
+    let items = &cx.app.shelf;
+    let right = (!items.is_empty()).then(|| format!("{} file", items.len()));
+    let val = match items.first() {
+        Some(f) => row([ellipsis(&f.name, 16.0, 600).color(WHITE).grow()]).h(Len::Px(20.0)),
+        None => row([ellipsis("Chưa có file nào", 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0)),
+    };
+    tile_frame(
+        "f-folder",
+        "Kệ file",
+        right,
+        val,
+        "Kệ file",
+        Action::Open(Place::Panel(Page::Shelf)),
+    )
+}
+
+fn page_shelf(cx: &Cx, max_h: f32) -> Node<Action> {
+    let list = &cx.app.shelf;
+    let clear = (!list.is_empty()).then(|| {
+        row([
+            Node::new(Kind::Space).size(4.0, 1.0),
+            text("Bỏ hết", 14.0, 500).color(MUTED),
+            Node::new(Kind::Space).size(4.0, 1.0),
+        ])
+        .h(Len::Px(28.0))
+        .center()
+        .radius(9.0)
+        .hover(WHITE.alpha(0.10))
+        .button("Bỏ hết", Action::ShelfClear)
+    });
+    let header = sub_header_with("Kệ file", clear);
+
+    if list.is_empty() {
+        return sub_page(
+            "shelf",
+            header,
+            vec![empty_state("Kéo file thả vào pill để cất tạm ở đây")],
+            2.0,
+            max_h,
+        );
+    }
+
+    let mut items: Vec<Node<Action>> = list.iter().map(shelf_row).collect();
+    items.push(Node::new(Kind::Space).size(1.0, 12.0));
+    let foot_style = TextStyle { size: 13.0, weight: 500, spacing: 0.0, line: 1.25, lines: 2 };
+    items.push(
+        Node::new(Kind::Text(
+            "Chỉ nhớ đường dẫn, không chép file. Kéo dòng ra ngoài để thả vào app khác".into(),
+            foot_style,
+        ))
+        .color(MUTED),
+    );
+
+    sub_page("shelf", header, items, 2.0, max_h)
+}
+
+fn shelf_row(item: &ShelfItem) -> Node<Action> {
+    let inner = match &item.icon {
+        Some(p) => pic(p, 26.0, 26.0),
+        None => icon("f-document", 18.0).color(MUTED),
+    };
+    let icon_box = row([inner])
+        .size(36.0, 36.0)
+        .bg(WHITE.alpha(0.10))
+        .radius(10.0)
+        .center();
+
+    let sub = if !item.exists {
+        if item.folder.is_empty() {
+            "Không còn trên máy".to_string()
+        } else {
+            format!("Không còn · {}", item.folder)
+        }
+    } else if let Some(sz) = item.size {
+        if item.folder.is_empty() {
+            fmt::bytes(sz)
+        } else {
+            format!("{} · {}", fmt::bytes(sz), item.folder)
+        }
+    } else if item.folder.is_empty() {
+        "Thư mục".to_string()
+    } else {
+        format!("Thư mục · {}", item.folder)
+    };
+
+    let info = col([
+        ellipsis(&item.name, 14.0, 600).color(WHITE),
+        ellipsis(sub, 13.0, 500).color(MUTED),
+    ])
+    .gap(1.0)
+    .grow();
+
+    let mut main = row([icon_box, info]).h(Len::Px(52.0)).gap(12.0).grow();
+    if item.exists {
+        main = main
+            .button(&item.name, Action::ShelfOpen(item.path.clone()))
+            .drag_file(item.path.clone());
+    } else {
+        main = main.opacity(0.45);
+    }
+
+    let mut reveal = row([icon("f-folder-open", 15.0).color(MUTED)])
+        .size(28.0, 28.0)
+        .radius(8.0)
+        .hover(WHITE.alpha(0.14))
+        .center()
+        .button("Mở thư mục", Action::ShelfReveal(item.path.clone()))
+        .tip("Mở thư mục");
+    if !item.exists {
+        reveal = reveal.opacity(0.45);
+    }
+
+    let del = row([icon("f-dismiss", 14.0).color(MUTED)])
+        .size(28.0, 28.0)
+        .radius(8.0)
+        .hover(WHITE.alpha(0.14))
+        .center()
+        .button("Bỏ khỏi kệ", Action::ShelfRemove(item.path.clone()))
+        .tip("Bỏ khỏi kệ");
+
+    row([main, reveal, del])
+        .h(Len::Px(52.0))
+        .pad(10.0, 0.0, 8.0, 0.0)
+        .gap(4.0)
+        .radius(14.0)
+        .hover(TILE)
+        .key(Key::at("shelf", &item.path), Motion::Slide)
+}

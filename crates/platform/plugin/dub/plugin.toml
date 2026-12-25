@@ -1,0 +1,70 @@
+ten = "Dub"
+mo_ta = "Lượt bấm vào link rút gọn"
+nhom = "Trên mạng"
+icon = "i-dub"
+nhip = 900
+huong_dan = "https://app.dub.co/settings/tokens"
+
+[[o]]
+khoa = "khoa"
+ten = "API key, cần gói Pro và quyền đọc analytics"
+goi_y = "dub_…"
+bi_mat = true
+
+[[hoi]]
+ten = "tong"
+url = "https://api.dub.co/analytics?event=composite&groupBy=count&interval=7d"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[[hoi]]
+ten = "ngay"
+url = "https://api.dub.co/analytics?event=clicks&groupBy=timeseries&interval=7d"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[[hoi]]
+ten = "link"
+url = "https://api.dub.co/analytics?event=clicks&groupBy=top_links&interval=7d"
+dau = { Authorization = "Bearer {o.khoa}" }
+cho_loi = true
+
+[thanh]
+manh = [
+  { so = "{tong.clicks|gon}" },
+  { mo = "lượt bấm" },
+  { cot = "ngay.clicks" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-dub"
+gia_tri = "{tong.clicks|so}"
+don_vi = "lượt bấm"
+ghi_chu = "7 ngày qua"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{tong.leads|so}", nhan = "Đăng ký" },
+  { gia_tri = "{tong.sales|so}", nhan = "Đơn hàng" },
+  { gia_tri = "{tong.saleAmount|xu:USD}", nhan = "Doanh thu" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "ngay.clicks"
+cot = true
+nhan = ["{ngay[0].start|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "dong"
+lap = "link"
+toi_da = 5
+tieu_de = "{domain}/{key}"
+phu = "{url|cat:44}"
+gia_tri = "{clicks|so}"
+thanh_duoi = "{clicks|phan:link.clicks}"
+bam = "{shortLink}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Dub", url = "https://app.dub.co", chinh = true }]

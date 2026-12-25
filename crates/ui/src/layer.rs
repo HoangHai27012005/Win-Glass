@@ -1,0 +1,2611 @@
+//! So sánh hai cây lớp để chỉ di chuyển hoặc vẽ lại đúng lớp đổi, và điều khiển chuyển động lớp
+//! bằng `Windows.UI.Composition` cho đủ 7 chế độ [`Motion`].
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pilune_core::color::Color;
+use windows::Foundation::Numerics::{Vector2, Vector3};
+use windows::Foundation::TimeSpan;
+use windows::UI::Color as UiColor;
+use windows::UI::Composition::{
+    CompositionBorderMode, CompositionDrawingSurface, CompositionEllipseGeometry,
+    CompositionGeometricClip, CompositionPropertySet, CompositionRoundedRectangleGeometry,
+    CompositionStretch, CompositionStrokeCap, CompositionSurfaceBrush, Compositor, ContainerVisual,
+    ShapeVisual, SpriteVisual, Visual,
+};
+use windows::core::{Interface, h};
+
+use crate::layout::{Laid, RectF};
+use crate::node::{Fill, INK, Icon, Key, Kind, Motion, Node, Shape, TextStyle};
+use crate::paint::{Ink, draw_layer_to_target, draw_text_in};
+use crate::painter::WarpPainter;
+use crate::spring::{Spring, TrackedSpring, TrackedSpring2};
+
+/// Vùng đệm trong suốt 1 px quanh mỗi lớp mặt vẽ để không răng cưa khi trượt ở vị trí lẻ.
+pub(crate) const LAYER_PAD_PX: i32 = 1;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerSpec {
+    pub key: Key,
+    pub parent: Option<Key>,
+    pub rect: RectF,
+    pub motion: Motion,
+    pub scroll: bool,
+    pub content_hash: u64,
+    pub opacity: f32,
+    pub zoom: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayerTree {
+    pub layers: Vec<LayerSpec>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LayerOp {
+    FadeIn {
+        key: Key,
+        to: RectF,
+        motion: Motion,
+    },
+    FadeOut {
+        key: Key,
+        motion: Motion,
+    },
+    Move {
+        key: Key,
+        from: RectF,
+        to: RectF,
+        motion: Motion,
+    },
+    Repaint {
+        key: Key,
+        motion: Motion,
+    },
+    Zoom {
+        key: Key,
+        to: f32,
+    },
+}
+
+// ---- Băm nội dung hiển thị của từng lớp (FNV-1a 64-bit) ----
+
+struct Hasher(u64);
+
+impl Hasher {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn byte(&mut self, b: u8) {
+        self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+
+    fn bytes(&mut self, data: &[u8]) {
+        for &b in data {
+            self.byte(b);
+        }
+    }
+
+    fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn u64(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn f32_q(&mut self, v: f32) {
+        // Lượng tử 1/100 px để tránh nhiễu dấu phẩy động không làm vẽ lại thừa.
+        let q = if v.is_finite() {
+            (v * 100.0).round() as i32
+        } else {
+            i32::MAX
+        };
+        self.bytes(&q.to_le_bytes());
+    }
+
+    fn color(&mut self, c: Color) {
+        self.byte(c.r);
+        self.byte(c.g);
+        self.byte(c.b);
+        self.f32_q(c.a);
+    }
+
+    fn fill(&mut self, f: &Fill) {
+        match f {
+            Fill::Color(c) => {
+                self.byte(1);
+                self.color(*c);
+            }
+            Fill::Down(stops) => {
+                self.byte(2);
+                self.u32(stops.len() as u32);
+                for &(y, c) in stops {
+                    self.f32_q(y);
+                    self.color(c);
+                }
+            }
+            Fill::Fade(stops) => {
+                self.byte(3);
+                self.u32(stops.len() as u32);
+                for &(t, c) in stops {
+                    self.f32_q(t);
+                    self.color(c);
+                }
+            }
+            Fill::Pic(p) => {
+                self.byte(4);
+                self.u64(Arc::as_ptr(&p.0) as usize as u64);
+                self.u32(p.0.w);
+                self.u32(p.0.h);
+            }
+        }
+    }
+
+    fn style(&mut self, s: TextStyle) {
+        self.f32_q(s.size);
+        self.u32(s.weight);
+        self.f32_q(s.spacing);
+        self.f32_q(s.line);
+        self.u32(s.lines);
+    }
+}
+
+/// Lớp sẽ phóng to thì vẽ sẵn gấp đôi cỡ, để lúc to vẫn nét.
+fn fineness<A>(n: &Node<A>) -> f32 {
+    if n.zoom.is_some() { 2.0 } else { 1.0 }
+}
+
+/// Khối màu đặc bo góc: Windows tự vẽ từ bốn mép, nên đổi chỗ hay đổi cỡ đều không phải vẽ lại.
+fn is_pure_stretch<A>(n: &Node<A>) -> bool {
+    matches!(n.motion, Motion::Stretch | Motion::Jump)
+        && n.key.is_some()
+        && matches!(n.kind, Kind::Space)
+        && matches!(n.fill, Some(Fill::Color(_)))
+}
+
+/// Lớp luôn nằm trên phần không khoá của nút chứa nó. Nên trong một `Stack`, thứ nằm trên một lớp cũng phải là lớp,
+/// không thì nền chọn hay thanh trượt che mất icon ở trên. Hàm này đặt khoá cho những nút đó, theo vị trí trong cây.
+pub(crate) fn lift<A>(n: &mut Node<A>, path: Key) {
+    let path = n.key.unwrap_or(path);
+    let at = |i: usize| Key((path.0 ^ (i as u64 + 1)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23));
+    let stacked = matches!(n.kind, Kind::Stack(_));
+    let (Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids)) = &mut n.kind else { return };
+    let mut under = false;
+    for (i, c) in kids.iter_mut().enumerate() {
+        if stacked && under && !is_layer_boundary(c) && node_draws_in_layer(c, false) {
+            c.key = Some(at(i));
+        }
+        under = under || covers(c);
+        lift(c, at(i));
+    }
+}
+
+/// Trong nút có lớp nào che được thứ khác không. Vòng số liệu và viền thì rỗng ở giữa.
+fn covers<A>(n: &Node<A>) -> bool {
+    match &n.kind {
+        Kind::Shape(Shape::Ring { .. } | Shape::Edge { .. }) => false,
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => n.key.is_some() || kids.iter().any(covers),
+        _ => is_layer_boundary(n),
+    }
+}
+
+fn is_layer_boundary<A>(n: &Node<A>) -> bool {
+    n.key.is_some() || matches!(n.kind, Kind::Input { .. })
+}
+
+pub(crate) fn synthetic_input_key(parent: Key, index: usize) -> Key {
+    Key(parent.0 ^ ((index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x51a7_beef_1234_5678))
+}
+
+fn node_draws_in_layer<A>(n: &Node<A>, is_root: bool) -> bool {
+    if !is_root && is_layer_boundary(n) {
+        return false;
+    }
+    if n.opacity <= 0.0 {
+        return false;
+    }
+    if n.fill.is_some() {
+        return true;
+    }
+    match &n.kind {
+        Kind::Text(s, _) => !s.is_empty(),
+        Kind::Icon(_, sz) => *sz > 0.0,
+        Kind::Pic(_) | Kind::Shape(_) | Kind::Input { .. } => true,
+        Kind::Space | Kind::Window(_) => false,
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => {
+            kids.iter().any(|c| node_draws_in_layer(c, false))
+        }
+    }
+}
+
+fn hash_node_content<A>(
+    h: &mut Hasher,
+    n: &Node<A>,
+    l: &Laid,
+    origin: (f32, f32),
+    inherited_color: Color,
+    is_root: bool,
+) {
+    if !is_root && is_layer_boundary(n) {
+        return;
+    }
+    // Bỏ qua các nút bố cục/khoảng trống không vẽ điểm ảnh nào trong lớp này.
+    if !node_draws_in_layer(n, is_root) {
+        if is_root {
+            h.byte(0);
+        }
+        return;
+    }
+    let color = n.color.unwrap_or(inherited_color);
+    if !is_root {
+        h.f32_q(l.rect.x - origin.0);
+        h.f32_q(l.rect.y - origin.1);
+        h.f32_q(l.rect.w);
+        h.f32_q(l.rect.h);
+        h.f32_q(n.opacity);
+    } else if !is_pure_stretch(n) {
+        h.f32_q(l.rect.w);
+        h.f32_q(l.rect.h);
+    }
+    if is_root {
+        h.byte(u8::from(n.zoom.is_some()));
+    }
+    h.f32_q(n.radius);
+    h.color(color);
+    for p in n.pad {
+        h.f32_q(p);
+    }
+    h.byte(n.justify as u8);
+    h.byte(n.align as u8);
+    h.byte(u8::from(n.scroll));
+    match &n.fill {
+        Some(f) => {
+            h.byte(1);
+            h.fill(f);
+        }
+        None => h.byte(0),
+    }
+
+    match &n.kind {
+        Kind::Row(kids) => {
+            h.byte(10);
+            for (c, cl) in kids.iter().zip(l.kids.iter()) {
+                hash_node_content(h, c, cl, origin, color, false);
+            }
+        }
+        Kind::Col(kids) => {
+            h.byte(11);
+            for (c, cl) in kids.iter().zip(l.kids.iter()) {
+                hash_node_content(h, c, cl, origin, color, false);
+            }
+        }
+        Kind::Stack(kids) => {
+            h.byte(12);
+            for (c, cl) in kids.iter().zip(l.kids.iter()) {
+                hash_node_content(h, c, cl, origin, color, false);
+            }
+        }
+        Kind::Text(s, st) => {
+            h.byte(13);
+            h.u32(s.len() as u32);
+            h.bytes(s.as_bytes());
+            h.style(*st);
+        }
+        Kind::Icon(Icon(name), sz) => {
+            h.byte(14);
+            h.bytes(name.as_bytes());
+            h.f32_q(*sz);
+        }
+        Kind::Pic(p) => {
+            h.byte(15);
+            h.u64(Arc::as_ptr(&p.0) as usize as u64);
+            h.u32(p.0.w);
+            h.u32(p.0.h);
+        }
+        Kind::Shape(sh) => {
+            h.byte(16);
+            match sh {
+                Shape::Ring {
+                    radius,
+                    width,
+                    value,
+                    color: c,
+                    track,
+                } => {
+                    h.byte(1);
+                    h.f32_q(*radius);
+                    h.f32_q(*width);
+                    h.f32_q(*value);
+                    h.color(*c);
+                    h.color(*track);
+                }
+                Shape::Bar {
+                    value,
+                    color: c,
+                    track,
+                } => {
+                    h.byte(2);
+                    h.f32_q(*value);
+                    h.color(*c);
+                    h.color(*track);
+                }
+                Shape::Line {
+                    points,
+                    width,
+                    color: c,
+                    area,
+                } => {
+                    h.byte(3);
+                    h.u32(points.len() as u32);
+                    for &pt in points {
+                        h.f32_q(pt);
+                    }
+                    h.f32_q(*width);
+                    h.color(*c);
+                    if let Some(a) = area {
+                        h.byte(1);
+                        h.color(*a);
+                    } else {
+                        h.byte(0);
+                    }
+                }
+                Shape::Edge {
+                    width,
+                    value,
+                    color: c,
+                } => {
+                    h.byte(4);
+                    h.f32_q(*width);
+                    h.f32_q(*value);
+                    h.color(*c);
+                }
+            }
+        }
+        Kind::Input { hint, style, live, .. } => {
+            h.byte(17);
+            h.bytes(hint.as_bytes());
+            h.bytes(live.as_ref().map_or(b"", |l| l.value.as_bytes()));
+            h.style(*style);
+        }
+        Kind::Space | Kind::Window(_) => h.byte(18),
+    }
+}
+
+/// Trích danh sách lớp từ cây nút đã bố cục.
+pub fn extract<A>(root_key: Key, node: &Node<A>, laid: &Laid) -> LayerTree {
+    let mut layers = Vec::new();
+    let mut input_seq = 0usize;
+    extract_rec(
+        node,
+        laid,
+        root_key,
+        None,
+        (0.0, 0.0),
+        INK,
+        1.0,
+        true,
+        &mut input_seq,
+        &mut layers,
+    );
+    LayerTree { layers }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_rec<A>(
+    n: &Node<A>,
+    l: &Laid,
+    root_key: Key,
+    scroll_parent: Option<Key>,
+    scroll_origin: (f32, f32),
+    inherited_color: Color,
+    // Tích độ mờ của các nút cha: lớp con không nằm trong hình của cha nên phải tự mang theo.
+    parent_opacity: f32,
+    is_root: bool,
+    input_seq: &mut usize,
+    out: &mut Vec<LayerSpec>,
+) {
+    let color = n.color.unwrap_or(inherited_color);
+    let mut next_scroll_parent = scroll_parent;
+    let mut next_scroll_origin = scroll_origin;
+
+    if is_root || is_layer_boundary(n) {
+        let key = if let Some(k) = n.key {
+            k
+        } else if is_root {
+            root_key
+        } else {
+            let idx = *input_seq;
+            *input_seq += 1;
+            synthetic_input_key(root_key, idx)
+        };
+        let mut h = Hasher::new();
+        hash_node_content(&mut h, n, l, (l.rect.x, l.rect.y), color, true);
+        let rel_rect = RectF {
+            x: l.rect.x - scroll_origin.0,
+            y: l.rect.y - scroll_origin.1,
+            w: l.rect.w,
+            h: l.rect.h,
+        };
+        out.push(LayerSpec {
+            key,
+            parent: scroll_parent,
+            rect: rel_rect,
+            motion: n.motion,
+            scroll: n.scroll,
+            content_hash: h.0,
+            opacity: parent_opacity * n.opacity,
+            zoom: n.zoom.map_or(1.0, |z| z.by),
+        });
+        if n.scroll {
+            next_scroll_parent = Some(key);
+            next_scroll_origin = (l.rect.x, l.rect.y);
+        }
+    }
+
+    match &n.kind {
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => {
+            for (c, cl) in kids.iter().zip(l.kids.iter()) {
+                extract_rec(
+                    c,
+                    cl,
+                    root_key,
+                    next_scroll_parent,
+                    next_scroll_origin,
+                    color,
+                    parent_opacity * n.opacity,
+                    false,
+                    input_seq,
+                    out,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rect_moved(a: RectF, b: RectF, motion: Motion) -> bool {
+    let pos_diff = (a.x - b.x).abs() > 0.01 || (a.y - b.y).abs() > 0.01;
+    if matches!(motion, Motion::Stretch | Motion::Jump) {
+        pos_diff || (a.w - b.w).abs() > 0.01 || (a.h - b.h).abs() > 0.01
+    } else {
+        pos_diff
+    }
+}
+
+/// So hai cây lớp: cùng khoá cùng nội dung khác chỗ -> chỉ `Move`; khác nội dung -> `Repaint` đúng lớp đó;
+/// mất khoá -> `FadeOut`; khoá mới -> `FadeIn`; không đổi -> rỗng.
+pub fn diff(old: &LayerTree, new: &LayerTree) -> Vec<LayerOp> {
+    let old_map: HashMap<Key, &LayerSpec> = old.layers.iter().map(|s| (s.key, s)).collect();
+    let new_keys: HashSet<Key> = new.layers.iter().map(|s| s.key).collect();
+    let mut ops = Vec::new();
+
+    for spec in &old.layers {
+        if !new_keys.contains(&spec.key) {
+            ops.push(LayerOp::FadeOut {
+                key: spec.key,
+                motion: spec.motion,
+            });
+        }
+    }
+
+    for spec in &new.layers {
+        match old_map.get(&spec.key) {
+            None => ops.push(LayerOp::FadeIn {
+                key: spec.key,
+                to: spec.rect,
+                motion: spec.motion,
+            }),
+            Some(prev) => {
+                if rect_moved(prev.rect, spec.rect, spec.motion) {
+                    ops.push(LayerOp::Move {
+                        key: spec.key,
+                        from: prev.rect,
+                        to: spec.rect,
+                        motion: spec.motion,
+                    });
+                }
+                if prev.content_hash != spec.content_hash {
+                    ops.push(LayerOp::Repaint {
+                        key: spec.key,
+                        motion: spec.motion,
+                    });
+                }
+                if (prev.zoom - spec.zoom).abs() > 0.001 {
+                    ops.push(LayerOp::Zoom { key: spec.key, to: spec.zoom });
+                }
+            }
+        }
+    }
+
+    ops
+}
+
+/// Chỉ số các ký tự đổi giữa hai chuỗi khi dùng [`Motion::Roll`].
+/// Nếu cùng độ dài ký tự, chỉ trả về các vị trí khác nhau (giữ yên chữ số và dấu `:` không đổi).
+pub fn roll_changed_indices(old: &str, new: &str) -> Vec<usize> {
+    if old == new {
+        return Vec::new();
+    }
+    let a: Vec<char> = old.chars().collect();
+    let b: Vec<char> = new.chars().collect();
+    if a.len() == b.len() {
+        a.iter()
+            .zip(b.iter())
+            .enumerate()
+            .filter_map(|(i, (ca, cb))| (ca != cb).then_some(i))
+            .collect()
+    } else {
+        (0..b.len()).collect()
+    }
+}
+
+// ---- Tầng hiển thị Windows.UI.Composition cho cây lớp ----
+
+pub(crate) fn to_ui_color(c: Color) -> UiColor {
+    UiColor {
+        A: (c.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+        R: c.r,
+        G: c.g,
+        B: c.b,
+    }
+}
+
+fn ticks_ms(ms: u64) -> TimeSpan {
+    TimeSpan {
+        duration: (ms as i64) * 10_000,
+    }
+}
+
+pub(crate) fn start_scalar_fade(
+    comp: &Compositor,
+    visual: &Visual,
+    prop: &windows::core::HSTRING,
+    from: Option<f32>,
+    to: f32,
+    duration_ms: u64,
+    delay_ms: u64,
+) {
+    let Ok(anim) = comp.CreateScalarKeyFrameAnimation() else {
+        return;
+    };
+    let _ = anim.SetDuration(ticks_ms(duration_ms.max(1)));
+    if delay_ms > 0 {
+        let _ = anim.SetDelayTime(ticks_ms(delay_ms));
+    }
+    if let Some(start) = from {
+        let _ = anim.InsertKeyFrame(0.0, start);
+    }
+    let _ = anim.InsertKeyFrame(1.0, to);
+    let _ = visual.StartAnimation(prop, &anim);
+}
+
+struct OwnedSurface {
+    visual: SpriteVisual,
+    surface: CompositionDrawingSurface,
+    brush: CompositionSurfaceBrush,
+    phys_w: i32,
+    phys_h: i32,
+}
+
+impl OwnedSurface {
+    fn close(self, parent: &ContainerVisual) {
+        let _ = self.visual.StopAnimation(h!("Offset"));
+        let _ = self.visual.StopAnimation(h!("Offset.X"));
+        let _ = self.visual.StopAnimation(h!("Offset.Y"));
+        let _ = self.visual.StopAnimation(h!("Opacity"));
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.visual);
+        }
+        let _ = self.visual.SetBrush(None::<&windows::UI::Composition::CompositionBrush>);
+        let _ = self.brush.Close();
+        let _ = self.surface.Close();
+        let _ = self.visual.Close();
+    }
+}
+
+struct FadingItem {
+    container: Option<ContainerVisual>,
+    clip: Option<windows::UI::Composition::InsetClip>,
+    surfaces: Vec<OwnedSurface>,
+    expires_at: Instant,
+}
+
+impl FadingItem {
+    fn close(self, parent: &ContainerVisual) {
+        if let Some(c) = self.container {
+            for s in self.surfaces {
+                s.close(&c);
+            }
+            let _ = c.SetClip(None::<&windows::UI::Composition::CompositionClip>);
+            if let Some(cl) = self.clip {
+                let _ = cl.Close();
+            }
+            if let Ok(kids) = parent.Children() {
+                let _ = kids.Remove(&c);
+            }
+            let _ = c.Close();
+        } else {
+            for s in self.surfaces {
+                s.close(parent);
+            }
+        }
+    }
+}
+
+struct StretchVisual {
+    shape_visual: ShapeVisual,
+    geom: CompositionRoundedRectangleGeometry,
+    props: CompositionPropertySet,
+    l: TrackedSpring,
+    t: TrackedSpring,
+    r: TrackedSpring,
+    b: TrackedSpring,
+    color: Color,
+    radius: f32,
+}
+
+impl StretchVisual {
+    fn close(self, parent: &ContainerVisual) {
+        let _ = self.geom.StopAnimation(h!("Offset"));
+        let _ = self.geom.StopAnimation(h!("Size"));
+        let _ = self.props.StopAnimation(h!("L"));
+        let _ = self.props.StopAnimation(h!("T"));
+        let _ = self.props.StopAnimation(h!("R"));
+        let _ = self.props.StopAnimation(h!("B"));
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.shape_visual);
+        }
+        let _ = self.geom.Close();
+        let _ = self.props.Close();
+        let _ = self.shape_visual.Close();
+    }
+
+    fn is_settled(&self, now: Instant) -> bool {
+        self.l.is_settled(now, 0.25, 2.0)
+            && self.t.is_settled(now, 0.25, 2.0)
+            && self.r.is_settled(now, 0.25, 2.0)
+            && self.b.is_settled(now, 0.25, 2.0)
+    }
+
+    fn max_deadline(&self) -> Option<Instant> {
+        [
+            self.l.settle_deadline(),
+            self.t.settle_deadline(),
+            self.r.settle_deadline(),
+            self.b.settle_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+    }
+}
+
+enum ValueVisualKind {
+    Ring {
+        shape_visual: ShapeVisual,
+        track_geom: Option<CompositionEllipseGeometry>,
+        value_geom: CompositionEllipseGeometry,
+        radius: f32,
+        width: f32,
+        color: Color,
+        track: Color,
+    },
+    Bar {
+        track_visual: Option<ShapeVisual>,
+        track_geom: Option<CompositionRoundedRectangleGeometry>,
+        fill_geom: CompositionRoundedRectangleGeometry,
+        clip_geom: CompositionRoundedRectangleGeometry,
+        clip: CompositionGeometricClip,
+        fill_visual: ShapeVisual,
+        full_w: f32,
+        color: Color,
+        track: Color,
+    },
+    Edge {
+        shape_visual: ShapeVisual,
+        geom: CompositionRoundedRectangleGeometry,
+        width: f32,
+        color: Color,
+    },
+}
+
+struct ValueVisual {
+    root: ContainerVisual,
+    kind: ValueVisualKind,
+    val_track: TrackedSpring,
+    size_px: (f32, f32),
+}
+
+impl ValueVisual {
+    fn close(self, parent: &ContainerVisual) {
+        match self.kind {
+            ValueVisualKind::Ring {
+                shape_visual,
+                track_geom,
+                value_geom,
+                ..
+            } => {
+                let _ = value_geom.StopAnimation(h!("TrimEnd"));
+                if let Ok(sh) = shape_visual.Shapes() {
+                    let _ = sh.Clear();
+                }
+                let _ = shape_visual.Close();
+                if let Some(tg) = track_geom {
+                    let _ = tg.Close();
+                }
+                let _ = value_geom.Close();
+            }
+            ValueVisualKind::Bar {
+                track_visual,
+                track_geom,
+                fill_geom,
+                clip_geom,
+                clip,
+                fill_visual,
+                ..
+            } => {
+                let _ = fill_geom.StopAnimation(h!("Size.X"));
+                let _ = fill_visual.SetClip(None::<&windows::UI::Composition::CompositionClip>);
+                if let Ok(sh) = fill_visual.Shapes() {
+                    let _ = sh.Clear();
+                }
+                let _ = fill_visual.Close();
+                let _ = clip.Close();
+                let _ = clip_geom.Close();
+                let _ = fill_geom.Close();
+                if let Some(tv) = track_visual {
+                    if let Ok(sh) = tv.Shapes() {
+                        let _ = sh.Clear();
+                    }
+                    let _ = tv.Close();
+                }
+                if let Some(tg) = track_geom {
+                    let _ = tg.Close();
+                }
+            }
+            ValueVisualKind::Edge {
+                shape_visual, geom, ..
+            } => {
+                let _ = geom.StopAnimation(h!("TrimEnd"));
+                if let Ok(sh) = shape_visual.Shapes() {
+                    let _ = sh.Clear();
+                }
+                let _ = shape_visual.Close();
+                let _ = geom.Close();
+            }
+        }
+        if let Ok(kids) = self.root.Children() {
+            let _ = kids.RemoveAll();
+        }
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.root);
+        }
+        let _ = self.root.Close();
+    }
+
+    fn is_settled(&self, now: Instant) -> bool {
+        self.val_track.is_settled(now, 0.002, 0.02)
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.val_track.settle_deadline()
+    }
+}
+
+enum LayerBody {
+    Surface {
+        current: Option<OwnedSurface>,
+        fading: Vec<FadingItem>,
+        roll_meta: Option<(String, TextStyle, Color)>,
+        roll_finish_text: Option<(String, TextStyle, Color, crate::node::Align, RectF)>,
+    },
+    Stretch(StretchVisual),
+    Value(ValueVisual),
+}
+
+struct LiveLayer {
+    parent_key: Option<Key>,
+    holder: ContainerVisual,
+    scroll_inner: Option<ContainerVisual>,
+    /// Chỗ vẽ của chính nút cuộn, luôn nằm dưới mọi lớp con trong `scroll_inner`.
+    own: Option<ContainerVisual>,
+    scroll_clip: Option<windows::UI::Composition::InsetClip>,
+    /// Vị trí cuộn đang đặt, hoặc đang trượt tới.
+    scroll_px: f32,
+    /// Chưa vẽ vì còn cách khung nhìn xa, chờ cuộn tới gần.
+    unpainted: bool,
+    pos_track: TrackedSpring2,
+    /// Cỡ đang hiện của cả lớp: `zoom` nhân `press`.
+    press_track: TrackedSpring,
+    zoom: f32,
+    press: f32,
+    /// Hàng đứng yên khi phóng to, tính bằng pixel thật. `None` thì là giữa lớp.
+    zoom_y: Option<f32>,
+    opacity: f32,
+    opacity_until: Option<Instant>,
+    size_px: (f32, f32),
+    body: LayerBody,
+}
+
+impl LiveLayer {
+    /// Bỏ hình đã vẽ, tới gần thì vẽ lại. Trả `false` khi lớp này không có hình nào để bỏ.
+    fn forget(&mut self) -> bool {
+        let host = self.own.as_ref().unwrap_or(&self.holder);
+        let LayerBody::Surface { current, fading, roll_finish_text, .. } = &mut self.body else { return false };
+        *roll_finish_text = None;
+        self.unpainted = true;
+        let had = current.is_some() || !fading.is_empty();
+        fading.drain(..).for_each(|f| f.close(host));
+        if let Some(s) = current.take() {
+            s.close(host);
+        }
+        had
+    }
+
+    /// Đưa cỡ của cả lớp về `zoom` nhân `press`, giữ đà đang có.
+    fn scale_to(&mut self, comp: &Compositor, spring: Spring, reduced_motion: bool, now: Instant) {
+        let to = self.zoom * self.press;
+        let y = self.zoom_y.unwrap_or(self.size_px.1 * 0.5);
+        let _ = self.holder.SetCenterPoint(Vector3 { x: self.size_px.0 * 0.5, y, z: 0.0 });
+        let full = Vector3 { x: to, y: to, z: 1.0 };
+        if reduced_motion {
+            self.press_track.snap(to);
+            let _ = self.holder.SetScale(full);
+            return;
+        }
+        let v = self.press_track.retarget(spring, to, now);
+        if let Ok(anim) = spring.vector3(comp, full, Some(Vector3 { x: v, y: v, z: 0.0 })) {
+            let _ = self.holder.StartAnimation(h!("Scale"), &anim);
+        }
+    }
+
+    fn scroll_to(&mut self, y: f32) {
+        if let Some(inner) = &self.scroll_inner
+            && self.scroll_px != y
+        {
+            let _ = inner.StopAnimation(h!("Offset"));
+            let _ = inner.SetOffset(Vector3 { x: 0.0, y, z: 0.0 });
+            self.scroll_px = y;
+        }
+    }
+
+    fn close(self, parent: &ContainerVisual) {
+        let host = self.own.as_ref().unwrap_or(&self.holder);
+        match self.body {
+            LayerBody::Surface {
+                current,
+                fading,
+                ..
+            } => {
+                if let Some(s) = current {
+                    s.close(host);
+                }
+                for f in fading {
+                    f.close(host);
+                }
+            }
+            LayerBody::Stretch(sv) => sv.close(host),
+            LayerBody::Value(vv) => vv.close(host),
+        }
+        if let Some(inner) = self.scroll_inner {
+            let _ = self.holder.SetClip(None::<&windows::UI::Composition::CompositionClip>);
+            if let Some(cl) = self.scroll_clip {
+                let _ = cl.Close();
+            }
+            if let Some(own) = self.own {
+                let _ = own.Close();
+            }
+            if let Ok(kids) = self.holder.Children() {
+                let _ = kids.Remove(&inner);
+            }
+            let _ = inner.Close();
+        }
+        let _ = self.holder.StopAnimation(h!("Offset"));
+        let _ = self.holder.StopAnimation(h!("Offset.X"));
+        let _ = self.holder.StopAnimation(h!("Offset.Y"));
+        let _ = self.holder.StopAnimation(h!("Scale"));
+        let _ = self.holder.StopAnimation(h!("Opacity"));
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.holder);
+        }
+        let _ = self.holder.Close();
+    }
+
+    fn is_settled(&self, now: Instant) -> bool {
+        if !self.pos_track.is_settled(now) {
+            return false;
+        }
+        if !self.press_track.is_settled(now, 0.002, 0.02) {
+            return false;
+        }
+        if self.opacity_until.is_some_and(|t| now < t) {
+            return false;
+        }
+        match &self.body {
+            LayerBody::Surface { fading, .. } => fading.iter().all(|f| now >= f.expires_at),
+            LayerBody::Stretch(sv) => sv.is_settled(now),
+            LayerBody::Value(vv) => vv.is_settled(now),
+        }
+    }
+
+    fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        let mut best: Option<Instant> = None;
+        let mut consider = |d: Option<Instant>| {
+            if let Some(t) = d
+                && t > now
+            {
+                best = Some(best.map_or(t, |b| b.min(t)));
+            }
+        };
+        if !self.pos_track.is_settled(now) {
+            consider(self.pos_track.settle_deadline());
+        }
+        if !self.press_track.is_settled(now, 0.002, 0.02) {
+            consider(self.press_track.settle_deadline());
+        }
+        consider(self.opacity_until);
+        match &self.body {
+            LayerBody::Surface { fading, .. } => {
+                for f in fading {
+                    consider(Some(f.expires_at));
+                }
+            }
+            LayerBody::Stretch(sv) => {
+                if !sv.is_settled(now) {
+                    consider(sv.max_deadline());
+                }
+            }
+            LayerBody::Value(vv) => {
+                if !vv.is_settled(now) {
+                    consider(vv.deadline());
+                }
+            }
+        }
+        best
+    }
+}
+
+struct ExitingLayer {
+    parent_key: Option<Key>,
+    layer: LiveLayer,
+    expires_at: Instant,
+}
+
+/// Tham chiếu tới một nút trong cây kèm bố cục và màu kế thừa, để vẽ lớp theo khoá.
+struct NodeRef<'a, A> {
+    node: &'a Node<A>,
+    laid: &'a Laid,
+    color: Color,
+}
+
+fn index_layer_nodes<'a, A>(
+    node: &'a Node<A>,
+    laid: &'a Laid,
+    root_key: Key,
+    inherited_color: Color,
+    is_root: bool,
+    input_seq: &mut usize,
+    out: &mut HashMap<Key, NodeRef<'a, A>>,
+) {
+    let color = node.color.unwrap_or(inherited_color);
+    if is_root || is_layer_boundary(node) {
+        let key = if let Some(k) = node.key {
+            k
+        } else if is_root {
+            root_key
+        } else {
+            let idx = *input_seq;
+            *input_seq += 1;
+            synthetic_input_key(root_key, idx)
+        };
+        out.insert(key, NodeRef { node, laid, color });
+    }
+    match &node.kind {
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => {
+            for (c, cl) in kids.iter().zip(laid.kids.iter()) {
+                index_layer_nodes(c, cl, root_key, color, false, input_seq, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Lớp nằm trong một nút cuộn thì chỉ vẽ khi cách khung nhìn không quá một khung.
+fn near(specs: &HashMap<Key, &LayerSpec>, spec: &LayerSpec, scrolls: &HashMap<Key, f32>) -> bool {
+    let Some(view) = spec.parent.and_then(|p| specs.get(&p)) else { return true };
+    let top = scrolls.get(&view.key).copied().unwrap_or(0.0);
+    let h = view.rect.h;
+    spec.rect.y < top + 2.0 * h && spec.rect.y + spec.rect.h > top - h
+}
+
+/// Tập lớp `Windows.UI.Composition` đang sống cho một nội dung khung.
+pub(crate) struct LayerSet {
+    pub(crate) root: ContainerVisual,
+    pub(crate) root_key: Key,
+    pub(crate) width_px: f32,
+    pub(crate) height_px: f32,
+    tree: LayerTree,
+    layers: HashMap<Key, LiveLayer>,
+    exiting: Vec<ExitingLayer>,
+    scale: f32,
+}
+
+impl LayerSet {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new<A>(
+        comp: &Compositor,
+        painter: &WarpPainter,
+        ink: &Ink,
+        root_key: Key,
+        node: &Node<A>,
+        laid: &Laid,
+        scale: f32,
+        scrolls: &HashMap<Key, f32>,
+    ) -> windows::core::Result<Self> {
+        let root = comp.CreateContainerVisual()?;
+        let w_px = (laid.rect.w * scale).ceil().max(1.0);
+        let h_px = (laid.rect.h * scale).ceil().max(1.0);
+        root.SetSize(Vector2 { x: w_px, y: h_px })?;
+
+        let mut set = Self {
+            root,
+            root_key,
+            width_px: w_px,
+            height_px: h_px,
+            tree: LayerTree::default(),
+            layers: HashMap::new(),
+            exiting: Vec::new(),
+            scale,
+        };
+        set.sync(comp, painter, ink, node, laid, scale, scrolls, true, true)?;
+        Ok(set)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sync<A>(
+        &mut self,
+        comp: &Compositor,
+        painter: &WarpPainter,
+        ink: &Ink,
+        node: &Node<A>,
+        laid: &Laid,
+        scale: f32,
+        scrolls: &HashMap<Key, f32>,
+        reduced_motion: bool,
+        initial: bool,
+    ) -> windows::core::Result<bool> {
+        let now = Instant::now();
+        let scale_changed = (self.scale - scale).abs() > 1e-4;
+        self.scale = scale;
+        self.width_px = (laid.rect.w * scale).ceil().max(1.0);
+        self.height_px = (laid.rect.h * scale).ceil().max(1.0);
+        self.root.SetSize(Vector2 {
+            x: self.width_px,
+            y: self.height_px,
+        })?;
+
+        let new_tree = extract(self.root_key, node, laid);
+
+        // Khung cuộn vừa xuất hiện hoặc biến mất thì nó và các lớp trong nó đổi cha. Dựng lại ngay tại chỗ, không mờ.
+        let mut moved = HashSet::new();
+        for spec in &new_tree.layers {
+            let stays = |l: &LiveLayer| l.parent_key == spec.parent && l.scroll_inner.is_some() == spec.scroll;
+            if self.layers.get(&spec.key).is_some_and(|l| !stays(l))
+                && let Some(live) = self.layers.remove(&spec.key)
+            {
+                let parent = self.parent_container(live.parent_key);
+                live.close(&parent);
+                moved.insert(spec.key);
+            }
+        }
+
+        let mut ops = if scale_changed {
+            // Đổi tỉ lệ DPI: vẽ lại mọi lớp hiện có ở DPI mới.
+            let mut all = diff(&self.tree, &new_tree);
+            for spec in &new_tree.layers {
+                if self.layers.contains_key(&spec.key)
+                    && !all.iter().any(|op| matches!(op, LayerOp::Repaint { key, .. } if *key == spec.key))
+                {
+                    all.push(LayerOp::Repaint {
+                        key: spec.key,
+                        motion: Motion::Jump,
+                    });
+                }
+            }
+            all
+        } else {
+            diff(&self.tree, &new_tree)
+        };
+        ops.retain(|op| match op {
+            LayerOp::Move { key, .. } | LayerOp::Repaint { key, .. } | LayerOp::Zoom { key, .. } => !moved.contains(key),
+            LayerOp::FadeIn { .. } | LayerOp::FadeOut { .. } => true,
+        });
+
+        let mut node_refs = HashMap::new();
+        let mut input_seq = 0usize;
+        index_layer_nodes(node, laid, self.root_key, INK, true, &mut input_seq, &mut node_refs);
+
+        let spec_map: HashMap<Key, &LayerSpec> = new_tree.layers.iter().map(|s| (s.key, s)).collect();
+        let mut discarded_any = !moved.is_empty();
+
+        // 1. Xử lý các lớp biến mất (`FadeOut`).
+        for op in &ops {
+            if let LayerOp::FadeOut { key, motion } = *op
+                && let Some(mut live) = self.layers.remove(&key)
+            {
+                let parent_vis = self.parent_container(live.parent_key);
+                if reduced_motion || motion == Motion::Jump || initial {
+                    live.close(&parent_vis);
+                    discarded_any = true;
+                } else {
+                    let vis: Visual = live.holder.cast()?;
+                    let dur = match motion {
+                        Motion::PageForward | Motion::PageBack => {
+                            let dx = if motion == Motion::PageForward {
+                                -34.0 * scale
+                            } else {
+                                34.0 * scale
+                            };
+                            let (cur, _) = live.pos_track.current(now);
+                            start_scalar_fade(comp, &vis, h!("Offset.X"), Some(cur.x), cur.x + dx, 200, 0);
+                            200
+                        }
+                        _ => 150,
+                    };
+                    start_scalar_fade(comp, &vis, h!("Opacity"), None, 0.0, dur, 0);
+                    live.opacity_until = Some(now + Duration::from_millis(dur + 20));
+                    self.exiting.push(ExitingLayer {
+                        parent_key: live.parent_key,
+                        layer: live,
+                        expires_at: now + Duration::from_millis(dur + 20),
+                    });
+                }
+            }
+        }
+
+        // 2. Tạo mới các lớp (`FadeIn`) theo đúng thứ tự duyệt cây (để cha cuộn có trước con).
+        // Lớp mới nằm ngay trên lớp đứng trước nó trong cây, không phải trên cùng: nền chọn hiện ra muộn không được che icon.
+        let mut before: HashMap<Option<Key>, Visual> = HashMap::new();
+        for spec in &new_tree.layers {
+            if let Some(live) = self.layers.get(&spec.key) {
+                before.insert(spec.parent, live.holder.cast()?);
+                continue;
+            }
+            let Some(nref) = node_refs.get(&spec.key) else {
+                continue;
+            };
+            let parent_vis = self.parent_container(spec.parent);
+            let own = match spec.parent.and_then(|p| self.layers.get(&p)).and_then(|l| l.own.as_ref()) {
+                Some(own) => Some(own.cast()?),
+                None => None,
+            };
+            let live = self.create_layer(
+                comp,
+                painter,
+                ink,
+                spec,
+                nref,
+                scale,
+                reduced_motion || initial || moved.contains(&spec.key),
+                near(&spec_map, spec, scrolls),
+                now,
+                &parent_vis,
+                before.get(&spec.parent).or(own.as_ref()),
+            )?;
+            before.insert(spec.parent, live.holder.cast()?);
+            self.layers.insert(spec.key, live);
+        }
+
+        // 3. Di chuyển (`Move`) và vẽ lại (`Repaint`) cho các lớp còn sống.
+        // Lưu ý: `Repaint` không bao giờ chạm vào `pos_track` hay `Offset` của `holder`, nên không mất đà.
+        for op in &ops {
+            match *op {
+                LayerOp::Move {
+                    key,
+                    from,
+                    to,
+                    motion,
+                } => {
+                    if let Some(live) = self.layers.get_mut(&key) {
+                        Self::apply_move(comp, live, from, to, motion, scale, reduced_motion, now)?;
+                    }
+                }
+                LayerOp::Repaint { key, motion } => {
+                    if let (Some(spec), Some(nref)) = (spec_map.get(&key), node_refs.get(&key))
+                        && let Some(live) = self.layers.get_mut(&key)
+                    {
+                        if !near(&spec_map, spec, scrolls) && matches!(live.body, LayerBody::Surface { .. }) {
+                            discarded_any |= live.forget();
+                            continue;
+                        }
+                        live.unpainted = false;
+                        let dropped = Self::apply_repaint(
+                            comp,
+                            painter,
+                            ink,
+                            live,
+                            spec,
+                            nref,
+                            motion,
+                            scale,
+                            reduced_motion,
+                            now,
+                        )?;
+                        discarded_any |= dropped;
+                    }
+                }
+                LayerOp::Zoom { key, to } => {
+                    if let (Some(live), Some(nref)) = (self.layers.get_mut(&key), node_refs.get(&key)) {
+                        live.zoom = to;
+                        // Hết phóng to thì vẫn co về quanh đúng hàng cũ.
+                        live.zoom_y = nref.node.zoom.map(|z| z.y * scale).or(live.zoom_y);
+                        live.scale_to(comp, Spring::Slide, reduced_motion, now);
+                    }
+                }
+                LayerOp::FadeIn { .. } | LayerOp::FadeOut { .. } => {}
+            }
+        }
+
+        // 4. Cập nhật opacity và vị trí cuộn cho các lớp hiện tại.
+        for spec in &new_tree.layers {
+            if let Some(live) = self.layers.get_mut(&spec.key) {
+                if (live.opacity - spec.opacity).abs() > 1e-3 {
+                    live.opacity = spec.opacity;
+                    if reduced_motion || spec.motion == Motion::Jump || initial {
+                        let _ = live.holder.SetOpacity(spec.opacity);
+                        live.opacity_until = None;
+                    } else {
+                        let vis: Visual = live.holder.cast()?;
+                        start_scalar_fade(comp, &vis, h!("Opacity"), None, spec.opacity, 150, 0);
+                        live.opacity_until = Some(now + Duration::from_millis(160));
+                    }
+                }
+                let py = -(scrolls.get(&spec.key).copied().unwrap_or(0.0) * scale).round();
+                live.scroll_to(py);
+            }
+        }
+
+        drop(spec_map);
+        self.tree = new_tree;
+        discarded_any |= self.paint_near(comp, painter, ink, &node_refs, scrolls)?;
+        Ok(discarded_any)
+    }
+
+    /// Vừa cuộn: vẽ những lớp sắp thấy, bỏ hình của những lớp đã ở xa.
+    pub(crate) fn scrolled<A>(
+        &mut self,
+        comp: &Compositor,
+        painter: &WarpPainter,
+        ink: &Ink,
+        node: &Node<A>,
+        laid: &Laid,
+        scrolls: &HashMap<Key, f32>,
+    ) -> windows::core::Result<bool> {
+        if !self.tree.layers.iter().any(|s| s.parent.is_some()) {
+            return Ok(false);
+        }
+        let mut refs = HashMap::new();
+        index_layer_nodes(node, laid, self.root_key, INK, true, &mut 0, &mut refs);
+        self.paint_near(comp, painter, ink, &refs, scrolls)
+    }
+
+    fn paint_near<A>(
+        &mut self,
+        comp: &Compositor,
+        painter: &WarpPainter,
+        ink: &Ink,
+        refs: &HashMap<Key, NodeRef<'_, A>>,
+        scrolls: &HashMap<Key, f32>,
+    ) -> windows::core::Result<bool> {
+        let specs: HashMap<Key, &LayerSpec> = self.tree.layers.iter().map(|s| (s.key, s)).collect();
+        let mut dropped = false;
+        for spec in self.tree.layers.iter().filter(|s| s.parent.is_some()) {
+            let (Some(live), Some(nref)) = (self.layers.get_mut(&spec.key), refs.get(&spec.key)) else { continue };
+            if !near(&specs, spec, scrolls) {
+                dropped |= live.forget();
+            } else if live.unpainted {
+                live.unpainted = false;
+                if let LayerBody::Surface { current, roll_meta, .. } = &mut live.body
+                    && node_draws_in_layer(nref.node, true)
+                {
+                    // Có thể đã đổi cỡ trong lúc còn ở xa.
+                    let size = |v: f32| (v * self.scale).ceil().max(1.0);
+                    live.size_px = (size(spec.rect.w), size(spec.rect.h));
+                    live.holder.SetSize(Vector2 { x: live.size_px.0, y: live.size_px.1 })?;
+                    let owned = Self::paint_node_surface(comp, painter, ink, nref, self.scale)?;
+                    let host = live.own.as_ref().unwrap_or(&live.holder);
+                    host.Children()?.InsertAtBottom(&owned.visual)?;
+                    *current = Some(owned);
+                    if let Kind::Text(s, st) = &nref.node.kind
+                        && spec.motion == Motion::Roll
+                    {
+                        *roll_meta = Some((s.clone(), *st, nref.color));
+                    }
+                }
+            }
+        }
+        Ok(dropped)
+    }
+
+    pub(crate) fn set_scroll(&mut self, key: Key, scroll_y: f32) {
+        if let Some(live) = self.layers.get_mut(&key) {
+            live.scroll_to(-(scroll_y * self.scale).round());
+        }
+    }
+
+    /// Chiều cao khung nhìn của một nút cuộn.
+    pub(crate) fn view_height(&self, key: Key) -> Option<f32> {
+        self.tree.layers.iter().find(|s| s.key == key).map(|s| s.rect.h)
+    }
+
+    /// Như [`Self::set_scroll`] nhưng trượt tới nơi.
+    pub(crate) fn glide_scroll(&mut self, comp: &Compositor, key: Key, scroll_y: f32) {
+        let y = -(scroll_y * self.scale).round();
+        if let Some(live) = self.layers.get_mut(&key)
+            && let Some(inner) = &live.scroll_inner
+            && let Ok(anim) = Spring::Slide.vector3(comp, Vector3 { x: 0.0, y, z: 0.0 }, None)
+            && inner.StartAnimation(h!("Offset"), &anim).is_ok()
+        {
+            live.scroll_px = y;
+        }
+    }
+
+    pub(crate) fn set_layer_hidden(&self, key: Key, hidden: bool) {
+        if let Some(live) = self.layers.get(&key) {
+            let _ = live.holder.SetOpacity(if hidden { 0.0 } else { live.opacity });
+        }
+    }
+
+    /// Khoá của các lớp nằm thẳng trong nút cuộn `parent` (hoặc ngoài cùng), từ dưới lên trên. `None` là hình của
+    /// chính nút cuộn.
+    #[cfg(test)]
+    pub(crate) fn order(&self, parent: Option<Key>) -> Vec<Option<Key>> {
+        let key = |v: Visual| {
+            let same = |l: &LiveLayer| l.holder.cast::<Visual>().is_ok_and(|h| h == v);
+            self.layers.iter().find(|(_, l)| same(l)).map(|(k, _)| *k)
+        };
+        self.parent_container(parent).Children().unwrap().into_iter().map(key).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn painted(&self) -> usize {
+        self.layers.values().filter(|l| matches!(l.body, LayerBody::Surface { current: Some(_), .. })).count()
+    }
+
+    pub(crate) fn has_layer(&self, key: Key) -> bool {
+        self.layers.contains_key(&key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layer_velocity(&self, key: Key, now: Instant) -> Option<Vector2> {
+        self.layers.get(&key).map(|l| l.pos_track.current(now).1)
+    }
+
+    /// Cỡ đích của lớp và mặt vẽ nó đang dùng.
+    #[cfg(test)]
+    pub(crate) fn layer_zoom(&self, key: Key) -> Option<(f32, isize)> {
+        let l = self.layers.get(&key)?;
+        let paper = match &l.body {
+            LayerBody::Surface { current: Some(s), .. } => windows::core::Interface::as_raw(&s.surface) as isize,
+            _ => 0,
+        };
+        Some((l.press_track.target, paper))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layer_settled(&self, key: Key, now: Instant) -> Option<bool> {
+        self.layers.get(&key).map(|l| l.is_settled(now))
+    }
+
+    pub(crate) fn set_press(&mut self, comp: &Compositor, key: Key, scale_target: f32, reduced_motion: bool) {
+        if let Some(live) = self.layers.get_mut(&key) {
+            live.press = scale_target;
+            live.scale_to(comp, Spring::Press, reduced_motion, Instant::now());
+        }
+    }
+
+    /// Dọn các lớp/mặt vẽ đã mờ xong; trả `true` nếu có mặt vẽ bị bỏ.
+    pub(crate) fn cleanup(&mut self, painter: &WarpPainter, now: Instant) -> bool {
+        let mut discarded = false;
+
+        let mut keep_exit = Vec::new();
+        for item in std::mem::take(&mut self.exiting) {
+            if now >= item.expires_at {
+                let parent = self.parent_container(item.parent_key);
+                item.layer.close(&parent);
+                discarded = true;
+            } else {
+                keep_exit.push(item);
+            }
+        }
+        self.exiting = keep_exit;
+
+        let scale = self.scale;
+        for live in self.layers.values_mut() {
+            if live.opacity_until.is_some_and(|t| now >= t) {
+                live.opacity_until = None;
+            }
+            let host = live.own.as_ref().unwrap_or(&live.holder);
+            if let LayerBody::Surface {
+                current,
+                fading,
+                roll_finish_text,
+                ..
+            } = &mut live.body
+            {
+                let mut keep = Vec::new();
+                for f in fading.drain(..) {
+                    if now >= f.expires_at {
+                        f.close(host);
+                        discarded = true;
+                    } else {
+                        keep.push(f);
+                    }
+                }
+                *fading = keep;
+
+                // Khi mọi chữ số đã trượt xong, vẽ lại toàn chuỗi vào đúng `current` tại chỗ (không cấp phát thêm surface).
+                if fading.is_empty()
+                    && let Some((txt, st, col, align, rect)) = roll_finish_text.take()
+                    && let Some(cur) = current.as_ref()
+                {
+                    let _ = painter.repaint_surface(&cur.surface, LAYER_PAD_PX, scale, &|rt| {
+                        draw_text_in(
+                            rt,
+                            &txt,
+                            st,
+                            RectF {
+                                x: 0.0,
+                                y: 0.0,
+                                w: rect.w,
+                                h: rect.h,
+                            },
+                            crate::node::Align::Start,
+                            align,
+                            col,
+                        );
+                    });
+                }
+            }
+        }
+        discarded
+    }
+
+    pub(crate) fn is_settled(&self, now: Instant) -> bool {
+        self.exiting.is_empty() && self.layers.values().all(|l| l.is_settled(now))
+    }
+
+    pub(crate) fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        let mut best: Option<Instant> = None;
+        for ex in &self.exiting {
+            if ex.expires_at > now {
+                best = Some(best.map_or(ex.expires_at, |b| b.min(ex.expires_at)));
+            }
+        }
+        for l in self.layers.values() {
+            if let Some(d) = l.next_deadline(now) {
+                best = Some(best.map_or(d, |b| b.min(d)));
+            }
+        }
+        best
+    }
+
+    pub(crate) fn close(mut self, parent: &ContainerVisual) {
+        let _ = self.root.StopAnimation(h!("Offset"));
+        let _ = self.root.StopAnimation(h!("Scale"));
+        let _ = self.root.StopAnimation(h!("Scale.X"));
+        let _ = self.root.StopAnimation(h!("Scale.Y"));
+        let _ = self.root.StopAnimation(h!("Opacity"));
+        for ex in self.exiting.drain(..) {
+            ex.layer.close(&self.root);
+        }
+        for (_, l) in self.layers.drain() {
+            l.close(&self.root);
+        }
+        if let Ok(kids) = parent.Children() {
+            let _ = kids.Remove(&self.root);
+        }
+        let _ = self.root.Close();
+    }
+
+    fn parent_container(&self, parent_key: Option<Key>) -> ContainerVisual {
+        parent_key
+            .and_then(|k| self.layers.get(&k))
+            .and_then(|l| l.scroll_inner.clone())
+            .unwrap_or_else(|| self.root.clone())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_layer<A>(
+        &self,
+        comp: &Compositor,
+        painter: &WarpPainter,
+        ink: &Ink,
+        spec: &LayerSpec,
+        nref: &NodeRef<'_, A>,
+        scale: f32,
+        instant: bool,
+        paint: bool,
+        now: Instant,
+        parent: &ContainerVisual,
+        below: Option<&Visual>,
+    ) -> windows::core::Result<LiveLayer> {
+        let holder = comp.CreateContainerVisual()?;
+        let px = (spec.rect.x * scale).round();
+        let py = (spec.rect.y * scale).round();
+        let pw = (spec.rect.w * scale).ceil().max(1.0);
+        let ph = (spec.rect.h * scale).ceil().max(1.0);
+        holder.SetSize(Vector2 { x: pw, y: ph })?;
+
+        let pure_stretch = is_pure_stretch(nref.node);
+        let pos_vec = if pure_stretch {
+            Vector2::zero()
+        } else {
+            Vector2 { x: px, y: py }
+        };
+        holder.SetOffset(Vector3 {
+            x: pos_vec.x,
+            y: pos_vec.y,
+            z: 0.0,
+        })?;
+
+        let mut pos_track = TrackedSpring2::settled(pos_vec);
+        let mut opacity_until = None;
+
+        if instant || spec.motion == Motion::Jump {
+            holder.SetOpacity(spec.opacity)?;
+        } else {
+            holder.SetOpacity(0.0)?;
+            let vis: Visual = holder.cast()?;
+            match spec.motion {
+                Motion::PageForward | Motion::PageBack => {
+                    let dx = if spec.motion == Motion::PageForward {
+                        34.0 * scale
+                    } else {
+                        -34.0 * scale
+                    };
+                    holder.SetOffset(Vector3 {
+                        x: pos_vec.x + dx,
+                        y: pos_vec.y,
+                        z: 0.0,
+                    })?;
+                    pos_track.snap(Vector2 {
+                        x: pos_vec.x + dx,
+                        y: pos_vec.y,
+                    });
+                    pos_track.retarget(Spring::Slide, pos_vec, now);
+                    let anim_x = Spring::Slide.scalar(comp, pos_vec.x, None)?;
+                    holder.StartAnimation(h!("Offset.X"), &anim_x)?;
+                    start_scalar_fade(comp, &vis, h!("Opacity"), Some(0.0), spec.opacity, 220, 30);
+                    opacity_until = Some(now + Duration::from_millis(260));
+                }
+                _ => {
+                    start_scalar_fade(comp, &vis, h!("Opacity"), Some(0.0), spec.opacity, 150, 0);
+                    opacity_until = Some(now + Duration::from_millis(160));
+                }
+            }
+        }
+
+        let (scroll_inner, own, scroll_clip) = if spec.scroll {
+            let clip = comp.CreateInsetClip()?;
+            holder.SetClip(&clip)?;
+            let inner = comp.CreateContainerVisual()?;
+            inner.SetSize(Vector2 { x: pw, y: ph })?;
+            holder.Children()?.InsertAtTop(&inner)?;
+            let own = comp.CreateContainerVisual()?;
+            own.SetSize(Vector2 { x: pw, y: ph })?;
+            inner.Children()?.InsertAtTop(&own)?;
+            (Some(inner), Some(own), Some(clip))
+        } else {
+            (None, None, None)
+        };
+
+        let host = own.as_ref().unwrap_or(&holder);
+        let body = if pure_stretch {
+            let Fill::Color(color) = nref.node.fill.as_ref().unwrap() else {
+                unreachable!()
+            };
+            let body = Self::create_stretch_visual(comp, host, spec.rect, *color, nref.node.radius, scale)?;
+            if spec.motion == Motion::Jump {
+                // Không trượt đi đâu nên khung chỉ cần vừa hình: `dwm` chỉ phải ghép lại đúng vùng nhỏ này.
+                body.shape_visual.SetSize(Vector2 { x: body.r.target + 1.0, y: body.b.target + 1.0 })?;
+            }
+            LayerBody::Stretch(body)
+        } else if spec.motion == Motion::Value
+            && let Kind::Shape(sh) = &nref.node.kind
+            && let Some(vv) = Self::create_value_visual(comp, host, sh, (pw, ph), scale)?
+        {
+            LayerBody::Value(vv)
+        } else if !paint || !node_draws_in_layer(nref.node, true) {
+            LayerBody::Surface {
+                current: None,
+                fading: Vec::new(),
+                roll_meta: None,
+                roll_finish_text: None,
+            }
+        } else {
+            let owned = Self::paint_node_surface(comp, painter, ink, nref, scale)?;
+            host.Children()?.InsertAtTop(&owned.visual)?;
+            let roll_meta = if spec.motion == Motion::Roll {
+                if let Kind::Text(s, st) = &nref.node.kind {
+                    Some((s.clone(), *st, nref.color))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            LayerBody::Surface {
+                current: Some(owned),
+                fading: Vec::new(),
+                roll_meta,
+                roll_finish_text: None,
+            }
+        };
+
+        match below {
+            Some(v) => parent.Children()?.InsertAbove(&holder, v)?,
+            None => parent.Children()?.InsertAtBottom(&holder)?,
+        }
+        if spec.zoom != 1.0 {
+            holder.SetCenterPoint(Vector3 { x: pw * 0.5, y: nref.node.zoom.map_or(0.0, |z| z.y * scale), z: 0.0 })?;
+            holder.SetScale(Vector3 { x: spec.zoom, y: spec.zoom, z: 1.0 })?;
+        }
+        Ok(LiveLayer {
+            parent_key: spec.parent,
+            holder,
+            scroll_inner,
+            own,
+            scroll_clip,
+            scroll_px: 0.0,
+            unpainted: !paint,
+            pos_track,
+            press_track: TrackedSpring::settled(spec.zoom),
+            zoom: spec.zoom,
+            press: 1.0,
+            zoom_y: nref.node.zoom.map(|z| z.y * scale),
+            opacity: spec.opacity,
+            opacity_until,
+            size_px: (pw, ph),
+            body,
+        })
+    }
+
+    fn create_stretch_visual(
+        comp: &Compositor,
+        host: &ContainerVisual,
+        rect: RectF,
+        color: Color,
+        radius: f32,
+        scale: f32,
+    ) -> windows::core::Result<StretchVisual> {
+        let l0 = (rect.x * scale).round();
+        let t0 = (rect.y * scale).round();
+        let r0 = ((rect.x + rect.w) * scale).round().max(l0 + 1.0);
+        let b0 = ((rect.y + rect.h) * scale).round().max(t0 + 1.0);
+
+        let props = comp.CreatePropertySet()?;
+        props.InsertScalar(h!("L"), l0)?;
+        props.InsertScalar(h!("T"), t0)?;
+        props.InsertScalar(h!("R"), r0)?;
+        props.InsertScalar(h!("B"), b0)?;
+
+        let geom = comp.CreateRoundedRectangleGeometry()?;
+        let rad_px = (radius * scale).max(0.0);
+        geom.SetCornerRadius(Vector2 {
+            x: rad_px,
+            y: rad_px,
+        })?;
+        geom.SetOffset(Vector2 { x: l0, y: t0 })?;
+        geom.SetSize(Vector2 {
+            x: (r0 - l0).max(1.0),
+            y: (b0 - t0).max(1.0),
+        })?;
+
+        let expr_off = comp.CreateExpressionAnimationWithExpression(h!("Vector2(p.L, p.T)"))?;
+        expr_off.SetReferenceParameter(h!("p"), &props)?;
+        geom.StartAnimation(h!("Offset"), &expr_off)?;
+
+        let expr_size = comp.CreateExpressionAnimationWithExpression(h!(
+            "Vector2(Max(1.0, p.R - p.L), Max(1.0, p.B - p.T))"
+        ))?;
+        expr_size.SetReferenceParameter(h!("p"), &props)?;
+        geom.StartAnimation(h!("Size"), &expr_size)?;
+
+        let sprite = comp.CreateSpriteShapeWithGeometry(&geom)?;
+        let brush = comp.CreateColorBrushWithColor(to_ui_color(color))?;
+        sprite.SetFillBrush(&brush)?;
+
+        let shape_visual = comp.CreateShapeVisual()?;
+        shape_visual.SetSize(Vector2 {
+            x: 4096.0,
+            y: 4096.0,
+        })?;
+        shape_visual.SetBorderMode(CompositionBorderMode::Soft)?;
+        shape_visual.Shapes()?.Append(&sprite)?;
+        host.Children()?.InsertAtTop(&shape_visual)?;
+
+        Ok(StretchVisual {
+            shape_visual,
+            geom,
+            props,
+            l: TrackedSpring::settled(l0),
+            t: TrackedSpring::settled(t0),
+            r: TrackedSpring::settled(r0),
+            b: TrackedSpring::settled(b0),
+            color,
+            radius,
+        })
+    }
+
+    fn create_value_visual(
+        comp: &Compositor,
+        host: &ContainerVisual,
+        shape: &Shape,
+        size_px: (f32, f32),
+        scale: f32,
+    ) -> windows::core::Result<Option<ValueVisual>> {
+        let (pw, ph) = size_px;
+        let root = comp.CreateContainerVisual()?;
+        root.SetSize(Vector2 { x: pw, y: ph })?;
+
+        let (kind, init_val) = match shape {
+            Shape::Ring {
+                radius,
+                width,
+                value,
+                color,
+                track,
+            } => {
+                let sv = comp.CreateShapeVisual()?;
+                sv.SetSize(Vector2 { x: pw, y: ph })?;
+                sv.SetBorderMode(CompositionBorderMode::Soft)?;
+                let cx = pw * 0.5;
+                let cy = ph * 0.5;
+                let rad = (*radius * scale).max(1.0);
+                let thick = (*width * scale).max(1.0);
+
+                let track_geom = if track.a > 0.0 {
+                    let tg = comp.CreateEllipseGeometry()?;
+                    tg.SetCenter(Vector2 { x: cx, y: cy })?;
+                    tg.SetRadius(Vector2 { x: rad, y: rad })?;
+                    let ts = comp.CreateSpriteShapeWithGeometry(&tg)?;
+                    let tb = comp.CreateColorBrushWithColor(to_ui_color(*track))?;
+                    ts.SetStrokeBrush(&tb)?;
+                    ts.SetStrokeThickness(thick)?;
+                    sv.Shapes()?.Append(&ts)?;
+                    Some(tg)
+                } else {
+                    None
+                };
+
+                let vg = comp.CreateEllipseGeometry()?;
+                vg.SetCenter(Vector2 { x: cx, y: cy })?;
+                vg.SetRadius(Vector2 { x: rad, y: rad })?;
+                let v = value.clamp(0.0, 1.0);
+                vg.SetTrimStart(0.0)?;
+                vg.SetTrimEnd(v)?;
+
+                let vs = comp.CreateSpriteShapeWithGeometry(&vg)?;
+                let vb = comp.CreateColorBrushWithColor(to_ui_color(*color))?;
+                vs.SetStrokeBrush(&vb)?;
+                vs.SetStrokeThickness(thick)?;
+                vs.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+                vs.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+                // Ellipse mặc định bắt đầu ở góc 3 giờ; xoay -90 độ để bắt đầu từ đỉnh theo chiều kim đồng hồ.
+                vs.SetCenterPoint(Vector2 { x: cx, y: cy })?;
+                vs.SetRotationAngleInDegrees(-90.0)?;
+                sv.Shapes()?.Append(&vs)?;
+
+                root.Children()?.InsertAtTop(&sv)?;
+                (
+                    ValueVisualKind::Ring {
+                        shape_visual: sv,
+                        track_geom,
+                        value_geom: vg,
+                        radius: *radius,
+                        width: *width,
+                        color: *color,
+                        track: *track,
+                    },
+                    v,
+                )
+            }
+            Shape::Bar {
+                value,
+                color,
+                track,
+            } => {
+                let rad = ph * 0.5;
+                let v = value.clamp(0.0, 1.0);
+
+                let (track_visual, track_geom) = if track.a > 0.0 {
+                    let tg = comp.CreateRoundedRectangleGeometry()?;
+                    tg.SetSize(Vector2 { x: pw, y: ph })?;
+                    tg.SetCornerRadius(Vector2 { x: rad, y: rad })?;
+                    let ts = comp.CreateSpriteShapeWithGeometry(&tg)?;
+                    let tb = comp.CreateColorBrushWithColor(to_ui_color(*track))?;
+                    ts.SetFillBrush(&tb)?;
+                    let tv = comp.CreateShapeVisual()?;
+                    tv.SetSize(Vector2 { x: pw, y: ph })?;
+                    tv.SetBorderMode(CompositionBorderMode::Soft)?;
+                    tv.Shapes()?.Append(&ts)?;
+                    root.Children()?.InsertAtTop(&tv)?;
+                    (Some(tv), Some(tg))
+                } else {
+                    (None, None)
+                };
+
+                let clip_geom = comp.CreateRoundedRectangleGeometry()?;
+                clip_geom.SetSize(Vector2 { x: pw, y: ph })?;
+                clip_geom.SetCornerRadius(Vector2 { x: rad, y: rad })?;
+                let clip = comp.CreateGeometricClipWithGeometry(&clip_geom)?;
+
+                let fill_geom = comp.CreateRoundedRectangleGeometry()?;
+                fill_geom.SetSize(Vector2 {
+                    x: (pw * v).max(0.0),
+                    y: ph,
+                })?;
+                fill_geom.SetCornerRadius(Vector2 { x: rad, y: rad })?;
+                let fs = comp.CreateSpriteShapeWithGeometry(&fill_geom)?;
+                let fb = comp.CreateColorBrushWithColor(to_ui_color(*color))?;
+                fs.SetFillBrush(&fb)?;
+
+                let fill_visual = comp.CreateShapeVisual()?;
+                fill_visual.SetSize(Vector2 { x: pw, y: ph })?;
+                fill_visual.SetBorderMode(CompositionBorderMode::Soft)?;
+                fill_visual.SetClip(&clip)?;
+                fill_visual.Shapes()?.Append(&fs)?;
+                root.Children()?.InsertAtTop(&fill_visual)?;
+
+                (
+                    ValueVisualKind::Bar {
+                        track_visual,
+                        track_geom,
+                        fill_geom,
+                        clip_geom,
+                        clip,
+                        fill_visual,
+                        full_w: pw,
+                        color: *color,
+                        track: *track,
+                    },
+                    v,
+                )
+            }
+            Shape::Edge {
+                width,
+                value,
+                color,
+            } => {
+                let thick = (*width * scale).max(1.0);
+                let hw = thick * 0.5;
+                let iw = (pw - thick).max(1.0);
+                let ih = (ph - thick).max(1.0);
+                let rad = (ih * 0.5).min(iw * 0.5);
+                let v = value.clamp(0.0, 1.0);
+
+                let geom = comp.CreateRoundedRectangleGeometry()?;
+                geom.SetOffset(Vector2 { x: hw, y: hw })?;
+                geom.SetSize(Vector2 { x: iw, y: ih })?;
+                geom.SetCornerRadius(Vector2 { x: rad, y: rad })?;
+                geom.SetTrimStart(0.0)?;
+                geom.SetTrimEnd(v)?;
+
+                let ss = comp.CreateSpriteShapeWithGeometry(&geom)?;
+                let sb = comp.CreateColorBrushWithColor(to_ui_color(*color))?;
+                ss.SetStrokeBrush(&sb)?;
+                ss.SetStrokeThickness(thick)?;
+                ss.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+                ss.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+
+                let sv = comp.CreateShapeVisual()?;
+                sv.SetSize(Vector2 { x: pw, y: ph })?;
+                sv.SetBorderMode(CompositionBorderMode::Soft)?;
+                sv.Shapes()?.Append(&ss)?;
+                root.Children()?.InsertAtTop(&sv)?;
+
+                (
+                    ValueVisualKind::Edge {
+                        shape_visual: sv,
+                        geom,
+                        width: *width,
+                        color: *color,
+                    },
+                    v,
+                )
+            }
+            Shape::Line { .. } => {
+                let _ = root.Close();
+                return Ok(None);
+            }
+        };
+
+        host.Children()?.InsertAtTop(&root)?;
+        Ok(Some(ValueVisual {
+            root,
+            kind,
+            val_track: TrackedSpring::settled(init_val),
+            size_px,
+        }))
+    }
+
+    fn paint_node_surface<A>(
+        comp: &Compositor,
+        painter: &WarpPainter,
+        ink: &Ink,
+        nref: &NodeRef<'_, A>,
+        scale: f32,
+    ) -> windows::core::Result<OwnedSurface> {
+        let fine = fineness(nref.node);
+        let scale = scale * fine;
+        let (surface, phys_w, phys_h) =
+            painter.paint_surface(nref.laid.rect.w, nref.laid.rect.h, LAYER_PAD_PX, scale, &|rt| {
+                draw_layer_to_target(ink, rt, nref.node, nref.laid, scale, nref.color, true);
+            })?;
+        let owned = Self::wrap_surface(comp, surface, phys_w, phys_h)?;
+        if fine != 1.0 {
+            let at = -(LAYER_PAD_PX as f32) / fine;
+            owned.visual.SetScale(Vector3 { x: 1.0 / fine, y: 1.0 / fine, z: 1.0 })?;
+            owned.visual.SetOffset(Vector3 { x: at, y: at, z: 0.0 })?;
+        }
+        Ok(owned)
+    }
+
+    fn wrap_surface(
+        comp: &Compositor,
+        surface: CompositionDrawingSurface,
+        phys_w: i32,
+        phys_h: i32,
+    ) -> windows::core::Result<OwnedSurface> {
+        let brush = comp.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(CompositionStretch::None)?;
+        let visual = comp.CreateSpriteVisual()?;
+        visual.SetSize(Vector2 {
+            x: phys_w as f32,
+            y: phys_h as f32,
+        })?;
+        // Dịch ngược đúng 1 px vùng đệm trong suốt để phần nội dung nằm đúng điểm ảnh nguyên.
+        visual.SetOffset(Vector3 {
+            x: -(LAYER_PAD_PX as f32),
+            y: -(LAYER_PAD_PX as f32),
+            z: 0.0,
+        })?;
+        visual.SetBrush(&brush)?;
+        Ok(OwnedSurface {
+            visual,
+            surface,
+            brush,
+            phys_w,
+            phys_h,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_move(
+        comp: &Compositor,
+        live: &mut LiveLayer,
+        from: RectF,
+        to: RectF,
+        motion: Motion,
+        scale: f32,
+        reduced_motion: bool,
+        now: Instant,
+    ) -> windows::core::Result<()> {
+        if let LayerBody::Stretch(sv) = &mut live.body {
+            let l1 = (to.x * scale).round();
+            let t1 = (to.y * scale).round();
+            let r1 = ((to.x + to.w) * scale).round().max(l1 + 1.0);
+            let b1 = ((to.y + to.h) * scale).round().max(t1 + 1.0);
+
+            if reduced_motion || motion == Motion::Jump {
+                sv.l.snap(l1);
+                sv.t.snap(t1);
+                sv.r.snap(r1);
+                sv.b.snap(b1);
+                sv.props.InsertScalar(h!("L"), l1)?;
+                sv.props.InsertScalar(h!("T"), t1)?;
+                sv.props.InsertScalar(h!("R"), r1)?;
+                sv.props.InsertScalar(h!("B"), b1)?;
+                if motion == Motion::Jump {
+                    sv.shape_visual.SetSize(Vector2 { x: r1 + 1.0, y: b1 + 1.0 })?;
+                }
+                return Ok(());
+            }
+
+            // Khớp `motion.js`: mép đi trước dùng Slide (0,34 / 0,74), mép đi sau dùng Follow (0,50 / 0,84).
+            let dx = to.x - from.x;
+            let dy = to.y - from.y;
+            let (sl, sr, st, sb) = if dx.abs() > 1.0 {
+                if dx > 0.0 {
+                    (Spring::Follow, Spring::Slide, Spring::Follow, Spring::Follow)
+                } else {
+                    (Spring::Slide, Spring::Follow, Spring::Follow, Spring::Follow)
+                }
+            } else if dy > 0.0 {
+                (Spring::Follow, Spring::Follow, Spring::Follow, Spring::Slide)
+            } else if dy < 0.0 {
+                (Spring::Follow, Spring::Follow, Spring::Slide, Spring::Follow)
+            } else {
+                (Spring::Slide, Spring::Slide, Spring::Slide, Spring::Slide)
+            };
+
+            let vl = sv.l.retarget(sl, l1, now);
+            let vr = sv.r.retarget(sr, r1, now);
+            let vt = sv.t.retarget(st, t1, now);
+            let vb = sv.b.retarget(sb, b1, now);
+
+            sv.props.StartAnimation(h!("L"), &sl.scalar(comp, l1, Some(vl))?)?;
+            sv.props.StartAnimation(h!("R"), &sr.scalar(comp, r1, Some(vr))?)?;
+            sv.props.StartAnimation(h!("T"), &st.scalar(comp, t1, Some(vt))?)?;
+            sv.props.StartAnimation(h!("B"), &sb.scalar(comp, b1, Some(vb))?)?;
+            return Ok(());
+        }
+
+        let target = Vector2 {
+            x: (to.x * scale).round(),
+            y: (to.y * scale).round(),
+        };
+        if reduced_motion || motion == Motion::Jump {
+            live.pos_track.snap(target);
+            live.holder.SetOffset(Vector3 {
+                x: target.x,
+                y: target.y,
+                z: 0.0,
+            })?;
+            return Ok(());
+        }
+
+        let vel = live.pos_track.retarget(Spring::Slide, target, now);
+        let anim_x = Spring::Slide.scalar(comp, target.x, Some(vel.x))?;
+        let anim_y = Spring::Slide.scalar(comp, target.y, Some(vel.y))?;
+        live.holder.StartAnimation(h!("Offset.X"), &anim_x)?;
+        live.holder.StartAnimation(h!("Offset.Y"), &anim_y)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_repaint<A>(
+        comp: &Compositor,
+        painter: &WarpPainter,
+        ink: &Ink,
+        live: &mut LiveLayer,
+        spec: &LayerSpec,
+        nref: &NodeRef<'_, A>,
+        motion: Motion,
+        scale: f32,
+        reduced_motion: bool,
+        now: Instant,
+    ) -> windows::core::Result<bool> {
+        let pw = (spec.rect.w * scale).ceil().max(1.0);
+        let ph = (spec.rect.h * scale).ceil().max(1.0);
+        live.size_px = (pw, ph);
+        live.holder.SetSize(Vector2 { x: pw, y: ph })?;
+        let host = live.own.clone().unwrap_or_else(|| live.holder.clone());
+
+        // 1. Stretch màu/bo góc đổi -> cập nhật trực tiếp ShapeVisual.
+        if let LayerBody::Stretch(sv) = &mut live.body {
+            if let Some(Fill::Color(c)) = &nref.node.fill {
+                if *c != sv.color {
+                    sv.color = *c;
+                    if let Ok(shapes) = sv.shape_visual.Shapes()
+                        && let Ok(first) = shapes.GetAt(0)
+                        && let Ok(ss) = first.cast::<windows::UI::Composition::CompositionSpriteShape>()
+                        && let Ok(brush) = ss.FillBrush()
+                    {
+                        // Không đặt khung đầu, nên bấm liên tiếp thì màu đi tiếp từ chỗ đang dở.
+                        let fade = comp.CreateColorKeyFrameAnimation()?;
+                        fade.SetDuration(ticks_ms(if reduced_motion { 1 } else { 150 }))?;
+                        fade.InsertKeyFrame(1.0, to_ui_color(*c))?;
+                        brush.StartAnimation(h!("Color"), &fade)?;
+                    }
+                }
+                if (nref.node.radius - sv.radius).abs() > 0.01 {
+                    sv.radius = nref.node.radius;
+                    let rad_px = (nref.node.radius * scale).max(0.0);
+                    sv.geom.SetCornerRadius(Vector2 {
+                        x: rad_px,
+                        y: rad_px,
+                    })?;
+                }
+            }
+            return Ok(false);
+        }
+
+        // 2. Motion::Value -> giữ đà bằng lò xo Đuổi trực tiếp trên TrimEnd / Size.X.
+        if let LayerBody::Value(vv) = &mut live.body {
+            if let Kind::Shape(sh) = &nref.node.kind
+                && Self::try_update_value_visual(comp, vv, sh, (pw, ph), scale, reduced_motion, now)?
+            {
+                return Ok(false);
+            }
+            // Hình hoặc màu thay đổi cấu trúc -> dựng lại ValueVisual.
+            if let Kind::Shape(sh) = &nref.node.kind
+                && let Some(next) = Self::create_value_visual(comp, &host, sh, (pw, ph), scale)?
+            {
+                let old = std::mem::replace(vv, next);
+                old.close(&host);
+                return Ok(false);
+            }
+        }
+
+        // 3. Lớp mặt vẽ Direct2D (`Surface`): KHÔNG đụng vào `live.holder` Offset/pos_track.
+        let LayerBody::Surface {
+            current,
+            fading,
+            roll_meta,
+            roll_finish_text,
+        } = &mut live.body
+        else {
+            return Ok(false);
+        };
+
+        // Lớp không còn vẽ điểm ảnh nào (chỉ chứa con có khoá) thì bỏ mặt vẽ cũ.
+        if !node_draws_in_layer(nref.node, true) {
+            let mut dropped = false;
+            *roll_finish_text = None;
+            for f in fading.drain(..) {
+                f.close(&host);
+                dropped = true;
+            }
+            if let Some(old) = current.take() {
+                old.close(&host);
+                dropped = true;
+            }
+            return Ok(dropped);
+        }
+
+        // 3a. Motion::Roll: chỉ trượt chữ số nào đổi.
+        if motion == Motion::Roll
+            && !reduced_motion
+            && let Kind::Text(new_s, new_style) = &nref.node.kind
+        {
+            let prev = roll_meta.replace((new_s.clone(), *new_style, nref.color));
+            if let Some((old_s, old_style, old_color)) = prev
+                && old_s != *new_s
+            {
+                // Huỷ lớp mờ dở trước đó để không dồn mặt vẽ.
+                let mut dropped = false;
+                *roll_finish_text = None;
+                for f in fading.drain(..) {
+                    f.close(&host);
+                    dropped = true;
+                }
+
+                let changed = roll_changed_indices(&old_s, new_s);
+                let old_chars: Vec<char> = old_s.chars().collect();
+                let new_chars: Vec<char> = new_s.chars().collect();
+                let partial_digits = old_chars.len() == new_chars.len()
+                    && !changed.is_empty()
+                    && changed.len() < new_chars.len()
+                    && old_style == *new_style;
+
+                if partial_digits {
+                    let slots = crate::text::char_slots(new_s, *new_style, nref.laid.rect.w);
+                    let changed_set: HashSet<usize> = changed.iter().copied().collect();
+
+                    let draw_static = |rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget| {
+                        for (i, &ch) in new_chars.iter().enumerate() {
+                            if changed_set.contains(&i) {
+                                continue;
+                            }
+                            if let Some(&(sx, sw_dip)) = slots.get(i) {
+                                let mut buf = [0u8; 4];
+                                let piece = ch.encode_utf8(&mut buf);
+                                draw_text_in(
+                                    rt,
+                                    piece,
+                                    *new_style,
+                                    RectF {
+                                        x: sx,
+                                        y: 0.0,
+                                        w: sw_dip.max(1.0) + 2.0,
+                                        h: nref.laid.rect.h,
+                                    },
+                                    crate::node::Align::Start,
+                                    nref.node.align,
+                                    nref.color,
+                                );
+                            }
+                        }
+                    };
+
+                    // Vẽ lại phần ký tự không đổi trực tiếp vào `current` (tái dùng surface, không cấp phát mới).
+                    let want_w =
+                        (nref.laid.rect.w * scale).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
+                    let want_h =
+                        (nref.laid.rect.h * scale).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
+                    if let Some(cur) = current.as_ref()
+                        && cur.phys_w == want_w
+                        && cur.phys_h == want_h
+                    {
+                        painter.repaint_surface(&cur.surface, LAYER_PAD_PX, scale, &draw_static)?;
+                    } else {
+                        let (s, sw, sh) = painter.paint_surface(
+                            nref.laid.rect.w,
+                            nref.laid.rect.h,
+                            LAYER_PAD_PX,
+                            scale,
+                            &draw_static,
+                        )?;
+                        let static_surf = Self::wrap_surface(comp, s, sw, sh)?;
+                        host.Children()?.InsertAtTop(&static_surf.visual)?;
+                        if let Some(old) = current.replace(static_surf) {
+                            old.close(&host);
+                            dropped = true;
+                        }
+                    }
+                    *roll_finish_text = Some((
+                        new_s.clone(),
+                        *new_style,
+                        nref.color,
+                        nref.node.align,
+                        nref.laid.rect,
+                    ));
+
+                    // Mỗi chữ số đổi có một ô cắt riêng trượt lên (không làm nhoè).
+                    let roll_box = comp.CreateContainerVisual()?;
+                    roll_box.SetSize(Vector2 { x: pw, y: ph })?;
+                    let clip = comp.CreateInsetClip()?;
+                    roll_box.SetClip(&clip)?;
+                    let mut roll_surfs = Vec::new();
+                    let shift = ph * 0.75;
+
+                    for &idx in &changed {
+                        let Some(&(sx, sw_dip)) = slots.get(idx) else {
+                            continue;
+                        };
+                        let slot_w = sw_dip.max(4.0);
+                        let slot_x_px = (sx * scale).round();
+
+                        let mut obuf = [0u8; 4];
+                        let old_piece = old_chars[idx].encode_utf8(&mut obuf);
+                        let (os, osw, osh) = painter.paint_surface(
+                            slot_w + 2.0,
+                            nref.laid.rect.h,
+                            LAYER_PAD_PX,
+                            scale,
+                            &|rt| {
+                                draw_text_in(
+                                    rt,
+                                    old_piece,
+                                    old_style,
+                                    RectF {
+                                        x: 0.0,
+                                        y: 0.0,
+                                        w: slot_w + 2.0,
+                                        h: nref.laid.rect.h,
+                                    },
+                                    crate::node::Align::Start,
+                                    nref.node.align,
+                                    old_color,
+                                );
+                            },
+                        )?;
+                        let old_srf = Self::wrap_surface(comp, os, osw, osh)?;
+                        let base_x = slot_x_px - LAYER_PAD_PX as f32;
+                        let base_y = -(LAYER_PAD_PX as f32);
+                        old_srf.visual.SetOffset(Vector3 {
+                            x: base_x,
+                            y: base_y,
+                            z: 0.0,
+                        })?;
+                        roll_box.Children()?.InsertAtTop(&old_srf.visual)?;
+                        let ov: Visual = old_srf.visual.cast()?;
+                        start_scalar_fade(comp, &ov, h!("Offset.Y"), Some(base_y), base_y - shift, 160, 0);
+                        start_scalar_fade(comp, &ov, h!("Opacity"), Some(1.0), 0.0, 160, 0);
+                        roll_surfs.push(old_srf);
+
+                        let mut nbuf = [0u8; 4];
+                        let new_piece = new_chars[idx].encode_utf8(&mut nbuf);
+                        let (ns, nsw, nsh) = painter.paint_surface(
+                            slot_w + 2.0,
+                            nref.laid.rect.h,
+                            LAYER_PAD_PX,
+                            scale,
+                            &|rt| {
+                                draw_text_in(
+                                    rt,
+                                    new_piece,
+                                    *new_style,
+                                    RectF {
+                                        x: 0.0,
+                                        y: 0.0,
+                                        w: slot_w + 2.0,
+                                        h: nref.laid.rect.h,
+                                    },
+                                    crate::node::Align::Start,
+                                    nref.node.align,
+                                    nref.color,
+                                );
+                            },
+                        )?;
+                        let new_srf = Self::wrap_surface(comp, ns, nsw, nsh)?;
+                        new_srf.visual.SetOffset(Vector3 {
+                            x: base_x,
+                            y: base_y + shift,
+                            z: 0.0,
+                        })?;
+                        new_srf.visual.SetOpacity(0.0)?;
+                        roll_box.Children()?.InsertAtTop(&new_srf.visual)?;
+                        let nv: Visual = new_srf.visual.cast()?;
+                        let slide_y = Spring::Slide.scalar(comp, base_y, None)?;
+                        new_srf.visual.StartAnimation(h!("Offset.Y"), &slide_y)?;
+                        start_scalar_fade(comp, &nv, h!("Opacity"), Some(0.0), 1.0, 200, 0);
+                        roll_surfs.push(new_srf);
+                    }
+
+                    host.Children()?.InsertAtTop(&roll_box)?;
+                    fading.push(FadingItem {
+                        container: Some(roll_box),
+                        clip: Some(clip),
+                        surfaces: roll_surfs,
+                        expires_at: now + Duration::from_millis(540),
+                    });
+                    return Ok(dropped);
+                }
+
+                // Khác số ký tự -> trượt cả dòng.
+                let next = Self::paint_node_surface(comp, painter, ink, nref, scale)?;
+                let base_y = -(LAYER_PAD_PX as f32);
+                let shift = ph * 0.75;
+                next.visual.SetOffset(Vector3 {
+                    x: -(LAYER_PAD_PX as f32),
+                    y: base_y + shift,
+                    z: 0.0,
+                })?;
+                next.visual.SetOpacity(0.0)?;
+                host.Children()?.InsertAtTop(&next.visual)?;
+                let nv: Visual = next.visual.cast()?;
+                let slide_y = Spring::Slide.scalar(comp, base_y, None)?;
+                next.visual.StartAnimation(h!("Offset.Y"), &slide_y)?;
+                start_scalar_fade(comp, &nv, h!("Opacity"), Some(0.0), 1.0, 200, 0);
+
+                if let Some(old) = current.replace(next) {
+                    let ov: Visual = old.visual.cast()?;
+                    start_scalar_fade(comp, &ov, h!("Offset.Y"), Some(base_y), base_y - shift, 160, 0);
+                    start_scalar_fade(comp, &ov, h!("Opacity"), Some(1.0), 0.0, 160, 0);
+                    fading.push(FadingItem {
+                        container: None,
+                        clip: None,
+                        surfaces: vec![old],
+                        expires_at: now + Duration::from_millis(180),
+                    });
+                }
+                return Ok(dropped);
+            }
+        }
+
+        // 3b. Còn lại: vẽ lại ngay tại chỗ. Số liệu tới vài giây một lần, mà mờ chéo thì chữ không đổi cũng tối đi
+        // rồi sáng lại, còn trượt trang thì cả thẻ giật theo. Trang chỉ trượt khi đổi khoá.
+        let mut dropped = false;
+        *roll_finish_text = None;
+        for f in fading.drain(..) {
+            f.close(&host);
+            dropped = true;
+        }
+        let fine = scale * fineness(nref.node);
+        let want_w = (nref.laid.rect.w * fine).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
+        let want_h = (nref.laid.rect.h * fine).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
+        if let Some(cur) = current.as_ref()
+            && cur.phys_w == want_w
+            && cur.phys_h == want_h
+        {
+            painter.repaint_surface(&cur.surface, LAYER_PAD_PX, fine, &|rt| {
+                draw_layer_to_target(ink, rt, nref.node, nref.laid, fine, nref.color, true);
+            })?;
+        } else {
+            let next = Self::paint_node_surface(comp, painter, ink, nref, scale)?;
+            host.Children()?.InsertAtTop(&next.visual)?;
+            if let Some(old) = current.replace(next) {
+                old.close(&host);
+                dropped = true;
+            }
+        }
+        if let Kind::Text(s, st) = &nref.node.kind
+            && motion == Motion::Roll
+        {
+            *roll_meta = Some((s.clone(), *st, nref.color));
+        }
+        Ok(dropped)
+    }
+
+    fn try_update_value_visual(
+        comp: &Compositor,
+        vv: &mut ValueVisual,
+        shape: &Shape,
+        size_px: (f32, f32),
+        scale: f32,
+        reduced_motion: bool,
+        now: Instant,
+    ) -> windows::core::Result<bool> {
+        if (vv.size_px.0 - size_px.0).abs() > 0.5 || (vv.size_px.1 - size_px.1).abs() > 0.5 {
+            return Ok(false);
+        }
+        match (&mut vv.kind, shape) {
+            (
+                ValueVisualKind::Ring {
+                    value_geom,
+                    radius,
+                    width,
+                    color,
+                    track,
+                    ..
+                },
+                Shape::Ring {
+                    radius: r2,
+                    width: w2,
+                    value,
+                    color: c2,
+                    track: t2,
+                },
+            ) if (*radius - *r2).abs() < 0.01
+                && (*width - *w2).abs() < 0.01
+                && *color == *c2
+                && *track == *t2 =>
+            {
+                let v = value.clamp(0.0, 1.0);
+                if reduced_motion {
+                    vv.val_track.snap(v);
+                    value_geom.SetTrimEnd(v)?;
+                } else {
+                    let vel = vv.val_track.retarget(Spring::Follow, v, now);
+                    let anim = Spring::Follow.scalar(comp, v, Some(vel))?;
+                    value_geom.StartAnimation(h!("TrimEnd"), &anim)?;
+                }
+                Ok(true)
+            }
+            (
+                ValueVisualKind::Bar {
+                    fill_geom,
+                    full_w,
+                    color,
+                    track,
+                    ..
+                },
+                Shape::Bar {
+                    value,
+                    color: c2,
+                    track: t2,
+                },
+            ) if *color == *c2 && *track == *t2 => {
+                let v = value.clamp(0.0, 1.0);
+                let target_w = (*full_w * v).max(0.0);
+                if reduced_motion {
+                    vv.val_track.snap(v);
+                    fill_geom.SetSize(Vector2 {
+                        x: target_w,
+                        y: size_px.1,
+                    })?;
+                } else {
+                    let vel = vv.val_track.retarget(Spring::Follow, v, now);
+                    let anim = Spring::Follow.scalar(comp, target_w, Some(vel * *full_w))?;
+                    fill_geom.StartAnimation(h!("Size.X"), &anim)?;
+                }
+                Ok(true)
+            }
+            (
+                ValueVisualKind::Edge {
+                    geom,
+                    width,
+                    color,
+                    ..
+                },
+                Shape::Edge {
+                    width: w2,
+                    value,
+                    color: c2,
+                },
+            ) if (*width - *w2).abs() < 0.01 && *color == *c2 => {
+                let _ = scale;
+                let v = value.clamp(0.0, 1.0);
+                if reduced_motion {
+                    vv.val_track.snap(v);
+                    geom.SetTrimEnd(v)?;
+                } else {
+                    let vel = vv.val_track.retarget(Spring::Follow, v, now);
+                    let anim = Spring::Follow.scalar(comp, v, Some(vel))?;
+                    geom.StartAnimation(h!("TrimEnd"), &anim)?;
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::layout;
+    use crate::node::*;
+    use crate::paint::Ink;
+    use pilune_core::color::{OK, WARN, WHITE};
+
+    #[test]
+    fn diff_same_key_same_content_moved_emits_only_move() {
+        let ink = Ink::new().unwrap();
+        let k = Key::of("pill-ind");
+        let a = row([
+            Node::<()>::new(Kind::Space).size(20.0, 20.0).bg(OK).key(k, Motion::Slide),
+            Node::<()>::new(Kind::Space).size(40.0, 20.0),
+        ])
+        .gap(8.0);
+        let b = row([
+            Node::<()>::new(Kind::Space).size(40.0, 20.0),
+            Node::<()>::new(Kind::Space).size(20.0, 20.0).bg(OK).key(k, Motion::Slide),
+        ])
+        .gap(8.0);
+        let la = layout(&ink, &a, 200.0, 40.0);
+        let lb = layout(&ink, &b, 200.0, 40.0);
+        let ta = extract(Key::of("root"), &a, &la);
+        let tb = extract(Key::of("root"), &b, &lb);
+        let ops = diff(&ta, &tb);
+        assert_eq!(ops.len(), 1, "chỉ được phát một lệnh Move: {ops:?}");
+        assert!(matches!(ops[0], LayerOp::Move { key, .. } if key == k));
+    }
+
+    #[test]
+    fn diff_content_change_repaints_only_that_layer() {
+        let ink = Ink::new().unwrap();
+        let ka = Key::of("a");
+        let kb = Key::of("b");
+        let t1 = row([
+            text::<()>("14:05", 16.0, 600).color(WHITE).key(ka, Motion::Roll),
+            text::<()>("80%", 16.0, 600).color(WHITE).key(kb, Motion::Slide),
+        ])
+        .gap(8.0);
+        let t2 = row([
+            text::<()>("14:06", 16.0, 600).color(WHITE).key(ka, Motion::Roll),
+            text::<()>("80%", 16.0, 600).color(WHITE).key(kb, Motion::Slide),
+        ])
+        .gap(8.0);
+        let l1 = layout(&ink, &t1, 200.0, 40.0);
+        let l2 = layout(&ink, &t2, 200.0, 40.0);
+        let ops = diff(&extract(Key::of("root"), &t1, &l1), &extract(Key::of("root"), &t2, &l2));
+        assert_eq!(
+            ops,
+            vec![LayerOp::Repaint {
+                key: ka,
+                motion: Motion::Roll
+            }]
+        );
+    }
+
+    #[test]
+    fn diff_added_and_removed_keys_fade_in_and_out() {
+        let ink = Ink::new().unwrap();
+        let ka = Key::of("old");
+        let kb = Key::of("new");
+        let t1 = stack([Node::<()>::new(Kind::Space).size(30.0, 30.0).bg(OK).key(ka, Motion::Slide)]);
+        let t2 = stack([Node::<()>::new(Kind::Space).size(30.0, 30.0).bg(WARN).key(kb, Motion::Slide)]);
+        let l1 = layout(&ink, &t1, 100.0, 100.0);
+        let l2 = layout(&ink, &t2, 100.0, 100.0);
+        let ops = diff(&extract(Key::of("root"), &t1, &l1), &extract(Key::of("root"), &t2, &l2));
+        assert!(ops.iter().any(|op| matches!(op, LayerOp::FadeOut { key, .. } if *key == ka)));
+        assert!(ops.iter().any(|op| matches!(op, LayerOp::FadeIn { key, .. } if *key == kb)));
+    }
+
+    #[test]
+    fn diff_unchanged_tree_is_empty() {
+        let ink = Ink::new().unwrap();
+        let k = Key::of("stay");
+        let tree = row([
+            text::<()>("Pilune", 14.5, 600).color(WHITE).key(k, Motion::Slide),
+        ]);
+        let l = layout(&ink, &tree, 200.0, 40.0);
+        let snap = extract(Key::of("root"), &tree, &l);
+        assert!(diff(&snap, &snap).is_empty());
+    }
+
+    #[test]
+    fn roll_only_slides_changed_digits() {
+        assert_eq!(roll_changed_indices("14:05", "14:06"), vec![4]);
+        assert_eq!(roll_changed_indices("09:59", "10:00"), vec![0, 1, 3, 4]);
+        assert_eq!(roll_changed_indices("14:05", "14:05"), Vec::<usize>::new());
+    }
+}

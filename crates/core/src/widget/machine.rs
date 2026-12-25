@@ -1,0 +1,1427 @@
+//! Tiện ích về máy: mạng, độ trễ, ổ đĩa, thùng rác, pin, pin thiết bị, máy chạy được, thời gian dùng máy, nút nhanh.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use super::time::{date_of, day_number, weekday_of};
+use super::{Bit, Block, Button, Chart, Face, Glyph, Hero, Line, Mark, Tile, Tone, Track};
+use crate::app::{App, Open};
+use crate::data::{Clock, DeviceKind, Ms, Unix};
+use crate::fmt;
+use crate::msg::{Action, Card, Effect, Place, Sys};
+use crate::pill::FEEDBACK_MS;
+use crate::settings;
+
+/// Số mẫu tốc độ mạng giữ lại cho biểu đồ 60 giây (mỗi nhịp 2 giây).
+pub const NET_HISTORY: usize = 30;
+/// Số mẫu đường nhỏ của mạng trên thanh.
+const NET_CHIP_SAMPLES: usize = 12;
+/// Số lần ping giữ lại.
+pub const PING_HISTORY: usize = 20;
+const CONFIRM_MS: Ms = 3_000;
+/// Lâu hơn mức này không có tin thì máy vừa ngủ dậy, không cộng vào thời gian dùng máy.
+const SLEPT_MS: Ms = 90_000;
+const USAGE_DAYS: usize = 8;
+
+const KB: f64 = 1_024.0;
+const MB: f64 = 1_048_576.0;
+const GB: f64 = 1_073_741_824.0;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetSample {
+    /// Tốc độ tải xuống và tải lên (byte/giây).
+    pub down: u64,
+    pub up: u64,
+    /// Tổng dung lượng đã nhận và đã gửi từ lúc bật máy (byte).
+    pub rx_total: u64,
+    pub tx_total: u64,
+    /// Tên bộ nối mạng đang có kết nối. Trống khi ngoại tuyến.
+    pub adapter: String,
+    pub ip: Option<String>,
+    pub gateway: Option<String>,
+    pub dns: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublicIp {
+    pub ip: String,
+    pub isp: String,
+    pub city: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PublicIpState {
+    #[default]
+    Idle,
+    Loading,
+    Ready(PublicIp),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drive {
+    /// Ví dụ `"C:"`.
+    pub letter: String,
+    /// Nhãn ổ đĩa, có thể trống.
+    pub label: String,
+    pub free: u64,
+    pub total: u64,
+    /// Ổ cài Windows.
+    pub system: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DiskActivity {
+    pub read_bps: u64,
+    pub write_bps: u64,
+    /// Phần trăm bận, 0 tới 100.
+    pub busy: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BinInfo {
+    pub items: u64,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BatteryDetail {
+    pub present: bool,
+    pub percent: u8,
+    pub charging: bool,
+    pub plugged: bool,
+    /// Số phút còn lại theo Windows ước tính.
+    pub remaining_mins: Option<u32>,
+    /// Công suất (mW): dương là đang vào, âm là đang ra.
+    pub rate_mw: Option<i32>,
+    /// Năng lượng đang có (mWh).
+    pub capacity_mwh: Option<u32>,
+    /// Dung lượng khi đầy hiện tại (mWh).
+    pub full_mwh: Option<u32>,
+    /// Dung lượng thiết kế (mWh).
+    pub design_mwh: Option<u32>,
+    /// Số lần sạc.
+    pub cycles: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtBattery {
+    pub name: String,
+    pub kind: DeviceKind,
+    pub percent: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AboutInfo {
+    pub uptime_secs: u64,
+    pub windows_name: String,
+    pub windows_build: String,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub net: Option<NetSample>,
+    pub down_history: VecDeque<u64>,
+    pub up_history: VecDeque<u64>,
+    pub public_ip: PublicIpState,
+
+    pub ping_history: VecDeque<Option<u32>>,
+
+    pub drives: Vec<Drive>,
+    pub disk_activity: Option<DiskActivity>,
+
+    pub bin: Option<BinInfo>,
+    pub bin_confirm_until: Option<Ms>,
+    pub bin_emptying: bool,
+
+    pub battery: Option<BatteryDetail>,
+    pub bt_batteries: Option<Vec<BtBattery>>,
+    pub about: Option<AboutInfo>,
+
+    /// App đang ở trước và mốc đã cộng tới cho `thoi_gian_may`.
+    pub(crate) tracked: Option<(String, Ms)>,
+}
+
+/// Thời gian dùng máy trong một ngày. Chỉ lưu tên app, số giây và 24 giờ, không lưu tiêu đề cửa sổ.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsageDay {
+    /// Số ngày từ 1/1/1970 theo giờ địa phương.
+    pub day: i64,
+    /// Nhiều nhất đứng trước.
+    pub apps: Vec<(String, u32)>,
+    /// Số giây dùng máy trong từng giờ (0..24).
+    pub hours: [u32; 24],
+}
+
+/// Phần lưu qua các lần chạy.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    /// Tám ngày gần nhất, cũ nhất trước.
+    pub usage: Vec<UsageDay>,
+}
+
+/// Số liệu từ `platform`.
+#[derive(Clone, Debug)]
+pub enum Data {
+    Net(NetSample),
+    PublicIp(Result<PublicIp, String>),
+    Ping(Option<u32>),
+    Drives(Vec<Drive>),
+    DiskActivity(Option<DiskActivity>),
+    Bin(BinInfo),
+    Battery(BatteryDetail),
+    BtBatteries(Vec<BtBattery>),
+    About(AboutInfo),
+}
+
+/// Việc người dùng làm trong thẻ.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Do {
+    LookupPublicIp,
+    OpenBin,
+    EmptyBin,
+    ShowDesktop,
+    TouchKeyboard,
+    OpenDownloads,
+    /// Chạy lệnh riêng thứ mấy trong `config.nut_nhanh`.
+    Run(usize),
+}
+
+/// Việc `platform` phải làm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    PublicIp,
+    OpenBin,
+    EmptyBin,
+    ShowDesktop,
+    TouchKeyboard,
+    OpenDownloads,
+    Run(String),
+}
+
+/// `None` là tiện ích này không thuộc file này.
+pub fn face(app: &App, id: &str) -> Option<Face> {
+    match id {
+        "mang" => Some(traffic_face(app)),
+        "ping" => Some(ping_face(app)),
+        "o_dia" => Some(disks_face(app)),
+        "thung_rac" => Some(bin_face(app)),
+        "pin" => Some(battery_face(app)),
+        "pin_thiet_bi" => Some(bt_batteries_face(app)),
+        "may_chay" => Some(uptime_face(app)),
+        "thoi_gian_may" => Some(screen_time_face(app)),
+        "nut_nhanh" => Some(quick_actions_face(app)),
+        _ => None,
+    }
+}
+
+pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) {
+    let st = &mut app.widgets.machine;
+    match data {
+        Data::Net(sample) => {
+            push_capped(&mut st.down_history, sample.down, NET_HISTORY);
+            push_capped(&mut st.up_history, sample.up, NET_HISTORY);
+            st.net = Some(sample);
+        }
+        Data::PublicIp(res) => {
+            st.public_ip = match res {
+                Ok(ip) => PublicIpState::Ready(ip),
+                Err(why) => PublicIpState::Failed(why),
+            };
+        }
+        Data::Ping(ms) => {
+            push_capped(&mut st.ping_history, ms, PING_HISTORY);
+        }
+        Data::Drives(drives) => {
+            st.drives = drives;
+        }
+        Data::DiskActivity(act) => {
+            if is_open(app, "o_dia") {
+                app.widgets.machine.disk_activity = act;
+            }
+        }
+        Data::Bin(info) => {
+            st.bin = Some(info);
+            st.bin_emptying = false;
+            if info.items == 0 {
+                st.bin_confirm_until = None;
+            }
+        }
+        Data::Battery(detail) => {
+            st.battery = Some(detail);
+        }
+        Data::BtBatteries(mut list) => {
+            list.sort_by(|a, b| a.percent.cmp(&b.percent).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+            st.bt_batteries = Some(list);
+        }
+        Data::About(info) => {
+            st.about = Some(info);
+        }
+    }
+}
+
+pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
+    match what {
+        Do::LookupPublicIp => {
+            if app.widgets.machine.public_ip == PublicIpState::Loading {
+                return;
+            }
+            app.widgets.machine.public_ip = PublicIpState::Loading;
+            fx.push(Effect::Widget(super::Ask::Machine(Ask::PublicIp)));
+        }
+        Do::OpenBin => {
+            app.set_open(None, fx);
+            fx.push(Effect::Widget(super::Ask::Machine(Ask::OpenBin)));
+        }
+        Do::EmptyBin => {
+            let st = &mut app.widgets.machine;
+            if st.bin_emptying || st.bin.is_none_or(|b| b.items == 0) {
+                return;
+            }
+            if st.bin_confirm_until.is_some_and(|until| now < until) {
+                st.bin_confirm_until = None;
+                st.bin_emptying = true;
+                fx.push(Effect::Widget(super::Ask::Machine(Ask::EmptyBin)));
+            } else {
+                st.bin_confirm_until = Some(now.saturating_add(CONFIRM_MS));
+            }
+        }
+        Do::Run(i) => {
+            let Some((_, line)) = app.config.nut_nhanh.commands().nth(i) else { return };
+            let path = app.coding.project.as_ref().map(|p| p.repo.path.as_str());
+            if line.contains("{du_an}") && path.is_none() {
+                app.state.pill.show_said(now, "Chưa có dự án nào đang mở".into(), FEEDBACK_MS);
+                return;
+            }
+            // Người dùng tự bọc `"{du_an}"` hay không thì đường dẫn cũng chỉ có một cặp nháy.
+            let quoted = format!("\"{}\"", path.unwrap_or_default());
+            let line = line.replace("\"{du_an}\"", "{du_an}").replace("{du_an}", &quoted);
+            app.set_open(None, fx);
+            fx.push(Effect::Widget(super::Ask::Machine(Ask::Run(line))));
+        }
+        Do::ShowDesktop => {
+            app.set_open(None, fx);
+            fx.push(Effect::Widget(super::Ask::Machine(Ask::ShowDesktop)));
+        }
+        Do::TouchKeyboard => {
+            app.set_open(None, fx);
+            fx.push(Effect::Widget(super::Ask::Machine(Ask::TouchKeyboard)));
+        }
+        Do::OpenDownloads => {
+            app.set_open(None, fx);
+            fx.push(Effect::Widget(super::Ask::Machine(Ask::OpenDownloads)));
+        }
+    }
+}
+
+/// Cộng thời gian dùng app từ lần trước. Gọi trước khi xử lý mỗi tin, như `App::code_count`. Có gì mới thì đặt
+/// `app.unsaved`, phần ghi ra file dùng chung với thời gian code.
+pub(crate) fn count(app: &mut App, now: Ms) {
+    if app.widgets.machine.bin_confirm_until.is_some_and(|until| now >= until) {
+        app.widgets.machine.bin_confirm_until = None;
+    }
+    let Some((name, since)) = &mut app.widgets.machine.tracked else {
+        return;
+    };
+    let spent = now.saturating_sub(*since);
+    if spent < 1_000 {
+        return;
+    }
+    *since += spent / 1_000 * 1_000;
+    if spent > SLEPT_MS || app.clock.year == 0 {
+        return;
+    }
+    let name = name.clone();
+    let secs = (spent / 1_000) as u32;
+    let day = day_number(app.clock.year, app.clock.month, app.clock.day);
+    let hour = usize::from(app.clock.hour.min(23));
+    let days = &mut app.saved.widgets.machine.usage;
+    if days.last().is_none_or(|d| d.day < day) {
+        days.push(UsageDay { day, apps: Vec::new(), hours: [0; 24] });
+        let extra = days.len().saturating_sub(USAGE_DAYS);
+        days.drain(..extra);
+    }
+    let Some(today) = days.iter_mut().find(|d| d.day == day) else {
+        return;
+    };
+    match today.apps.iter_mut().find(|a| a.0 == name) {
+        Some(a) => a.1 = a.1.saturating_add(secs),
+        None => today.apps.push((name, secs)),
+    }
+    today.apps.sort_by_key(|a| std::cmp::Reverse(a.1));
+    today.hours[hour] = today.hours[hour].saturating_add(secs);
+    app.unsaved = true;
+}
+
+/// Cập nhật app đang theo dõi và dọn trạng thái tạm khi thẻ đóng. Gọi trong `widgets_after`.
+pub(crate) fn after(app: &mut App) {
+    let active = active_app(app);
+    if app.widgets.machine.tracked.as_ref().map(|t| &t.0) != active.as_ref() {
+        app.widgets.machine.tracked = active.map(|name| (name, app.now));
+    }
+    if !is_open(app, "thung_rac") {
+        app.widgets.machine.bin_confirm_until = None;
+    }
+    if !is_open(app, "o_dia") {
+        app.widgets.machine.disk_activity = None;
+    }
+}
+
+/// Mốc tiếp theo cần dựng lại, ví dụ hết 3 giây chờ bấm lần hai.
+pub(crate) fn wake(app: &App, now: Ms) -> Option<Ms> {
+    app.widgets.machine.bin_confirm_until.filter(|&until| until > now)
+}
+
+fn is_open(app: &App, id: &str) -> bool {
+    matches!(app.open, Some(Open { place: Place::Card(Card::Widget(open)), .. }) if open == id)
+}
+
+fn active_app(app: &App) -> Option<String> {
+    if app.away || app.idle || app.clock.year == 0 || !app.on_bar().any(|id| id == "thoi_gian_may") {
+        return None;
+    }
+    let entry = app.apps.iter().find(|a| a.windows.iter().any(|w| w.active))?;
+    (!entry.name.is_empty()).then(|| entry.name.clone())
+}
+
+fn push_capped<T>(buf: &mut VecDeque<T>, item: T, cap: usize) {
+    if buf.len() == cap {
+        buf.pop_front();
+    }
+    buf.push_back(item);
+}
+
+// ---- Mạng ----
+
+fn traffic_face(app: &App) -> Face {
+    let st = &app.widgets.machine;
+    let Some(net) = &st.net else {
+        return Face {
+            chip: vec![Bit::Text("↓ 0 B/s".into(), Tone::Muted)],
+            card: vec![Block::Note("Đang đọc thông tin mạng…".into())],
+        };
+    };
+
+    let mut chip = vec![Bit::Text(format!("↓ {}", fmt_rate(net.down)), Tone::Plain)];
+    if !st.down_history.is_empty() {
+        chip.push(Bit::Line(normalize_tail(&st.down_history, NET_CHIP_SAMPLES), Tone::Plain));
+    }
+
+    let mut card = Vec::new();
+    if st.down_history.len() >= 2 {
+        card.push(Block::Lines(vec![Line::new("↓ Tải xuống", fmt_rate(net.down))]));
+        card.push(Block::Chart(Chart {
+            points: normalize_all(&st.down_history),
+            bars: false,
+            labels: Vec::new(),
+        }));
+        card.push(Block::Lines(vec![Line::new("↑ Tải lên", fmt_rate(net.up))]));
+        card.push(Block::Chart(Chart {
+            points: normalize_all(&st.up_history),
+            bars: false,
+            labels: Vec::new(),
+        }));
+    } else {
+        card.push(Block::Tiles(vec![
+            Tile::new(format!("↓ {}", fmt_rate(net.down)), "Tải xuống"),
+            Tile::new(format!("↑ {}", fmt_rate(net.up)), "Tải lên"),
+        ]));
+    }
+
+    card.push(Block::Tiles(vec![
+        Tile::new(fmt::bytes(net.rx_total), "Đã nhận từ lúc bật"),
+        Tile::new(fmt::bytes(net.tx_total), "Đã gửi từ lúc bật"),
+    ]));
+
+    let mut lines = Vec::new();
+    if !net.adapter.is_empty() {
+        lines.push(Line::new("Bộ nối mạng", net.adapter.clone()));
+    }
+    if let Some(ip) = &net.ip {
+        lines.push(Line::new("IP trong mạng", ip.clone()));
+    }
+    if let Some(gw) = &net.gateway {
+        lines.push(Line::new("Router", gw.clone()));
+    }
+    if !net.dns.is_empty() {
+        lines.push(Line::new("DNS", net.dns.join(", ")));
+    }
+    if !lines.is_empty() {
+        card.push(Block::Lines(lines));
+    } else {
+        card.push(Block::Note("Máy chưa nối mạng.".into()));
+    }
+
+    match &st.public_ip {
+        PublicIpState::Idle => {}
+        PublicIpState::Loading => card.push(Block::Note("Đang xem địa chỉ ngoài…".into())),
+        PublicIpState::Ready(pub_ip) => {
+            card.push(Block::Section("Địa chỉ ngoài".into()));
+            let mut pub_lines = vec![Line::new("IP ngoài", pub_ip.ip.clone()).action(Action::Copy(pub_ip.ip.clone()))];
+            if !pub_ip.isp.is_empty() {
+                pub_lines.push(Line::new("Nhà mạng", pub_ip.isp.clone()));
+            }
+            if !pub_ip.city.is_empty() {
+                pub_lines.push(Line::new("Thành phố", pub_ip.city.clone()));
+            }
+            card.push(Block::Lines(pub_lines));
+        }
+        PublicIpState::Failed(why) => card.push(Block::Note(why.clone())),
+    }
+
+    let mut btns = Vec::new();
+    if let Some(ip) = &net.ip {
+        btns.push(Button::new("Chép IP", Action::Copy(ip.clone())));
+    }
+    let lookup_label = match st.public_ip {
+        PublicIpState::Loading => "Đang xem…",
+        PublicIpState::Ready(_) => "Làm mới IP ngoài",
+        _ => "Xem địa chỉ ngoài",
+    };
+    btns.push(Button::new(lookup_label, Action::Widget(super::Do::Machine(Do::LookupPublicIp))));
+    card.push(Block::Buttons(btns));
+
+    Face { chip, card }
+}
+
+// ---- Độ trễ (Ping) ----
+
+fn ping_tone(ms: Option<u32>) -> Tone {
+    match ms {
+        None => Tone::Bad,
+        Some(v) if v <= 40 => Tone::Good,
+        Some(v) if v <= 90 => Tone::Plain,
+        Some(v) if v <= 150 => Tone::Warn,
+        Some(_) => Tone::Bad,
+    }
+}
+
+fn ping_bars(ms: Option<u32>) -> u8 {
+    match ms {
+        None => 0,
+        Some(v) if v <= 40 => 4,
+        Some(v) if v <= 90 => 3,
+        Some(v) if v <= 150 => 2,
+        Some(_) => 1,
+    }
+}
+
+fn ping_face(app: &App) -> Face {
+    let hist = &app.widgets.machine.ping_history;
+    let Some(&latest) = hist.back() else {
+        return Face {
+            chip: vec![Bit::Text("…".into(), Tone::Muted)],
+            card: vec![Block::Note("Đang đo độ trễ tới 1.1.1.1…".into())],
+        };
+    };
+
+    let chip = match latest {
+        Some(ms) => vec![Bit::Text(format!("{ms} ms"), ping_tone(Some(ms)))],
+        None => vec![Bit::Text("mất mạng".into(), Tone::Bad)],
+    };
+
+    let hero = match latest {
+        Some(ms) => Hero::new(ms.to_string(), "phản hồi từ 1.1.1.1").unit("ms").mark(Mark::Bars(ping_bars(Some(ms)))),
+        None => Hero::new("Không trả lời", "1.1.1.1 không phản hồi").mark(Mark::Bars(0)),
+    };
+    let mut card = vec![Block::Hero(hero)];
+
+    let valid: Vec<u32> = hist.iter().copied().flatten().collect();
+    if hist.len() >= 2 {
+        let peak = valid.iter().copied().max().unwrap_or(1).max(1) as f32;
+        let points = hist.iter().map(|s| s.map_or(0.0, |v| (v as f32 / peak).clamp(0.05, 1.0))).collect();
+        card.push(Block::Chart(Chart { points, bars: false, labels: Vec::new() }));
+    }
+
+    if !valid.is_empty() {
+        let mut sorted = valid.clone();
+        sorted.sort_unstable();
+        let min = sorted[0];
+        let max = sorted[sorted.len() - 1];
+        let median = if sorted.len() % 2 == 1 {
+            sorted[sorted.len() / 2]
+        } else {
+            (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) / 2
+        };
+        let jitter = if valid.len() >= 2 {
+            let sum: u64 = valid.windows(2).map(|w| u64::from(w[0].abs_diff(w[1]))).sum();
+            (sum as f64 / (valid.len() - 1) as f64).round() as u32
+        } else {
+            0
+        };
+        card.push(Block::Tiles(vec![
+            Tile::new(format!("{min} ms"), "Nhanh nhất"),
+            Tile::new(format!("{median} ms"), "Thường gặp"),
+            Tile::new(format!("{max} ms"), "Chậm nhất"),
+            Tile::new(format!("{jitter} ms"), "Dao động"),
+        ]));
+    }
+
+    let lost = hist.len() - valid.len();
+    let note = if lost > 0 {
+        format!("{} lần đo gần nhất (mất {lost}), mỗi 20 giây", hist.len())
+    } else {
+        format!("{} lần đo gần nhất, mỗi 20 giây", hist.len())
+    };
+    card.push(Block::Note(note));
+
+    Face { chip, card }
+}
+
+// ---- Ổ đĩa ----
+
+fn disks_face(app: &App) -> Face {
+    let st = &app.widgets.machine;
+    if st.drives.is_empty() {
+        return Face {
+            chip: vec![Bit::Text("…".into(), Tone::Muted)],
+            card: vec![Block::Note("Đang đọc danh sách ổ đĩa…".into())],
+        };
+    }
+
+    let main = st.drives.iter().find(|d| d.system).unwrap_or(&st.drives[0]);
+    let main_used = used_ratio(main.free, main.total);
+    let chip = vec![
+        Bit::Text(fmt::bytes(main.free), Tone::Plain),
+        Bit::Text("trống".into(), Tone::Muted),
+        Bit::Meter(main_used),
+    ];
+
+    let lines = st
+        .drives
+        .iter()
+        .map(|d| {
+            let used = d.total.saturating_sub(d.free);
+            let ratio = used_ratio(d.free, d.total);
+            let pct = (ratio * 100.0).round() as u32;
+            let title = if d.label.is_empty() { d.letter.clone() } else { format!("{} {}", d.letter, d.label) };
+            let sub = format!("Đã dùng {} / {} ({pct}%)", fmt::bytes(used), fmt::bytes(d.total));
+            Line::new(title, format!("còn {}", fmt::bytes(d.free)))
+                .under(sub)
+                .track(Track::Under(ratio))
+                .action(Action::FileOpen(format!("{}\\", d.letter)))
+        })
+        .collect();
+    let mut card = vec![Block::Lines(lines)];
+
+    if let Some(a) = st.disk_activity {
+        card.push(Block::Tiles(vec![
+            Tile::new(fmt_rate(a.read_bps), "Đang đọc"),
+            Tile::new(fmt_rate(a.write_bps), "Đang ghi"),
+            Tile::new(format!("{}%", fmt_decimal1(f64::from(a.busy.clamp(0.0, 100.0)))), "Đang bận"),
+        ]));
+    }
+
+    Face { chip, card }
+}
+
+fn used_ratio(free: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        (total.saturating_sub(free) as f64 / total as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
+// ---- Thùng rác ----
+
+fn bin_face(app: &App) -> Face {
+    let st = &app.widgets.machine;
+    let Some(info) = st.bin else {
+        return Face {
+            chip: vec![Bit::Text("…".into(), Tone::Muted)],
+            card: vec![Block::Note("Đang kiểm tra thùng rác…".into())],
+        };
+    };
+
+    let chip = vec![Bit::Number(info.items.to_string())];
+    let hero = if info.items == 0 {
+        Hero::new("Trống", "Không có gì trong thùng rác")
+    } else {
+        Hero::new(info.items.to_string(), format!("mục · {}", fmt::bytes(info.bytes)))
+    };
+
+    let mut btns = vec![Button::new("Mở", Action::Widget(super::Do::Machine(Do::OpenBin)))];
+    if info.items > 0 {
+        let confirming = st.bin_confirm_until.is_some_and(|until| app.now < until);
+        let label = if st.bin_emptying {
+            "Đang dọn…"
+        } else if confirming {
+            "Bấm lại để dọn"
+        } else {
+            "Dọn"
+        };
+        let mut btn = Button::new(label, Action::Widget(super::Do::Machine(Do::EmptyBin)));
+        if confirming {
+            btn = btn.main();
+        }
+        btns.push(btn);
+    }
+
+    Face { chip, card: vec![Block::Hero(hero), Block::Buttons(btns)] }
+}
+
+// ---- Pin ----
+
+fn battery_face(app: &App) -> Face {
+    let Some(b) = app.widgets.machine.battery else {
+        if let Some(simple) = app.battery {
+            let mut chip = vec![Bit::Number(format!("{}%", simple.percent))];
+            if simple.charging {
+                chip.push(Bit::Text("đang sạc".into(), Tone::Muted));
+            }
+            return Face { chip, card: vec![Block::Note("Đang đọc thông tin pin…".into())] };
+        }
+        return Face {
+            chip: vec![Bit::Text("…".into(), Tone::Muted)],
+            card: vec![Block::Note("Đang đọc thông tin pin…".into())],
+        };
+    };
+
+    if !b.present {
+        return Face {
+            chip: vec![Bit::Text("không có".into(), Tone::Muted)],
+            card: vec![Block::Note("Máy này không có pin".into())],
+        };
+    }
+
+    let mut chip = vec![Bit::Number(format!("{}%", b.percent))];
+    if let Some(mins) = b.remaining_mins.filter(|&m| m > 0) {
+        chip.push(Bit::Text(fmt_hm_mins(mins), Tone::Muted));
+    } else if b.charging {
+        chip.push(Bit::Text("đang sạc".into(), Tone::Muted));
+    } else if b.plugged && b.percent >= 99 {
+        chip.push(Bit::Text("đã đầy".into(), Tone::Muted));
+    } else if b.plugged {
+        chip.push(Bit::Text("đang cắm sạc".into(), Tone::Muted));
+    }
+
+    let note = match (b.charging, b.plugged, b.remaining_mins.filter(|&m| m > 0)) {
+        (true, _, Some(m)) => format!("đang sạc · còn {} đầy", fmt_hm_mins(m)),
+        (true, _, None) => "đang sạc".into(),
+        (false, false, Some(m)) => format!("còn {}", fmt_hm_mins(m)),
+        (false, false, None) => "đang dùng pin".into(),
+        (false, true, _) if b.percent >= 99 => "đã đầy · đang cắm điện".into(),
+        (false, true, _) => "đang cắm điện".into(),
+    };
+    let ratio = (f32::from(b.percent) / 100.0).clamp(0.0, 1.0);
+    let mut card = vec![Block::Hero(
+        Hero::new(b.percent.to_string(), note).unit("%").mark(Mark::Ring(ratio, String::new())),
+    )];
+
+    let mut tiles = Vec::new();
+    if let Some(mw) = b.rate_mw {
+        let label = if mw > 0 {
+            "Đang vào"
+        } else if mw < 0 {
+            "Đang ra"
+        } else {
+            "Công suất"
+        };
+        tiles.push(Tile::new(format!("{} W", fmt_decimal1(f64::from(mw.unsigned_abs()) / 1_000.0)), label));
+    }
+    if let Some(mwh) = b.capacity_mwh {
+        tiles.push(Tile::new(fmt_wh(mwh), "Đang có"));
+    }
+    if let Some(mwh) = b.full_mwh {
+        tiles.push(Tile::new(fmt_wh(mwh), "Khi đầy"));
+    }
+    if !tiles.is_empty() {
+        card.push(Block::Tiles(tiles));
+    }
+
+    let mut lines = Vec::new();
+    if let (Some(full), Some(design)) = (b.full_mwh, b.design_mwh)
+        && design > 0
+    {
+        let health = (f64::from(full) / f64::from(design)).clamp(0.0, 1.0) as f32;
+        let pct = (f64::from(full) * 100.0 / f64::from(design)).round() as u32;
+        lines.push(
+            Line::new("Độ chai", format!("còn {pct}%"))
+                .under(format!("{} / {} thiết kế", fmt_wh(full), fmt_wh(design)))
+                .track(Track::Under(health)),
+        );
+    }
+    if let Some(cycles) = b.cycles.filter(|&c| c > 0) {
+        lines.push(Line::new("Số lần sạc", format!("{cycles} lần")));
+    }
+    if !lines.is_empty() {
+        card.push(Block::Lines(lines));
+    }
+
+    Face { chip, card }
+}
+
+// ---- Pin thiết bị Bluetooth ----
+
+fn bt_batteries_face(app: &App) -> Face {
+    let Some(list) = &app.widgets.machine.bt_batteries else {
+        return Face {
+            chip: vec![Bit::Text("…".into(), Tone::Muted)],
+            card: vec![Block::Note("Đang đọc pin thiết bị Bluetooth…".into())],
+        };
+    };
+
+    let Some(lowest) = list.first() else {
+        return Face {
+            chip: vec![Bit::Text("không có".into(), Tone::Muted)],
+            card: vec![
+                Block::Note("Chưa có thiết bị Bluetooth nào báo pin cho Windows.".into()),
+                Block::Buttons(vec![Button::new("Cài đặt Bluetooth", Action::Sys(Sys::SettingsBluetooth))]),
+            ],
+        };
+    };
+
+    let chip = vec![
+        Bit::Number(format!("{}%", lowest.percent)),
+        Bit::Text(lowest.name.clone(), Tone::Muted),
+    ];
+
+    let lines = list
+        .iter()
+        .map(|d| {
+            let tone = if d.percent <= 15 {
+                Tone::Bad
+            } else if d.percent <= 30 {
+                Tone::Warn
+            } else {
+                Tone::Plain
+            };
+            Line::new(&d.name, format!("{}%", d.percent))
+                .mark(Glyph::Icon(device_icon(d.kind)))
+                .tone(tone)
+                .track(Track::Under((f32::from(d.percent) / 100.0).clamp(0.0, 1.0)))
+        })
+        .collect();
+
+    Face {
+        chip,
+        card: vec![
+            Block::Lines(lines),
+            Block::Note("Chỉ hiện thiết bị Bluetooth có báo mức pin cho Windows.".into()),
+            Block::Buttons(vec![Button::new("Cài đặt Bluetooth", Action::Sys(Sys::SettingsBluetooth))]),
+        ],
+    }
+}
+
+fn device_icon(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Speaker => "f-speaker-2",
+        DeviceKind::Headphones => "f-headphones",
+        DeviceKind::Laptop => "f-laptop",
+        DeviceKind::Monitor => "f-desktop",
+        DeviceKind::Mouse => "f-mouse",
+        DeviceKind::Phone => "f-phone",
+        DeviceKind::Keyboard | DeviceKind::Gamepad | DeviceKind::Other => "f-bluetooth",
+    }
+}
+
+// ---- Máy chạy được ----
+
+fn uptime_face(app: &App) -> Face {
+    let Some(info) = &app.widgets.machine.about else {
+        return Face {
+            chip: vec![Bit::Text("…".into(), Tone::Muted)],
+            card: vec![Block::Note("Đang đọc thời gian hoạt động…".into())],
+        };
+    };
+
+    let up = fmt_uptime(info.uptime_secs);
+    let mut lines = Vec::new();
+    if app.clock.year > 0 {
+        let boot = app.unix().saturating_sub(info.uptime_secs as Unix);
+        lines.push(Line::new("Bật lúc", fmt_started_at(&app.clock, boot)));
+    }
+    if !info.windows_name.is_empty() || !info.windows_build.is_empty() {
+        let win = match (info.windows_name.is_empty(), info.windows_build.is_empty()) {
+            (false, false) => format!("{}, bản {}", info.windows_name, info.windows_build),
+            (false, true) => info.windows_name.clone(),
+            (true, false) => format!("Windows, bản {}", info.windows_build),
+            (true, true) => String::new(),
+        };
+        if !win.is_empty() {
+            lines.push(Line::new("Windows", win));
+        }
+    }
+
+    Face {
+        chip: vec![Bit::Text(up.clone(), Tone::Plain)],
+        card: vec![Block::Hero(Hero::new(up, "từ lúc bật máy")), Block::Lines(lines)],
+    }
+}
+
+// ---- Thời gian dùng máy ----
+
+fn screen_time_face(app: &App) -> Face {
+    const DAYS: [&str; 7] = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+    let usage = &app.saved.widgets.machine.usage;
+    let today_num = if app.clock.year > 0 {
+        day_number(app.clock.year, app.clock.month, app.clock.day)
+    } else {
+        usage.last().map_or(0, |d| d.day)
+    };
+    let today = usage.iter().find(|d| d.day == today_num);
+    let today_secs: u32 = today.map_or(0, |d| d.apps.iter().map(|a| a.1).sum());
+    let total_text = fmt_hm_secs(today_secs);
+
+    let mut card = vec![Block::Hero(Hero::new(total_text.clone(), "hôm nay"))];
+
+    let week_totals: Vec<(u8, u32)> = (0..7)
+        .map(|i| {
+            let back = 6 - i as i64;
+            let day = today_num - back;
+            let secs = usage.iter().find(|d| d.day == day).map_or(0, |d| d.apps.iter().map(|a| a.1).sum());
+            let wd = if app.clock.year > 0 {
+                (i64::from(app.clock.weekday) - back).rem_euclid(7) as u8
+            } else {
+                weekday_of(day)
+            };
+            (wd, secs)
+        })
+        .collect();
+    let week_max = week_totals.iter().map(|(_, s)| *s).max().unwrap_or(0).max(1) as f32;
+    card.push(Block::Section("Bảy ngày gần nhất".into()));
+    card.push(Block::Chart(Chart {
+        points: week_totals.iter().map(|(_, s)| (*s as f32 / week_max).clamp(0.0, 1.0)).collect(),
+        bars: true,
+        labels: week_totals.iter().map(|(wd, _)| DAYS[usize::from(*wd % 7)].into()).collect(),
+    }));
+
+    card.push(Block::Section("Nhiều nhất hôm nay".into()));
+    if let Some(day) = today
+        && !day.apps.is_empty()
+    {
+        let top_max = day.apps[0].1.max(1) as f32;
+        let lines = day
+            .apps
+            .iter()
+            .take(5)
+            .map(|(name, secs)| {
+                let mut line = Line::new(name, fmt_hm_secs(*secs)).track(Track::Side((*secs as f32 / top_max).clamp(0.0, 1.0)));
+                if let Some(icon) = app.apps.iter().find(|a| a.name == *name).and_then(|a| a.icon.clone()) {
+                    line = line.mark(Glyph::Pic(icon));
+                }
+                line
+            })
+            .collect();
+        card.push(Block::Lines(lines));
+    } else {
+        card.push(Block::Note("Chưa ghi nhận thời gian dùng máy hôm nay.".into()));
+    }
+
+    let hours = today.map_or([0; 24], |d| d.hours);
+    let hour_max = hours.iter().copied().max().unwrap_or(0).max(60) as f32;
+    card.push(Block::Section("Theo từng giờ".into()));
+    card.push(Block::Chart(Chart {
+        points: hours.iter().map(|&s| (s as f32 / hour_max).clamp(0.0, 1.0)).collect(),
+        bars: true,
+        labels: ["0h", "6h", "12h", "18h", "24h"].map(String::from).into(),
+    }));
+
+    Face { chip: vec![Bit::Text(total_text, Tone::Plain)], card }
+}
+
+// ---- Nút nhanh ----
+
+fn quick_actions_face(app: &App) -> Face {
+    let run = |i| Action::Widget(super::Do::Machine(Do::Run(i)));
+    let own: Vec<_> = app.config.nut_nhanh.commands().enumerate().map(|(i, (name, _))| Button::new(name, run(i))).collect();
+    let mut face = Face {
+        chip: Vec::new(),
+        card: vec![Block::Buttons(vec![
+            Button::new("Chụp màn hình", Action::Sys(Sys::Screenshot)),
+            Button::new("Hiện desktop", Action::Widget(super::Do::Machine(Do::ShowDesktop))),
+            Button::new("Bàn phím ảo", Action::Widget(super::Do::Machine(Do::TouchKeyboard))),
+            Button::new("Khoá máy", Action::Sys(Sys::Lock)),
+            Button::new("Trình quản lý tác vụ", Action::Sys(Sys::TaskManager)),
+            Button::new("Tải về", Action::Widget(super::Do::Machine(Do::OpenDownloads))),
+            Button::new("Cài đặt Windows", Action::Sys(Sys::Settings)),
+            Button::new("Cài đặt Pilune", Action::Settings(settings::Do::Open(settings::Tab::Bar))),
+        ])],
+    };
+    if !own.is_empty() {
+        face.card.extend([Block::Section("Lệnh riêng".into()), Block::Buttons(own)]);
+    }
+    face
+}
+
+// ---- Định dạng ----
+
+fn fmt_decimal1(v: f64) -> String {
+    format!("{v:.1}").replace('.', ",")
+}
+
+fn fmt_rate(bps: u64) -> String {
+    let b = bps as f64;
+    if b >= GB {
+        format!("{} GB/s", fmt_decimal1(b / GB))
+    } else if b >= MB {
+        format!("{} MB/s", fmt_decimal1(b / MB))
+    } else if b >= KB {
+        format!("{} KB/s", fmt_decimal1(b / KB))
+    } else {
+        format!("{bps} B/s")
+    }
+}
+
+fn fmt_wh(mwh: u32) -> String {
+    format!("{} Wh", fmt_decimal1(f64::from(mwh) / 1_000.0))
+}
+
+fn fmt_hm_mins(mins: u32) -> String {
+    let h = mins / 60;
+    let m = mins % 60;
+    match (h, m) {
+        (0, m) => format!("{m} phút"),
+        (h, 0) => format!("{h} giờ"),
+        (h, m) => format!("{h} giờ {m} phút"),
+    }
+}
+
+fn fmt_hm_secs(secs: u32) -> String {
+    if secs == 0 {
+        return "0 phút".into();
+    }
+    let mins = (secs / 60).max(1);
+    fmt_hm_mins(mins)
+}
+
+fn fmt_uptime(secs: u64) -> String {
+    let mins = secs / 60;
+    let days = mins / 1_440;
+    let hours = (mins % 1_440) / 60;
+    let rem_mins = mins % 60;
+    if days > 0 {
+        if hours > 0 { format!("{days} ngày {hours} giờ") } else { format!("{days} ngày") }
+    } else if hours > 0 {
+        if rem_mins > 0 { format!("{hours} giờ {rem_mins} phút") } else { format!("{hours} giờ") }
+    } else {
+        format!("{rem_mins} phút")
+    }
+}
+
+fn fmt_started_at(now: &Clock, boot: Unix) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 3_600;
+    const DAY: i64 = 86_400;
+    let now_sec_in_day = i64::from(now.hour) * HOUR + i64::from(now.minute) * MINUTE + now.unix.rem_euclid(MINUTE);
+    let midnight = now.unix.saturating_sub(now_sec_in_day);
+    let rel = boot.saturating_sub(midnight);
+    let day_diff = rel.div_euclid(DAY);
+    let sec = rel.rem_euclid(DAY);
+    let hh = sec / HOUR;
+    let mm = (sec % HOUR) / MINUTE;
+    if day_diff == 0 {
+        format!("{hh:02}:{mm:02} hôm nay")
+    } else if day_diff == -1 {
+        format!("{hh:02}:{mm:02} hôm qua")
+    } else {
+        let day = day_number(now.year, now.month, now.day) + day_diff;
+        let (_, m, d) = date_of(day);
+        format!("{hh:02}:{mm:02} {}, {d}/{m}", fmt::weekday(weekday_of(day)))
+    }
+}
+
+fn normalize_all(buf: &VecDeque<u64>) -> Vec<f32> {
+    let max = buf.iter().copied().max().unwrap_or(0).max(1) as f64;
+    buf.iter().map(|&v| (v as f64 / max).clamp(0.0, 1.0) as f32).collect()
+}
+
+fn normalize_tail(buf: &VecDeque<u64>, n: usize) -> Vec<f32> {
+    let skip = buf.len().saturating_sub(n);
+    let max = buf.iter().skip(skip).copied().max().unwrap_or(0).max(1) as f64;
+    let mut out: Vec<f32> = buf.iter().skip(skip).map(|&v| (v as f64 / max).clamp(0.0, 1.0) as f32).collect();
+    if out.len() == 1 {
+        out.push(out[0]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::data::{AppEntry, AppWindow, Clock, Saved};
+    use crate::msg::{Action, Card, Event, Msg, Place, Sys};
+    use crate::settings;
+    use crate::widget::{self, Bit, Block, Mark, Tone, Track};
+
+    const GB_U: u64 = 1 << 30;
+    const MB_U: u64 = 1 << 20;
+
+    fn clock(day: u8, hour: u8, minute: u8) -> Clock {
+        let unix = 1_797_800_000 + i64::from(day) * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60;
+        Clock { unix, year: 2026, month: 12, day, weekday: (day + 6) % 7, hour, minute }
+    }
+
+    fn app_with_bar(ids: &[&str]) -> App {
+        let mut cfg = Config::default();
+        cfg.thanh.phai = ids.iter().map(|s| (*s).into()).collect();
+        let mut app = App::new(cfg, Saved::default());
+        app.on(0, Msg::Event(Event::Clock(clock(24, 10, 1))));
+        app
+    }
+
+    fn using(id: &str, name: &str, title: &str) -> Event {
+        let window = AppWindow {
+            id: 1,
+            title: title.into(),
+            monitor: 0,
+            minimized: false,
+            active: true,
+            attention: false,
+            used: 1,
+        };
+        Event::Apps(vec![AppEntry { id: id.into(), name: name.into(), icon: None, windows: vec![window] }])
+    }
+
+    #[test]
+    fn all_nine_machine_widgets_return_faces() {
+        let app = app_with_bar(&[]);
+        for id in ["mang", "ping", "o_dia", "thung_rac", "pin", "pin_thiet_bi", "may_chay", "thoi_gian_may", "nut_nhanh"] {
+            assert!(face(&app, id).is_some(), "thiếu mặt của {id}");
+        }
+        assert!(face(&app, "tien_do").is_none());
+    }
+
+    #[test]
+    fn traffic_chip_history_copy_ip_and_public_ip_lookup() {
+        let mut app = app_with_bar(&["mang"]);
+        for i in 1..=35u64 {
+            app.on(
+                i * 2_000,
+                Msg::Event(Event::Widget(widget::Data::Machine(Data::Net(NetSample {
+                    down: i * 100_000,
+                    up: i * 20_000,
+                    rx_total: 38 * GB_U / 10,
+                    tx_total: 640 * MB_U,
+                    adapter: "Wi-Fi 6E".into(),
+                    ip: Some("192.168.1.24".into()),
+                    gateway: Some("192.168.1.1".into()),
+                    dns: vec!["1.1.1.1".into(), "8.8.8.8".into()],
+                })))),
+            );
+        }
+        assert_eq!(app.widgets.machine.down_history.len(), NET_HISTORY);
+        let f = face(&app, "mang").unwrap();
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s.starts_with('↓') && s.contains(','))));
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Line(pts, _) if pts.len() == 12)));
+        assert!(f.card.iter().any(|b| matches!(b, Block::Chart(c) if !c.bars && c.points.len() == NET_HISTORY)));
+        let has_copy_ip = f.card.iter().any(|b| {
+            matches!(b, Block::Buttons(btns) if btns.iter().any(|btn| btn.action == Action::Copy("192.168.1.24".into())))
+        });
+        assert!(has_copy_ip, "thiếu nút chép IP trong thẻ mạng");
+
+        let fx = app.on(80_000, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::LookupPublicIp))));
+        assert!(fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::PublicIp))));
+        assert_eq!(app.widgets.machine.public_ip, PublicIpState::Loading);
+
+        app.on(
+            81_000,
+            Msg::Event(Event::Widget(widget::Data::Machine(Data::PublicIp(Ok(PublicIp {
+                ip: "203.0.113.7".into(),
+                isp: "VNPT".into(),
+                city: "Hà Nội".into(),
+            }))))),
+        );
+        let f = face(&app, "mang").unwrap();
+        let text_dump = format!("{:?}", f.card);
+        assert!(text_dump.contains("203.0.113.7"));
+        assert!(text_dump.contains("VNPT"));
+        assert!(text_dump.contains("Hà Nội"));
+    }
+
+    #[test]
+    fn ping_tone_bars_and_statistics() {
+        let mut app = app_with_bar(&["ping"]);
+        for (i, sample) in [Some(22), Some(25), Some(40), None, Some(24)].into_iter().enumerate() {
+            app.on((i as Ms + 1) * 20_000, Msg::Event(Event::Widget(widget::Data::Machine(Data::Ping(sample)))));
+        }
+        let f = face(&app, "ping").unwrap();
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, Tone::Good) if s == "24 ms")));
+        assert!(f.card.iter().any(|b| matches!(b, Block::Hero(h) if h.value == "24" && h.unit == "ms" && matches!(h.mark, Mark::Bars(4)))));
+        let tiles = f.card.iter().find_map(|b| match b {
+            Block::Tiles(t) => Some(t),
+            _ => None,
+        });
+        let vals: Vec<&str> = tiles.unwrap().iter().map(|t| t.value.as_str()).collect();
+        assert_eq!(vals[0], "22 ms");
+        assert_eq!(vals[2], "40 ms");
+        assert!(vals[1] == "24 ms" || vals[1] == "25 ms", "trung vị bất thường: {:?}", vals);
+
+        app.on(120_000, Msg::Event(Event::Widget(widget::Data::Machine(Data::Ping(Some(180))))));
+        let f = face(&app, "ping").unwrap();
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, Tone::Bad) if s == "180 ms")));
+        assert!(f.card.iter().any(|b| matches!(b, Block::Hero(h) if matches!(h.mark, Mark::Bars(1)))));
+
+        app.on(140_000, Msg::Event(Event::Widget(widget::Data::Machine(Data::Ping(None)))));
+        let f = face(&app, "ping").unwrap();
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(_, Tone::Bad))));
+        assert!(f.card.iter().any(|b| matches!(b, Block::Hero(h) if matches!(h.mark, Mark::Bars(0)))));
+    }
+
+    #[test]
+    fn disks_chip_system_drive_and_activity_only_when_open() {
+        let mut app = app_with_bar(&["o_dia"]);
+        app.on(
+            1_000,
+            Msg::Event(Event::Widget(widget::Data::Machine(Data::Drives(vec![
+                Drive { letter: "D:".into(), label: "Dữ liệu".into(), free: 500 * GB_U, total: 1000 * GB_U, system: false },
+                Drive { letter: "C:".into(), label: "Windows".into(), free: 212 * GB_U, total: 476 * GB_U, system: true },
+            ])))),
+        );
+        let f = face(&app, "o_dia").unwrap();
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s.contains("212,0 GB"))));
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Meter(v) if (*v - (476.0 - 212.0) / 476.0).abs() < 0.02)));
+        assert!(!f.card.iter().any(|b| matches!(b, Block::Tiles(_))), "chưa có số đo đọc/ghi thì không hiện");
+
+        let lines = f.card.iter().find_map(|b| match b {
+            Block::Lines(l) => Some(l),
+            _ => None,
+        });
+        let lines = lines.unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| matches!(l.track, Track::Under(_))));
+        assert!(lines.iter().any(|l| l.action == Some(Action::FileOpen("C:\\".into()))));
+
+        app.on(2_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("o_dia")))));
+        app.on(
+            3_000,
+            Msg::Event(Event::Widget(widget::Data::Machine(Data::DiskActivity(Some(DiskActivity {
+                read_bps: 34 * MB_U / 10,
+                write_bps: 12 * MB_U / 10,
+                busy: 6.5,
+            }))))),
+        );
+        let f = face(&app, "o_dia").unwrap();
+        let tiles = f.card.iter().find_map(|b| match b {
+            Block::Tiles(t) => Some(t),
+            _ => None,
+        });
+        assert_eq!(tiles.unwrap().len(), 3);
+        assert_eq!(tiles.unwrap()[2].value, "6,5%");
+
+        app.on(4_000, Msg::Do(0, Action::Dismiss));
+        assert!(app.widgets.machine.disk_activity.is_none(), "đóng thẻ phải bỏ số đọc/ghi cũ");
+    }
+
+    #[test]
+    fn bin_requires_two_presses_within_3_seconds() {
+        let mut app = app_with_bar(&["thung_rac"]);
+        app.on(0, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thung_rac")))));
+        app.on(100, Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { items: 23, bytes: 418 * MB_U })))));
+
+        let f = face(&app, "thung_rac").unwrap();
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Number(s) if s == "23")));
+
+        // Lần 1: chưa dọn, chỉ bật chờ xác nhận và hẹn wake 3 giây.
+        let fx = app.on(1_000, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
+        assert!(!fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin))));
+        assert_eq!(app.widgets.machine.bin_confirm_until, Some(4_000));
+        assert!(fx.contains(&Effect::Wake(Some(4_000))));
+
+        // Quá 3 giây: huỷ xác nhận.
+        app.on(4_000, Msg::Event(Event::Wake));
+        assert_eq!(app.widgets.machine.bin_confirm_until, None);
+
+        // Lần 1 rồi đóng thẻ: cũng huỷ xác nhận.
+        app.on(5_000, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
+        assert!(app.widgets.machine.bin_confirm_until.is_some());
+        app.on(5_500, Msg::Do(0, Action::Dismiss));
+        assert_eq!(app.widgets.machine.bin_confirm_until, None);
+
+        // Bấm 2 lần trong 3 giây: gửi Ask::EmptyBin.
+        app.on(6_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thung_rac")))));
+        app.on(6_100, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
+        let fx = app.on(7_500, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
+        assert!(fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin))));
+        assert_eq!(app.widgets.machine.bin_confirm_until, None);
+
+        // Thùng trống: không gửi Ask::EmptyBin.
+        app.on(8_000, Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { items: 0, bytes: 0 })))));
+        let fx = app.on(8_100, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
+        assert!(!fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin))));
+    }
+
+    #[test]
+    fn battery_present_and_absent() {
+        let mut app = app_with_bar(&["pin"]);
+        app.on(
+            1_000,
+            Msg::Event(Event::Widget(widget::Data::Machine(Data::Battery(BatteryDetail {
+                present: false,
+                ..Default::default()
+            })))),
+        );
+        let f = face(&app, "pin").unwrap();
+        assert!(f.card.iter().any(|b| matches!(b, Block::Note(s) if s == "Máy này không có pin")));
+
+        app.on(
+            2_000,
+            Msg::Event(Event::Widget(widget::Data::Machine(Data::Battery(BatteryDetail {
+                present: true,
+                percent: 84,
+                charging: false,
+                plugged: false,
+                remaining_mins: Some(320),
+                rate_mw: Some(-6_400),
+                capacity_mwh: Some(46_200),
+                full_mwh: Some(55_000),
+                design_mwh: Some(61_000),
+                cycles: Some(142),
+            })))),
+        );
+        let f = face(&app, "pin").unwrap();
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Number(s) if s == "84%")));
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s.contains("5 giờ 20 phút"))));
+        assert!(f.card.iter().any(|b| matches!(b, Block::Hero(h) if matches!(h.mark, Mark::Ring(_, _)))));
+        let dump = format!("{:?}", f.card);
+        assert!(dump.contains("6,4 W"));
+        assert!(dump.contains("46,2 Wh"));
+        assert!(dump.contains("55,0 Wh"));
+        assert!(dump.contains("61,0 Wh"));
+        assert!(dump.contains("90%"));
+        assert!(dump.contains("142"));
+    }
+
+    #[test]
+    fn bt_batteries_picks_lowest_on_chip_and_lists_all() {
+        let mut app = app_with_bar(&["pin_thiet_bi"]);
+        app.on(
+            1_000,
+            Msg::Event(Event::Widget(widget::Data::Machine(Data::BtBatteries(vec![
+                BtBattery { name: "Chuột".into(), kind: DeviceKind::Mouse, percent: 100 },
+                BtBattery { name: "Tai nghe".into(), kind: DeviceKind::Headphones, percent: 25 },
+            ])))),
+        );
+        let f = face(&app, "pin_thiet_bi").unwrap();
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Number(s) if s == "25%")));
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s == "Tai nghe")));
+        let lines = f.card.iter().find_map(|b| match b {
+            Block::Lines(l) => Some(l),
+            _ => None,
+        });
+        assert_eq!(lines.unwrap().len(), 2);
+        assert_eq!(lines.unwrap()[0].title, "Tai nghe");
+    }
+
+    #[test]
+    fn uptime_formats_vietnamese_and_hides_machine_name() {
+        let mut app = app_with_bar(&["may_chay"]);
+        app.on(
+            1_000,
+            Msg::Event(Event::Widget(widget::Data::Machine(Data::About(AboutInfo {
+                uptime_secs: 3 * 86_400 + 4 * 3_600 + 12 * 60,
+                windows_name: "Windows 11 Pro".into(),
+                windows_build: "26100".into(),
+            })))),
+        );
+        let f = face(&app, "may_chay").unwrap();
+        assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s == "3 ngày 4 giờ")));
+        let dump = format!("{:?}", f.card);
+        assert!(dump.contains("Windows 11 Pro"));
+        assert!(dump.contains("26100"));
+    }
+
+    #[test]
+    fn screen_time_counts_only_when_on_bar_skips_idle_away_sleep_and_keeps_8_days() {
+        // Không nằm trên thanh thì không đếm.
+        let mut off = app_with_bar(&[]);
+        off.on(1_000, Msg::Event(using("c:\\x\\edge.exe", "Edge", "Bí mật riêng tư")));
+        off.on(31_000, Msg::Event(using("c:\\x\\code.exe", "VS Code", "main.rs")));
+        assert!(off.saved.widgets.machine.usage.is_empty());
+
+        // Đặt lên thanh: đếm theo app đang ở trước, bỏ idle, away, ngủ; không lưu tiêu đề cửa sổ.
+        let mut app = app_with_bar(&["thoi_gian_may"]);
+        app.on(1_000, Msg::Event(using("c:\\x\\edge.exe", "Microsoft Edge", "Tiêu đề bí mật")));
+        app.on(31_000, Msg::Event(using("c:\\x\\code.exe", "VS Code", "code.rs")));
+        app.on(61_000, Msg::Event(Event::Idle(true)));
+        app.on(121_000, Msg::Event(Event::Idle(false)));
+        app.on(131_000, Msg::Event(Event::Away(true)));
+        app.on(191_000, Msg::Event(Event::Away(false)));
+        // Ngủ 1 tiếng (> 90 giây): không cộng.
+        app.on(3_791_000, Msg::Event(Event::Clock(clock(24, 11, 5))));
+        app.on(3_811_000, Msg::Event(using("c:\\x\\term.exe", "Terminal", "shell")));
+
+        let usage = &app.saved.widgets.machine.usage;
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].apps, [("VS Code".to_string(), 60), ("Microsoft Edge".to_string(), 30)]);
+        assert_eq!(usage[0].hours[10], 70);
+        assert_eq!(usage[0].hours[11], 20);
+        assert!(!format!("{:?}", usage).contains("Tiêu đề bí mật"));
+
+        // Ghi ra file dùng chung `code_save` ở phút chia hết 5.
+        let fx = app.on(3_820_000, Msg::Event(Event::Clock(clock(24, 11, 10))));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(_))));
+
+        // Qua 8 ngày: chỉ giữ 8 ngày gần nhất.
+        app.saved.widgets.machine.usage = (1..=10)
+            .map(|d| UsageDay { day: d, apps: vec![("App".into(), 60)], hours: [0; 24] })
+            .collect();
+        app.on(5_000_000, Msg::Event(Event::Clock(clock(24, 14, 0))));
+        app.on(5_001_000, Msg::Event(using("c:\\x\\term.exe", "Terminal", "")));
+        app.on(5_011_000, Msg::Event(Event::Wake));
+        assert_eq!(app.saved.widgets.machine.usage.len(), 8);
+
+        let f = face(&app, "thoi_gian_may").unwrap();
+        let bar_charts: Vec<usize> = f
+            .card
+            .iter()
+            .filter_map(|b| match b {
+                Block::Chart(c) if c.bars => Some(c.points.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bar_charts, [7, 24], "cần biểu đồ 7 ngày và dải 24 giờ");
+    }
+
+    #[test]
+    fn own_commands_get_the_project_folder() {
+        let mut app = app_with_bar(&["nut_nhanh"]);
+        app.config.nut_nhanh.lenh = vec!["Dev = wt -d {du_an} npm run dev".into(), "thiếu dấu bằng".into(), "Ghi chú = notepad".into()];
+        let run = |app: &mut App, i| app.on(1_000, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::Run(i)))));
+        let ask = |fx: Vec<Effect>| {
+            fx.into_iter().find_map(|e| if let Effect::Widget(widget::Ask::Machine(Ask::Run(l))) = e { Some(l) } else { None })
+        };
+        assert_eq!(ask(run(&mut app, 0)), None, "chưa mở dự án nào thì không chạy");
+        assert_eq!(ask(run(&mut app, 1)).as_deref(), Some("notepad"), "dòng sai bị bỏ qua");
+        let repo = crate::data::Repo { path: r"E:\Dự án\web".into(), name: "web".into(), branch: "main".into(), dirty: 0, ahead: 0, used: 0 };
+        app.coding.project = Some(crate::data::Project { repo, changes: vec![] });
+        assert_eq!(ask(run(&mut app, 0)).as_deref(), Some(r#"wt -d "E:\Dự án\web" npm run dev"#));
+        app.config.nut_nhanh.lenh = vec![r#"Dev = wt -d "{du_an}""#.into()];
+        assert_eq!(ask(run(&mut app, 0)).as_deref(), Some(r#"wt -d "E:\Dự án\web""#), "đã có sẵn dấu nháy");
+    }
+
+    #[test]
+    fn quick_actions_chip_empty_and_buttons_wired() {
+        let mut app = app_with_bar(&["nut_nhanh"]);
+        let f = face(&app, "nut_nhanh").unwrap();
+        assert!(f.chip.is_empty(), "nut_nhanh chỉ có icon trên thanh");
+        let btns = f
+            .card
+            .iter()
+            .find_map(|b| match b {
+                Block::Buttons(v) => Some(v),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(btns.len(), 8);
+        assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::Screenshot)));
+        assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::Lock)));
+        assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::TaskManager)));
+        assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::Settings)));
+        assert!(btns.iter().any(|b| b.action == Action::Settings(settings::Do::Open(settings::Tab::Bar))));
+
+        for (action, expected) in [
+            (Do::ShowDesktop, Ask::ShowDesktop),
+            (Do::TouchKeyboard, Ask::TouchKeyboard),
+            (Do::OpenDownloads, Ask::OpenDownloads),
+        ] {
+            let fx = app.on(1_000, Msg::Do(0, Action::Widget(widget::Do::Machine(action))));
+            assert!(fx.contains(&Effect::Widget(widget::Ask::Machine(expected))));
+        }
+    }
+}

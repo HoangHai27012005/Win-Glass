@@ -1,0 +1,614 @@
+//! Tìm trong Start: bỏ dấu, trả chữ về các phím đã gõ khi UniKey đang bật, và đọc lệnh.
+
+use crate::data::{FileHit, Installed, Repo, Unix, Use};
+use crate::widget::{self, Plugin, PluginState, WidgetId};
+
+/// Một dòng kết quả.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Found {
+    /// `Installed::id`.
+    App(String),
+    /// `Repo::path`.
+    Repo(String),
+    File(FileHit),
+    Setting(Setting),
+    /// Tiện ích có sẵn hoặc plugin đã điền đủ. Mở được dù không nằm trên thanh.
+    Widget(WidgetId),
+    /// Kết quả đã viết kiểu Việt Nam, và phép tính đã gõ.
+    Calc { value: String, input: String },
+    /// Số phút.
+    Timer(u32),
+    Focus(u32),
+    /// Mở `http://localhost:<cổng>`.
+    Port(u16),
+    /// Luôn là dòng cuối.
+    Web(String),
+}
+
+/// Trang mở được ngay trong Pilune.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Wifi,
+    Bluetooth,
+    Display,
+    Sound,
+    CleanRam,
+    /// Mở file cấu hình.
+    Pilune,
+}
+
+/// Nơi tìm. Mọi thứ đã nằm sẵn trong bộ nhớ.
+pub struct Source<'a> {
+    pub apps: &'a [Installed],
+    pub repos: &'a [Repo],
+    pub pinned: &'a [String],
+    pub uses: &'a [Use],
+    pub plugins: &'a [Plugin],
+    pub now: Unix,
+}
+
+/// Số dòng kết quả, không tính dòng tìm trên web.
+const ROWS: usize = 6;
+const DAY: Unix = 86_400;
+const KEPT_USES: usize = 200;
+
+/// Trang cài đặt, tên hiện ra và các từ khác cũng tìm được.
+pub const SETTINGS: [(Setting, &str, &str); 6] = [
+    (Setting::Wifi, "Wi-Fi", "wifi mang internet"),
+    (Setting::Bluetooth, "Bluetooth", "tai nghe"),
+    (Setting::Display, "Màn hình", "do sang display hz"),
+    (Setting::Sound, "Âm thanh", "loa sound volume am luong"),
+    (Setting::CleanRam, "Dọn RAM", "bo nho memory"),
+    (Setting::Pilune, "Cài đặt Pilune", "cau hinh config"),
+];
+
+/// Mỗi hàng là một nguyên âm với sáu thanh: ngang, sắc, huyền, hỏi, ngã, nặng. Kèm chữ gốc và phím thêm dấu mũ, dấu móc.
+const VOWELS: [(&str, char, &str); 12] = [
+    ("aáàảãạ", 'a', ""),
+    ("ăắằẳẵặ", 'a', "w"),
+    ("âấầẩẫậ", 'a', "a"),
+    ("eéèẻẽẹ", 'e', ""),
+    ("êếềểễệ", 'e', "e"),
+    ("iíìỉĩị", 'i', ""),
+    ("oóòỏõọ", 'o', ""),
+    ("ôốồổỗộ", 'o', "o"),
+    ("ơớờởỡợ", 'o', "w"),
+    ("uúùủũụ", 'u', ""),
+    ("ưứừửữự", 'u', "w"),
+    ("yýỳỷỹỵ", 'y', ""),
+];
+/// Phím Telex của năm thanh có dấu.
+const TONES: [char; 5] = ['s', 'f', 'r', 'x', 'j'];
+
+/// Chữ gốc, phím thêm dấu của chữ, phím thanh.
+fn split(c: char) -> Option<(char, &'static str, Option<char>)> {
+    VOWELS.iter().find_map(|(row, base, shape)| {
+        let i = row.chars().position(|v| v == c)?;
+        Some((*base, *shape, i.checked_sub(1).map(|t| TONES[t])))
+    })
+}
+
+fn is_mark(c: char) -> bool {
+    ('\u{300}'..='\u{36f}').contains(&c)
+}
+
+/// Chữ thường, bỏ dấu, đ thành d.
+pub fn bare(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_ascii() {
+            out.push(c.to_ascii_lowercase());
+            continue;
+        }
+        for c in c.to_lowercase().filter(|&c| !is_mark(c)) {
+            out.push(if c == 'đ' { 'd' } else { split(c).map_or(c, |v| v.0) });
+        }
+    }
+    out
+}
+
+/// Trả chữ Telex về các phím đã gõ, để "dícord" lại thành "discord". Có nhiều cách, vì phím thanh gõ ngay sau nguyên âm
+/// hay ở cuối từ đều ra cùng một chữ, và phím `w` một mình cũng ra "ư".
+pub fn typed(s: &str) -> Vec<String> {
+    if s.is_ascii() {
+        return vec![];
+    }
+    let lower = s.to_lowercase();
+    let mut out: Vec<String> = Vec::with_capacity(4);
+    for (late_tone, lone_w) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut way = String::with_capacity(lower.len() + 4);
+        for (i, word) in lower.split(' ').enumerate() {
+            if i > 0 {
+                way.push(' ');
+            }
+            let mut late = None;
+            for c in word.chars() {
+                if c == 'đ' {
+                    way.push_str("dd");
+                    continue;
+                }
+                let Some((base, shape, tone)) = split(c) else {
+                    way.push(c);
+                    continue;
+                };
+                match (base, shape, lone_w) {
+                    ('u', "w", true) => way.push('w'),
+                    ('o', "w", true) => way.push('o'),
+                    _ => {
+                        way.push(base);
+                        way.push_str(shape);
+                    }
+                }
+                if late_tone {
+                    late = tone.or(late);
+                } else {
+                    way.extend(tone);
+                }
+            }
+            way.extend(late);
+        }
+        if !out.contains(&way) {
+            out.push(way);
+        }
+    }
+    out
+}
+
+/// Tên khớp tới đâu với một cách gõ. `name` và `words` đã bỏ dấu.
+fn matches(name: &str, words: &str, q: &str) -> f32 {
+    let parts = || name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    let long = |n: usize| q.chars().nth(n - 1).is_some();
+    if name.starts_with(q) {
+        return 100.0;
+    }
+    if parts().any(|w| w.starts_with(q)) {
+        return 84.0;
+    }
+    if long(2) {
+        let mut initials = parts().filter_map(|w| w.chars().next());
+        if q.chars().all(|c| initials.next() == Some(c)) {
+            return 76.0;
+        }
+    }
+    if words.split(' ').any(|w| w.starts_with(q)) || (long(3) && words.contains(q)) {
+        return 60.0;
+    }
+    if long(2) && name.contains(q) {
+        return 50.0;
+    }
+    // Gõ thiếu vài chữ: "dckr" vẫn ra Docker, nhưng chỉ trong phần đầu của một từ.
+    let loose = |w: &str| {
+        let mut rest = w.chars();
+        let mut used = 0;
+        let mut wanted = q.chars();
+        w.chars().next() == q.chars().next()
+            && wanted.all(|c| rest.by_ref().inspect(|_| used += 1).any(|x| x == c))
+            && used <= q.chars().count() + 2
+    };
+    if long(3) && parts().any(loose) { 22.0 } else { 0.0 }
+}
+
+/// Dùng càng nhiều, càng gần đây thì càng cao, tối đa 20.
+/// Tên của một app hay dự án trong lịch sử mở, không lộ đường dẫn.
+fn trace(id: &str) -> String {
+    let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
+fn habit(uses: &[Use], id: &str, now: Unix) -> f32 {
+    if uses.is_empty() {
+        return 0.0;
+    }
+    let id = trace(id);
+    uses.iter().find(|u| u.id == id).map_or(0.0, |u| weight(u, now).min(20.0))
+}
+
+fn weight(u: &Use, now: Unix) -> f32 {
+    let weeks = (now - u.last).max(0) as f32 / (7 * DAY) as f32;
+    10.0 * (1.0 + u.count as f32).log2() * 0.5_f32.powf(weeks)
+}
+
+/// Tối đa sáu dòng, cộng dòng tìm trên web ở cuối. Chuỗi trống trả danh sách trống.
+pub fn find(query: &str, src: &Source) -> Vec<Found> {
+    let query = query.trim();
+    if query.is_empty() {
+        return vec![];
+    }
+    let mut ways = vec![bare(query)];
+    ways.extend(typed(query).into_iter().filter(|w| *w != ways[0]).collect::<Vec<_>>());
+
+    let mut hits: Vec<(f32, &str, Found)> = Vec::new();
+    let mut add = |name: &str, shown, words: &str, extra: f32, found: &dyn Fn() -> Found| {
+        let name = bare(name);
+        let best = ways.iter().map(|q| matches(&name, words, q)).fold(0.0, f32::max);
+        if best > 0.0 {
+            hits.push((best + extra - name.chars().count() as f32 / 50.0, shown, found()));
+        }
+    };
+    for a in src.apps {
+        let pinned = if src.pinned.contains(&a.id) { 20.0 } else { 0.0 };
+        let extra = 6.0 + pinned + habit(src.uses, &a.id, src.now);
+        add(&a.name, &a.name, &bare(&a.exe), extra, &|| Found::App(a.id.clone()));
+    }
+    for r in src.repos {
+        add(&r.name, &r.name, "", 4.0 + habit(src.uses, &r.path, src.now), &|| Found::Repo(r.path.clone()));
+    }
+    for (setting, name, words) in &SETTINGS {
+        add(name, name, words, 3.0, &|| Found::Setting(*setting));
+    }
+    for i in widget::ALL.iter().filter(|i| i.id != "ung_dung") {
+        add(i.name, i.name, "", 2.0, &|| Found::Widget(i.id));
+    }
+    for p in src.plugins.iter().filter(|p| p.state != PluginState::NeedsSetup) {
+        add(&p.name, &p.name, "", 1.0, &|| Found::Widget(p.id));
+    }
+    hits.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+
+    let mut out = commands(query, &ways);
+    out.extend(hits.into_iter().map(|h| h.2));
+    out.truncate(ROWS);
+    out.push(Found::Web(query.into()));
+    out
+}
+
+fn commands(query: &str, ways: &[String]) -> Vec<Found> {
+    let mut out = Vec::new();
+    if let Some(value) = calc(query) {
+        out.push(Found::Calc { value, input: query.into() });
+    }
+    // Số phút theo sau tên lệnh. `Some(None)` là chỉ có tên lệnh.
+    let minutes = |names: &[&str]| {
+        ways.iter().find_map(|w| {
+            let rest = names.iter().find_map(|n| w.strip_prefix(n))?;
+            if rest.is_empty() {
+                return Some(None);
+            }
+            let rest = rest.strip_prefix(' ')?.trim();
+            let number = rest.trim_end_matches(|c: char| c.is_ascii_alphabetic()).trim_end();
+            let unit = rest[number.len()..].trim();
+            let n: u32 = number.parse().ok()?;
+            (["", "phut", "p", "m"].contains(&unit) && (1..=999).contains(&n)).then_some(Some(n))
+        })
+    };
+    if let Some(Some(n)) = minutes(&["hen gio", "timer"]) {
+        out.push(Found::Timer(n));
+    }
+    if let Some(n) = minutes(&["tap trung", "focus"]) {
+        out.push(Found::Focus(n.unwrap_or(25)));
+    }
+    let port = ways[0].strip_prefix("localhost").unwrap_or(&ways[0]);
+    let port = port.strip_prefix(':').unwrap_or(port);
+    if (4..=5).contains(&port.len())
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(n @ 1024..) = port.parse()
+    {
+        out.push(Found::Port(n));
+    }
+    out
+}
+
+/// Thêm file vào trước dòng tìm trên web. Các dòng đã có giữ nguyên chỗ.
+pub fn add_files(found: &mut Vec<Found>, files: Vec<FileHit>) {
+    let web = found.iter().position(|f| matches!(f, Found::Web(_))).unwrap_or(found.len());
+    let room = ROWS.saturating_sub(web);
+    found.splice(web..web, files.into_iter().take(room).map(Found::File));
+}
+
+/// Ghi nhớ một lần mở.
+pub fn remember(uses: &mut Vec<Use>, id: &str, now: Unix) {
+    let id = trace(id);
+    match uses.iter_mut().find(|u| u.id == id) {
+        Some(u) => {
+            u.count = u.count.saturating_add(1);
+            u.last = now;
+        }
+        None => {
+            if uses.len() >= KEPT_USES
+                && let Some((i, _)) =
+                    uses.iter().enumerate().min_by(|a, b| weight(a.1, now).total_cmp(&weight(b.1, now)))
+            {
+                uses.swap_remove(i);
+            }
+            uses.push(Use { id, count: 1, last: now });
+        }
+    }
+}
+
+/// Thay `{}` trong mẫu bằng từ khoá đã mã hoá phần trăm.
+pub fn web_url(template: &str, query: &str) -> String {
+    let mut escaped = String::with_capacity(query.len() * 3);
+    for b in query.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            escaped.push(b as char);
+        } else {
+            escaped.push_str(&format!("%{b:02X}"));
+        }
+    }
+    template.replace("{}", &escaped)
+}
+
+// ---- Phép tính ----
+
+/// "18% của 240", hoặc cộng trừ nhân chia có ngoặc. Chỉ một con số thì không phải phép tính.
+fn calc(q: &str) -> Option<String> {
+    let q = q.trim().to_lowercase();
+    let value = match q.split_once('%') {
+        Some((part, rest)) => {
+            let rest = rest.trim_start();
+            let whole = ["của ", "cua ", "of "].iter().find_map(|w| rest.strip_prefix(w))?;
+            number(part.trim())? * number(whole.trim())? / 100.0
+        }
+        None => {
+            let mut sum = Sum { rest: &q, steps: 0, depth: 0 };
+            let v = sum.add()?;
+            if !sum.rest.trim().is_empty() || sum.steps == 0 {
+                return None;
+            }
+            v
+        }
+    };
+    (value.is_finite() && value.abs() < 1e15).then(|| vietnamese(value))
+}
+
+struct Sum<'a> {
+    rest: &'a str,
+    /// Số phép tính đã gặp.
+    steps: u32,
+    depth: u32,
+}
+
+impl Sum<'_> {
+    fn take(&mut self, signs: &[char]) -> Option<char> {
+        let rest = self.rest.trim_start();
+        let c = rest.chars().next().filter(|c| signs.contains(c))?;
+        self.rest = &rest[c.len_utf8()..];
+        Some(c)
+    }
+
+    fn add(&mut self) -> Option<f64> {
+        let mut v = self.times()?;
+        while let Some(c) = self.take(&['+', '-', '−']) {
+            self.steps += 1;
+            let r = self.times()?;
+            v += if c == '+' { r } else { -r };
+        }
+        Some(v)
+    }
+
+    fn times(&mut self) -> Option<f64> {
+        let mut v = self.one()?;
+        while let Some(c) = self.take(&['*', 'x', '×', '/', ':', '÷']) {
+            self.steps += 1;
+            let r = self.one()?;
+            if matches!(c, '*' | 'x' | '×') { v *= r } else { v /= r }
+        }
+        Some(v)
+    }
+
+    fn one(&mut self) -> Option<f64> {
+        if self.depth > 50 {
+            return None;
+        }
+        self.depth += 1;
+        let v = if self.take(&['-', '−']).is_some() {
+            -self.one()?
+        } else if self.take(&['(']).is_some() {
+            let v = self.add()?;
+            self.take(&[')'])?;
+            v
+        } else {
+            let rest = self.rest.trim_start();
+            let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').unwrap_or(rest.len());
+            let v = number(&rest[..end])?;
+            self.rest = &rest[end..];
+            v
+        };
+        self.depth -= 1;
+        Some(v)
+    }
+}
+
+/// Dấu phẩy là phần thập phân. Dấu chấm trước đúng ba chữ số là ngăn hàng nghìn, còn lại là thập phân.
+fn number(s: &str) -> Option<f64> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (whole, part) = match s.split_once(',') {
+        Some((w, p)) => (w, digits(p).then_some(p)?),
+        None => (s, ""),
+    };
+    let mut groups = whole.split('.');
+    let first = groups.next().filter(|g| digits(g))?;
+    let rest: Vec<&str> = groups.collect();
+    if !rest.iter().all(|g| digits(g)) {
+        return None;
+    }
+    let thousands = first.len() <= 3 && first != "0" && rest.iter().all(|g| g.len() == 3);
+    let text = match rest.as_slice() {
+        [] => format!("{first}.{part}0"),
+        _ if thousands => format!("{first}{}.{part}0", rest.concat()),
+        [one] if part.is_empty() => format!("{first}.{one}"),
+        _ => return None,
+    };
+    text.parse().ok()
+}
+
+fn vietnamese(v: f64) -> String {
+    let text = format!("{:.4}", v.abs());
+    let (whole, part) = text.split_once('.').unwrap_or((&text, ""));
+    let part = part.trim_end_matches('0');
+    let mut out = String::new();
+    if v < 0.0 && (whole != "0" || !part.is_empty()) {
+        out.push('-');
+    }
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    if !part.is_empty() {
+        out.push(',');
+        out.push_str(part);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::FileKind;
+
+    const NOW: Unix = 1_798_095_900;
+
+    fn app(name: &str) -> Installed {
+        Installed { id: bare(name).replace(' ', "-"), name: name.into(), exe: String::new(), since: None }
+    }
+
+    fn apps() -> Vec<Installed> {
+        ["Báo cáo thuế", "Cài đặt", "Discord", "Docker Desktop", "Terminal", "Visual Studio Code", "Windows Terminal Preview", "Word"]
+            .map(app)
+            .into()
+    }
+
+    fn search(q: &str, uses: &[Use], now: Unix) -> Vec<Found> {
+        find(q, &Source { apps: &apps(), repos: &[], pinned: &[], uses, plugins: &[], now })
+    }
+
+    fn first(q: &str) -> String {
+        match search(q, &[], NOW).remove(0) {
+            Found::App(id) => apps().into_iter().find(|a| a.id == id).unwrap().name,
+            other => format!("{other:?}"),
+        }
+    }
+
+    fn find1(q: &str) -> Found {
+        search(q, &[], NOW).remove(0)
+    }
+
+    #[test]
+    fn vietnamese_without_marks_and_with_unikey_on() {
+        for (q, name) in [
+            ("cai dat", "Cài đặt"),
+            ("CÀI ĐẶT", "Cài đặt"),
+            ("bao cao", "Báo cáo thuế"),
+            ("dícord", "Discord"),
+            ("tẻminal", "Terminal"),
+            ("đocker", "Docker Desktop"),
+            ("ưord", "Word"),
+            ("vsc", "Visual Studio Code"),
+            ("dckr", "Docker Desktop"),
+            ("studio", "Visual Studio Code"),
+        ] {
+            assert_eq!(first(q), name, "{q}");
+        }
+        assert_eq!(bare("Đồ Ắn cafe\u{301}"), "do an cafe");
+        assert!(typed("fócu").contains(&"focus".to_string()));
+        assert!(typed("discord").is_empty());
+    }
+
+    #[test]
+    fn commands_are_read_with_and_without_marks() {
+        for q in ["hẹn giờ 10", "hen gio 10 phut", "timer 10", "tỉme 10"] {
+            assert_eq!(find1(q), Found::Timer(10), "{q}");
+        }
+        assert_eq!(find1("tập trung"), Found::Focus(25));
+        assert_eq!(find1("fócu 40"), Found::Focus(40));
+        assert_eq!(find1("5173"), Found::Port(5173));
+        assert_eq!(find1("localhost:3000"), Found::Port(3000));
+        assert!(!matches!(find1("99999"), Found::Port(_)));
+        for q in ["hẹn giờ 0", "hẹn giờ 1000", "hẹn giờ", "timer mười"] {
+            assert!(!matches!(find1(q), Found::Timer(_)), "{q}");
+        }
+    }
+
+    #[test]
+    fn sums() {
+        for (q, v) in [
+            ("18% của 240", "43,2"),
+            ("1.500 * 2", "3.000"),
+            ("(2+3)x4", "20"),
+            ("10/3", "3,3333"),
+            ("0.1+0.2", "0,3"),
+            ("0.125*8", "1"),
+            ("7:2", "3,5"),
+            ("-5+2", "-3"),
+            ("1.234.567,5 + 0", "1.234.567,5"),
+            ("2 - 2", "0"),
+        ] {
+            assert_eq!(calc(q).as_deref(), Some(v), "{q}");
+        }
+        for q in ["5/0", "0/0", "2+", "42", "-42", "((1+2)", "1..2+1", "1,2,3+1", "18%", "", "24/12/2026a"] {
+            assert_eq!(calc(q), None, "{q}");
+        }
+        assert_eq!(calc(&format!("{}1", "(".repeat(5_000))), None);
+    }
+
+    fn file(name: &str) -> FileHit {
+        FileHit { path: name.into(), name: name.into(), folder: String::new(), kind: FileKind::Other, used: None }
+    }
+
+    #[test]
+    fn files_never_move_existing_rows_and_web_stays_last() {
+        let mut found: Vec<Found> = (0..5).map(|i| Found::App(i.to_string())).collect();
+        found.push(Found::Web("a".into()));
+        let before = found.clone();
+        add_files(&mut found, (0..4).map(|i| file(&i.to_string())).collect());
+        assert_eq!(found[..5], before[..5]);
+        assert_eq!(found[5], Found::File(file("0")));
+        assert_eq!(found[6], Found::Web("a".into()));
+        assert_eq!(found.len(), 7);
+    }
+
+    #[test]
+    fn often_used_wins_a_tie_and_fades() {
+        let used = |days: Unix| vec![Use { id: trace("windows-terminal-preview"), count: 9, last: NOW - days * DAY }];
+        let id = |uses: &[Use]| match search("terminal", uses, NOW).remove(0) {
+            Found::App(id) => id,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(id(&used(0)), "windows-terminal-preview");
+        assert_eq!(id(&used(60)), "terminal");
+    }
+
+    #[test]
+    fn remembers_the_most_useful_two_hundred() {
+        let mut uses = Vec::new();
+        for i in 0..250 {
+            remember(&mut uses, "hay-dung", NOW + i);
+            remember(&mut uses, &format!("app-{i}"), NOW + i);
+        }
+        assert_eq!(uses.len(), 200);
+        assert_eq!(uses.iter().find(|u| u.id == trace("hay-dung")).unwrap().count, 250);
+        assert!(uses.iter().any(|u| u.id == trace("app-249")));
+    }
+
+    #[test]
+    fn empty_has_nothing_and_unknown_still_offers_the_web() {
+        assert!(search("  ", &[], NOW).is_empty());
+        assert_eq!(search("zzzz", &[], NOW), vec![Found::Web("zzzz".into())]);
+        assert_eq!(find1("âm lượng"), Found::Setting(Setting::Sound));
+        assert_eq!(find1("wifi"), Found::Setting(Setting::Wifi));
+        assert_eq!(find1("doi don vi"), Found::Widget("doi_don_vi"));
+        assert_eq!(find1("lịch"), Found::Widget("lich"));
+    }
+
+    #[test]
+    fn three_hundred_apps_under_5_ms() {
+        let apps: Vec<_> = (0..300).map(|i| app(&format!("Ứng dụng số {i} của máy"))).collect();
+        let repos: Vec<_> = (0..40)
+            .map(|i| Repo { path: i.to_string(), name: format!("du-an-{i}"), branch: String::new(), dirty: 0, ahead: 0, used: 0 })
+            .collect();
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            find("ứng dụng số 7", &Source { apps: &apps, repos: &repos, pinned: &[], uses: &[], plugins: &[], now: NOW });
+        }
+        // Bản debug chậm hơn bản chạy thật khoảng 20 lần.
+        let limit = if cfg!(debug_assertions) { 5_000 } else { 250 };
+        println!("{:?} cho 50 lần", start.elapsed());
+        assert!(start.elapsed().as_millis() < limit, "{:?} cho 50 lần", start.elapsed());
+    }
+
+    #[test]
+    fn web_address_is_escaped() {
+        assert_eq!(web_url("https://x.test/?q={}", "a b&c đ"), "https://x.test/?q=a%20b%26c%20%C4%91");
+    }
+}

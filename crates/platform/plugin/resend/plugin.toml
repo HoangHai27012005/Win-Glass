@@ -1,0 +1,62 @@
+ten = "Resend"
+mo_ta = "Email vừa gửi và tới nơi hay chưa"
+nhom = "Viết code"
+icon = "i-resend"
+nhip = 300
+huong_dan = "https://resend.com/api-keys"
+
+[[o]]
+khoa = "khoa"
+ten = "API key, cần quyền Full access"
+goi_y = "re_…"
+bi_mat = true
+
+[[hoi]]
+ten = "thu"
+url = "https://api.resend.com/emails?limit=100"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[thanh]
+manh = [
+  { so = "{thu.data|theo_ngay:created_at::1|cong}" },
+  { mo = "email" },
+  { chu = "{thu.data|loc:last_event=bounced/complained/failed|dem} lỗi", mau = "xau", neu = "{thu.data|loc:last_event=bounced/complained/failed|dem|doi:0=}" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-resend"
+gia_tri = "{thu.data|theo_ngay:created_at::1|cong}"
+don_vi = "email hôm nay"
+ghi_chu = "Số đo trên 100 email gần nhất"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{thu.data|loc:last_event=delivered/opened/clicked|dem}", nhan = "Đã tới" },
+  { gia_tri = "{thu.data|loc:last_event=opened/clicked|dem}", nhan = "Đã mở" },
+  { gia_tri = "{thu.data|loc:last_event=bounced/complained/failed|dem}", nhan = "Lỗi" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "thu.data|theo_ngay:created_at::7"
+cot = true
+nhan = ["{nay|lui:6|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "Mới nhất"
+
+[[the]]
+loai = "dong"
+lap = "thu.data"
+toi_da = 5
+tieu_de = "{subject|cat:44}"
+phu = "{to[0]} · {created_at|luc}"
+gia_tri = "{last_event|doi:delivered=Đã tới,opened=Đã mở,clicked=Đã bấm,sent=Đã gửi,bounced=Bị trả,complained=Báo spam,failed=Lỗi,scheduled=Đã hẹn,queued=Đang chờ,delivery_delayed=Chậm}"
+mau = "{last_event|doi:delivered=tot,opened=tot,clicked=tot,bounced=xau,complained=xau,failed=xau,delivery_delayed=canh_bao,*=mo}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Resend", url = "https://resend.com/emails", chinh = true }]

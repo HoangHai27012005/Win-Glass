@@ -1,0 +1,603 @@
+//! File cấu hình `%APPDATA%\Pilune\config.toml`. Tên mục và khoá bằng tiếng Việt không dấu, vì người dùng sửa tay.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+use crate::data::Zone;
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub thanh: BarConfig,
+    pub mau: ColorConfig,
+    pub pill: PillConfig,
+    pub dock: DockConfig,
+    pub nhac: MusicConfig,
+    pub thoi_tiet: WeatherConfig,
+    pub lich: CalendarConfig,
+    pub gio_the_gioi: ClocksConfig,
+    pub tien_te: MoneyConfig,
+    pub tin: NewsConfig,
+    pub nut_nhanh: QuickConfig,
+    pub t3code: T3Config,
+    pub ung_dung: AppsConfig,
+    pub start: StartConfig,
+    pub khay: TrayConfig,
+    pub don_ram: CleanConfig,
+    pub github: Switch,
+    pub cong_dev: PortsConfig,
+    pub theo_doi: SitesConfig,
+    pub kho_tam: Switch,
+    pub thoi_gian_code: CodeConfig,
+    pub hinh_nen: WallsConfig,
+    /// Ô người dùng điền cho từng plugin, theo tên thư mục của nó. Khoá bí mật không nằm ở đây.
+    pub plugin: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// Cụm nào nằm ở đâu trên thanh. Tên cụm là [`crate::widget::Info::id`] hoặc tên thư mục của plugin.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BarConfig {
+    pub vi_tri: Edge,
+    /// Màn hình phụ cũng có thanh.
+    pub man_phu: bool,
+    /// Bên trái pill, từ trái sang phải. `hinh_nen` luôn nằm ở góc.
+    pub trai: Vec<String>,
+    /// Bên phải pill, từ trái sang phải. Cụm trạng thái luôn ở góc phải nên không có trong danh sách.
+    pub phai: Vec<String>,
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        Self {
+            vi_tri: Edge::Tren,
+            man_phu: true,
+            trai: list(&["hinh_nen", "du_an", "may_tinh", "han_muc"]),
+            phai: list(&["ung_dung", "github"]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    #[default]
+    Tren,
+    Duoi,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ColorConfig {
+    /// Màu nhấn dạng `#8ab4ff`. Trống là lấy theo hình nền.
+    pub nhan: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DockConfig {
+    pub phong_to: Magnify,
+    /// Dừng chuột trên app thì hiện hình các cửa sổ của nó.
+    pub xem_truoc: bool,
+}
+
+impl Default for DockConfig {
+    fn default() -> Self {
+        Self { phong_to: Magnify::Lon, xem_truoc: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Magnify {
+    #[default]
+    Lon,
+    Vua,
+    Tat,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MusicConfig {
+    /// Lời bài hát chạy trên pill. Tên bài và ca sĩ được gửi tới LRCLIB để tìm lời.
+    pub loi: bool,
+}
+
+impl Default for MusicConfig {
+    fn default() -> Self {
+        Self { loi: true }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WeatherConfig {
+    /// Tên nơi xem thời tiết, để hiện. Trống là chưa chọn.
+    pub noi: String,
+    pub vi_do: f64,
+    pub kinh_do: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CalendarConfig {
+    /// Hiện ngày âm lịch.
+    pub am_lich: bool,
+    /// Tên các lịch đã nối. Địa chỉ của chúng là bí mật nên nằm trong Credential Manager.
+    pub nguon: Vec<String>,
+}
+
+impl Default for CalendarConfig {
+    fn default() -> Self {
+        Self { am_lich: true, nguon: vec![] }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClocksConfig {
+    /// Tên thành phố trong [`crate::widget::zones::CITIES`].
+    pub noi: Vec<String>,
+}
+
+impl Default for ClocksConfig {
+    fn default() -> Self {
+        Self { noi: ["San Francisco", "London", "Tokyo"].map(str::to_string).into() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MoneyConfig {
+    pub tu: String,
+    pub sang: String,
+}
+
+impl Default for MoneyConfig {
+    fn default() -> Self {
+        Self { tu: "USD".into(), sang: "VND".into() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NewsConfig {
+    /// Địa chỉ RSS hoặc Atom.
+    pub nguon: Vec<String>,
+}
+
+impl Default for NewsConfig {
+    fn default() -> Self {
+        Self { nguon: vec!["https://hnrss.org/frontpage".into()] }
+    }
+}
+
+/// Lệnh riêng trong tiện ích Nút nhanh.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuickConfig {
+    /// Mỗi dòng dạng `Tên = lệnh`. `{du_an}` trong lệnh là thư mục của dự án đang mở.
+    pub lenh: Vec<String>,
+}
+
+impl QuickConfig {
+    /// Tên và lệnh. Dòng thiếu một trong hai thì bỏ qua.
+    pub fn commands(&self) -> impl Iterator<Item = (&str, &str)> {
+        let part = |l| str::split_once(l, '=').map(|(a, b): (&str, &str)| (a.trim(), b.trim()));
+        self.lenh.iter().filter_map(move |l| part(l.as_str())).filter(|(a, b)| !a.is_empty() && !b.is_empty())
+    }
+}
+
+/// Một phần chỉ có bật và tắt.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Switch {
+    pub bat: bool,
+}
+
+impl Default for Switch {
+    fn default() -> Self {
+        Self { bat: true }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PortsConfig {
+    /// Tên file exe hiện thêm trong Cổng dev.
+    pub them: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SitesConfig {
+    pub server: Vec<SiteConfig>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteConfig {
+    pub ten: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CodeConfig {
+    pub bat: bool,
+    /// Tên app tính thêm vào thời gian code.
+    pub app: Vec<String>,
+}
+
+impl Default for CodeConfig {
+    fn default() -> Self {
+        Self { bat: true, app: vec![] }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WallsConfig {
+    /// Thư mục của nhóm "Của tôi". Trống là thư mục Ảnh của Windows.
+    pub thu_muc: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PillConfig {
+    pub dang: Shape,
+    pub mo_bang: OpenBy,
+    /// AppUserModelID hoặc tên app không được hiện thông báo trên pill.
+    pub bo_qua_app: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    /// Viên bo tròn cách mép trên 10 px.
+    #[default]
+    Noi,
+    /// Dính mép trên như MacBook.
+    Notch,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenBy {
+    /// Trỏ chuột vào pill là bảng tự bung.
+    #[default]
+    ReChuot,
+    /// Chỉ mở khi bấm.
+    Bam,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct T3Config {
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppsConfig {
+    /// `None` là chưa chạy lần nào: chép từ taskbar của Windows.
+    pub ghim: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StartConfig {
+    /// `None` là chưa chạy lần nào: chép từ Start của Windows.
+    pub ghim: Option<Vec<String>>,
+    /// Thư mục chứa các dự án. Trống thì tự tìm từ lịch sử của VS Code và T3 Code.
+    pub du_an: Vec<String>,
+    /// Pilune nhận phím Win. Tắt thì Start của Windows mở như cũ.
+    pub phim_win: bool,
+    pub alt_tab: bool,
+    /// Địa chỉ tìm trên web, `{}` là từ khoá.
+    pub web: String,
+}
+
+impl Default for StartConfig {
+    fn default() -> Self {
+        Self {
+            ghim: None,
+            du_an: vec![],
+            phim_win: true,
+            alt_tab: true,
+            web: "https://www.google.com/search?q={}".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TrayConfig {
+    /// Khoá của icon luôn hiện trên thanh, theo thứ tự. `None` là chưa chạy lần nào.
+    pub ghim: Option<Vec<String>>,
+    /// Thứ tự các icon ẩn.
+    pub thu_tu: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CleanConfig {
+    /// Số thứ tự vùng, 1 tới 8, xem [`Zone::ALL`].
+    pub vung: Vec<u8>,
+    /// Tên file exe không bị dọn.
+    pub loai_tru: Vec<String>,
+    pub tu_don: bool,
+    pub khong_hoi_quyen: bool,
+}
+
+impl Default for CleanConfig {
+    fn default() -> Self {
+        Self { vung: vec![1, 2, 3, 6, 7, 8], loai_tru: vec![], tu_don: false, khong_hoi_quyen: false }
+    }
+}
+
+impl CleanConfig {
+    pub fn zones(&self) -> Vec<Zone> {
+        Zone::ALL.into_iter().filter(|z| self.vung.contains(&(*z as u8))).collect()
+    }
+}
+
+/// Một thay đổi Pilune tự ghi vào file cấu hình. Phần còn lại của file, kể cả ghi chú, phải giữ nguyên.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    PinnedApps(Vec<String>),
+    StartPins(Vec<String>),
+    Tray { pinned: Vec<String>, order: Vec<String> },
+    CleanZones(Vec<u8>),
+    AutoClean(bool),
+    Sites(Vec<SiteConfig>),
+    /// Một khoá bất kỳ, từ cửa sổ Cài đặt: tên mục, tên khoá, giá trị. Mục con viết `plugin.ten`.
+    Put(String, String, Value),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Text(String),
+    Number(f64),
+    List(Vec<String>),
+}
+
+pub const DEFAULT: &str = "\
+# File cấu hình của Pilune (%APPDATA%\\Pilune\\config.toml).
+# Lưu file để áp dụng ngay. Nếu sửa sai, Pilune giữ bản cũ và báo dòng lỗi.
+# Mọi thứ ở đây cũng chỉnh được trong cửa sổ Cài đặt: bấm phải vào pill rồi chọn Cài đặt.
+
+[thanh]
+# \"tren\" hoặc \"duoi\".
+vi_tri = \"tren\"
+# Màn hình phụ cũng có thanh.
+man_phu = true
+# Cụm ở mỗi bên của pill, từ trái sang phải. Cụm trạng thái luôn ở góc phải.
+trai = [\"hinh_nen\", \"du_an\", \"may_tinh\", \"han_muc\"]
+phai = [\"ung_dung\", \"github\"]
+
+[mau]
+# Màu nhấn, ví dụ \"#8ab4ff\". Để trống là lấy theo hình nền.
+nhan = \"\"
+
+[dock]
+# Icon phóng to theo chuột: \"lon\", \"vua\" hoặc \"tat\".
+phong_to = \"lon\"
+# Dừng chuột trên app thì hiện hình các cửa sổ của nó.
+xem_truoc = true
+
+[nhac]
+# Lời bài hát chạy trên pill. Tên bài và ca sĩ được gửi tới lrclib.net để tìm lời.
+loi = true
+
+[pill]
+# Dáng thanh: \"noi\" (viên nổi) hoặc \"notch\" (dính mép trên kiểu MacBook).
+dang = \"noi\"
+# Cách mở bảng chính: \"re_chuot\" (trỏ chuột vào pill) hoặc \"bam\" (chỉ mở khi bấm).
+mo_bang = \"re_chuot\"
+# AppUserModelID hoặc tên app không hiện thông báo trên pill.
+bo_qua_app = []
+
+[t3code]
+# Bật để đọc hạn mức AI và trạng thái agent từ T3 Code.
+enabled = false
+
+[ung_dung]
+# Danh sách app ghim trên thanh (AppUserModelID hoặc đường dẫn exe viết thường).
+# Bỏ ghi khoá này ở lần chạy đầu để Pilune tự chép từ taskbar của Windows.
+# ghim = []
+
+[start]
+# App ghim trong Start. Bỏ ghi ở lần chạy đầu để lấy từ Start của Windows.
+# ghim = []
+# Thư mục chứa các dự án. Để trống thì Pilune tự tìm từ lịch sử của VS Code và T3 Code.
+du_an = []
+# Phím Win mở Start của Pilune. Tắt thì mở Start của Windows.
+phim_win = true
+# Alt+Tab của Pilune.
+alt_tab = true
+# Địa chỉ tìm trên web, {} là từ khoá.
+web = \"https://www.google.com/search?q={}\"
+
+[khay]
+# Khoá của các icon khay luôn hiện trên thanh. Bỏ ghi ở lần chạy đầu để lấy từ Windows.
+# ghim = []
+# Thứ tự các icon ẩn trong khay.
+thu_tu = []
+
+[don_ram]
+# Các vùng dọn RAM (1 tới 8). Vùng 4 và 5 tắt mặc định vì có thể làm máy khựng.
+vung = [1, 2, 3, 6, 7, 8]
+# Tên file exe bỏ qua khi dọn vùng 1.
+loai_tru = []
+# Tự dọn khi RAM vượt 90% (luôn bỏ qua vùng 4 và 5).
+tu_don = false
+# Tạo tác vụ Windows chạy sẵn quyền quản trị để không hỏi UAC mỗi lần dọn.
+khong_hoi_quyen = false
+
+[github]
+# Cần có lệnh gh đã đăng nhập.
+bat = true
+
+[cong_dev]
+# Tên file exe hiện thêm trong Cổng dev, ngoài node, python, java, postgres và các công cụ quen thuộc.
+them = []
+
+[theo_doi]
+# Server cần theo dõi, mỗi phút hỏi một lần. Ví dụ:
+# server = [{ ten = \"api\", url = \"https://api.example.com/health\" }]
+server = []
+
+[kho_tam]
+# Nhớ 30 mục vừa chép, chỉ giữ trong RAM.
+bat = true
+
+[thoi_gian_code]
+bat = true
+# Tên app tính thêm vào thời gian code.
+app = []
+
+[hinh_nen]
+# Thư mục ảnh của nhóm Của tôi. Để trống là thư mục Ảnh của Windows.
+thu_muc = \"\"
+";
+
+/// Đọc cấu hình từ chuỗi TOML. Mọi lỗi đều kèm số dòng để báo trên pill.
+pub fn parse(text: &str) -> Result<Config, String> {
+    let src = text.strip_prefix('\u{feff}').unwrap_or(text);
+    toml_edit::de::from_str::<Config>(src).map_err(|err| {
+        let line = err
+            .span()
+            .map(|r| line_of(src, r.start))
+            .or_else(|| find_unknown_field_line(src, err.message()))
+            .unwrap_or(1);
+        format!("dòng {line}: {}", err.message())
+    })
+}
+
+/// Sửa một mục trong chuỗi TOML mà giữ nguyên ghi chú, thứ tự và các khoá lạ.
+pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
+    let (bom, src) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    };
+    let mut doc = src.parse::<toml_edit::DocumentMut>().map_err(|err| {
+        let line = err.span().map(|r| line_of(src, r.start)).unwrap_or(1);
+        format!("dòng {line}: {}", err.message())
+    })?;
+
+    match e {
+        Edit::PinnedApps(apps) => {
+            let t = table_mut(&mut doc, "ung_dung")?;
+            set_value(t, "ghim", str_array(apps));
+        }
+        Edit::StartPins(apps) => {
+            let t = table_mut(&mut doc, "start")?;
+            set_value(t, "ghim", str_array(apps));
+        }
+        Edit::Tray { pinned, order } => {
+            let t = table_mut(&mut doc, "khay")?;
+            set_value(t, "ghim", str_array(pinned));
+            set_value(t, "thu_tu", str_array(order));
+        }
+        Edit::CleanZones(zones) => {
+            let t = table_mut(&mut doc, "don_ram")?;
+            set_value(t, "vung", u8_array(zones));
+        }
+        Edit::AutoClean(on) => {
+            let t = table_mut(&mut doc, "don_ram")?;
+            set_value(t, "tu_don", toml_edit::Value::from(*on));
+        }
+        Edit::Sites(list) => {
+            let rows = list.iter().map(|s| {
+                let mut row = toml_edit::InlineTable::new();
+                row.insert("ten", s.ten.as_str().into());
+                row.insert("url", s.url.as_str().into());
+                row
+            });
+            let t = table_mut(&mut doc, "theo_doi")?;
+            set_value(t, "server", toml_edit::Value::Array(toml_edit::Array::from_iter(rows)));
+        }
+        Edit::Put(section, key, value) => {
+            let value = match value {
+                Value::Bool(v) => (*v).into(),
+                Value::Text(v) => v.as_str().into(),
+                Value::Number(v) => (*v).into(),
+                Value::List(v) => str_array(v),
+            };
+            let (first, rest) = section.split_once('.').map_or((section.as_str(), None), |(a, b)| (a, Some(b)));
+            let mut t = table_mut(&mut doc, first)?;
+            if let Some(name) = rest {
+                t.set_implicit(true);
+                let item = t.entry(name).or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+                t = as_table(item).ok_or_else(|| format!("mục [{section}] không phải bảng"))?;
+            }
+            set_value(t, key, value);
+        }
+    }
+
+    Ok(format!("{bom}{doc}"))
+}
+
+fn line_of(text: &str, byte_offset: usize) -> usize {
+    let end = byte_offset.min(text.len());
+    text[..end].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+/// Dự phòng khi lỗi từ `serde` (`deny_unknown_fields`) không trả về vị trí trong file.
+fn find_unknown_field_line(src: &str, msg: &str) -> Option<usize> {
+    let rest = msg.strip_prefix("unknown field `")?;
+    let field = rest.split('`').next()?;
+    for (i, line) in src.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(after) = trimmed.strip_prefix(field) {
+            let after = after.trim_start();
+            if after.starts_with('=') || after.starts_with('.') {
+                return Some(i + 1);
+            }
+        }
+        if trimmed == format!("[{field}]") || trimmed.starts_with(&format!("[{field}.")) {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+
+fn table_mut<'a>(doc: &'a mut toml_edit::DocumentMut, name: &str) -> Result<&'a mut toml_edit::Table, String> {
+    if !doc.contains_key(name) {
+        doc.insert(name, toml_edit::Item::Table(toml_edit::Table::new()));
+    }
+    doc.get_mut(name).and_then(as_table).ok_or_else(|| format!("mục [{name}] không phải bảng"))
+}
+
+/// Bảng để sửa. Bảng viết gọn trên một dòng (`thoi_tiet = { noi = "Huế" }`) được đổi thành bảng thường.
+fn as_table(item: &mut toml_edit::Item) -> Option<&mut toml_edit::Table> {
+    if item.is_inline_table() {
+        *item = toml_edit::Item::Table(std::mem::take(item).into_table().ok()?);
+    }
+    item.as_table_mut()
+}
+
+fn set_value(table: &mut toml_edit::Table, key: &str, mut val: toml_edit::Value) {
+    if let Some(toml_edit::Item::Value(existing)) = table.get_mut(key) {
+        // Giữ nguyên khoảng trắng và ghi chú cuối dòng đang gắn trên giá trị cũ.
+        *val.decor_mut() = existing.decor().clone();
+        *existing = val;
+    } else {
+        table.insert(key, toml_edit::Item::Value(val));
+    }
+}
+
+fn str_array(items: &[String]) -> toml_edit::Value {
+    toml_edit::Value::Array(toml_edit::Array::from_iter(items.iter().map(String::as_str)))
+}
+
+fn u8_array(items: &[u8]) -> toml_edit::Value {
+    toml_edit::Value::Array(toml_edit::Array::from_iter(items.iter().map(|&n| i64::from(n))))
+}

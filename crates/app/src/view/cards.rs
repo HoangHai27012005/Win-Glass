@@ -1,0 +1,1110 @@
+//! Các thẻ mở ra từ thanh, và menu chuột phải.
+
+use pilune_core::color::{BLACK, Color, MUTED, TILE, TILE2, WARN, WHITE};
+use pilune_core::data::{
+    Amount, AppEntry, Cleaned, Clock, Detail, Gpu, Quota, QuotaKind, QuotaSource, QuotaState, QuotaWindow, Rect,
+    Tokens, Tool, TopApp, TrayClick, TrayIcon, Unix, Zone,
+};
+use pilune_core::app::CleanState;
+use pilune_core::fmt;
+use pilune_core::msg::{Action, Card, Menu, Place, Sys, Tab, Verb};
+use pilune_core::settings;
+use pilune_ui::layout;
+use pilune_ui::node::{
+    Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, col, icon, pic, row, shape, space, stack, text,
+};
+
+use super::{Cx, digits, ellipsis, library, tool_badge};
+
+/// Cụm trên thanh kết thúc ở 44 px, thẻ cách cụm 8 px và cách mép dưới màn hình 14 px.
+const CARD_TOP: f32 = 52.0;
+const EDGE: f32 = 14.0;
+const HOVER: Color = WHITE.alpha(0.07);
+const GB: f64 = (1u64 << 30) as f64;
+const WEEK: Unix = 7 * 86_400;
+const FIVE_HOURS: Unix = 5 * 3_600;
+
+pub fn card(cx: &Cx, c: &Card) -> Node<Action> {
+    match c {
+        Card::Machine(Tab::Clean) => clean(cx),
+        Card::Machine(tab) => machine(cx, *tab),
+        Card::Quota => {
+            let mut kids = vec![title("Hạn mức AI").pad(0.0, 0.0, 0.0, 12.0)];
+            kids.extend(quotas(cx));
+            sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], kids)
+        }
+        Card::Tray => tray(cx),
+        Card::Windows(id) => windows(cx, id),
+        Card::Control(page) => super::control(cx, *page),
+        Card::Project => sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], library::project(cx)),
+        Card::GitHub => sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], library::github(cx)),
+        Card::Walls(tab) => sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], library::walls(cx, *tab)),
+        Card::Widget(id) => sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], super::widget::card(cx, id)),
+    }
+}
+
+/// Khung chung của thẻ. Cao hơn màn hình thì phần trong cuộn được.
+fn sheet(cx: &Cx, w: f32, pad: [f32; 4], kids: Vec<Node<Action>>) -> Node<Action> {
+    let screen = cx.app.monitors.get(cx.monitor).map_or(1080.0, |m| m.rect.h as f32 / m.scale);
+    let room = screen - CARD_TOP - EDGE - pad[1] - pad[3];
+    let mut body = col(kids);
+    if layout(cx.ink, &body, w - pad[0] - pad[2], f32::INFINITY).rect.h > room {
+        body = body.max_h(room).key(Key::of("card-scroll"), Motion::Slide).scroll();
+    }
+    col([body])
+        .w(Len::Px(w))
+        .pad(pad[0], pad[1], pad[2], pad[3])
+        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+        .radius(22.0)
+}
+
+pub(super) fn title(s: &str) -> Node<Action> {
+    ellipsis(s, 13.0, 600).color(MUTED)
+}
+
+pub(super) fn heading(s: impl Into<String>) -> Node<Action> {
+    row([text(s, 13.0, 600).color(MUTED)]).pad(0.0, 16.0, 0.0, 7.0)
+}
+
+pub(super) fn note(s: impl Into<String>) -> Node<Action> {
+    text(s, 13.0, 500).color(MUTED)
+}
+
+pub(super) fn blank(w: Len, h: f32) -> Node<Action> {
+    Node::new(Kind::Space).w(w).h(Len::Px(h))
+}
+
+pub(super) fn meter(cx: &Cx, value: f32, key: Key, w: Len) -> Node<Action> {
+    shape(Shape::Bar { value, color: cx.theme().accent, track: WHITE.alpha(0.12) }, w, Len::Px(6.0))
+        .key(key, Motion::Value)
+}
+
+fn page_motion(cx: &Cx) -> Motion {
+    if cx.app.back { Motion::PageBack } else { Motion::PageForward }
+}
+
+/// Số thập phân kiểu Việt Nam, bỏ ",0".
+fn decimal(v: f64) -> String {
+    let s = format!("{v:.1}");
+    s.strip_suffix(".0").map_or_else(|| s.replace('.', ","), str::to_string)
+}
+
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / GB).replace('.', ",")
+}
+
+// ---- Máy tính ----
+
+fn machine(cx: &Cx, tab: Tab) -> Node<Action> {
+    let body = match tab {
+        Tab::Cpu => cpu(cx),
+        Tab::Gpu => gpu(cx),
+        _ => ram(cx),
+    };
+    sheet(
+        cx,
+        380.0,
+        [15.0, 13.0, 15.0, 15.0],
+        vec![
+            title("Máy tính").pad(0.0, 0.0, 0.0, 12.0),
+            tiles(cx, tab),
+            body.key(Key::at("pc", tab as u8), page_motion(cx)),
+        ],
+    )
+}
+
+fn tiles(cx: &Cx, open: Tab) -> Node<Action> {
+    const H: f32 = 83.25;
+    const GAP: f32 = 8.0;
+    let s = cx.app.sample;
+    let degrees = |t: Option<u8>| t.map(|t| format!("{t}°")).unwrap_or_default();
+    let (mut cpu_temp, mut gpu_temp) = (None, None);
+    match &cx.app.detail {
+        Some(Detail::Cpu { temp, .. }) => cpu_temp = *temp,
+        Some(Detail::Gpu { gpus, .. }) => gpu_temp = gpus.iter().filter_map(|g| g.temp).max(),
+        _ => {}
+    }
+    let mut list = vec![(Tab::Cpu, "CPU", s.cpu, degrees(cpu_temp), &cx.app.cpu_history)];
+    if let Some(g) = s.gpu {
+        list.push((Tab::Gpu, "GPU", g, degrees(gpu_temp), &cx.app.gpu_history));
+    }
+    list.push((Tab::Ram, "RAM", s.ram.percent(), format!("{} GB", gigabytes(s.ram.used)), &cx.app.ram_history));
+
+    let n = list.len() as f32;
+    let w = (350.0 - GAP * (n - 1.0)) / n;
+    let at = list.iter().position(|t| t.0 == open).unwrap_or(0) as f32;
+    let marker = blank(Len::Px(w), H)
+        .bg(WHITE.alpha(0.12))
+        .radius(15.0)
+        .key(Key::of("pc-on"), Motion::Stretch);
+
+    let tiles = list.into_iter().map(|(tab, name, percent, extra, history)| {
+        // CPU và GPU thường thấp: kéo trục theo đỉnh gần đây để còn thấy nhịp lên xuống.
+        let top = if tab == Tab::Ram { 100.0 } else { history.iter().copied().max().unwrap_or(0).max(14) as f32 * 1.1 };
+        col([
+            row([text(name, 13.0, 600), space(), text(extra, 13.0, 500)]).color(MUTED),
+            row([digits(name, &format!("{percent}%"), 20.0, 600, WHITE)]).pad(0.0, 1.0, 0.0, 4.0),
+            line(cx, history.iter().copied(), top, 20.0, false),
+        ])
+        .size(w, H)
+        .pad(11.0, 9.0, 11.0, 8.0)
+        .bg(TILE2)
+        .hover(HOVER)
+        .radius(15.0)
+        .key(Key::at("pc-tile", name), Motion::Slide)
+        .button(name, Action::Open(Place::Card(Card::Machine(tab))))
+    });
+    stack([row([marker]).pad(at * (w + GAP), 0.0, 0.0, 0.0), row(tiles.collect::<Vec<_>>()).gap(GAP)])
+        .h(Len::Px(H))
+}
+
+/// Đường 60 giây gần nhất. Chưa đủ 60 giây thì đường nằm ở phía bên phải.
+fn line(cx: &Cx, history: impl ExactSizeIterator<Item = u8>, top: f32, h: f32, filled: bool) -> Node<Action> {
+    const POINTS: f32 = 29.0;
+    let accent = cx.theme().accent;
+    let have = (history.len().max(1) - 1) as f32;
+    let points: Vec<f32> = history.map(|v| f32::from(v) / top).collect();
+    let line = shape(
+        Shape::Line { points, width: 2.0, color: accent, area: filled.then(|| accent.alpha(0.2)) },
+        Len::Fill(have.clamp(0.01, POINTS)),
+        Len::Px(h),
+    );
+    let line = if filled { line.radius(12.0) } else { line };
+    if have >= POINTS {
+        return row([line]);
+    }
+    row([blank(Len::Fill(POINTS - have), h), line])
+}
+
+fn cpu(cx: &Cx) -> Node<Action> {
+    let (cores, mhz, top): (&[u8], u32, &[TopApp]) = match &cx.app.detail {
+        Some(Detail::Cpu { cores, mhz, top, .. }) => (cores, *mhz, top),
+        _ => (&[], 0, &[]),
+    };
+    let grid = [19.0, 38.0, 57.0].map(|y| {
+        row([blank(Len::Fill(1.0), 1.0).bg(WHITE.alpha(0.07))]).pad(0.0, y, 0.0, 0.0).grow()
+    });
+    let mut plot = vec![blank(Len::Fill(1.0), 76.0).bg(WHITE.alpha(0.04)).radius(12.0)];
+    plot.extend(grid);
+    plot.push(line(cx, cx.app.cpu_history.iter().copied(), 100.0, 76.0, true).grow());
+
+    let accent = cx.theme().accent;
+    let round: f32 = if cores.len() > 32 { 2.0 } else { 4.0 };
+    // Mức bận là lớp riêng nên trượt tới số mới, không nhảy.
+    let bars = cores.iter().enumerate().map(|(i, &busy)| {
+        let h = 34.0 * f32::from(busy.min(100)) / 100.0;
+        let level = blank(Len::Fill(1.0), h).bg(accent).radius(round.min(h * 0.5)).key(Key::at("pc-core", i), Motion::Stretch);
+        stack([
+            blank(Len::Fill(1.0), 34.0).bg(WHITE.alpha(0.1)).radius(round),
+            row([level]).pad(0.0, 34.0 - h, 0.0, 0.0).w(Len::Fill(1.0)),
+        ])
+        .w(Len::Fill(1.0))
+        .h(Len::Px(34.0))
+    });
+    let threads = match (cores.len(), mhz) {
+        (0, _) => "Từng luồng".to_string(),
+        (n, 0) => format!("{n} luồng"),
+        (n, mhz) => format!("{n} luồng, {} GHz", decimal(f64::from(mhz) / 1000.0)),
+    };
+    col([
+        stack(plot).size(350.0, 76.0),
+        row([text("60 giây trước", 12.0, 500), space(), text("bây giờ", 12.0, 500)])
+            .color(MUTED)
+            .pad(0.0, 5.0, 0.0, 0.0),
+        heading(threads),
+        row(bars.collect::<Vec<_>>())
+            .h(Len::Px(34.0))
+            .gap(if cores.len() > 16 { 2.0 } else { 4.0 })
+            .key(Key::of("pc-cores"), Motion::Slide),
+        heading("Dùng nhiều nhất"),
+        busiest(cx, top, 4),
+    ])
+    .pad(0.0, 14.0, 0.0, 0.0)
+}
+
+/// Luôn đủ `n` dòng để thẻ không đổi chiều cao khi số liệu tới.
+fn busiest(cx: &Cx, top: &[TopApp], n: usize) -> Node<Action> {
+    let amount = |a: Amount| match a {
+        Amount::Percent(p) => f64::from(p),
+        Amount::Bytes(b) => b as f64,
+    };
+    let most = top.first().map_or(1.0, |t| amount(t.amount)).max(f64::MIN_POSITIVE);
+    let rows = (0..n).map(|i| {
+        let Some(app) = top.get(i) else {
+            return blank(Len::Fill(1.0), 28.0);
+        };
+        let image = match &app.icon {
+            Some(p) => pic(p, 19.0, 19.0),
+            None => blank(Len::Px(19.0), 19.0),
+        };
+        let value = match app.amount {
+            Amount::Percent(p) => format!("{}%", decimal(f64::from(p))),
+            Amount::Bytes(b) => fmt::bytes(b),
+        };
+        row([
+            image,
+            ellipsis(&app.name, 14.0, 500).grow(),
+            text(value, 14.0, 600),
+            meter(cx, (amount(app.amount) / most) as f32, Key::at("pc-top", i), Len::Px(56.0)),
+        ])
+        .h(Len::Px(28.0))
+        .gap(10.0)
+    });
+    col(rows.collect::<Vec<_>>())
+}
+
+fn gpu(cx: &Cx) -> Node<Action> {
+    let (gpus, top): (&[Gpu], &[TopApp]) = match &cx.app.detail {
+        Some(Detail::Gpu { gpus, top }) => (gpus, top),
+        _ => (&[], &[]),
+    };
+    let mut kids: Vec<Node<Action>> = if gpus.is_empty() {
+        vec![blank(Len::Fill(1.0), 113.75).bg(TILE).radius(18.0)]
+    } else {
+        gpus.iter().enumerate().map(|(i, g)| gpu_box(cx, i, g)).collect()
+    };
+    let boxes = col(std::mem::take(&mut kids)).gap(10.0);
+    col([boxes, heading("Dùng nhiều nhất"), busiest(cx, top, 3)]).pad(0.0, 10.0, 0.0, 0.0)
+}
+
+fn gpu_box(cx: &Cx, i: usize, g: &Gpu) -> Node<Action> {
+    let monitors = &cx.app.monitors;
+    let mut places: Vec<String> = g
+        .monitors
+        .iter()
+        .map(|&m| {
+            let name = match m {
+                0 if monitors.len() < 2 => "Màn hình".to_string(),
+                0 => "Màn chính".to_string(),
+                1 if monitors.len() == 2 => "Màn phụ".to_string(),
+                _ => format!("Màn {}", m + 1),
+            };
+            monitors.get(m).map_or(name.clone(), |info| format!("{name}, {} Hz", info.hz))
+        })
+        .collect();
+    if places.is_empty() {
+        places.push("Không nối màn hình".into());
+    }
+    let Some(busy) = g.percent else {
+        return col([
+            row([ellipsis(&g.name, 14.0, 600)]),
+            note(format!("{}, đang ngủ", places.join("; "))).pad(0.0, 2.0, 0.0, 0.0),
+        ])
+        .pad(13.0, 12.0, 13.0, 12.0)
+        .bg(TILE)
+        .radius(18.0);
+    };
+    let gauge = |name: &str, value: f32, label: String| {
+        row([
+            text(name, 13.0, 500).color(MUTED).w(Len::Px(50.0)),
+            meter(cx, value, Key::at("gpu", format!("{i}/{name}")), Len::Fill(1.0)),
+            text(label, 13.0, 600).w(Len::Px(72.0)).justify(Align::End),
+        ])
+        .h(Len::Px(23.0))
+        .gap(10.0)
+    };
+    let mut kids = vec![
+        row([
+            ellipsis(&g.name, 14.0, 600).grow(),
+            text(g.temp.map(|t| format!("{t}°")).unwrap_or_default(), 13.0, 600).color(MUTED),
+        ]),
+        note(places.join("; ")).pad(0.0, 2.0, 0.0, 8.0),
+        gauge("Xử lý", f32::from(busy) / 100.0, format!("{busy}%")),
+    ];
+    if g.mem_total > 0 {
+        let part = |b: u64| decimal(b as f64 / GB);
+        kids.push(gauge(
+            "Bộ nhớ",
+            g.mem_used as f32 / g.mem_total as f32,
+            format!("{} / {} GB", part(g.mem_used), part(g.mem_total)),
+        ));
+    }
+    col(kids).pad(13.0, 12.0, 13.0, 12.0).bg(TILE).radius(18.0)
+}
+
+fn ram(cx: &Cx) -> Node<Action> {
+    let r = cx.app.sample.ram;
+    let accent = cx.theme().accent;
+    let on_black = |c: Color, a: f32| {
+        let mix = |v: u8| (f32::from(v) * a) as u8;
+        Color { r: mix(c.r), g: mix(c.g), b: mix(c.b), a: 1.0 }
+    };
+    let standby = on_black(accent, 0.4);
+    let free = on_black(WHITE, 0.2);
+
+    let segment = |bytes: u64, color: Color| {
+        blank(Len::Fill((bytes as f32 / r.total.max(1) as f32).max(0.002)), 12.0).bg(color)
+    };
+    let legend = |name: &str, color: Color, value: String| {
+        row([
+            blank(Len::Px(8.0), 8.0).bg(color).radius(3.0),
+            note(name),
+            text(value, 13.0, 600),
+        ])
+        .gap(6.0)
+    };
+    // Phần để sẵn chỉ đo được khi tiến trình đo đã trả lời.
+    let known = |b: u64| if r.cached == 0 { "…".to_string() } else { gigabytes(b) };
+
+    let top: &[TopApp] = match &cx.app.detail {
+        Some(Detail::Ram { top }) => top,
+        _ => &[],
+    };
+    col([
+        row([
+            segment(r.used, accent),
+            segment(r.cached, standby),
+            segment(r.free, free),
+        ])
+        .size(350.0, 12.0)
+        .gap(2.0)
+        .radius(6.0)
+        .key(Key::of("ram-parts"), Motion::Slide),
+        row([
+            legend("Đang dùng", accent, gigabytes(r.used)),
+            legend("Để sẵn", standby, known(r.cached)),
+            legend("Trống", free, format!("{} GB", known(r.free))),
+        ])
+        .gap(15.0)
+        .pad(0.0, 9.0, 0.0, 0.0),
+        heading("Dùng nhiều nhất"),
+        busiest(cx, top, 4),
+        row([
+            clean_button(cx, true).grow(),
+            row([text("Chọn vùng dọn", 14.0, 600), icon("f-chevron-right", 13.0).color(MUTED)])
+                .h(Len::Px(36.0))
+                .gap(6.0)
+                .center()
+                .bg(WHITE.alpha(0.12))
+                .hover(HOVER)
+                .radius(12.0)
+                .button("Chọn vùng dọn", Action::Open(Place::Card(Card::Machine(Tab::Clean))))
+                .grow(),
+        ])
+        .gap(8.0)
+        .pad(0.0, 14.0, 0.0, 0.0),
+        note(last_clean(cx)).pad(0.0, 13.0, 0.0, 0.0),
+    ])
+    .pad(0.0, 15.0, 0.0, 0.0)
+}
+
+fn clean_button(cx: &Cx, short: bool) -> Node<Action> {
+    let nothing = cx.app.config.don_ram.zones().is_empty();
+    let label = match cx.app.cleaning {
+        CleanState::Running => "Đang dọn",
+        CleanState::JustDone => "Đã dọn xong",
+        CleanState::Idle if short => "Dọn RAM",
+        CleanState::Idle => "Dọn ngay",
+    };
+    let mut kids = vec![text(label, 14.0, 600)];
+    if short {
+        let name = if cx.app.cleaning == CleanState::JustDone { "f-checkmark" } else { "f-broom" };
+        kids.insert(0, icon(name, 16.0));
+    }
+    let button = row(kids)
+        .h(Len::Px(36.0))
+        .gap(6.0)
+        .center()
+        .color(BLACK)
+        .bg(cx.theme().accent)
+        .radius(12.0)
+        .key(Key::of("clean-go"), Motion::Slide);
+    if nothing || cx.app.cleaning == CleanState::Running {
+        return button.opacity(0.55);
+    }
+    button.hover(WHITE.alpha(0.15)).button(label, Action::Clean)
+}
+
+fn last_clean(cx: &Cx) -> String {
+    let Some(Cleaned { at, freed, freed_after }) = cx.app.saved.cleaned else {
+        return "Chưa dọn lần nào".into();
+    };
+    let when = fmt::reset(&cx.app.clock, at);
+    let Ok(freed @ 1..) = u64::try_from(freed) else {
+        return format!("Lần dọn lúc {when} không lấy lại được gì");
+    };
+    // Hai số để so với nhau thì cùng đơn vị.
+    let size = |b: u64| if freed as f64 >= GB { format!("{} GB", gigabytes(b)) } else { fmt::bytes(b) };
+    let freed = size(freed);
+    match freed_after {
+        None => format!("Lần dọn lúc {when} lấy lại {freed}"),
+        Some(left) => {
+            let left = size(u64::try_from(left).unwrap_or(0));
+            format!("Lần dọn lúc {when} lấy lại {freed}, sau 60 giây còn {left}")
+        }
+    }
+}
+
+// ---- Chọn vùng dọn ----
+
+/// Hai vùng có thể làm máy khựng nằm cuối danh sách.
+pub(super) const ZONES: [(Zone, &str, &str); 8] = [
+    (Zone::AppMemory, "Bộ nhớ của app chạy nền", "Đẩy phần ít dùng ra ngoài"),
+    (Zone::FileCache, "Bộ đệm file của Windows", "Nạp lại khi cần"),
+    (Zone::PendingWrites, "File đang chờ ghi", "Ghi xuống ổ đĩa ngay"),
+    (Zone::LowStandby, "Danh sách chờ, phần ít dùng", "Windows cũng sẽ tự bỏ"),
+    (Zone::Registry, "Bộ đệm registry", ""),
+    (Zone::Combine, "Gộp các trang trùng nhau", ""),
+    (Zone::Standby, "Toàn bộ danh sách chờ", "Có thể khựng khi mở lại app"),
+    (Zone::Modified, "Danh sách đã sửa", "Có thể khựng vì phải ghi đĩa"),
+];
+
+fn clean(cx: &Cx) -> Node<Action> {
+    let accent = cx.theme().accent;
+    let on = cx.app.config.don_ram.zones();
+    let sizes = match &cx.app.detail {
+        Some(Detail::Clean { sizes }) => *sizes,
+        _ => [None; 8],
+    };
+    let mut kids = vec![
+        row([
+            row([icon("f-chevron-left", 16.0)])
+                .size(28.0, 28.0)
+                .center()
+                .bg(WHITE.alpha(0.12))
+                .hover(HOVER)
+                .radius(14.0)
+                .button("Quay lại", Action::Back),
+            text("Dọn RAM", 16.0, 600),
+        ])
+        .gap(10.0)
+        .pad(2.0, 2.0, 2.0, 12.0),
+    ];
+    kids.extend(ZONES.map(|(zone, name, about)| {
+        let picked = on.contains(&zone);
+        let mut check = row([]).size(22.0, 22.0).center().radius(7.0);
+        check = if picked {
+            Node { kind: Kind::Row(vec![icon("f-checkmark", 14.0).color(BLACK)]), ..check }.bg(accent)
+        } else {
+            check.bg(WHITE.alpha(0.14))
+        };
+        let mut words = vec![text(name, 14.0, 600)];
+        if !about.is_empty() {
+            words.push(text(about, 12.0, 500).color(if zone.may_stutter() { WARN } else { MUTED }));
+        }
+        let mut line = vec![check.key(Key::at("zone", zone as u8), Motion::Slide), col(words).grow()];
+        if let Some(size) = sizes[zone as usize - 1] {
+            line.push(note(fmt::bytes(size)));
+        }
+        row(line)
+            .h(Len::Px(44.0))
+            .gap(12.0)
+            .pad(2.0, 0.0, 2.0, 0.0)
+            .radius(10.0)
+            .hover(HOVER)
+            .button(name, Action::ZoneToggle(zone))
+    }));
+
+    let auto = cx.app.config.don_ram.tu_don;
+    kids.push(
+        row([
+            row([
+                col([
+                    text("Tự dọn khi RAM vượt 90%", 14.0, 600),
+                    text("Bỏ qua hai vùng có thể khựng", 12.0, 500).color(MUTED),
+                ])
+                .grow(),
+                switch(cx, "auto-clean", auto),
+            ])
+            .grow()
+            .h(Len::Px(52.5))
+            .pad(12.0, 0.0, 12.0, 0.0)
+            .bg(TILE)
+            .hover(HOVER)
+            .radius(15.0)
+            .button("Tự dọn khi RAM vượt 90%", Action::AutoClean(!auto)),
+        ])
+        .pad(0.0, 10.0, 0.0, 14.0),
+    );
+    kids.push(clean_button(cx, false));
+    kids.push(note("Trừ vùng đầu tiên, các vùng khác cần quyền quản trị").pad(0.0, 13.0, 0.0, 0.0));
+    let page = col(kids).key(Key::at("pc", Tab::Clean as u8), page_motion(cx));
+    sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], vec![page])
+}
+
+/// Công tắc. Núm trượt kiểu giãn rồi co.
+pub(super) fn switch(cx: &Cx, name: &str, on: bool) -> Node<Action> {
+    let track = blank(Len::Px(42.0), 25.0)
+        .bg(if on { cx.theme().accent } else { WHITE.alpha(0.2) })
+        .radius(13.0)
+        .key(Key::at("switch", name), Motion::Stretch);
+    let knob = blank(Len::Px(21.0), 21.0).bg(WHITE).radius(10.5).key(Key::at("knob", name), Motion::Stretch);
+    stack([track, row([knob]).pad(if on { 19.0 } else { 2.0 }, 2.0, 0.0, 0.0)]).size(42.0, 25.0)
+}
+
+// ---- Hạn mức AI ----
+
+pub(crate) fn tool_name(t: Tool) -> &'static str {
+    match t {
+        Tool::Claude => "Claude",
+        Tool::Codex => "Codex",
+        Tool::Antigravity => "Antigravity",
+        Tool::OpenCode => "OpenCode",
+        Tool::Other => "Công cụ khác",
+    }
+}
+
+/// Các dòng hạn mức, dùng chung cho thẻ Hạn mức và trang Hạn mức trong bảng. Đã gồm khoảng cách, xếp dọc sát nhau.
+pub fn quotas(cx: &Cx) -> Vec<Node<Action>> {
+    let list = &cx.app.quotas;
+    if list.is_empty() {
+        let mut out = vec![note("Chưa thấy công cụ AI nào trên máy")];
+        if let Some(tokens) = cx.app.coding.tokens {
+            out.extend(token_block(cx, tokens));
+        }
+        return out;
+    }
+    let mut tools: Vec<Tool> = Vec::new();
+    for q in list {
+        if !tools.contains(&q.tool) {
+            tools.push(q.tool);
+        }
+    }
+    let mut out = Vec::new();
+    for (i, tool) in tools.into_iter().enumerate() {
+        let accounts: Vec<&Quota> = list.iter().filter(|q| q.tool == tool).collect();
+        let block = match accounts.as_slice() {
+            [one] => single(cx, one),
+            many => several(cx, tool, many),
+        };
+        out.push(block.pad(0.0, if i == 0 { 0.0 } else { 19.0 }, 0.0, 0.0));
+    }
+    if let Some(tokens) = cx.app.coding.tokens {
+        out.extend(token_block(cx, tokens));
+    }
+    out.push(note(quota_source(cx)).pad(0.0, 13.0, 0.0, 0.0));
+    out
+}
+
+fn token_block(cx: &Cx, t: Tokens) -> [Node<Action>; 3] {
+    let kv = |label: &str, value: String| {
+        row([text(label, 14.0, 500).color(MUTED), space(), text(value, 14.0, 600)])
+            .h(Len::Px(32.0))
+            .gap(10.0)
+    };
+    [
+        heading(token_heading(&cx.app.clock, t.from)),
+        kv("Đã dùng", token_count(t.used)),
+        kv("Đọc từ bộ đệm", token_count(t.cached)),
+    ]
+}
+
+fn token_heading(c: &Clock, from: Unix) -> String {
+    if from <= 0 || c.year == 0 {
+        return "Token Claude hôm nay".into();
+    }
+    let now_sec = i64::from(c.hour) * 3_600 + i64::from(c.minute) * 60 + c.unix.rem_euclid(60);
+    let midnight = c.unix.saturating_sub(now_sec);
+    let sec = from.saturating_sub(midnight).rem_euclid(86_400);
+    let (hh, mm) = (sec / 3_600, (sec % 3_600) / 60);
+    if hh == 0 && mm == 0 {
+        "Token Claude hôm nay".into()
+    } else {
+        format!("Token Claude từ {hh}:{mm:02}")
+    }
+}
+
+fn token_count(n: u64) -> String {
+    if n >= 999_950_000 {
+        format!("{} tỉ", decimal(n as f64 / 1e9))
+    } else if n >= 999_500 {
+        format!("{} triệu", decimal(n as f64 / 1e6))
+    } else if n >= 10_000 {
+        format!("{} nghìn", (n + 500) / 1_000)
+    } else if n >= 1_000 {
+        format!("{} nghìn", decimal(n as f64 / 1e3))
+    } else {
+        n.to_string()
+    }
+}
+
+fn quota_source(cx: &Cx) -> String {
+    let fresh = || cx.app.quotas.iter().filter(|q| q.state == QuotaState::Ok);
+    let Some(last) = fresh().map(|q| q.read_at).max() else {
+        return "Chưa hỏi được công cụ nào".into();
+    };
+    let at = fmt::reset(&cx.app.clock, last);
+    if fresh().any(|q| fmt::reset(&cx.app.clock, q.read_at) != at) {
+        return format!("Số mới nhất lúc {at}");
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for q in fresh() {
+        let name = match (q.source, q.tool) {
+            (QuotaSource::T3Code, _) => "T3 Code",
+            (_, Tool::Claude) => "Claude Code",
+            (_, tool) => tool_name(tool),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let last = names.pop().unwrap_or_default();
+    let who = if names.is_empty() { last.to_string() } else { format!("{} và {last}", names.join(", ")) };
+    format!("{who} báo lúc {at}")
+}
+
+fn window(q: &Quota, five: bool) -> Option<&QuotaWindow> {
+    of_kind(q, if five { QuotaKind::FiveHours } else { QuotaKind::Week })
+}
+
+fn of_kind(q: &Quota, kind: QuotaKind) -> Option<&QuotaWindow> {
+    q.windows.iter().find(|w| w.kind == kind)
+}
+
+/// Hạn mức riêng cho Claude và GPT trong Antigravity, trên một dòng.
+fn claude_gpt(q: &Quota) -> Option<Node<Action>> {
+    let used = two_windows(of_kind(q, QuotaKind::ClaudeGptFiveHours), of_kind(q, QuotaKind::ClaudeGptWeek));
+    (!used.is_empty()).then(|| {
+        row([
+            text("Claude và GPT", 13.0, 500).color(MUTED).grow(),
+            text(used, 13.0, 500).color(MUTED),
+        ])
+        .h(Len::Px(20.0))
+        .opacity(dim(q))
+    })
+}
+
+/// Vì sao số này không phải số mới, hoặc không có số.
+fn trouble(cx: &Cx, q: &Quota) -> Option<String> {
+    let old = || format!("số lúc {}", fmt::reset(&cx.app.clock, q.read_at));
+    match (q.state, q.windows.is_empty()) {
+        (QuotaState::NotSignedIn, _) => Some("chưa đăng nhập".into()),
+        (QuotaState::Unreadable, true) => Some("không đọc được".into()),
+        (QuotaState::Unreadable, false) => Some(format!("không đọc được, {}", old())),
+        (QuotaState::Stale, false) => Some(old()),
+        (_, true) => Some("chưa có số".into()),
+        (QuotaState::Ok, false) => None,
+    }
+}
+
+fn dim(q: &Quota) -> f32 {
+    if q.state == QuotaState::Ok { 1.0 } else { 0.55 }
+}
+
+fn who(tool: Tool, plan: Option<&str>, right: Option<String>) -> Node<Action> {
+    let mut kids = vec![tool_badge(tool, false), text(tool_name(tool), 16.0, 600)];
+    if let Some(plan) = plan.filter(|p| !p.is_empty()) {
+        kids.push(
+            row([text(plan, 12.0, 600).color(WHITE.alpha(0.75))])
+                .h(Len::Px(21.0))
+                .pad(8.0, 0.0, 8.0, 0.0)
+                .bg(WHITE.alpha(0.12))
+                .radius(8.0),
+        );
+    }
+    kids.push(space());
+    if let Some(right) = right {
+        kids.push(ellipsis(right, 14.0, 500).color(MUTED));
+    }
+    row(kids).h(Len::Px(27.0)).gap(9.0)
+}
+
+fn single(cx: &Cx, q: &Quota) -> Node<Action> {
+    let plan = q.plan.as_deref();
+    let trouble = trouble(cx, q);
+    let (Some(week), Some(five)) = (window(q, false), window(q, true)) else {
+        let mut kids = vec![who(q.tool, plan, trouble.or_else(|| Some(brief(q))))];
+        kids.extend(claude_gpt(q));
+        return col(kids);
+    };
+    if q.state == QuotaState::NotSignedIn {
+        return col([who(q.tool, plan, trouble)]);
+    }
+    let theme = cx.theme();
+    let (used, used5) = (week.used.min(100), five.used.min(100));
+    let left = 100 - used;
+    let ring = |radius: f32, used: u8, color: Color, name: &str| {
+        shape(
+            Shape::Ring { radius, width: 8.0, value: f32::from(used) / 100.0, color, track: WHITE.alpha(0.18) },
+            Len::Px(76.0),
+            Len::Px(76.0),
+        )
+        .key(Key::at(name, q.tool as u8), Motion::Value)
+    };
+    let rings = stack([
+        ring(33.5, used, theme.accent, "ai-week"),
+        ring(22.8, used5, theme.accent_light, "ai-five"),
+        col([
+            text(left.to_string(), 16.0, 700),
+            text("còn", 10.0, 600).color(WHITE.alpha(0.62)),
+        ])
+        .align(Align::Center)
+        .pad(0.0, 21.0, 0.0, 0.0)
+        .w(Len::Px(76.0)),
+    ])
+    .size(76.0, 76.0);
+
+    let now = cx.app.unix();
+    let line = |dot: Color, label: String, (right, warn): (String, bool), color: Color| {
+        row([
+            blank(Len::Px(7.0), 7.0).bg(dot).radius(3.5),
+            text(label, 14.0, 600).color(color),
+            space(),
+            text(right, 13.0, 500).color(if warn { WARN } else { MUTED }),
+        ])
+        .gap(8.0)
+    };
+    let lines = col([
+        line(theme.accent, format!("Tuần {used}%"), (week_reset(cx, week), false), WHITE),
+        line(theme.accent_light, format!("5 giờ {used5}%"), five_hours(now, five), WHITE),
+        line(WHITE.alpha(0.22), format!("Còn {left}%"), week_pace(cx, week), MUTED),
+    ])
+    .gap(7.0)
+    .grow();
+    let mut kids = vec![
+        who(q.tool, plan, trouble),
+        row([rings, lines]).gap(17.0).pad(3.0, 12.0, 0.0, 0.0).opacity(dim(q)),
+    ];
+    kids.extend(claude_gpt(q).map(|line| line.pad(3.0, 6.0, 0.0, 0.0).h(Len::Px(26.0))));
+    col(kids)
+}
+
+fn week_reset(cx: &Cx, w: &QuotaWindow) -> String {
+    w.resets_at.map_or_else(String::new, |at| format!("làm mới {}", fmt::reset(&cx.app.clock, at)))
+}
+
+/// Mức dùng khi hết khoảng, nếu giữ nguyên tốc độ từ đầu khoảng tới giờ. `None` khi khoảng vừa bắt đầu.
+fn projected(now: Unix, w: &QuotaWindow, length: Unix) -> Option<f64> {
+    let passed = length - (w.resets_at? - now).clamp(0, length);
+    (passed * 20 > length).then(|| f64::from(w.used) * length as f64 / passed as f64)
+}
+
+fn five_hours(now: Unix, w: &QuotaWindow) -> (String, bool) {
+    let Some(at) = w.resets_at else {
+        return ("chưa dùng".into(), false);
+    };
+    let reset = fmt::until(now, at);
+    if w.used >= 100 {
+        return (format!("đã hết, làm mới sau {reset}"), true);
+    }
+    match projected(now, w, FIVE_HOURS) {
+        Some(p) if p > 100.0 => {
+            let passed = FIVE_HOURS - (at - now).clamp(0, FIVE_HOURS);
+            let left = passed * i64::from(100 - w.used) / i64::from(w.used.max(1));
+            (format!("hết sau {}", fmt::until(0, left)), true)
+        }
+        _ => (format!("làm mới sau {reset}"), false),
+    }
+}
+
+fn week_pace(cx: &Cx, w: &QuotaWindow) -> (String, bool) {
+    let Some(at) = w.resets_at else {
+        return (String::new(), false);
+    };
+    let reset = fmt::reset(&cx.app.clock, at);
+    // Chỉ cần thứ: giờ làm mới đã ghi ở dòng đầu.
+    let day = reset.split_once(' ').map_or("hôm nay", |(_, day)| day);
+    if w.used >= 100 {
+        (format!("hết tới {day}"), true)
+    } else if projected(cx.app.unix(), w, WEEK).is_some_and(|p| p > 100.0) {
+        (format!("có thể hết trước {day}"), true)
+    } else {
+        (format!("đủ dùng tới {day}"), false)
+    }
+}
+
+/// Các khoảng của một tài khoản trên một dòng, ví dụ "5 giờ 82%, tuần 50%".
+fn brief(q: &Quota) -> String {
+    let s = two_windows(window(q, true), window(q, false));
+    if s.is_empty()
+        && let Some(w) = q.windows.first()
+        && let QuotaKind::Other(name) = &w.kind
+    {
+        return format!("{name} {}%", w.used);
+    }
+    s
+}
+
+fn two_windows(five: Option<&QuotaWindow>, week: Option<&QuotaWindow>) -> String {
+    match (five, week) {
+        (Some(five), Some(week)) => format!("5 giờ {}%, tuần {}%", five.used, week.used),
+        (Some(five), None) => format!("5 giờ {}%", five.used),
+        (None, Some(week)) => format!("Tuần {}%", week.used),
+        (None, None) => String::new(),
+    }
+}
+
+/// Một công cụ có nhiều tài khoản: mỗi tài khoản một dòng.
+fn several(cx: &Cx, tool: Tool, accounts: &[&Quota]) -> Node<Action> {
+    let theme = cx.theme();
+    let mut kids = vec![who(tool, None, Some(format!("{} tài khoản", accounts.len()))).pad(0.0, 0.0, 0.0, 6.0)];
+    for (i, q) in accounts.iter().enumerate() {
+        let name = if q.account.is_empty() { format!("Tài khoản {}", i + 1) } else { q.account.clone() };
+        let ring = |radius, width, w: Option<&QuotaWindow>, color, name: &str| {
+            shape(
+                Shape::Ring {
+                    radius,
+                    width,
+                    value: w.map_or(0.0, |w| f32::from(w.used.min(100)) / 100.0),
+                    color,
+                    track: WHITE.alpha(0.18),
+                },
+                Len::Px(18.0),
+                Len::Px(18.0),
+            )
+            .key(Key::at(name, format!("{}/{i}", tool as u8)), Motion::Value)
+        };
+        let status = trouble(cx, q).unwrap_or_else(|| brief(q));
+        kids.push(
+            row([
+                stack([
+                    ring(7.6, 2.4, window(q, false), theme.accent_light, "ai-row-week"),
+                    ring(3.9, 2.0, window(q, true), WHITE, "ai-row-five"),
+                ])
+                .size(18.0, 18.0),
+                ellipsis(name, 14.0, 600).grow(),
+                text(status, 13.0, 500).color(MUTED),
+            ])
+            .h(Len::Px(28.0))
+            .gap(10.0)
+            .pad(4.0, 0.0, 0.0, 0.0)
+            .opacity(dim(q)),
+        );
+        // Thẳng lề với tên tài khoản ở dòng trên.
+        kids.extend(claude_gpt(q).map(|line| line.pad(32.0, 0.0, 0.0, 0.0)));
+    }
+    col(kids)
+}
+
+// ---- Khay hệ thống ----
+
+fn tray(cx: &Cx) -> Node<Action> {
+    let hidden = &cx.app.tray_hidden;
+    if hidden.is_empty() {
+        return sheet(
+            cx,
+            236.0,
+            [12.0, 24.0, 12.0, 24.0],
+            vec![
+                row([note("Không có biểu tượng ẩn")]).center(),
+                row([text("Kéo biểu tượng vào đây để ẩn", 12.0, 500).color(MUTED)]).center().pad(0.0, 5.0, 0.0, 0.0),
+            ],
+        )
+        .accept(0, |id, _| Action::TrayDrop { id, pinned: false, before: None });
+    }
+    let rows = hidden.chunks(5).map(|line| row(line.iter().map(tray_cell).collect::<Vec<_>>()).gap(3.0));
+    let grid = col(rows.collect::<Vec<_>>()).gap(3.0).align(Align::Start);
+    sheet(
+        cx,
+        236.0,
+        [12.0, 12.0, 12.0, 11.0],
+        vec![
+            grid,
+            row([text("Kéo lên thanh để luôn hiện", 12.0, 500).color(MUTED)]).center().pad(0.0, 9.0, 0.0, 0.0),
+        ],
+    )
+    // Thả icon của thanh vào chỗ trống trong thẻ thì icon thôi hiện trên thanh.
+    .accept(0, |id, _| Action::TrayDrop { id, pinned: false, before: None })
+}
+
+fn tray_cell(t: &TrayIcon) -> Node<Action> {
+    let none = Rect { x: 0, y: 0, w: 0, h: 0 };
+    let click = |c| Action::TrayClick(t.id, c, none);
+    row([super::tray_image(t, 20.0)])
+        .size(40.0, 40.0)
+        .center()
+        .radius(11.0)
+        .hover(WHITE.alpha(0.14))
+        .key(super::tray_key(t.id), Motion::Slide)
+        .button(&t.tip, click(TrayClick::Left))
+        .on(Gesture::Right, click(TrayClick::Right))
+        .on(Gesture::Middle, click(TrayClick::Middle))
+        .on(Gesture::Double, click(TrayClick::Double))
+        .on(Gesture::Enter, click(TrayClick::HoverIn))
+        .on(Gesture::Leave, click(TrayClick::HoverOut))
+        .carry(t.id)
+        .accept(t.id, |id, slot| Action::TrayDrop { id, pinned: false, before: Some(slot) })
+        .tip(&t.tip)
+}
+
+// ---- Cửa sổ của một app ----
+
+fn windows(cx: &Cx, id: &str) -> Node<Action> {
+    if id.is_empty() {
+        let rows = super::bar::overflow(cx).into_iter().map(more_app).collect();
+        return list_card(cx, "Ứng dụng khác", rows);
+    }
+    let Some(app) = cx.app.apps.iter().find(|a| a.id == id) else {
+        return list_card(cx, "Đã đóng hết cửa sổ", vec![]);
+    };
+    // Đủ chỗ thì cho xem hình từng cửa sổ, nhiều quá thì chỉ còn danh sách tên, như taskbar của Windows.
+    let screen = cx.app.monitors.get(cx.monitor).map_or(1920.0, |m| m.rect.w as f32 / m.scale);
+    if app.windows.len() as f32 * (SHOT_W + 2.0 * SHOT_PAD) + 40.0 <= screen {
+        return previews(cx, app);
+    }
+    let rows = app.windows.iter().map(|w| {
+        let name = if w.title.is_empty() { &app.name } else { &w.title };
+        let mut line = row([
+            ellipsis(name, 14.0, 600).grow(),
+            row([icon("f-dismiss", 14.0).color(MUTED)])
+                .size(28.0, 28.0)
+                .center()
+                .radius(9.0)
+                .hover(WHITE.alpha(0.14))
+                .button(format!("Đóng {name}"), Action::WindowClose(w.id)),
+        ])
+        .h(Len::Px(40.0))
+        .gap(10.0)
+        .pad(10.0, 0.0, 6.0, 0.0)
+        .radius(12.0)
+        .hover(HOVER)
+        .key(Key::at("window", w.id), Motion::Slide)
+        .button(name, Action::WindowClick(w.id));
+        if w.active {
+            line = line.bg(TILE);
+        }
+        line
+    });
+    list_card(cx, &app.name, rows.collect())
+}
+
+const SHOT_W: f32 = 220.0;
+const SHOT_H: f32 = 136.0;
+const SHOT_PAD: f32 = 7.0;
+
+/// Hình xem trước của mọi cửa sổ thuộc một app, xếp ngang.
+fn previews(cx: &Cx, app: &AppEntry) -> Node<Action> {
+    let cells = app.windows.iter().map(|w| {
+        let name = if w.title.trim().is_empty() { &app.name } else { &w.title };
+        let image = match &app.icon {
+            Some(p) => pic(p, 16.0, 16.0),
+            None => blank(Len::Px(16.0), 16.0),
+        };
+        let head = row([
+            image,
+            ellipsis(name, 13.0, 600).color(if w.active { WHITE } else { MUTED }).grow(),
+            row([icon("f-dismiss", 12.0).color(MUTED)])
+                .size(28.0, 28.0)
+                .center()
+                .radius(9.0)
+                .hover(WHITE.alpha(0.14))
+                .button(format!("Đóng {name}"), Action::WindowClose(w.id)),
+        ])
+        .h(Len::Px(28.0))
+        .gap(8.0)
+        .pad(3.0, 0.0, 0.0, 0.0);
+        col([head, super::switch::shot(app, w, SHOT_W, SHOT_H, 1.0)])
+            .gap(5.0)
+            .w(Len::Px(SHOT_W + 2.0 * SHOT_PAD))
+            .pad(SHOT_PAD, 5.0, SHOT_PAD, SHOT_PAD)
+            .radius(17.0)
+            .hover(HOVER)
+            .key(Key::at("window", w.id), Motion::Slide)
+            .button(name, Action::WindowClick(w.id))
+    });
+    row(cells.collect::<Vec<_>>())
+        .pad(6.0, 5.0, 6.0, 6.0)
+        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+        .radius(22.0)
+}
+
+fn more_app(app: &AppEntry) -> Node<Action> {
+    let image = match &app.icon {
+        Some(p) => pic(p, 19.0, 19.0),
+        None => blank(Len::Px(19.0), 19.0),
+    };
+    let mut kids = vec![image, ellipsis(&app.name, 14.0, 600).grow()];
+    if app.windows.len() > 1 {
+        kids.push(note(format!("{} cửa sổ", app.windows.len())));
+    }
+    row(kids)
+        .h(Len::Px(40.0))
+        .gap(10.0)
+        .pad(10.0, 0.0, 10.0, 0.0)
+        .radius(12.0)
+        .hover(HOVER)
+        .key(Key::at("more", &app.id), Motion::Slide)
+        .button(&app.name, Action::AppClick(app.id.clone()))
+        .on(Gesture::Right, Action::Open(Place::Menu(Menu::App(app.id.clone()))))
+}
+
+fn list_card(cx: &Cx, name: &str, rows: Vec<Node<Action>>) -> Node<Action> {
+    let mut kids = vec![title(name).pad(8.0, 0.0, 8.0, 8.0)];
+    kids.extend(rows);
+    sheet(cx, 300.0, [9.0, 13.0, 9.0, 9.0], kids)
+}
+
+// ---- Menu ----
+
+pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
+    let item = |name: &str, image: Option<&'static str>, action: Action| {
+        let image = match image {
+            Some(i) => icon(i, 16.0).color(MUTED),
+            None => blank(Len::Px(16.0), 16.0),
+        };
+        row([image, text(name, 14.0, 600)])
+            .h(Len::Px(34.0))
+            .gap(10.0)
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(10.0)
+            .hover(WHITE.alpha(0.1))
+            .button(name, action)
+    };
+    let rule = || row([blank(Len::Fill(1.0), 1.0).bg(WHITE.alpha(0.1))]).pad(8.0, 5.0, 8.0, 5.0);
+    let kids = match m {
+        Menu::App(id) => {
+            let windows = cx.app.apps.iter().find(|a| a.id == *id).map_or(0, |a| a.windows.len());
+            let pinned = cx.app.config.ung_dung.ghim.iter().flatten().any(|p| p == id);
+            let open = if windows == 0 { "Mở" } else { "Cửa sổ mới" };
+            let mut kids = vec![
+                item(open, Some("f-add"), Action::AppNew(id.clone())),
+                if pinned {
+                    item("Bỏ ghim khỏi thanh", Some("f-pin-off"), Action::AppPin(id.clone(), false))
+                } else {
+                    item("Ghim vào thanh", Some("f-pin"), Action::AppPin(id.clone(), true))
+                },
+            ];
+            if windows > 0 {
+                let close = if windows == 1 { "Đóng cửa sổ" } else { "Đóng tất cả cửa sổ" };
+                kids.push(rule());
+                kids.push(item(close, Some("f-dismiss"), Action::AppClose(id.clone())));
+            }
+            kids
+        }
+        Menu::StartApp(id) => {
+            let in_start = cx.app.start.pinned.contains(id);
+            let on_bar = cx.app.config.ung_dung.ghim.iter().flatten().any(|p| p == id);
+            let pin = |on: bool| Some(if on { "f-pin-off" } else { "f-pin" });
+            let start = if in_start { "Bỏ ghim khỏi Start" } else { "Ghim vào Start" };
+            let bar = if on_bar { "Bỏ ghim khỏi thanh" } else { "Ghim vào thanh" };
+            vec![
+                item("Mở", Some("f-open"), Action::AppOpen(id.clone())),
+                item("Mở bằng quyền quản trị", None, Action::AppVerb(id.clone(), Verb::Admin)),
+                rule(),
+                item(start, pin(in_start), Action::StartPin(id.clone(), !in_start)),
+                item(bar, pin(on_bar), Action::AppPin(id.clone(), !on_bar)),
+                rule(),
+                item("Mở vị trí file", Some("f-folder-open"), Action::AppVerb(id.clone(), Verb::Location)),
+                item("Gỡ cài đặt", None, Action::AppVerb(id.clone(), Verb::Uninstall)),
+            ]
+        }
+        Menu::Windows => {
+            let go = |name: &str, image, what: Sys| item(name, image, Action::Sys(what));
+            vec![
+                go("Terminal", Some("f-window-console"), Sys::Terminal),
+                go("Terminal (quyền quản trị)", None, Sys::TerminalAdmin),
+                rule(),
+                go("File Explorer", Some("f-folder"), Sys::Explorer),
+                go("Cài đặt", Some("f-settings"), Sys::Settings),
+                go("Trình quản lý tác vụ", Some("f-pulse"), Sys::TaskManager),
+                go("Quản lý ổ đĩa", Some("f-hard-drive"), Sys::Disks),
+                go("Quản lý thiết bị", None, Sys::Devices),
+            ]
+        }
+        Menu::Pill => {
+            let auto = cx.app.autostart;
+            vec![
+                item("Cài đặt Pilune", Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
+                item(
+                    if cx.app.taskbar_shown { "Ẩn taskbar Windows" } else { "Hiện taskbar Windows" },
+                    Some("f-desktop"),
+                    Action::ShowTaskbar,
+                ),
+                item("Chạy cùng Windows", auto.then_some("f-checkmark"), Action::Autostart(!auto)),
+                rule(),
+                item("Thoát Pilune", Some("f-power"), Action::Quit),
+            ]
+        }
+    };
+    col(kids).pad(6.0, 6.0, 6.0, 6.0).bg(Color::rgb(0x26262a)).radius(16.0)
+}

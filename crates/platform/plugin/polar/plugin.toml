@@ -1,0 +1,74 @@
+ten = "Polar"
+mo_ta = "Doanh thu, đơn hàng và doanh thu định kỳ"
+nhom = "Bán hàng"
+icon = "i-polar"
+nhip = 600
+huong_dan = "https://polar.sh/docs/integrate/oat"
+
+[[o]]
+khoa = "khoa"
+ten = "Organization access token, cần quyền metrics:read và orders:read"
+goi_y = "polar_oat_…"
+bi_mat = true
+
+[[o]]
+khoa = "mui_gio"
+ten = "Múi giờ để chia ngày"
+goi_y = "Asia/Ho_Chi_Minh"
+mac_dinh = "Asia/Ho_Chi_Minh"
+
+[[hoi]]
+ten = "so"
+url = "https://api.polar.sh/v1/metrics/?start_date={nay|lui:29|iso:ngay}&end_date={nay|iso:ngay}&interval=day&timezone={o.mui_gio}"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[[hoi]]
+ten = "don"
+url = "https://api.polar.sh/v1/orders/?limit=4&sorting=-created_at"
+dau = { Authorization = "Bearer {o.khoa}" }
+cho_loi = true
+
+[thanh]
+manh = [
+  { so = "{so.periods[-1].revenue|xu:USD}" },
+  { mo = "{so.periods[-1].orders|so} đơn" },
+  { duong = "so.periods[-14:].revenue", mau = "nhan" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-polar"
+gia_tri = "{so.periods[-1].revenue|xu:USD}"
+don_vi = "hôm nay"
+ghi_chu = "{so.periods[-1].orders|so} đơn"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{so.periods[-7:].revenue|cong|xu:USD}", nhan = "7 ngày", ghi_chu = "{so.periods[-7:].orders|cong|so} đơn" },
+  { gia_tri = "{so.periods.revenue|cong|xu:USD}", nhan = "30 ngày", ghi_chu = "{so.periods.orders|cong|so} đơn" },
+  { gia_tri = "{so.periods[-1].monthly_recurring_revenue|xu:USD}", nhan = "Mỗi tháng", ghi_chu = "{so.periods[-1].active_subscriptions|so} thuê bao" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "so.periods.revenue"
+cot = true
+nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "Mới nhất"
+neu = "{don.items[0].id}"
+
+[[the]]
+loai = "dong"
+lap = "don.items"
+toi_da = 4
+tieu_de = "{product.name|hoac:Đơn hàng|cat:40}"
+phu = "{customer.name|hoac:Khách} · {created_at|luc}"
+gia_tri = "{total_amount|xu:=muc.currency}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Polar", url = "https://polar.sh/dashboard", chinh = true }]

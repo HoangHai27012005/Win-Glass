@@ -1,0 +1,1003 @@
+//! Phím Pilune giành từ Windows: Win, `Win`+số, Alt+Tab. Mọi phím khác đi qua nguyên vẹn.
+//!
+//! Hook chỉ chuyển phím cho [`Machine`] rồi gửi kết quả qua kênh, vì Windows sẽ lặng lẽ bỏ hook nào trả lời chậm.
+//! Trạng thái Win, Alt, Shift, Ctrl luôn đọc từ Windows lúc phím tới, không tự nhớ: khoá máy, đổi desktop hay app quyền
+//! quản trị lên trước đều làm mất tin nhả phím.
+use std::{
+    cell::RefCell,
+    io,
+    sync::mpsc,
+    thread::{self, JoinHandle},
+};
+
+use pilune_core::msg::Hot;
+use windows::Win32::{
+    Foundation::{LPARAM, LRESULT, POINT, WPARAM},
+    System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount64, Threading::GetCurrentThreadId},
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+/// Phím chưa có chức năng. Bấm kèm Win hoặc Alt để Windows không mở Start hay thanh menu.
+const MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
+/// Nhịp kiểm tra Windows có lặng lẽ bỏ hook hay không.
+const CHECK_MS: u32 = 6_000;
+/// Nhịp xem Alt còn giữ không, chỉ chạy trong lúc đang chọn cửa sổ.
+const CHOOSING_MS: u32 = 250;
+/// Hook báo vòng lặp của luồng phím rằng vừa bắt đầu hoặc thôi chọn cửa sổ.
+const WM_CHOOSING: u32 = WM_APP + 1;
+/// Giữ Win lâu hơn thì là đang nghĩ tới một tổ hợp, không phải bấm mở Start.
+const TAP_MS: u64 = 500;
+/// Giữ phím thì Windows lặp lại tin nhấn. Cách nhau lâu hơn thì là lần nhấn mới, tin nhả đã mất.
+/// Windows cho chỉnh thời gian chờ trước khi lặp tới 2 giây.
+const REPEAT_MS: u64 = 2_100;
+
+/// Những phím người dùng cho Pilune nhận. `Win`+số luôn nhận, vì Windows không xử lý khi taskbar bị ẩn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Want {
+    pub win: bool,
+    pub tab: bool,
+}
+
+/// Các phím phụ đang giữ lúc một phím tới, không tính chính phím đó.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Mods {
+    win: bool,
+    alt: bool,
+    shift: bool,
+    ctrl: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Mask {
+    #[default]
+    No,
+    /// Gửi phím che.
+    Key,
+    /// Gửi phím che rồi nhả Win thay cho tin nhả vừa chặn.
+    KeyThenWinUp,
+}
+
+/// Phải làm gì với một phím.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Out {
+    block: bool,
+    hot: Option<Hot>,
+    mask: Mask,
+    /// Trước hết chốt lần chọn cũ, vì tin nhả Alt đã mất.
+    commit: bool,
+}
+
+const PASS: Out = Out { block: false, hot: None, mask: Mask::No, commit: false };
+const BLOCK: Out = Out { block: true, ..PASS };
+
+fn block(hot: Hot) -> Out {
+    Out { hot: Some(hot), ..BLOCK }
+}
+
+/// Máy trạng thái thuần, không gọi Windows.
+struct Machine {
+    want: Want,
+    /// Lúc bắt đầu nhấn Win, và tới giờ có còn là một lần bấm riêng hay không.
+    win: Option<(u64, bool)>,
+    /// Đang giữ Alt để chọn cửa sổ.
+    choosing: bool,
+    /// Có app toàn màn hình lúc bắt đầu giữ Alt, xét một lần cho mỗi lần giữ.
+    alt_full: Option<bool>,
+    /// Phím nào đang giữ và lần nhấn đó đã chặn hay đã cho qua. Quyết định một lần lúc nhấn: tin lặp và tin nhả theo
+    /// đúng quyết định đó, dù lúc ấy bảng đã mở hay đã đóng. Nếu không, app nhận tin nhấn mà không có tin nhả.
+    eaten: Keyset,
+    passed: Keyset,
+    /// Phím nhấn gần nhất, kể cả phím phụ. Windows chỉ lặp phím này.
+    last: (VIRTUAL_KEY, u64),
+}
+
+/// Mỗi phím một bit.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Keyset([u64; 4]);
+
+impl Keyset {
+    fn at(vk: VIRTUAL_KEY) -> (usize, u64) {
+        (usize::from(vk.0 >> 6) & 3, 1 << (vk.0 & 63))
+    }
+    fn has(&self, vk: VIRTUAL_KEY) -> bool {
+        let (i, bit) = Self::at(vk);
+        self.0[i] & bit != 0
+    }
+    /// Trả trạng thái trước đó.
+    fn set(&mut self, vk: VIRTUAL_KEY, on: bool) -> bool {
+        let (i, bit) = Self::at(vk);
+        let was = self.0[i] & bit != 0;
+        if on { self.0[i] |= bit } else { self.0[i] &= !bit }
+        was
+    }
+}
+
+fn is_win(vk: VIRTUAL_KEY) -> bool {
+    matches!(vk, VK_LWIN | VK_RWIN)
+}
+
+fn is_alt(vk: VIRTUAL_KEY) -> bool {
+    matches!(vk, VK_MENU | VK_LMENU | VK_RMENU)
+}
+
+fn is_modifier(vk: VIRTUAL_KEY) -> bool {
+    is_win(vk)
+        || is_alt(vk)
+        || matches!(vk, VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_CAPITAL | VK_NUMLOCK)
+}
+
+/// Phím số ở hàng chính, đếm từ 0.
+fn digit(vk: VIRTUAL_KEY) -> Option<usize> {
+    (0x31..=0x39).contains(&vk.0).then(|| usize::from(vk.0 - 0x31))
+}
+
+impl Machine {
+    fn new(want: Want) -> Self {
+        Self {
+            want,
+            win: None,
+            choosing: false,
+            alt_full: None,
+            eaten: Keyset::default(),
+            passed: Keyset::default(),
+            last: (VIRTUAL_KEY(0), 0),
+        }
+    }
+
+    /// `full` cho biết app đang dùng có chiếm trọn màn hình không, `char` đổi phím thành chữ. Chỉ gọi khi cần.
+    fn on(
+        &mut self,
+        vk: VIRTUAL_KEY,
+        down: bool,
+        ms: u64,
+        mods: Mods,
+        full: impl FnOnce() -> bool,
+        char: impl FnOnce() -> Option<char>,
+    ) -> Out {
+        let repeat = down && self.last.0 == vk && ms.saturating_sub(self.last.1) <= REPEAT_MS;
+        if down {
+            self.last = (vk, ms);
+        }
+        if is_alt(vk) {
+            // Nhấn Alt mới, hoặc nhả Alt: lần giữ trước đã hết.
+            if !down || !self.choosing {
+                self.alt_full = None;
+            }
+            if down {
+                self.spoil();
+            } else if std::mem::take(&mut self.choosing) {
+                return Out { hot: Some(Hot::Commit), ..PASS };
+            }
+            return PASS;
+        }
+        // Tin nhả Alt đã mất: chốt như thể vừa thả, phím này thì xét như thường.
+        let lost = self.choosing && !mods.alt;
+        if lost {
+            self.choosing = false;
+            self.alt_full = None;
+        }
+        let out = if is_win(vk) {
+            if down { self.win_down(repeat, ms, mods, full) } else { self.win_up(ms) }
+        } else {
+            if down {
+                self.spoil();
+            }
+            if is_modifier(vk) { PASS } else { self.plain(vk, down, repeat, mods, full, char) }
+        };
+        Out { commit: lost, ..out }
+    }
+
+    /// Phím thường.
+    fn plain(
+        &mut self,
+        vk: VIRTUAL_KEY,
+        down: bool,
+        repeat: bool,
+        mods: Mods,
+        full: impl FnOnce() -> bool,
+        char: impl FnOnce() -> Option<char>,
+    ) -> Out {
+        if !down {
+            self.passed.set(vk, false);
+            return if self.eaten.set(vk, false) { BLOCK } else { PASS };
+        }
+        if repeat {
+            if self.passed.has(vk) {
+                return PASS;
+            }
+            // Giữ Tab hay mũi tên thì vẫn đi tiếp, miễn là bảng còn mở. Phím khác chỉ tính một lần: giữ Del không được
+            // đóng cả loạt cửa sổ.
+            let walks = matches!(vk, VK_TAB | VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN | VK_BACK);
+            if self.eaten.has(vk) && !(self.choosing && walks) {
+                return BLOCK;
+            }
+        }
+        // Lần nhấn mới. Còn dấu của lần trước nghĩa là tin nhả đã mất.
+        let out = if self.choosing { self.choose(vk, mods, char) } else { self.first(vk, mods, full) };
+        self.eaten.set(vk, out.block);
+        self.passed.set(vk, !out.block);
+        out
+    }
+
+    /// Lần nhấn mới khi chưa chọn cửa sổ.
+    fn first(&mut self, vk: VIRTUAL_KEY, mods: Mods, full: impl FnOnce() -> bool) -> Out {
+        if let Some(n) = digit(vk)
+            && mods == (Mods { win: true, ..Mods::default() })
+        {
+            return Out { mask: Mask::Key, ..block(Hot::Number(n)) };
+        }
+        if vk == VK_TAB && self.want.tab && mods.alt && !mods.ctrl && !mods.win && !*self.alt_full.get_or_insert_with(full) {
+            self.choosing = true;
+            return Out { mask: Mask::Key, ..block(Hot::Switch { back: mods.shift }) };
+        }
+        PASS
+    }
+
+    fn win_down(&mut self, repeat: bool, ms: u64, mods: Mods, full: impl FnOnce() -> bool) -> Out {
+        if self.win.is_none() || !repeat {
+            let alone = !mods.alt && !mods.shift && !mods.ctrl && !self.choosing;
+            self.win = Some((ms, self.want.win && alone && !full()));
+        }
+        PASS
+    }
+
+    fn win_up(&mut self, ms: u64) -> Out {
+        match self.win.take() {
+            Some((since, true)) if ms.saturating_sub(since) <= TAP_MS => {
+                Out { mask: Mask::KeyThenWinUp, ..block(Hot::Win) }
+            }
+            _ => PASS,
+        }
+    }
+
+    /// Có phím hay nút chuột khác bấm kèm, nên Win không còn là một lần bấm riêng.
+    fn spoil(&mut self) {
+        if let Some(win) = &mut self.win {
+            win.1 = false;
+        }
+    }
+
+    /// Đang chọn cửa sổ: mọi phím thường là của bảng.
+    fn choose(&mut self, vk: VIRTUAL_KEY, mods: Mods, char: impl FnOnce() -> Option<char>) -> Out {
+        let hot = match vk {
+            VK_TAB => Some(Hot::Switch { back: mods.shift }),
+            VK_LEFT | VK_UP => Some(Hot::Switch { back: true }),
+            VK_RIGHT | VK_DOWN => Some(Hot::Switch { back: false }),
+            VK_ESCAPE | VK_RETURN => {
+                self.choosing = false;
+                Some(if vk == VK_ESCAPE { Hot::Cancel } else { Hot::Commit })
+            }
+            VK_BACK => Some(Hot::Erase),
+            VK_DELETE => Some(Hot::Close),
+            _ if digit(vk).is_some() && !mods.shift => digit(vk).map(Hot::Jump),
+            _ if (0x61..=0x69).contains(&vk.0) => Some(Hot::Jump(usize::from(vk.0 - 0x61))),
+            _ => char().filter(|c| !c.is_control()).map(Hot::Type),
+        };
+        Out { hot, ..BLOCK }
+    }
+
+    /// Windows không nhận phím che: trả phím về cho Windows, coi như Pilune chưa giành.
+    fn give_back(&mut self, vk: VIRTUAL_KEY) {
+        if self.eaten.set(vk, false) {
+            self.passed.set(vk, true);
+        }
+        self.choosing = false;
+    }
+
+    /// Còn chờ tin nhả của phím nào không.
+    #[cfg(test)]
+    fn busy(&self) -> bool {
+        self.choosing || self.win.is_some() || self.eaten != Keyset::default()
+    }
+
+    /// Chuột bấm lúc này sẽ làm Win không còn là một lần bấm riêng.
+    fn cares_about_clicks(&self, ms: u64) -> bool {
+        self.win.is_some_and(|(since, alone)| alone && ms.saturating_sub(since) <= TAP_MS)
+    }
+}
+
+fn pressed(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: mã phím ảo hợp lệ, chỉ đọc bit cao.
+    unsafe { GetAsyncKeyState(vk.0.into()) < 0 }
+}
+
+/// Gửi phím che, và nhả `win_up` nếu có. Trả `false` khi Windows không nhận.
+fn send(win_up: Option<VIRTUAL_KEY>) -> bool {
+    let input = |vk, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } },
+    };
+    let keys = [
+        input(MASK, KEYBD_EVENT_FLAGS(0)),
+        input(MASK, KEYEVENTF_KEYUP),
+        input(win_up.unwrap_or(MASK), KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY),
+    ];
+    let n = if win_up.is_some() { 3 } else { 2 };
+    // SAFETY: mỗi INPUT chứa KEYBDINPUT, đúng kích thước, không giữ mượn TLS khi gọi lại hook.
+    unsafe {
+        let sent = SendInput(&keys[..n], size_of::<INPUT>() as i32) as usize;
+        if sent == 1 {
+            // Phím che đã nhấn mà chưa nhả.
+            let _ = SendInput(&keys[1..2], size_of::<INPUT>() as i32);
+        }
+        sent == n
+    }
+}
+
+/// Chữ của phím theo bàn phím đang dùng, bỏ qua Alt đang giữ.
+fn letter(k: &KBDLLHOOKSTRUCT) -> Option<char> {
+    let mut state = [0u8; 256];
+    if pressed(VK_SHIFT) {
+        state[usize::from(VK_SHIFT.0)] = 0x80;
+    }
+    let mut out = [0u16; 4];
+    // SAFETY: Mảng trạng thái đủ 256 phần tử. Cờ 4: không đổi trạng thái phím dấu của Windows.
+    unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        let n = ToUnicodeEx(k.vkCode, k.scanCode, &state, &mut out, 4, Some(layout));
+        (n == 1).then(|| char::from_u32(out[0].into())).flatten()
+    }
+}
+
+struct State {
+    machine: Machine,
+    /// Mốc của phím gần nhất hook nhận được.
+    seen: u32,
+    tx: mpsc::SyncSender<Hot>,
+    /// Chốt hoặc huỷ chưa gửi được vì kênh đầy, sẽ gửi lại. Mất nó thì bảng Alt+Tab không bao giờ đóng.
+    owed: Option<Hot>,
+    /// Không còn ai nhận phím nữa: trả mọi phím về cho Windows.
+    dead: bool,
+    /// Chỉ gắn khi vừa nhấn Win, để biết có bấm chuột kèm hay không.
+    mouse: Option<Hook>,
+}
+thread_local! {static STATE: RefCell<Option<State>> = const { RefCell::new(None) };}
+
+impl State {
+    fn tell(&mut self, hot: Hot) {
+        // Tin còn nợ phải tới trước, nếu không nó sẽ đóng nhầm lần chọn mới.
+        if let Some(owed) = self.owed.take() {
+            self.push(owed);
+        }
+        if self.owed.is_none() {
+            self.push(hot);
+        }
+    }
+
+    fn push(&mut self, hot: Hot) {
+        match self.tx.try_send(hot) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(hot)) => {
+                if matches!(hot, Hot::Commit | Hot::Cancel) {
+                    self.owed = Some(hot);
+                }
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.dead = true;
+                self.machine.choosing = false;
+            }
+        }
+    }
+
+    /// Còn việc phải xem lại theo nhịp hay không.
+    fn waiting(&self) -> bool {
+        self.machine.choosing || self.owed.is_some()
+    }
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with_borrow_mut(|s| s.as_mut().map(f))
+}
+
+fn now() -> u64 {
+    // SAFETY: Không có tham số.
+    unsafe { GetTickCount64() }
+}
+
+/// Trả `true` là chặn phím.
+fn handle(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
+    let vk = VIRTUAL_KEY(k.vkCode as u16);
+    let before = with(|s| s.waiting());
+    let Some(out) = with(|s| {
+        s.seen = k.time;
+        if s.dead || k.flags.contains(LLKHF_INJECTED) {
+            return PASS;
+        }
+        let mods = Mods {
+            win: pressed(VK_LWIN) || pressed(VK_RWIN),
+            alt: k.flags.contains(LLKHF_ALTDOWN) || pressed(VK_MENU),
+            shift: pressed(VK_SHIFT),
+            ctrl: pressed(VK_CONTROL),
+        };
+        let out = s.machine.on(vk, down, now(), mods, crate::apps::foreground_is_fullscreen, || letter(k));
+        // Báo ngay, vì phím mới có thể bị trả lại ở dưới.
+        if out.commit {
+            s.tell(Hot::Commit);
+        }
+        out
+    }) else {
+        return false;
+    };
+    // Không giữ mượn khi gửi phím, vì hook được gọi lại ngay bên trong.
+    let masked = match out.mask {
+        Mask::No => true,
+        Mask::Key => send(None),
+        Mask::KeyThenWinUp => send(Some(vk)),
+    };
+    if !masked {
+        with(|s| s.machine.give_back(vk));
+        return false;
+    }
+    if let Some(hot) = out.hot {
+        with(|s| s.tell(hot));
+    }
+    watch_clicks(vk);
+    if before != with(|s| s.waiting()) {
+        // SAFETY: gửi vào hàng đợi của chính luồng này.
+        let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_CHOOSING, WPARAM(0), LPARAM(0)) };
+    }
+    out.block
+}
+
+fn watch_clicks(vk: VIRTUAL_KEY) {
+    let wanted = with(|s| s.machine.cares_about_clicks(now())).unwrap_or_default();
+    let on = with(|s| s.mouse.is_some()).unwrap_or_default();
+    if wanted && !on && is_win(vk) {
+        let hook = Hook::install(WH_MOUSE_LL, mouse).ok();
+        with(|s| {
+            if hook.is_none() {
+                s.machine.spoil();
+            }
+            s.mouse = hook;
+        });
+    } else if !wanted && on {
+        drop(with(|s| s.mouse.take()));
+    }
+}
+
+unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: WH_KEYBOARD_LL gửi KBDLLHOOKSTRUCT còn hiệu lực trong HC_ACTION.
+        let k = unsafe { *(l.0 as *const KBDLLHOOKSTRUCT) };
+        if handle(&k, matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN)) {
+            return LRESULT(1);
+        }
+    }
+    // SAFETY: chuyển nguyên tin không chặn cho hook sau.
+    unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let click = matches!(
+            w.0 as u32,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
+        );
+        let done = with(|s| {
+            if click {
+                s.machine.spoil();
+            }
+            if s.machine.cares_about_clicks(now()) { None } else { s.mouse.take() }
+        });
+        // Gỡ hook ngay trong chính nó là hợp lệ, miễn là không còn giữ mượn.
+        drop(done);
+    }
+    // SAFETY: chuột luôn đi tiếp.
+    unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+struct Hook(HHOOK);
+impl Hook {
+    fn install(
+        kind: WINDOWS_HOOK_ID,
+        callback: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT,
+    ) -> io::Result<Self> {
+        // SAFETY: callback tĩnh đúng loại, luồng hiện tại có hàng đợi tin.
+        unsafe { Ok(Self(SetWindowsHookExW(kind, Some(callback), Some(GetModuleHandleW(None)?.into()), 0)?)) }
+    }
+}
+impl Drop for Hook {
+    fn drop(&mut self) {
+        // SAFETY: handle do luồng này gắn và chỉ gỡ một lần.
+        unsafe {
+            let _ = UnhookWindowsHookEx(self.0);
+        }
+    }
+}
+
+fn last_input() -> Option<u32> {
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    // SAFETY: kích thước và vùng ghi đúng kiểu LASTINPUTINFO.
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then_some(info.dwTime)
+}
+
+fn cursor() -> POINT {
+    let mut at = POINT::default();
+    // SAFETY: at là vùng ghi hợp lệ.
+    let _ = unsafe { GetCursorPos(&mut at) };
+    at
+}
+
+/// Xem hook còn sống không, và gắn lại khi Windows đã bỏ nó.
+struct Watchdog {
+    hook: Hook,
+    previous: u32,
+    mouse: POINT,
+}
+
+impl Watchdog {
+    fn check(&mut self) {
+        let Some(now) = last_input() else { return };
+        // Mốc này tính cả chuột. Chuột vừa di chuyển thì chưa biết có phím nào bị lỡ không, chờ nhịp sau.
+        let at = cursor();
+        if std::mem::replace(&mut self.mouse, at) != at {
+            self.previous = now;
+            return;
+        }
+        let missed = with(|s| self.previous != now && now.wrapping_sub(s.seen) as i32 > 0).unwrap_or_default();
+        if missed {
+            let held = [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_TAB, VK_ESCAPE];
+            if held.into_iter().any(pressed) || (0x31..=0x39).any(|v| pressed(VIRTUAL_KEY(v))) {
+                return;
+            }
+            // Không phím nào đang giữ, nên mọi thứ máy trạng thái còn chờ đều là tin nhả đã mất.
+            with(|s| {
+                let want = s.machine.want;
+                if std::mem::replace(&mut s.machine, Machine::new(want)).choosing {
+                    s.tell(Hot::Commit);
+                }
+            });
+            // Gắn thành công rồi mới bỏ hook cũ.
+            let Ok(new) = Hook::install(WH_KEYBOARD_LL, keyboard) else { return };
+            self.hook = new;
+        }
+        self.previous = now;
+    }
+}
+
+/// Alt đã thả mà hook không thấy, ví dụ khi hộp thoại xin quyền quản trị hiện lên: chốt ngay, không để bảng treo.
+fn release_choosing() {
+    let held = pressed(VK_MENU);
+    with(|s| {
+        if let Some(hot) = s.owed.take() {
+            s.push(hot);
+        }
+        if !held && std::mem::take(&mut s.machine.choosing) {
+            s.machine.alt_full = None;
+            s.tell(Hot::Commit);
+        }
+    });
+}
+
+pub struct Keys {
+    id: u32,
+    hook: Option<JoinHandle<()>>,
+    dispatch: Option<JoinHandle<()>>,
+}
+
+impl Keys {
+    /// `on` chạy trên luồng riêng, không phải trong hook.
+    pub fn start(want: Want, on: impl Fn(Hot) + Send + 'static) -> io::Result<Self> {
+        // Kênh có sẵn chỗ, nên gửi từ hook không phải cấp phát.
+        let (tx, rx) = mpsc::sync_channel(64);
+        let dispatch = thread::Builder::new().spawn(move || rx.into_iter().for_each(on))?;
+        let (ready, start) = mpsc::sync_channel(1);
+        let hook = thread::Builder::new().spawn(move || {
+            let mut msg = MSG::default();
+            // SAFETY: tạo hàng đợi trước khi báo sẵn sàng, msg còn sống trên luồng này.
+            let id = unsafe {
+                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                GetCurrentThreadId()
+            };
+            let previous = last_input().unwrap_or_default();
+            STATE.set(Some(State { machine: Machine::new(want), seen: previous, tx, owed: None, dead: false, mouse: None }));
+            let mut watchdog = match Hook::install(WH_KEYBOARD_LL, keyboard) {
+                Ok(hook) => Watchdog { hook, previous, mouse: cursor() },
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                    return;
+                }
+            };
+            if ready.send(Ok(id)).is_err() {
+                return;
+            }
+            // SAFETY: hẹn giờ gắn với luồng này, tự mất khi luồng thoát.
+            let check = unsafe { SetTimer(None, 0, CHECK_MS, None) };
+            let mut choosing = 0;
+            // SAFETY: msg là vùng ghi hợp lệ, GetMessageW phân phối hook trong khi chờ.
+            while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                match msg.message {
+                    WM_TIMER if msg.wParam.0 == check => watchdog.check(),
+                    WM_TIMER => release_choosing(),
+                    WM_CHOOSING => {}
+                    _ => continue,
+                }
+                let on = with(|s| s.waiting()).unwrap_or_default();
+                // SAFETY: hẹn giờ của chính luồng này.
+                unsafe {
+                    if on && choosing == 0 {
+                        choosing = SetTimer(None, 0, CHOOSING_MS, None);
+                    } else if !on && choosing != 0 {
+                        let _ = KillTimer(None, std::mem::take(&mut choosing));
+                    }
+                }
+            }
+            drop(watchdog);
+            // Đổi cấu hình giữa lúc đang chọn cửa sổ: người thay thế không biết bảng còn mở, nên đóng bảng trước khi đi.
+            // Hook đã gỡ, nên ở đây được phép chờ kênh có chỗ.
+            if let Some(s) = STATE.take()
+                && s.waiting()
+            {
+                let _ = s.tx.send(Hot::Cancel);
+            }
+        })?;
+        let id = start.recv().map_err(|_| io::Error::other("Luồng phím đã dừng"))??;
+        Ok(Self { id, hook: Some(hook), dispatch: Some(dispatch) })
+    }
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        // SAFETY: chỉ gửi mã tin, không truyền con trỏ giữa các luồng.
+        unsafe {
+            let _ = PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        for handle in [self.hook.take(), self.dispatch.take()].into_iter().flatten() {
+            if handle.thread().id() != thread::current().id() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: Want = Want { win: true, tab: true };
+    const E: VIRTUAL_KEY = VIRTUAL_KEY(0x45);
+    const ONE: VIRTUAL_KEY = VIRTUAL_KEY(0x31);
+
+    /// Bàn phím giả: tự nhớ phím phụ nào đang giữ thật.
+    struct Board {
+        m: Machine,
+        mods: Mods,
+        ms: u64,
+        full: bool,
+    }
+
+    impl Board {
+        fn new(want: Want) -> Self {
+            Self { m: Machine::new(want), mods: Mods::default(), ms: 10_000, full: false }
+        }
+        fn key(&mut self, vk: VIRTUAL_KEY, down: bool) -> Out {
+            self.ms += 20;
+            let full = self.full;
+            let out = self.m.on(vk, down, self.ms, self.mods, || full, || Some('e'));
+            match vk {
+                VK_LWIN | VK_RWIN => self.mods.win = down,
+                VK_LMENU => self.mods.alt = down,
+                VK_LSHIFT => self.mods.shift = down,
+                VK_LCONTROL => self.mods.ctrl = down,
+                _ => {}
+            }
+            out
+        }
+        fn down(&mut self, vk: VIRTUAL_KEY) -> Out {
+            self.key(vk, true)
+        }
+        fn up(&mut self, vk: VIRTUAL_KEY) -> Out {
+            self.key(vk, false)
+        }
+        fn hot(&mut self, vk: VIRTUAL_KEY) -> Option<Hot> {
+            let out = self.down(vk);
+            assert!(out.block, "{vk:?} lọt tới app");
+            assert!(self.up(vk).block, "tin nhả của {vk:?} lọt tới app");
+            out.hot
+        }
+        fn idle(&self) {
+            assert!(!self.m.busy(), "còn chờ phím dù đã thả hết");
+        }
+    }
+
+    const NEXT: Option<Hot> = Some(Hot::Switch { back: false });
+    const PREV: Option<Hot> = Some(Hot::Switch { back: true });
+
+    #[test]
+    fn win_tap() {
+        for vk in [VK_LWIN, VK_RWIN] {
+            let mut b = Board::new(ALL);
+            assert_eq!(b.down(vk), PASS);
+            assert_eq!(b.up(vk), Out { mask: Mask::KeyThenWinUp, ..block(Hot::Win) });
+            b.idle();
+        }
+    }
+
+    #[test]
+    fn win_held_too_long() {
+        for (wait, tap) in [(TAP_MS - 20, true), (TAP_MS, false)] {
+            let mut b = Board::new(ALL);
+            b.down(VK_LWIN);
+            b.ms += wait;
+            assert_eq!(b.up(VK_LWIN) != PASS, tap, "giữ thêm {wait} ms");
+        }
+        // Giữ lâu thì Windows lặp lại tin nhấn, vẫn là một lần giữ.
+        let mut b = Board::new(ALL);
+        for _ in 0..40 {
+            b.down(VK_LWIN);
+        }
+        assert_eq!(b.up(VK_LWIN), PASS);
+    }
+
+    #[test]
+    fn win_with_key_or_click_is_not_a_tap() {
+        for vk in [E, VK_TAB, VK_LSHIFT, VK_LCONTROL, VK_LMENU, VIRTUAL_KEY(0x4c)] {
+            let mut b = Board::new(ALL);
+            b.down(VK_LWIN);
+            assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS), "{vk:?}");
+            assert_eq!(b.up(VK_LWIN), PASS, "{vk:?}");
+            b.idle();
+        }
+        let mut b = Board::new(ALL);
+        b.down(VK_LSHIFT);
+        b.down(VK_LWIN);
+        assert_eq!(b.up(VK_LWIN), PASS);
+        b.up(VK_LSHIFT);
+        b.down(VK_LWIN);
+        assert!(b.m.cares_about_clicks(b.ms));
+        b.m.spoil();
+        assert!(!b.m.cares_about_clicks(b.ms));
+        assert_eq!(b.up(VK_LWIN), PASS);
+    }
+
+    #[test]
+    fn win_number_still_works_and_is_not_a_tap() {
+        for n in 0..9 {
+            let vk = VIRTUAL_KEY(0x31 + n);
+            let mut b = Board::new(Want { win: false, tab: false });
+            b.down(VK_LWIN);
+            let out = Out { mask: Mask::Key, ..block(Hot::Number(n.into())) };
+            assert_eq!(b.down(vk), out);
+            assert_eq!(b.down(vk), BLOCK);
+            // Thả Win trước, phím số vẫn không được lọt vào app.
+            assert_eq!(b.up(VK_LWIN), PASS);
+            assert_eq!(b.down(vk), BLOCK);
+            assert_eq!(b.up(vk), BLOCK);
+            b.idle();
+            assert_eq!(b.down(vk), PASS);
+            b.up(vk);
+            // Tin nhả của phím số mất ở desktop khác: lần gõ sau vẫn tới app.
+            b.down(VK_LWIN);
+            assert_eq!(b.down(vk), out);
+            b.up(VK_LWIN);
+            b.ms += 20_000;
+            assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS));
+            b.idle();
+            // Mất tin nhả rồi bấm lại ngay: nhấn Win xen giữa nên đó là lần nhấn mới, không phải tin lặp.
+            b.down(VK_LWIN);
+            assert_eq!(b.down(vk), out);
+            b.up(VK_LWIN);
+            b.down(VK_LWIN);
+            assert_eq!(b.down(vk), out);
+            b.up(vk);
+            b.up(VK_LWIN);
+            b.idle();
+        }
+        for vk in [VK_LSHIFT, VK_LCONTROL, VK_LMENU] {
+            let mut b = Board::new(ALL);
+            b.down(VK_LWIN);
+            b.down(vk);
+            assert_eq!(b.down(ONE), PASS);
+        }
+        assert_eq!(Board::new(ALL).down(ONE), PASS);
+    }
+
+    #[test]
+    fn alt_tab_walks_and_commits_on_release() {
+        let mut b = Board::new(ALL);
+        assert_eq!(b.down(VK_LMENU), PASS);
+        assert_eq!(b.down(VK_TAB), Out { hot: NEXT, mask: Mask::Key, ..BLOCK });
+        // Giữ Tab thì đi tiếp.
+        assert_eq!(b.down(VK_TAB), Out { hot: NEXT, ..BLOCK });
+        assert_eq!(b.up(VK_TAB), BLOCK);
+        assert_eq!(b.down(VK_LSHIFT), PASS);
+        assert_eq!(b.hot(VK_TAB), PREV);
+        assert_eq!(b.up(VK_LSHIFT), PASS);
+        assert_eq!(b.up(VK_LMENU), Out { hot: Some(Hot::Commit), ..PASS });
+        b.idle();
+        // Thả Alt trước Tab: tin nhả Tab vẫn bị chặn.
+        b.down(VK_LMENU);
+        b.down(VK_TAB);
+        b.up(VK_LMENU);
+        assert_eq!(b.up(VK_TAB), BLOCK);
+        b.idle();
+    }
+
+    #[test]
+    fn keys_while_choosing_do_not_leak() {
+        let mut b = Board::new(ALL);
+        b.down(VK_LMENU);
+        b.hot(VK_TAB);
+        for (vk, hot) in [
+            (VK_LEFT, PREV),
+            (VK_UP, PREV),
+            (VK_RIGHT, NEXT),
+            (VK_DOWN, NEXT),
+            (ONE, Some(Hot::Jump(0))),
+            (VIRTUAL_KEY(0x39), Some(Hot::Jump(8))),
+            (VK_NUMPAD3, Some(Hot::Jump(2))),
+            (VK_BACK, Some(Hot::Erase)),
+            (VK_DELETE, Some(Hot::Close)),
+            (E, Some(Hot::Type('e'))),
+        ] {
+            assert_eq!(b.hot(vk), hot, "{vk:?}");
+        }
+        assert_eq!(b.down(VK_LCONTROL), PASS);
+        b.up(VK_LCONTROL);
+        // Giữ Del chỉ đóng một cửa sổ, giữ mũi tên thì đi tiếp.
+        assert_eq!((b.down(VK_DELETE).hot, b.down(VK_DELETE)), (Some(Hot::Close), BLOCK));
+        b.up(VK_DELETE);
+        assert_eq!((b.down(VK_LEFT).hot, b.down(VK_LEFT).hot), (PREV, PREV));
+        b.up(VK_LEFT);
+        // Thả Alt khi còn giữ một chữ: chữ đó không được lọt.
+        b.down(E);
+        b.up(VK_LMENU);
+        assert_eq!(b.up(E), BLOCK);
+        b.idle();
+    }
+
+    #[test]
+    fn a_held_key_keeps_its_owner() {
+        // Đang giữ E trong app rồi mới Alt+Tab: E là của app tới lúc nhả.
+        let mut b = Board::new(ALL);
+        assert_eq!(b.down(E), PASS);
+        b.down(VK_LMENU);
+        assert_eq!(b.down(E), PASS);
+        b.hot(VK_TAB);
+        assert_eq!(b.up(E), PASS);
+        assert_eq!(b.hot(E), Some(Hot::Type('e')));
+        b.up(VK_LMENU);
+        b.idle();
+        // Phím bấm trong bảng rồi giữ tiếp sau khi chốt hay huỷ: không được lọt vào app.
+        for vk in [VK_DELETE, VK_TAB, VK_BACK, VK_RETURN, VK_ESCAPE, E, ONE] {
+            for release_lost in [false, true] {
+                let mut b = Board::new(ALL);
+                b.down(VK_LMENU);
+                b.hot(VK_TAB);
+                assert!(b.down(vk).block);
+                if release_lost {
+                    b.mods.alt = false;
+                } else {
+                    b.up(VK_LMENU);
+                }
+                for _ in 0..3 {
+                    assert!(b.down(vk).block, "{vk:?} lọt khi giữ tiếp");
+                }
+                assert_eq!(b.up(vk), BLOCK, "{vk:?}");
+                assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS));
+                b.idle();
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_channel_never_loses_the_end() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let state = |tx| State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None };
+        let mut s = state(tx);
+        s.tell(Hot::Switch { back: false });
+        s.tell(Hot::Switch { back: false });
+        assert!(!s.waiting(), "phím lặp bị bỏ thì thôi");
+        s.tell(Hot::Commit);
+        assert!(s.waiting());
+        assert_eq!(rx.try_recv(), Ok(Hot::Switch { back: false }));
+        // Kênh vừa có chỗ mà người dùng đã Alt+Tab lần nữa: lần chốt cũ phải tới trước.
+        s.tell(Hot::Switch { back: true });
+        assert_eq!(rx.try_recv(), Ok(Hot::Commit));
+        s.tell(Hot::Switch { back: true });
+        assert_eq!(rx.try_recv(), Ok(Hot::Switch { back: true }));
+        assert!(!s.waiting());
+        // Bên nhận đã chết thì thôi giành phím.
+        drop(rx);
+        s.machine.choosing = true;
+        s.tell(Hot::Switch { back: false });
+        assert!(s.dead && !s.waiting());
+    }
+
+    #[test]
+    fn escape_cancels_then_alt_release_does_nothing() {
+        for (vk, hot) in [(VK_ESCAPE, Hot::Cancel), (VK_RETURN, Hot::Commit)] {
+            let mut b = Board::new(ALL);
+            b.down(VK_LMENU);
+            b.hot(VK_TAB);
+            assert_eq!(b.hot(vk), Some(hot));
+            assert_eq!(b.up(VK_LMENU), PASS);
+            b.idle();
+        }
+    }
+
+    #[test]
+    fn lost_alt_release_commits_once() {
+        let mut b = Board::new(ALL);
+        b.down(VK_LMENU);
+        b.hot(VK_TAB);
+        // Hộp thoại quyền quản trị nuốt mất tin nhả.
+        b.mods.alt = false;
+        assert_eq!(b.down(E), Out { commit: true, ..PASS });
+        assert_eq!(b.up(E), PASS);
+        assert_eq!(b.down(VK_TAB), PASS);
+        b.up(VK_TAB);
+        b.idle();
+        // Phím tới sau cũng là phím của Pilune: cả hai việc đều phải làm.
+        b.down(VK_LMENU);
+        b.hot(VK_TAB);
+        b.mods = Mods { win: true, ..Mods::default() };
+        assert_eq!(b.down(ONE), Out { commit: true, mask: Mask::Key, ..block(Hot::Number(0)) });
+    }
+
+    #[test]
+    fn lost_win_release_does_not_open_start() {
+        let mut b = Board::new(ALL);
+        // Win+L: khoá máy, cả hai tin nhả đều mất.
+        b.down(VK_LWIN);
+        b.down(VIRTUAL_KEY(0x4c));
+        b.mods.win = false;
+        b.ms += 60_000;
+        assert_eq!(b.down(E), PASS);
+        assert_eq!(b.up(E), PASS);
+        // Lần bấm Win sau đó vẫn mở được Start.
+        b.down(VK_LWIN);
+        assert_eq!(b.up(VK_LWIN).hot, Some(Hot::Win));
+        b.idle();
+    }
+
+    #[test]
+    fn ctrl_or_win_with_alt_tab_pass() {
+        for vk in [VK_LCONTROL, VK_LWIN] {
+            let mut b = Board::new(ALL);
+            b.down(vk);
+            b.down(VK_LMENU);
+            assert_eq!(b.down(VK_TAB), PASS, "{vk:?}");
+        }
+        let mut b = Board::new(ALL);
+        assert_eq!((b.down(VK_TAB), b.up(VK_TAB)), (PASS, PASS));
+    }
+
+    #[test]
+    fn fullscreen_passes_until_release() {
+        let mut b = Board::new(ALL);
+        b.full = true;
+        b.down(VK_LWIN);
+        assert_eq!(b.up(VK_LWIN), PASS);
+        b.down(VK_LMENU);
+        assert_eq!(b.down(VK_TAB), PASS);
+        b.up(VK_TAB);
+        // Trình chuyển của Windows đang mở, giữa chừng không được giành lấy.
+        b.full = false;
+        assert_eq!(b.down(VK_TAB), PASS);
+        b.up(VK_TAB);
+        b.up(VK_LMENU);
+        b.down(VK_LMENU);
+        assert_eq!(b.hot(VK_TAB), NEXT);
+    }
+
+    #[test]
+    fn turned_off_keys_pass() {
+        let mut b = Board::new(Want { win: false, tab: false });
+        b.down(VK_LWIN);
+        assert_eq!(b.up(VK_LWIN), PASS);
+        b.down(VK_LMENU);
+        assert_eq!(b.down(VK_TAB), PASS);
+    }
+
+    #[test]
+    fn a_refused_mask_gives_the_key_back() {
+        let mut b = Board::new(ALL);
+        b.down(VK_LMENU);
+        b.down(VK_TAB);
+        b.m.give_back(VK_TAB);
+        assert_eq!(b.up(VK_TAB), PASS);
+        assert_eq!(b.up(VK_LMENU), PASS);
+        b.idle();
+    }
+}

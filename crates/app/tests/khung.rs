@@ -1,0 +1,276 @@
+//! Chỗ đặt khung trên màn hình (Việc 17).
+
+use pilune::frames;
+use pilune::view::Cx;
+use pilune_core::app::{App, Open, Pill};
+use pilune_core::config::Shape;
+use pilune_core::data::Sample;
+use pilune_core::msg::{Action, Card, Menu, Page, Place, Tab};
+use pilune_core::sample;
+use pilune_ui::node::Key;
+use pilune_ui::{Ink, RectF, sample_pic};
+
+const W: f32 = 1920.0;
+
+fn app(ink: &Ink) -> App {
+    sample::app(&|name| sample_pic(ink, name))
+}
+
+fn cluster(app: &App, ink: &Ink, card: &Card) -> RectF {
+    let (_, places) = frames::bar(&Cx::new(app, 0, ink), W);
+    places.into_iter().find(|p| p.0 == frames::home(card)).unwrap().1
+}
+
+#[test]
+fn cards_grow_from_their_cluster_and_stay_on_screen() {
+    let ink = Ink::new().unwrap();
+    let app = app(&ink);
+    let cards = [
+        Card::Machine(Tab::Cpu),
+        Card::Machine(Tab::Clean),
+        Card::Quota,
+        Card::Tray,
+        Card::Windows("vscode".into()),
+    ];
+    for card in cards {
+        let anchor = cluster(&app, &ink, &card);
+        let f = frames::pop(&Cx::new(&app, 0, &ink), &Place::Card(card.clone()), W, anchor).unwrap();
+        assert_eq!(f.id, Key::of("card"), "mọi thẻ dùng chung một khung để trượt sang nhau");
+        assert_eq!((f.from, f.into), (Some(anchor), Some(anchor)), "{card:?}");
+        assert!(f.rect.x >= 14.0 && f.rect.x + f.rect.w <= W - 14.0, "{card:?} ra ngoài màn hình: {:?}", f.rect);
+        assert!(f.rect.y >= anchor.y + anchor.h, "{card:?} đè lên thanh");
+        assert!(!frames::is_clear(&f.fill));
+    }
+}
+
+#[test]
+fn panel_and_pill_share_one_frame_with_hover_actions() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    for shape in [Shape::Noi, Shape::Notch] {
+        app.config.pill.dang = shape;
+        app.open = None;
+        let closed = frames::pill(&Cx::new(&app, 0, &ink), W);
+        app.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: false });
+        let open = frames::pill(&Cx::new(&app, 0, &ink), W);
+        let other = frames::pill(&Cx::new(&app, 1, &ink), W);
+        assert_eq!(closed[0].id, open[0].id);
+        assert_ne!(closed[0].content.key, open[0].content.key, "đổi khoá gốc để mờ chéo");
+        assert_eq!(open[0].enter, Some(Action::PillEnter));
+        assert_eq!(open[0].leave, Some(Action::PillLeave));
+        assert!((open[0].rect.w, open[0].rect.x) == (438.0, (W - 438.0) / 2.0));
+        assert_eq!(other[0].rect, closed[0].rect, "màn hình kia vẫn là pill");
+        assert_eq!(closed.len(), if shape == Shape::Notch { 3 } else { 1 });
+    }
+}
+
+#[test]
+fn clusters_make_room_when_the_pill_opens_up() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    for shape in [Shape::Noi, Shape::Notch] {
+        app.config.pill.dang = shape;
+        for w in [1366.0, 1536.0, W, 2560.0] {
+            app.open = None;
+            let closed = frames::bar(&Cx::new(&app, 0, &ink), w).1;
+            for place in [Place::Panel(Page::Home), Place::Panel(Page::Todos), Place::Start] {
+                app.open = Some(Open { monitor: 0, place: place.clone(), held: false });
+                let pill = frames::pill(&Cx::new(&app, 0, &ink), w)[0].rect;
+                let spread = frames::bar(&Cx::new(&app, 0, &ink), w).1;
+                for (c, r) in &spread {
+                    let clear = r.x + r.w <= pill.x - 8.0 || r.x >= pill.x + pill.w + 8.0;
+                    assert!(clear, "{shape:?} {w} {place:?}: {c:?} bị che, {r:?} và {pill:?}");
+                    assert!(r.x >= 0.0 && r.x + r.w <= w, "{shape:?} {w} {place:?}: {c:?} ra ngoài màn hình");
+                }
+                // Cụm sát pill và cụm trạng thái ở góc phải luôn còn chỗ.
+                assert!(spread.iter().any(|p| p.0 == frames::home(&Card::Tray)));
+                if w >= W {
+                    assert!(spread.iter().any(|p| p.0 == frames::home(&Card::Quota)));
+                    assert!(spread.iter().any(|p| p.0 == frames::home(&Card::Windows(String::new()))));
+                }
+                assert_eq!(frames::bar(&Cx::new(&app, 1, &ink), w).1, closed, "màn hình kia đứng yên");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_panel_keeps_every_cluster_on_a_full_hd_screen() {
+    let ink = Ink::new().unwrap();
+    let mut app = sample::coding(&|name| sample_pic(&ink, name));
+    let names = |app: &App| frames::bar(&Cx::new(app, 0, &ink), W).1.iter().map(|p| p.0).collect::<Vec<_>>();
+    let closed = names(&app);
+    assert!(closed.contains(&frames::home(&Card::GitHub)));
+    app.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: false });
+    assert_eq!(names(&app), closed);
+}
+
+#[test]
+fn a_new_sample_only_changes_the_machine_cluster() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let before = frames::bar(&Cx::new(&app, 0, &ink), W).0;
+    app.sample = Sample { cpu: 100, ..app.sample };
+    let after = frames::bar(&Cx::new(&app, 0, &ink), W).0;
+    let changed: Vec<Key> = before.iter().zip(&after).filter(|(a, b)| a != b).map(|(a, _)| a.id).collect();
+    assert_eq!(changed, [Key::at("cluster", "may_tinh")]);
+}
+
+#[test]
+fn same_kind_of_pill_keeps_its_key() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let key = |app: &App| frames::pill(&Cx::new(app, 0, &ink), W)[0].content.key;
+    let first = key(&app);
+    if let Pill::Media(m) = &mut app.pill {
+        m.title = "Clair de lune".into();
+    }
+    assert_eq!(first, key(&app), "đổi bài thì không dựng lại cả pill");
+    app.pill = Pill::Date;
+    assert_ne!(first, key(&app));
+}
+
+#[test]
+fn menus_have_their_own_frame_and_do_not_grow_from_the_bar() {
+    let ink = Ink::new().unwrap();
+    let app = app(&ink);
+    let anchor = RectF { x: 1890.0, y: 10.0, w: 20.0, h: 34.0 };
+    let f = frames::pop(&Cx::new(&app, 0, &ink), &Place::Menu(Menu::Pill), W, anchor).unwrap();
+    assert_eq!(f.id, Key::of("menu"));
+    assert_eq!(f.from, None);
+    assert!(f.rect.x + f.rect.w <= W - 14.0);
+}
+
+#[test]
+fn machine_cluster_keeps_its_width_around_ten_percent() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let mut at = |cpu, gpu| {
+        app.sample = Sample { cpu, gpu: Some(gpu), ..app.sample };
+        cluster(&app, &ink, &Card::Machine(Tab::Cpu))
+    };
+    assert_eq!(at(9, 3), at(10, 42));
+}
+
+#[test]
+fn an_open_card_stays_where_it_opened() {
+    let card = |c| Place::Card(c);
+    assert!(frames::same_spot(&card(Card::Machine(Tab::Cpu)), &card(Card::Machine(Tab::Clean))));
+    assert!(!frames::same_spot(&card(Card::Machine(Tab::Cpu)), &card(Card::Quota)));
+    assert!(!frames::same_spot(&card(Card::Windows("a".into())), &card(Card::Windows("b".into()))));
+    assert!(!frames::same_spot(&card(Card::Widget("lich")), &card(Card::Widget("thoi_tiet"))));
+    assert!(!frames::same_spot(&Place::Menu(Menu::Pill), &Place::Menu(Menu::Windows)));
+}
+
+/// Các ô của Dock trên màn hình: icon trong ô, và cả ô.
+fn dock_icons(app: &App, ink: &Ink) -> (RectF, Vec<(RectF, f32)>) {
+    let (frames, places) = frames::bar(&Cx::new(app, 0, ink), W);
+    let cluster = places.iter().find(|p| p.0 == pilune::view::Cluster::Apps).unwrap().1;
+    let dock = frames.iter().find(|f| f.id == Key::of("dock")).unwrap();
+    let laid = pilune_ui::layout(ink, &dock.content, dock.rect.w, dock.rect.h);
+    let mut out = vec![];
+    fn walk(n: &pilune_ui::node::Node<Action>, l: &pilune_ui::Laid, x: f32, out: &mut Vec<(RectF, f32)>) {
+        if let Some(z) = n.zoom {
+            out.push((RectF { x: l.rect.x + x, ..l.rect }, z.by));
+        }
+        if let pilune_ui::node::Kind::Row(k) | pilune_ui::node::Kind::Col(k) | pilune_ui::node::Kind::Stack(k) = &n.kind {
+            k.iter().zip(&l.kids).for_each(|(n, l)| walk(n, l, x, out));
+        }
+    }
+    walk(&dock.content, &laid, dock.rect.x, &mut out);
+    (cluster, out)
+}
+
+#[test]
+fn dock_icons_grow_under_the_pointer_without_running_away() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let pill = frames::pill(&Cx::new(&app, 0, &ink), W)[0].rect;
+    app.dock = Some(pilune_core::dock::Dock { monitor: 0, x: None });
+    let (rest, icons) = dock_icons(&app, &ink);
+    assert!(icons.len() > 3 && icons.iter().all(|i| i.1 == 1.0));
+    let middle = |r: &RectF| r.x + r.w * 0.5;
+    for (i, (icon, _)) in icons.iter().enumerate() {
+        app.dock = Some(pilune_core::dock::Dock { monitor: 0, x: Some(middle(icon).round() as i32) });
+        let (cluster, grown) = dock_icons(&app, &ink);
+        let (at, zoom) = &grown[i];
+        assert!((middle(at) - middle(icon)).abs() < 1.0, "icon {i} chạy khỏi chuột: {icon:?} -> {at:?}");
+        assert!((*zoom - 1.65).abs() < 0.01, "icon {i} phóng {zoom}");
+        // Icon bên cạnh nhỏ dần đều hai phía và không đè lên nhau.
+        for pair in grown.windows(2) {
+            let half = |(r, z): &(RectF, f32)| (middle(r), 11.0 * z);
+            let ((a, ra), (b, rb)) = (half(&pair[0]), half(&pair[1]));
+            assert!(b - a > ra + rb, "hai icon đè nhau quanh icon {i}");
+        }
+        assert!(cluster.x > pill.x + pill.w, "cụm app chạm vào pill: {cluster:?}");
+        assert!(cluster.w > rest.w);
+    }
+}
+
+#[test]
+fn previews_open_below_the_dock_and_keep_the_pointer() {
+    let ink = Ink::new().unwrap();
+    let app = app(&ink);
+    let id = app.apps.iter().find(|a| a.windows.len() > 1).unwrap().id.clone();
+    let place = Place::Card(Card::Windows(id));
+    let f = frames::pop(&Cx::new(&app, 0, &ink), &place, W, cluster(&app, &ink, &Card::Windows("a".into()))).unwrap();
+    assert_eq!((f.enter, f.leave), (Some(Action::PreviewEnter), Some(Action::PreviewLeave)));
+    assert!(f.rect.w > 440.0, "hai cửa sổ xếp cạnh nhau: {:?}", f.rect);
+    assert_eq!(f.rect.y, 64.0);
+}
+
+/// Thanh ở dưới là hình lật qua giữa màn hình: cùng cỡ, cùng chỗ theo chiều ngang, mọi thứ mở lên trên.
+#[test]
+fn a_bar_at_the_bottom_mirrors_the_one_on_top() {
+    use pilune_core::config::Edge;
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let all = |app: &App| {
+        let cx = Cx::new(app, 0, &ink);
+        let (bar, places) = frames::bar(&cx, W);
+        let mut out: Vec<(Key, RectF)> = bar.iter().chain(&frames::pill(&cx, W)).map(|f| (f.id, f.rect)).collect();
+        for card in [Card::Machine(Tab::Cpu), Card::Windows("vscode".into())] {
+            let anchor = places.iter().find(|p| p.0 == frames::home(&card)).unwrap().1;
+            let f = frames::pop(&cx, &Place::Card(card), W, anchor).unwrap();
+            out.push((f.id, f.rect));
+        }
+        out
+    };
+    for open in [None, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true })] {
+        app.open = open;
+        app.config.thanh.vi_tri = Edge::Tren;
+        let top = all(&app);
+        app.config.thanh.vi_tri = Edge::Duoi;
+        let bottom = all(&app);
+        assert_eq!(top.len(), bottom.len());
+        for ((id, t), (_, b)) in top.iter().zip(&bottom) {
+            assert_eq!((t.x, t.w, t.h), (b.x, b.w, b.h), "{id:?}");
+            assert!((t.y + t.h + b.y - 1080.0).abs() < 0.01, "{id:?}: {t:?} và {b:?}");
+        }
+    }
+    // Dáng Notch dính mép trên, nên thanh ở dưới thì vẫn là dáng Nổi.
+    app.config.pill.dang = Shape::Notch;
+    app.open = None;
+    assert_eq!(frames::pill(&Cx::new(&app, 0, &ink), W).len(), 1);
+}
+
+#[test]
+fn clusters_follow_the_order_in_the_config() {
+    use pilune::view::Cluster;
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    app.config.thanh.trai = ["tien_do", "ung_dung", "may_tinh"].map(String::from).into();
+    app.config.thanh.phai = ["han_muc", "viec", "khong-con-plugin-nay"].map(String::from).into();
+    let ids = |app: &App| frames::bar(&Cx::new(app, 0, &ink), W).1.into_iter().map(|p| p.0.id()).collect::<Vec<_>>();
+    assert_eq!(ids(&app), ["tien_do", "ung_dung", "may_tinh", "han_muc", "viec", "trang_thai"]);
+    // Cụm app ở bên trái vẫn phóng to quanh chuột và không chạm vào pill.
+    let still = frames::bar(&Cx::new(&app, 0, &ink), W).1;
+    let apps = still.iter().find(|p| p.0 == Cluster::Apps).unwrap().1;
+    for x in [apps.x + 10.0, apps.x + apps.w * 0.5, apps.x + apps.w - 10.0] {
+        app.dock = Some(pilune_core::dock::Dock { monitor: 0, x: Some(x as i32) });
+        let now = frames::bar(&Cx::new(&app, 0, &ink), W).1;
+        let at = now.iter().find(|p| p.0 == Cluster::Apps).unwrap().1;
+        assert!(at.x <= apps.x + 0.01 && at.x + at.w >= apps.x + apps.w - 0.01, "{at:?}");
+        assert!(at.w > apps.w + 5.0);
+    }
+}

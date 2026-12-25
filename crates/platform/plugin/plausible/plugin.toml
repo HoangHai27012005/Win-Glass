@@ -1,0 +1,109 @@
+ten = "Plausible"
+mo_ta = "Người vào trang web trong 7 ngày"
+nhom = "Trên mạng"
+icon = "i-plausible"
+nhip = 900
+huong_dan = "https://plausible.io/docs/stats-api"
+
+[[o]]
+khoa = "khoa"
+ten = "Stats API key"
+bi_mat = true
+
+[[o]]
+khoa = "trang"
+ten = "Trang web"
+goi_y = "example.com"
+
+[[o]]
+khoa = "may"
+ten = "Máy chủ, đổi nếu bạn tự dựng Plausible"
+goi_y = "plausible.io"
+mac_dinh = "plausible.io"
+la_ten_mien = true
+
+[[hoi]]
+ten = "tong"
+url = "https://{o.may}/api/v2/query"
+cach = "POST"
+dau = { Authorization = "Bearer {o.khoa}", Content-Type = "application/json" }
+than = '{"site_id":"{o.trang}","metrics":["visitors","pageviews","bounce_rate","visit_duration"],"date_range":"7d"}'
+
+[[hoi]]
+ten = "ngay"
+url = "https://{o.may}/api/v2/query"
+cach = "POST"
+dau = { Authorization = "Bearer {o.khoa}", Content-Type = "application/json" }
+than = '{"site_id":"{o.trang}","metrics":["visitors"],"date_range":"7d","dimensions":["time:day"]}'
+
+[[hoi]]
+ten = "nguon"
+url = "https://{o.may}/api/v2/query"
+cach = "POST"
+dau = { Authorization = "Bearer {o.khoa}", Content-Type = "application/json" }
+than = '{"site_id":"{o.trang}","metrics":["visitors"],"date_range":"7d","dimensions":["visit:source"],"pagination":{"limit":5}}'
+cho_loi = true
+
+[[hoi]]
+ten = "doc"
+url = "https://{o.may}/api/v2/query"
+cach = "POST"
+dau = { Authorization = "Bearer {o.khoa}", Content-Type = "application/json" }
+than = '{"site_id":"{o.trang}","metrics":["visitors"],"date_range":"7d","dimensions":["event:page"],"pagination":{"limit":5}}'
+cho_loi = true
+
+[thanh]
+manh = [
+  { so = "{tong.results[0].metrics[0]|gon}" },
+  { mo = "người" },
+  { cot = "ngay.results.metrics|phang" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-plausible"
+gia_tri = "{tong.results[0].metrics[0]|so}"
+don_vi = "người vào"
+ghi_chu = "{o.trang} · 7 ngày qua"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{tong.results[0].metrics[1]|gon}", nhan = "Lượt xem" },
+  { gia_tri = "{tong.results[0].metrics[2]|so}%", nhan = "Thoát ngay" },
+  { gia_tri = "{tong.results[0].metrics[3]|giay}", nhan = "Ở lại" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "ngay.results.metrics|phang"
+cot = true
+nhan = ["{ngay.results[0].dimensions[0]|ngay}", "{ngay.results[-1].dimensions[0]|ngay}"]
+
+[[the]]
+loai = "ten_phan"
+ten = "Đến từ đâu"
+neu = "{nguon.results[0].metrics[0]}"
+
+[[the]]
+loai = "dong"
+lap = "nguon.results"
+tieu_de = "{dimensions[0]|doi:Direct / None=Vào thẳng}"
+gia_tri = "{metrics[0]|so}"
+thanh_duoi = "{metrics[0]|phan:nguon.results.metrics}"
+
+[[the]]
+loai = "ten_phan"
+ten = "Đọc trang nào"
+neu = "{doc.results[0].metrics[0]}"
+
+[[the]]
+loai = "dong"
+lap = "doc.results"
+tieu_de = "{dimensions[0]|cat:40}"
+gia_tri = "{metrics[0]|so}"
+thanh_duoi = "{metrics[0]|phan:doc.results.metrics}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Plausible", url = "https://{o.may}/{o.trang}", chinh = true }]

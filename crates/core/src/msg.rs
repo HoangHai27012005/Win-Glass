@@ -1,0 +1,504 @@
+//! Ba loại tin: nguồn báo [`Event`], người dùng tạo [`Action`], logic trả về [`Effect`].
+
+use std::sync::Arc;
+
+use crate::color::Theme;
+use crate::config::{Config, Edit};
+use crate::control::Awake;
+use crate::data::*;
+use crate::lyrics::{Lyrics, TrackKey};
+use crate::settings;
+use crate::start;
+use crate::widget::{self, WidgetId};
+
+/// Hàm gửi sự kiện về luồng giao diện. Gọi được từ mọi luồng.
+pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// Mốc hẹn bằng [`Effect::Wake`] đã tới.
+    Wake,
+    /// Gửi khi phút đổi.
+    Clock(Clock),
+    Config(Box<Config>),
+    /// File cấu hình sai. Giữ cấu hình đang dùng và báo trên pill.
+    ConfigError(String),
+    Saved(Box<Saved>),
+    Monitors(Vec<MonitorInfo>),
+    Theme(MonitorId, Theme),
+    /// Windows tắt hiệu ứng động.
+    ReducedMotion(bool),
+    /// Khoá máy hoặc tắt màn hình.
+    Away(bool),
+    Fullscreen(MonitorId, bool),
+    /// Danh sách đầy đủ, theo thứ tự mở. Đã gộp cửa sổ theo app.
+    Apps(Vec<AppEntry>),
+    Net(Net),
+    Volume(Volume),
+    Battery(Option<Battery>),
+    Privacy(Privacy),
+    /// Mã ngôn ngữ đang gõ. `None` khi Windows chỉ có một bàn phím.
+    Keyboard(Option<String>),
+    Tray(Vec<TrayIcon>),
+    Media(Option<Media>),
+    /// `None` khi không có nguồn nào.
+    Agents(Option<Vec<Agent>>),
+    /// Kết quả của một công cụ. Thay mọi [`Quota`] cùng `tool`.
+    Quota(Tool, Vec<Quota>),
+    Sample(Sample),
+    Detail(Detail),
+    Cleaned(Cleaned),
+    /// Thông báo mới tới.
+    Notice(Notice),
+    /// Thông báo đang nằm trong trung tâm thông báo của Windows, mới nhất đứng trước.
+    Notices(Vec<Notice>),
+    /// Không ẩn được taskbar, kèm lý do để hiện.
+    TaskbarBusy(String),
+    Autostart(bool),
+    /// Mọi app trên máy, xếp theo tên. Gửi lại khi có app cài thêm hoặc gỡ đi.
+    Installed(Vec<Installed>),
+    /// Icon đã hỏi bằng [`Effect::LoadIcons`]. App không có icon thì không có trong danh sách.
+    Icons(Vec<(String, Pic)>),
+    Repos(Vec<Repo>),
+    Recent(Vec<FileHit>),
+    /// Trả lời [`Effect::FindFiles`] cùng số.
+    Files(u32, Vec<FileHit>),
+
+    Radios(Radios),
+    Wifi(Option<Wifi>),
+    Bluetooth(Vec<BtDevice>),
+    Sound(Option<Sound>),
+    Displays(Option<Displays>),
+    Power(Power),
+
+    /// `None` khi không có repo nào hoặc máy không có `git`.
+    Project(Option<Project>),
+    /// `None` khi máy không có `gh`.
+    GitHub(Option<GitHub>),
+    Ports(Vec<Port>),
+    /// `None` khi Docker không chạy.
+    Containers(Option<Vec<Container>>),
+    /// Theo thứ tự trong file cấu hình.
+    Sites(Vec<Site>),
+    /// Mới nhất trước.
+    Clips(Vec<Clip>),
+    Walls(Walls),
+    Tokens(Option<Tokens>),
+    /// Các công cụ đã cài. Trống khi đang lấy trạng thái agent từ T3 Code.
+    Hooks(Vec<Hooked>),
+    /// Không đụng tới chuột và bàn phím quá 2 phút.
+    Idle(bool),
+    /// Báo một câu ngắn trên pill, ví dụ khi không dừng được container.
+    Say(String),
+    /// Kết quả của [`Effect::CopyText`], kèm chính mã đã chép.
+    Copied(String, bool),
+    Widget(widget::Data),
+    /// Mọi plugin tìm thấy, kể cả cái đang tắt.
+    Plugins(Vec<widget::Plugin>),
+    /// Danh sách file đang nằm trên Kệ file.
+    Shelf(Vec<ShelfItem>),
+    /// Kết quả tìm lời bài hát cho một bài.
+    Lyrics(TrackKey, Option<Lyrics>),
+    /// Tai nghe hoặc loa Bluetooth vừa kết nối.
+    Headset(Headset),
+}
+
+/// Nơi đang mở. Mỗi lúc chỉ mở một nơi, trên một màn hình.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Bảng chính, pill giãn ra.
+    Panel(Page),
+    /// Start, pill giãn ra. Trang đang hiện nằm ở `App::start`.
+    Start,
+    /// Thẻ chảy ra từ cụm.
+    Card(Card),
+    Menu(Menu),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Agents,
+    Quota,
+    Timer,
+    Focus,
+    Todos,
+    Notices,
+    Project,
+    Ports,
+    Sites,
+    Clips,
+    Code,
+    /// Chọn công cụ báo trạng thái agent, cho máy không dùng T3 Code.
+    Hooks,
+    /// File đã thả vào pill.
+    Shelf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Card {
+    Machine(Tab),
+    Quota,
+    Tray,
+    /// Danh sách cửa sổ của một app, theo `AppEntry::id`.
+    Windows(String),
+    /// Control Center.
+    Control(ControlPage),
+    Project,
+    GitHub,
+    Walls(WallTab),
+    Widget(WidgetId),
+}
+
+/// Những nguồn chỉ đọc khi có nơi đang hiện chúng.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// Dự án đang làm. `changes` là cần cả danh sách file.
+    pub project: bool,
+    pub changes: bool,
+    pub github: bool,
+    pub ports: bool,
+    pub containers: bool,
+    pub tokens: bool,
+    pub walls: Option<WallTab>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlPage {
+    Main,
+    Wifi,
+    Bluetooth,
+    Sound,
+    Display,
+    /// Chọn cách giữ máy thức.
+    Awake,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Cpu,
+    Gpu,
+    Ram,
+    /// Chọn vùng dọn, vào từ ô RAM.
+    Clean,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Menu {
+    App(String),
+    Pill,
+    /// Bấm phải nút Windows.
+    Windows,
+    /// Bấm phải một app trong Start. Chỉ dùng để dựng hình khi `Start::menu` có giá trị, không nằm trong `App::open`.
+    StartApp(String),
+}
+
+/// Phím Pilune giành từ Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hot {
+    /// Nhấn rồi thả phím Win, không kèm phím nào khác.
+    Win,
+    /// `Win` + số, đếm từ 0.
+    Number(usize),
+    /// Alt+Tab, hoặc Alt+Shift+Tab khi `back`. Lần đầu thì mở, những lần sau thì đi tiếp.
+    Switch { back: bool },
+    // Các phím dưới đây chỉ gửi khi đang giữ Alt để chọn cửa sổ.
+    /// Phím 1 tới 9, đếm từ 0.
+    Jump(usize),
+    Type(char),
+    Erase,
+    /// `Del`: đóng cửa sổ đang chọn.
+    Close,
+    Cancel,
+    /// Thả Alt.
+    Commit,
+}
+
+/// Phím đi lại trong Start. Chữ thì đi vào ô tìm, không qua đây.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nav {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter { ctrl: bool, shift: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verb {
+    Admin,
+    /// Mở thư mục chứa app.
+    Location,
+    /// Mở trang gỡ cài đặt của Windows.
+    Uninstall,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepoIn {
+    /// T3 Code khi đang bật, không thì VS Code.
+    Default,
+    Code,
+    Terminal,
+}
+
+/// Việc của hệ thống, không có trạng thái để hiện.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sys {
+    Lock,
+    Sleep,
+    Restart,
+    ShutDown,
+    Screenshot,
+    /// Kho tạm của Windows, như `Win+V`.
+    Clipboard,
+    Settings,
+    SettingsWifi,
+    SettingsBluetooth,
+    SettingsQuiet,
+    SettingsNight,
+    SettingsSound,
+    Terminal,
+    TerminalAdmin,
+    TaskManager,
+    Explorer,
+    Disks,
+    Devices,
+}
+
+/// Một thay đổi trong Control Center.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Set {
+    Wifi(bool),
+    Bluetooth(bool),
+    /// Tắt mọi sóng rồi nhớ lại, để bật lại đúng những sóng đó.
+    Airplane(bool),
+    /// Nối mạng Windows đã lưu mật khẩu.
+    WifiJoin(String),
+    WifiLeave,
+    BtConnect(String, bool),
+    Brightness(MonitorId, u8),
+    Layout(Layout),
+    /// Đổi tần số quét tạm thời, chưa ghi vào Windows: hình có thể mất nếu dây không đủ băng thông.
+    Rate(MonitorId, u32),
+    /// Vẫn thấy hình: ghi tần số đang dùng vào Windows.
+    KeepRate(MonitorId),
+    Dark(bool),
+    /// Âm lượng chung.
+    Volume(u8),
+    Mute(bool),
+    Output(String),
+    AppVolume(u64, u8),
+    MicVolume(u8),
+    MicMute(bool),
+    Mode(PowerMode),
+    Quiet(bool),
+    Night(bool),
+}
+
+/// Việc người dùng làm trên giao diện. Màn hình nằm trong [`Msg::Do`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    PillEnter,
+    PillLeave,
+    PillClick,
+    Open(Place),
+    /// Mở nếu đang đóng, đóng nếu đang mở đúng nơi đó. Dùng cho các cụm.
+    Toggle(Place),
+    /// `Esc`: từ trang con thì quay lại trang trước, từ trang gốc thì đóng.
+    Back,
+    /// Bấm ra ngoài hoặc cửa sổ mất quyền gõ.
+    Dismiss,
+
+    AppClick(String),
+    /// Bấm giữa, hoặc "Cửa sổ mới".
+    AppNew(String),
+    AppPin(String, bool),
+    AppClose(String),
+    WindowClick(WindowId),
+    WindowClose(WindowId),
+    /// Chuột đi trên hàng app, theo chiều ngang của màn hình. `None` khi rời đi.
+    Dock(Option<i32>),
+    AppEnter(String),
+    AppLeave,
+    PreviewEnter,
+    PreviewLeave,
+    /// Nút Windows trên thanh.
+    StartButton,
+    Hot(Hot),
+
+    /// Ô tìm vừa đổi.
+    StartType(String),
+    StartNav(Nav),
+    StartGo(start::View),
+    StartLetter(char),
+    /// Rê chuột vào một dòng kết quả hoặc một ô, `None` là rời đi.
+    StartPick(Option<usize>),
+    /// Bấm vào dòng kết quả.
+    StartRun(usize),
+    /// Mở hoặc đóng menu bấm phải của một app.
+    StartMenu(Option<String>),
+    StartPin(String, bool),
+    /// Kéo app ghim từ ô này sang ô kia.
+    StartMove(usize, usize),
+    AppOpen(String),
+    AppVerb(String, Verb),
+    RepoOpen(String, RepoIn),
+    FileOpen(String),
+
+    /// Bấm vào thẻ cửa sổ trong Alt+Tab.
+    SwitchClick(WindowId),
+
+    /// Mở cổng này trên trình duyệt.
+    PortOpen(u16),
+    /// Tắt tiến trình đang giữ cổng. Phải nhận hai lần trong 3 giây.
+    PortKill(u16),
+    ContainerRun(String, bool),
+    /// Mở địa chỉ web: PR, trang GitHub, server.
+    Url(String),
+    /// Chép một đoạn chữ, rồi báo "Đã chép" trên pill.
+    Copy(String),
+    ClipCopy(u32),
+    ClipDrop(u32),
+    ClipClear,
+    WallSet(String),
+    WallRandom,
+    WallUndo,
+    Hook(Tool, bool),
+    Widget(widget::Do),
+    Settings(settings::Do),
+
+    /// Đang kéo file qua pill (`true`) hoặc rời đi (`false`).
+    ShelfDrag(bool),
+    /// Vừa thả danh sách đường dẫn file lên pill.
+    ShelfDrop(Vec<String>),
+    ShelfOpen(String),
+    ShelfReveal(String),
+    ShelfRemove(String),
+    ShelfClear,
+
+    Set(Set),
+    Awake(Awake),
+    /// Khởi động lại và tắt máy phải nhận hai lần trong 3 giây.
+    Sys(Sys),
+    CopyIp,
+
+    /// Bấm vào cụm trạng thái, ngoài mũi tên và icon ghim.
+    StatusClick,
+    /// Số nấc cuộn, dương là lên.
+    Scroll(i32),
+
+    TrayClick(TrayId, TrayClick, Rect),
+    /// Thả icon: `pinned` là thả lên thanh, `before` là icon đứng ngay sau chỗ thả.
+    TrayDrop { id: TrayId, pinned: bool, before: Option<TrayId> },
+
+    Media(MediaKey),
+    AgentClick(String),
+    NoticeClick(u32),
+    StartTimer(TimerKind, u32),
+    StopTimer,
+    TodoAdd(String),
+    TodoToggle(u32),
+    TodoRemove(u32),
+
+    ZoneToggle(Zone),
+    AutoClean(bool),
+    Clean,
+
+    OpenConfig,
+    OpenLicenses,
+    ShowTaskbar,
+    Autostart(bool),
+    Quit,
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    Event(Event),
+    Do(MonitorId, Action),
+}
+
+/// Vì sao hỏi hạn mức. Nguồn tự quyết có hỏi thật hay không theo giãn cách ở mục 7.1 của bản thiết kế.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    CardOpened,
+    AgentFinished,
+    ResetPassed,
+    Idle,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    /// Hẹn gửi lại [`Event::Wake`] vào mốc này. Thay cho lần hẹn trước, `None` là huỷ.
+    Wake(Option<Ms>),
+    Activate(WindowId),
+    Minimize(WindowId),
+    CloseWindow(WindowId),
+    /// Mở app theo `AppEntry::id`. Đang chạy rồi thì mở thêm cửa sổ.
+    Launch(String),
+    /// Start của Windows, dùng khi `phim_win` tắt.
+    OpenStart,
+    /// Đọc lại dự án và file gần đây.
+    LoadStart,
+    /// Nạp icon của các app này, trả về bằng [`Event::Icons`].
+    LoadIcons(Vec<String>),
+    /// Tìm file, trả về bằng [`Event::Files`] cùng số. Lần tìm mới thay cho lần cũ.
+    FindFiles(u32, String),
+    AppVerb(String, Verb),
+    OpenRepo(String, RepoIn),
+    OpenFile(String),
+    /// Mở địa chỉ web bằng trình duyệt mặc định.
+    OpenUrl(String),
+    /// Đổi những gì cần đọc cho nơi đang mở.
+    Look(Look),
+    /// Tắt tiến trình đang giữ cổng, chỉ khi nó vẫn đúng là tiến trình này.
+    KillPort(u16, u32),
+    ContainerRun(String, bool),
+    ClipCopy(u32),
+    ClipDrop(u32),
+    ClipClear,
+    /// Đặt hình nền cho một màn hình.
+    WallSet(MonitorId, String),
+    WallRandom(MonitorId, WallTab),
+    WallUndo(MonitorId),
+    Hook(Tool, bool),
+    /// Đọc trang này của Control Center, `None` là thôi.
+    WatchControl(Option<ControlPage>),
+    Set(Set),
+    /// Tiện ích đang nằm trên thanh, và tiện ích đang mở thẻ. Chỉ những cái này được đọc số liệu.
+    Widgets(Vec<WidgetId>, Option<WidgetId>),
+    Widget(widget::Ask),
+    Settings(settings::Ask),
+    ShelfAdd(Vec<String>),
+    ShelfRemove(String),
+    ShelfClear,
+    ShelfRefresh,
+    /// Mở thư mục chứa file và chọn sẵn file đó.
+    RevealFile(String),
+    FetchLyrics(TrackKey),
+    /// Giữ máy và màn hình không tự ngủ.
+    KeepAwake(bool),
+    Sys(Sys),
+    SetVolume(u8),
+    TrayClick(TrayId, TrayClick, Rect),
+    Media(MediaKey),
+    /// Chép mã đăng nhập: không vào lịch sử clipboard. Trả lời bằng [`Event::Copied`].
+    CopyText(String),
+    /// Chép như bình thường, ví dụ kết quả phép tính.
+    Copy(String),
+    OpenAgent(String),
+    /// Mở app gửi thông báo rồi bỏ thông báo đó khỏi Windows.
+    OpenNotice(u32),
+    RefreshQuota(Why),
+    /// Bắt đầu đọc chi tiết cho ô này, `None` là thôi.
+    WatchDetail(Option<Tab>),
+    Clean(Vec<Zone>),
+    /// Kêu một tiếng lúc hết giờ hẹn.
+    Chime,
+    Save(Box<Saved>),
+    EditConfig(Edit),
+    OpenConfig,
+    OpenLicenses,
+    ShowTaskbar,
+    SetAutostart(bool),
+    Quit,
+}

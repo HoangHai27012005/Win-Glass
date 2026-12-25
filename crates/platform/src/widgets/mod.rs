@@ -1,0 +1,169 @@
+//! Nguồn số liệu của các tiện ích. Chỉ nguồn có tiện ích đang nằm trên thanh hoặc đang mở thẻ mới chạy, còn lại
+//! không tốn RAM hay CPU.
+
+mod about;
+mod battery;
+mod bin;
+mod disks;
+mod ping;
+mod traffic;
+
+use std::path::PathBuf;
+
+use pilune_core::config::Config;
+use pilune_core::msg::Emit;
+use pilune_core::widget::machine::Ask as MachineAsk;
+use pilune_core::widget::{Ask, WidgetId};
+
+use crate::worker::Worker;
+
+mod calendar;
+mod money;
+mod news;
+mod weather;
+
+/// Thứ mọi nguồn đều cần.
+pub struct Ctx {
+    pub worker: Worker,
+    pub emit: Emit,
+    /// `%LOCALAPPDATA%\Pilune`, để giữ dữ liệu tải về.
+    pub local: PathBuf,
+    pub config: Config,
+}
+
+/// Một nguồn đang chạy. Bỏ đi là nguồn dừng hẳn và trả hết bộ nhớ.
+pub trait Source {
+    /// Thẻ của một trong các tiện ích dùng nguồn này vừa mở hoặc đóng.
+    fn open(&mut self, _on: bool) {}
+    /// Người dùng vừa đổi cấu hình.
+    fn config(&mut self, _config: &Config) {}
+    /// Người dùng vừa cất một khoá bí mật của `_owner`.
+    fn secret(&mut self, _owner: &str) {}
+}
+
+struct Kind {
+    /// Các tiện ích dùng chung nguồn này.
+    ids: &'static [&'static str],
+    start: fn(&Ctx) -> Box<dyn Source>,
+}
+
+static KINDS: &[Kind] = &[
+    Kind { ids: &["mang"], start: traffic::start },
+    Kind { ids: &["ping"], start: ping::start },
+    Kind { ids: &["o_dia"], start: disks::start },
+    Kind { ids: &["thung_rac"], start: bin::start },
+    Kind { ids: &["pin"], start: battery::start_battery },
+    Kind { ids: &["pin_thiet_bi"], start: battery::start_bt_batteries },
+    Kind { ids: &["may_chay"], start: about::start },
+    Kind { ids: &["lich"], start: calendar::start_calendar },
+    Kind { ids: &["gio_the_gioi"], start: calendar::start_zones },
+    Kind { ids: &["nghi"], start: calendar::start_breaks },
+    Kind {
+        ids: &["thoi_tiet", "khong_khi", "mat_troi"],
+        start: |ctx| Box::new(weather::Weather::start(ctx)),
+    },
+    Kind {
+        ids: &["tien_te"],
+        start: |ctx| Box::new(money::Money::start(ctx)),
+    },
+    Kind {
+        ids: &["tin_tuc"],
+        start: |ctx| Box::new(news::News::start(ctx)),
+    },
+];
+
+pub struct Widgets {
+    ctx: Ctx,
+    /// Cùng thứ tự với [`KINDS`].
+    running: Vec<Option<(Box<dyn Source>, bool)>>,
+}
+
+impl Widgets {
+    pub fn new(ctx: Ctx) -> Self {
+        Self { ctx, running: KINDS.iter().map(|_| None).collect() }
+    }
+
+    /// `on` là các tiện ích trên thanh, `open` là tiện ích đang mở thẻ.
+    pub fn want(&mut self, on: &[WidgetId], open: Option<WidgetId>) {
+        for (kind, slot) in KINDS.iter().zip(&mut self.running) {
+            let opened = open.is_some_and(|id| kind.ids.contains(&id));
+            if !opened && !on.iter().any(|id| kind.ids.contains(id)) {
+                *slot = None;
+                continue;
+            }
+            let (source, was) = slot.get_or_insert_with(|| ((kind.start)(&self.ctx), false));
+            if *was != opened {
+                *was = opened;
+                source.open(opened);
+            }
+        }
+    }
+
+    pub fn config(&mut self, config: &Config) {
+        self.ctx.config = config.clone();
+        for (source, _) in self.running.iter_mut().flatten() {
+            source.config(config);
+        }
+    }
+
+    pub fn secret(&mut self, owner: &str) {
+        for (source, _) in self.running.iter_mut().flatten() {
+            source.secret(owner);
+        }
+    }
+
+    pub fn ask(&mut self, what: Ask) {
+        match what {
+            Ask::Machine(a) => match a {
+                MachineAsk::PublicIp => traffic::lookup_public_ip(&self.ctx.worker, self.ctx.emit.clone()),
+                MachineAsk::OpenBin => bin::open(),
+                MachineAsk::EmptyBin => bin::empty(&self.ctx.worker, self.ctx.emit.clone()),
+                MachineAsk::ShowDesktop => about::show_desktop(),
+                MachineAsk::TouchKeyboard => about::touch_keyboard(),
+                MachineAsk::OpenDownloads => about::open_downloads(),
+                MachineAsk::Run(line) => about::run(line),
+            },
+            Ask::Online(a) => match a {
+                pilune_core::widget::online::Ask::SearchCity(query) => {
+                    weather::search_city(&self.ctx.emit, query);
+                }
+            },
+            Ask::Time(a) => match a {},
+            // Cần một lớp phủ của giao diện nên `app` tự làm.
+            Ask::PickColor => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    #[test]
+    fn want_starts_and_stops_sources_by_bar_and_open_card() {
+        let worker = Worker::start();
+        let (tx, rx) = mpsc::channel();
+        let mut widgets = Widgets::new(Ctx {
+            worker,
+            emit: Arc::new(move |ev| {
+                let _ = tx.send(ev);
+            }),
+            local: PathBuf::new(),
+            config: Config::default(),
+        });
+        assert!(widgets.running.iter().all(Option::is_none));
+
+        widgets.want(&["may_chay"], None);
+        assert_eq!(widgets.running.iter().filter(|s| s.is_some()).count(), 1);
+        let ev = rx.recv_timeout(Duration::from_secs(2)).expect("nguồn may_chay phải gửi số liệu");
+        assert!(matches!(ev, pilune_core::msg::Event::Widget(pilune_core::widget::Data::Machine(pilune_core::widget::machine::Data::About(_)))));
+
+        widgets.want(&[], Some("o_dia"));
+        assert_eq!(widgets.running.iter().filter(|s| s.is_some()).count(), 1);
+
+        widgets.want(&[], None);
+        assert!(widgets.running.iter().all(Option::is_none));
+    }
+}

@@ -1,0 +1,71 @@
+//! Khoá API và địa chỉ lịch riêng, cất trong Credential Manager của Windows. Chỉ tài khoản Windows này đọc được, và
+//! không bao giờ nằm trong file cấu hình hay log.
+
+use windows::Win32::Foundation::ERROR_NOT_FOUND;
+use windows::Win32::Security::Credentials::{
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
+};
+use windows::core::{HSTRING, PWSTR};
+
+fn target(owner: &str, key: &str) -> HSTRING {
+    format!("Pilune/{owner}/{key}").into()
+}
+
+/// Cất `value`. Trống là xoá.
+pub fn set(owner: &str, key: &str, value: &str) -> windows::core::Result<()> {
+    let name = target(owner, key);
+    if value.is_empty() {
+        // SAFETY: `name` kết thúc bằng NUL và sống qua lời gọi.
+        return match unsafe { CredDeleteW(&name, CRED_TYPE_GENERIC, None) } {
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
+            other => other,
+        };
+    }
+    let mut blob = value.as_bytes().to_vec();
+    let cred = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: PWSTR(name.as_ptr().cast_mut()),
+        CredentialBlobSize: blob.len() as u32,
+        CredentialBlob: blob.as_mut_ptr(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        ..Default::default()
+    };
+    // SAFETY: Mọi con trỏ trong `cred` còn sống tới khi hàm trả về, Windows chỉ đọc.
+    unsafe { CredWriteW(&cred, 0) }
+}
+
+pub fn get(owner: &str, key: &str) -> Option<String> {
+    let name = target(owner, key);
+    let mut found = std::ptr::null_mut();
+    // SAFETY: Windows cấp vùng nhớ cho `found`, chép ra xong thì trả bằng CredFree.
+    unsafe {
+        CredReadW(&name, CRED_TYPE_GENERIC, None, &mut found).ok()?;
+        let cred = &*found;
+        let bytes = if cred.CredentialBlob.is_null() {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
+        };
+        let value = String::from_utf8(bytes.to_vec()).ok();
+        CredFree(found.cast());
+        value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_replaces_and_removes() {
+        let owner = format!("kiem-thu-{}", std::process::id());
+        assert_eq!(get(&owner, "khoa"), None);
+        set(&owner, "khoa", "một").unwrap();
+        assert_eq!(get(&owner, "khoa").as_deref(), Some("một"));
+        set(&owner, "khoa", "hai").unwrap();
+        assert_eq!(get(&owner, "khoa").as_deref(), Some("hai"));
+        set(&owner, "khoa", "").unwrap();
+        assert_eq!(get(&owner, "khoa"), None);
+        set(&owner, "khoa", "").unwrap();
+    }
+}

@@ -1,0 +1,54 @@
+ten = "DataFast"
+mo_ta = "Người vào trang web và doanh thu"
+nhom = "Trên mạng"
+icon = "i-datafast"
+nhip = 900
+huong_dan = "https://datafa.st/docs/api/authentication"
+
+[[o]]
+khoa = "khoa"
+ten = "API key của trang web"
+goi_y = "df_…"
+bi_mat = true
+
+[[hoi]]
+ten = "ngay"
+url = "https://datafa.st/api/v1/analytics/timeseries?fields=visitors,pageviews,revenue&interval=day&startAt={nay|lui:6|iso:ngay}&endAt={nay|iso:ngay}"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[[hoi]]
+ten = "tong"
+url = "https://datafa.st/api/v1/analytics/overview?startAt={nay|lui:6|iso:ngay}&endAt={nay|iso:ngay}"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[thanh]
+manh = [
+  { so = "{tong.data[0].visitors|gon}" },
+  { mo = "người" },
+  { cot = "ngay.data.visitors" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-datafast"
+gia_tri = "{tong.data[0].visitors|so}"
+don_vi = "người vào"
+ghi_chu = "7 ngày qua"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{tong.data[0].pageviews|gon}", nhan = "Lượt xem" },
+  { gia_tri = "{tong.data[0].bounce_rate|so:0}%", nhan = "Thoát ngay" },
+  { gia_tri = "{tong.data[0].revenue|tien:=tong.data[0].currency}", nhan = "Doanh thu" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "ngay.data.visitors"
+cot = true
+nhan = ["{nay|lui:6|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở DataFast", url = "https://datafa.st/dashboard", chinh = true }]

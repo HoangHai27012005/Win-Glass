@@ -1,0 +1,80 @@
+ten = "Dodo Payments"
+mo_ta = "Thanh toán thành công và doanh thu"
+nhom = "Bán hàng"
+icon = "i-dodo"
+nhip = 600
+huong_dan = "https://docs.dodopayments.com/api-reference/introduction"
+
+[[o]]
+khoa = "khoa"
+ten = "API key"
+bi_mat = true
+
+[[o]]
+khoa = "tien"
+ten = "Loại tiền muốn cộng"
+goi_y = "USD"
+mac_dinh = "USD"
+
+[[hoi]]
+ten = "gd"
+url = "https://live.dodopayments.com/payments?status=succeeded&page_size=100&currency={o.tien}&created_at_gte={nay|lui:31|iso}"
+dau = { Authorization = "Bearer {o.khoa}" }
+mang = "items"
+con = "{trang.items[99].payment_id}"
+them = "&page_number={trang_so|tru:1}"
+
+[thanh]
+manh = [
+  { so = "{gd.items|theo_ngay:created_at:total_amount:1|cong|xu:=o.tien}" },
+  { mo = "{gd.items|theo_ngay:created_at::1|cong|so} đơn" },
+  { duong = "gd.items|theo_ngay:created_at:total_amount:14", mau = "nhan" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-dodo"
+gia_tri = "{gd.items|theo_ngay:created_at:total_amount:1|cong|xu:=o.tien}"
+don_vi = "hôm nay"
+ghi_chu = "{gd.items|theo_ngay:created_at::1|cong|so} đơn"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{gd.items|theo_ngay:created_at:total_amount:7|cong|xu:=o.tien}", nhan = "7 ngày", ghi_chu = "{gd.items|theo_ngay:created_at::7|cong|so} đơn" },
+  { gia_tri = "{gd.items|theo_ngay:created_at:total_amount:30|cong|xu:=o.tien}", nhan = "30 ngày", ghi_chu = "{gd.items|theo_ngay:created_at::30|cong|so} đơn" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "gd.items|theo_ngay:created_at:total_amount:30"
+cot = true
+nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "30 ngày qua"
+
+[[the]]
+loai = "dong"
+muc = [
+  { tieu_de = "Doanh thu", gia_tri = "{gd.items|theo_ngay:created_at:total_amount:30|cong|xu:=o.tien}" },
+  { tieu_de = "Số đơn", gia_tri = "{gd.items|theo_ngay:created_at::30|cong|so}" },
+]
+
+[[the]]
+loai = "ten_phan"
+ten = "Mới nhất"
+neu = "{gd.items|dem|doi:0=,*=1}"
+
+[[the]]
+loai = "dong"
+lap = "gd.items"
+toi_da = 4
+tieu_de = "{customer.name|hoac:Khách|cat:40}"
+phu = "{created_at|luc}"
+gia_tri = "{total_amount|xu:=o.tien}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Dodo Payments", url = "https://app.dodopayments.com", chinh = true }]

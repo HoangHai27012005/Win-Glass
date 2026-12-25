@@ -1,0 +1,76 @@
+ten = "Gumroad"
+mo_ta = "Lượt bán và doanh thu"
+nhom = "Bán hàng"
+icon = "i-gumroad"
+nhip = 600
+huong_dan = "https://app.gumroad.com/settings/advanced"
+
+[[o]]
+khoa = "khoa"
+ten = "Access token có quyền view_sales"
+bi_mat = true
+
+[[hoi]]
+ten = "ban"
+url = "https://api.gumroad.com/v2/sales?after={nay|lui:31|iso:ngay}"
+dau = { Authorization = "Bearer {o.khoa}" }
+mang = "sales"
+con = "{trang.next_page_key}"
+them = "&page_key={trang.next_page_key}"
+
+[thanh]
+manh = [
+  { so = "{ban.sales|loc:refunded!=true|theo_ngay:created_at:price:1|cong|xu:USD}" },
+  { mo = "{ban.sales|loc:refunded!=true|theo_ngay:created_at::1|cong|so} lượt bán" },
+  { duong = "ban.sales|loc:refunded!=true|theo_ngay:created_at:price:14", mau = "nhan" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-gumroad"
+gia_tri = "{ban.sales|loc:refunded!=true|theo_ngay:created_at:price:1|cong|xu:USD}"
+don_vi = "hôm nay"
+ghi_chu = "{ban.sales|loc:refunded!=true|theo_ngay:created_at::1|cong|so} lượt bán"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{ban.sales|loc:refunded!=true|theo_ngay:created_at:price:7|cong|xu:USD}", nhan = "7 ngày", ghi_chu = "{ban.sales|loc:refunded!=true|theo_ngay:created_at::7|cong|so} lượt bán" },
+  { gia_tri = "{ban.sales|loc:refunded!=true|theo_ngay:created_at:price:30|cong|xu:USD}", nhan = "30 ngày", ghi_chu = "{ban.sales|loc:refunded!=true|theo_ngay:created_at::30|cong|so} lượt bán" },
+  { gia_tri = "{ban.sales|loc:refunded=true|dem|so}", nhan = "Hoàn lại", ghi_chu = "30 ngày" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "ban.sales|loc:refunded!=true|theo_ngay:created_at:price:30"
+cot = true
+nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "30 ngày qua"
+
+[[the]]
+loai = "dong"
+muc = [
+  { tieu_de = "Doanh thu", gia_tri = "{ban.sales|loc:refunded!=true|theo_ngay:created_at:price:30|cong|xu:USD}" },
+  { tieu_de = "Phí Gumroad", gia_tri = "{ban.sales|loc:refunded!=true|theo_ngay:created_at:gumroad_fee:30|cong|nhan_voi:-1|xu:USD}" },
+  { tieu_de = "Đã hoàn", gia_tri = "{ban.sales|loc:refunded=true|theo_ngay:created_at:price:30|cong|nhan_voi:-1|xu:USD}" },
+]
+
+[[the]]
+loai = "ten_phan"
+ten = "Mới nhất"
+neu = "{ban.sales|loc:refunded!=true|dem|doi:0=,*=1}"
+
+[[the]]
+loai = "dong"
+lap = "ban.sales|loc:refunded!=true"
+toi_da = 4
+tieu_de = "{product_name|cat:40}"
+phu = "{created_at|luc}"
+gia_tri = "{price|xu:USD}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Gumroad", url = "https://app.gumroad.com/dashboard/sales", chinh = true }]

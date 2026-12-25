@@ -1,0 +1,72 @@
+ten = "YouTube"
+mo_ta = "Người đăng ký và lượt xem của một kênh"
+nhom = "Trên mạng"
+icon = "i-youtube"
+nhip = 3600
+huong_dan = "https://console.cloud.google.com/apis/library/youtube.googleapis.com"
+
+[[o]]
+khoa = "khoa"
+ten = "API key của Google Cloud, đã bật YouTube Data API"
+goi_y = "AIza…"
+bi_mat = true
+
+[[o]]
+khoa = "kenh"
+ten = "Tên kênh"
+goi_y = "@tenkenh"
+
+[[hoi]]
+ten = "k"
+url = "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&forHandle={o.kenh}"
+dau = { X-Goog-Api-Key = "{o.khoa}" }
+
+[[hoi]]
+ten = "v"
+url = "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=5&playlistId={k.items[0].contentDetails.relatedPlaylists.uploads}"
+dau = { X-Goog-Api-Key = "{o.khoa}" }
+cho_loi = true
+
+[thanh]
+manh = [
+  { so = "{k.items[0].statistics.subscriberCount|gon}" },
+  { mo = "đăng ký" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-youtube"
+gia_tri = "{k.items[0].statistics.subscriberCount|so}"
+don_vi = "đăng ký"
+ghi_chu = "{k.items[0].snippet.title}"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{k.items[0].statistics.viewCount|gon}", nhan = "Lượt xem" },
+  { gia_tri = "{k.items[0].statistics.videoCount|so}", nhan = "Video" },
+]
+
+[[the]]
+loai = "ten_phan"
+ten = "Video mới"
+neu = "{v.items[0].snippet.title}"
+
+[[the]]
+loai = "dong"
+lap = "v.items"
+toi_da = 5
+tieu_de = "{snippet.title|cat:46}"
+gia_tri = "{contentDetails.videoPublishedAt|luc}"
+bam = "https://www.youtube.com/watch?v={contentDetails.videoId}"
+
+[[the]]
+loai = "ghi_chu"
+chu = "YouTube làm tròn số người đăng ký còn ba chữ số, nên thay đổi nhỏ không hiện ra."
+
+[[the]]
+loai = "nut"
+muc = [
+  { ten = "Mở YouTube Studio", url = "https://studio.youtube.com", chinh = true },
+  { ten = "Xem kênh", url = "https://www.youtube.com/{o.kenh}" },
+]

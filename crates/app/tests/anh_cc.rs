@@ -1,0 +1,202 @@
+//! So ảnh Control Center với mockup, và các máy thiếu phần cứng.
+
+use pilune::view::{self, Cx};
+use pilune_core::app::App;
+use pilune_core::control::Awake;
+use pilune_core::data::{AppSound, Net, Radios};
+use pilune_core::msg::{Action, ControlPage, Set, Sys};
+use pilune_core::sample;
+use pilune_ui::node::{Kind, Node};
+use pilune_ui::{Diff, Ink, Laid, RectF, compare_with, layout, paint, sample_pic};
+
+const PAGES: [ControlPage; 6] = [
+    ControlPage::Main,
+    ControlPage::Wifi,
+    ControlPage::Bluetooth,
+    ControlPage::Sound,
+    ControlPage::Display,
+    ControlPage::Awake,
+];
+
+fn app(ink: &Ink, page: ControlPage) -> App {
+    let mut app = sample::control(&|name| sample_pic(ink, name), page);
+    app.volume.level = 50;
+    app
+}
+
+fn view(ink: &Ink, app: &App, page: ControlPage) -> (Node<Action>, Laid) {
+    let node = view::control(&Cx::new(app, 0, ink), page);
+    let laid = layout(ink, &node, 440.0, f32::INFINITY);
+    (node, laid)
+}
+
+fn walk<'a>(n: &'a Node<Action>, l: &Laid, out: &mut Vec<(&'a Node<Action>, RectF)>) {
+    out.push((n, l.rect));
+    if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+        for (n, l) in k.iter().zip(&l.kids) {
+            walk(n, l, out);
+        }
+    }
+}
+
+fn all<'a>(n: &'a Node<Action>, l: &Laid) -> Vec<(&'a Node<Action>, RectF)> {
+    let mut out = vec![];
+    walk(n, l, &mut out);
+    out
+}
+
+fn words(n: &Node<Action>, l: &Laid) -> String {
+    let text = |(n, _): &(&Node<Action>, RectF)| if let Kind::Text(s, _) = &n.kind { Some(s.clone()) } else { None };
+    all(n, l).iter().filter_map(text).collect::<Vec<_>>().join("|")
+}
+
+#[test]
+fn pages_match_the_mockup() {
+    let ink = Ink::new().unwrap();
+    let mut bad = vec![];
+    for (name, page) in [
+        ("cc-chinh", ControlPage::Main),
+        ("cc-wifi", ControlPage::Wifi),
+        ("cc-bt", ControlPage::Bluetooth),
+        ("cc-am", ControlPage::Sound),
+        ("cc-man", ControlPage::Display),
+    ] {
+        let app = app(&ink, page);
+        let (node, laid) = view(&ink, &app, page);
+        // Hai trang có một dòng cố ý khác mockup: "có mật khẩu" thay cho "mạng riêng", và pin sắp hết tô màu cam.
+        let edge = if matches!(name, "cc-wifi" | "cc-bt") { 1.5 } else { 1.0 };
+        let result = compare_with(name, &paint(&ink, &node, &laid, 1.0), Diff { mean: 7.5, edge });
+        println!("{name}: {:.2}x{:.2} {result:?}", laid.rect.w, laid.rect.h);
+        if let Err(e) = result {
+            bad.push(format!("{name}: {e}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn every_target_is_at_least_28_px_and_named() {
+    let ink = Ink::new().unwrap();
+    for page in PAGES {
+        let app = app(&ink, page);
+        let (node, laid) = view(&ink, &app, page);
+        for (n, r) in all(&node, &laid) {
+            if n.on.is_empty() && n.drag.is_none() {
+                continue;
+            }
+            let name = n.label.clone().unwrap_or_default();
+            assert!(!name.is_empty(), "{page:?}: có nút không tên");
+            assert!(r.w >= 28.0 && r.h >= 27.99, "{page:?}: '{name}' chỉ {}x{}", r.w, r.h);
+        }
+    }
+}
+
+#[test]
+fn desktop_without_radios_and_battery() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink, ControlPage::Main);
+    app.net = Net::Ethernet;
+    app.battery = None;
+    let c = &mut app.control;
+    c.radios = Radios::default();
+    (c.wifi, c.sound) = (None, None);
+    c.devices.clear();
+    c.power.quiet = None;
+    let d = c.displays.as_mut().unwrap();
+    d.list.truncate(1);
+    (d.layout, d.laptop) = (None, false);
+    let (node, laid) = view(&ink, &app, ControlPage::Main);
+    let text = words(&node, &laid);
+    assert!(text.contains("Mạng dây|Đã kết nối"), "{text}");
+    for gone in ["Bluetooth", "Máy bay", "Pin", "Màn chính", "Màn phụ"] {
+        assert!(!text.split('|').any(|w| w == gone), "'{gone}' phải ẩn: {text}");
+    }
+    app.control.displays = None;
+    app.control.power.mode = None;
+    let (node, laid) = view(&ink, &app, ControlPage::Main);
+    let text = words(&node, &laid);
+    assert!(!text.contains("Màn hình") && !text.contains("Nguồn điện"), "{text}");
+    for page in PAGES {
+        let (node, laid) = view(&ink, &app, page);
+        paint(&ink, &node, &laid, 1.0);
+    }
+}
+
+#[test]
+fn long_device_names_are_cut() {
+    let ink = Ink::new().unwrap();
+    let long = "Tai nghe của một người đặt tên rất dài 🎧 ".repeat(5);
+    for page in PAGES {
+        let mut app = app(&ink, page);
+        let c = &mut app.control;
+        c.devices.iter_mut().for_each(|d| d.name.clone_from(&long));
+        let w = c.wifi.as_mut().unwrap();
+        w.name = Some(long.clone());
+        w.others.iter_mut().for_each(|n| n.name.clone_from(&long));
+        let s = c.sound.as_mut().unwrap();
+        s.outputs.iter_mut().for_each(|o| o.name.clone_from(&long));
+        s.apps.iter_mut().for_each(|a| a.name.clone_from(&long));
+        s.mic.as_mut().unwrap().name.clone_from(&long);
+        let (node, laid) = view(&ink, &app, page);
+        assert_eq!(laid.rect.w, 380.0, "{page:?}");
+        for (n, r) in all(&node, &laid) {
+            assert!(r.x >= -0.5 && r.x + r.w <= 380.5, "{page:?}: {:?} tràn tới {}", n.label, r.x + r.w);
+        }
+    }
+}
+
+#[test]
+fn many_apps_and_screens_scroll_on_a_small_screen() {
+    let ink = Ink::new().unwrap();
+    for page in PAGES {
+        let mut app = app(&ink, page);
+        (app.monitors[0].rect.w, app.monitors[0].rect.h) = (1366, 706);
+        let s = app.control.sound.as_mut().unwrap();
+        let one = s.apps[0].clone();
+        s.apps = (0..20).map(|id| AppSound { id, ..one.clone() }).collect();
+        let d = app.control.displays.as_mut().unwrap();
+        let one = d.list[0].clone();
+        d.list = (0..4).map(|monitor| pilune_core::data::Display { monitor, ..one.clone() }).collect();
+        let (node, laid) = view(&ink, &app, page);
+        assert!(laid.rect.h <= 706.0 - 52.0 - 14.0 + 0.5, "{page:?} cao {}", laid.rect.h);
+        let scrolls = all(&node, &laid).iter().any(|(n, _)| n.scroll);
+        assert_eq!(scrolls, !matches!(page, ControlPage::Wifi | ControlPage::Bluetooth | ControlPage::Awake), "{page:?}");
+    }
+}
+
+#[test]
+fn slider_drag_maps_ends_to_0_and_100() {
+    let ink = Ink::new().unwrap();
+    for page in [ControlPage::Main, ControlPage::Sound, ControlPage::Display] {
+        let app = app(&ink, page);
+        let (node, laid) = view(&ink, &app, page);
+        let sliders: Vec<_> = all(&node, &laid).into_iter().filter(|(n, _)| n.drag.is_some()).collect();
+        assert!(sliders.len() >= 2, "{page:?}");
+        for (n, r) in sliders {
+            let d = n.drag.as_ref().unwrap();
+            let value = |a: Action| match a {
+                Action::Set(Set::Brightness(_, v) | Set::Volume(v) | Set::AppVolume(_, v) | Set::MicVolume(v)) => v,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!([0.0, d.inset, r.w - d.inset, r.w].map(|x| value(d.at(x, r.w))), [0, 0, 100, 100]);
+        }
+    }
+}
+
+#[test]
+fn awake_choices_and_power_confirm() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink, ControlPage::Awake);
+    let text = |app: &App, page| {
+        let (node, laid) = view(&ink, app, page);
+        words(&node, &laid)
+    };
+    assert!(text(&app, ControlPage::Awake).contains("Tới khi agent xong"));
+    app.agents = None;
+    app.control.awake = Awake::Until(sample::NOW + 3_600);
+    let shown = text(&app, ControlPage::Awake);
+    assert!(!shown.contains("agent") && shown.contains("Tới 15:05"), "{shown}");
+    assert!(!text(&app, ControlPage::Main).contains("Tắt máy?"));
+    app.control.confirm = Some(Sys::ShutDown);
+    assert!(text(&app, ControlPage::Main).contains("Tắt máy?"));
+}

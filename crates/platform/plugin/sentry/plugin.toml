@@ -1,0 +1,56 @@
+ten = "Sentry"
+mo_ta = "Lỗi chưa xử lý trong 24 giờ"
+nhom = "Viết code"
+icon = "i-sentry"
+nhip = 300
+huong_dan = "https://docs.sentry.io/account/auth-tokens/"
+
+[[o]]
+khoa = "khoa"
+ten = "Auth token, cần quyền event:read"
+goi_y = "sntryu_…"
+bi_mat = true
+
+[[o]]
+khoa = "to_chuc"
+ten = "Tên tổ chức trong địa chỉ Sentry"
+goi_y = "ten-to-chuc"
+
+[[o]]
+khoa = "may"
+ten = "Máy chủ"
+goi_y = "sentry.io"
+mac_dinh = "sentry.io"
+la_ten_mien = true
+
+[[hoi]]
+ten = "loi"
+url = "https://{o.may}/api/0/organizations/{o.to_chuc}/issues/?query=is:unresolved&statsPeriod=24h&sort=freq&limit=25"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[thanh]
+manh = [
+  { so = "{loi|dem}" },
+  { mo = "lỗi" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-sentry"
+gia_tri = "{loi|dem}"
+don_vi = "lỗi chưa xử lý"
+ghi_chu = "{loi|loc:level=fatal/error|dem} nghiêm trọng, trong 24 giờ"
+
+[[the]]
+loai = "dong"
+lap = "loi"
+toi_da = 6
+tieu_de = "{title|cat:46}"
+phu = "{shortId} · {project.slug} · {lastSeen|luc}"
+gia_tri = "{count|gon}"
+mau = "{level|doi:fatal=xau,error=xau,warning=canh_bao,*=}"
+bam = "{permalink}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Sentry", url = "https://{o.may}/organizations/{o.to_chuc}/issues/", chinh = true }]

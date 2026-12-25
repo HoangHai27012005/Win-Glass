@@ -1,0 +1,78 @@
+ten = "Stripe"
+mo_ta = "Doanh thu hôm nay, 7 ngày và 30 ngày"
+nhom = "Bán hàng"
+icon = "i-stripe"
+nhip = 600
+huong_dan = "https://dashboard.stripe.com/apikeys"
+
+[[o]]
+khoa = "khoa"
+ten = "Khoá hạn chế, chỉ cần quyền đọc Balance"
+goi_y = "rk_live_…"
+bi_mat = true
+
+[[hoi]]
+ten = "so"
+url = "https://api.stripe.com/v1/balance_transactions?limit=100&created%5Bgte%5D={nay|lui:31}"
+dau = { Authorization = "Bearer {o.khoa}" }
+mang = "data"
+con = "{trang.has_more}"
+them = "&starting_after={trang.data[-1].id}"
+
+[thanh]
+manh = [
+  { so = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:1|cong|xu:=so.data[0].currency}" },
+  { mo = "{so.data|loc:type=charge/payment|theo_ngay:created::1|cong|so} đơn" },
+  { duong = "so.data|loc:type=charge/payment|theo_ngay:created:amount:14", mau = "nhan" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-stripe"
+gia_tri = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:1|cong|xu:=so.data[0].currency}"
+don_vi = "hôm nay"
+ghi_chu = "{so.data|loc:type=charge/payment|theo_ngay:created::1|cong|so} đơn"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:7|cong|xu:=so.data[0].currency}", nhan = "7 ngày", ghi_chu = "{so.data|loc:type=charge/payment|theo_ngay:created::7|cong|so} đơn" },
+  { gia_tri = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:30|cong|xu:=so.data[0].currency}", nhan = "30 ngày", ghi_chu = "{so.data|loc:type=charge/payment|theo_ngay:created::30|cong|so} đơn" },
+  { gia_tri = "{so.data|loc:type=payout|theo_ngay:created:amount:30|cong|nhan_voi:-1|xu:=so.data[0].currency}", nhan = "Về ngân hàng", ghi_chu = "30 ngày" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "so.data|loc:type=charge/payment|theo_ngay:created:amount:30"
+cot = true
+nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+
+[[the]]
+loai = "ten_phan"
+ten = "30 ngày qua"
+
+[[the]]
+loai = "dong"
+muc = [
+  { tieu_de = "Doanh thu", gia_tri = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:30|cong|xu:=so.data[0].currency}" },
+  { tieu_de = "Hoàn tiền", gia_tri = "{so.data|loc:type=refund/payment_refund|theo_ngay:created:amount:30|cong|xu:=so.data[0].currency}" },
+  { tieu_de = "Phí Stripe", gia_tri = "{so.data|theo_ngay:created:fee:30|cong|nhan_voi:-1|xu:=so.data[0].currency}" },
+  { tieu_de = "Còn lại", gia_tri = "{so.data|loc:type!=payout|theo_ngay:created:net:30|cong|xu:=so.data[0].currency}" },
+]
+
+[[the]]
+loai = "ten_phan"
+ten = "Mới nhất"
+neu = "{so.data|loc:type=charge/payment|dem|doi:0=,*=1}"
+
+[[the]]
+loai = "dong"
+lap = "so.data|loc:type=charge/payment"
+toi_da = 4
+tieu_de = "{amount|xu:=muc.currency}"
+phu = "{description|hoac:Thanh toán|cat:40}"
+gia_tri = "{created|luc}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Stripe", url = "https://dashboard.stripe.com", chinh = true }]

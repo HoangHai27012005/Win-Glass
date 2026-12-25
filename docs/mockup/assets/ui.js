@@ -5,15 +5,17 @@ const paint=(el,key)=>{const w=W[key];for(const v of['ac','t1','t2'])el.style.se
 /* ---- số liệu mẫu ---- */
 const ring=(a,b,s=18)=>{const c=s/2,o=(r,v,col,w)=>`<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="${w}"/><circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" pathLength="100" stroke-dasharray="${v} 100" transform="rotate(-90 ${c} ${c})"/>`;
   return s<30?`<svg width="${s}" height="${s}">${o(7.6,a,'var(--acl)',2.4)}${o(3.9,b,'#fff',2)}</svg>`:`<svg width="${s}" height="${s}">${o(33.5,a,'var(--ac)',8)}${o(22.8,b,'var(--acl)',8)}<text x="${c}" y="${c+1}" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">${100-a}</text><text x="${c}" y="${c+11.5}" text-anchor="middle" fill="rgba(255,255,255,.62)" font-size="10" font-weight="600">còn</text></svg>`};
+/* Số đóng góp mỗi ngày trong 26 tuần, mỗi tuần bắt đầu từ thứ hai, hôm nay là thứ năm. */
+const HM=(()=>{let s=7;return Array.from({length:182},(_,i)=>{s=(s*1103515245+12345)%2147483648;const v=s/2147483648*(i%7>4?.45:1);return i>177?(i==178?13:0):v<.24?0:Math.min(16,Math.round(v*(.35+.65*i/182)*16))})})();
 const I={
-  pc:()=>`<span class="pt" data-pt="cpu">${k('cpu')}18%</span><span class="pt" data-pt="gpu">${k('gpu')}7%</span><span class="pt" data-pt="ram">${k('ram')}<span><i data-r="p">62</i>%</span> <span class="meter"><i style="width:62%"></i></span></span>`,
+  pc:()=>`<span class="pt" data-pt="cpu">${k('cpu')}18%</span><span class="pt" data-pt="gpu">${k('gpu')}<span style="min-width:26.97px">7%</span></span><span class="pt" data-pt="ram">${k('ram')}<span><i data-r="p">62</i>%</span> <span class="meter"><i style="width:62%"></i></span></span>`,
   ai:()=>`${logo('claude')}${ring(23,62)}23%<span style="width:1px"></span>${logo('codex')}${ring(8,31)}8%`,
   tray:()=>I.quick(),
   weather:()=>`${k('cloud')}28°`,
   quick:()=>`<span class="trb" role="button" tabindex="0" data-tray aria-label="Biểu tượng ẩn">${f('chevron-down')}</span><span class="pins">${pins()}</span><span class="prv" title="Discord đang dùng micro">${f('mic')}</span><span class="net">${f('wifi-1')}</span><span class="spk">${f('speaker-2')}</span><span class="bn">84</span><span class="bat"><i style="width:84%"></i></span><span class="dt g">T5 24/12</span><span>14:05</span>`,
   apps:()=>['windows11','app-terminal:on','app-vscode:on cur','app-edge:on','app-t3:on','app-ytm:on'].map(a=>{const[n,c='']=a.split(':');return`<span role="button" class="${c}" data-app="${n}">${logo(n)}</span>`}).join(''),
   walls:()=>`<i class="wt"></i>`,
-  github:()=>`${logo('github',1)}13 hôm nay<span class="sq">${[35,80,20,100,55,15,90].map(v=>`<i style="opacity:${.25+v/133}"></i>`).join('')}</span>`,
+  github:()=>`${logo('github',1)}13 hôm nay<span class="sq">${HM.slice(172,179).map(v=>`<i style="opacity:${.25+v/16*.75}"></i>`).join('')}</span>`,
   repo:()=>`${k('branch')}main <span class="g">3 file</span>`,
   agents:()=>`${k('bot-sparkle')}2 agent <span class="g">1 chờ duyệt</span>`,
   ports:()=>`${k('plug')}:5173 <span class="g">4 cổng</span>`,
@@ -28,7 +30,7 @@ const T={tray:'Khay hệ thống',pc:'Máy tính',ai:'Hạn mức AI',quick:'Con
 const lim=(cls,name,tag,a,b,ra,rb,warn,day)=>`<div class="who"><span class="lg ${cls}">${cls=='claude'?logo('claude',1):logo(cls)}</span>${name}<span class="tag">${tag}</span></div>
 <div class="lim">${ring(a,b,76)}<dl><div><i class="dot" style="color:var(--ac)"></i>Tuần ${a}%<dd>${ra}</dd></div><div><i class="dot" style="color:var(--acl)"></i>5 giờ ${b}%<dd class="${warn?'warn':''}">${rb}</dd></div><div class="g"><i class="dot" style="color:rgba(255,255,255,.22)"></i>Còn ${100-a}%<dd>${day}</dd></div></dl></div>`;
 const li=(ic,t,s,r)=>`<div class="li">${ic}<div><b class="el" style="display:block">${t}</b><p class="el">${s}</p></div>${r?`<span class="r">${r}</span>`:''}</div>`;
-const heat=()=>{let s=7,o='';for(let i=0;i<26*7;i++){s=(s*1103515245+12345)%2147483648;const v=s/2147483648,wk=i%7>4?.45:1,g=.35+.65*i/182;o+=`<i style="--h:${i>178?(i==179?85:0):v*wk<.24?0:Math.round(v*wk*g*105)}"></i>`}return o};
+const heat=()=>HM.map(v=>`<i style="--h:${v/16*100}"></i>`).join('');
 const CARD={
   tray:()=>`<div class="trg">${TRAY.filter(t=>!t.pin).map(tcell).join('')}</div><p class="ft">Kéo lên thanh để luôn hiện</p>`,
   ai:()=>`<h3>Hạn mức AI</h3>${lim('claude','Claude','Max',23,62,'làm mới 09:00 thứ 2','hết trong 1 giờ 10 phút',1,'đủ dùng tới thứ 2')}${lim('codex','Codex','Plus',8,31,'làm mới 21:40 thứ 4','làm mới sau 3 giờ 5 phút',0,'đủ dùng tới thứ 4')}

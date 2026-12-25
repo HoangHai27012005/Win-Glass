@@ -1,0 +1,64 @@
+ten = "PyPI"
+mo_ta = "Lượt tải và bản mới của một gói Python"
+nhom = "Viết code"
+icon = "i-pypi"
+nhip = 3600
+
+[[o]]
+khoa = "goi"
+ten = "Tên gói"
+goi_y = "requests"
+mac_dinh = "requests"
+
+[[hoi]]
+ten = "tai"
+url = "https://pypistats.org/api/packages/{o.goi}/recent"
+
+[[hoi]]
+ten = "ngay"
+url = "https://pypistats.org/api/packages/{o.goi}/overall?mirrors=false"
+cho_loi = true
+
+[[hoi]]
+ten = "goi"
+url = "https://pypi.org/pypi/{o.goi}/json"
+cho_loi = true
+
+[thanh]
+manh = [
+  { so = "{tai.data.last_week|gon}" },
+  { mo = "{o.goi}" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-pypi"
+gia_tri = "{tai.data.last_week|gon}"
+don_vi = "lượt/tuần"
+ghi_chu = "{o.goi} · v{goi.info.version|hoac:?}"
+
+[[the]]
+loai = "o_nho"
+muc = [
+  { gia_tri = "{tai.data.last_day|gon}", nhan = "Hôm qua" },
+  { gia_tri = "{tai.data.last_month|gon}", nhan = "30 ngày" },
+  { gia_tri = "{goi.urls[0].upload_time_iso_8601|ngay}", nhan = "Bản mới" },
+]
+
+[[the]]
+loai = "bieu_do"
+diem = "ngay.data[-30:].downloads"
+cot = true
+nhan = ["{ngay.data[-30].date|ngay}", "{ngay.data[-1].date|ngay}"]
+
+[[the]]
+loai = "ghi_chu"
+chu = "{goi.info.summary}"
+neu = "{goi.info.summary}"
+
+[[the]]
+loai = "nut"
+muc = [
+  { ten = "Mở trên PyPI", url = "https://pypi.org/project/{o.goi}/", chinh = true },
+  { ten = "Chép lệnh cài", chep = "pip install {o.goi}" },
+]

@@ -1,0 +1,583 @@
+//! Thử điểm bấm chuột (nới vùng < 28 px, cắt theo vùng cuộn) và điều hướng bàn phím.
+
+use std::collections::HashMap;
+
+use pilune_core::color::Color;
+
+use crate::layout::{Laid, RectF};
+use crate::node::{Drag, Drop, Gesture, Key, Kind, Live, Node, TextStyle};
+
+/// Vùng bấm tối thiểu theo tiêu chuẩn hình ảnh mục 4.6.
+pub const MIN_HIT_PX: f32 = 28.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug)]
+pub struct Target<A> {
+    pub id: usize,
+    pub key: Option<Key>,
+    pub rect: RectF,
+    pub clip: Option<RectF>,
+    pub depth: usize,
+    pub radius: f32,
+    pub hover: Option<Color>,
+    pub press: f32,
+    pub on: Vec<(Gesture, A)>,
+    pub wheel: Option<fn(i32) -> A>,
+    pub drag: Option<Drag<A>>,
+    pub carry: Option<u64>,
+    pub accept: Option<Drop<A>>,
+    pub label: Option<String>,
+    pub tip: bool,
+    pub is_input: bool,
+    pub input_layer_key: Option<Key>,
+    pub input_hint: Option<String>,
+    pub input_secret: bool,
+    pub input_style: Option<TextStyle>,
+    pub input_make: Option<fn(String) -> A>,
+    pub input_live: Option<Live<A>>,
+    pub input_pad: [f32; 4],
+    pub scroll_key: Option<Key>,
+    pub scroll_max: f32,
+}
+
+impl<A> Target<A> {
+    pub fn has_pointer_action(&self) -> bool {
+        !self.on.is_empty()
+            || self.drag.is_some()
+            || self.carry.is_some()
+            || (self.tip && self.label.is_some())
+            || self.is_input
+            || self.hover.is_some()
+    }
+
+    pub fn is_focusable(&self) -> bool {
+        self.is_input || self.on.iter().any(|(g, _)| *g == Gesture::Click)
+    }
+
+    pub fn gesture(&self, g: Gesture) -> Option<&A> {
+        self.on.iter().find(|(k, _)| *k == g).map(|(_, a)| a)
+    }
+
+    pub fn is_clickable(&self) -> bool {
+        self.on.iter().any(|(g, _)| *g == Gesture::Click)
+            || self.drag.is_some()
+            || self.carry.is_some()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HitTree<A> {
+    pub targets: Vec<Target<A>>,
+}
+
+impl<A> Default for HitTree<A> {
+    fn default() -> Self {
+        Self {
+            targets: Vec::new(),
+        }
+    }
+}
+
+pub fn rect_contains(r: RectF, x: f32, y: f32) -> bool {
+    x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+}
+
+pub fn rect_intersect(a: RectF, b: RectF) -> Option<RectF> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    if x1 > x0 && y1 > y0 {
+        Some(RectF {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        })
+    } else {
+        None
+    }
+}
+
+/// Nới vùng bấm về tối thiểu 28×28 px quanh tâm của nút.
+pub fn expanded_rect(r: RectF) -> RectF {
+    let w = r.w.max(MIN_HIT_PX);
+    let h = r.h.max(MIN_HIT_PX);
+    let dx = (w - r.w) * 0.5;
+    let dy = (h - r.h) * 0.5;
+    RectF {
+        x: r.x - dx,
+        y: r.y - dy,
+        w,
+        h,
+    }
+}
+
+pub fn build<A: Clone>(
+    node: &Node<A>,
+    laid: &Laid,
+    offset: (f32, f32),
+    scrolls: &HashMap<Key, f32>,
+) -> HitTree<A> {
+    build_with_root(Key(0), node, laid, offset, scrolls)
+}
+
+pub(crate) fn build_with_root<A: Clone>(
+    root_key: Key,
+    node: &Node<A>,
+    laid: &Laid,
+    offset: (f32, f32),
+    scrolls: &HashMap<Key, f32>,
+) -> HitTree<A> {
+    let mut targets = Vec::new();
+    let mut input_seq = 0usize;
+    collect(
+        root_key,
+        node,
+        laid,
+        offset,
+        None,
+        0,
+        scrolls,
+        &mut input_seq,
+        &mut targets,
+    );
+    HitTree { targets }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect<A: Clone>(
+    root_key: Key,
+    n: &Node<A>,
+    l: &Laid,
+    offset: (f32, f32),
+    clip: Option<RectF>,
+    depth: usize,
+    scrolls: &HashMap<Key, f32>,
+    input_seq: &mut usize,
+    out: &mut Vec<Target<A>>,
+) {
+    if n.opacity <= 0.0 || l.rect.w <= 0.0 || l.rect.h <= 0.0 {
+        return;
+    }
+    let rect = RectF {
+        x: l.rect.x + offset.0,
+        y: l.rect.y + offset.1,
+        w: l.rect.w,
+        h: l.rect.h,
+    };
+
+    let (scroll_key, scroll_max, scroll_y) = if n.scroll {
+        let content_bottom = l
+            .kids
+            .iter()
+            .map(|k| k.rect.y + k.rect.h)
+            .fold(l.rect.y + n.pad[1], f32::max);
+        let content_h = (content_bottom - (l.rect.y + n.pad[1])).max(0.0);
+        let view_h = (l.rect.h - n.pad[1] - n.pad[3]).max(0.0);
+        let max_scroll = (content_h - view_h).max(0.0);
+        let sk = n.key;
+        let cur = sk
+            .and_then(|k| scrolls.get(&k).copied())
+            .unwrap_or(0.0)
+            .clamp(0.0, max_scroll);
+        (sk, max_scroll, cur)
+    } else {
+        (None, 0.0, 0.0)
+    };
+
+    let (is_input, input_layer_key, input_hint, input_style, input_make, input_live) = match &n.kind {
+        Kind::Input { hint, style, make, live, .. } => {
+            let lk = n.key.unwrap_or_else(|| {
+                let idx = *input_seq;
+                *input_seq += 1;
+                crate::layer::synthetic_input_key(root_key, idx)
+            });
+            (true, Some(lk), Some(hint.clone()), Some(*style), Some(*make), live.clone())
+        }
+        _ => (false, None, None, None, None, None),
+    };
+
+    let interesting = !n.on.is_empty()
+        || n.wheel.is_some()
+        || n.drag.is_some()
+        || n.carry.is_some()
+        || n.accept.is_some()
+        || (n.tip && n.label.is_some())
+        || n.hover.is_some()
+        || is_input
+        || n.scroll;
+
+    if interesting {
+        let id = out.len();
+        out.push(Target {
+            id,
+            key: n.key.or_else(|| zoomed(n)),
+            rect,
+            clip,
+            depth,
+            radius: n.radius,
+            hover: n.hover,
+            press: n.press,
+            on: n.on.clone(),
+            wheel: n.wheel,
+            drag: n.drag.clone(),
+            carry: n.carry,
+            accept: n.accept.clone(),
+            label: n.label.clone(),
+            tip: n.tip,
+            is_input,
+            input_layer_key,
+            input_hint,
+            input_secret: matches!(n.kind, Kind::Input { secret: true, .. }),
+            input_style,
+            input_make,
+            input_live,
+            input_pad: n.pad,
+            scroll_key,
+            scroll_max,
+        });
+    }
+
+    let child_clip = if n.scroll {
+        match clip {
+            Some(c) => rect_intersect(c, rect),
+            None => Some(rect),
+        }
+    } else {
+        clip
+    };
+
+    // Nếu vùng cuộn hoàn toàn ngoài vùng cắt cha thì con bên trong cũng không nhìn thấy.
+    if n.scroll && child_clip.is_none() {
+        return;
+    }
+
+    let child_offset = (offset.0, offset.1 - scroll_y);
+    match &n.kind {
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => {
+            for (c, cl) in kids.iter().zip(l.kids.iter()) {
+                collect(
+                    root_key,
+                    c,
+                    cl,
+                    child_offset,
+                    child_clip,
+                    depth + 1,
+                    scrolls,
+                    input_seq,
+                    out,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn visible_in_clip(rect: RectF, clip: Option<RectF>) -> bool {
+    match clip {
+        Some(c) => rect_intersect(rect, c).is_some(),
+        None => true,
+    }
+}
+
+/// Trả nút sâu nhất có cử chỉ tại `(x, y)`. Vùng nhỏ hơn 28 px được nới ra 28; con ngoài vùng cuộn bị bỏ qua.
+pub fn at<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> {
+    // Duyệt ngược thứ tự vẽ: nút vẽ sau (nằm trên trong Stack) và sâu hơn được ưu tiên.
+    let mut best_exact: Option<&'a Target<A>> = None;
+    let mut best_expanded: Option<(&'a Target<A>, f32)> = None;
+
+    for t in tree.targets.iter().rev() {
+        if !t.has_pointer_action() {
+            continue;
+        }
+        if let Some(c) = t.clip
+            && (!rect_contains(c, x, y) || rect_intersect(t.rect, c).is_none())
+        {
+            continue;
+        }
+        if rect_contains(t.rect, x, y) {
+            let replace = match best_exact {
+                None => true,
+                Some(prev) => t.depth > prev.depth,
+            };
+            if replace {
+                best_exact = Some(t);
+            }
+            continue;
+        }
+        let exp = expanded_rect(t.rect);
+        if rect_contains(exp, x, y) {
+            let cx = t.rect.x + t.rect.w * 0.5;
+            let cy = t.rect.y + t.rect.h * 0.5;
+            let dist_sq = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+            let replace = match best_expanded {
+                None => true,
+                Some((prev, prev_d)) => {
+                    t.depth > prev.depth || (t.depth == prev.depth && dist_sq < prev_d)
+                }
+            };
+            if replace {
+                best_expanded = Some((t, dist_sq));
+            }
+        }
+    }
+
+    best_exact.or_else(|| best_expanded.map(|(t, _)| t))
+}
+
+/// Tìm nút sâu nhất nhận cuộn chuột (`wheel` hoặc `scroll`) tại `(x, y)`.
+pub fn at_wheel<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> {
+    let mut best: Option<&'a Target<A>> = None;
+    for t in tree.targets.iter().rev() {
+        if t.wheel.is_none() && t.scroll_key.is_none() {
+            continue;
+        }
+        if let Some(c) = t.clip
+            && (!rect_contains(c, x, y) || rect_intersect(t.rect, c).is_none())
+        {
+            continue;
+        }
+        if rect_contains(t.rect, x, y) {
+            let replace = match best {
+                None => true,
+                Some(prev) => t.depth > prev.depth,
+            };
+            if replace {
+                best = Some(t);
+            }
+        }
+    }
+    best
+}
+
+/// Tìm nút sâu nhất nhận thả (`accept`) tại `(x, y)`.
+pub fn at_accept<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> {
+    let mut best: Option<&'a Target<A>> = None;
+    for t in tree.targets.iter().rev() {
+        if t.accept.is_none() {
+            continue;
+        }
+        if let Some(c) = t.clip
+            && (!rect_contains(c, x, y) || rect_intersect(t.rect, c).is_none())
+        {
+            continue;
+        }
+        if rect_contains(t.rect, x, y) {
+            let replace = match best {
+                None => true,
+                Some(prev) => t.depth > prev.depth,
+            };
+            if replace {
+                best = Some(t);
+            }
+        }
+    }
+    best
+}
+
+/// Danh sách chỉ số các nút nhận tiêu điểm bàn phím theo thứ tự duyệt cây.
+pub fn focusables<A>(tree: &HitTree<A>) -> Vec<usize> {
+    tree.targets
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_focusable() && visible_in_clip(t.rect, t.clip))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// `Tab` / `Shift+Tab` đi lần lượt qua các nút.
+pub fn next_tab<A>(tree: &HitTree<A>, current: Option<usize>, reverse: bool) -> Option<usize> {
+    let list = focusables(tree);
+    if list.is_empty() {
+        return None;
+    }
+    let Some(cur) = current else {
+        return Some(if reverse {
+            *list.last().unwrap()
+        } else {
+            list[0]
+        });
+    };
+    let Some(pos) = list.iter().position(|&id| id == cur) else {
+        return Some(list[0]);
+    };
+    let next_pos = if reverse {
+        if pos == 0 { list.len() - 1 } else { pos - 1 }
+    } else {
+        (pos + 1) % list.len()
+    };
+    Some(list[next_pos])
+}
+
+/// Phím mũi tên đi tới nút gần nhất theo hướng `dir`.
+pub fn next_arrow<A>(tree: &HitTree<A>, current: Option<usize>, dir: Dir) -> Option<usize> {
+    let list = focusables(tree);
+    if list.is_empty() {
+        return None;
+    }
+    let Some(cur_id) = current else {
+        return Some(list[0]);
+    };
+    let Some(cur) = tree.targets.get(cur_id) else {
+        return Some(list[0]);
+    };
+    let cx = cur.rect.x + cur.rect.w * 0.5;
+    let cy = cur.rect.y + cur.rect.h * 0.5;
+
+    let mut best: Option<(usize, f32)> = None;
+    for &id in &list {
+        if id == cur_id {
+            continue;
+        }
+        let cand = &tree.targets[id];
+        let nx = cand.rect.x + cand.rect.w * 0.5;
+        let ny = cand.rect.y + cand.rect.h * 0.5;
+        let dx = nx - cx;
+        let dy = ny - cy;
+
+        let (primary, secondary) = match dir {
+            Dir::Right if dx > 0.5 => (dx, dy.abs()),
+            Dir::Left if dx < -0.5 => (-dx, dy.abs()),
+            Dir::Down if dy > 0.5 => (dy, dx.abs()),
+            Dir::Up if dy < -0.5 => (-dy, dx.abs()),
+            _ => continue,
+        };
+        let score = primary + secondary * 2.5;
+        if best.is_none_or(|(_, s)| score < s) {
+            best = Some((id, score));
+        }
+    }
+    best.map(|(id, _)| id).or(Some(cur_id))
+}
+
+/// Nhấn `Enter` vào nút đang chọn thì trả hành động bấm của nút đó.
+pub fn activate<A: Clone>(tree: &HitTree<A>, current: usize) -> Option<A> {
+    tree.targets
+        .get(current)
+        .and_then(|t| t.gesture(Gesture::Click))
+        .cloned()
+}
+
+/// Ô trên Dock không có lớp riêng, thứ lún xuống khi nhấn là icon phóng to nằm trong nó.
+fn zoomed<A>(n: &Node<A>) -> Option<Key> {
+    match &n.kind {
+        Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => {
+            kids.iter().find_map(|k| k.zoom.and(k.key).or_else(|| zoomed(k)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::layout;
+    use crate::node::*;
+    use crate::paint::Ink;
+
+    #[test]
+    fn hit_returns_deepest_interactive_node() {
+        let ink = Ink::new().unwrap();
+        let tree = row([
+            Node::new(Kind::Space).size(40.0, 40.0).button("con", "child"),
+        ])
+        .pad(10.0, 10.0, 10.0, 10.0)
+        .button("cha", "parent");
+        let laid = layout(&ink, &tree, 200.0, 200.0);
+        let h = build(&tree, &laid, (0.0, 0.0), &HashMap::new());
+
+        let inner = at(&h, 30.0, 30.0).expect("phải trúng nút con");
+        assert_eq!(inner.on[0].1, "child");
+
+        let outer = at(&h, 4.0, 4.0).expect("phải trúng nút cha ở phần lề");
+        assert_eq!(outer.on[0].1, "parent");
+    }
+
+    #[test]
+    fn hit_expands_small_target_to_at_least_28px() {
+        let ink = Ink::new().unwrap();
+        let tree = row([
+            Node::new(Kind::Space).size(12.0, 12.0).button("nho", "small"),
+        ])
+        .pad(20.0, 20.0, 20.0, 20.0);
+        let laid = layout(&ink, &tree, 200.0, 200.0);
+        let h = build(&tree, &laid, (0.0, 0.0), &HashMap::new());
+
+        // Nút ở [20..32, 20..32], tâm (26, 26), nới 28x28 thành [12..40, 12..40].
+        assert_eq!(at(&h, 14.0, 26.0).map(|t| t.on[0].1), Some("small"));
+        assert_eq!(at(&h, 38.0, 26.0).map(|t| t.on[0].1), Some("small"));
+        assert!(at(&h, 8.0, 26.0).is_none());
+    }
+
+    #[test]
+    fn hit_ignores_child_outside_scroll_viewport() {
+        let ink = Ink::new().unwrap();
+        let k = Key::of("list");
+        let items: Vec<Node<&'static str>> = vec![
+            Node::new(Kind::Space).size(100.0, 40.0).button("1", "one"),
+            Node::new(Kind::Space).size(100.0, 40.0).button("2", "two"),
+            Node::new(Kind::Space).size(100.0, 40.0).button("3", "three"),
+        ];
+        let tree = col(items).scroll().max_h(50.0).key(k, Motion::Slide);
+        let laid = layout(&ink, &tree, 200.0, 200.0);
+        let h = build(&tree, &laid, (0.0, 0.0), &HashMap::new());
+
+        assert_eq!(at(&h, 50.0, 20.0).map(|t| t.on[0].1), Some("one"));
+        // Mục thứ 3 nằm ở y=[80..120], ngoài vùng cuộn max_h=50.
+        assert!(at(&h, 50.0, 95.0).is_none());
+
+        // Cuộn xuống 70 px thì mục thứ 3 đi vào vùng nhìn thấy [10..50].
+        let mut scrolls = HashMap::new();
+        scrolls.insert(k, 70.0);
+        let h2 = build(&tree, &laid, (0.0, 0.0), &scrolls);
+        assert_eq!(at(&h2, 50.0, 25.0).map(|t| t.on[0].1), Some("three"));
+        assert!(at(&h2, 50.0, 60.0).is_none());
+    }
+
+    #[test]
+    fn keyboard_arrows_tab_and_enter_navigate_buttons() {
+        let ink = Ink::new().unwrap();
+        let grid = col([
+            row([
+                Node::new(Kind::Space).size(60.0, 32.0).button("A", "a"),
+                Node::new(Kind::Space).size(60.0, 32.0).button("B", "b"),
+            ])
+            .gap(10.0),
+            row([
+                Node::new(Kind::Space).size(60.0, 32.0).button("C", "c"),
+                Node::new(Kind::Space).size(60.0, 32.0).button("D", "d"),
+            ])
+            .gap(10.0),
+        ])
+        .gap(10.0);
+        let laid = layout(&ink, &grid, 300.0, 200.0);
+        let h = build(&grid, &laid, (0.0, 0.0), &HashMap::new());
+
+        let f0 = next_tab(&h, None, false).expect("Tab chọn nút đầu tiên");
+        assert_eq!(activate(&h, f0), Some("a"));
+        let f1 = next_tab(&h, Some(f0), false).unwrap();
+        assert_eq!(activate(&h, f1), Some("b"));
+        let f2 = next_tab(&h, Some(f1), false).unwrap();
+        assert_eq!(activate(&h, f2), Some("c"));
+        let back = next_tab(&h, Some(f0), true).unwrap();
+        assert_eq!(activate(&h, back), Some("d"));
+
+        // Mũi tên từ A sang phải -> B, từ A xuống dưới -> C, từ B xuống dưới -> D, từ D lên -> B.
+        let right = next_arrow(&h, Some(f0), Dir::Right).unwrap();
+        assert_eq!(activate(&h, right), Some("b"));
+        let down = next_arrow(&h, Some(f0), Dir::Down).unwrap();
+        assert_eq!(activate(&h, down), Some("c"));
+        let down_right = next_arrow(&h, Some(right), Dir::Down).unwrap();
+        assert_eq!(activate(&h, down_right), Some("d"));
+        let up_back = next_arrow(&h, Some(down_right), Dir::Up).unwrap();
+        assert_eq!(activate(&h, up_back), Some("b"));
+    }
+}

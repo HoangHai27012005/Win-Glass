@@ -1,0 +1,489 @@
+//! Ba thẻ của Đợt 3 và cụm trên thanh của chúng: Git, GitHub, hình nền.
+
+use std::path::Path;
+
+use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, TILE2, WARN, WHITE};
+use pilune_core::data::{Ci, GitHubState, Pull, Repo, Unix, Wall, WallTab, WallsState};
+use pilune_core::fmt;
+use pilune_core::msg::{Action, Card, Place, RepoIn};
+use pilune_ui::node::{Align, Key, Len, Motion, Node, col, icon, pic, row, space, stack, text};
+
+use super::cards::{blank, heading, note, title};
+use super::{Cx, ellipsis, single_line};
+
+const HOVER: Color = WHITE.alpha(0.07);
+const CHIP: Color = WHITE.alpha(0.12);
+const CHIP_HOVER: Color = WHITE.alpha(0.18);
+const HEAT_WEEKS: usize = 26;
+const HEAT_GAP: f32 = 3.0;
+const HEAT_CELL: f32 = (350.0 - HEAT_GAP * (HEAT_WEEKS as f32 - 1.0)) / HEAT_WEEKS as f32;
+const THUMB_W: f32 = 170.0;
+const THUMB_H: f32 = 95.625;
+const CELL_H: f32 = 132.875;
+
+fn short_ago(from: Unix, now: Unix) -> String {
+    let s = fmt::ago(from, now);
+    s.strip_suffix(" trước").unwrap_or(&s).to_string()
+}
+
+fn repo_state(r: &Repo) -> String {
+    let mut parts = Vec::with_capacity(3);
+    let branch = single_line(&r.branch);
+    if !branch.is_empty() {
+        parts.push(branch);
+    }
+    if r.dirty > 0 {
+        parts.push(format!("{} file chưa commit", r.dirty));
+    }
+    if r.ahead > 0 {
+        parts.push(format!("{} commit chưa đẩy", r.ahead));
+    }
+    if r.dirty == 0 && r.ahead == 0 {
+        parts.push("sạch".into());
+    }
+    parts.join(", ")
+}
+
+fn action_button(cx: &Cx, label: &str, primary: bool, action: Option<Action>) -> Node<Action> {
+    let (bg, fg, hover) = if primary {
+        (cx.theme().accent, BLACK, WHITE.alpha(0.15))
+    } else {
+        (CHIP, WHITE, CHIP_HOVER)
+    };
+    let btn = row([text(label, 14.0, 600).color(fg)])
+        .h(Len::Px(36.0))
+        .center()
+        .bg(bg)
+        .radius(12.0);
+    match action {
+        Some(a) => btn.hover(hover).button(label, a),
+        None => btn.opacity(0.45),
+    }
+}
+
+/// Pha `accent` với nền trắng 9% theo `color-mix(in srgb, ...)` của mockup.
+fn mix_heat(accent: Color, ratio: f32) -> Color {
+    let p = ratio.clamp(0.0, 1.0);
+    if p <= 0.0 {
+        return WHITE.alpha(0.09);
+    }
+    let a_bg = 0.09_f32;
+    let a = p + (1.0 - p) * a_bg;
+    let ch = |c: u8| ((p * f32::from(c) + (1.0 - p) * a_bg * 255.0) / a).round().clamp(0.0, 255.0) as u8;
+    Color { r: ch(accent.r), g: ch(accent.g), b: ch(accent.b), a }
+}
+
+fn heatmap_values(days: &[u32], weekday: u8) -> [u32; HEAT_WEEKS * 7] {
+    let today_slot = (HEAT_WEEKS - 1) * 7 + (weekday % 7) as usize;
+    std::array::from_fn(|idx| {
+        if idx > today_slot {
+            return 0;
+        }
+        let back = today_slot - idx;
+        if back < days.len() { days[days.len() - 1 - back] } else { 0 }
+    })
+}
+
+// ---- Thẻ Git ----
+
+/// Phần trong của thẻ Git, dùng chung cho thẻ và trang Dự án.
+pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
+    let mut out = vec![title("Git").pad(0.0, 0.0, 0.0, 12.0)];
+    let Some(p) = &cx.app.coding.project else {
+        out.push(note("Chưa thấy dự án Git nào"));
+        return out;
+    };
+
+    let badge = row([icon("k-branch", 25.0)]).size(38.0, 38.0).center().bg(CHIP).radius(11.0);
+    let info = col([
+        ellipsis(&p.repo.name, 16.0, 600),
+        ellipsis(repo_state(&p.repo), 13.0, 500).color(MUTED),
+    ])
+    .grow();
+    out.push(row([badge, info]).gap(11.0).pad(0.0, 0.0, 0.0, 7.0));
+
+    for c in p.changes.iter().take(6) {
+        let rem_w = if c.removed < 100 { Len::Px(26.0) } else { Len::Fit };
+        out.push(
+            row([
+                ellipsis(&c.path, 14.0, 500).grow(),
+                text(format!("+{}", c.added), 14.0, 500).color(OK),
+                text(format!("\u{2212}{}", c.removed), 14.0, 500).color(BAD).w(rem_w).justify(Align::End),
+            ])
+            .h(Len::Px(28.0))
+            .gap(10.0),
+        );
+    }
+
+    let others: Vec<&Repo> = cx.app.start.repos.iter().filter(|r| r.path != p.repo.path).take(3).collect();
+    if !others.is_empty() {
+        out.push(heading("Dự án khác"));
+        let now = cx.app.unix();
+        for r in others {
+            let lines = col([
+                ellipsis(&r.name, 14.0, 600),
+                ellipsis(repo_state(r), 13.0, 500).color(MUTED),
+            ])
+            .grow();
+            let when = ellipsis(short_ago(r.used, now), 13.0, 500).color(MUTED).max_w(110.0);
+            out.push(
+                row([lines, when])
+                    .gap(11.0)
+                    .pad(0.0, 7.0, 0.0, 7.0)
+                    .radius(10.0)
+                    .hover(HOVER)
+                    .button(&r.name, Action::RepoOpen(r.path.clone(), RepoIn::Default)),
+            );
+        }
+    }
+
+    let open_label = if cx.app.config.t3code.enabled { "Mở bằng T3 Code" } else { "Mở bằng VS Code" };
+    out.push(
+        row([
+            action_button(cx, open_label, true, Some(Action::RepoOpen(p.repo.path.clone(), RepoIn::Default))).grow(),
+            action_button(cx, "Mở Terminal", false, Some(Action::RepoOpen(p.repo.path.clone(), RepoIn::Terminal))).grow(),
+        ])
+        .gap(8.0)
+        .pad(0.0, 14.0, 0.0, 0.0),
+    );
+    out
+}
+
+// ---- Thẻ GitHub ----
+
+pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
+    let Some(g) = &cx.app.coding.github else {
+        return vec![title("GitHub").pad(0.0, 0.0, 0.0, 12.0), note("Chưa có dữ liệu GitHub")];
+    };
+    if g.state == GitHubState::LoggedOut {
+        return vec![
+            title("GitHub").pad(0.0, 0.0, 0.0, 12.0),
+            note("Chưa đăng nhập. Chạy lệnh gh auth login"),
+        ];
+    }
+
+    let mut out = Vec::new();
+    if g.state == GitHubState::Unreadable {
+        let msg = if g.read_at > 0 {
+            format!("không đọc được, số lúc {}", fmt::reset(&cx.app.clock, g.read_at))
+        } else {
+            "không đọc được".into()
+        };
+        out.push(
+            row([title("GitHub"), space(), ellipsis(msg, 13.0, 500).color(MUTED)])
+                .gap(8.0)
+                .pad(0.0, 0.0, 0.0, 12.0),
+        );
+    } else {
+        out.push(title("GitHub").pad(0.0, 0.0, 0.0, 12.0));
+    }
+
+    let today = g.days.last().copied().unwrap_or(0);
+    let stat = |n: usize, label: &str| {
+        col([
+            text(n.to_string(), 20.0, 600),
+            text(label, 12.0, 500).color(MUTED).pad(0.0, 1.0, 0.0, 0.0),
+        ])
+        .h(Len::Px(60.5))
+        .pad(12.0, 9.0, 12.0, 9.0)
+        .bg(TILE2)
+        .radius(13.0)
+        .grow()
+    };
+    out.push(
+        row([
+            stat(g.reviews.len(), "chờ xem"),
+            stat(g.mine.len(), "PR mở"),
+            stat(today as usize, "hôm nay"),
+        ])
+        .gap(8.0),
+    );
+
+    out.push(heat(cx, &g.days).pad(0.0, 12.0, 0.0, 0.0));
+
+    let now = cx.app.unix();
+    if !g.reviews.is_empty() {
+        out.push(heading("Chờ bạn xem"));
+        for pr in &g.reviews {
+            out.push(pull_row(pr, false, now));
+        }
+    }
+    if !g.mine.is_empty() {
+        out.push(heading("PR của bạn"));
+        for pr in &g.mine {
+            out.push(pull_row(pr, true, now));
+        }
+    }
+
+    let open_gh = action_button(cx, "Mở GitHub", false, Some(Action::Url("https://github.com".into())))
+        .pad(15.0, 0.0, 15.0, 0.0);
+    out.push(row([open_gh]).pad(0.0, 14.0, 0.0, 0.0));
+    out
+}
+
+/// Ô đậm nhạt của 26 tuần gần nhất, số cuối là hôm nay.
+pub(super) fn heat(cx: &Cx, days: &[u32]) -> Node<Action> {
+    let vals = heatmap_values(days, cx.app.clock.weekday);
+    let most = vals.iter().copied().max().unwrap_or(0);
+    let accent = cx.theme().accent;
+    let cols: Vec<Node<Action>> = (0..HEAT_WEEKS)
+        .map(|w| {
+            let cells: Vec<Node<Action>> = (0..7)
+                .map(|d| {
+                    let v = vals[w * 7 + d];
+                    let ratio = if most > 0 { v as f32 / most as f32 } else { 0.0 };
+                    blank(Len::Px(HEAT_CELL), HEAT_CELL).bg(mix_heat(accent, ratio)).radius(2.5)
+                })
+                .collect();
+            col(cells).gap(HEAT_GAP)
+        })
+        .collect();
+    row(cols).gap(HEAT_GAP)
+}
+
+fn pull_row(pr: &Pull, show_ci: bool, now: Unix) -> Node<Action> {
+    let repo = single_line(&pr.repo);
+    let (dot, sub) = if show_ci {
+        match pr.ci {
+            Ci::Passed => (Some(OK), format!("{repo} #{}, CI đã qua", pr.number)),
+            Ci::Running => (Some(WARN), format!("{repo} #{}, CI đang chạy", pr.number)),
+            Ci::Failed(n) => (Some(BAD), format!("{repo} #{}, {} test lỗi", pr.number, n.max(1))),
+            Ci::None => (None, format!("{repo} #{}", pr.number)),
+        }
+    } else {
+        (None, format!("{repo} #{}", pr.number))
+    };
+    let mut kids = Vec::with_capacity(3);
+    if let Some(color) = dot {
+        kids.push(blank(Len::Px(7.0), 7.0).bg(color).radius(3.5));
+    }
+    kids.push(
+        col([
+            ellipsis(&pr.title, 14.0, 600),
+            ellipsis(sub, 13.0, 500).color(MUTED),
+        ])
+        .grow(),
+    );
+    kids.push(ellipsis(short_ago(pr.updated, now), 13.0, 500).color(MUTED).max_w(110.0));
+    row(kids)
+        .gap(11.0)
+        .pad(0.0, 7.0, 0.0, 7.0)
+        .radius(10.0)
+        .hover(HOVER)
+        .button(&pr.title, Action::Url(pr.url.clone()))
+}
+
+// ---- Thẻ hình nền ----
+
+const WALL_TABS: [(WallTab, &str); 4] = [
+    (WallTab::Art, "Tranh"),
+    (WallTab::Nature, "Phong cảnh"),
+    (WallTab::Minimal, "Tối giản"),
+    (WallTab::Mine, "Của tôi"),
+];
+
+pub(super) fn walls(cx: &Cx, tab: WallTab) -> Vec<Node<Action>> {
+    let mut out = vec![title("Hình nền").pad(0.0, 0.0, 0.0, 12.0)];
+
+    let picked = WALL_TABS.iter().position(|(t, _)| *t == tab).unwrap_or(0);
+    let mark = blank(Len::Px(85.0), 34.0)
+        .bg(WHITE.alpha(0.2))
+        .radius(10.0)
+        .key(Key::of("walls-tab"), Motion::Stretch);
+    let buttons: Vec<Node<Action>> = WALL_TABS
+        .iter()
+        .enumerate()
+        .map(|(i, &(t, name))| {
+            row([text(name, 13.0, 600).color(if i == picked { WHITE } else { MUTED })])
+                .center()
+                .size(85.0, 34.0)
+                .radius(10.0)
+                .button(name, Action::Open(Place::Card(Card::Walls(t))))
+        })
+        .collect();
+    let tabs = stack([
+        row([mark]).pad(2.0 + picked as f32 * 87.0, 2.0, 0.0, 0.0),
+        row(buttons).gap(2.0).pad(2.0, 2.0, 2.0, 2.0),
+    ])
+    .size(350.0, 38.0)
+    .bg(BLACK.alpha(0.28))
+    .radius(12.0);
+    out.push(row([tabs]).pad(0.0, 0.0, 0.0, 12.0));
+
+    let data = cx.app.coding.walls.as_ref().filter(|w| w.tab == tab);
+    let state = data.map_or(WallsState::Loading, |w| w.state);
+    let current_id = data.and_then(|w| w.current.get(cx.monitor)).and_then(|c| c.as_deref());
+    let busy_id = data.and_then(|w| w.busy.as_deref());
+    let undo = data.is_some_and(|w| w.undo);
+
+    match state {
+        WallsState::Offline => out.push(note("Không có mạng và chưa có ảnh lưu sẵn").pad(0.0, 12.0, 0.0, 12.0)),
+        WallsState::Empty => out.push(note("Thư mục chưa có ảnh nào").pad(0.0, 12.0, 0.0, 12.0)),
+        WallsState::Loading => {
+            let list = data.map_or(&[][..], |w| w.list.as_slice());
+            let cells: Vec<Node<Action>> = (0..6)
+                .map(|i| match list.get(i) {
+                    Some(w) => wall_cell(cx, w, current_id == Some(w.id.as_str()), busy_id == Some(w.id.as_str())),
+                    None => wall_placeholder(),
+                })
+                .collect();
+            out.push(wall_grid(cells));
+        }
+        WallsState::Ok => {
+            let list = data.map_or(&[][..], |w| w.list.as_slice());
+            if list.is_empty() {
+                out.push(note("Chưa có ảnh nào").pad(0.0, 12.0, 0.0, 12.0));
+            } else {
+                let cells: Vec<Node<Action>> = list
+                    .iter()
+                    .take(6)
+                    .map(|w| wall_cell(cx, w, current_id == Some(w.id.as_str()), busy_id == Some(w.id.as_str())))
+                    .collect();
+                out.push(wall_grid(cells));
+            }
+        }
+    }
+
+    out.push(
+        row([
+            action_button(cx, "Đổi ngẫu nhiên", true, Some(Action::WallRandom)).grow(),
+            action_button(cx, "Trả ảnh cũ", false, undo.then_some(Action::WallUndo)).grow(),
+        ])
+        .gap(8.0)
+        .pad(0.0, 14.0, 0.0, 0.0),
+    );
+    out.push(ellipsis(wall_source(cx, tab), 13.0, 500).color(MUTED).pad(0.0, 13.0, 0.0, 0.0));
+    out
+}
+
+fn wall_grid(cells: Vec<Node<Action>>) -> Node<Action> {
+    let rows: Vec<Node<Action>> = cells
+        .chunks(2)
+        .map(|pair| row(pair.to_vec()).gap(10.0).align(Align::Start))
+        .collect();
+    col(rows).gap(12.0)
+}
+
+fn wall_placeholder() -> Node<Action> {
+    col([
+        blank(Len::Px(THUMB_W), THUMB_H).bg(TILE).radius(12.0),
+        blank(Len::Px(THUMB_W), CELL_H - THUMB_H),
+    ])
+    .size(THUMB_W, CELL_H)
+}
+
+fn wall_cell(cx: &Cx, w: &Wall, current: bool, busy: bool) -> Node<Action> {
+    let img = match &w.thumb {
+        Some(p) => pic(p, THUMB_W, THUMB_H).radius(12.0),
+        None => blank(Len::Px(THUMB_W), THUMB_H).bg(TILE).radius(12.0),
+    };
+    let img = if busy { img.opacity(0.5) } else { img };
+    let preview = if current || busy {
+        let mut layers = Vec::with_capacity(4);
+        if current {
+            // Vòng chọn nở ra ngoài ảnh 2 px đen + 2 px màu nhấn, khớp box-shadow của mockup.
+            layers.push(blank(Len::Px(THUMB_W + 8.0), THUMB_H + 8.0).bg(cx.theme().accent).radius(16.0));
+            layers.push(blank(Len::Px(THUMB_W + 4.0), THUMB_H + 4.0).bg(BLACK).radius(14.0));
+        }
+        layers.push(img);
+        if busy {
+            let badge = row([text("Đang tải", 13.0, 600).color(WHITE)])
+                .h(Len::Px(24.0))
+                .pad(10.0, 0.0, 10.0, 0.0)
+                .center()
+                .bg(BLACK.alpha(0.65))
+                .radius(12.0);
+            layers.push(row([badge]).size(THUMB_W, THUMB_H).center());
+        }
+        stack(layers).size(THUMB_W, THUMB_H).center()
+    } else {
+        img
+    };
+    col([
+        preview,
+        ellipsis(&w.title, 13.0, 600).h(Len::Px(22.25)).pad(0.0, 6.0, 0.0, 0.0),
+        ellipsis(&w.by, 12.0, 500).h(Len::Px(15.0)).color(MUTED),
+    ])
+    .size(THUMB_W, CELL_H)
+    .button(&w.title, Action::WallSet(w.id.clone()))
+}
+
+fn wall_source(cx: &Cx, tab: WallTab) -> String {
+    match tab {
+        WallTab::Art => "Tranh CC0 của Bảo tàng Nghệ thuật Cleveland".into(),
+        WallTab::Nature | WallTab::Minimal => "Ảnh từ wallhaven.cc".into(),
+        WallTab::Mine => {
+            let dir = cx.app.config.hinh_nen.thu_muc.trim();
+            if dir.is_empty() {
+                "Thư mục Ảnh".into()
+            } else {
+                Path::new(dir)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(dir)
+                    .to_string()
+            }
+        }
+    }
+}
+
+// ---- Ba cụm trên thanh ----
+
+/// Nội dung cụm, chưa có nền. Chỉ gọi khi [`super::bar`] thấy có dữ liệu.
+pub(super) fn project_cluster(cx: &Cx) -> Node<Action> {
+    let notch = cx.notch();
+    let sub_color = if notch { WHITE.alpha(0.82) } else { MUTED };
+    let mut kids = vec![icon("k-branch", 17.0)];
+    if let Some(p) = &cx.app.coding.project {
+        kids.push(ellipsis(&p.repo.branch, 14.5, 600).max_w(120.0));
+        if p.repo.dirty > 0 {
+            kids.push(text(format!("{} file", p.repo.dirty), 14.5, 500).color(sub_color));
+        } else if p.repo.ahead > 0 {
+            kids.push(text(format!("{} commit", p.repo.ahead), 14.5, 500).color(sub_color));
+        }
+    }
+    row(kids).gap(8.0).button("Git", Action::Toggle(Place::Card(Card::Project)))
+}
+
+pub(super) fn github_cluster(cx: &Cx) -> Node<Action> {
+    let mut kids = vec![icon("m-github", 16.0).color(WHITE)];
+    if let Some(g) = &cx.app.coding.github {
+        if g.state == GitHubState::LoggedOut || (g.state == GitHubState::Unreadable && g.read_at == 0) {
+            let notch = cx.notch();
+            kids.push(text("GitHub", 14.5, 500).color(if notch { WHITE.alpha(0.82) } else { MUTED }));
+        } else {
+            let today = g.days.last().copied().unwrap_or(0);
+            kids.push(text(format!("{today} hôm nay"), 14.5, 600));
+            let most = heatmap_values(&g.days, cx.app.clock.weekday)
+                .into_iter()
+                .max()
+                .unwrap_or(0)
+                .max(1) as f32;
+            let light = cx.theme().accent_light;
+            let n = g.days.len();
+            let squares: Vec<Node<Action>> = (0..7)
+                .map(|i| {
+                    let back = 6 - i;
+                    let v = if back < n { g.days[n - 1 - back] } else { 0 };
+                    let op = 0.25 + (v as f32 / most).min(1.0) * 0.75;
+                    blank(Len::Px(6.0), 6.0).bg(light.alpha(op)).radius(1.5)
+                })
+                .collect();
+            kids.push(row(squares).gap(2.5));
+        }
+    }
+    row(kids).gap(8.0).button("GitHub", Action::Toggle(Place::Card(Card::GitHub)))
+}
+
+pub(super) fn walls_cluster(cx: &Cx) -> Node<Action> {
+    let thumb = match &cx.theme().thumb {
+        Some(p) => pic(p, 42.0, 26.0).radius(13.0),
+        None => blank(Len::Px(42.0), 26.0).bg(TILE).radius(13.0),
+    };
+    let tab = match cx.app.open.as_ref().filter(|o| o.monitor == cx.monitor).map(|o| &o.place) {
+        Some(Place::Card(Card::Walls(t))) => *t,
+        _ => WallTab::Art,
+    };
+    row([thumb]).button("Hình nền", Action::Toggle(Place::Card(Card::Walls(tab))))
+}

@@ -1,0 +1,2752 @@
+//! Trạng thái của Pilune và cách nó đổi. Không gọi Windows, không đọc đồng hồ: mọi mốc thời gian được truyền vào.
+
+use std::collections::{HashMap, VecDeque};
+
+use crate::code;
+use crate::coding::Coding;
+use crate::settings::Settings;
+use crate::widget::Widgets;
+use crate::color::{Color, Theme};
+use crate::config::{Config, Edit, OpenBy};
+use crate::control::Control;
+use crate::data::*;
+use crate::dock::{self, Dock};
+use crate::lyrics::{self, LyricsState};
+use crate::msg::{Action, Card, ControlPage, Effect, Event, Hot, Look, Menu, Msg, Page, Place, Tab, Why};
+use crate::pill::{CODE_MS, ERROR_MS, FEEDBACK_MS, News, PillBox};
+pub use crate::pill::CalendarPill;
+use crate::start::Start;
+use crate::switch::Switch;
+
+/// Số lần đọc giữ lại cho biểu đồ 60 giây.
+pub const HISTORY: usize = 30;
+
+const HOVER_OPEN_MS: Ms = 250;
+const COPY_FAILED: &str = "Chưa chép được, bấm lại";
+const HOVER_CLOSE_MS: Ms = 500;
+const IDLE_QUOTA_MS: Ms = 30 * 60 * 1000;
+const CLEAN_DONE_MS: Ms = 1_800;
+const AUTO_CLEAN_GAP_MS: Ms = 10 * 60 * 1000;
+const TIMER_OVERDUE_DROP_SECS: Unix = 60;
+const AGENT_RECENT_SECS: Unix = 30 * 60;
+const AGENT_MAX: usize = 5;
+
+/// Nội dung pill đang hiện. Số ưu tiên theo mục 4.2 của bản thiết kế.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pill {
+    /// 1. Mã đăng nhập. `app` là app gửi mã.
+    Code { app: String, code: String, ends: Ms },
+    /// 2. Hết giờ hẹn.
+    TimeUp(TimerKind),
+    /// 3. Agent chờ duyệt.
+    AgentWaiting(Agent),
+    /// 4. Agent xong hoặc lỗi.
+    AgentDone(Agent),
+    /// 5. Tin nhắn, thông báo khác.
+    Notice(Notice),
+    /// 5. PR của người dùng vừa lỗi CI.
+    Ci(Pull),
+    /// 5. Server đang theo dõi vừa ngừng trả lời.
+    Site(Site),
+    /// Phản hồi ngắn 1,3 giây, đè lên mọi thứ khác.
+    Volume(Volume),
+    Said(String),
+    /// 6. Hẹn giờ hoặc phiên tập trung đang chạy.
+    Timer(Timer),
+    /// 6. Sự kiện lịch sắp bắt đầu trong vòng 30 phút (đứng trước nhạc).
+    Calendar(CalendarPill),
+    /// 7. Nhạc đang phát.
+    Media(Media),
+    /// 8. Thứ, ngày.
+    Date,
+    /// 5. Tai nghe hoặc loa Bluetooth vừa kết nối (5 giây).
+    Headset(Headset),
+    /// Đang kéo file từ Explorer tới pill.
+    DropFile,
+}
+
+impl Pill {
+    /// Tin tức thời (1–5): rê chuột giữ tin đứng yên thay vì mở bảng.
+    pub fn is_news(&self) -> bool {
+        matches!(
+            self,
+            Pill::Code { .. }
+                | Pill::TimeUp(_)
+                | Pill::AgentWaiting(_)
+                | Pill::AgentDone(_)
+                | Pill::Notice(_)
+                | Pill::Ci(_)
+                | Pill::Site(_)
+                | Pill::Headset(_)
+        )
+    }
+}
+
+/// Nơi đang mở, và mở kiểu gì.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    pub monitor: MonitorId,
+    pub place: Place,
+    /// Mở bằng cách bấm nên không tự đóng khi rời chuột.
+    pub held: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CleanState {
+    #[default]
+    Idle,
+    Running,
+    /// Vừa xong, nút hiện "Đã dọn xong".
+    JustDone,
+}
+
+pub struct App {
+    pub now: Ms,
+    pub clock: Clock,
+    /// `now` lúc nhận `clock`, để tính ra giây hiện tại.
+    pub clock_at: Ms,
+    pub config: Config,
+    pub saved: Saved,
+    pub monitors: Vec<MonitorInfo>,
+    pub themes: Vec<Theme>,
+    pub fullscreen: Vec<bool>,
+    pub reduced_motion: bool,
+    pub away: bool,
+    /// Không đụng tới chuột và bàn phím quá 2 phút.
+    pub idle: bool,
+    /// Có thời gian dùng app chưa ghi ra file, xem `App::code_save`.
+    pub(crate) unsaved: bool,
+    pub autostart: bool,
+    /// Taskbar của Windows đang hiện. `app` đặt, vì chỉ nơi ẩn taskbar mới biết.
+    pub taskbar_shown: bool,
+    /// Tên hiển thị của tài khoản Windows, để chào. Rỗng là không biết. `app` đặt một lần lúc khởi động.
+    pub name: String,
+
+    pub pill: Pill,
+    /// Còn agent chờ duyệt: chấm cam ở góc pill.
+    pub waiting: bool,
+    pub open: Option<Open>,
+    /// Lần chuyển trang gần nhất là quay lại (về bảng chính, hoặc về ô bên trái), nên trang mới vào từ bên trái.
+    pub back: bool,
+
+    pub dock: Option<Dock>,
+    /// App đã ghim đứng trước theo thứ tự trong cấu hình, rồi tới app đang mở.
+    pub apps: Vec<AppEntry>,
+    pub net: Net,
+    pub volume: Volume,
+    pub battery: Option<Battery>,
+    pub privacy: Privacy,
+    pub keyboard: Option<String>,
+    pub tray_pinned: Vec<TrayIcon>,
+    pub tray_hidden: Vec<TrayIcon>,
+    pub media: Option<Media>,
+    /// Đã lọc và xếp theo mục 4.3. `None` là không có nguồn.
+    pub agents: Option<Vec<Agent>>,
+    pub quotas: Vec<Quota>,
+    pub notices: Vec<Notice>,
+
+    pub sample: Sample,
+    pub cpu_history: VecDeque<u8>,
+    pub gpu_history: VecDeque<u8>,
+    pub ram_history: VecDeque<u8>,
+    pub detail: Option<Detail>,
+    pub cleaning: CleanState,
+
+    pub start: Start,
+    /// Đang giữ Alt để chọn cửa sổ.
+    pub switch: Option<Switch>,
+    pub control: Control,
+    pub coding: Coding,
+    pub widgets: Widgets,
+    /// File đang nằm trên Kệ file.
+    pub shelf: Vec<ShelfItem>,
+    /// Đang kéo file từ bên ngoài qua pill.
+    pub shelf_drag: bool,
+    /// Lời bài hát đang đệm trong RAM.
+    pub lyrics: LyricsState,
+    /// Cửa sổ Cài đặt đang mở.
+    pub settings: Option<Settings>,
+    /// Vừa có lệnh mở cửa sổ Cài đặt: đưa nó lên trước dù nó đang nằm dưới app khác. `app` xoá khi đã làm.
+    pub settings_up: bool,
+    pub(crate) state: State,
+}
+
+pub(crate) struct AppCycle {
+    app_id: String,
+    order: Vec<WindowId>,
+    index: usize,
+}
+
+pub(crate) struct State {
+    pub(crate) pill: PillBox,
+    last_wake: Option<Ms>,
+    has_clock: bool,
+    timer_restored: bool,
+    has_volume: bool,
+    pill_hovered: Option<MonitorId>,
+    hover_open: Option<(MonitorId, Ms)>,
+    hover_close: Option<Ms>,
+    raw_themes: Vec<Theme>,
+    raw_apps: Vec<AppEntry>,
+    known_apps: HashMap<String, (String, Option<Pic>)>,
+    app_cycle: Option<AppCycle>,
+    pub(crate) dock: dock::Timers,
+    raw_tray: Vec<TrayIcon>,
+    seen_agents: bool,
+    prev_agents: HashMap<String, AgentState>,
+    armed_resets: Vec<(Tool, Unix)>,
+    idle_quota_at: Ms,
+    clean_done_until: Option<Ms>,
+    last_clean_ms: Option<Ms>,
+}
+
+impl App {
+    pub fn new(config: Config, saved: Saved) -> Self {
+        let quotas = saved.quotas.clone();
+        let timer_restored = saved.timer.is_some();
+        let pill = saved.timer.as_ref().map_or(Pill::Date, |t| Pill::Timer(t.clone()));
+        let mut app = Self {
+            now: 0,
+            clock: Clock::default(),
+            clock_at: 0,
+            config,
+            saved,
+            monitors: Vec::new(),
+            themes: Vec::new(),
+            fullscreen: Vec::new(),
+            reduced_motion: false,
+            away: false,
+            idle: false,
+            unsaved: false,
+            autostart: false,
+            taskbar_shown: false,
+            name: String::new(),
+            pill,
+            waiting: false,
+            open: None,
+            back: false,
+            dock: None,
+            apps: Vec::new(),
+            net: Net::default(),
+            volume: Volume::default(),
+            battery: None,
+            privacy: Privacy::default(),
+            keyboard: None,
+            tray_pinned: Vec::new(),
+            tray_hidden: Vec::new(),
+            media: None,
+            agents: None,
+            quotas,
+            notices: Vec::new(),
+            sample: Sample::default(),
+            cpu_history: VecDeque::with_capacity(HISTORY),
+            gpu_history: VecDeque::with_capacity(HISTORY),
+            ram_history: VecDeque::with_capacity(HISTORY),
+            detail: None,
+            cleaning: CleanState::Idle,
+            start: Start::default(),
+            switch: None,
+            control: Control::default(),
+            coding: Coding::default(),
+            widgets: Widgets::default(),
+            shelf: Vec::new(),
+            shelf_drag: false,
+            lyrics: LyricsState::default(),
+            settings: None,
+            settings_up: false,
+            state: State {
+                pill: PillBox::default(),
+                last_wake: None,
+                has_clock: false,
+                timer_restored,
+                has_volume: false,
+                pill_hovered: None,
+                hover_open: None,
+                hover_close: None,
+                raw_themes: vec![],
+                raw_apps: Vec::new(),
+                known_apps: HashMap::new(),
+                app_cycle: None,
+                dock: Default::default(),
+                raw_tray: Vec::new(),
+                seen_agents: false,
+                prev_agents: HashMap::new(),
+                armed_resets: Vec::new(),
+                idle_quota_at: IDLE_QUOTA_MS,
+                clean_done_until: None,
+                last_clean_ms: None,
+            },
+        };
+        app.rebuild_apps();
+        app.start_pins();
+        app
+    }
+
+    /// Giây Unix hiện tại, suy từ lần báo giờ gần nhất.
+    pub fn unix(&self) -> Unix {
+        self.clock.unix + (self.now.saturating_sub(self.clock_at) / 1000) as Unix
+    }
+
+    /// Cửa vào duy nhất để đổi trạng thái. `now` là `GetTickCount64`.
+    pub fn on(&mut self, now: Ms, msg: Msg) -> Vec<Effect> {
+        self.now = now.max(self.now);
+        let now = self.now;
+        let mut fx = Vec::new();
+        self.code_count(now);
+        crate::widget::machine::count(self, now);
+
+        if matches!(msg, Msg::Event(Event::Wake)) {
+            // Mốc hẹn trước đã về, platform không còn giữ bộ hẹn cũ.
+            self.state.last_wake = None;
+        }
+
+        match msg {
+            Msg::Event(Event::Wake) => {
+                self.advance_timers(now, &mut fx);
+            }
+            Msg::Event(Event::Clock(c)) => {
+                self.on_clock(now, c, &mut fx);
+                self.advance_timers(now, &mut fx);
+            }
+            Msg::Event(Event::Away(true)) => {
+                self.away = true;
+                self.code_save(&mut fx);
+                self.watch_detail(&mut fx);
+                self.watch_control(&mut fx);
+                self.advance_timers(now, &mut fx);
+            }
+            Msg::Event(Event::Away(false)) => {
+                // Xử lý mọi mốc quá hạn lúc còn vắng mặt trước, tránh hỏi hạn mức hay kêu chuông bù.
+                self.advance_timers(now, &mut fx);
+                self.away = false;
+                self.watch_detail(&mut fx);
+                self.watch_control(&mut fx);
+                if self.state.idle_quota_at <= now {
+                    self.state.idle_quota_at = now.saturating_add(IDLE_QUOTA_MS);
+                }
+            }
+            Msg::Event(Event::Fullscreen(mon, true)) => {
+                self.set_fullscreen(mon, true, &mut fx);
+                self.dock = None;
+                self.dock_forget();
+                self.advance_timers(now, &mut fx);
+            }
+            Msg::Event(Event::Fullscreen(mon, false)) => {
+                self.advance_timers(now, &mut fx);
+                self.set_fullscreen(mon, false, &mut fx);
+                if !self.any_fullscreen() && self.state.idle_quota_at <= now {
+                    self.state.idle_quota_at = now.saturating_add(IDLE_QUOTA_MS);
+                }
+            }
+            Msg::Event(Event::Config(cfg)) => {
+                self.on_config(*cfg);
+                self.advance_timers(now, &mut fx);
+            }
+            Msg::Event(Event::Monitors(list)) => {
+                self.on_monitors(list, &mut fx);
+                self.advance_timers(now, &mut fx);
+            }
+            Msg::Event(ev) => {
+                self.advance_timers(now, &mut fx);
+                self.on_event(now, ev, &mut fx);
+            }
+            Msg::Do(mon, action) => {
+                self.advance_timers(now, &mut fx);
+                self.on_action(now, mon, action, &mut fx);
+            }
+        }
+
+        self.coding_after(now, &mut fx);
+        self.widgets_after(&mut fx);
+        self.sync_lyrics(&mut fx);
+        self.sync_pill(now);
+
+        let next = self.next_wake(now);
+        if next != self.state.last_wake {
+            self.state.last_wake = next;
+            fx.push(Effect::Wake(next));
+        }
+
+        fx
+    }
+
+    pub(crate) fn is_focus(&self) -> bool {
+        matches!(self.saved.timer, Some(Timer { kind: TimerKind::Focus, .. }))
+    }
+
+    fn any_fullscreen(&self) -> bool {
+        self.fullscreen.iter().any(|&f| f)
+    }
+
+    /// Mọi màn hình đều có app toàn màn hình, tức là không còn chỗ nào thấy pill.
+    fn pill_hidden(&self) -> bool {
+        !self.fullscreen.is_empty() && self.fullscreen.iter().all(|&f| f)
+    }
+
+    fn panel_open(&self) -> bool {
+        matches!(self.open, Some(Open { place: Place::Panel(_), .. }))
+    }
+
+    fn sync_pill(&mut self, now: Ms) {
+        self.state.pill.tick(now, self.is_focus());
+        if self.panel_open() {
+            self.state.pill.clear_volume();
+        }
+        self.pill = if self.shelf_drag {
+            Pill::DropFile
+        } else {
+            self.state.pill.resolve(
+                self.saved.timer.as_ref(),
+                crate::widget::days::pill_event(self),
+                self.media.as_ref(),
+            )
+        };
+        if self.pill.is_news() || self.shelf_drag {
+            self.state.hover_open = None;
+        }
+    }
+
+    /// Câu lời đang hát ở thời điểm hiện tại. `None` khi tắt lời, không có lời, trước câu đầu hoặc đoạn không lời.
+    pub fn current_lyric(&self) -> Option<&str> {
+        if !self.config.nhac.loi {
+            return None;
+        }
+        let m = self.media.as_ref()?;
+        self.lyrics.current_line(m, self.now)
+    }
+
+    fn sync_lyrics(&mut self, fx: &mut Vec<Effect>) {
+        if !self.config.nhac.loi || self.away || self.pill_hidden() {
+            return;
+        }
+        let Some(m) = self.media.as_ref().filter(|m| m.playing) else {
+            return;
+        };
+        let Some(key) = lyrics::track_key(m) else {
+            return;
+        };
+        if let Some(ask) = self.lyrics.request_if_needed(key) {
+            fx.push(Effect::FetchLyrics(ask));
+        }
+    }
+
+    fn advance_timers(&mut self, now: Ms, fx: &mut Vec<Effect>) {
+        // 1. Hẹn giờ hết hạn trước để nếu TimeUp vừa hiện thì không bị hover mở bảng đè lên.
+        if let Some(t) = self.saved.timer.clone()
+            && (!self.state.timer_restored || self.state.has_clock)
+        {
+            let now_unix = self.unix();
+            if now_unix >= t.ends_at {
+                let drop_silent = now_unix > t.ends_at + TIMER_OVERDUE_DROP_SECS;
+                self.finish_timer(now, t, drop_silent, fx);
+            }
+        }
+
+        // 2. Cập nhật hàng đợi pill và đồng bộ self.pill trước khi kiểm tra hover hoặc xử lý thao tác.
+        self.sync_pill(now);
+
+        // 3. Mở / đóng bảng khi rê chuột.
+        if let Some((mon, at)) = self.state.hover_open
+            && now >= at
+        {
+            self.state.hover_open = None;
+            if self.config.pill.mo_bang == OpenBy::ReChuot && !self.pill.is_news() {
+                self.set_open(Some(Open { monitor: mon, place: Place::Panel(Page::Home), held: false }), fx);
+            }
+        }
+        if let Some(at) = self.state.hover_close
+            && now >= at
+        {
+            self.state.hover_close = None;
+            if matches!(self.open, Some(Open { place: Place::Panel(_), held: false, .. })) {
+                self.set_open(None, fx);
+            }
+        }
+
+        self.dock_tick(now, fx);
+        self.start_tick(now, fx);
+        self.control_tick(now, fx);
+        self.coding_tick(now);
+        self.widgets_tick(now, fx);
+
+        // 4. Trạng thái "Đã dọn xong" sau 1,8 giây.
+        if let Some(until) = self.state.clean_done_until
+            && now >= until
+        {
+            self.state.clean_done_until = None;
+            if self.cleaning == CleanState::JustDone {
+                self.cleaning = CleanState::Idle;
+            }
+        }
+
+        // 5. Hạn mức AI: luôn dọn mốc resets_at đã qua; chỉ hỏi khi không vắng mặt và không toàn màn hình.
+        let now_unix = self.unix();
+        let mut reset_passed = false;
+        self.state.armed_resets.retain(|&(_, r)| {
+            if r <= now_unix {
+                reset_passed = true;
+                false
+            } else {
+                true
+            }
+        });
+        if !self.away && !self.any_fullscreen() {
+            if reset_passed {
+                self.request_quota(now, Why::ResetPassed, fx);
+            } else if now >= self.state.idle_quota_at {
+                self.request_quota(now, Why::Idle, fx);
+            }
+        }
+    }
+
+    fn next_wake(&self, now: Ms) -> Option<Ms> {
+        let mut earliest: Option<Ms> = None;
+        let mut consider = |t: Ms| {
+            earliest = Some(earliest.map_or(t, |e| e.min(t)));
+        };
+
+        if let Some((_, at)) = self.state.hover_open {
+            consider(at);
+        }
+        if let Some(at) = self.state.hover_close {
+            consider(at);
+        }
+        for at in [self.dock_wake(), self.start_wake(), self.control_wake(), self.coding_wake(), self.widgets_wake(now)].into_iter().flatten() {
+            consider(at);
+        }
+        if let Some(at) = self.state.pill.next_deadline() {
+            consider(at);
+        }
+        if let Some(at) = self.state.clean_done_until {
+            consider(at);
+        }
+
+        let now_unix = self.unix();
+        if let Some(t) = &self.saved.timer
+            && (!self.state.timer_restored || self.state.has_clock)
+            && t.ends_at > now_unix
+        {
+            let end_ms = self.clock_at.saturating_add(((t.ends_at - self.clock.unix) as u64).saturating_mul(1_000));
+            let countdown_visible = !self.away
+                && (matches!(self.pill, Pill::Timer(_))
+                    || matches!(
+                        self.open,
+                        Some(Open { place: Place::Panel(Page::Home | Page::Timer | Page::Focus), .. })
+                    ));
+            if countdown_visible {
+                let elapsed = now.saturating_sub(self.clock_at);
+                let next_sec = self.clock_at.saturating_add((elapsed / 1_000 + 1).saturating_mul(1_000));
+                consider(next_sec.min(end_ms));
+            } else {
+                consider(end_ms);
+            }
+        }
+
+        if !self.away {
+            // Vòng đếm ngược quanh mã đăng nhập, và giờ của bài đang phát trong bảng: mỗi giây một lần.
+            if let Pill::Code { ends, .. } = &self.pill
+                && let Some(left) = ends.checked_sub(now + 1)
+            {
+                consider(ends - left / 1_000 * 1_000);
+            }
+            if matches!(self.open, Some(Open { place: Place::Panel(Page::Home), .. }))
+                && let Some(m) = &self.media
+                && m.playing
+                && m.length > 0
+            {
+                let position = m.position.saturating_add(now.saturating_sub(m.at));
+                consider(now.saturating_add(1_000 - position % 1_000));
+            }
+            if self.config.nhac.loi
+                && !self.pill_hidden()
+                && matches!(self.pill, Pill::Media(_))
+                && let Some(m) = &self.media
+                && let Some(at) = self.lyrics.next_wake(m, now)
+            {
+                consider(at);
+            }
+        }
+
+        if !self.away && !self.any_fullscreen() {
+            for &(_, r) in &self.state.armed_resets {
+                if r > now_unix {
+                    let reset_ms = self.clock_at.saturating_add(((r - self.clock.unix) as u64).saturating_mul(1_000));
+                    consider(reset_ms);
+                }
+            }
+            consider(self.state.idle_quota_at);
+        }
+
+        earliest
+    }
+
+    fn on_clock(&mut self, now: Ms, c: Clock, fx: &mut Vec<Effect>) {
+        let prev_has_clock = self.state.has_clock;
+        let expected_unix = if prev_has_clock { Some(self.unix()) } else { None };
+        self.clock = c;
+        self.clock_at = now;
+        self.state.has_clock = true;
+        self.coding_clock(fx);
+
+        if !prev_has_clock && !self.quotas.is_empty() {
+            self.arm_quota_resets();
+        }
+
+        if let Some(t) = self.saved.timer.clone() {
+            if c.unix >= t.ends_at {
+                let overdue_restored = self.state.timer_restored && c.unix > t.ends_at + TIMER_OVERDUE_DROP_SECS;
+                let overdue_monotonic = expected_unix.is_some_and(|eu| eu > t.ends_at + TIMER_OVERDUE_DROP_SECS);
+                self.finish_timer(now, t, overdue_restored || overdue_monotonic, fx);
+            } else {
+                self.state.timer_restored = false;
+            }
+        }
+
+        self.prune_old_agents();
+    }
+
+    fn finish_timer(&mut self, now: Ms, timer: Timer, drop_silent: bool, fx: &mut Vec<Effect>) {
+        self.saved.timer = None;
+        self.state.timer_restored = false;
+        fx.push(Effect::Save(Box::new(self.saved.clone())));
+        if drop_silent {
+            return;
+        }
+        self.state.pill.push(now, News::TimeUp(timer.kind), false);
+        // Lúc xem phim hay khoá máy thì không thấy pill, nên tiếng chuông càng cần.
+        fx.push(Effect::Chime);
+    }
+
+    fn on_config(&mut self, cfg: Config) {
+        self.config = cfg;
+        // Nguồn nào đổi cấu hình thì được tạo lại và chưa biết đang mở gì, nên nói lại từ đầu.
+        self.coding.private.look = Look::default();
+        if self.config.pill.mo_bang == OpenBy::Bam {
+            self.state.hover_open = None;
+        }
+        self.rebuild_apps();
+        self.rebuild_tray();
+        self.start_pins();
+        self.tint();
+    }
+
+    /// Màu của từng màn hình: theo hình nền, trừ khi người dùng chọn màu nhấn riêng.
+    fn tint(&mut self) {
+        let own = crate::color::hex(&self.config.mau.nhan);
+        for (now, raw) in self.themes.iter_mut().zip(&self.state.raw_themes) {
+            *now = own.map_or_else(|| raw.clone(), |c| raw.with_accent(c));
+        }
+    }
+
+    fn on_monitors(&mut self, list: Vec<MonitorInfo>, fx: &mut Vec<Effect>) {
+        let count = list.len();
+        if count != self.monitors.len() {
+            // Số thứ tự màn hình đã đổi. Tần số chưa giữ thì chưa ghi vào Windows, nên cắm lại là về mức cũ.
+            self.control.rate_checks.clear();
+            // Đang kéo file trên màn hình vừa rút thì không còn tin nào báo là đã thả.
+            self.shelf_drag = false;
+        }
+        self.monitors = list;
+        self.fullscreen.resize(count, false);
+        if self.themes.len() > count {
+            self.themes.truncate(count);
+        } else {
+            while self.themes.len() < count {
+                self.themes.push(default_theme());
+            }
+        }
+        if self.open.as_ref().is_some_and(|o| o.monitor >= count) {
+            self.set_open(None, fx);
+        }
+        if self.state.pill_hovered.is_some_and(|m| m >= count) {
+            self.state.pill_hovered = None;
+        }
+        if self.state.hover_open.is_some_and(|(m, _)| m >= count) {
+            self.state.hover_open = None;
+        }
+    }
+
+    fn set_fullscreen(&mut self, mon: MonitorId, on: bool, fx: &mut Vec<Effect>) {
+        if mon >= self.fullscreen.len() {
+            self.fullscreen.resize(mon + 1, false);
+        }
+        self.fullscreen[mon] = on;
+        if on && self.open.as_ref().is_some_and(|o| o.monitor == mon) {
+            self.set_open(None, fx);
+        }
+    }
+
+    fn on_event(&mut self, now: Ms, ev: Event, fx: &mut Vec<Effect>) {
+        match ev {
+            Event::Wake
+            | Event::Clock(_)
+            | Event::Away(_)
+            | Event::Fullscreen(_, _)
+            | Event::Config(_)
+            | Event::Monitors(_) => {}
+            Event::Installed(_) | Event::Icons(_) | Event::Repos(_) | Event::Recent(_) | Event::Files(..) => {
+                self.start_event(ev, fx);
+            }
+            Event::Radios(_)
+            | Event::Wifi(_)
+            | Event::Bluetooth(_)
+            | Event::Sound(_)
+            | Event::Displays(_)
+            | Event::Power(_) => self.control_event(ev, fx),
+            Event::Project(_)
+            | Event::GitHub(_)
+            | Event::Ports(_)
+            | Event::Containers(_)
+            | Event::Sites(_)
+            | Event::Clips(_)
+            | Event::Walls(_)
+            | Event::Tokens(_)
+            | Event::Hooks(_)
+            | Event::Idle(_)
+            | Event::Say(_) => self.coding_event(now, ev),
+            Event::Widget(data) => self.widget_event(now, data, fx),
+            Event::Plugins(list) => self.widgets.plugins = list,
+            Event::Shelf(list) => self.shelf = list,
+            Event::Lyrics(key, lyr) => self.lyrics.insert(key, lyr),
+            Event::Headset(h) => {
+                self.state.pill.push(now, News::Headset(h), self.is_focus());
+            }
+            Event::Copied(code, true) => {
+                if self.state.pill.code() == Some(code.as_str()) {
+                    self.state.pill.take_active();
+                }
+                self.state.pill.show_said(now, "Đã chép mã".into(), FEEDBACK_MS);
+            }
+            Event::Copied(_, false) => {
+                self.state.pill.show_said(now, COPY_FAILED.into(), FEEDBACK_MS);
+            }
+            Event::ConfigError(msg) => {
+                // Phần sau dấu hai chấm là lời của bộ đọc TOML, bằng tiếng Anh. Pill chỉ cần chỗ sai.
+                let at = msg.split(':').next().unwrap_or_default();
+                self.state.pill.show_said(now, format!("File cấu hình sai, {at}"), ERROR_MS);
+            }
+            Event::Saved(saved) => {
+                self.saved = *saved;
+                if let Some(t) = self.saved.timer.clone() {
+                    if self.state.has_clock {
+                        if self.unix() >= t.ends_at {
+                            let drop_silent = self.unix() > t.ends_at + TIMER_OVERDUE_DROP_SECS;
+                            self.finish_timer(now, t, drop_silent, fx);
+                        } else {
+                            self.state.timer_restored = false;
+                        }
+                    } else {
+                        self.state.timer_restored = true;
+                    }
+                } else {
+                    self.state.timer_restored = false;
+                }
+                if self.quotas.is_empty() && !self.saved.quotas.is_empty() {
+                    self.quotas = self.saved.quotas.clone();
+                    if self.state.has_clock {
+                        self.arm_quota_resets();
+                    }
+                }
+            }
+            Event::Theme(mon, theme) => {
+                if mon >= self.themes.len() {
+                    self.themes.resize_with(mon + 1, default_theme);
+                }
+                if mon >= self.state.raw_themes.len() {
+                    self.state.raw_themes.resize_with(mon + 1, default_theme);
+                }
+                self.state.raw_themes[mon] = theme;
+                self.tint();
+            }
+            Event::ReducedMotion(on) => {
+                self.reduced_motion = on;
+            }
+            Event::Apps(list) => {
+                self.on_apps(list, fx);
+            }
+            Event::Net(net) => {
+                self.net = net;
+            }
+            Event::Volume(vol) => {
+                let vol = self.told_volume(vol);
+                let changed = self.state.has_volume && self.volume != vol;
+                self.volume = vol;
+                self.state.has_volume = true;
+                if changed && !self.panel_open() {
+                    self.state.pill.show_volume(now, vol);
+                }
+            }
+            Event::Battery(b) => {
+                self.battery = b;
+            }
+            Event::Privacy(p) => {
+                self.privacy = p;
+            }
+            Event::Keyboard(k) => {
+                self.keyboard = k;
+            }
+            Event::Tray(list) => {
+                self.state.raw_tray = list;
+                self.rebuild_tray();
+            }
+            Event::Media(m) => {
+                self.media = m;
+            }
+            Event::Agents(opt) => {
+                self.on_agents(now, opt, fx);
+                self.awake_check(fx);
+            }
+            Event::Quota(tool, list) => {
+                self.on_quota(tool, list, fx);
+            }
+            Event::Sample(sample) => {
+                self.on_sample(now, sample, fx);
+            }
+            Event::Detail(detail) => {
+                if self.detail_matches_open(&detail) {
+                    self.detail = Some(detail);
+                }
+            }
+            Event::Cleaned(cleaned) => {
+                self.saved.cleaned = Some(cleaned);
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+                if self.cleaning == CleanState::Running {
+                    self.cleaning = CleanState::JustDone;
+                    self.state.clean_done_until = Some(now.saturating_add(CLEAN_DONE_MS));
+                }
+            }
+            Event::Notice(notice) => {
+                self.on_notice(now, notice);
+            }
+            Event::Notices(list) => {
+                self.notices = list;
+            }
+            Event::TaskbarBusy(reason) => {
+                self.state.pill.show_said(now, reason, ERROR_MS);
+            }
+            Event::Autostart(on) => {
+                self.autostart = on;
+            }
+        }
+    }
+
+    pub(crate) fn on_action(&mut self, now: Ms, mon: MonitorId, action: Action, fx: &mut Vec<Effect>) {
+        match action {
+            Action::PillEnter => {
+                self.state.pill_hovered = Some(mon);
+                if matches!(self.open, Some(Open { monitor: m, place: Place::Panel(_), held: false }) if m == mon) {
+                    self.state.hover_close = None;
+                    return;
+                }
+                if !self.panel_open() && self.pill.is_news() {
+                    self.state.hover_open = None;
+                    self.state.pill.pause_active(now);
+                    return;
+                }
+                // Đang giữ mở thẻ, menu hay bảng thì lướt qua pill không được đóng mất nó.
+                if self.config.pill.mo_bang == OpenBy::ReChuot && !self.open.as_ref().is_some_and(|o| o.held) {
+                    self.state.hover_open = Some((mon, now.saturating_add(HOVER_OPEN_MS)));
+                }
+            }
+            Action::PillLeave => {
+                if self.state.pill_hovered == Some(mon) {
+                    self.state.pill_hovered = None;
+                }
+                self.state.hover_open = None;
+                self.state.pill.resume_active(now);
+                if matches!(self.open, Some(Open { monitor: m, place: Place::Panel(_), held: false }) if m == mon) {
+                    self.state.hover_close = Some(now.saturating_add(HOVER_CLOSE_MS));
+                }
+            }
+            Action::PillClick => {
+                self.state.hover_open = None;
+                self.state.hover_close = None;
+                let retry = matches!(&self.pill, Pill::Said(s) if s == COPY_FAILED) && self.state.pill.code().is_some();
+                if !self.panel_open() && (self.pill.is_news() || retry) {
+                    // Mã còn trên pill tới khi chép xong, để bấm lại được nếu app khác đang giữ clipboard.
+                    if let Some(code) = self.state.pill.code() {
+                        fx.push(Effect::CopyText(code.into()));
+                    } else if let Some(news) = self.state.pill.take_active() {
+                        match news {
+                            News::Code { .. } | News::TimeUp(_) => {}
+                            News::AgentWaiting(a) | News::AgentDone(a) => {
+                                fx.push(Effect::OpenAgent(a.id));
+                            }
+                            News::Notice(n) => {
+                                self.notices.retain(|item| item.id != n.id);
+                                fx.push(Effect::OpenNotice(n.id));
+                            }
+                            News::Ci(p) => fx.push(Effect::OpenUrl(p.url)),
+                            News::Site(_) => {
+                                let place = Place::Panel(Page::Sites);
+                                self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
+                            }
+                            News::Headset(_) => {
+                                let place = Place::Card(Card::Control(ControlPage::Bluetooth));
+                                self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
+                            }
+                        }
+                    }
+                    return;
+                }
+                if !self.panel_open() && matches!(self.pill, Pill::Calendar(_)) {
+                    let place = Place::Card(Card::Widget(crate::widget::intern("lich")));
+                    self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
+                    return;
+                }
+                match &mut self.open {
+                    // Bấm trong bảng đang mở chỉ giữ bảng lại, không đóng.
+                    Some(open) if matches!(open.place, Place::Panel(_)) && open.monitor == mon => open.held = true,
+                    _ => self.set_open(Some(Open { monitor: mon, place: Place::Panel(Page::Home), held: true }), fx),
+                }
+            }
+            Action::Open(place) => {
+                self.state.hover_open = None;
+                self.state.hover_close = None;
+                self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
+            }
+            Action::Toggle(place) => {
+                self.state.hover_open = None;
+                self.state.hover_close = None;
+                let same = self.open.as_ref().is_some_and(|o| o.monitor == mon && o.place == place);
+                if same {
+                    self.set_open(None, fx);
+                } else {
+                    self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
+                }
+            }
+            Action::Back => {
+                self.state.hover_open = None;
+                self.state.hover_close = None;
+                if self.start_back(fx) {
+                    return;
+                }
+                let next = match &self.open {
+                    Some(Open { monitor, place: Place::Card(Card::Control(page)), held }) if *page != ControlPage::Main => {
+                        Some(Open { monitor: *monitor, place: Place::Card(Card::Control(ControlPage::Main)), held: *held })
+                    }
+                    Some(Open { monitor, place: Place::Card(Card::Machine(Tab::Clean)), held }) => {
+                        Some(Open { monitor: *monitor, place: Place::Card(Card::Machine(Tab::Ram)), held: *held })
+                    }
+                    Some(Open { monitor, place: Place::Panel(page), held }) if *page != Page::Home => {
+                        Some(Open { monitor: *monitor, place: Place::Panel(Page::Home), held: *held })
+                    }
+                    _ => None,
+                };
+                self.set_open(next, fx);
+            }
+            Action::Dismiss => {
+                self.state.hover_open = None;
+                self.state.hover_close = None;
+                self.set_open(None, fx);
+            }
+            Action::AppClick(id) => {
+                self.state.app_cycle = None;
+                let Some(entry) = self.apps.iter().find(|a| a.id == id).cloned() else {
+                    return;
+                };
+                match entry.windows.as_slice() {
+                    [] => {
+                        self.set_open(None, fx);
+                        fx.push(Effect::Launch(entry.id));
+                    }
+                    [w] => {
+                        self.set_open(None, fx);
+                        if w.active && !w.minimized {
+                            fx.push(Effect::Minimize(w.id));
+                        } else {
+                            fx.push(Effect::Activate(w.id));
+                        }
+                    }
+                    _ => {
+                        let place = Place::Card(Card::Windows(entry.id));
+                        // Đang xem trước thì bấm là giữ lại.
+                        let next = Open { monitor: mon, place, held: true };
+                        self.set_open(if self.open.as_ref() == Some(&next) { None } else { Some(next) }, fx);
+                    }
+                }
+            }
+            Action::Dock(_) | Action::AppEnter(_) | Action::AppLeave | Action::PreviewEnter | Action::PreviewLeave => {
+                self.on_dock(now, mon, action);
+            }
+            Action::AppNew(id) => {
+                self.state.app_cycle = None;
+                self.set_open(None, fx);
+                fx.push(Effect::Launch(id));
+            }
+            Action::AppPin(id, pin) => {
+                let mut pins = self.config.ung_dung.ghim.clone().unwrap_or_default();
+                if pin {
+                    if !pins.iter().any(|x| x == &id) {
+                        pins.push(id);
+                    }
+                } else {
+                    pins.retain(|x| x != &id);
+                    self.state.raw_apps.retain(|a| !(a.id == id && a.windows.is_empty()));
+                }
+                self.config.ung_dung.ghim = Some(pins.clone());
+                self.start.menu = None;
+                self.rebuild_apps();
+                if matches!(self.open, Some(Open { place: Place::Menu(Menu::App(_)), .. })) {
+                    self.set_open(None, fx);
+                }
+                fx.push(Effect::EditConfig(Edit::PinnedApps(pins)));
+            }
+            Action::AppClose(id) => {
+                self.state.app_cycle = None;
+                if let Some(entry) = self.apps.iter().find(|a| a.id == id) {
+                    for w in &entry.windows {
+                        fx.push(Effect::CloseWindow(w.id));
+                    }
+                }
+                if matches!(
+                    &self.open,
+                    Some(Open { place: Place::Menu(Menu::App(m)), .. }) if m == &id
+                ) || matches!(
+                    &self.open,
+                    Some(Open { place: Place::Card(Card::Windows(w)), .. }) if w == &id
+                ) {
+                    self.set_open(None, fx);
+                }
+            }
+            Action::Hot(Hot::Number(n)) => {
+                let Some(entry) = self.apps.get(n).cloned() else {
+                    return;
+                };
+                match entry.windows.as_slice() {
+                    [] => {
+                        self.state.app_cycle = None;
+                        fx.push(Effect::Launch(entry.id));
+                    }
+                    [w] => {
+                        self.state.app_cycle = None;
+                        if w.active && !w.minimized {
+                            fx.push(Effect::Minimize(w.id));
+                        } else {
+                            fx.push(Effect::Activate(w.id));
+                        }
+                    }
+                    windows => {
+                        let wid = self.cycle_app_window(&entry.id, windows);
+                        fx.push(Effect::Activate(wid));
+                    }
+                }
+            }
+            Action::WindowClick(wid) => {
+                self.state.app_cycle = None;
+                self.set_open(None, fx);
+                fx.push(Effect::Activate(wid));
+            }
+            Action::WindowClose(wid) => {
+                fx.push(Effect::CloseWindow(wid));
+            }
+            Action::StartButton
+            | Action::Hot(Hot::Win)
+            | Action::StartType(_)
+            | Action::StartNav(_)
+            | Action::StartGo(_)
+            | Action::StartLetter(_)
+            | Action::StartPick(_)
+            | Action::StartRun(_)
+            | Action::StartMenu(_)
+            | Action::StartPin(..)
+            | Action::StartMove(..)
+            | Action::AppOpen(_)
+            | Action::AppVerb(..)
+            | Action::RepoOpen(..)
+            | Action::FileOpen(_) => self.start_do(mon, action, fx),
+            Action::Hot(key) => self.switch_key(mon, key, fx),
+            Action::SwitchClick(id) => self.switch_click(id, fx),
+            Action::PortOpen(_)
+            | Action::PortKill(_)
+            | Action::ContainerRun(..)
+            | Action::Url(_)
+            | Action::Copy(_)
+            | Action::ClipCopy(_)
+            | Action::ClipDrop(_)
+            | Action::ClipClear
+            | Action::WallSet(_)
+            | Action::WallRandom
+            | Action::WallUndo
+            | Action::Hook(..) => self.coding_action(now, mon, action, fx),
+            Action::Widget(what) => self.widget_do(now, what, fx),
+            Action::Settings(what) => self.settings_do(mon, what, fx),
+            Action::ShelfDrag(_)
+            | Action::ShelfDrop(_)
+            | Action::ShelfOpen(_)
+            | Action::ShelfReveal(_)
+            | Action::ShelfRemove(_)
+            | Action::ShelfClear => self.shelf_action(now, action, fx),
+            Action::Set(_) | Action::Awake(_) | Action::Sys(_) | Action::CopyIp => self.control_do(action, fx),
+            Action::StatusClick => {
+                self.on_action(now, mon, Action::Toggle(Place::Card(Card::Control(ControlPage::Main))), fx);
+            }
+            Action::Scroll(steps) => {
+                if steps == 0 {
+                    return;
+                }
+                let delta = (steps as i64).saturating_mul(2);
+                let next = (self.volume.level as i64 + delta).clamp(0, 100) as u8;
+                self.volume.level = next;
+                if steps > 0 {
+                    self.volume.muted = false;
+                }
+                self.state.has_volume = true;
+                fx.push(Effect::SetVolume(next));
+                if !self.panel_open() {
+                    self.state.pill.show_volume(now, self.volume);
+                }
+            }
+            Action::TrayClick(id, click, rect) => {
+                fx.push(Effect::TrayClick(id, click, rect));
+            }
+            Action::TrayDrop { id, pinned, before } => {
+                self.on_tray_drop(id, pinned, before, fx);
+            }
+            Action::Media(key) => {
+                fx.push(Effect::Media(key));
+            }
+            Action::AgentClick(id) => {
+                self.set_open(None, fx);
+                fx.push(Effect::OpenAgent(id));
+            }
+            Action::NoticeClick(id) => {
+                self.notices.retain(|n| n.id != id);
+                self.set_open(None, fx);
+                fx.push(Effect::OpenNotice(id));
+            }
+            Action::StartTimer(kind, minutes) => {
+                if minutes == 0 {
+                    return;
+                }
+                let total = minutes.saturating_mul(60);
+                let ends_at = self.unix() + total as Unix;
+                self.saved.timer = Some(Timer { kind, ends_at, total });
+                self.state.timer_restored = false;
+                if kind == TimerKind::Focus {
+                    self.state.pill.drop_focus_filtered();
+                }
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Action::StopTimer => {
+                if self.saved.timer.take().is_some() {
+                    self.state.timer_restored = false;
+                    fx.push(Effect::Save(Box::new(self.saved.clone())));
+                }
+            }
+            Action::TodoAdd(text) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return;
+                }
+                let id = self.saved.todos.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
+                self.saved.todos.push(Todo { id, text: text.into(), done: false });
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Action::TodoToggle(id) => {
+                if let Some(t) = self.saved.todos.iter_mut().find(|t| t.id == id) {
+                    t.done = !t.done;
+                    fx.push(Effect::Save(Box::new(self.saved.clone())));
+                }
+            }
+            Action::TodoRemove(id) => {
+                let before = self.saved.todos.len();
+                self.saved.todos.retain(|t| t.id != id);
+                if self.saved.todos.len() != before {
+                    fx.push(Effect::Save(Box::new(self.saved.clone())));
+                }
+            }
+            Action::ZoneToggle(zone) => {
+                let num = zone as u8;
+                if self.config.don_ram.vung.contains(&num) {
+                    self.config.don_ram.vung.retain(|&z| z != num);
+                } else {
+                    self.config.don_ram.vung.push(num);
+                    self.config.don_ram.vung.sort_unstable();
+                }
+                fx.push(Effect::EditConfig(Edit::CleanZones(self.config.don_ram.vung.clone())));
+            }
+            Action::AutoClean(on) => {
+                self.config.don_ram.tu_don = on;
+                fx.push(Effect::EditConfig(Edit::AutoClean(on)));
+            }
+            Action::Clean => {
+                if self.cleaning == CleanState::Running {
+                    return;
+                }
+                let zones = self.config.don_ram.zones();
+                if zones.is_empty() {
+                    return;
+                }
+                self.cleaning = CleanState::Running;
+                self.state.clean_done_until = None;
+                self.state.last_clean_ms = Some(now);
+                fx.push(Effect::Clean(zones));
+            }
+            Action::OpenLicenses => fx.push(Effect::OpenLicenses),
+            Action::OpenConfig => {
+                self.set_open(None, fx);
+                fx.push(Effect::OpenConfig);
+            }
+            Action::ShowTaskbar => {
+                self.set_open(None, fx);
+                fx.push(Effect::ShowTaskbar);
+            }
+            Action::Autostart(on) => {
+                self.autostart = on;
+                if matches!(self.open, Some(Open { place: Place::Menu(_), .. })) {
+                    self.set_open(None, fx);
+                }
+                fx.push(Effect::SetAutostart(on));
+            }
+            Action::Quit => {
+                self.code_save(fx);
+                fx.push(Effect::Quit);
+            }
+        }
+    }
+
+    /// Khoá máy thì thôi đọc số chi tiết của thẻ đang mở, mở máy lại thì đọc tiếp.
+    fn watch_detail(&self, fx: &mut Vec<Effect>) {
+        if let Some(tab) = machine_tab(&self.open) {
+            fx.push(Effect::WatchDetail((!self.away).then_some(tab)));
+        }
+    }
+
+    pub(crate) fn set_open(&mut self, next: Option<Open>, fx: &mut Vec<Effect>) {
+        let old_tab = machine_tab(&self.open);
+        let new_tab = machine_tab(&next);
+        if old_tab != new_tab {
+            self.detail = None;
+            fx.push(Effect::WatchDetail(new_tab.filter(|_| !self.away)));
+        }
+
+        let was_quota = is_quota_open(&self.open);
+        let now_quota = is_quota_open(&next);
+        if !was_quota && now_quota {
+            self.request_quota(self.now, Why::CardOpened, fx);
+        }
+
+        if matches!(next, Some(Open { place: Place::Panel(_), .. })) {
+            self.state.pill.clear_volume();
+        }
+
+        let was_shelf = matches!(self.open, Some(Open { place: Place::Panel(Page::Shelf), .. }));
+        let now_shelf = matches!(next, Some(Open { place: Place::Panel(Page::Shelf), .. }));
+        if !was_shelf && now_shelf {
+            fx.push(Effect::ShelfRefresh);
+        }
+
+        self.dock_forget();
+        self.back = page_rank(&next) < page_rank(&self.open);
+        let before = std::mem::replace(&mut self.open, next);
+        self.start_moved(before.as_ref(), fx);
+        self.control_moved(before.as_ref(), fx);
+    }
+
+    fn request_quota(&mut self, now: Ms, why: Why, fx: &mut Vec<Effect>) {
+        // Người dùng tự mở thẻ thì vẫn hỏi, dù màn hình kia đang có phim toàn màn hình.
+        if self.away || (self.any_fullscreen() && why != Why::CardOpened) {
+            return;
+        }
+        self.state.idle_quota_at = now.saturating_add(IDLE_QUOTA_MS);
+        let effect = Effect::RefreshQuota(why);
+        if !fx.contains(&effect) {
+            fx.push(effect);
+        }
+    }
+
+    fn on_apps(&mut self, list: Vec<AppEntry>, fx: &mut Vec<Effect>) {
+        for entry in &list {
+            self.state.known_apps.insert(entry.id.clone(), (entry.name.clone(), entry.icon.clone()));
+        }
+        self.state.raw_apps = list;
+        self.rebuild_apps();
+
+        if let Some(cycle) = &self.state.app_cycle {
+            let other_active = self.apps.iter().any(|a| a.id != cycle.app_id && a.windows.iter().any(|w| w.active));
+            let still_multi = self.apps.iter().any(|a| a.id == cycle.app_id && a.windows.len() > 1);
+            if other_active || !still_multi {
+                self.state.app_cycle = None;
+            }
+        }
+
+        let close_windows = match &self.open {
+            // Id rỗng là danh sách app không đủ chỗ trên thanh.
+            Some(Open { place: Place::Card(Card::Windows(id)), held, .. }) if !id.is_empty() => {
+                !self.apps.iter().any(|a| a.id == *id && a.windows.len() > usize::from(*held))
+            }
+            _ => false,
+        };
+        if close_windows {
+            self.set_open(None, fx);
+        }
+        self.switch_sync();
+    }
+
+    fn rebuild_apps(&mut self) {
+        let mut out = Vec::new();
+        let mut used = Vec::new();
+        if let Some(pins) = &self.config.ung_dung.ghim {
+            for pin in pins {
+                if used.iter().any(|u| u == pin) {
+                    continue;
+                }
+                used.push(pin.clone());
+                if let Some(entry) = self.state.raw_apps.iter().find(|a| a.id == *pin) {
+                    out.push(entry.clone());
+                } else if let Some((name, icon)) = self.state.known_apps.get(pin) {
+                    out.push(AppEntry { id: pin.clone(), name: name.clone(), icon: icon.clone(), windows: Vec::new() });
+                } else {
+                    out.push(AppEntry { id: pin.clone(), name: fallback_app_name(pin), icon: None, windows: Vec::new() });
+                }
+            }
+        }
+        for entry in &self.state.raw_apps {
+            if !used.iter().any(|u| u == &entry.id) {
+                used.push(entry.id.clone());
+                out.push(entry.clone());
+            }
+        }
+        self.apps = out;
+    }
+
+    fn cycle_app_window(&mut self, app_id: &str, windows: &[AppWindow]) -> WindowId {
+        if let Some(cycle) = &mut self.state.app_cycle
+            && cycle.app_id == app_id
+        {
+            cycle.order.retain(|id| windows.iter().any(|w| w.id == *id));
+            for w in windows {
+                if !cycle.order.contains(&w.id) {
+                    cycle.order.push(w.id);
+                }
+            }
+            if !cycle.order.is_empty() {
+                cycle.index = (cycle.index + 1) % cycle.order.len();
+                return cycle.order[cycle.index];
+            }
+        }
+
+        let order: Vec<WindowId> = windows.iter().map(|w| w.id).collect();
+        let index = if windows.len() > 1 && windows[0].active && !windows[0].minimized { 1 } else { 0 };
+        let wid = order[index];
+        self.state.app_cycle = Some(AppCycle { app_id: app_id.into(), order, index });
+        wid
+    }
+
+    fn rebuild_tray(&mut self) {
+        let pins = self.config.khay.ghim.as_deref().unwrap_or(&[]);
+        let order = &self.config.khay.thu_tu;
+        let mut pinned = Vec::new();
+        let mut used_ids = Vec::new();
+
+        for key in pins {
+            for icon in &self.state.raw_tray {
+                if icon.key == *key && !used_ids.contains(&icon.id) {
+                    used_ids.push(icon.id);
+                    pinned.push(icon.clone());
+                }
+            }
+        }
+
+        let mut hidden = Vec::new();
+        for key in order {
+            for icon in &self.state.raw_tray {
+                if icon.key == *key && !used_ids.contains(&icon.id) {
+                    used_ids.push(icon.id);
+                    hidden.push(icon.clone());
+                }
+            }
+        }
+        for icon in &self.state.raw_tray {
+            if !used_ids.contains(&icon.id) {
+                used_ids.push(icon.id);
+                hidden.push(icon.clone());
+            }
+        }
+
+        self.tray_pinned = pinned;
+        self.tray_hidden = hidden;
+    }
+
+    fn on_tray_drop(&mut self, id: TrayId, pinned: bool, before: Option<TrayId>, fx: &mut Vec<Effect>) {
+        let Some(dragged_key) = self
+            .tray_pinned
+            .iter()
+            .chain(self.tray_hidden.iter())
+            .find(|t| t.id == id)
+            .map(|t| t.key.clone())
+        else {
+            return;
+        };
+        if before == Some(id) {
+            return;
+        }
+        let before_key = before.and_then(|bid| {
+            let list = if pinned { &self.tray_pinned } else { &self.tray_hidden };
+            list.iter().find(|t| t.id == bid).map(|t| t.key.clone())
+        });
+
+        let mut pins = self.config.khay.ghim.clone().unwrap_or_default();
+        let mut order = self.config.khay.thu_tu.clone();
+        for icon in &self.tray_hidden {
+            if !pins.contains(&icon.key) && !order.contains(&icon.key) {
+                order.push(icon.key.clone());
+            }
+        }
+
+        pins.retain(|k| k != &dragged_key);
+        order.retain(|k| k != &dragged_key);
+
+        let target = if pinned { &mut pins } else { &mut order };
+        if let Some(bk) = before_key
+            && let Some(pos) = target.iter().position(|k| k == &bk)
+        {
+            target.insert(pos, dragged_key);
+        } else {
+            target.push(dragged_key);
+        }
+
+        self.config.khay.ghim = Some(pins.clone());
+        self.config.khay.thu_tu = order.clone();
+        self.rebuild_tray();
+        fx.push(Effect::EditConfig(Edit::Tray { pinned: pins, order }));
+    }
+
+    fn on_agents(&mut self, now: Ms, opt: Option<Vec<Agent>>, fx: &mut Vec<Effect>) {
+        let Some(raw) = opt else {
+            self.agents = None;
+            self.waiting = false;
+            self.state.seen_agents = false;
+            self.state.prev_agents.clear();
+            self.state.pill.clear_waiting_agents(now, self.is_focus());
+            return;
+        };
+
+        let focus = self.is_focus();
+        self.waiting = raw.iter().any(|a| is_waiting(a.state));
+
+        if self.state.seen_agents {
+            // Gỡ tin chờ duyệt của những agent không còn chờ.
+            for (old_id, &old_state) in &self.state.prev_agents {
+                if is_waiting(old_state) {
+                    let still_waiting = raw.iter().any(|a| a.id == *old_id && is_waiting(a.state));
+                    if !still_waiting {
+                        self.state.pill.remove_waiting_agent(old_id, now, focus);
+                    }
+                }
+            }
+
+            let mut any_finished = false;
+            for agent in &raw {
+                let prev = self.state.prev_agents.get(&agent.id).copied();
+                if is_waiting(agent.state) && prev != Some(agent.state) {
+                    self.state.pill.push(now, News::AgentWaiting(agent.clone()), focus);
+                } else if is_finished(agent.state) && !prev.is_some_and(is_finished) {
+                    any_finished = true;
+                    if !agent.child {
+                        self.state.pill.push(now, News::AgentDone(agent.clone()), focus);
+                    }
+                }
+            }
+            if any_finished {
+                self.request_quota(now, Why::AgentFinished, fx);
+            }
+        } else {
+            self.state.seen_agents = true;
+        }
+
+        self.state.prev_agents = raw.iter().map(|a| (a.id.clone(), a.state)).collect();
+        self.agents = Some(filter_agents(raw, self.unix()));
+    }
+
+    fn prune_old_agents(&mut self) {
+        let now_unix = self.unix();
+        if let Some(list) = &mut self.agents {
+            list.retain(|a| !is_finished(a.state) || now_unix.saturating_sub(a.since) <= AGENT_RECENT_SECS);
+        }
+    }
+
+    fn on_quota(&mut self, tool: Tool, list: Vec<Quota>, fx: &mut Vec<Effect>) {
+        let pos = self.quotas.iter().position(|q| q.tool == tool);
+        self.quotas.retain(|q| q.tool != tool);
+        match pos {
+            Some(idx) => {
+                for (offset, q) in list.iter().cloned().enumerate() {
+                    self.quotas.insert(idx + offset, q);
+                }
+            }
+            None => self.quotas.extend(list.iter().cloned()),
+        }
+
+        let now_unix = self.unix();
+        self.state.armed_resets.retain(|&(t, _)| t != tool);
+        for q in &list {
+            for w in &q.windows {
+                if let Some(r) = w.resets_at
+                    && r > now_unix
+                    && !self.state.armed_resets.contains(&(tool, r))
+                {
+                    self.state.armed_resets.push((tool, r));
+                }
+            }
+        }
+
+        self.saved.quotas = self.quotas.clone();
+        fx.push(Effect::Save(Box::new(self.saved.clone())));
+    }
+
+    fn arm_quota_resets(&mut self) {
+        let now_unix = self.unix();
+        self.state.armed_resets.clear();
+        for q in &self.quotas {
+            for w in &q.windows {
+                if let Some(r) = w.resets_at
+                    && r > now_unix
+                    && !self.state.armed_resets.contains(&(q.tool, r))
+                {
+                    self.state.armed_resets.push((q.tool, r));
+                }
+            }
+        }
+    }
+
+    fn on_sample(&mut self, now: Ms, sample: Sample, fx: &mut Vec<Effect>) {
+        self.sample = sample;
+        push_history(&mut self.cpu_history, sample.cpu);
+        if let Some(gpu) = sample.gpu {
+            push_history(&mut self.gpu_history, gpu);
+        }
+        let ram_pct = sample.ram.percent();
+        push_history(&mut self.ram_history, ram_pct);
+
+        if self.config.don_ram.tu_don
+            && ram_pct > 90
+            && self.cleaning != CleanState::Running
+            && self.state.last_clean_ms.is_none_or(|t| now.saturating_sub(t) >= AUTO_CLEAN_GAP_MS)
+        {
+            let zones: Vec<Zone> = self.config.don_ram.zones().into_iter().filter(|z| !z.may_stutter()).collect();
+            if !zones.is_empty() {
+                self.cleaning = CleanState::Running;
+                self.state.clean_done_until = None;
+                self.state.last_clean_ms = Some(now);
+                fx.push(Effect::Clean(zones));
+            }
+        }
+    }
+
+    fn detail_matches_open(&self, detail: &Detail) -> bool {
+        matches!(
+            (&self.open, detail),
+            (Some(Open { place: Place::Card(Card::Machine(Tab::Cpu)), .. }), Detail::Cpu { .. })
+                | (Some(Open { place: Place::Card(Card::Machine(Tab::Gpu)), .. }), Detail::Gpu { .. })
+                | (Some(Open { place: Place::Card(Card::Machine(Tab::Ram)), .. }), Detail::Ram { .. })
+                | (Some(Open { place: Place::Card(Card::Machine(Tab::Clean)), .. }), Detail::Clean { .. })
+        )
+    }
+
+    fn on_notice(&mut self, now: Ms, notice: Notice) {
+        self.notices.retain(|n| n.id != notice.id);
+        self.notices.insert(0, notice.clone());
+
+        let app_lower = notice.app.to_lowercase();
+        let id_lower = notice.app_id.to_lowercase();
+        if self.config.pill.bo_qua_app.iter().any(|skip| {
+            let s = skip.to_lowercase();
+            s == app_lower || s == id_lower
+        }) {
+            return;
+        }
+        if self.config.t3code.enabled && app_lower.starts_with("t3 code") {
+            return;
+        }
+
+        let focus = self.is_focus();
+        if let Some(code) = code::find(&notice.title, &notice.body) {
+            self.state.pill.push(
+                now,
+                News::Code { app: notice.app, code, ends: now.saturating_add(CODE_MS) },
+                focus,
+            );
+        } else {
+            self.state.pill.push(now, News::Notice(notice), focus);
+        }
+    }
+}
+
+fn default_theme() -> Theme {
+    Theme {
+        accent: Color::rgb(0x8ab4ff),
+        accent_light: Color::rgb(0xbbd3ff),
+        top: Color::rgb(0x1f2229),
+        deep: Color::rgb(0x0d0f13),
+        backdrop: None,
+        thumb: None,
+    }
+}
+
+fn machine_tab(open: &Option<Open>) -> Option<Tab> {
+    match open {
+        Some(Open { place: Place::Card(Card::Machine(tab)), .. }) => Some(*tab),
+        _ => None,
+    }
+}
+
+/// Thứ tự trái sang phải của trang con, để biết trang mới vào từ bên nào.
+fn page_rank(open: &Option<Open>) -> u8 {
+    match open {
+        Some(Open { place: Place::Panel(page), .. }) => u8::from(*page != Page::Home),
+        Some(Open { place: Place::Card(Card::Machine(tab)), .. }) => *tab as u8,
+        Some(Open { place: Place::Card(Card::Control(page)), .. }) => u8::from(*page != ControlPage::Main),
+        Some(Open { place: Place::Card(Card::Walls(tab)), .. }) => *tab as u8,
+        _ => 0,
+    }
+}
+
+fn is_quota_open(open: &Option<Open>) -> bool {
+    matches!(open, Some(Open { place: Place::Card(Card::Quota) | Place::Panel(Page::Quota), .. }))
+}
+
+fn is_waiting(state: AgentState) -> bool {
+    matches!(state, AgentState::WaitingCommand | AgentState::WaitingInput)
+}
+
+pub(crate) fn is_finished(state: AgentState) -> bool {
+    matches!(state, AgentState::Done | AgentState::Failed)
+}
+
+fn filter_agents(raw: Vec<Agent>, now_unix: Unix) -> Vec<Agent> {
+    let mut kept: Vec<Agent> = raw
+        .into_iter()
+        .filter(|a| !is_finished(a.state) || now_unix.saturating_sub(a.since) <= AGENT_RECENT_SECS)
+        .collect();
+    kept.sort_by(|a, b| {
+        agent_group(a.state).cmp(&agent_group(b.state)).then_with(|| b.since.cmp(&a.since))
+    });
+    kept.truncate(AGENT_MAX);
+    kept
+}
+
+fn agent_group(state: AgentState) -> u8 {
+    match state {
+        AgentState::WaitingCommand | AgentState::WaitingInput => 0,
+        AgentState::Running => 1,
+        AgentState::Done | AgentState::Failed => 2,
+    }
+}
+
+fn push_history(buf: &mut VecDeque<u8>, val: u8) {
+    if buf.len() == HISTORY {
+        buf.pop_front();
+    }
+    buf.push_back(val);
+}
+
+fn fallback_app_name(id: &str) -> String {
+    let leaf = id.rsplit(['\\', '/']).next().unwrap_or(id);
+    leaf.strip_suffix(".exe").unwrap_or(leaf).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Edit, OpenBy};
+    use crate::msg::{Action, Card, Event, Page, Tab, Why};
+
+    fn mk_clock(unix: Unix) -> Clock {
+        Clock { unix, year: 2026, month: 12, day: 24, weekday: 3, hour: 14, minute: 5 }
+    }
+
+    fn mk_app() -> App {
+        let mut app = App::new(Config::default(), Saved::default());
+        app.on(0, Msg::Event(Event::Clock(mk_clock(10_000))));
+        app.on(
+            0,
+            Msg::Event(Event::Monitors(vec![
+                MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1.0, hz: 180 },
+                MonitorInfo { rect: Rect { x: 1920, y: 0, w: 1920, h: 1080 }, scale: 1.0, hz: 60 },
+            ])),
+        );
+        app
+    }
+
+    fn mk_notice(id: u32, app: &str, title: &str, body: &str) -> Notice {
+        Notice {
+            id,
+            app_id: app.to_lowercase(),
+            app: app.into(),
+            icon: None,
+            title: title.into(),
+            body: body.into(),
+            at: 10_000,
+        }
+    }
+
+    fn mk_agent(id: &str, state: AgentState, since: Unix, child: bool) -> Agent {
+        Agent {
+            id: id.into(),
+            title: format!("Task {id}"),
+            project: "pilune".into(),
+            tool: Tool::Codex,
+            name: "Codex".into(),
+            state,
+            since,
+            child,
+        }
+    }
+
+    fn mk_media(playing: bool) -> Media {
+        Media {
+            title: "Jeux de vagues".into(),
+            artist: "Claude Debussy".into(),
+            cover: None,
+            playing,
+            position: 0,
+            at: 0,
+            length: 120_000,
+            can_prev: true,
+            can_next: true,
+        }
+    }
+
+    fn mk_win(id: WindowId, active: bool) -> AppWindow {
+        AppWindow { id, title: format!("Win {id}"), monitor: 0, minimized: false, active, attention: false, used: 0 }
+    }
+
+    fn mk_entry(id: &str, windows: Vec<AppWindow>) -> AppEntry {
+        AppEntry { id: id.into(), name: id.into(), icon: None, windows }
+    }
+
+    fn mk_tray(id: TrayId, key: &str) -> TrayIcon {
+        TrayIcon { id, key: key.into(), tip: key.into(), icon: None }
+    }
+
+    fn mk_ram(used_pct: u64) -> Sample {
+        Sample {
+            cpu: 10,
+            gpu: Some(5),
+            ram: Ram { total: 1000, used: used_pct * 10, cached: 50, free: 1000 - used_pct * 10 },
+        }
+    }
+
+    fn wakes(fx: &[Effect]) -> Vec<Option<Ms>> {
+        fx.iter().filter_map(|e| match e { Effect::Wake(w) => Some(*w), _ => None }).collect()
+    }
+
+    // ---- Rê chuột ----
+
+    #[test]
+    fn hover_opens_at_250_and_cancels_on_early_leave() {
+        let mut app = mk_app();
+        let fx = app.on(0, Msg::Do(0, Action::PillEnter));
+        assert_eq!(wakes(&fx), vec![Some(250)]);
+        assert_eq!(app.open, None);
+
+        // Wake đến sớm vài ms chưa được mở, phải hẹn lại 250.
+        let fx = app.on(246, Msg::Event(Event::Wake));
+        assert_eq!(app.open, None);
+        assert_eq!(wakes(&fx), vec![Some(250)]);
+
+        app.on(250, Msg::Event(Event::Wake));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: false }));
+
+        // Rời chuột ở 100 thì không mở.
+        let mut app2 = mk_app();
+        app2.on(0, Msg::Do(0, Action::PillEnter));
+        app2.on(100, Msg::Do(0, Action::PillLeave));
+        app2.on(250, Msg::Event(Event::Wake));
+        assert_eq!(app2.open, None);
+    }
+
+    #[test]
+    fn hover_leave_closes_after_500_and_reenter_cancels() {
+        let mut app = mk_app();
+        app.on(0, Msg::Do(0, Action::PillEnter));
+        app.on(250, Msg::Event(Event::Wake));
+        assert!(app.open.is_some());
+
+        let fx = app.on(300, Msg::Do(0, Action::PillLeave));
+        assert_eq!(wakes(&fx), vec![Some(800)]);
+
+        // Rê vào lại trước 800 thì giữ mở.
+        app.on(600, Msg::Do(0, Action::PillEnter));
+        app.on(800, Msg::Event(Event::Wake));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: false }));
+
+        // Rời hẳn rồi chờ đủ 500 thì đóng.
+        let fx = app.on(900, Msg::Do(0, Action::PillLeave));
+        assert_eq!(wakes(&fx), vec![Some(1400)]);
+        app.on(1395, Msg::Event(Event::Wake));
+        assert!(app.open.is_some());
+        app.on(1400, Msg::Event(Event::Wake));
+        assert_eq!(app.open, None);
+    }
+
+    #[test]
+    fn hover_click_holds_and_handles_rapid_enter_leave_and_mid_wait_click() {
+        // Đang mở kiểu rê -> bấm giữ lại, rời chuột không đóng.
+        let mut app = mk_app();
+        app.on(0, Msg::Do(0, Action::PillEnter));
+        app.on(250, Msg::Event(Event::Wake));
+        app.on(300, Msg::Do(0, Action::PillClick));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true }));
+        app.on(400, Msg::Do(0, Action::PillLeave));
+        app.on(1000, Msg::Event(Event::Wake));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true }));
+
+        // Bấm giữa lúc đang chờ mở 250 ms.
+        let mut app2 = mk_app();
+        app2.on(0, Msg::Do(0, Action::PillEnter));
+        app2.on(100, Msg::Do(0, Action::PillClick));
+        assert_eq!(app2.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true }));
+        app2.on(250, Msg::Event(Event::Wake));
+        app2.on(300, Msg::Do(0, Action::PillLeave));
+        app2.on(900, Msg::Event(Event::Wake));
+        assert_eq!(app2.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true }));
+
+        // Bấm giữa lúc đang chờ đóng 500 ms.
+        let mut app3 = mk_app();
+        app3.on(0, Msg::Do(0, Action::PillEnter));
+        app3.on(250, Msg::Event(Event::Wake));
+        app3.on(300, Msg::Do(0, Action::PillLeave));
+        app3.on(500, Msg::Do(0, Action::PillClick));
+        assert_eq!(app3.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true }));
+        app3.on(900, Msg::Event(Event::Wake));
+        assert!(app3.open.is_some());
+
+        // Ra vào liên tục: chỉ mở sau 250 ms tính từ lần vào cuối.
+        let mut app4 = mk_app();
+        app4.on(0, Msg::Do(0, Action::PillEnter));
+        app4.on(60, Msg::Do(0, Action::PillLeave));
+        app4.on(120, Msg::Do(0, Action::PillEnter));
+        app4.on(200, Msg::Do(0, Action::PillLeave));
+        let fx = app4.on(220, Msg::Do(0, Action::PillEnter));
+        assert_eq!(wakes(&fx), vec![Some(470)]);
+        app4.on(250, Msg::Event(Event::Wake));
+        assert_eq!(app4.open, None);
+        app4.on(469, Msg::Event(Event::Wake));
+        assert_eq!(app4.open, None);
+        app4.on(470, Msg::Event(Event::Wake));
+        assert_eq!(app4.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: false }));
+    }
+
+    #[test]
+    fn open_by_bam_only_opens_on_click() {
+        let mut cfg = Config::default();
+        cfg.pill.mo_bang = OpenBy::Bam;
+        let mut app = App::new(cfg, Saved::default());
+        app.on(0, Msg::Event(Event::Clock(mk_clock(10_000))));
+
+        let fx = app.on(0, Msg::Do(0, Action::PillEnter));
+        assert!(!wakes(&fx).contains(&Some(250)));
+        app.on(250, Msg::Event(Event::Wake));
+        assert_eq!(app.open, None);
+
+        app.on(300, Msg::Do(0, Action::PillClick));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true }));
+        app.on(400, Msg::Do(0, Action::PillLeave));
+        app.on(1000, Msg::Event(Event::Wake));
+        assert!(app.open.is_some());
+
+        // Bấm thêm trong bảng không đóng bảng. Đóng bằng Esc hoặc bấm ra ngoài.
+        app.on(1100, Msg::Do(0, Action::PillClick));
+        assert!(app.open.is_some());
+        app.on(1200, Msg::Do(0, Action::Dismiss));
+        assert_eq!(app.open, None);
+    }
+
+    #[test]
+    fn hover_does_not_steal_a_held_card() {
+        let mut app = mk_app();
+        let card = Place::Card(Card::Quota);
+        app.on(0, Msg::Do(0, Action::Toggle(card.clone())));
+        app.on(100, Msg::Do(0, Action::PillEnter));
+        app.on(400, Msg::Event(Event::Wake));
+        assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&card));
+        // Bấm thì vẫn mở bảng chính.
+        app.on(500, Msg::Do(0, Action::PillClick));
+        assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Panel(Page::Home)));
+    }
+
+    #[test]
+    fn hover_on_news_does_not_open_and_pauses_with_at_least_1s_left() {
+        let mut app = mk_app();
+        app.on(0, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Chào bạn"))));
+        assert!(matches!(app.pill, Pill::Notice(_)));
+
+        // Rê chuột khi còn 500 ms -> không mở bảng và dừng đếm.
+        let fx = app.on(5_500, Msg::Do(0, Action::PillEnter));
+        assert!(!wakes(&fx).contains(&Some(5_750)));
+        app.on(5_750, Msg::Event(Event::Wake));
+        assert_eq!(app.open, None);
+        assert!(matches!(app.pill, Pill::Notice(_)));
+
+        app.on(10_000, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Notice(_)));
+
+        // Rời chuột ở 10_000 -> còn ít nhất 1 giây (tới 11_000).
+        let fx = app.on(10_000, Msg::Do(0, Action::PillLeave));
+        assert_eq!(wakes(&fx), vec![Some(11_000)]);
+        app.on(10_999, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Notice(_)));
+        app.on(11_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Date);
+
+        // Còn nhiều hơn 1 giây (4 giây) -> giữ đủ 4 giây sau khi rời.
+        app.on(20_000, Msg::Event(Event::Notice(mk_notice(2, "Discord", "Minh", "Tin 2"))));
+        app.on(22_000, Msg::Do(0, Action::PillEnter));
+        app.on(25_000, Msg::Do(0, Action::PillLeave));
+        app.on(28_999, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Notice(_)));
+        app.on(29_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Date);
+    }
+
+    // ---- Ưu tiên pill ----
+
+    #[test]
+    fn pill_priority_preemption_requeue_and_30s_expiry() {
+        let mut app = mk_app();
+        app.on(0, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Running, 10_000, false)]))));
+
+        // Notice (mục 5, 6 giây) ở 0.
+        app.on(0, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Xin chào"))));
+        assert!(matches!(app.pill, Pill::Notice(_)));
+
+        // Ở 2_000 (còn 4 giây), AgentDone (mục 4, 6 giây) đến -> thay ngay.
+        app.on(2_000, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Done, 10_002, false)]))));
+        assert!(matches!(app.pill, Pill::AgentDone(_)));
+
+        // Hết 6 giây ở 8_000 -> Notice quay lại với đúng 4 giây còn lại (tới 12_000).
+        app.on(8_000, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 1));
+        app.on(11_999, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 1));
+        app.on(12_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Date);
+
+        // Bằng ưu tiên -> xếp hàng.
+        app.on(20_000, Msg::Event(Event::Notice(mk_notice(10, "Discord", "A", "Một"))));
+        app.on(21_000, Msg::Event(Event::Notice(mk_notice(11, "Discord", "B", "Hai"))));
+        assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 10));
+        app.on(26_000, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 11));
+        app.on(32_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Date);
+
+        // Thấp hơn và chờ quá 30 giây -> bị bỏ.
+        app.on(40_000, Msg::Event(Event::Notice(mk_notice(20, "Google", "Mã", "Mã xác minh của bạn là 482913"))));
+        assert!(matches!(app.pill, Pill::Code { .. }));
+        app.on(41_000, Msg::Event(Event::Notice(mk_notice(21, "Discord", "C", "Chờ quá lâu"))));
+        app.on(100_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Date);
+    }
+
+    #[test]
+    fn pill_code_expires_at_absolute_60s_and_click_copies_with_said() {
+        let mut app = mk_app();
+        app.on(1_000, Msg::Event(Event::Notice(mk_notice(1, "Google", "Đăng nhập", "Mã xác minh của bạn là 482913"))));
+        assert_eq!(app.pill, Pill::Code { app: "Google".into(), code: "482913".into(), ends: 61_000 });
+
+        // Mã thứ 2 đến ở 10_000 -> hết hạn tuyệt đối lúc 70_000.
+        app.on(10_000, Msg::Event(Event::Notice(mk_notice(2, "GitHub", "Login", "OTP: 7391"))));
+        assert!(matches!(app.pill, Pill::Code { ref code, .. } if code == "482913"));
+
+        // App khác đang giữ clipboard -> báo lỗi rồi hiện lại đúng mã đó.
+        let fx = app.on(18_000, Msg::Do(0, Action::PillClick));
+        assert!(fx.contains(&Effect::CopyText("482913".into())));
+        assert!(matches!(app.pill, Pill::Code { ref code, .. } if code == "482913"));
+        app.on(18_000, Msg::Event(Event::Copied("482913".into(), false)));
+        assert_eq!(app.pill, Pill::Said("Chưa chép được, bấm lại".into()));
+        // Bấm lại ngay lúc đang báo lỗi cũng phải chép, không mở bảng.
+        let fx = app.on(18_100, Msg::Do(0, Action::PillClick));
+        assert!(fx.contains(&Effect::CopyText("482913".into())));
+        assert_eq!(app.open, None);
+        app.on(19_300, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Code { ref code, .. } if code == "482913"));
+
+        // Bấm chép mã đầu ở 20_000 -> CopyText + "Đã chép mã" 1,3 giây.
+        let fx = app.on(20_000, Msg::Do(0, Action::PillClick));
+        assert!(fx.contains(&Effect::CopyText("482913".into())));
+        // Kết quả của một mã khác không được làm mất mã đang hiện.
+        app.on(20_000, Msg::Event(Event::Copied("000000".into(), true)));
+        assert_eq!(app.state.pill.code(), Some("482913"));
+        app.on(20_000, Msg::Event(Event::Copied("482913".into(), true)));
+        assert_eq!(app.pill, Pill::Said("Đã chép mã".into()));
+
+        app.on(21_299, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Said("Đã chép mã".into()));
+
+        // Hết 1,3 giây -> hiện mã thứ 2 với mốc tuyệt đối 70_000 (không phải 21_300 + 60_000).
+        app.on(21_300, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Code { app: "GitHub".into(), code: "7391".into(), ends: 70_000 });
+
+        app.on(69_999, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Code { .. }));
+        app.on(70_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Date);
+    }
+
+    #[test]
+    fn away_stops_reading_details_of_the_open_card() {
+        let mut app = mk_app();
+        app.on(0, Msg::Do(0, Action::Open(Place::Card(Card::Machine(Tab::Gpu)))));
+        assert!(app.on(1_000, Msg::Event(Event::Away(true))).contains(&Effect::WatchDetail(None)));
+        // Đổi thẻ lúc đang khoá máy cũng không được đọc.
+        let fx = app.on(1_500, Msg::Do(0, Action::Open(Place::Card(Card::Machine(Tab::Ram)))));
+        assert!(fx.contains(&Effect::WatchDetail(None)));
+        assert!(app.on(2_000, Msg::Event(Event::Away(false))).contains(&Effect::WatchDetail(Some(Tab::Ram))));
+    }
+
+    #[test]
+    fn pill_focus_session_allows_1_2_3_and_drops_4_5_without_backlog() {
+        let mut app = mk_app();
+        app.on(
+            0,
+            Msg::Event(Event::Agents(Some(vec![
+                mk_agent("a", AgentState::Running, 10_000, false),
+                mk_agent("b", AgentState::Running, 10_000, false),
+            ]))),
+        );
+        app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 10)));
+        assert!(matches!(app.pill, Pill::Timer(Timer { kind: TimerKind::Focus, .. })));
+
+        // Mục 5 (Notice) và mục 4 (AgentDone) bị bỏ ngay.
+        app.on(1_000, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Ping"))));
+        assert!(matches!(app.pill, Pill::Timer(_)));
+        app.on(2_000, Msg::Event(Event::Agents(Some(vec![
+            mk_agent("a", AgentState::Done, 10_002, false),
+            mk_agent("b", AgentState::Running, 10_000, false),
+        ]))));
+        assert!(matches!(app.pill, Pill::Timer(_)));
+
+        // Mục 3 (AgentWaiting) vẫn hiện.
+        app.on(3_000, Msg::Event(Event::Agents(Some(vec![
+            mk_agent("a", AgentState::Done, 10_002, false),
+            mk_agent("b", AgentState::WaitingCommand, 10_003, false),
+        ]))));
+        assert!(matches!(app.pill, Pill::AgentWaiting(_)));
+        app.on(13_000, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Timer(_)));
+
+        // Mục 1 (Code) vẫn hiện.
+        app.on(14_000, Msg::Event(Event::Notice(mk_notice(2, "Google", "", "OTP: 7391"))));
+        assert!(matches!(app.pill, Pill::Code { .. }));
+        app.on(15_000, Msg::Do(0, Action::PillClick));
+        app.on(15_000, Msg::Event(Event::Copied("7391".into(), true)));
+        app.on(16_300, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Timer(_)));
+
+        // Dừng phiên tập trung -> không dồn mục 4, 5 đã bị bỏ.
+        app.on(20_000, Msg::Do(0, Action::StopTimer));
+        assert_eq!(app.pill, Pill::Date);
+
+        // Mục 2 (TimeUp) của phiên tập trung vẫn hiện.
+        app.on(30_000, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 1)));
+        app.on(90_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::TimeUp(TimerKind::Focus));
+    }
+
+    #[test]
+    fn pill_volume_shows_1_3s_returns_previous_and_hidden_when_panel_open() {
+        let mut app = mk_app();
+        let media = mk_media(true);
+        app.on(0, Msg::Event(Event::Media(Some(media.clone()))));
+        app.on(0, Msg::Event(Event::Volume(Volume { level: 50, muted: false })));
+        assert_eq!(app.pill, Pill::Media(media.clone()));
+
+        app.on(1_000, Msg::Do(0, Action::Scroll(1)));
+        assert_eq!(app.pill, Pill::Volume(Volume { level: 52, muted: false }));
+        app.on(2_299, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Volume(Volume { level: 52, muted: false }));
+        app.on(2_300, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Media(media.clone()));
+
+        // Bảng đang mở -> không hiện Pill::Volume.
+        app.on(3_000, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
+        let fx = app.on(3_100, Msg::Do(0, Action::Scroll(1)));
+        assert!(fx.contains(&Effect::SetVolume(54)));
+        assert_eq!(app.pill, Pill::Media(media));
+    }
+
+    #[test]
+    fn pill_media_playing_vs_paused_falls_back_to_date() {
+        let mut app = mk_app();
+        assert_eq!(app.pill, Pill::Date);
+
+        let playing = mk_media(true);
+        app.on(100, Msg::Event(Event::Media(Some(playing.clone()))));
+        assert_eq!(app.pill, Pill::Media(playing));
+
+        app.on(200, Msg::Event(Event::Media(Some(mk_media(false)))));
+        assert_eq!(app.pill, Pill::Date);
+
+        app.on(300, Msg::Event(Event::Media(None)));
+        assert_eq!(app.pill, Pill::Date);
+    }
+
+    // ---- Agent ----
+
+    #[test]
+    fn agent_newly_waiting_shows_10s_and_keeps_waiting_dot() {
+        let mut app = mk_app();
+        app.on(0, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Running, 10_000, false)]))));
+        assert!(!app.waiting);
+        assert_eq!(app.pill, Pill::Date);
+
+        app.on(1_000, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::WaitingCommand, 10_001, false)]))));
+        assert!(app.waiting);
+        assert!(matches!(app.pill, Pill::AgentWaiting(ref a) if a.id == "a"));
+
+        app.on(10_999, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::AgentWaiting(_)));
+        app.on(11_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Date);
+        assert!(app.waiting);
+
+        app.on(12_000, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Running, 10_012, false)]))));
+        assert!(!app.waiting);
+    }
+
+    #[test]
+    fn agent_first_list_does_not_announce_done_but_sets_waiting_dot() {
+        let mut app = mk_app();
+        let fx = app.on(
+            0,
+            Msg::Event(Event::Agents(Some(vec![
+                mk_agent("done", AgentState::Done, 9_900, false),
+                mk_agent("wait", AgentState::WaitingInput, 9_950, false),
+            ]))),
+        );
+        assert_eq!(app.pill, Pill::Date);
+        assert!(app.waiting);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::RefreshQuota(Why::AgentFinished))));
+    }
+
+    #[test]
+    fn agent_child_only_announces_when_waiting_and_finish_refreshes_quota() {
+        let mut app = mk_app();
+        app.on(
+            0,
+            Msg::Event(Event::Agents(Some(vec![
+                mk_agent("sub", AgentState::Running, 10_000, true),
+                mk_agent("main1", AgentState::Running, 10_000, false),
+                mk_agent("main2", AgentState::Running, 10_000, false),
+            ]))),
+        );
+
+        // Thread con chờ duyệt -> báo trên pill.
+        app.on(
+            1_000,
+            Msg::Event(Event::Agents(Some(vec![
+                mk_agent("sub", AgentState::WaitingCommand, 10_001, true),
+                mk_agent("main1", AgentState::Running, 10_000, false),
+                mk_agent("main2", AgentState::Running, 10_000, false),
+            ]))),
+        );
+        assert!(matches!(app.pill, Pill::AgentWaiting(ref a) if a.id == "sub"));
+        app.on(11_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Date);
+
+        // Thread con xong -> không báo AgentDone, nhưng vẫn RefreshQuota(AgentFinished).
+        let fx = app.on(
+            12_000,
+            Msg::Event(Event::Agents(Some(vec![
+                mk_agent("sub", AgentState::Done, 10_012, true),
+                mk_agent("main1", AgentState::Running, 10_000, false),
+                mk_agent("main2", AgentState::Running, 10_000, false),
+            ]))),
+        );
+        assert_eq!(app.pill, Pill::Date);
+        assert!(fx.contains(&Effect::RefreshQuota(Why::AgentFinished)));
+
+        // Thread chính lỗi -> báo AgentDone + RefreshQuota(AgentFinished).
+        let fx = app.on(
+            13_000,
+            Msg::Event(Event::Agents(Some(vec![
+                mk_agent("sub", AgentState::Done, 10_012, true),
+                mk_agent("main1", AgentState::Failed, 10_013, false),
+                mk_agent("main2", AgentState::Running, 10_000, false),
+            ]))),
+        );
+        assert!(matches!(app.pill, Pill::AgentDone(ref a) if a.id == "main1"));
+        assert!(fx.contains(&Effect::RefreshQuota(Why::AgentFinished)));
+
+        // Thread chính xong -> báo AgentDone + RefreshQuota(AgentFinished).
+        app.on(19_000, Msg::Event(Event::Wake));
+        let fx = app.on(
+            20_000,
+            Msg::Event(Event::Agents(Some(vec![
+                mk_agent("sub", AgentState::Done, 10_012, true),
+                mk_agent("main1", AgentState::Failed, 10_013, false),
+                mk_agent("main2", AgentState::Done, 10_020, false),
+            ]))),
+        );
+        assert!(matches!(app.pill, Pill::AgentDone(ref a) if a.id == "main2"));
+        assert!(fx.contains(&Effect::RefreshQuota(Why::AgentFinished)));
+    }
+
+    #[test]
+    fn agent_list_filters_30min_sorts_waiting_first_and_limits_to_5() {
+        let mut app = mk_app(); // unix = 10_000
+        app.on(
+            0,
+            Msg::Event(Event::Agents(Some(vec![
+                mk_agent("old_done", AgentState::Done, 10_000 - 1_801, false),
+                mk_agent("done_recent", AgentState::Done, 10_000 - 600, false),
+                mk_agent("run1", AgentState::Running, 10_000 - 200, false),
+                mk_agent("wait1", AgentState::WaitingCommand, 10_000 - 300, false),
+                mk_agent("fail_recent", AgentState::Failed, 10_000 - 300, false),
+                mk_agent("run2", AgentState::Running, 10_000 - 50, false),
+                mk_agent("wait2", AgentState::WaitingInput, 10_000 - 10, false),
+            ]))),
+        );
+        let list = app.agents.as_ref().expect("agents list");
+        let ids: Vec<&str> = list.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["wait2", "wait1", "run2", "run1", "fail_recent"]);
+    }
+
+    // ---- Thông báo ----
+
+    #[test]
+    fn notice_filters_bo_qua_app_t3code_and_promotes_otp_to_priority_1() {
+        let mut cfg = Config::default();
+        cfg.pill.bo_qua_app = vec!["Slack".into()];
+        cfg.t3code.enabled = true;
+        let mut app = App::new(cfg, Saved::default());
+        app.on(0, Msg::Event(Event::Clock(mk_clock(10_000))));
+
+        app.on(100, Msg::Event(Event::Notice(mk_notice(1, "Slack", "Team", "Tin nhắn"))));
+        assert_eq!(app.pill, Pill::Date);
+
+        app.on(200, Msg::Event(Event::Notice(mk_notice(2, "T3 Code Nightly", "Agent", "Xong rồi"))));
+        assert_eq!(app.pill, Pill::Date);
+
+        // Thông báo thường rồi tới thông báo có mã -> mã đè ngay (mục 1).
+        app.on(300, Msg::Event(Event::Notice(mk_notice(3, "Discord", "Minh", "Hẹn 7 giờ"))));
+        assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 3));
+        app.on(400, Msg::Event(Event::Notice(mk_notice(4, "Google", "Xác minh", "OTP: 7391"))));
+        assert!(matches!(app.pill, Pill::Code { ref code, .. } if code == "7391"));
+
+        // Tắt T3 Code thì thông báo "T3 Code" hiện bình thường.
+        let mut cfg2 = Config::default();
+        cfg2.t3code.enabled = false;
+        let mut app2 = App::new(cfg2, Saved::default());
+        app2.on(0, Msg::Event(Event::Clock(mk_clock(10_000))));
+        app2.on(100, Msg::Event(Event::Notice(mk_notice(5, "T3 Code", "Agent", "Xong rồi"))));
+        assert!(matches!(app2.pill, Pill::Notice(ref n) if n.id == 5));
+    }
+
+    // ---- Hẹn giờ ----
+
+    #[test]
+    fn timer_start_saves_wakes_per_second_only_when_visible_and_chimes_once() {
+        let mut app = mk_app(); // unix = 10_000 at now = 0
+        let fx = app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 10)));
+        assert_eq!(
+            app.saved.timer,
+            Some(Timer { kind: TimerKind::Timer, ends_at: 10_600, total: 600 })
+        );
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.timer == app.saved.timer)));
+        assert!(matches!(app.pill, Pill::Timer(_)));
+        // Đang hiện trên pill -> hẹn mỗi giây (1_000).
+        assert_eq!(wakes(&fx), vec![Some(1_000)]);
+
+        // Bị che bởi Notice (6 giây) và bảng đang đóng -> không hẹn mỗi giây, hẹn lúc hết Notice (7_000).
+        let fx = app.on(1_000, Msg::Event(Event::Notice(mk_notice(1, "Discord", "A", "Che pill"))));
+        assert_eq!(wakes(&fx), vec![Some(7_000)]);
+
+        // Nếu mở trang Hẹn giờ trong bảng dù pill bị che -> lại hẹn mỗi giây!
+        let fx = app.on(2_000, Msg::Do(0, Action::Open(Place::Panel(Page::Timer))));
+        assert_eq!(wakes(&fx), vec![Some(3_000)]);
+        app.on(2_500, Msg::Do(0, Action::Dismiss));
+
+        // Tới giờ (600_000 ms) -> TimeUp + Chime đúng một lần.
+        let fx = app.on(600_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::TimeUp(TimerKind::Timer));
+        assert_eq!(app.saved.timer, None);
+        assert_eq!(fx.iter().filter(|e| matches!(e, Effect::Chime)).count(), 1);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.timer.is_none())));
+
+        // Wake thừa sau đó không kêu lần hai.
+        let fx = app.on(601_000, Msg::Event(Event::Wake));
+        assert!(!fx.contains(&Effect::Chime));
+    }
+
+    #[test]
+    fn timer_overdue_over_60s_on_resume_drops_no_chime_and_clock_jump_3h_chimes_once() {
+        // Mở máy lại với timer đã quá giờ hơn 60 giây -> bỏ hẹn giờ, không kêu.
+        let saved = Saved {
+            timer: Some(Timer { kind: TimerKind::Timer, ends_at: 10_000, total: 600 }),
+            ..Default::default()
+        };
+        let mut app = App::new(Config::default(), saved);
+        let fx = app.on(0, Msg::Event(Event::Clock(mk_clock(10_061))));
+        assert_eq!(app.saved.timer, None);
+        assert_eq!(app.pill, Pill::Date);
+        assert!(!fx.contains(&Effect::Chime));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.timer.is_none())));
+
+        // Ngủ quên quá 60 giây lúc đang chạy -> bỏ hẹn giờ, không kêu.
+        let mut app_sleep = mk_app();
+        app_sleep.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 10))); // ends_at = 10_600
+        let fx = app_sleep.on(700_000, Msg::Event(Event::Clock(mk_clock(10_700))));
+        assert_eq!(app_sleep.saved.timer, None);
+        assert_eq!(app_sleep.pill, Pill::Date);
+        assert!(!fx.contains(&Effect::Chime));
+
+        // Đồng hồ hệ thống nhảy tới 3 giờ -> kêu đúng một lần.
+        let mut app_jump = mk_app();
+        app_jump.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 10))); // ends_at = 10_600
+        let fx = app_jump.on(5_000, Msg::Event(Event::Clock(mk_clock(10_000 + 3 * 3600))));
+        assert_eq!(app_jump.pill, Pill::TimeUp(TimerKind::Timer));
+        assert_eq!(app_jump.saved.timer, None);
+        assert_eq!(fx.iter().filter(|e| matches!(e, Effect::Chime)).count(), 1);
+
+        let fx2 = app_jump.on(6_000, Msg::Event(Event::Wake));
+        assert!(!fx2.contains(&Effect::Chime));
+    }
+
+    // ---- Ứng dụng ----
+
+    #[test]
+    fn app_click_launch_activate_minimize_and_toggle_windows() {
+        let mut app = mk_app();
+        app.on(
+            0,
+            Msg::Event(Event::Apps(vec![
+                mk_entry("closed", vec![]),
+                mk_entry("one_inactive", vec![mk_win(1, false)]),
+                mk_entry("one_active", vec![mk_win(2, true)]),
+                mk_entry("multi", vec![mk_win(10, false), mk_win(11, false)]),
+            ])),
+        );
+
+        assert_eq!(app.on(10, Msg::Do(0, Action::AppClick("closed".into()))), vec![Effect::Launch("closed".into())]);
+        assert_eq!(app.on(20, Msg::Do(0, Action::AppClick("one_inactive".into()))), vec![Effect::Activate(1)]);
+        assert_eq!(app.on(30, Msg::Do(0, Action::AppClick("one_active".into()))), vec![Effect::Minimize(2)]);
+
+        app.on(40, Msg::Do(0, Action::AppClick("multi".into())));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Windows("multi".into())), held: true }));
+        app.on(50, Msg::Do(0, Action::AppClick("multi".into())));
+        assert_eq!(app.open, None);
+    }
+
+    #[test]
+    fn app_number_activates_mru_cycles_and_ignores_out_of_bounds() {
+        let mut app = mk_app();
+        app.on(
+            0,
+            Msg::Event(Event::Apps(vec![mk_entry(
+                "vscode",
+                vec![mk_win(10, false), mk_win(20, false), mk_win(30, false)],
+            )])),
+        );
+
+        assert_eq!(app.on(10, Msg::Do(0, Action::Hot(Hot::Number(0)))), vec![Effect::Activate(10)]);
+        // Giả lập Windows báo lại cửa sổ 10 vừa lên đầu.
+        app.on(
+            15,
+            Msg::Event(Event::Apps(vec![mk_entry(
+                "vscode",
+                vec![mk_win(10, true), mk_win(20, false), mk_win(30, false)],
+            )])),
+        );
+        assert_eq!(app.on(20, Msg::Do(0, Action::Hot(Hot::Number(0)))), vec![Effect::Activate(20)]);
+        app.on(
+            25,
+            Msg::Event(Event::Apps(vec![mk_entry(
+                "vscode",
+                vec![mk_win(20, true), mk_win(10, false), mk_win(30, false)],
+            )])),
+        );
+        assert_eq!(app.on(30, Msg::Do(0, Action::Hot(Hot::Number(0)))), vec![Effect::Activate(30)]);
+        assert_eq!(app.on(40, Msg::Do(0, Action::Hot(Hot::Number(0)))), vec![Effect::Activate(10)]);
+
+        // Vượt danh sách -> không làm gì.
+        assert!(app.on(50, Msg::Do(0, Action::Hot(Hot::Number(5)))).is_empty());
+    }
+
+    #[test]
+    fn apps_merges_pinned_order_and_keeps_closed_pinned_apps() {
+        let mut cfg = Config::default();
+        cfg.ung_dung.ghim = Some(vec!["term".into(), "code".into(), "edge".into()]);
+        let mut app = App::new(cfg, Saved::default());
+        app.on(
+            0,
+            Msg::Event(Event::Apps(vec![
+                mk_entry("discord", vec![mk_win(1, false)]),
+                mk_entry("edge", vec![mk_win(2, false)]),
+                mk_entry("term", vec![mk_win(3, true)]),
+            ])),
+        );
+        let ids: Vec<&str> = app.apps.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["term", "code", "edge", "discord"]);
+        assert!(app.apps[1].windows.is_empty());
+    }
+
+    // ---- Khay ----
+
+    #[test]
+    fn tray_drop_reorders_pins_emits_edit_and_unknown_appends_to_hidden() {
+        let mut cfg = Config::default();
+        cfg.khay.ghim = Some(vec!["unikey".into()]);
+        cfg.khay.thu_tu = vec!["docker".into()];
+        let mut app = App::new(cfg, Saved::default());
+        app.on(
+            0,
+            Msg::Event(Event::Tray(vec![
+                mk_tray(1, "unikey"),
+                mk_tray(2, "steam"),
+                mk_tray(3, "docker"),
+                mk_tray(4, "ollama"),
+            ])),
+        );
+        assert_eq!(app.tray_pinned.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), vec!["unikey"]);
+        assert_eq!(
+            app.tray_hidden.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(),
+            vec!["docker", "steam", "ollama"]
+        );
+
+        let fx = app.on(10, Msg::Do(0, Action::TrayDrop { id: 2, pinned: true, before: Some(1) }));
+        assert_eq!(app.tray_pinned.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), vec!["steam", "unikey"]);
+        assert_eq!(app.tray_hidden.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), vec!["docker", "ollama"]);
+        assert!(fx.contains(&Effect::EditConfig(Edit::Tray {
+            pinned: vec!["steam".into(), "unikey".into()],
+            order: vec!["docker".into(), "ollama".into()],
+        })));
+    }
+
+    // ---- Nơi mở ----
+
+    #[test]
+    fn open_replaces_back_navigates_and_monitor_unplug_closes() {
+        let mut app = mk_app();
+        app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Todos))));
+        app.on(10, Msg::Do(0, Action::Back));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true }));
+        app.on(20, Msg::Do(0, Action::Back));
+        assert_eq!(app.open, None);
+
+        // Mở nơi khác thay nơi cũ; Back từ Clean về Ram, Back từ Ram đóng.
+        app.on(30, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
+        app.on(40, Msg::Do(1, Action::Open(Place::Card(Card::Machine(Tab::Clean)))));
+        assert_eq!(app.open, Some(Open { monitor: 1, place: Place::Card(Card::Machine(Tab::Clean)), held: true }));
+        let fx = app.on(50, Msg::Do(1, Action::Back));
+        assert_eq!(app.open, Some(Open { monitor: 1, place: Place::Card(Card::Machine(Tab::Ram)), held: true }));
+        assert!(fx.contains(&Effect::WatchDetail(Some(Tab::Ram))));
+
+        // Rút màn hình 1 khi đang mở trên màn hình 1 -> đóng và ngừng WatchDetail.
+        let fx = app.on(
+            60,
+            Msg::Event(Event::Monitors(vec![MonitorInfo {
+                rect: Rect { x: 0, y: 0, w: 1920, h: 1080 },
+                scale: 1.0,
+                hz: 180,
+            }])),
+        );
+        assert_eq!(app.open, None);
+        assert!(fx.contains(&Effect::WatchDetail(None)));
+    }
+
+    #[test]
+    fn open_machine_card_emits_watch_detail_on_open_switch_and_close() {
+        let mut app = mk_app();
+        let fx = app.on(0, Msg::Do(0, Action::Toggle(Place::Card(Card::Machine(Tab::Cpu)))));
+        assert!(fx.contains(&Effect::WatchDetail(Some(Tab::Cpu))));
+
+        let fx = app.on(10, Msg::Do(0, Action::Open(Place::Card(Card::Machine(Tab::Gpu)))));
+        assert!(fx.contains(&Effect::WatchDetail(Some(Tab::Gpu))));
+
+        let fx = app.on(20, Msg::Do(0, Action::Dismiss));
+        assert!(fx.contains(&Effect::WatchDetail(None)));
+    }
+
+    #[test]
+    fn quota_refreshes_on_card_opened_reset_passed_and_30min_idle() {
+        let mut app = mk_app(); // unix = 10_000 at now = 0
+
+        let fx = app.on(100, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
+        assert!(fx.contains(&Effect::RefreshQuota(Why::CardOpened)));
+        app.on(200, Msg::Do(0, Action::Dismiss));
+
+        let fx = app.on(300, Msg::Do(0, Action::Open(Place::Panel(Page::Quota))));
+        assert!(fx.contains(&Effect::RefreshQuota(Why::CardOpened)));
+        app.on(400, Msg::Do(0, Action::Dismiss));
+
+        // resets_at vừa qua -> ResetPassed đúng một lần.
+        let quota = Quota {
+            tool: Tool::Claude,
+            account: String::new(),
+            plan: Some("Max".into()),
+            windows: vec![QuotaWindow { kind: QuotaKind::FiveHours, used: 50, resets_at: Some(10_060) }],
+            source: QuotaSource::Tool,
+            state: QuotaState::Ok,
+            read_at: 10_000,
+        };
+        let fx = app.on(1_000, Msg::Event(Event::Quota(Tool::Claude, vec![quota])));
+        assert_eq!(wakes(&fx), vec![Some(60_000)]);
+
+        let fx = app.on(60_000, Msg::Event(Event::Wake));
+        assert!(fx.contains(&Effect::RefreshQuota(Why::ResetPassed)));
+        let fx2 = app.on(61_000, Msg::Event(Event::Wake));
+        assert!(!fx2.contains(&Effect::RefreshQuota(Why::ResetPassed)));
+
+        // 30 phút không có gì kể từ lần hỏi ở 60_000 -> Idle ở 1_860_000.
+        let fx = app.on(60_000 + 30 * 60 * 1000, Msg::Event(Event::Wake));
+        assert!(fx.contains(&Effect::RefreshQuota(Why::Idle)));
+    }
+
+    // ---- Dọn RAM ----
+
+    #[test]
+    fn clean_runs_once_while_running_and_just_done_for_1_8s() {
+        let mut app = mk_app();
+        let expected_zones = app.config.don_ram.zones();
+        let fx = app.on(1_000, Msg::Do(0, Action::Clean));
+        assert_eq!(app.cleaning, CleanState::Running);
+        assert!(fx.contains(&Effect::Clean(expected_zones)));
+
+        // Đang chạy bấm nữa không gửi thêm.
+        let fx = app.on(1_500, Msg::Do(0, Action::Clean));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Clean(_))));
+
+        // Xong -> JustDone 1,8 giây.
+        let fx = app.on(5_000, Msg::Event(Event::Cleaned(Cleaned { at: 10_005, freed: 500, freed_after: None })));
+        assert_eq!(app.cleaning, CleanState::JustDone);
+        assert_eq!(wakes(&fx), vec![Some(6_800)]);
+
+        app.on(6_799, Msg::Event(Event::Wake));
+        assert_eq!(app.cleaning, CleanState::JustDone);
+        app.on(6_800, Msg::Event(Event::Wake));
+        assert_eq!(app.cleaning, CleanState::Idle);
+    }
+
+    #[test]
+    fn auto_clean_over_90_percent_skips_zones_4_and_5_with_10min_cooldown() {
+        let mut cfg = Config::default();
+        cfg.don_ram.tu_don = true;
+        cfg.don_ram.vung = vec![1, 2, 3, 4, 5, 6, 7, 8];
+        let mut app = App::new(cfg, Saved::default());
+        app.on(0, Msg::Event(Event::Clock(mk_clock(10_000))));
+
+        // 90% chưa dọn.
+        let fx = app.on(1_000, Msg::Event(Event::Sample(mk_ram(90))));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Clean(_))));
+
+        // 91% -> dọn, bỏ vùng 4 và 5.
+        let fx = app.on(2_000, Msg::Event(Event::Sample(mk_ram(91))));
+        let expected = vec![
+            Zone::AppMemory,
+            Zone::FileCache,
+            Zone::PendingWrites,
+            Zone::LowStandby,
+            Zone::Registry,
+            Zone::Combine,
+        ];
+        assert!(fx.contains(&Effect::Clean(expected.clone())));
+        assert_eq!(app.cleaning, CleanState::Running);
+
+        app.on(3_000, Msg::Event(Event::Cleaned(Cleaned { at: 10_003, freed: 100, freed_after: None })));
+        app.on(5_000, Msg::Event(Event::Wake));
+
+        // Chưa đủ 10 phút -> không dọn.
+        let fx = app.on(500_000, Msg::Event(Event::Sample(mk_ram(95))));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Clean(_))));
+
+        // Đủ 10 phút kể từ 2_000 -> dọn lại.
+        let fx = app.on(602_000, Msg::Event(Event::Sample(mk_ram(95))));
+        assert!(fx.contains(&Effect::Clean(expected)));
+    }
+
+    // ---- Vắng mặt ----
+
+    #[test]
+    fn away_and_fullscreen_suppress_quota_but_timer_still_chimes_once() {
+        let mut app = mk_app();
+        app.on(0, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Running, 10_000, false)]))));
+        app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 1))); // ends_at = 10_060
+        app.on(1_000, Msg::Event(Event::Away(true)));
+
+        // Không RefreshQuota khi Away.
+        let fx = app.on(2_000, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::RefreshQuota(_))));
+        let fx = app.on(3_000, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Done, 10_003, false)]))));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::RefreshQuota(_))));
+
+        // Hẹn giờ vẫn chạy và vẫn kêu đúng lúc, vì người dùng đã đặt.
+        let fx = app.on(60_000, Msg::Event(Event::Wake));
+        assert_eq!(app.saved.timer, None);
+        assert!(fx.contains(&Effect::Chime));
+
+        // 30 phút lúc Away -> không Idle RefreshQuota.
+        let fx = app.on(1_900_000, Msg::Event(Event::Wake));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::RefreshQuota(_))));
+
+        // Quay lại -> không Chime bù.
+        let fx = app.on(1_901_000, Msg::Event(Event::Away(false)));
+        assert!(!fx.contains(&Effect::Chime));
+
+        // Toàn màn hình: không tự hỏi hạn mức, hẹn giờ vẫn kêu một lần.
+        let mut app2 = mk_app();
+        app2.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 1)));
+        app2.on(1_000, Msg::Event(Event::Fullscreen(0, true)));
+        let fx = app2.on(60_000, Msg::Event(Event::Wake));
+        assert_eq!(app2.saved.timer, None);
+        assert!(fx.contains(&Effect::Chime));
+        let fx = app2.on(65_000, Msg::Event(Event::Fullscreen(0, false)));
+        assert!(!fx.contains(&Effect::Chime));
+        let fx = app2.on(1_900_000, Msg::Event(Event::Fullscreen(0, true)));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::RefreshQuota(_))));
+        // Tự mở thẻ thì vẫn hỏi.
+        let fx = app2.on(1_900_100, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
+        assert!(fx.contains(&Effect::RefreshQuota(Why::CardOpened)));
+    }
+
+    // ---- Âm lượng ----
+
+    #[test]
+    fn volume_scroll_steps_by_2_clamps_0_100_and_unmutes_on_increase() {
+        let mut app = mk_app();
+        app.on(0, Msg::Event(Event::Volume(Volume { level: 1, muted: true })));
+
+        let fx = app.on(10, Msg::Do(0, Action::Scroll(-2)));
+        assert_eq!(app.volume, Volume { level: 0, muted: true });
+        assert!(fx.contains(&Effect::SetVolume(0)));
+
+        let fx = app.on(20, Msg::Do(0, Action::Scroll(1)));
+        assert_eq!(app.volume, Volume { level: 2, muted: false });
+        assert!(fx.contains(&Effect::SetVolume(2)));
+
+        let fx = app.on(30, Msg::Do(0, Action::Scroll(60)));
+        assert_eq!(app.volume, Volume { level: 100, muted: false });
+        assert!(fx.contains(&Effect::SetVolume(100)));
+    }
+
+    // ---- Mốc hẹn ----
+
+    #[test]
+    fn wake_emitted_only_when_earliest_changes_and_handles_extra_wake() {
+        let mut app = mk_app();
+        let fx = app.on(0, Msg::Do(0, Action::PillEnter));
+        assert_eq!(wakes(&fx), vec![Some(250)]);
+
+        // Sự kiện khác không làm đổi mốc 250 -> không trả Wake.
+        let fx = app.on(50, Msg::Event(Event::Sample(mk_ram(30))));
+        assert!(wakes(&fx).is_empty());
+
+        // Wake thừa khi không có việc cần làm lúc Away -> không lỗi, không hẹn lại.
+        let mut app2 = mk_app();
+        app2.on(0, Msg::Event(Event::Away(true)));
+        let fx = app2.on(100, Msg::Event(Event::Wake));
+        assert!(fx.is_empty());
+    }
+
+    #[test]
+    fn todos_zones_app_pin_config_error_and_sample_app() {
+        let mut app = mk_app();
+
+        // Việc cần làm.
+        let fx = app.on(10, Msg::Do(0, Action::TodoAdd("  Viết test  ".into())));
+        assert_eq!(app.saved.todos, vec![Todo { id: 1, text: "Viết test".into(), done: false }]);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(_))));
+        app.on(20, Msg::Do(0, Action::TodoToggle(1)));
+        assert!(app.saved.todos[0].done);
+        app.on(30, Msg::Do(0, Action::TodoRemove(1)));
+        assert!(app.saved.todos.is_empty());
+
+        // Đổi vùng dọn RAM và tự dọn.
+        let fx = app.on(40, Msg::Do(0, Action::ZoneToggle(Zone::Modified)));
+        assert!(app.config.don_ram.vung.contains(&4));
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::CleanZones(_)))));
+        let fx = app.on(50, Msg::Do(0, Action::AutoClean(true)));
+        assert!(app.config.don_ram.tu_don);
+        assert!(fx.contains(&Effect::EditConfig(Edit::AutoClean(true))));
+
+        // Ghim / bỏ ghim app.
+        let fx = app.on(60, Msg::Do(0, Action::AppPin("code".into(), true)));
+        assert!(fx.contains(&Effect::EditConfig(Edit::PinnedApps(vec!["code".into()]))));
+        assert_eq!(app.apps.len(), 1);
+        let fx = app.on(70, Msg::Do(0, Action::AppPin("code".into(), false)));
+        assert!(fx.contains(&Effect::EditConfig(Edit::PinnedApps(vec![]))));
+        assert!(app.apps.is_empty());
+
+        // File cấu hình sai giữ cấu hình cũ và báo trên pill.
+        app.on(80, Msg::Event(Event::ConfigError("dòng 12".into())));
+        assert!(matches!(app.pill, Pill::Said(ref s) if s.contains("dòng 12")));
+        assert!(app.config.don_ram.tu_don);
+
+        // Dữ liệu mẫu dựng được với cấu trúc App mới.
+        let pic = |_name: &str| Pic(std::sync::Arc::new(Bitmap { w: 1, h: 1, px: vec![0, 0, 0, 255] }));
+        let sample = crate::sample::app(&pic);
+        assert_eq!(sample.clock.unix, crate::sample::NOW);
+        assert!(sample.waiting);
+    }
+
+    #[test]
+    fn hover_code_pause_news_during_hover_wait_and_news_clicks() {
+        let mut app = mk_app();
+        // Rê chuột vào pill lúc đang chờ 250 ms mà có tin mới -> huỷ mở bảng.
+        app.on(0, Msg::Do(0, Action::PillEnter));
+        app.on(100, Msg::Event(Event::Notice(mk_notice(1, "Discord", "A", "Tin tới"))));
+        app.on(250, Msg::Event(Event::Wake));
+        assert_eq!(app.open, None);
+        assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 1));
+
+        // Bấm vào Pill::Notice -> OpenNotice và xoá khỏi danh sách.
+        let fx = app.on(300, Msg::Do(0, Action::PillClick));
+        assert!(fx.contains(&Effect::OpenNotice(1)));
+        assert!(app.notices.is_empty());
+        assert_eq!(app.pill, Pill::Date);
+
+        // Rê chuột giữ Pill::Code không bị biến mất dưới con trỏ, rời ra còn ít nhất 1 giây.
+        app.on(1_000, Msg::Event(Event::Notice(mk_notice(2, "Google", "", "OTP: 7391"))));
+        app.on(60_500, Msg::Do(0, Action::PillEnter));
+        app.on(62_000, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Code { ref code, .. } if code == "7391"));
+        app.on(62_000, Msg::Do(0, Action::PillLeave));
+        app.on(62_999, Msg::Event(Event::Wake));
+        assert!(matches!(app.pill, Pill::Code { .. }));
+        app.on(63_000, Msg::Event(Event::Wake));
+        assert_eq!(app.pill, Pill::Date);
+    }
+
+    #[test]
+    fn timer_hidden_wakes_only_at_end_and_agent_waiting_not_dropped_by_30s() {
+        let mut app = mk_app();
+        app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 1))); // kết thúc lúc 60_000
+        // Tin nhắn (6 giây) che mất pill và bảng đóng -> đồng hồ không hiện nên chỉ hẹn lúc tin hết, rồi lúc hết giờ.
+        let fx = app.on(1_000, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Chào bạn"))));
+        assert_eq!(wakes(&fx), vec![Some(7_000)]);
+        // Mã OTP có vòng đếm ngược nên hẹn từng giây.
+        let fx = app.on(1_500, Msg::Event(Event::Notice(mk_notice(3, "Google", "", "OTP: 7391"))));
+        assert_eq!(wakes(&fx), vec![Some(2_500)]);
+
+        // Agent chờ duyệt xếp sau mã OTP (60 giây) không bị bỏ theo hạn 30 giây.
+        let mut app2 = mk_app();
+        app2.on(0, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Running, 10_000, false)]))));
+        app2.on(0, Msg::Event(Event::Notice(mk_notice(2, "Google", "", "OTP: 7391"))));
+        app2.on(1_000, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::WaitingCommand, 10_001, false)]))));
+        app2.on(60_000, Msg::Event(Event::Wake));
+        assert!(matches!(app2.pill, Pill::AgentWaiting(ref a) if a.id == "a"));
+        let fx = app2.on(61_000, Msg::Do(0, Action::PillClick));
+        assert!(fx.contains(&Effect::OpenAgent("a".into())));
+        assert!(app2.waiting);
+    }
+
+    #[test]
+    fn cleaned_60s_followup_saves_without_reentering_just_done() {
+        let mut app = mk_app();
+        app.on(1_000, Msg::Do(0, Action::Clean));
+        app.on(2_000, Msg::Event(Event::Cleaned(Cleaned { at: 10_002, freed: 500, freed_after: None })));
+        assert_eq!(app.cleaning, CleanState::JustDone);
+        app.on(3_800, Msg::Event(Event::Wake));
+        assert_eq!(app.cleaning, CleanState::Idle);
+
+        // Bản đo lại sau 60 giây chỉ cập nhật saved.cleaned, không bật lại JustDone.
+        let fx = app.on(62_000, Msg::Event(Event::Cleaned(Cleaned { at: 10_002, freed: 500, freed_after: Some(300) })));
+        assert_eq!(app.cleaning, CleanState::Idle);
+        assert_eq!(app.saved.cleaned.and_then(|c| c.freed_after), Some(300));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(_))));
+    }
+}

@@ -1,0 +1,67 @@
+ten = "Linear"
+mo_ta = "Việc đang giao cho bạn"
+nhom = "Viết code"
+icon = "i-linear"
+nhip = 300
+huong_dan = "https://linear.app/settings/account/security"
+
+[[o]]
+khoa = "khoa"
+ten = "Personal API key"
+goi_y = "lin_api_…"
+bi_mat = true
+
+[[hoi]]
+ten = "l"
+url = "https://api.linear.app/graphql"
+cach = "POST"
+dau = { Authorization = "{o.khoa}", Content-Type = "application/json" }
+than = '{"query":"{ viewer { name assignedIssues(first: 50, orderBy: updatedAt, filter: { state: { type: { nin: [\"completed\", \"canceled\", \"duplicate\"] } } }) { nodes { identifier title url priority priorityLabel updatedAt state { name type } } } } }"}'
+
+[thanh]
+manh = [
+  { so = "{l.data.viewer.assignedIssues.nodes|loc:state.type=started|dem}" },
+  { mo = "đang làm" },
+  { chu = "{l.data.viewer.assignedIssues.nodes|loc:priority=1|dem|doi:0=} gấp", mau = "xau", neu = "{l.data.viewer.assignedIssues.nodes|loc:priority=1|dem|doi:0=}" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-linear"
+gia_tri = "{l.data.viewer.assignedIssues.nodes|dem}"
+don_vi = "việc"
+ghi_chu = "{l.data.viewer.assignedIssues.nodes|loc:state.type=started|dem} đang làm · {l.data.viewer.assignedIssues.nodes|loc:state.type!=started|dem} chưa bắt đầu"
+
+[[the]]
+loai = "ten_phan"
+ten = "Đang làm"
+neu = "{l.data.viewer.assignedIssues.nodes|loc:state.type=started|dem|doi:0=}"
+
+[[the]]
+loai = "dong"
+lap = "l.data.viewer.assignedIssues.nodes|loc:state.type=started"
+toi_da = 5
+tieu_de = "{title}"
+phu = "{identifier} · {state.name} · {updatedAt|luc}"
+gia_tri = "{priorityLabel|doi:Urgent=Gấp,High=Cao,Medium=Vừa,Low=Thấp,No priority=}"
+mau = "{priority|doi:1=xau,2=canh_bao,*=}"
+bam = "{url}"
+
+[[the]]
+loai = "ten_phan"
+ten = "Chưa bắt đầu"
+neu = "{l.data.viewer.assignedIssues.nodes|loc:state.type!=started|dem|doi:0=}"
+
+[[the]]
+loai = "dong"
+lap = "l.data.viewer.assignedIssues.nodes|loc:state.type!=started"
+toi_da = 5
+tieu_de = "{title}"
+phu = "{identifier} · {state.name} · {updatedAt|luc}"
+gia_tri = "{priorityLabel|doi:Urgent=Gấp,High=Cao,Medium=Vừa,Low=Thấp,No priority=}"
+mau = "{priority|doi:1=xau,2=canh_bao,*=}"
+bam = "{url}"
+
+[[the]]
+loai = "nut"
+muc = [{ ten = "Mở Linear", url = "https://linear.app", chinh = true }]

@@ -1,0 +1,1333 @@
+//! Wi-Fi, Bluetooth và chế độ máy bay.
+use crate::{status::wifi_bars, worker::{self, Worker}};
+use pilune_core::{
+    data::{BtDevice, DeviceKind, Headset, Radios, Wifi, WifiNet},
+    msg::{ControlPage, Emit, Event, Set, Sys},
+};
+use std::{
+    collections::HashSet,
+    ptr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    time::{Duration, Instant},
+};
+use windows::{
+    Devices::{
+        Bluetooth::{BluetoothDevice, BluetoothLEDevice},
+        Enumeration::{DeviceInformation as Info, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher},
+        Radios::{Radio as Switch, RadioAccessStatus, RadioKind, RadioState},
+    },
+    Foundation::{IPropertyValue, TypedEventHandler},
+    Networking::{Connectivity::{NetworkInformation as Network, NetworkStatusChangedEventHandler}, HostNameType},
+    Win32::{
+        Devices::FunctionDiscovery::PKEY_Device_ContainerId,
+        Foundation::HANDLE,
+        Media::{Audio::*, KernelStreaming::*},
+        NetworkManagement::{IpHelper::{ConvertInterfaceGuidToLuid, GetIfEntry2, MIB_IF_ROW2}, WiFi::*},
+        System::{
+            Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ, StructuredStorage::{PropVariantClear, PropVariantToGUID}},
+            WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+        },
+    },
+    core::{GUID, HSTRING, IInspectable, Interface, PCWSTR, Result},
+};
+
+const WIFI_TICK: Duration = Duration::from_secs(2);
+const BT_BATCH: Duration = Duration::from_millis(200);
+const HEADSET_BATCH: Duration = Duration::from_millis(400);
+
+struct Runtime;
+impl Runtime {
+    fn init() -> Option<Self> {
+        // SAFETY: Luồng MTA riêng của `Radio`, chỉ cân bằng lần khởi tạo thành công.
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
+        Some(Self)
+    }
+}
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // SAFETY: `Runtime` bị thả trên chính luồng MTA đã `RoInitialize`, sau khi mọi đối tượng WinRT đã thả.
+        unsafe { RoUninitialize() }
+    }
+}
+
+enum Job {
+    Page(Option<ControlPage>),
+    Set(Set),
+    Changed,
+    Denied,
+    Bt(BtEvent),
+}
+struct BtEvent(u64, BtChange);
+enum BtChange {
+    Added(Info),
+    Updated(DeviceInformationUpdate),
+    Removed(DeviceInformationUpdate),
+    Enumerated,
+}
+
+#[derive(Default)]
+struct Memory {
+    airplane: Airplane,
+    last_radios: Option<Radios>,
+    last_wifi: Option<Option<Wifi>>,
+    last_bt: Option<Vec<BtDevice>>,
+}
+
+#[derive(Default)]
+struct Subscriptions {
+    switches: Vec<(Switch, i64)>,
+    network: Option<i64>,
+    bluetooth: Vec<DeviceWatcher>,
+}
+impl Drop for Subscriptions {
+    fn drop(&mut self) {
+        for (s, k) in &self.switches { let _ = s.RemoveStateChanged(*k); }
+        if let Some(k) = self.network { let _ = Network::RemoveNetworkStatusChanged(k); }
+        for w in &self.bluetooth { let _ = w.Stop(); }
+    }
+}
+
+pub struct Radio {
+    emit: Emit,
+    tx: Arc<Mutex<Option<Sender<Job>>>>,
+    memory: Arc<Mutex<Memory>>,
+    headsets: Option<HeadsetWatcher>,
+}
+impl Radio {
+    pub fn start(_worker: &Worker, emit: Emit) -> Self {
+        let headsets = Some(HeadsetWatcher::start(emit.clone()));
+        Self { emit, tx: Arc::default(), memory: Arc::default(), headsets }
+    }
+    pub fn watch(&self, page: Option<ControlPage>) {
+        let page = page.filter(|p| matches!(p, ControlPage::Main | ControlPage::Bluetooth | ControlPage::Wifi));
+        if page.is_none() {
+            if let Some(tx) = self.tx.lock().unwrap().take() { let _ = tx.send(Job::Page(None)); }
+            return;
+        }
+        send_job(&self.emit, &self.tx, &self.memory, Job::Page(page), true);
+    }
+    pub fn set(&self, set: Set) {
+        if !matches!(set, Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_) | Set::WifiJoin(_) | Set::WifiLeave | Set::BtConnect(..)) {
+            return;
+        }
+        if matches!(set, Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_)) {
+            let (emit, slot, mem) = (self.emit.clone(), self.tx.clone(), self.memory.clone());
+            // RequestAccessAsync phải gọi từ luồng giao diện và hoàn tất bằng `.when(...)`, không `.join()` ở luồng khác.
+            let queued = Switch::RequestAccessAsync().and_then(|op| {
+                op.when(move |res| {
+                    if res == Ok(RadioAccessStatus::Allowed) {
+                        send_job(&emit, &slot, &mem, Job::Set(set), false);
+                    } else {
+                        deny_radio(&slot, &mem);
+                    }
+                })
+            });
+            if queued.is_err() { deny_radio(&self.tx, &self.memory); }
+            return;
+        }
+        send_job(&self.emit, &self.tx, &self.memory, Job::Set(set), false);
+    }
+}
+impl Drop for Radio {
+    fn drop(&mut self) {
+        self.watch(None);
+        self.headsets = None;
+    }
+}
+
+fn send_job(emit: &Emit, slot: &Mutex<Option<Sender<Job>>>, memory: &Arc<Mutex<Memory>>, mut job: Job, keep: bool) {
+    let mut guard = slot.lock().unwrap();
+    if let Some(tx) = guard.as_ref() {
+        match tx.send(job) {
+            Ok(()) => return,
+            Err(mpsc::SendError(returned)) => job = returned,
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(job);
+    let session = Session { emit: emit.clone(), memory: memory.clone(), tx: keep.then(|| Arc::new(tx.clone())), w: Watch::default() };
+    *guard = keep.then_some(tx);
+    let _ = std::thread::Builder::new().name("song".into()).spawn(move || run_thread(rx, session));
+}
+fn deny_radio(slot: &Mutex<Option<Sender<Job>>>, memory: &Arc<Mutex<Memory>>) {
+    memory.lock().unwrap().last_radios = None;
+    if let Some(tx) = slot.lock().unwrap().as_ref() { let _ = tx.send(Job::Denied); }
+}
+fn open_settings(what: Sys) {
+    worker::aside(move || { let _ = crate::system::run(what); });
+}
+
+#[derive(Default)]
+struct Watch {
+    page: Option<ControlPage>,
+    subs: Subscriptions,
+    bt_active: bool,
+    bt_seq: u64,
+    bt_devices: Vec<Info>,
+    bt_batch: BtBatch,
+    wifi_sample: Sample,
+    wifi_tick: Option<Instant>,
+    wifi_on: Option<bool>,
+}
+struct Session {
+    emit: Emit,
+    memory: Arc<Mutex<Memory>>,
+    /// Kênh cho callback khi trang mở; thả ở `open(None)` để kênh đứt ngay khi hết việc.
+    tx: Option<Arc<Sender<Job>>>,
+    w: Watch,
+}
+impl Session {
+    fn emit_changed<T: PartialEq + Clone>(&self, slot: impl FnOnce(&mut Memory) -> &mut Option<T>, value: T, wrap: impl FnOnce(T) -> Event) {
+        if self.w.page.is_none() { return; }
+        let mut out = None;
+        emit_if_changed(slot(&mut self.memory.lock().unwrap()), value, |v| out = Some(v));
+        if let Some(v) = out { (self.emit)(wrap(v)); }
+    }
+    fn send_wifi(&mut self) {
+        let (wifi, tick) = match self.w.page {
+            Some(ControlPage::Main) => (read_wifi(self.w.wifi_on, None), None),
+            Some(ControlPage::Wifi) => (
+                read_wifi(self.w.wifi_on, Some(&mut self.w.wifi_sample)),
+                (self.w.wifi_on == Some(true)).then(|| Instant::now() + WIFI_TICK),
+            ),
+            _ => return self.w.wifi_tick = None,
+        };
+        self.w.wifi_tick = tick;
+        self.emit_changed(|m| &mut m.last_wifi, wifi, Event::Wifi);
+    }
+    fn publish(&mut self, state: Radios) {
+        self.w.wifi_on = state.wifi;
+        if self.w.page.is_none() { return; }
+        self.emit_changed(|m| &mut m.last_radios, state, Event::Radios);
+        self.send_wifi();
+    }
+    fn refresh(&mut self) {
+        if self.w.page.is_none() { return; }
+        let state = states(&radios());
+        self.memory.lock().unwrap().airplane.observe(state);
+        self.publish(state);
+    }
+    fn open(&mut self, page: Option<ControlPage>) {
+        let page = page.filter(|p| matches!(p, ControlPage::Main | ControlPage::Bluetooth | ControlPage::Wifi));
+        if page == self.w.page {
+            if page.is_none() { self.tx = None; }
+            return;
+        }
+        let Some(target) = page else {
+            (self.w, self.tx) = (Watch::default(), None);
+            return;
+        };
+        self.w.page = Some(target);
+        let list = radios();
+        let state = states(&list);
+        self.memory.lock().unwrap().airplane.observe(state);
+
+        if self.w.subs.switches.is_empty() && let Some(tx) = &self.tx {
+            for s in &list {
+                let weak = Arc::downgrade(tx);
+                if let Ok(k) = s.StateChanged(&TypedEventHandler::new(move |_, _| {
+                    if let Some(tx) = weak.upgrade() { let _ = tx.send(Job::Changed); }
+                    Ok(())
+                })) {
+                    self.w.subs.switches.push((s.clone(), k));
+                }
+            }
+        }
+        if target == ControlPage::Bluetooth {
+            if let Some(k) = self.w.subs.network.take() { let _ = Network::RemoveNetworkStatusChanged(k); }
+        } else if self.w.subs.network.is_none() && let Some(tx) = &self.tx {
+            let weak = Arc::downgrade(tx);
+            self.w.subs.network = Network::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(move |_| {
+                if let Some(tx) = weak.upgrade() { let _ = tx.send(Job::Changed); }
+                Ok(())
+            })).ok();
+        }
+        self.w.wifi_sample = Sample::default();
+        self.publish(state);
+
+        if target == ControlPage::Wifi {
+            for w in self.w.subs.bluetooth.drain(..) { let _ = w.Stop(); }
+            (self.w.bt_active, self.w.bt_seq, self.w.bt_batch) = (false, self.w.bt_seq.wrapping_add(1), BtBatch::default());
+            self.w.bt_devices.clear();
+        } else if !self.w.bt_active {
+            self.w.bt_seq = self.w.bt_seq.wrapping_add(1);
+            self.w.bt_devices.clear();
+            if let Some(tx) = &self.tx {
+                self.w.subs.bluetooth = start_bt_watchers(tx, self.w.bt_seq);
+                self.w.bt_batch.start(self.w.subs.bluetooth.len());
+            }
+            self.w.bt_active = true;
+        } else if self.w.bt_batch.pending == 0 {
+            (self.w.bt_batch.dirty, self.w.bt_batch.flush_at) = (false, None);
+            self.emit_changed(|m| &mut m.last_bt, build_bluetooth(&self.w.bt_devices, target), Event::Bluetooth);
+        }
+    }
+    fn run(&mut self, set: Set) {
+        match set {
+            Set::WifiJoin(name) => {
+                self.memory.lock().unwrap().last_wifi = None;
+                if !Wlan::open().is_some_and(|w| w.join(&name)) { open_settings(Sys::SettingsWifi); }
+                return self.refresh();
+            }
+            Set::WifiLeave => {
+                self.memory.lock().unwrap().last_wifi = None;
+                if let Some(w) = Wlan::open() { w.leave(); }
+                return self.refresh();
+            }
+            Set::BtConnect(id, on) => {
+                if !audio(&id, on).unwrap_or(false) { open_settings(Sys::SettingsBluetooth); }
+                return self.refresh();
+            }
+            Set::Wifi(on) | Set::Bluetooth(on) => {
+                let kind = if matches!(set, Set::Wifi(_)) { RadioKind::WiFi } else { RadioKind::Bluetooth };
+                let mut mem = self.memory.lock().unwrap();
+                mem.airplane.set_radio(kind, on);
+                mem.last_radios = None;
+                drop(mem);
+                change(radios().into_iter().filter(|s| s.Kind() == Ok(kind)), on);
+            }
+            Set::Airplane(on) => {
+                let list = radios();
+                let pairs: Vec<_> = list.iter().filter_map(|s| Some((s.Kind().ok()?, s.State() == Ok(RadioState::On)))).collect();
+                let target = {
+                    let mut mem = self.memory.lock().unwrap();
+                    mem.last_radios = None;
+                    mem.airplane.toggle(on, &pairs)
+                };
+                change(list.into_iter().filter(|s| s.Kind().is_ok_and(|k| target.contains(&k))), !on);
+            }
+            _ => return,
+        }
+        let after = states(&radios());
+        self.memory.lock().unwrap().airplane.finish_change(after);
+        self.publish(after);
+    }
+    fn bt_event(&mut self, BtEvent(seq, ev): BtEvent) {
+        if self.w.page.is_none() || self.w.page == Some(ControlPage::Wifi) || seq != self.w.bt_seq { return; }
+        let now = Instant::now();
+        match ev {
+            BtChange::Added(info) => { self.w.bt_devices.push(info); self.w.bt_batch.changed(now); }
+            BtChange::Updated(ch) => if let Some(i) = self.w.bt_devices.iter().find(|i| i.Id() == ch.Id()) {
+                let _ = i.Update(&ch);
+                self.w.bt_batch.changed(now);
+            },
+            BtChange::Removed(ch) => {
+                let before = self.w.bt_devices.len();
+                self.w.bt_devices.retain(|i| i.Id() != ch.Id());
+                if self.w.bt_devices.len() != before { self.w.bt_batch.changed(now); }
+            }
+            BtChange::Enumerated => self.w.bt_batch.enumerated(now),
+        }
+    }
+    fn next_deadline(&self) -> Option<Instant> {
+        [self.w.bt_batch.deadline(), self.w.wifi_tick].into_iter().flatten().min()
+    }
+    fn tick(&mut self, now: Instant) {
+        if let Some(p) = self.w.page && p != ControlPage::Wifi && self.w.bt_batch.take_flush(now) {
+            self.emit_changed(|m| &mut m.last_bt, build_bluetooth(&self.w.bt_devices, p), Event::Bluetooth);
+        }
+        if self.w.page == Some(ControlPage::Wifi) && self.w.wifi_tick.is_some_and(|at| now >= at) {
+            self.send_wifi();
+        }
+    }
+}
+
+fn run_thread(rx: Receiver<Job>, mut s: Session) {
+    let Some(_rt) = Runtime::init() else { return };
+    loop {
+        let job = match s.next_deadline() {
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(job) => Some(job),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(job) => Some(job),
+                Err(_) => break,
+            },
+        };
+        if let Some(job) = job {
+            match job {
+                Job::Page(p) => s.open(p),
+                Job::Set(set) => s.run(set),
+                Job::Changed | Job::Denied => s.refresh(),
+                Job::Bt(ev) => s.bt_event(ev),
+            }
+        }
+        s.tick(Instant::now());
+    }
+    // `s` thả trước `_rt`, nên mọi đối tượng WinRT đều được thả trước `RoUninitialize`.
+    drop(s);
+}
+
+#[derive(Default)]
+struct Airplane {
+    saved: Option<Vec<RadioKind>>,
+    last: Radios,
+    /// Pilune đang tự đổi sóng; bỏ qua mọi quan sát giữa chừng để không xoá nhầm điều đang nhớ.
+    changing: bool,
+}
+impl Airplane {
+    fn toggle(&mut self, on: bool, current: &[(RadioKind, bool)]) -> Vec<RadioKind> {
+        let unique = |only_on: bool| {
+            let mut out = Vec::new();
+            for &(k, active) in current {
+                if (!only_on || active) && !out.contains(&k) { out.push(k); }
+            }
+            out
+        };
+        if on {
+            self.last = fold_radios(current.iter().copied());
+            let enabled = unique(true);
+            if !enabled.is_empty() { (self.saved, self.changing) = (Some(enabled.clone()), true); }
+            return enabled;
+        }
+        let avail = unique(false);
+        let fallback = || [RadioKind::WiFi, RadioKind::Bluetooth].into_iter().find(|k| avail.contains(k)).into_iter().collect();
+        let target: Vec<_> = match self.saved.take() {
+            Some(kinds) => {
+                let matched: Vec<_> = kinds.into_iter().filter(|k| avail.contains(k)).collect();
+                if matched.is_empty() { fallback() } else { matched }
+            }
+            None => fallback(),
+        };
+        self.changing |= !target.is_empty();
+        target
+    }
+    fn set_radio(&mut self, kind: RadioKind, on: bool) {
+        if on && (kind == RadioKind::WiFi || kind == RadioKind::Bluetooth) { self.saved = None; }
+        self.changing = true;
+    }
+    fn finish_change(&mut self, observed: Radios) { (self.changing, self.last) = (false, observed); }
+    fn observe(&mut self, observed: Radios) {
+        if self.changing { return; }
+        // Chỉ xoá điều đang nhớ khi Wi-Fi hoặc Bluetooth chuyển sang bật từ bên ngoài.
+        if (observed.wifi == Some(true) && self.last.wifi != Some(true))
+            || (observed.bluetooth == Some(true) && self.last.bluetooth != Some(true))
+        {
+            self.saved = None;
+        }
+        self.last = observed;
+    }
+}
+
+fn fold_radios(items: impl IntoIterator<Item = (RadioKind, bool)>) -> Radios {
+    let mut out = Radios::default();
+    for (kind, on) in items {
+        let field = match kind { RadioKind::WiFi => &mut out.wifi, RadioKind::Bluetooth => &mut out.bluetooth, _ => continue };
+        *field = Some(*field == Some(true) || on);
+    }
+    out
+}
+fn change(list: impl Iterator<Item = Switch>, on: bool) {
+    for s in list { let _ = s.SetStateAsync(if on { RadioState::On } else { RadioState::Off }).and_then(|op| op.join()); }
+}
+fn radios() -> Vec<Switch> {
+    Switch::GetRadiosAsync().and_then(|op| op.join()).into_iter().flatten().collect()
+}
+fn states(list: &[Switch]) -> Radios {
+    fold_radios(list.iter().filter_map(|s| Some((s.Kind().ok()?, s.State().ok()? == RadioState::On))))
+}
+fn emit_if_changed<T: PartialEq + Clone>(last: &mut Option<T>, value: T, emit: impl FnOnce(T)) -> bool {
+    if last.as_ref() == Some(&value) { return false; }
+    *last = Some(value.clone());
+    emit(value);
+    true
+}
+
+struct Wlan(HANDLE);
+impl Drop for Wlan {
+    fn drop(&mut self) {
+        // SAFETY: Handle do WlanOpenHandle cấp, chỉ đóng một lần.
+        unsafe { WlanCloseHandle(self.0, None); }
+    }
+}
+impl Wlan {
+    fn open() -> Option<Self> {
+        let mut handle = HANDLE::default();
+        // SAFETY: Hai biến đầu ra còn sống trong lời gọi.
+        (unsafe { WlanOpenHandle(2, None, &mut 0, &mut handle) } == 0).then(|| Self(handle))
+    }
+    fn adapter(&self) -> Option<WLAN_INTERFACE_INFO> {
+        let mut data = ptr::null_mut();
+        // SAFETY: API cấp mảng mềm chứa đúng dwNumberOfItems mục. Sao chép trước khi giải phóng.
+        unsafe {
+            if WlanEnumInterfaces(self.0, None, &mut data) != 0 || data.is_null() { return None; }
+            let rows = std::slice::from_raw_parts(ptr::addr_of!((*data).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>(), (*data).dwNumberOfItems as usize);
+            let result = rows.iter().find(|r| r.isState == wlan_interface_state_connected).or(rows.first()).copied();
+            WlanFreeMemory(data.cast());
+            result
+        }
+    }
+    fn networks(&self, id: &GUID) -> Vec<WLAN_AVAILABLE_NETWORK_V2> {
+        let mut data = ptr::null_mut();
+        // SAFETY: WLAN cấp bộ nhớ cho toàn bộ mảng Network, sao chép xong mới trả lại.
+        unsafe {
+            if WlanGetAvailableNetworkList2(self.0, id, 0, None, &mut data) != 0 || data.is_null() { return vec![]; }
+            let rows = std::slice::from_raw_parts(ptr::addr_of!((*data).Network).cast::<WLAN_AVAILABLE_NETWORK_V2>(), (*data).dwNumberOfItems as usize).to_vec();
+            WlanFreeMemory(data.cast());
+            rows
+        }
+    }
+    fn current(&self, id: &GUID) -> Option<WLAN_CONNECTION_ATTRIBUTES> {
+        let mut data = ptr::null_mut();
+        let mut len = 0;
+        // SAFETY: Opcode xác định kiểu kết quả, kiểm tra kích thước trước khi sao chép.
+        unsafe {
+            if WlanQueryInterface(self.0, id, wlan_intf_opcode_current_connection, None, &mut len, &mut data, None) != 0 || data.is_null() {
+                return None;
+            }
+            let value = (len as usize >= size_of::<WLAN_CONNECTION_ATTRIBUTES>()).then(|| *data.cast::<WLAN_CONNECTION_ATTRIBUTES>());
+            WlanFreeMemory(data);
+            value
+        }
+    }
+    fn join(&self, name: &str) -> bool {
+        let Some(a) = self.adapter() else { return false };
+        for n in self.networks(&a.InterfaceGuid) {
+            if ssid(&n.dot11Ssid).as_deref() != Some(name) || !known(&n) { continue; }
+            let params = WLAN_CONNECTION_PARAMETERS {
+                wlanConnectionMode: wlan_connection_mode_profile,
+                strProfile: PCWSTR(n.strProfileName.as_ptr()),
+                dot11BssType: n.dot11BssType,
+                ..Default::default()
+            };
+            // SAFETY: Tên hồ sơ có NUL nằm trong n, sống tới khi WlanConnect trả về.
+            return unsafe { WlanConnect(self.0, &a.InterfaceGuid, &params, None) } == 0;
+        }
+        false
+    }
+    fn leave(&self) {
+        if let Some(a) = self.adapter().filter(|a| a.isState == wlan_interface_state_connected) {
+            // SAFETY: GUID lấy từ phiên WLAN còn mở.
+            unsafe { WlanDisconnect(self.0, &a.InterfaceGuid, None); }
+        }
+    }
+}
+fn known(n: &WLAN_AVAILABLE_NETWORK_V2) -> bool {
+    n.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0 && n.strProfileName[0] != 0 && n.strProfileName.contains(&0)
+}
+fn ssid(s: &DOT11_SSID) -> Option<String> {
+    let bytes = s.ucSSID.get(..s.uSSIDLength as usize)?;
+    (!bytes.is_empty()).then(|| String::from_utf8_lossy(bytes).into_owned())
+}
+fn merge(mut nets: Vec<WifiNet>) -> Vec<WifiNet> {
+    nets.sort_by(|a, b| a.name.cmp(&b.name).then(b.bars.cmp(&a.bars)));
+    nets.dedup_by(|next, first| {
+        if next.name != first.name { return false; }
+        first.known |= next.known;
+        true
+    });
+    nets.sort_by_key(|n| std::cmp::Reverse(n.bars));
+    nets
+}
+fn connection(connected: bool, attr: Option<WLAN_CONNECTION_ATTRIBUTES>) -> Option<Wifi> {
+    (connected || attr.is_some()).then(|| Wifi {
+        name: attr.as_ref().and_then(|a| ssid(&a.wlanAssociationAttributes.dot11Ssid)),
+        connected: true,
+        locked: attr.map(|a| a.wlanSecurityAttributes.bSecurityEnabled.as_bool()),
+        ..Default::default()
+    })
+}
+fn rate(old: u64, new: u64, seconds: f64) -> u64 {
+    if seconds <= 0. { 0 } else { (new.saturating_sub(old) as f64 / seconds) as u64 }
+}
+fn should_scan(wifi_on: Option<bool>, ready: bool, next_scan: Option<Instant>, now: Instant) -> bool {
+    wifi_on == Some(true) && ready && next_scan.is_none_or(|t| now >= t)
+}
+#[derive(Default)]
+struct Sample {
+    last: Option<(GUID, Instant, u64, u64)>,
+    next_scan: Option<Instant>,
+}
+fn read_wifi(wifi_on: Option<bool>, sample: Option<&mut Sample>) -> Option<Wifi> {
+    if wifi_on != Some(true) {
+        if let Some(s) = sample { (s.last, s.next_scan) = (None, None); }
+        return None;
+    }
+    Wlan::open().and_then(|client| {
+        let a = client.adapter()?;
+        let id = a.InterfaceGuid;
+        let connected = a.isState == wlan_interface_state_connected;
+        let current = connection(connected, client.current(&id));
+        let Some(sample) = sample else { return current };
+        let mut wifi = current.unwrap_or_default();
+        let now = Instant::now();
+        if connected {
+            wifi.ip = Network::GetHostNames().ok().into_iter().flatten().find_map(|host| {
+                if host.Type().ok()? != HostNameType::Ipv4
+                    || host.IPInformation().ok()?.NetworkAdapter().ok()?.NetworkAdapterId().ok()? != id
+                {
+                    return None;
+                }
+                Some(host.CanonicalName().ok()?.to_string_lossy())
+            });
+            let mut row = MIB_IF_ROW2::default();
+            // SAFETY: LUID lấy từ đúng GUID, row có đủ chỗ cho kết quả.
+            if unsafe { ConvertInterfaceGuidToLuid(&id, &mut row.InterfaceLuid).is_ok() && GetIfEntry2(&mut row).is_ok() }
+                && let Some((prev, t, down, up)) = sample.last.replace((id, now, row.InOctets, row.OutOctets))
+                && prev == id
+            {
+                let seconds = now.duration_since(t).as_secs_f64();
+                (wifi.down, wifi.up) = (rate(down, row.InOctets, seconds), rate(up, row.OutOctets, seconds));
+            }
+        } else {
+            sample.last = None;
+        }
+        if should_scan(wifi_on, a.isState != wlan_interface_state_not_ready, sample.next_scan, now) {
+            // SAFETY: Yêu cầu quét không có bộ lọc, trên phiên WLAN còn mở khi sóng Wi-Fi đang bật.
+            unsafe { WlanScan(client.0, &id, None, None, None); }
+            sample.next_scan = Some(
+                sample.next_scan.filter(|t| now.duration_since(*t) < Duration::from_secs(15)).unwrap_or(now) + Duration::from_secs(15),
+            );
+        }
+        wifi.others = merge(
+            client.networks(&id).iter().filter(|n| n.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED == 0).filter_map(|n| {
+                let name = ssid(&n.dot11Ssid)?;
+                (Some(&name) != wifi.name.as_ref()).then(|| WifiNet {
+                    name,
+                    bars: wifi_bars(n.wlanSignalQuality),
+                    known: known(n),
+                    locked: n.bSecurityEnabled.as_bool(),
+                })
+            }).collect(),
+        );
+        Some(wifi)
+    })
+}
+
+fn kind(code: u32) -> DeviceKind {
+    use DeviceKind::*;
+    match ((code >> 8) & 31, (code >> 2) & 63) {
+        (1, _) => Laptop,
+        (2, _) => Phone,
+        (4, 5 | 7 | 8 | 10) => Speaker,
+        (4, 1 | 2 | 6) => Headphones,
+        (4, 12..=16) => Monitor,
+        (5, 16..=31) => Keyboard,
+        (5, 32..=47) => Mouse,
+        (5, 1 | 2) => Gamepad,
+        (6, m) if m & 4 != 0 => Monitor,
+        _ => Other,
+    }
+}
+const CONNECTED: &str = "System.Devices.Aep.IsConnected";
+const CONTAINER: &str = "System.Devices.Aep.ContainerId";
+const MAJOR: &str = "System.Devices.Aep.Bluetooth.Cod.Major";
+const MINOR: &str = "System.Devices.Aep.Bluetooth.Cod.Minor";
+const APPEARANCE: &str = "System.Devices.Aep.Bluetooth.Le.Appearance";
+const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+fn prop(info: &Info, key: &str) -> Option<IPropertyValue> {
+    info.Properties().ok()?.Lookup(&HSTRING::from(key)).ok()?.cast().ok()
+}
+fn device(info: &Info) -> Option<BtDevice> {
+    let connected = prop(info, CONNECTED).and_then(|p| p.GetBoolean().ok()).unwrap_or(false);
+    let number = |key| prop(info, key).and_then(|p| p.GetUInt16().ok()).unwrap_or_default() as u32;
+    let mut ty = kind(number(MAJOR) << 8 | number(MINOR) << 2);
+    if ty == DeviceKind::Other {
+        ty = match number(APPEARANCE) {
+            64 => DeviceKind::Phone,
+            128..=191 => DeviceKind::Laptop,
+            961 => DeviceKind::Keyboard,
+            962 => DeviceKind::Mouse,
+            963 | 964 => DeviceKind::Gamepad,
+            2112..=2116 => DeviceKind::Headphones,
+            _ => DeviceKind::Other,
+        };
+    }
+    let id = match prop(info, CONTAINER).and_then(|p| p.GetGuid().ok()).filter(|g| *g != GUID::zeroed()) {
+        Some(g) => format!("{g:?}"),
+        None => info.Id().ok()?.to_string_lossy(),
+    };
+    let battery = prop(info, BATTERY).and_then(|p| p.GetUInt8().ok()).filter(|v| *v <= 100);
+    Some(BtDevice { id, name: info.Name().ok()?.to_string_lossy(), connected, kind: ty, battery })
+}
+
+#[derive(Default)]
+struct BtBatch {
+    /// Số `DeviceWatcher` chưa xong lượt liệt kê đầu (`EnumerationCompleted`).
+    pending: usize,
+    dirty: bool,
+    flush_at: Option<Instant>,
+}
+impl BtBatch {
+    fn start(&mut self, watchers: usize) { (self.pending, self.dirty, self.flush_at) = (watchers, false, None); }
+    fn changed(&mut self, now: Instant) {
+        self.dirty = true;
+        if self.pending == 0 { self.flush_at.get_or_insert(now + BT_BATCH); }
+    }
+    fn enumerated(&mut self, now: Instant) {
+        if self.pending == 0 { return; }
+        self.pending -= 1;
+        if self.pending == 0 {
+            // Quét xong lượt đầu: phát một bản đầy đủ thay vì phát rỗng khi mới mở trang.
+            (self.dirty, self.flush_at) = (true, Some(now));
+        }
+    }
+    fn deadline(&self) -> Option<Instant> { (self.pending == 0 && self.dirty).then_some(self.flush_at).flatten() }
+    fn take_flush(&mut self, now: Instant) -> bool {
+        if self.pending != 0 || !self.dirty || !self.flush_at.is_some_and(|at| now >= at) { return false; }
+        (self.dirty, self.flush_at) = (false, None);
+        true
+    }
+}
+
+fn start_bt_watchers(tx: &Arc<Sender<Job>>, seq: u64) -> Vec<DeviceWatcher> {
+    let mut watchers = Vec::new();
+    for query in [BluetoothDevice::GetDeviceSelectorFromPairingState(true), BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)].into_iter().flatten() {
+        if let Ok(w) = watch_devices(query, DeviceInformationKind::AssociationEndpoint, tx, seq) { watchers.push(w); }
+    }
+    // Một số trình điều khiển chỉ công bố pin trên nút PnP cùng container.
+    let pnp = HSTRING::from(r#"System.Devices.EnumeratorName:="BTHENUM" OR System.Devices.EnumeratorName:="BTHLE" OR System.Devices.EnumeratorName:="BTHLEDEVICE""#);
+    if let Ok(w) = watch_devices(pnp, DeviceInformationKind::Device, tx, seq) { watchers.push(w); }
+    watchers
+}
+
+fn watch_devices(query: HSTRING, kind: DeviceInformationKind, tx: &Arc<Sender<Job>>, seq: u64) -> Result<DeviceWatcher> {
+    let keys: windows::Foundation::Collections::IIterable<HSTRING> = if kind == DeviceInformationKind::Device {
+        vec!["System.Devices.ContainerId", BATTERY]
+    } else {
+        vec![CONNECTED, CONTAINER, MAJOR, MINOR, APPEARANCE, BATTERY]
+    }.into_iter().map(HSTRING::from).collect::<Vec<_>>().into();
+    let watcher = Info::CreateWatcherWithKindAqsFilterAndAdditionalProperties(&query, &keys, kind)?;
+    let s = Arc::downgrade(tx);
+    watcher.Added(&TypedEventHandler::<DeviceWatcher, Info>::new(move |_, info| {
+        if let (Some(info), Some(tx)) = (info.as_ref(), s.upgrade()) { let _ = tx.send(Job::Bt(BtEvent(seq, BtChange::Added(info.clone())))); }
+        Ok(())
+    }))?;
+    let s = Arc::downgrade(tx);
+    watcher.Updated(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, ch| {
+        if let (Some(ch), Some(tx)) = (ch.as_ref(), s.upgrade()) { let _ = tx.send(Job::Bt(BtEvent(seq, BtChange::Updated(ch.clone())))); }
+        Ok(())
+    }))?;
+    let s = Arc::downgrade(tx);
+    watcher.Removed(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, ch| {
+        if let (Some(ch), Some(tx)) = (ch.as_ref(), s.upgrade()) { let _ = tx.send(Job::Bt(BtEvent(seq, BtChange::Removed(ch.clone())))); }
+        Ok(())
+    }))?;
+    let done = Arc::new(AtomicBool::new(false));
+    let on_done = || {
+        let (s, d) = (Arc::downgrade(tx), done.clone());
+        TypedEventHandler::<DeviceWatcher, IInspectable>::new(move |_, _| {
+            if !d.swap(true, Ordering::AcqRel) && let Some(tx) = s.upgrade() { let _ = tx.send(Job::Bt(BtEvent(seq, BtChange::Enumerated))); }
+            Ok(())
+        })
+    };
+    watcher.EnumerationCompleted(&on_done())?;
+    watcher.Stopped(&on_done())?;
+    watcher.Start()?;
+    Ok(watcher)
+}
+
+fn build_bluetooth(list: &[Info], which: ControlPage) -> Vec<BtDevice> {
+    let mut out: Vec<BtDevice> = vec![];
+    let mut batteries = Vec::new();
+    for i in list.iter().filter(|i| i.Kind() == Ok(DeviceInformationKind::Device)) {
+        if let Some(level) = prop(i, BATTERY).and_then(|p| p.GetUInt8().ok()).filter(|v| *v <= 100)
+            && let Some(id) = prop(i, "System.Devices.ContainerId").and_then(|p| p.GetGuid().ok())
+        {
+            batteries.push((format!("{id:?}"), level));
+        }
+    }
+    for mut dev in list
+        .iter()
+        .filter(|i| i.Kind() == Ok(DeviceInformationKind::AssociationEndpoint))
+        .filter_map(device)
+        .filter(|d| d.connected || which == ControlPage::Bluetooth)
+    {
+        if let Some((_, level)) = batteries.iter().find(|(id, _)| *id == dev.id) { dev.battery = Some(*level); }
+        if let Some(old) = out.iter_mut().find(|d| d.id == dev.id) {
+            old.connected |= dev.connected;
+            old.battery = old.battery.or(dev.battery);
+            if old.kind == DeviceKind::Other { old.kind = dev.kind; }
+        } else {
+            out.push(dev);
+        }
+    }
+    out.sort_by(|a, b| (!a.connected).cmp(&!b.connected).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
+    out
+}
+
+/// Đọc một lần danh sách thiết bị Bluetooth đang kết nối có báo pin (dùng cho tiện ích `pin_thiet_bi`).
+pub(crate) fn read_bt_batteries() -> Vec<BtDevice> {
+    let _rt = Runtime::init();
+    let mut infos = Vec::new();
+    let mut collect = |query: HSTRING, kind: DeviceInformationKind| {
+        let keys: windows::Foundation::Collections::IIterable<HSTRING> = if kind == DeviceInformationKind::Device {
+            vec!["System.Devices.ContainerId", BATTERY]
+        } else {
+            vec![CONNECTED, CONTAINER, MAJOR, MINOR, APPEARANCE, BATTERY]
+        }
+        .into_iter()
+        .map(HSTRING::from)
+        .collect::<Vec<_>>()
+        .into();
+        if let Ok(found) =
+            Info::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&query, &keys, kind).and_then(|op| op.join())
+        {
+            infos.extend(found);
+        }
+    };
+    for query in [
+        BluetoothDevice::GetDeviceSelectorFromPairingState(true),
+        BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        collect(query, DeviceInformationKind::AssociationEndpoint);
+    }
+    let pnp = HSTRING::from(
+        r#"System.Devices.EnumeratorName:="BTHENUM" OR System.Devices.EnumeratorName:="BTHLE" OR System.Devices.EnumeratorName:="BTHLEDEVICE""#,
+    );
+    collect(pnp, DeviceInformationKind::Device);
+    build_bluetooth(&infos, ControlPage::Main).into_iter().filter(|d| d.battery.is_some()).collect()
+}
+
+fn try_endpoints<T>(items: impl IntoIterator<Item = T>, mut run: impl FnMut(T) -> bool) -> bool {
+    let mut ok = false;
+    for item in items { if run(item) { ok = true; } }
+    ok
+}
+
+fn audio_endpoint(enumerator: &IMMDeviceEnumerator, endpoint: &IMMDevice, id: &str, on: bool) -> Result<bool> {
+    // SAFETY: Luồng MTA, các đối tượng COM còn sống trong suốt lời gọi; dọn PROPVARIANT và chuỗi adapter_id trước khi trả về.
+    unsafe {
+        let mut value = endpoint.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_ContainerId)?;
+        let guid = PropVariantToGUID(&value);
+        let _ = PropVariantClear(&mut value);
+        if !guid.is_ok_and(|g| format!("{g:?}") == id) { return Ok(false); }
+        let topology: IDeviceTopology = endpoint.Activate(CLSCTX_ALL, None)?;
+        let adapter_id = topology.GetConnector(0)?.GetDeviceIdConnectedTo()?;
+        let adapter = enumerator.GetDevice(PCWSTR(adapter_id.0));
+        CoTaskMemFree(Some(adapter_id.0.cast()));
+        let ks: IKsControl = adapter?.Activate(CLSCTX_ALL, None)?;
+        let key = if on { KSPROPERTY_ONESHOT_RECONNECT } else { KSPROPERTY_ONESHOT_DISCONNECT };
+        let request = KSIDENTIFIER {
+            Anonymous: KSIDENTIFIER_0 {
+                Anonymous: KSIDENTIFIER_0_0 { Set: KSPROPSETID_BtAudio, Id: key.0 as u32, Flags: KSPROPERTY_TYPE_GET },
+            },
+        };
+        // Yêu cầu GET một lần, không có dữ liệu trả về.
+        ks.KsProperty(&request, size_of::<KSIDENTIFIER>() as u32, ptr::null_mut(), 0, &mut 0)?;
+        Ok(true)
+    }
+}
+
+fn audio(id: &str, on: bool) -> Result<bool> {
+    // SAFETY: Luồng MTA, các đối tượng COM còn sống trong vòng lặp.
+    unsafe {
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let endpoints = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0))?;
+        Ok(try_endpoints(0..endpoints.GetCount()?, |i| {
+            endpoints.Item(i).and_then(|ep| audio_endpoint(&enumerator, &ep, id, on)).unwrap_or(false)
+        }))
+    }
+}
+
+#[derive(Default)]
+struct HeadsetTracker {
+    ready: bool,
+    connected: HashSet<String>,
+}
+
+impl HeadsetTracker {
+    fn observe(&mut self, devices: &[BtDevice]) -> Vec<Headset> {
+        let current_ids: HashSet<&str> = devices.iter().map(|d| d.id.as_str()).collect();
+        self.connected.retain(|id| current_ids.contains(id.as_str()));
+
+        if !self.ready {
+            for d in devices {
+                if d.connected {
+                    self.connected.insert(d.id.clone());
+                }
+            }
+            self.ready = true;
+            return Vec::new();
+        }
+
+        let mut newly = Vec::new();
+        for d in devices {
+            if d.connected {
+                if self.connected.insert(d.id.clone())
+                    && matches!(d.kind, DeviceKind::Headphones | DeviceKind::Speaker)
+                {
+                    newly.push(Headset { name: d.name.clone(), kind: d.kind, battery: d.battery });
+                }
+            } else {
+                self.connected.remove(&d.id);
+            }
+        }
+        newly
+    }
+}
+
+enum HeadsetJob {
+    Bt(BtChange),
+    Stop,
+}
+
+/// Theo dõi liên tục thiết bị Bluetooth âm thanh bằng `DeviceWatcher`. Máy không có Bluetooth thì thoát ngay.
+struct HeadsetWatcher {
+    tx: Option<Sender<HeadsetJob>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HeadsetWatcher {
+    fn start(emit: Emit) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let tx_bg = tx.clone();
+        let thread = std::thread::Builder::new()
+            .name("tai-nghe".into())
+            .spawn(move || run_headset_watcher(tx_bg, rx, emit))
+            .ok();
+        Self { tx: Some(tx), thread }
+    }
+}
+
+impl Drop for HeadsetWatcher {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(HeadsetJob::Stop);
+        }
+        if let Some(h) = self.thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn watch_headset_devices(
+    query: HSTRING,
+    kind: DeviceInformationKind,
+    tx: &Arc<Sender<HeadsetJob>>,
+) -> Result<DeviceWatcher> {
+    let keys: windows::Foundation::Collections::IIterable<HSTRING> = if kind == DeviceInformationKind::Device {
+        vec!["System.Devices.ContainerId", BATTERY]
+    } else {
+        vec![CONNECTED, CONTAINER, MAJOR, MINOR, APPEARANCE, BATTERY]
+    }
+    .into_iter()
+    .map(HSTRING::from)
+    .collect::<Vec<_>>()
+    .into();
+    let watcher = Info::CreateWatcherWithKindAqsFilterAndAdditionalProperties(&query, &keys, kind)?;
+    let s = Arc::downgrade(tx);
+    watcher.Added(&TypedEventHandler::<DeviceWatcher, Info>::new(move |_, info| {
+        if let (Some(info), Some(tx)) = (info.as_ref(), s.upgrade()) {
+            let _ = tx.send(HeadsetJob::Bt(BtChange::Added(info.clone())));
+        }
+        Ok(())
+    }))?;
+    let s = Arc::downgrade(tx);
+    watcher.Updated(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, ch| {
+        if let (Some(ch), Some(tx)) = (ch.as_ref(), s.upgrade()) {
+            let _ = tx.send(HeadsetJob::Bt(BtChange::Updated(ch.clone())));
+        }
+        Ok(())
+    }))?;
+    let s = Arc::downgrade(tx);
+    watcher.Removed(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, ch| {
+        if let (Some(ch), Some(tx)) = (ch.as_ref(), s.upgrade()) {
+            let _ = tx.send(HeadsetJob::Bt(BtChange::Removed(ch.clone())));
+        }
+        Ok(())
+    }))?;
+    let done = Arc::new(AtomicBool::new(false));
+    let on_done = || {
+        let (s, d) = (Arc::downgrade(tx), done.clone());
+        TypedEventHandler::<DeviceWatcher, IInspectable>::new(move |_, _| {
+            if !d.swap(true, Ordering::AcqRel)
+                && let Some(tx) = s.upgrade()
+            {
+                let _ = tx.send(HeadsetJob::Bt(BtChange::Enumerated));
+            }
+            Ok(())
+        })
+    };
+    watcher.EnumerationCompleted(&on_done())?;
+    watcher.Stopped(&on_done())?;
+    watcher.Start()?;
+    Ok(watcher)
+}
+
+fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: Emit) {
+    let Some(_rt) = Runtime::init() else { return };
+    if states(&radios()).bluetooth.is_none() {
+        return;
+    }
+    let tx_shared = Arc::new(tx);
+    let mut watchers = Vec::new();
+    for query in [
+        BluetoothDevice::GetDeviceSelectorFromPairingState(true),
+        BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(w) = watch_headset_devices(query, DeviceInformationKind::AssociationEndpoint, &tx_shared) {
+            watchers.push(w);
+        }
+    }
+    let pnp = HSTRING::from(
+        r#"System.Devices.EnumeratorName:="BTHENUM" OR System.Devices.EnumeratorName:="BTHLE" OR System.Devices.EnumeratorName:="BTHLEDEVICE""#,
+    );
+    if let Ok(w) = watch_headset_devices(pnp, DeviceInformationKind::Device, &tx_shared) {
+        watchers.push(w);
+    }
+    if watchers.is_empty() {
+        return;
+    }
+
+    let mut devices: Vec<Info> = Vec::new();
+    let mut tracker = HeadsetTracker::default();
+    let mut pending = watchers.len();
+    let mut dirty = false;
+    let mut flush_at: Option<Instant> = None;
+
+    loop {
+        let msg = match (pending == 0 && dirty).then_some(flush_at).flatten() {
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(job) => Some(job),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(job) => Some(job),
+                Err(_) => break,
+            },
+        };
+        let now = Instant::now();
+        if let Some(job) = msg {
+            match job {
+                HeadsetJob::Stop => break,
+                HeadsetJob::Bt(ev) => match ev {
+                    BtChange::Added(info) => {
+                        devices.push(info);
+                        dirty = true;
+                        if pending == 0 {
+                            flush_at.get_or_insert(now + HEADSET_BATCH);
+                        }
+                    }
+                    BtChange::Updated(ch) => {
+                        if let Some(i) = devices.iter().find(|i| i.Id() == ch.Id()) {
+                            let _ = i.Update(&ch);
+                            dirty = true;
+                            if pending == 0 {
+                                flush_at.get_or_insert(now + HEADSET_BATCH);
+                            }
+                        }
+                    }
+                    BtChange::Removed(ch) => {
+                        let before = devices.len();
+                        devices.retain(|i| i.Id() != ch.Id());
+                        if devices.len() != before {
+                            dirty = true;
+                            if pending == 0 {
+                                flush_at.get_or_insert(now + HEADSET_BATCH);
+                            }
+                        }
+                    }
+                    BtChange::Enumerated => {
+                        if pending > 0 {
+                            pending -= 1;
+                            if pending == 0 {
+                                dirty = true;
+                                flush_at = Some(now);
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        if pending == 0 && dirty && flush_at.is_some_and(|at| Instant::now() >= at) {
+            dirty = false;
+            flush_at = None;
+            let list = build_bluetooth(&devices, ControlPage::Bluetooth);
+            for h in tracker.observe(&list) {
+                emit(Event::Headset(h));
+            }
+        }
+    }
+
+    for w in watchers {
+        let _ = w.Stop();
+    }
+    drop(devices);
+    drop(tx_shared);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bars_from_quality() {
+        assert_eq!([0, 24, 25, 50, 75, 100].map(wifi_bars), [1, 1, 2, 3, 4, 4]);
+    }
+    #[test]
+    fn networks_are_merged_by_name_and_sorted() {
+        let net = |n: u8, bars, known| WifiNet { name: n.to_string(), bars, known, locked: true };
+        let list = merge(vec![net(1, 1, true), net(2, 3, false), net(1, 4, false)]);
+        assert!(list == [net(1, 4, true), net(2, 3, false)]);
+    }
+    #[test]
+    fn kind_from_class_of_device() {
+        assert_eq!(kind(0x240418), DeviceKind::Headphones);
+        assert_eq!(kind(0x414), DeviceKind::Speaker);
+        assert_eq!(kind(0x580), DeviceKind::Mouse);
+        assert_eq!(kind(0x540), DeviceKind::Keyboard);
+        assert_eq!(kind(0), DeviceKind::Other);
+    }
+    #[test]
+    fn rate_ignores_counter_reset() {
+        assert_eq!(rate(90, 10, 2.), 0);
+        assert_eq!(rate(10, 90, 2.), 40);
+    }
+    #[test]
+    fn airplane_case_a_user_enables_bt_then_airplane_again() {
+        let mut ap = Airplane::default();
+        ap.observe(Radios { wifi: Some(true), bluetooth: Some(true) });
+        assert_eq!(
+            ap.toggle(true, &[(RadioKind::WiFi, true), (RadioKind::Bluetooth, true)]),
+            [RadioKind::WiFi, RadioKind::Bluetooth]
+        );
+        ap.finish_change(Radios { wifi: Some(false), bluetooth: Some(false) });
+
+        // Người dùng bật Bluetooth từ Pilune -> xoá bộ nhớ cũ, bấm Máy bay lần nữa phải tắt được Bluetooth.
+        ap.set_radio(RadioKind::Bluetooth, true);
+        ap.finish_change(Radios { wifi: Some(false), bluetooth: Some(true) });
+        assert_eq!(
+            ap.toggle(true, &[(RadioKind::WiFi, false), (RadioKind::Bluetooth, true)]),
+            [RadioKind::Bluetooth]
+        );
+        ap.finish_change(Radios { wifi: Some(false), bluetooth: Some(false) });
+        assert_eq!(
+            ap.toggle(false, &[(RadioKind::WiFi, false), (RadioKind::Bluetooth, false)]),
+            [RadioKind::Bluetooth]
+        );
+    }
+    #[test]
+    fn airplane_case_b_manual_wifi_on_off_does_not_restore_bt() {
+        let mut ap = Airplane::default();
+        ap.observe(Radios { wifi: Some(true), bluetooth: Some(true) });
+        assert_eq!(
+            ap.toggle(true, &[(RadioKind::WiFi, true), (RadioKind::Bluetooth, true)]),
+            [RadioKind::WiFi, RadioKind::Bluetooth]
+        );
+        ap.finish_change(Radios { wifi: Some(false), bluetooth: Some(false) });
+
+        // Người dùng bật Wi-Fi từ Windows rồi tắt đi -> đã xoá bộ nhớ cũ, tắt máy bay chỉ bật Wi-Fi.
+        ap.observe(Radios { wifi: Some(true), bluetooth: Some(false) });
+        ap.observe(Radios { wifi: Some(false), bluetooth: Some(false) });
+        assert_eq!(
+            ap.toggle(false, &[(RadioKind::WiFi, false), (RadioKind::Bluetooth, false)]),
+            [RadioKind::WiFi]
+        );
+    }
+    #[test]
+    fn airplane_case_c_fallback_when_nothing_saved() {
+        let mut ap = Airplane::default();
+        assert_eq!(
+            ap.toggle(false, &[(RadioKind::WiFi, false), (RadioKind::Bluetooth, false)]),
+            [RadioKind::WiFi]
+        );
+        assert_eq!(ap.toggle(false, &[(RadioKind::Bluetooth, false)]), [RadioKind::Bluetooth]);
+        assert!(ap.toggle(false, &[]).is_empty());
+
+        // Đang nhớ Wi-Fi nhưng máy không còn Wi-Fi (rút USB) thì rơi về bật Bluetooth.
+        assert_eq!(
+            ap.toggle(true, &[(RadioKind::WiFi, true), (RadioKind::Bluetooth, false)]),
+            [RadioKind::WiFi]
+        );
+        ap.finish_change(Radios { wifi: Some(false), bluetooth: Some(false) });
+        assert_eq!(ap.toggle(false, &[(RadioKind::Bluetooth, false)]), [RadioKind::Bluetooth]);
+    }
+    #[test]
+    fn airplane_ignores_pilune_own_changes_and_empty_repress() {
+        let mut ap = Airplane::default();
+        ap.observe(Radios { wifi: Some(true), bluetooth: Some(true) });
+        assert_eq!(
+            ap.toggle(true, &[(RadioKind::WiFi, true), (RadioKind::Bluetooth, true)]),
+            [RadioKind::WiFi, RadioKind::Bluetooth]
+        );
+        // Trong lúc Pilune mới tắt xong Wi-Fi mà Bluetooth vẫn đang bật, StateChanged tới giữa chừng không được xoá bộ nhớ.
+        ap.observe(Radios { wifi: Some(false), bluetooth: Some(true) });
+        ap.finish_change(Radios { wifi: Some(false), bluetooth: Some(false) });
+        // Không sóng nào đang bật mà gọi Airplane(true) lần nữa thì giữ nguyên bộ nhớ.
+        assert!(ap.toggle(true, &[(RadioKind::WiFi, false), (RadioKind::Bluetooth, false)]).is_empty());
+        // Thay đổi tắt sóng không được xoá bộ nhớ.
+        ap.observe(Radios { wifi: Some(false), bluetooth: Some(false) });
+        assert_eq!(
+            ap.toggle(false, &[(RadioKind::WiFi, false), (RadioKind::Bluetooth, false)]),
+            [RadioKind::WiFi, RadioKind::Bluetooth]
+        );
+    }
+    #[test]
+    fn wifi_off_never_scans() {
+        let now = Instant::now();
+        assert!(!should_scan(Some(false), true, None, now));
+        assert!(!should_scan(None, true, None, now));
+        assert!(!should_scan(Some(true), false, None, now));
+        assert!(should_scan(Some(true), true, None, now));
+        assert!(!should_scan(Some(true), true, Some(now + Duration::from_secs(10)), now));
+        assert!(should_scan(Some(true), true, Some(now), now));
+    }
+    #[test]
+    fn bt_audio_tries_all_endpoints_and_succeeds_if_later_one_works() {
+        let mut tried = Vec::new();
+        let ok = try_endpoints([false, true, false], |res| {
+            tried.push(res);
+            res
+        });
+        assert!(ok);
+        assert_eq!(tried, [false, true, false]);
+        assert!(!try_endpoints([false, false], |res| res));
+        assert!(!try_endpoints(std::iter::empty::<bool>(), |res| res));
+    }
+    #[test]
+    fn bt_batch_coalesces_200ms_and_waits_for_enumeration() {
+        let t0 = Instant::now();
+        let mut batch = BtBatch::default();
+        // Chuyển trang rồi quay lại: 3 watcher đang quét -> không phát rỗng trước khi quét xong.
+        batch.start(3);
+        assert!(!batch.take_flush(t0));
+        batch.changed(t0 + Duration::from_millis(10));
+        assert!(!batch.take_flush(t0 + Duration::from_millis(250)));
+        batch.enumerated(t0 + Duration::from_millis(260));
+        assert!(!batch.take_flush(t0 + Duration::from_millis(260)));
+        batch.enumerated(t0 + Duration::from_millis(270));
+        assert!(!batch.take_flush(t0 + Duration::from_millis(270)));
+        batch.enumerated(t0 + Duration::from_millis(280));
+        assert!(batch.take_flush(t0 + Duration::from_millis(280)));
+        assert!(!batch.take_flush(t0 + Duration::from_millis(280)));
+
+        // Gộp thêm, cập nhật, bớt trong 200 ms thành một lần phát.
+        let t1 = t0 + Duration::from_secs(1);
+        batch.changed(t1);
+        batch.changed(t1 + Duration::from_millis(50));
+        batch.changed(t1 + Duration::from_millis(120));
+        assert!(!batch.take_flush(t1 + Duration::from_millis(199)));
+        assert!(batch.take_flush(t1 + BT_BATCH));
+        assert!(!batch.take_flush(t1 + BT_BATCH + Duration::from_millis(1)));
+
+        // Máy không có thiết bị nào: không phát rỗng khi đang quét, quét xong thì phát một lần.
+        let t2 = t0 + Duration::from_secs(2);
+        batch.start(2);
+        assert!(!batch.take_flush(t2 + Duration::from_secs(1)));
+        batch.enumerated(t2 + Duration::from_millis(20));
+        assert!(!batch.take_flush(t2 + Duration::from_millis(20)));
+        batch.enumerated(t2 + Duration::from_millis(40));
+        assert!(batch.take_flush(t2 + Duration::from_millis(40)));
+        assert!(!batch.take_flush(t2 + Duration::from_millis(40)));
+    }
+    #[test]
+    fn emit_skips_unchanged_payload() {
+        let mut last = None;
+        let mut sent = Vec::new();
+        assert!(emit_if_changed(&mut last, 1, |v| sent.push(v)));
+        assert!(!emit_if_changed(&mut last, 1, |v| sent.push(v)));
+        assert!(emit_if_changed(&mut last, 2, |v| sent.push(v)));
+        assert_eq!(sent, [1, 2]);
+    }
+    #[test]
+    fn closed_session_emits_nothing() {
+        let (tx, rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |ev| { let _ = tx.send(ev); });
+        let s = Session { emit, memory: Arc::default(), tx: None, w: Watch::default() };
+        s.emit_changed(|m| &mut m.last_radios, Radios { wifi: Some(true), bluetooth: Some(false) }, Event::Radios);
+        s.emit_changed(|m| &mut m.last_wifi, Some(Wifi::default()), Event::Wifi);
+        s.emit_changed(|m| &mut m.last_bt, vec![], Event::Bluetooth);
+        assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn reads_radios_without_hanging() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _rt = Runtime::init();
+            let _ = states(&radios());
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+    #[test]
+    fn mta_thread_exits_after_close_and_worker_stays_sta() {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        };
+        let worker = Worker::start();
+        let (tx, rx) = mpsc::channel();
+        let radio = Radio::start(&worker, Arc::new(move |ev| { let _ = tx.send(ev); }));
+        radio.watch(Some(ControlPage::Main));
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+        radio.watch(None);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Arc::strong_count(&radio.memory) > 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(Arc::strong_count(&radio.memory), 1);
+
+        // Luồng nền dùng chung `"nen"` không bị `Radio` khởi tạo MTA, vẫn khởi tạo STA sạch.
+        let (done, wait) = mpsc::channel();
+        worker.run(move || {
+            // SAFETY: Luồng nền chỉ kiểm tra khởi tạo STA rồi huỷ ngay nếu thành công.
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            if hr.is_ok() {
+                // SAFETY: Khớp 1-1 với CoInitializeEx thành công ở trên.
+                unsafe { CoUninitialize() };
+            }
+            let _ = done.send(hr.is_ok());
+        });
+        assert!(wait.recv_timeout(Duration::from_secs(2)).unwrap());
+    }
+    #[test]
+    fn absent_hardware_and_denied_location() {
+        assert_eq!(states(&[]), Radios::default());
+        let wifi = connection(true, None);
+        assert!(wifi.is_some_and(|v| v.name.is_none()));
+        assert!(connection(false, None).is_none());
+    }
+    #[test]
+    fn headset_tracker_skips_initial_and_emits_only_newly_connected_audio() {
+        let dev = |id: &str, name: &str, kind, connected, battery| BtDevice {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            connected,
+            battery,
+        };
+        let mut tracker = HeadsetTracker::default();
+
+        // Lần chạy đầu: thiết bị đã nối sẵn không được báo.
+        let initial = tracker.observe(&[
+            dev("1", "AirPods Pro", DeviceKind::Headphones, true, Some(80)),
+            dev("2", "Chuột MX", DeviceKind::Mouse, false, Some(60)),
+        ]);
+        assert!(initial.is_empty());
+
+        // Pin đổi khi vẫn đang kết nối -> không báo lặp lại.
+        assert!(tracker.observe(&[
+            dev("1", "AirPods Pro", DeviceKind::Headphones, true, Some(75)),
+            dev("2", "Chuột MX", DeviceKind::Mouse, true, Some(60)),
+        ]).is_empty());
+
+        // Ngắt kết nối rồi nối lại -> báo đúng một lần kèm pin mới nhất.
+        assert!(tracker.observe(&[
+            dev("1", "AirPods Pro", DeviceKind::Headphones, false, None),
+            dev("2", "Chuột MX", DeviceKind::Mouse, true, Some(60)),
+        ]).is_empty());
+        let again = tracker.observe(&[
+            dev("1", "AirPods Pro", DeviceKind::Headphones, true, Some(90)),
+            dev("3", "Loa JBL", DeviceKind::Speaker, true, None),
+        ]);
+        assert_eq!(
+            again,
+            vec![
+                Headset { name: "AirPods Pro".into(), kind: DeviceKind::Headphones, battery: Some(90) },
+                Headset { name: "Loa JBL".into(), kind: DeviceKind::Speaker, battery: None },
+            ]
+        );
+    }
+}

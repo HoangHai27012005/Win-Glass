@@ -1,0 +1,62 @@
+ten = "Vercel"
+mo_ta = "Các lần deploy gần đây"
+nhom = "Viết code"
+icon = "i-vercel"
+nhip = 120
+huong_dan = "https://vercel.com/account/settings/tokens"
+
+[[o]]
+khoa = "khoa"
+ten = "Access token"
+bi_mat = true
+
+[[o]]
+khoa = "nhom"
+ten = "Team ID, bỏ trống nếu là tài khoản cá nhân"
+goi_y = "team_…"
+khong_bat_buoc = true
+
+[[hoi]]
+ten = "d"
+url = "https://api.vercel.com/v7/deployments?limit=12&teamId={o.nhom}"
+neu = "{o.nhom}"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[[hoi]]
+ten = "d"
+url = "https://api.vercel.com/v7/deployments?limit=12"
+neu = "{o.nhom|doi:=1,*=}"
+dau = { Authorization = "Bearer {o.khoa}" }
+
+[thanh]
+manh = [
+  { chu = "{d.deployments[0].readyState|doi:READY=Đã lên,ERROR=Lỗi,BUILDING=Đang build,INITIALIZING=Đang build,QUEUED=Đang chờ,CANCELED=Đã huỷ}", mau = "{d.deployments[0].readyState|doi:READY=tot,ERROR=xau,BUILDING=canh_bao,INITIALIZING=canh_bao,QUEUED=canh_bao,*=}" },
+  { mo = "{d.deployments[0].name|cat:18}" },
+]
+
+[[the]]
+loai = "so_lon"
+icon = "i-vercel"
+gia_tri = "{d.deployments[0].readyState|doi:READY=Đã lên,ERROR=Lỗi,BUILDING=Đang build,INITIALIZING=Đang build,QUEUED=Đang chờ,CANCELED=Đã huỷ}"
+ghi_chu = "{d.deployments[0].name} · {d.deployments[0].createdAt|luc}"
+
+[[the]]
+loai = "ten_phan"
+ten = "Gần đây"
+
+[[the]]
+loai = "dong"
+lap = "d.deployments"
+toi_da = 6
+tieu_de = "{name}"
+phu = "{meta.githubCommitMessage|hoac:Deploy tay|cat:44}"
+gia_tri = "{readyState|doi:READY=Đã lên,ERROR=Lỗi,BUILDING=Đang build,INITIALIZING=Đang build,QUEUED=Đang chờ,CANCELED=Đã huỷ}"
+mau = "{readyState|doi:READY=tot,ERROR=xau,BUILDING=canh_bao,INITIALIZING=canh_bao,QUEUED=canh_bao,*=mo}"
+bam = "{inspectorUrl}"
+
+[[the]]
+loai = "nut"
+muc = [
+  { ten = "Mở bản mới nhất", url = "https://{d.deployments[0].url}", chinh = true },
+  { ten = "Bảng Vercel", url = "https://vercel.com/dashboard" },
+]
