@@ -5,6 +5,10 @@ use std::process::ExitCode;
 use pilune::shell::{self, Options};
 use pilune_platform::{hooks, install, machine, taskbar};
 
+fn needs_guard(keep_taskbar: bool, guarded: bool) -> bool {
+    !keep_taskbar && !guarded
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -28,7 +32,21 @@ fn main() -> ExitCode {
         return taskbar::restore();
     }
     if has("--bar") {
+        if needs_guard(has("--khong-an-taskbar"), taskbar::has_guard()) {
+            return taskbar::guard(&["--bar"]);
+        }
         return shell::run(Options { take_over: !has("--khong-an-taskbar"), check: has("--check") });
     }
     taskbar::guard(&["--bar"])
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+    #[test]
+    fn direct_bar_requires_guard() {
+        assert!(needs_guard(false, false));
+        assert!(!needs_guard(true, false));
+        assert!(!needs_guard(false, true));
+    }
 }

@@ -1413,6 +1413,27 @@ fn modified_time(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+pub(crate) fn tree_status(git: &Path, repo: &Path) -> Option<(usize, Unix)> {
+    let bytes = run_hidden_with_timeout(
+        git,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+        Some(repo),
+        &[],
+        Duration::from_secs(5),
+        None,
+    )?;
+    let parsed = parse_porcelain_v2_z(&bytes);
+    let dirty = parsed.entries.len().max(usize::from(!bytes.is_empty()));
+    Some((dirty, system_time_to_unix(repo_active_time(repo, &parsed.entries))))
+}
+
 fn repo_active_time(repo: &Path, entries: &[StatusFile]) -> SystemTime {
     let mut latest = UNIX_EPOCH;
     if let Some(gd) = git_dir_of(repo) {
@@ -1513,7 +1534,7 @@ fn pick_active_project(
     Some(Project { repo, changes })
 }
 
-fn is_remote_or_wsl(path: &Path) -> bool {
+pub(crate) fn is_remote_or_wsl(path: &Path) -> bool {
     let s = path.to_string_lossy();
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
     if s.starts_with(r"\\") || s.starts_with("UNC\\") || s.starts_with("//") {
@@ -1984,6 +2005,64 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         git_ok(git, repo, &["init", "-b", "main"]);
         git_ok(git, repo, &["config", "user.email", "test@example.com"]);
         git_ok(git, repo, &["config", "user.name", "Tester"]);
+    }
+
+    #[test]
+    fn worktree_guards() {
+        use crate::worktrees::{create, inspect, remove};
+        let git = find_in_path("git", &["exe"]).unwrap();
+        let tmp = TempDir::new("trees");
+        let repo = tmp.0.join("example");
+        fs::create_dir_all(&repo).unwrap();
+        let run = |dir: &Path, args: &[&str]| {
+            assert!(run_hidden_with_timeout(&git, args, Some(dir), &[], Duration::from_secs(8), None).is_some());
+        };
+        run(&repo, &["init", "-b", "main"]);
+        run(&repo, &["config", "user.email", "test@example.com"]);
+        run(&repo, &["config", "user.name", "Tester"]);
+        run(&repo, &["commit", "--allow-empty", "-m", "base"]);
+        assert!(!create(&git, &repo, "--bad"));
+        assert!(create(&git, &repo, "feature"));
+        let row = || inspect(&git, &repo, &[], &|| false).unwrap().remove(1);
+        let clean = row();
+        assert!(clean.block.is_none() && clean.merged);
+        let tree = Path::new(&clean.path);
+        assert!(
+            inspect(&git, &repo, &[tree.join("sub")], &|| false).unwrap()[1]
+                .block
+                .is_some()
+        );
+        fs::write(tree.join("new"), "one").unwrap();
+        assert!(!remove(&git, &repo, &clean, &[]));
+        assert_eq!(row().dirty, Some(1));
+        run(tree, &["add", "new"]);
+        assert!(row().block.is_some());
+        run(tree, &["commit", "-m", "feature"]);
+        assert!(row().block.is_some());
+        run(&repo, &["init", "--bare", "../remote.git"]);
+        run(&repo, &["remote", "add", "origin", "../remote.git"]);
+        run(&repo, &["push", "origin", "feature"]);
+        assert!(row().block.is_none());
+        assert!(!remove(&git, &repo, &clean, &[]));
+        run(&repo, &["remote", "remove", "origin"]);
+        run(&repo, &["merge", "--squash", "feature"]);
+        run(&repo, &["commit", "-m", "squash"]);
+        assert!(!row().merged && row().block.is_some());
+        run(&repo, &["merge", "--no-ff", "feature", "-m", "merged"]);
+        assert!(row().merged && row().block.is_none());
+        fs::write(tree.join("new"), "two").unwrap();
+        assert!(row().block.is_some());
+        run(tree, &["stash"]);
+        assert!(row().block.is_some());
+        run(tree, &["stash", "drop"]);
+        run(&repo, &["worktree", "lock", &clean.path]);
+        assert!(row().block.is_some());
+        run(&repo, &["worktree", "unlock", &clean.path]);
+        assert!(remove(&git, &repo, &row(), &[]));
+        run(&repo, &["show-ref", "--verify", "refs/heads/feature"]);
+        assert!(create(&git, &repo, "lost"));
+        fs::rename(&row().path, tmp.0.join("moved")).unwrap();
+        assert!(row().block.is_some());
     }
 
     #[test]

@@ -4,7 +4,11 @@
 //! rồi trả về các [`msg::Effect`] để `platform` thực hiện. Giao diện chỉ đọc [`app::App`].
 
 pub mod agents;
+pub mod ask;
+pub mod math;
 pub mod app;
+pub mod clip_fix;
+pub mod clip_kind;
 pub mod code;
 pub mod coding;
 pub mod color;

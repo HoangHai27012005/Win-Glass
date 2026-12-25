@@ -107,6 +107,8 @@ fn stops() -> Vec<Stop> {
 fn name(place: Option<&Place>) -> String {
     match place {
         Some(Place::Menu(Menu::App(_))) => "menu của một app".into(),
+        Some(Place::Menu(Menu::Group(_))) => "menu của một nhóm app".into(),
+        Some(Place::Card(Card::Group(_))) => "hàng của một nhóm app".into(),
         Some(Place::Card(Card::Windows(id))) if !id.is_empty() => "thẻ cửa sổ của một app".into(),
         Some(place) => format!("{place:?}"),
         None => "không mở gì".into(),

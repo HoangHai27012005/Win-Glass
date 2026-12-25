@@ -506,7 +506,7 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
             down: down.map(|m| NOW - m * 60),
         }
     };
-    let clip = |id, kind, line: &str, thumb, minutes: i64| Clip { id, kind, line: line.into(), thumb, at: NOW - minutes * 60 };
+    let clip = |id, kind, line: &str, thumb, minutes: i64| Clip { id, kind, line: line.into(), thumb, at: NOW - minutes * 60, pinned: false };
     let wall = |id: &str, title: &str, by: &str| Wall {
         id: id.into(),
         title: title.into(),

@@ -96,6 +96,9 @@ fn heatmap_values(days: &[u32], weekday: u8) -> [u32; HEAT_WEEKS * 7] {
 
 /// Phần trong của thẻ Git, dùng chung cho thẻ và trang Dự án.
 pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
+    if cx.app.trees.root.is_some() {
+        return super::coding::worktrees(cx);
+    }
     let mut out = vec![title("Git").pad(0.0, 0.0, 0.0, 12.0)];
     let Some(p) = &cx.app.coding.project else {
         out.push(note("Chưa thấy dự án Git nào"));
@@ -110,6 +113,14 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
     .grow();
     out.push(row([badge, info]).gap(11.0).pad(0.0, 0.0, 0.0, 7.0));
 
+    let tree_link = |r: &Repo| {
+        cx.app.trees.counts.get(&r.path).filter(|&&n| n >= 2).map(|n| {
+            row([text(format!("{n} worktree"), 13.0, 600).color(cx.theme().accent)])
+                .h(Len::Px(28.0))
+                .button("Xem worktree", Action::TreePage(Some(r.path.clone())))
+        })
+    };
+    out.extend(tree_link(&p.repo));
     for c in p.changes.iter().take(6) {
         let rem_w = if c.removed < 100 { Len::Px(26.0) } else { Len::Fit };
         out.push(
@@ -142,6 +153,7 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
                     .hover(HOVER)
                     .button(&r.name, Action::RepoOpen(r.path.clone(), RepoIn::Default)),
             );
+            out.extend(tree_link(r));
         }
     }
 

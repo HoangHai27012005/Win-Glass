@@ -61,10 +61,16 @@ impl App {
             | Hot::Number(_)
             | Hot::Control
             | Hot::Tray
+            | Hot::Clips
+            | Hot::Notices
+            | Hot::Search
+            | Hot::Quick
+            | Hot::NewWindow(_)
             | Hot::VolumeUp
             | Hot::VolumeDown
             | Hot::VolumeMute
             | Hot::Terminal
+            | Hot::Chat
             | Hot::Snap => {}
         }
     }

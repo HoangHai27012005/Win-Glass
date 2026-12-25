@@ -62,12 +62,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetDesktopWindow, GetForegroundWindow, GetLastActivePopup, GetShellWindow,
     GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, HSHELL_HIGHBIT, HSHELL_LANGUAGE, HSHELL_REDRAW,
-    HSHELL_WINDOWACTIVATED, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    HSHELL_WINDOWACTIVATED, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
     KillTimer, OBJID_WINDOW, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
     RegisterWindowMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, SetTimer,
     ShowWindow, ShowWindowAsync, SwitchToThisWindow, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT,
     WM_APP, WM_CLOSE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_DISABLED, WS_DLGFRAME, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_POPUP,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     WS_THICKFRAME,
 };
 use windows::core::{BOOL, Interface, PCWSTR, PWSTR, w};
@@ -1044,7 +1044,7 @@ fn handle_start_time(h: HANDLE) -> Option<u64> {
     Some((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
 }
 
-fn query_exe_and_start(pid: u32) -> Option<(String, u64)> {
+pub(crate) fn query_exe_and_start(pid: u32) -> Option<(String, u64)> {
     // SAFETY: Mở tiến trình chỉ để đọc đường dẫn ảnh và giờ khởi động, đóng handle trước khi trả về.
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -1730,7 +1730,6 @@ pub(crate) struct WindowProbe {
     pub rect: Rect,
     pub style: u32,
     pub ex_style: u32,
-    pub zoomed: bool,
     pub iconic: bool,
     pub cloaked: bool,
     pub is_shell: bool,
@@ -1749,10 +1748,8 @@ fn rects_intersect(a: Rect, b: Rect) -> bool {
 }
 
 pub(crate) fn is_fullscreen_candidate(p: &WindowProbe, monitor: Rect) -> bool {
-    if p.is_own || p.is_shell || p.iconic || p.cloaked || p.zoomed {
-        return false;
-    }
-    if (p.style & WS_MAXIMIZE.0) != 0 {
+    // Không xét cờ phóng to: trình duyệt đang phóng to mà vào toàn màn hình thì chỉ bỏ khung chứ vẫn giữ cờ đó.
+    if p.is_own || p.is_shell || p.iconic || p.cloaked {
         return false;
     }
     if (p.ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0)) != 0 {
@@ -1791,11 +1788,10 @@ fn probe_window(hwnd: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> Opt
     }
 
     // SAFETY: Đọc style và trạng thái thu nhỏ trước khi gọi DWM để loại sớm cửa sổ công cụ/thu nhỏ.
-    let (style, ex_style, zoomed, iconic) = unsafe {
+    let (style, ex_style, iconic) = unsafe {
         (
             GetWindowLongW(hwnd, GWL_STYLE) as u32,
             GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
-            IsZoomed(hwnd).as_bool(),
             IsIconic(hwnd).as_bool(),
         )
     };
@@ -1849,7 +1845,6 @@ fn probe_window(hwnd: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> Opt
         },
         style,
         ex_style,
-        zoomed,
         iconic: false,
         cloaked: false,
         is_shell: false,
@@ -2397,7 +2392,6 @@ mod tests {
             rect: mon_rect(),
             style: WS_POPUP.0,
             ex_style: 0,
-            zoomed: false,
             iconic: false,
             cloaked: false,
             is_shell: false,
@@ -2421,14 +2415,13 @@ mod tests {
         assert!(is_fullscreen_candidate(&p, mon_rect()));
     }
 
+    /// Kiểu cửa sổ đọc từ Chromium thật: đang phóng to mà xem video toàn màn hình thì nó chỉ bỏ khung, vẫn mang cờ phóng to.
     #[test]
-    fn fullscreen_rejects_maximized_window() {
-        let p = WindowProbe {
-            zoomed: true,
-            style: WS_POPUP.0 | WS_MAXIMIZE.0,
-            ..base_probe()
-        };
-        assert!(!is_fullscreen_candidate(&p, mon_rect()));
+    fn fullscreen_accepts_a_video_opened_from_a_maximized_browser() {
+        let maximized = WindowProbe { style: 0x17cf_0000, ..base_probe() };
+        assert!(!is_fullscreen_candidate(&maximized, mon_rect()), "phóng to trên màn không có thanh vẫn là cửa sổ thường");
+        let video = WindowProbe { style: 0x170b_0000, ..base_probe() };
+        assert!(is_fullscreen_candidate(&video, mon_rect()));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Mọi lời gọi Windows của Pilune. Mỗi nguồn dữ liệu là một module có hàm `start`, gửi `Event` qua `Emit`.
 
 pub mod agents;
+pub mod ask;
 pub mod apps;
 pub mod arrange;
 pub mod autostart;
@@ -50,3 +51,4 @@ pub mod walls;
 pub mod widgets;
 pub mod worker;
 pub mod term;
+pub mod worktrees;

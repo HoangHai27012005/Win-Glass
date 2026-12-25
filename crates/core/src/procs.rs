@@ -537,7 +537,12 @@ impl ProcsState {
                 };
                 self.file_lock = match result {
                     FileLockResult::Found(list) => {
-                        let lockers = list.into_iter().map(|p| entry_from_raw(p, self_pid)).collect();
+                        let lockers = list.into_iter().map(|p| {
+                            let mut entry = entry_from_raw(p, self_pid);
+                            // Giữ khoá của Restart Manager, chỉ cho tắt khi đọc được giờ từ tiến trình.
+                            entry.can_kill &= entry.started_unix > 0;
+                            entry
+                        }).collect();
                         FileLockState::Done { path, lockers }
                     }
                     FileLockResult::NotFound => FileLockState::NotFound(path),
@@ -725,6 +730,9 @@ impl ProcsState {
     }
 
     pub fn find_entry(&self, key: ProcKey) -> Option<&ProcEntry> {
+        if let FileLockState::Done { lockers, .. } = &self.file_lock {
+            return lockers.iter().find(|e| e.key == key);
+        }
         for r in &self.rows {
             if r.root.key == key {
                 return Some(&r.root);
@@ -732,11 +740,6 @@ impl ProcsState {
             if let Some(c) = r.children.iter().find(|c| c.key == key) {
                 return Some(c);
             }
-        }
-        if let FileLockState::Done { lockers, .. } = &self.file_lock
-            && let Some(e) = lockers.iter().find(|e| e.key == key)
-        {
-            return Some(e);
         }
         None
     }
@@ -1028,6 +1031,23 @@ mod tests {
         assert_eq!(groups[0].1.len(), 10);
         assert!(!groups[1].1.is_empty());
         assert!(!groups[2].1.is_empty());
+    }
+
+    #[test]
+    fn unverified_locker_blocks_kill_even_if_in_rows() {
+        let mut st = ProcsState::default();
+        let mut fx = Vec::new();
+        let mut p = raw(55, 1, 900, "sqlite.exe");
+        let key = ProcKey { pid: 55, start: 900 };
+        st.on_data(1, Data::Snapshot { self_pid: 9999, list: vec![p.clone()] });
+        st.on_do(2, "", Do::Drop(vec![r"D:\work\data.db".into()]), &mut fx);
+        p.started_unix = 0;
+        st.on_data(3, Data::FileLock { seq: 1, self_pid: 9999, result: FileLockResult::Found(vec![p]) });
+        assert!(!st.find_entry(key).unwrap().can_kill);
+        fx.clear();
+        st.on_do(4, "", Do::Kill(key), &mut fx);
+        st.on_do(5, "", Do::Kill(key), &mut fx);
+        assert!(fx.is_empty());
     }
 
     #[test]

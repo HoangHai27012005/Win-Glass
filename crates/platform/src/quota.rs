@@ -35,7 +35,7 @@ use windows::Win32::{
 const LIMIT: u64 = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 
-fn job() -> Option<OwnedHandle> {
+pub(crate) fn job() -> Option<OwnedHandle> {
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // SAFETY: Job vô danh, handle mới chuyển quyền sở hữu một lần, kích thước khớp cấu trúc.
@@ -53,7 +53,7 @@ fn job() -> Option<OwnedHandle> {
     }
 }
 
-fn attach(job: &OwnedHandle, child: &Child) -> Option<()> {
+pub(crate) fn attach(job: &OwnedHandle, child: &Child) -> Option<()> {
     // SAFETY: Tiến trình mới còn treo nên chỉ có luồng chính. Các handle còn sống đến sau ResumeThread.
     unsafe {
         AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle()))
@@ -147,7 +147,7 @@ fn run(path: &Path, args: &[&str], input: &'static str, cwd: &Path) -> Option<St
     result
 }
 
-fn empty_dir() -> Option<PathBuf> {
+pub(crate) fn empty_dir() -> Option<PathBuf> {
     let path = env::temp_dir().join(format!(
         "pilune-{}-{}",
         std::process::id(),
@@ -160,7 +160,7 @@ fn empty_dir() -> Option<PathBuf> {
     Some(path)
 }
 
-fn find(name: &str) -> Option<PathBuf> {
+pub(crate) fn find(name: &str) -> Option<PathBuf> {
     if name == "t3" {
         let path = env::home_dir()?.join(".t3/bin/t3.cmd");
         if path.is_file() {

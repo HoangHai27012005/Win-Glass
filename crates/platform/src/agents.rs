@@ -148,6 +148,56 @@ fn query(db: &Connection) -> rusqlite::Result<Vec<Agent>> {
     .collect()
 }
 
+
+fn session_db() -> Option<Connection> {
+    let path = env::home_dir()?.join(".t3/userdata/statev2.sqlite");
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    db.busy_timeout(Duration::from_millis(50)).ok()?;
+    Some(db)
+}
+
+pub(crate) fn working_dirs() -> Option<Vec<std::path::PathBuf>> {
+    let db = session_db()?;
+    let mut stmt = db
+        .prepare(
+            "SELECT coalesce(json_extract(t.payload_json,'$.worktreePath'),
+        json_extract(s.payload_json,'$.cwd')) FROM orchestration_v2_projection_threads t
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id
+        LEFT JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id
+        LEFT JOIN orchestration_v2_projection_provider_sessions s ON s.provider_session_id=p.provider_session_id
+        WHERE r.status='running'",
+        )
+        .ok()?;
+    stmt.query_map([], |r| r.get::<_, Option<String>>(0))
+        .ok()?
+        .map(|r| r.ok().flatten().map(Into::into))
+        .collect()
+}
+
+type Session = (String, Option<u64>, Option<u64>);
+pub(crate) fn sessions() -> std::collections::HashMap<String, Session> {
+    let mut result = std::collections::HashMap::new();
+    let Some(db) = session_db() else { return result };
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT t.thread_id,json_extract(p.payload_json,'$.nativeThreadRef.nativeId'),
+        json_extract(p.payload_json,'$.contextUsage.usedTokens'),json_extract(p.payload_json,'$.contextUsage.maxTokens')
+        FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_provider_threads p
+        ON t.active_provider_thread_id=p.provider_thread_id WHERE t.archived_at IS NULL AND t.deleted_at IS NULL",
+    ) && let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            (
+                r.get(1)?,
+                r.get::<_, Option<i64>>(2)?.and_then(|v| v.try_into().ok()),
+                r.get::<_, Option<i64>>(3)?.and_then(|v| v.try_into().ok()),
+            ),
+        ))
+    }) {
+        result.extend(rows.flatten());
+    }
+    result
+}
+
 #[cfg(test)]
 #[path = "../tests/agents/check.rs"]
 mod tests;

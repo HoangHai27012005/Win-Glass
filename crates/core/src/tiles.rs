@@ -11,7 +11,10 @@ pub struct TileSorting {
     pub id: WidgetId,
     /// Đã ra khỏi bảng: thả tay là bỏ ô.
     pub away: bool,
+    /// Kéo từ kho mục chưa có trong pill.
+    from_spare: bool,
     before: Vec<String>,
+    before_hom_nay: bool,
 }
 
 impl App {
@@ -49,8 +52,12 @@ impl App {
                 pill.hom_nay = true;
                 fx.push(Effect::EditConfig(Edit::Put("pill".into(), "hom_nay".into(), Value::Bool(true))));
             }
-        }
-        if let Some(s) = self.settings.as_mut().filter(|s| s.picked == Some(id)) {
+            if let Some(s) = self.settings.as_mut().filter(|s| s.tab == crate::settings::Tab::Pill) {
+                s.picked = Some(id);
+                let turn = s.pill_reveal.map_or(1, |(_, t)| t.wrapping_add(1));
+                s.pill_reveal = Some((id, turn));
+            }
+        } else if let Some(s) = self.settings.as_mut().filter(|s| s.picked == Some(id)) {
             s.picked = None;
         }
         self.save_tiles(fx);
@@ -63,31 +70,69 @@ impl App {
 
     pub(crate) fn sort_tile(&mut self, carried: u64, step: Sorted, fx: &mut Vec<Effect>) {
         if step == Sorted::Start {
-            if let Some(id) = self.tiles().into_iter().find(|id| code(id) == carried) {
-                self.tile_sorting = Some(TileSorting { id, away: false, before: self.config.pill.o.clone() });
+            let found = self
+                .tiles()
+                .into_iter()
+                .find(|id| code(id) == carried)
+                .map(|id| (id, false))
+                .or_else(|| self.spare_tiles().into_iter().find(|id| code(id) == carried).map(|id| (id, true)));
+            if let Some((id, from_spare)) = found {
+                self.tile_sorting = Some(TileSorting {
+                    id,
+                    away: from_spare,
+                    from_spare,
+                    before: self.config.pill.o.clone(),
+                    before_hom_nay: self.config.pill.hom_nay,
+                });
                 self.keep_panel(true);
             }
             return;
         }
         let Some(sorting) = &mut self.tile_sorting else { return };
-        let (id, o) = (sorting.id, &mut self.config.pill.o);
+        let id = sorting.id;
         match step {
-            Sorted::Start => {}
+            Sorted::Start | Sorted::Over(_) => {}
             Sorted::Near(slot, after) => {
                 sorting.away = false;
+                if id == "lich" && !self.config.pill.hom_nay {
+                    self.config.pill.hom_nay = true;
+                }
+                let o = &mut self.config.pill.o;
                 o.retain(|x| x != id);
                 let at = o.iter().position(|x| code(x) == slot).map_or(o.len(), |i| i + usize::from(after));
                 o.insert(at, id.into());
             }
             Sorted::Away => {
                 sorting.away = true;
-                o.retain(|x| x != id);
+                if sorting.from_spare {
+                    self.config.pill.o.clone_from(&sorting.before);
+                    self.config.pill.hom_nay = sorting.before_hom_nay;
+                } else {
+                    self.config.pill.o.retain(|x| x != id);
+                }
             }
-            Sorted::Cancel => *o = std::mem::take(&mut sorting.before),
+            Sorted::Cancel => {
+                self.config.pill.o = std::mem::take(&mut sorting.before);
+                self.config.pill.hom_nay = sorting.before_hom_nay;
+            }
             Sorted::Drop => {
-                let moved = sorting.before != *o;
+                let hom_nay_changed = self.config.pill.hom_nay != sorting.before_hom_nay;
+                let moved = sorting.before != self.config.pill.o;
+                let away = sorting.away;
+                if hom_nay_changed {
+                    fx.push(Effect::EditConfig(Edit::Put(
+                        "pill".into(),
+                        "hom_nay".into(),
+                        Value::Bool(self.config.pill.hom_nay),
+                    )));
+                }
                 if moved {
                     self.save_tiles(fx);
+                }
+                if away
+                    && let Some(s) = self.settings.as_mut().filter(|s| s.picked == Some(id))
+                {
+                    s.picked = None;
                 }
             }
         }
@@ -212,5 +257,136 @@ mod tests {
         run(&mut app, Do::Tile("ke", false));
         assert_eq!(app.settings.as_ref().unwrap().picked, None);
         assert_eq!(app.tiles(), ["agent", "viec", "lich"]);
+    }
+
+    #[test]
+    fn dragging_a_spare_tile_into_the_middle_outside_or_cancelling() {
+        let mut app = app();
+        let edits = |fx: Vec<Effect>| fx.into_iter().filter(|e| matches!(e, Effect::EditConfig(_))).collect::<Vec<_>>();
+        assert!(app.spare_tiles().contains(&"mang"));
+
+        // Kéo từ kho vào giữa pill rồi thả: nằm đúng chỗ và ghi file.
+        assert_eq!(edits(step(&mut app, "mang", Sorted::Start)), []);
+        assert!(app.tile_sorting.as_ref().expect("phải nhận mục đang ở kho").away);
+        assert_eq!(app.tiles(), ["agent", "viec", "ke", "lich"]);
+        assert_eq!(edits(step(&mut app, "mang", Sorted::Near(code("viec"), false))), []);
+        assert!(!app.tile_sorting.as_ref().unwrap().away);
+        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "lich"]);
+        assert_eq!(
+            edits(step(&mut app, "mang", Sorted::Drop)),
+            [put("o", list(&["agent", "mang", "viec", "ke", "lich"]))]
+        );
+        assert!(app.tile_sorting.is_none());
+
+        // Kéo từ kho vào pill rồi ra ngoài và thả: không đổi gì, không ghi file.
+        step(&mut app, "o_dia", Sorted::Start);
+        step(&mut app, "o_dia", Sorted::Near(code("ke"), true));
+        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "o_dia", "lich"]);
+        step(&mut app, "o_dia", Sorted::Away);
+        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "lich"]);
+        assert_eq!(edits(step(&mut app, "o_dia", Sorted::Drop)), []);
+        assert!(app.spare_tiles().contains(&"o_dia"));
+
+        // Kéo từ kho rồi thả ngay ngoài pill: không đổi gì.
+        step(&mut app, "o_dia", Sorted::Start);
+        assert_eq!(edits(step(&mut app, "o_dia", Sorted::Drop)), []);
+        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "lich"]);
+
+        // Kéo từ kho vào pill rồi bấm Esc: trả lại như trước, không ghi file.
+        step(&mut app, "o_dia", Sorted::Start);
+        step(&mut app, "o_dia", Sorted::Near(code("agent"), false));
+        assert_eq!(app.tiles()[0], "o_dia");
+        assert_eq!(edits(step(&mut app, "o_dia", Sorted::Cancel)), []);
+        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "lich"]);
+        assert!(app.tile_sorting.is_none());
+    }
+
+    #[test]
+    fn dragging_calendar_from_spare_re_enables_hom_nay_only_when_dropped_inside() {
+        let mut app = App::new(config::parse("[pill]\nhom_nay = false\n").unwrap(), Saved::default());
+        app.config.pill.o = ["agent", "viec", "lich"].map(String::from).into();
+        let edits = |fx: Vec<Effect>| fx.into_iter().filter(|e| matches!(e, Effect::EditConfig(_))).collect::<Vec<_>>();
+        assert!(!app.tiles().contains(&"lich"));
+        assert!(app.spare_tiles().contains(&"lich"));
+
+        // Kéo vào rồi Esc -> vẫn tắt hom_nay, không đổi gì.
+        step(&mut app, "lich", Sorted::Start);
+        step(&mut app, "lich", Sorted::Near(code("agent"), false));
+        assert!(app.tiles().contains(&"lich"), "đang kéo trong pill phải thấy ô Lịch");
+        assert_eq!(edits(step(&mut app, "lich", Sorted::Cancel)), []);
+        assert!(!app.config.pill.hom_nay);
+        assert!(!app.tiles().contains(&"lich"));
+
+        // Kéo vào rồi kéo ra ngoài thả -> không đổi gì, không ghi gì.
+        step(&mut app, "lich", Sorted::Start);
+        step(&mut app, "lich", Sorted::Near(code("agent"), false));
+        step(&mut app, "lich", Sorted::Away);
+        assert!(!app.tiles().contains(&"lich"));
+        assert_eq!(edits(step(&mut app, "lich", Sorted::Drop)), []);
+        assert!(!app.config.pill.hom_nay);
+
+        // Kéo vào giữa rồi thả -> bật lại hom_nay và ghi đúng vị trí mới.
+        step(&mut app, "lich", Sorted::Start);
+        step(&mut app, "lich", Sorted::Near(code("agent"), true));
+        let fx = edits(step(&mut app, "lich", Sorted::Drop));
+        assert!(app.config.pill.hom_nay);
+        assert_eq!(app.tiles(), ["agent", "lich", "viec"]);
+        assert!(fx.contains(&put("hom_nay", Value::Bool(true))), "{fx:?}");
+        assert!(fx.contains(&put("o", list(&["agent", "lich", "viec"]))), "{fx:?}");
+    }
+
+    #[test]
+    fn clicking_a_spare_tile_on_pill_tab_appends_picks_and_requests_reveal() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Pill));
+        let fx = run(&mut app, Do::Tile("mang", true));
+        assert!(fx.contains(&put("o", list(&["agent", "viec", "ke", "lich", "mang"]))));
+        let s = app.settings.as_ref().unwrap();
+        assert_eq!(s.picked, Some("mang"));
+        assert_eq!(s.pill_reveal.map(|(id, _)| id), Some("mang"));
+        let t1 = s.pill_reveal.unwrap().1;
+        run(&mut app, Do::Tile("o_dia", true));
+        let s = app.settings.as_ref().unwrap();
+        assert_eq!(s.picked, Some("o_dia"));
+        assert_eq!(s.pill_reveal, Some(("o_dia", t1 + 1)));
+    }
+
+    #[test]
+    fn pill_preview_in_settings_polls_pill_widgets_and_ticks_media_until_left() {
+        use crate::data::Media;
+        let mut app = app();
+        app.config.pill.o = ["nhac", "mang", "viec"].map(String::from).into();
+        app.media = Some(Media {
+            title: "Bài mẫu".into(),
+            artist: "Ca sĩ".into(),
+            cover: None,
+            playing: true,
+            can_prev: true,
+            can_next: true,
+            can_seek: true,
+            position: 5_200,
+            length: 120_000,
+            at: 0,
+        });
+        let wanted = |fx: &[Effect]| {
+            fx.iter().rev().find_map(|e| match e {
+                Effect::Widgets(on, _) => Some(on.contains(&"mang")),
+                _ => None,
+            })
+        };
+        let wakes = |fx: &[Effect]| {
+            fx.iter().rev().find_map(|e| match e {
+                Effect::Wake(t) => Some(*t),
+                _ => None,
+            })
+        };
+        // Mở Cài đặt -> Pill ("Sắp xếp ô"): bật nguồn tiện ích trong pill và đặt hẹn giờ giây kế cho nhạc.
+        let fx = app.on(100, Msg::Do(0, Action::Settings(Do::Open(Tab::Pill))));
+        assert_eq!(wanted(&fx), Some(true));
+        assert_eq!(wakes(&fx), Some(Some(800)), "phải đánh thức đúng mốc giây kế của bài hát");
+
+        // Chuyển sang "Cách hoạt động": dừng đọc nguồn chỉ dùng cho pill giả lập.
+        let fx = app.on(200, Msg::Do(0, Action::Settings(Do::PillMode(true))));
+        assert_eq!(wanted(&fx), Some(false));
     }
 }

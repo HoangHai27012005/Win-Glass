@@ -291,7 +291,8 @@ fn render_size_weight_and_look_tab_snapshots() {
             }
         });
         let page = page.expect("trang Giao diện");
-        paint(&ink, &page, &layout(&ink, &page, 660.0, 1300.0), 1.0)
+        let page = frames::loupe(RectF { x: 0.0, y: 0.0, w: 660.0, h: 1300.0 }, page);
+        compose_frames(&ink, &[page], 660.0, 1300.0, 1.0, BLACK)
     };
     let bmp_rest = whole(&f_rest);
     save_if_ra("trang-giao-dien", &bmp_rest);

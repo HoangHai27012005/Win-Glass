@@ -8,15 +8,9 @@ use pilune_core::sample;
 use pilune_ui::node::{Kind, Node};
 use pilune_ui::{Diff, Ink, Laid, compare_with, layout, paint, sample_pic, save_png};
 
-/// Chữ của Chrome dùng ClearType, nên vùng chữ luôn lệch dù đúng chỗ. Mép lệch quá 1 px chỉ cho phép ở thẻ có
-/// số liệu khác mockup (đường biểu đồ 30 điểm thay vì 60).
-fn tolerance(name: &str) -> Diff {
-    let edge = match name {
-        "the-pc-cpu" => 11.0,
-        "the-pc-gpu" | "the-pc-ram" => 2.0,
-        _ => 1.0,
-    };
-    Diff { mean: 7.5, edge }
+/// Chữ của Chrome dùng ClearType, nên vùng chữ luôn lệch dù đúng chỗ.
+fn tolerance(_name: &str) -> Diff {
+    Diff { mean: 7.5, edge: 1.0 }
 }
 
 fn app(ink: &Ink) -> App {
@@ -57,14 +51,16 @@ fn targets(n: &Node<Action>, l: &Laid, out: &mut Vec<(f32, f32, String)>) {
 #[test]
 fn cards_match_the_mockup() {
     let ink = Ink::new().unwrap();
-    // Ảnh mẫu của `the-ai` (thêm dòng nhịp tuần) và `the-pc-cpu`, `the-pc-gpu`, `the-pc-ram` (thêm ô Tiến trình) chưa dựng lại.
-    // Hai phần đó được kiểm tra ở `anh_tin.rs` và `anh_procs.rs`.
+    let pic = |name: &str| sample_pic(&ink, name);
     let cases = [
+        ("the-ai", None, Ok(Card::Quota)),
+        ("the-pc-cpu", None, Ok(Card::Machine(Tab::Cpu))),
+        ("the-pc-gpu", Some(sample::detail_gpu(&pic)), Ok(Card::Machine(Tab::Gpu))),
+        ("the-pc-ram", Some(sample::detail_ram(&pic)), Ok(Card::Machine(Tab::Ram))),
         ("the-pc-clean", Some(sample::detail_clean()), Ok(Card::Machine(Tab::Clean))),
         ("the-tray", None, Ok(Card::Tray)),
         ("the-cuaso", None, Ok(Card::Windows("vscode".into()))),
-        // `Menu::App` đã đổi bố cục ở Đợt 6 (thêm đầu đề, danh sách cửa sổ, Ẩn, Đổi icon, Buộc tắt),
-        // kiểm tra riêng ở `app_menu_shows_header_windows_hung_actions_and_force_kill_confirm`.
+        ("the-menuapp", None, Err(Menu::App("vscode".into()))),
         ("the-menupill", None, Err(Menu::Pill)),
     ];
     let mut bad = Vec::new();

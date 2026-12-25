@@ -30,6 +30,7 @@ pub struct Config {
     pub terminal: TerminalConfig,
     pub phim: KeysConfig,
     pub chup: SnapConfig,
+    pub tro_chuyen: ChatConfig,
     pub khay: TrayConfig,
     pub don_ram: CleanConfig,
     pub github: Switch,
@@ -549,17 +550,128 @@ pub struct T3Config {
     pub enabled: bool,
 }
 
+pub const GROUP_PREFIX: &str = "nhom:";
+
+pub fn group_key(index: usize) -> String {
+    format!("{GROUP_PREFIX}{index}")
+}
+
+pub fn parse_group_key(key: &str) -> Option<usize> {
+    key.strip_prefix(GROUP_PREFIX)?.parse().ok()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppGroup {
+    pub ten: String,
+    pub app: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppsConfig {
     /// `None` là chưa chạy lần nào: chép từ taskbar của Windows.
     pub ghim: Option<Vec<String>>,
-    /// Thứ tự các app trên thanh, gồm cả app chưa ghim.
+    /// Thứ tự các app và nhóm (`nhom:<số>`) trên thanh, gồm cả app chưa ghim.
     pub thu_tu: Vec<String>,
+    /// Các nhóm app trên thanh.
+    pub nhom: Vec<AppGroup>,
     /// App ẩn khỏi thanh (vẫn có trong Start và Alt+Tab).
     pub an: Vec<String>,
     /// Icon riêng theo `id = "tên file"` trong `%LOCALAPPDATA%\Pilune\icon\`.
     pub icon: BTreeMap<String, String>,
+}
+
+impl AppsConfig {
+    /// Mọi mã app cần nạp tên và icon sẵn: app ghim và app trong các nhóm.
+    pub fn meta_ids(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for id in self.ghim.iter().flatten().chain(self.nhom.iter().flat_map(|g| &g.app)) {
+            if !id.is_empty() && !out.iter().any(|x| x == id) {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
+    pub fn sanitize_groups(&mut self) {
+        enum Outcome {
+            Drop,
+            Single(String),
+            Keep(usize),
+        }
+        let mut seen_apps = std::collections::HashSet::new();
+        let mut outcomes = Vec::with_capacity(self.nhom.len());
+        let mut new_groups = Vec::with_capacity(self.nhom.len());
+        let mut app_to_new_group = std::collections::HashMap::new();
+
+        for mut g in std::mem::take(&mut self.nhom) {
+            let mut cleaned = Vec::with_capacity(g.app.len());
+            for id in g.app {
+                if !id.is_empty() && seen_apps.insert(id.clone()) {
+                    cleaned.push(id);
+                }
+            }
+            g.ten = g.ten.trim().to_string();
+            match cleaned.len() {
+                0 => outcomes.push(Outcome::Drop),
+                1 => outcomes.push(Outcome::Single(cleaned.pop().unwrap())),
+                _ => {
+                    let new_idx = new_groups.len();
+                    for id in &cleaned {
+                        app_to_new_group.insert(id.clone(), new_idx);
+                    }
+                    new_groups.push(AppGroup { ten: g.ten, app: cleaned });
+                    outcomes.push(Outcome::Keep(new_idx));
+                }
+            }
+        }
+        self.nhom = new_groups;
+
+        let mut explicit_groups = std::collections::HashSet::new();
+        for tok in &self.thu_tu {
+            if let Some(old_idx) = parse_group_key(tok)
+                && let Some(Outcome::Keep(new_idx)) = outcomes.get(old_idx)
+            {
+                explicit_groups.insert(*new_idx);
+            }
+        }
+
+        let mut new_order = Vec::with_capacity(self.thu_tu.len());
+        let mut placed = std::collections::HashSet::new();
+        for tok in std::mem::take(&mut self.thu_tu) {
+            if let Some(rest) = tok.strip_prefix(GROUP_PREFIX) {
+                if let Ok(old_idx) = rest.parse::<usize>() {
+                    match outcomes.get(old_idx) {
+                        Some(Outcome::Keep(new_idx)) => {
+                            let key = group_key(*new_idx);
+                            if placed.insert(key.clone()) {
+                                new_order.push(key);
+                            }
+                        }
+                        Some(Outcome::Single(app_id)) if placed.insert(app_id.clone()) => {
+                            new_order.push(app_id.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            if let Some(&new_idx) = app_to_new_group.get(&tok) {
+                if !explicit_groups.contains(&new_idx) {
+                    let key = group_key(new_idx);
+                    if placed.insert(key.clone()) {
+                        new_order.push(key);
+                    }
+                }
+                continue;
+            }
+            if !tok.is_empty() && placed.insert(tok.clone()) {
+                new_order.push(tok);
+            }
+        }
+        self.thu_tu = new_order;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -645,13 +757,21 @@ pub struct KeysConfig {
     pub win_a: bool,
     /// `Win+B` mở bảng biểu tượng khay và đi bằng phím mũi tên.
     pub win_b: bool,
+    /// `Win+V` mở kho tạm thay cho bảng clipboard của Windows.
+    pub win_v: bool,
+    /// `Win+N` mở thông báo của Pilune.
+    pub win_n: bool,
+    /// `Win+S` và `Win+Q` mở Start để tìm.
+    pub win_s: bool,
+    /// `Win+X` mở menu nhanh của nút Windows.
+    pub win_x: bool,
     /// Pilune nhận phím âm lượng và hiện mức trên pill thay cho ô của Windows.
     pub am_luong: bool,
 }
 
 impl Default for KeysConfig {
     fn default() -> Self {
-        Self { win_a: true, win_b: true, am_luong: true }
+        Self { win_a: true, win_b: true, win_v: true, win_n: true, win_s: true, win_x: true, am_luong: true }
     }
 }
 
@@ -722,6 +842,7 @@ impl CleanConfig {
 pub enum Edit {
     PinnedApps(Vec<String>),
     AppOrder(Vec<String>),
+    AppGroups { groups: Vec<AppGroup>, order: Vec<String> },
     HiddenApps(Vec<String>),
     AppIcon(String, Option<String>),
     StartPins(Vec<String>),
@@ -741,6 +862,44 @@ pub enum Value {
     Int(i64),
     Number(f64),
     List(Vec<String>),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    #[default]
+    ClaudeCode,
+    Codex,
+    Khoa,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Api {
+    #[default]
+    Openai,
+    Anthropic,
+}
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChatConfig {
+    pub bat: bool,
+    pub phim: String,
+    pub nguon: Provider,
+    pub api: Api,
+    pub dia_chi: String,
+    pub model: String,
+}
+impl Default for ChatConfig {
+    fn default() -> Self {
+        Self {
+            bat: false,
+            phim: "Alt+C".into(),
+            nguon: Provider::default(),
+            api: Api::default(),
+            dia_chi: String::new(),
+            model: String::new(),
+        }
+    }
 }
 
 pub const DEFAULT: &str = "\
@@ -835,8 +994,10 @@ enabled = false
 # Danh sách app ghim trên thanh (AppUserModelID hoặc đường dẫn exe viết thường).
 # Bỏ ghi khoá này ở lần chạy đầu để Pilune tự chép từ taskbar của Windows.
 # ghim = []
-# Thứ tự các app trên thanh, gồm cả app chưa ghim.
+# Thứ tự các app và nhóm (nhom:0, nhom:1, ...) trên thanh, gồm cả app chưa ghim.
 thu_tu = []
+# Các nhóm app trên thanh, ví dụ: nhom = [{ ten = \"Làm việc\", app = [\"code\", \"terminal\"] }]
+nhom = []
 # App ẩn khỏi thanh (vẫn có trong Start và Alt+Tab).
 an = []
 
@@ -877,8 +1038,26 @@ web = \"https://www.google.com/search?q={}\"
 win_a = true
 # Win+B mở bảng biểu tượng khay để đi bằng phím mũi tên.
 win_b = true
+# Win+V mở kho tạm của Pilune thay cho bảng clipboard của Windows. Cần bật [kho_tam].
+win_v = true
+# Win+N mở thông báo của Pilune.
+win_n = true
+# Win+S và Win+Q mở Start để tìm.
+win_s = true
+# Win+X mở menu nhanh của nút Windows.
+win_x = true
 # Phím âm lượng do Pilune nhận và hiện mức trên pill thay cho ô của Windows.
 am_luong = true
+
+[tro_chuyen]
+# Tắt sẵn. Phím trống để bỏ phím tắt. Nguồn: claude_code, codex hoặc khoa.
+bat = false
+phim = \"Alt+C\"
+nguon = \"claude_code\"
+# Khi dùng khoá: openai hoặc anthropic, địa chỉ HTTPS đầy đủ và tên model.
+api = \"openai\"
+dia_chi = \"\"
+model = \"\"
 
 [chup]
 # Công cụ chụp màn hình: \"pilune\" hoặc \"windows\".
@@ -922,7 +1101,7 @@ them = []
 server = []
 
 [kho_tam]
-# Nhớ 30 mục vừa chép, chỉ giữ trong RAM.
+# Nhớ 30 mục vừa chép trong RAM; mục đã ghim (tối đa 50 đoạn chữ) lưu mã hoá trên máy này.
 bat = true
 
 [thoi_gian_code]
@@ -968,6 +1147,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
         return Err("Kiểm tra vỏ, phím Win, phông, cỡ chữ (8–40), chiều cao (0.15–0.9) và cách mở terminal.".into());
     }
     cfg.pill.giay_tin = cfg.pill.giay_tin.clamp(3, 15);
+    cfg.ung_dung.sanitize_groups();
     Ok(cfg)
 }
 
@@ -989,6 +1169,17 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
         }
         Edit::AppOrder(order) => {
             let t = table_mut(&mut doc, "ung_dung")?;
+            set_value(t, "thu_tu", str_array(order));
+        }
+        Edit::AppGroups { groups, order } => {
+            let rows = groups.iter().map(|g| {
+                let mut row = toml_edit::InlineTable::new();
+                row.insert("ten", g.ten.as_str().into());
+                row.insert("app", str_array(&g.app));
+                row
+            });
+            let t = table_mut(&mut doc, "ung_dung")?;
+            set_value(t, "nhom", toml_edit::Value::Array(toml_edit::Array::from_iter(rows)));
             set_value(t, "thu_tu", str_array(order));
         }
         Edit::HiddenApps(hidden) => {
@@ -1164,6 +1355,27 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
         ("start", "an"),
     ] {
         dropped_app_paths |= strip_paths_in_array(&mut doc, sec, key);
+    }
+    if let Some(t) = doc.get_mut("ung_dung").and_then(as_table) {
+        if let Some(arr) = t.get_mut("nhom").and_then(|i| i.as_array_mut()) {
+            for v in arr.iter_mut() {
+                if let Some(tbl) = v.as_inline_table_mut()
+                    && let Some(apps) = tbl.get_mut("app").and_then(|i| i.as_array_mut())
+                {
+                    let before = apps.len();
+                    apps.retain(|x| x.as_str().is_none_or(|s| !is_machine_path(s)));
+                    dropped_app_paths |= apps.len() != before;
+                }
+            }
+        } else if let Some(arr) = t.get_mut("nhom").and_then(|i| i.as_array_of_tables_mut()) {
+            for tbl in arr.iter_mut() {
+                if let Some(apps) = tbl.get_mut("app").and_then(|i| i.as_array_mut()) {
+                    let before = apps.len();
+                    apps.retain(|x| x.as_str().is_none_or(|s| !is_machine_path(s)));
+                    dropped_app_paths |= apps.len() != before;
+                }
+            }
+        }
     }
     if dropped_app_paths {
         stripped.push("đường dẫn app riêng trên máy này ([ung_dung], [start])".into());
@@ -1532,5 +1744,48 @@ an = ["C:\\Games\\game.exe"]
         let custom = parse("[tai_xuong]\nthu_muc = \"D:/Tai\"\nqua_hyperdownload = true\n").unwrap();
         assert_eq!(custom.tai_xuong.thu_muc, "D:/Tai");
         assert!(custom.tai_xuong.qua_hyperdownload);
+    }
+
+    #[test]
+    fn app_groups_old_config_parses_and_roundtrips() {
+        let old = parse("[ung_dung]\nghim = [\"code\"]\nthu_tu = [\"code\"]\n").unwrap();
+        assert!(old.ung_dung.nhom.is_empty());
+        assert!(DEFAULT.contains("nhom = []"));
+        assert!(parse(DEFAULT).unwrap().ung_dung.nhom.is_empty());
+
+        let groups = vec![
+            AppGroup { ten: "Làm việc".into(), app: vec!["code".into(), "term".into()] },
+            AppGroup { ten: "".into(), app: vec!["edge".into(), "slack".into()] },
+        ];
+        let order = vec!["nhom:0".into(), "discord".into(), "nhom:1".into()];
+        let edited = edit(DEFAULT, &Edit::AppGroups { groups: groups.clone(), order: order.clone() }).unwrap();
+        let parsed = parse(&edited).unwrap();
+        assert_eq!(parsed.ung_dung.nhom, groups);
+        assert_eq!(parsed.ung_dung.thu_tu, order);
+    }
+
+    #[test]
+    fn app_groups_sanitizes_duplicates_empty_and_single_groups_without_failing() {
+        let broken = r#"
+[ung_dung]
+thu_tu = ["nhom:0", "nhom:1", "nhom:2", "nhom:3", "nhom:99", "nhom:abc", "code"]
+nhom = [
+  { ten = "Trong", app = [] },
+  { ten = "G1", app = ["code", "term", "code", ""] },
+  { ten = "G2", app = ["term", "edge"] },
+  { ten = "G3", app = ["code", "slack", "figma"] },
+]
+"#;
+        let cfg = parse(broken).expect("file sửa tay bị sai một phần không được lỗi cả file");
+        assert_eq!(
+            cfg.ung_dung.nhom,
+            vec![
+                AppGroup { ten: "G1".into(), app: vec!["code".into(), "term".into()] },
+                AppGroup { ten: "G3".into(), app: vec!["slack".into(), "figma".into()] },
+            ]
+        );
+        // nhom:0 (trống) bị bỏ, nhom:1 -> nhom:0, nhom:2 còn 1 app ("edge") tự tan thành "edge",
+        // nhom:3 -> nhom:1, nhom:99 & nhom:abc bị bỏ, "code" đã nằm trong nhom:0 nên không lặp ở thu_tu.
+        assert_eq!(cfg.ung_dung.thu_tu, vec!["nhom:0", "edge", "nhom:1"]);
     }
 }

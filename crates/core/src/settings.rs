@@ -109,6 +109,10 @@ pub struct Settings {
     pub highlight_until: Option<Ms>,
     /// Kết quả xuất hoặc nhập file cấu hình `.pilune` (`true` khi lỗi).
     pub io_note: Option<(String, bool)>,
+    /// Đang xem phần "Cách hoạt động" của trang Pill (`false` là "Sắp xếp ô").
+    pub pill_behavior: bool,
+    /// Ô vừa được thêm hoặc chọn từ pill thật, để pill giả lập cuộn tới đúng ô đó.
+    pub pill_reveal: Option<(WidgetId, u32)>,
 }
 
 pub fn key_matches(hint: &str, text: &str) -> bool {
@@ -209,6 +213,8 @@ pub enum Do {
     TileSort { id: u64, step: Sorted },
     /// Mở trang Pill và chọn sẵn ô này.
     Tiles(Option<WidgetId>),
+    /// Chuyển giữa phần "Sắp xếp ô" (`false`) và "Cách hoạt động" (`true`) trong trang Pill.
+    PillMode(bool),
     /// Chữ trong ô tìm tiện ích.
     Query(String),
     /// Chọn một cụm trong mô hình của thanh, hoặc một ô ở trang Pill.
@@ -395,7 +401,20 @@ impl App {
             Do::Tiles(id) => {
                 self.settings_do(mon, Do::Open(Tab::Pill), fx);
                 if let Some(s) = &mut self.settings {
+                    s.pill_behavior = false;
                     s.picked = id;
+                    if let Some(id) = id {
+                        let turn = s.pill_reveal.map_or(1, |(_, t)| t.wrapping_add(1));
+                        s.pill_reveal = Some((id, turn));
+                    }
+                }
+            }
+            Do::PillMode(behavior) => {
+                if let Some(s) = &mut self.settings {
+                    s.back = !behavior && s.pill_behavior;
+                    s.pill_behavior = behavior;
+                    s.pill_reveal = None;
+                    s.editing = None;
                 }
             }
             Do::Pick(id) => {
@@ -489,6 +508,8 @@ impl App {
                 if let Some(s) = &mut self.settings {
                     s.back = tab < s.tab;
                     s.tab = tab;
+                    s.pill_behavior = tab == Tab::Pill;
+                    s.pill_reveal = None;
                     s.find.clear();
                     s.plugin = None;
                     s.editing = None;
@@ -522,6 +543,9 @@ impl App {
             ("terminal", "phim") => c.terminal.phim.clone(),
             ("terminal", "chu") => c.terminal.chu.clone(),
             ("hinh_nen", "thu_muc") => c.hinh_nen.thu_muc.clone(),
+            ("tro_chuyen", "phim") => c.tro_chuyen.phim.clone(),
+            ("tro_chuyen", "model") => c.tro_chuyen.model.clone(),
+            ("tro_chuyen", "dia_chi") => c.tro_chuyen.dia_chi.clone(),
             ("chup", "phim") => c.chup.phim.clone(),
             ("chup", "thu_muc") => c.chup.thu_muc.clone(),
             ("tai_xuong", "thu_muc") => c.tai_xuong.thu_muc.clone(),
@@ -560,7 +584,7 @@ impl App {
         let (id, c) = (sorting.id, &mut self.config.thanh);
         let name = |app: &Self| app.cluster_name(id).to_string();
         match step {
-            Sorted::Start => {}
+            Sorted::Start | Sorted::Over(_) => {}
             Sorted::Near(slot, after) => {
                 if std::mem::take(&mut sorting.away) {
                     self.state.pill.clear_said();
@@ -1190,5 +1214,36 @@ mod tests {
         app.on(until, Msg::Event(crate::msg::Event::Wake));
         assert_eq!(app.settings.as_ref().unwrap().highlight, None);
         assert_eq!(app.settings.as_ref().unwrap().highlight_until, None);
+    }
+
+    #[test]
+    fn pill_mode_switches_sections_and_jump_opens_behavior_while_tiles_opens_arrange() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Pill));
+        assert!(!app.settings.as_ref().unwrap().pill_behavior);
+
+        run(&mut app, Do::PillMode(true));
+        assert!(app.settings.as_ref().unwrap().pill_behavior);
+        assert!(!app.settings.as_ref().unwrap().back);
+
+        run(&mut app, Do::PillMode(false));
+        assert!(!app.settings.as_ref().unwrap().pill_behavior);
+        assert!(app.settings.as_ref().unwrap().back);
+
+        // Nhảy từ ô tìm tới một dòng của trang Pill -> mở phần "Cách hoạt động" và làm sáng dòng đó.
+        run(&mut app, Do::Open(Tab::Bar));
+        run(&mut app, Do::Jump { tab: Tab::Pill, row: "Lời bài hát".into() });
+        let s = app.settings.as_ref().unwrap();
+        assert_eq!(s.tab, Tab::Pill);
+        assert!(s.pill_behavior);
+        assert_eq!(s.highlight.as_deref(), Some("Lời bài hát"));
+
+        // Do::Tiles mở "Sắp xếp ô", chọn ô và đánh dấu cuộn tới nó.
+        run(&mut app, Do::Tiles(Some("viec")));
+        let s = app.settings.as_ref().unwrap();
+        assert_eq!(s.tab, Tab::Pill);
+        assert!(!s.pill_behavior);
+        assert_eq!(s.picked, Some("viec"));
+        assert_eq!(s.pill_reveal.map(|(id, _)| id), Some("viec"));
     }
 }

@@ -198,10 +198,11 @@ fn hello_settings_tab_renders_with_all_first_run_items() {
     let mut start_texts = vec![];
     collect_texts(&start_node, &start_laid, &mut start_texts);
     for must in [
-        "Phím Win mở Start của Pilune",
-        "Alt+Tab của Pilune",
-        "Win+A mở Control Center",
-        "Win+B mở khay hệ thống",
+        "Kho tạm",
+        "Thông báo",
+        "Menu nhanh",
+        "Control Center",
+        "Khay hệ thống",
         "Phím âm lượng hiện trên pill",
     ] {
         assert!(start_texts.iter().any(|t| t == must), "thiếu `{must}` trong trang Start: {start_texts:?}");

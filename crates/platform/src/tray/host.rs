@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_INPROC_SERVER, CoCreateInstance,
     CoTaskMemFree,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -116,9 +116,9 @@ impl RegIconEntry {
     }
 }
 
-fn is_vietnamese_ime(exe_lower: &str) -> bool {
+pub(crate) fn is_vietnamese_ime(exe_lower: &str) -> bool {
     let stem = exe_lower.strip_suffix(".exe").unwrap_or(exe_lower);
-    stem.starts_with("unikey") || stem.starts_with("evkey") || stem.starts_with("openkey")
+    ["unikey", "evkey", "openkey", "gotiengviet", "vietkey", "labankey", "winvnkey"].iter().any(|n| stem.starts_with(n))
 }
 
 /// Chọn khoá ghim mặc định: mọi icon Windows đang cho luôn hiện, cộng thêm UniKey, EVKey, OpenKey.
@@ -420,9 +420,8 @@ pub(crate) fn decode_png_to_bitmap(png: &[u8], slot: u32) -> Option<Bitmap> {
     if png.is_empty() {
         return None;
     }
-    // SAFETY: Khởi tạo COM trên luồng hiện tại và dùng WIC giải mã ảnh PNG trong bộ nhớ sang 32bppPBGRA.
+    // SAFETY: Luồng khay đã khởi tạo COM, dùng WIC giải mã ảnh PNG trong bộ nhớ sang 32bppPBGRA.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let stream = SHCreateMemStream(Some(png))?;
@@ -1518,6 +1517,7 @@ fn run_thread(
     launch_queue: Arc<Mutex<VecDeque<String>>>,
     ready: mpsc::SyncSender<Result<(isize, u32, u32, u32), String>>,
 ) {
+    let _com = crate::icons::ComGuard::init();
     // SAFETY: Chỉ đặt DPI cho luồng khay để lấy đúng pixel vật lý, không đổi cài đặt tiến trình.
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1656,4 +1656,26 @@ fn run_thread(
         let _ = UnregisterClassW(CLASS, Some(instance));
     }
     STATE.with_borrow_mut(|slot| *slot = None);
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+    #[test]
+    fn decode_errors_leave_com_balanced() {
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+        std::thread::spawn(|| {
+            {
+                let _com = crate::icons::ComGuard::init();
+                for _ in 0..3 {
+                    assert!(decode_png_to_bitmap(&[1], 20).is_none());
+                }
+            }
+            // SAFETY: Luồng thử riêng đã thả STA. MTA chỉ mở được nếu không còn lần khởi tạo STA nào.
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+                CoUninitialize();
+            }
+        }).join().unwrap();
+    }
 }

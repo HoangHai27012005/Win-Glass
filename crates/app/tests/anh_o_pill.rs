@@ -2,17 +2,21 @@
 //!
 //! Đặt biến môi trường `RA` là một thư mục thì ảnh PNG được ghi vào đó để soi bằng mắt.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pilune::view::{self, Cx};
 use pilune_core::app::App;
+use pilune_core::config::{Edge, Shape};
+use pilune_core::data::{MonitorInfo, Rect, ShelfItem};
 use pilune_core::msg::{Action, Card, Msg, Page, Place, Sorted};
 use pilune_core::sample;
 use pilune_core::settings::{Do, Tab, code};
+use pilune_core::widget::online::{Forecast, HourWeather, WeatherReport};
 use pilune_core::widget::{ALL, intern};
 use pilune_ui::hit;
-use pilune_ui::node::{Gesture, Kind, Node};
-use pilune_ui::{Ink, Laid, RectF, layout, paint, sample_pic, save_png};
+use pilune_ui::layer::LayerOp;
+use pilune_ui::node::{Gesture, Key, Kind, Node};
+use pilune_ui::{Ink, Laid, RectF, changes, covered, layout, paint, sample_pic, save_png};
 
 fn walk(n: &Node<Action>, l: &Laid, f: &mut impl FnMut(&Node<Action>, RectF)) {
     f(n, l.rect);
@@ -22,18 +26,54 @@ fn walk(n: &Node<Action>, l: &Laid, f: &mut impl FnMut(&Node<Action>, RectF)) {
 }
 
 fn draw(name: &str, ink: &Ink, n: &Node<Action>) -> Laid {
-    let laid = layout(ink, n, 1200.0, 1000.0);
+    let laid = layout(ink, n, 1200.0, 2000.0);
     if let Ok(dir) = std::env::var("RA") {
-        save_png(&paint(ink, n, &laid, 1.0), &std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+        let out = std::path::Path::new(&dir);
+        std::fs::create_dir_all(out).unwrap();
+        save_png(&paint(ink, n, &laid, 1.0), &out.join(format!("{name}.png"))).unwrap();
     }
     laid
 }
 
-/// Các ô kéo được, theo thứ tự trên màn hình.
+/// Các ô mốc kéo được (bỏ qua mục chỉ là nguồn ở kho), theo thứ tự trên màn hình.
 fn tiles(n: &Node<Action>, laid: &Laid) -> Vec<(u64, RectF)> {
     let mut out = vec![];
-    walk(n, laid, &mut |n, r| out.extend(n.sort.as_ref().filter(|s| s.make.is_some()).map(|s| (s.id, r))));
+    walk(n, laid, &mut |n, r| {
+        out.extend(n.sort.as_ref().filter(|s| s.make.is_some() && !s.source).map(|s| (s.id, r)));
+    });
     out
+}
+
+/// Các mục chỉ là nguồn kéo ở kho bên phải.
+fn sources(n: &Node<Action>, laid: &Laid) -> Vec<(u64, RectF)> {
+    let mut out = vec![];
+    walk(n, laid, &mut |n, r| {
+        out.extend(n.sort.as_ref().filter(|s| s.make.is_some() && s.source).map(|s| (s.id, r)));
+    });
+    out
+}
+
+fn check_settings_invariants(name: &str, n: &Node<Action>, laid: &Laid) {
+    let mut keys = HashSet::new();
+    walk(n, laid, &mut |node, r| {
+        assert!(
+            r.x + r.w <= laid.rect.w + 0.5,
+            "{name}: nút {:?} tràn ngang ({r:?} > {})",
+            node.label,
+            laid.rect.w
+        );
+        if node.on.iter().any(|(g, _)| *g == Gesture::Click) {
+            assert!(r.w >= 28.0 && r.h >= 28.0, "{name}: vùng bấm {:?} nhỏ {r:?}", node.label);
+        }
+        if let Kind::Text(s, _) = &node.kind {
+            assert!(!s.contains('—'), "{name}: không dùng gạch ngang dài: {s}");
+        }
+        if let Some(k) = node.key {
+            assert!(keys.insert(k), "{name}: trùng khoá {k:?} ở {:?}", node.label);
+        }
+    });
+    let bad = covered(n, laid);
+    assert!(bad.is_empty(), "{name}: có nút bị che bởi lớp: {bad:?}");
 }
 
 fn labels(n: &Node<Action>, laid: &Laid) -> Vec<String> {
@@ -221,4 +261,280 @@ fn the_song_bar_can_be_dragged_and_shows_a_knob_only_when_needed() {
 
     app.media.as_mut().unwrap().can_seek = false;
     assert!(bar(&app, "tua-khong-cho").0.is_none(), "app nhạc không cho tua thì không mời kéo");
+}
+
+/// Tập 16 ô giống cấu hình thực tế, đủ dữ liệu cho mọi ô để so khớp và soi ảnh.
+fn full_16_tiles_app(ink: &Ink) -> App {
+    let mut app = sample::coding(&|name| sample_pic(ink, name));
+    app.config.thoi_tiet.noi = "Hà Nội".into();
+    let base = sample::NOW - (sample::NOW % 3_600);
+    app.widgets.online.weather = Some(WeatherReport {
+        lat: 21.0245,
+        lon: 105.8412,
+        utc_offset: 7 * 3_600,
+        read_at: sample::NOW - 120,
+        stale: false,
+        forecast: Some(Forecast {
+            temp: 26.0,
+            feels_like: 27.0,
+            code: 2,
+            is_day: true,
+            hourly: vec![
+                HourWeather { time: base + 3_600, temp: 26.0, code: 2, is_day: true, rain_prob: 10 },
+                HourWeather { time: base + 2 * 3_600, temp: 25.0, code: 1, is_day: true, rain_prob: 10 },
+                HourWeather { time: base + 3 * 3_600, temp: 24.0, code: 2, is_day: true, rain_prob: 15 },
+                HourWeather { time: base + 4 * 3_600, temp: 22.0, code: 3, is_day: false, rain_prob: 20 },
+            ],
+            ..Forecast::default()
+        }),
+        air: None,
+    });
+    app.shelf = vec![ShelfItem {
+        path: r"C:\du-an\bao-cao.pdf".into(),
+        name: "bao-cao.pdf".into(),
+        folder: "du-an".into(),
+        size: Some(2_400_000),
+        icon: None,
+        exists: true,
+    }];
+    app.config.pill.o = [
+        "nhac",
+        "thoi_tiet",
+        "agent",
+        "du_an",
+        "han_muc",
+        "hen_gio",
+        "tap_trung",
+        "viec",
+        "thong_bao",
+        "cong_dev",
+        "kho_tam",
+        "ke",
+        "bo_cuc",
+        "thoi_gian_code",
+        "server",
+        "lich",
+    ]
+    .map(String::from)
+    .into();
+    app.config.thanh.phai = vec!["ung_dung".into(), "github".into()];
+    app
+}
+
+fn collect_texts(n: &Node<Action>, laid: &Laid) -> Vec<String> {
+    let mut out = vec![];
+    walk(n, laid, &mut |n, _| {
+        if let Kind::Text(s, _) = &n.kind {
+            out.push(s.clone());
+        }
+    });
+    out
+}
+
+#[test]
+fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
+    let ink = Ink::new().unwrap();
+
+    // 0. Ảnh bảng chính thật cùng dữ liệu 16 ô để đặt cạnh soi bằng mắt.
+    let mut full = full_16_tiles_app(&ink);
+    let real_home = view::panel(&Cx::new(&full, 0, &ink), Page::Home);
+    let _ = draw("bang-chinh-tham-khao", &ink, &real_home);
+
+    // 1. Trang Pill mặc định ("Sắp xếp ô") với 16 ô, trộn cả ô đang có nội dung và ô mờ chưa có nội dung.
+    let mut mixed = full_16_tiles_app(&ink);
+    mixed.config.thoi_tiet.noi.clear();
+    mixed.coding.ports.clear();
+    mixed.coding.containers = None;
+    mixed.coding.clips.clear();
+    mixed.shelf.clear();
+    mixed.coding.sites.clear();
+    run(&mut mixed, Do::Open(Tab::Pill));
+    let n_mixed = view::settings::settings(&Cx::new(&mixed, 0, &ink), mixed.settings.as_ref().unwrap());
+    let l_mixed = draw("cai-pill-16-o", &ink, &n_mixed);
+    check_settings_invariants("cai-pill-16-o", &n_mixed, &l_mixed);
+    let pill_tiles = tiles(&n_mixed, &l_mixed);
+    let spare_srcs = sources(&n_mixed, &l_mixed);
+    assert_eq!(pill_tiles.len(), 16, "cả ô mờ lẫn ô sáng đều phải nằm trong pill giả lập");
+    assert!(!spare_srcs.is_empty(), "mục ở cột kho phải có cờ nguồn để kéo được");
+    let texts_mixed = collect_texts(&n_mixed, &l_mixed);
+    assert!(texts_mixed.iter().any(|t| t == "Sắp xếp ô"));
+    assert!(texts_mixed.iter().any(|t| t == "Cách hoạt động"));
+    assert!(texts_mixed.iter().any(|t| t == "Chưa có trong pill"));
+    assert!(texts_mixed.iter().any(|t| t == "Kéo một mục vào pill để đặt đúng chỗ đó. Kéo ô ra ngoài để bỏ."));
+    assert!(texts_mixed.iter().any(|t| t.contains("tự hiện khi")), "ô mờ phải ghi khi nào tự hiện");
+
+    // Kiểm tra mọi nút bấm bên trong cột pill giả lập chỉ phát Do::Pick (không phát Media/Open/Widget/Seek).
+    let mut bad_actions = vec![];
+    walk(&n_mixed, &l_mixed, &mut |node, r| {
+        if r.x >= 216.0 && r.x + r.w <= 216.0 + 26.0 + 289.0 + 1.0 && r.y >= 60.0 && r.y + r.h <= 580.0 {
+            for (_, a) in &node.on {
+                if !matches!(a, Action::Settings(Do::Pick(_))) {
+                    bad_actions.push(a.clone());
+                }
+            }
+            assert!(node.drag.is_none(), "ô trong pill giả lập không được kéo thanh tua thật");
+            assert!(!matches!(node.kind, Kind::Input { .. }), "ô trong pill giả lập không được gõ thật");
+        }
+    });
+    assert!(bad_actions.is_empty(), "nút trong pill giả lập phát hành động thật: {bad_actions:?}");
+
+    // 1b. Bản đủ nội dung cả 16 ô (giống hệt bang-chinh-tham-khao.png).
+    run(&mut full, Do::Open(Tab::Pill));
+    let n_full = view::settings::settings(&Cx::new(&full, 0, &ink), full.settings.as_ref().unwrap());
+    let l_full = draw("cai-pill-du-16-o", &ink, &n_full);
+    check_settings_invariants("cai-pill-du-16-o", &n_full, &l_full);
+
+    // 2. Đang kéo một mục từ kho ("mang") vào giữa pill (trước "viec").
+    let mut dragging = full_16_tiles_app(&ink);
+    run(&mut dragging, Do::Open(Tab::Pill));
+    run(&mut dragging, Do::TileSort { id: code("mang"), step: Sorted::Start });
+    run(&mut dragging, Do::TileSort { id: code("mang"), step: Sorted::Near(code("viec"), false) });
+    let n_drag = view::settings::settings(&Cx::new(&dragging, 0, &ink), dragging.settings.as_ref().unwrap());
+    let l_drag = draw("cai-pill-keo-tu-kho", &ink, &n_drag);
+    check_settings_invariants("cai-pill-keo-tu-kho", &n_drag, &l_drag);
+    let drag_ids: Vec<u64> = tiles(&n_drag, &l_drag).into_iter().map(|(id, _)| id).collect();
+    let mang_pos = drag_ids.iter().position(|&id| id == code("mang")).expect("ô đang kéo phải hiện trong pill");
+    let viec_pos = drag_ids.iter().position(|&id| id == code("viec")).unwrap();
+    assert_eq!(mang_pos + 1, viec_pos);
+
+    // 3. Đang chọn một ô ("viec").
+    let mut picked = full_16_tiles_app(&ink);
+    run(&mut picked, Do::Open(Tab::Pill));
+    run(&mut picked, Do::Pick(Some(intern("viec"))));
+    let n_pick = view::settings::settings(&Cx::new(&picked, 0, &ink), picked.settings.as_ref().unwrap());
+    let l_pick = draw("cai-pill-dang-chon", &ink, &n_pick);
+    check_settings_invariants("cai-pill-dang-chon", &n_pick, &l_pick);
+    let pick_labels = labels(&n_pick, &l_pick);
+    assert!(pick_labels.contains(&"Hiện trên thanh".to_string()));
+    assert!(pick_labels.contains(&"Bỏ khỏi pill".to_string()));
+
+    // 4. Pill trống: hiện ô "Kéo một mục vào đây" làm mốc nhận thả (id 0, không phải nguồn).
+    let mut empty = full_16_tiles_app(&ink);
+    empty.config.pill.o.clear();
+    run(&mut empty, Do::Open(Tab::Pill));
+    let n_empty = view::settings::settings(&Cx::new(&empty, 0, &ink), empty.settings.as_ref().unwrap());
+    let l_empty = draw("cai-pill-trong", &ink, &n_empty);
+    check_settings_invariants("cai-pill-trong", &n_empty, &l_empty);
+    assert!(collect_texts(&n_empty, &l_empty).iter().any(|t| t == "Kéo một mục vào đây"));
+    let mut has_drop_slot = false;
+    walk(&n_empty, &l_empty, &mut |node, _| {
+        if node.sort.as_ref().is_some_and(|s| s.id == 0 && s.make.is_none() && !s.source) {
+            has_drop_slot = true;
+        }
+    });
+    assert!(has_drop_slot, "pill trống phải có ô mốc nhận thả");
+
+    // 5. Phần "Cách hoạt động" và tìm kiếm nhảy tới dòng đó.
+    let mut behavior = full_16_tiles_app(&ink);
+    run(&mut behavior, Do::Open(Tab::Pill));
+    run(&mut behavior, Do::PillMode(true));
+    let n_beh = view::settings::settings(&Cx::new(&behavior, 0, &ink), behavior.settings.as_ref().unwrap());
+    let l_beh = draw("cai-pill-cach-hoat-dong", &ink, &n_beh);
+    check_settings_invariants("cai-pill-cach-hoat-dong", &n_beh, &l_beh);
+    let beh_texts = collect_texts(&n_beh, &l_beh);
+    assert!(beh_texts.iter().any(|t| t == "Mở bảng chính khi"));
+    assert!(beh_texts.iter().any(|t| t == "Nhớ 30 thứ vừa chép trong RAM, mục ghim lưu mã hoá trên máy này"));
+    let hits = view::settings::search_index_hits(&Cx::new(&behavior, 0, &ink), "lời bài hát");
+    assert!(hits.contains(&(Tab::Pill, "Lời bài hát".into())), "{hits:?}");
+    run(&mut behavior, Do::Jump { tab: Tab::Pill, row: "Lời bài hát".into() });
+    assert!(behavior.settings.as_ref().unwrap().pill_behavior);
+
+    // 6. Cửa sổ thấp 500 px: hai cột co theo, không tràn ra ngoài 500 px.
+    let mut low = full_16_tiles_app(&ink);
+    low.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 556 }, scale: 1.0, hz: 60 }];
+    run(&mut low, Do::Open(Tab::Pill));
+    let n_low = view::settings::settings(&Cx::new(&low, 0, &ink), low.settings.as_ref().unwrap());
+    let l_low = draw("cai-pill-thap-500", &ink, &n_low);
+    check_settings_invariants("cai-pill-thap-500", &n_low, &l_low);
+    assert!((l_low.rect.h - 500.0).abs() < 0.5, "cửa sổ phải co còn 500 px: {}", l_low.rect.h);
+    // Kiểm tra dòng dưới cùng (about_tile) vẫn nằm trọn trong 500 px.
+    walk(&n_low, &l_low, &mut |node, r| {
+        if let Kind::Text(s, _) = &node.kind
+            && s.contains("Kéo một mục vào pill")
+        {
+            assert!(r.y + r.h <= 500.5, "dòng hướng dẫn bị tràn khỏi 500 px: {r:?}");
+        }
+    });
+
+    // 7. Thanh ở dưới + dáng Notch (có backdrop), và Notch không backdrop.
+    let mut notch_bot = full_16_tiles_app(&ink);
+    notch_bot.config.thanh.vi_tri = Edge::Duoi;
+    notch_bot.config.pill.dang = Shape::Notch;
+    run(&mut notch_bot, Do::Open(Tab::Pill));
+    let n_nb = view::settings::settings(&Cx::new(&notch_bot, 0, &ink), notch_bot.settings.as_ref().unwrap());
+    let l_nb = draw("cai-pill-notch-duoi", &ink, &n_nb);
+    check_settings_invariants("cai-pill-notch-duoi", &n_nb, &l_nb);
+
+    let mut no_bg = full_16_tiles_app(&ink);
+    no_bg.config.pill.dang = Shape::Notch;
+    no_bg.themes[0].backdrop = None;
+    run(&mut no_bg, Do::Open(Tab::Pill));
+    let n_nobg = view::settings::settings(&Cx::new(&no_bg, 0, &ink), no_bg.settings.as_ref().unwrap());
+    let l_nobg = draw("cai-pill-notch-khong-nen", &ink, &n_nobg);
+    check_settings_invariants("cai-pill-notch-khong-nen", &n_nobg, &l_nobg);
+}
+
+/// Thứ tự và cách ghép hàng (trọn hàng / cặp nửa hàng) của pill giả lập trùng bảng thật khi mọi ô đều có nội dung.
+#[test]
+fn simulated_pill_matches_real_panel_order_and_row_packing() {
+    let ink = Ink::new().unwrap();
+    let mut app = full_16_tiles_app(&ink);
+    // Bỏ một ô nửa hàng ở giữa để kiểm tra cả trường hợp ô lẻ đôi giãn ra trọn hàng.
+    app.config.pill.o.retain(|x| x != "bo_cuc");
+    run(&mut app, Do::Open(Tab::Pill));
+
+    let real_n = view::panel(&Cx::new(&app, 0, &ink), Page::Home);
+    let real_l = layout(&ink, &real_n, 438.0, 4000.0);
+    let real_tiles = tiles(&real_n, &real_l);
+
+    let sim_n = view::settings::settings(&Cx::new(&app, 0, &ink), app.settings.as_ref().unwrap());
+    let sim_l = layout(&ink, &sim_n, 900.0, 640.0);
+    let sim_tiles = tiles(&sim_n, &sim_l);
+
+    assert_eq!(real_tiles.len(), sim_tiles.len());
+    let classify = |list: &[(u64, RectF)], full_thresh: f32| -> Vec<(u64, usize, bool)> {
+        let mut row_idx = 0usize;
+        let mut prev_y: Option<f32> = None;
+        list.iter()
+            .map(|&(id, r)| {
+                if let Some(py) = prev_y
+                    && (r.y - py).abs() > 4.0
+                {
+                    row_idx += 1;
+                }
+                prev_y = Some(r.y);
+                (id, row_idx, r.w > full_thresh)
+            })
+            .collect()
+    };
+    let real_pack = classify(&real_tiles, 300.0);
+    let sim_pack = classify(&sim_tiles, 200.0);
+    assert_eq!(sim_pack, real_pack, "cách ghép hàng của pill giả lập phải trùng bảng thật");
+}
+
+/// Đồng hồ và nhạc chạy từng giây: chỉ đúng lớp đổi được vẽ lại, cả trang đứng yên.
+#[test]
+fn live_clock_and_media_ticks_only_repaint_changed_layer_in_pill_page() {
+    let ink = Ink::new().unwrap();
+    let mut app = full_16_tiles_app(&ink);
+    run(&mut app, Do::Open(Tab::Pill));
+    let build = |a: &App| view::settings::settings(&Cx::new(a, 0, &ink), a.settings.as_ref().unwrap());
+    let (w, h) = view::settings::SIZE;
+
+    // 1. Nhạc chạy thêm 1 giây: chỉ lớp `tile/nhac` vẽ lại.
+    let old = build(&app);
+    app.now += 1_000;
+    let new = build(&app);
+    let ops = changes(&ink, &old, &new, w, h);
+    assert_eq!(ops, vec![LayerOp::Repaint { key: Key::at("tile", "nhac"), motion: pilune_ui::node::Motion::Slide }]);
+
+    // 2. Đồng hồ sang phút kế: chỉ đầu pill giả lập (`pill-preview-head`) vẽ lại.
+    let old2 = build(&app);
+    app.clock.minute = (app.clock.minute + 1) % 60;
+    let new2 = build(&app);
+    let ops2 = changes(&ink, &old2, &new2, w, h);
+    assert_eq!(
+        ops2,
+        vec![LayerOp::Repaint { key: Key::of("pill-preview-head"), motion: pilune_ui::node::Motion::Slide }]
+    );
 }

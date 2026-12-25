@@ -413,3 +413,47 @@ fn small_changes_beside_the_pill_do_not_resize_it() {
     assert!(frames::steady_room(first, 400.0) < 400.0, "hết chỗ thì phải thu lại ngay");
     assert_eq!(frames::steady_room(first, 200.0), LYRIC_W);
 }
+
+#[test]
+fn dock_zoom_with_app_groups_keeps_all_clusters_and_group_card_stays_on_screen() {
+    use pilune_core::config::AppGroup;
+    use pilune_core::msg::Msg;
+
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let g_apps: Vec<String> = app.apps.iter().take(4).map(|a| a.id.clone()).collect();
+    let rest: Vec<String> = app.apps.iter().skip(4).map(|a| a.id.clone()).collect();
+    app.config.ung_dung.nhom = vec![AppGroup { ten: "Code".into(), app: g_apps }];
+    app.config.ung_dung.thu_tu = std::iter::once("nhom:0".to_string()).chain(rest).collect();
+    app.open = None;
+
+    for w in (1280..1700).step_by(37).map(|w| w as f32) {
+        app.monitors[0].rect.w = w as i32;
+        app.dock = None;
+        let calm = frames::bar(&Cx::new(&app, 0, &ink), w).1;
+        let Some(apps_rect) = calm.iter().find(|p| p.0 == Cluster::Apps).map(|p| p.1) else { continue };
+        let pill = frames::pill(&Cx::new(&app, 0, &ink), w)[0].rect;
+        for i in 0..=4 {
+            let x = apps_rect.x + 8.0 + (apps_rect.w - 16.0) * i as f32 / 4.0;
+            app.on(app.now, Msg::Do(0, Action::Dock(Some(x as i32))));
+            let zoomed = frames::bar(&Cx::new(&app, 0, &ink), w).1;
+            let names = |v: &[(Cluster, RectF)]| v.iter().map(|p| p.0).collect::<Vec<_>>();
+            assert_eq!(names(&zoomed), names(&calm), "màn {w}, chuột {x}: mất cụm khi có nhóm");
+            for two in zoomed.windows(2) {
+                assert!(two[1].1.x - two[0].1.x - two[0].1.w >= 5.9, "đè cụm khi có nhóm");
+            }
+            assert!(!zoomed.iter().any(|p| p.1.x < pill.x + pill.w && p.1.x + p.1.w > pill.x));
+        }
+    }
+
+    // Thẻ hàng nhóm chảy ra từ cụm app, giữ trong màn hình và nhận PreviewEnter/Leave.
+    app.monitors[0].rect.w = W as i32;
+    app.dock = None;
+    let anchor = cluster(&app, &ink, &Card::Group(0));
+    let f = frames::pop(&Cx::new(&app, 0, &ink), &Place::Card(Card::Group(0)), W, anchor).unwrap();
+    assert_eq!(f.id, Key::of("card"));
+    assert_eq!((f.enter, f.leave), (Some(Action::PreviewEnter), Some(Action::PreviewLeave)));
+    assert!(f.rect.x >= 14.0 && f.rect.x + f.rect.w <= W - 14.0);
+    assert!(f.rect.y >= anchor.y + anchor.h);
+    assert!(!frames::is_clear(&f.fill));
+}

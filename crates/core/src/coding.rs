@@ -3,11 +3,18 @@
 use std::collections::HashMap;
 
 use crate::app::{App, Open};
+use crate::clip_fix::{self, Fix};
+use crate::clip_kind::{self, FILTERS, Filter};
 use crate::data::*;
-use crate::msg::{Action, Card, Effect, Event, Look, Page, Place};
-use crate::pill::{ERROR_MS, News};
+use crate::msg::{Action, Card, Effect, Event, Look, Nav, Page, Place};
+use crate::pill::{ERROR_MS, FEEDBACK_MS, News};
 
 const CONFIRM_MS: Ms = 3_000;
+/// Thời gian cho phép hoàn tác sau khi xoá một mục kho tạm.
+pub const CLIP_UNDO_MS: Ms = 5_000;
+/// Số đoạn chữ tối đa được ghim.
+pub const MAX_PINNED_CLIPS: usize = 50;
+const ZOOM_STEPS: [u16; 4] = [100, 150, 200, 300];
 /// Giờ được báo mỗi phút. Lâu hơn mức này mà không có tin nào thì máy vừa ngủ dậy, không tính vào thời gian code.
 const SLEPT_MS: Ms = 90_000;
 /// Số phút giữa hai lần ghi thời gian code ra file.
@@ -45,6 +52,53 @@ const CODE_APPS: [&str; 27] = [
     "antigravity",
 ];
 
+/// Thao tác trên trang Kho tạm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipDo {
+    Query(String),
+    ClearQuery,
+    Filter(Filter),
+    Nav(Nav),
+    Pin(u32),
+    Undo,
+    Preview(u32),
+    ClosePreview,
+    Zoom(i8),
+    Fix(Fix),
+    FixReset,
+    CopyResult,
+    Paste { id: u32, plain: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipUndo {
+    pub line: String,
+    pub until: Ms,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPreview {
+    pub id: u32,
+    pub body: Option<ClipBody>,
+    pub result: Option<(Fix, String)>,
+    pub error: Option<String>,
+    /// Mức phóng ảnh: 100, 150, 200, 300 (%).
+    pub zoom: u16,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClipUi {
+    pub query: String,
+    pub query_turn: u32,
+    pub filter: Filter,
+    /// `Clip::id` của dòng đang chọn bằng bàn phím.
+    pub selected: Option<u32>,
+    /// Tăng khi đổi dòng chọn bằng bàn phím để danh sách cuộn tới dòng đó.
+    pub scroll_turn: u32,
+    pub undo: Option<ClipUndo>,
+    pub preview: Option<ClipPreview>,
+}
+
 #[derive(Default)]
 pub struct Coding {
     pub project: Option<Project>,
@@ -55,6 +109,7 @@ pub struct Coding {
     pub containers: Option<Vec<Container>>,
     pub sites: Vec<Site>,
     pub clips: Vec<Clip>,
+    pub clip_ui: ClipUi,
     pub walls: Option<Walls>,
     pub tokens: Option<Tokens>,
     pub hooks: Vec<Hooked>,
@@ -82,10 +137,25 @@ impl Coding {
         let at = |v: &[u32], back: usize| v.len().checked_sub(back).map_or(0, |i| v[i]);
         (1..=n).rev().map(|back| at(hub, back).max(at(&self.commits, back))).collect()
     }
+
+    /// Danh sách kho tạm đang hiện theo bộ lọc và ô tìm hiện tại.
+    pub fn shown_clips(&self) -> Vec<&Clip> {
+        clip_kind::shown(&self.clips, self.clip_ui.filter, &self.clip_ui.query)
+    }
+
+    pub(crate) fn sync_clip_selection(&mut self) {
+        let shown = clip_kind::shown(&self.clips, self.clip_ui.filter, &self.clip_ui.query);
+        if self.clip_ui.selected.is_none_or(|id| !shown.iter().any(|c| c.id == id)) {
+            // Mục ghim nằm trên cùng, nhưng mở ra rồi Enter thì phải dán thứ vừa chép.
+            let first = shown.iter().find(|c| !c.pinned).or(shown.first()).map(|c| c.id);
+            self.clip_ui.selected = first;
+            self.clip_ui.scroll_turn = self.clip_ui.scroll_turn.wrapping_add(1);
+        }
+    }
 }
 
 /// Những gì cần đọc cho nơi đang mở và cho các cụm trên thanh.
-fn look(open: Option<&Open>, ports: bool) -> Look {
+fn look(open: Option<&Open>, ports: bool, preview: bool) -> Look {
     let none = Look { ports, containers: ports, ..Look::default() };
     match open.map(|o| &o.place) {
         Some(Place::Panel(Page::Home)) => Look { project: true, ports: true, containers: true, ..none },
@@ -94,6 +164,7 @@ fn look(open: Option<&Open>, ports: bool) -> Look {
         Some(Place::Panel(Page::Quota) | Place::Card(Card::Quota)) => Look { tokens: true, ..none },
         Some(Place::Card(Card::GitHub)) => Look { github: true, ..none },
         Some(Place::Card(Card::Walls(tab))) => Look { walls: Some(*tab), ..none },
+        None if preview => Look { project: true, ports: true, containers: true, ..none },
         _ => none,
     }
 }
@@ -170,7 +241,11 @@ impl App {
         if self.coding.private.code.as_ref().map(|c| &c.0) != app.as_ref() {
             self.coding.private.code = app.map(|a| (a, now));
         }
-        let look = if self.away { Look::default() } else { look(self.open.as_ref(), self.side_of("cong_dev").is_some()) };
+        let look = if self.away {
+            Look::default()
+        } else {
+            look(self.open.as_ref(), self.side_of("cong_dev").is_some(), self.pill_preview_open())
+        };
         if look != self.coding.private.look {
             if look.walls != self.coding.private.look.walls {
                 // Ảnh của nhóm trước không được nháy lên dưới tên nhóm mới, và thẻ đóng thì trả bộ nhớ.
@@ -182,16 +257,37 @@ impl App {
         if !matches!(self.open, Some(Open { place: Place::Panel(Page::Ports), .. })) {
             self.coding.confirm = None;
         }
+        if matches!(self.open, Some(Open { place: Place::Panel(Page::Clips), .. })) {
+            self.coding.sync_clip_selection();
+        } else {
+            let ui = &mut self.coding.clip_ui;
+            ui.preview = None;
+            ui.selected = None;
+            ui.filter = Filter::All;
+            if !ui.query.is_empty() {
+                ui.query.clear();
+                ui.query_turn = ui.query_turn.wrapping_add(1);
+            }
+        }
     }
 
-    pub(crate) fn coding_tick(&mut self, now: Ms) {
+    pub(crate) fn coding_tick(&mut self, now: Ms, fx: &mut Vec<Effect>) {
         if now >= self.coding.private.confirm_until {
             self.coding.confirm = None;
+        }
+        if self.coding.clip_ui.undo.as_ref().is_some_and(|u| now >= u.until) {
+            self.coding.clip_ui.undo = None;
+            fx.push(Effect::ClipCommitDrop);
         }
     }
 
     pub(crate) fn coding_wake(&self) -> Option<Ms> {
-        self.coding.confirm.map(|_| self.coding.private.confirm_until)
+        let port = self.coding.confirm.map(|_| self.coding.private.confirm_until);
+        let undo = self.coding.clip_ui.undo.as_ref().map(|u| u.until);
+        match (port, undo) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(crate) fn coding_clock(&mut self, fx: &mut Vec<Effect>) {
@@ -235,7 +331,23 @@ impl App {
                 }
                 c.sites = sites;
             }
-            Event::Clips(clips) => c.clips = clips,
+            Event::Clips(clips) => {
+                c.clips = clips;
+                if c.clip_ui.preview.as_ref().is_some_and(|p| !c.clips.iter().any(|x| x.id == p.id)) {
+                    c.clip_ui.preview = None;
+                }
+                c.sync_clip_selection();
+            }
+            Event::ClipBody(id, body) => {
+                if let Some(p) = &mut c.clip_ui.preview
+                    && p.id == id
+                {
+                    match body {
+                        Some(b) => p.body = Some(b),
+                        None => c.clip_ui.preview = None,
+                    }
+                }
+            }
             // Trả lời tới muộn của nhóm đã đóng thì bỏ.
             Event::Walls(walls) if c.private.look.walls == Some(walls.tab) => c.walls = Some(walls),
             Event::Tokens(tokens) => c.tokens = tokens,
@@ -268,17 +380,20 @@ impl App {
             }
             Action::ClipCopy(id) => {
                 fx.push(Effect::ClipCopy(id));
-                self.state.pill.show_said(now, "Đã chép".into(), crate::pill::FEEDBACK_MS);
+                self.state.pill.show_said(now, "Đã chép".into(), FEEDBACK_MS);
                 self.set_open(None, fx);
             }
-            Action::ClipDrop(id) => {
-                c.clips.retain(|x| x.id != id);
-                fx.push(Effect::ClipDrop(id));
-            }
+            Action::ClipDrop(id) => self.clip_drop(now, id, fx),
             Action::ClipClear => {
-                c.clips.clear();
+                c.clips.retain(|x| x.pinned);
+                c.clip_ui.undo = None;
+                if c.clip_ui.preview.as_ref().is_some_and(|p| !c.clips.iter().any(|x| x.id == p.id)) {
+                    c.clip_ui.preview = None;
+                }
+                c.sync_clip_selection();
                 fx.push(Effect::ClipClear);
             }
+            Action::Clip(what) => self.clip_do(now, what, fx),
             Action::WallSet(id) => {
                 if let Some(w) = &mut c.walls {
                     w.busy = Some(id.clone());
@@ -305,6 +420,210 @@ impl App {
             _ => {}
         }
     }
+
+    fn clip_do(&mut self, now: Ms, what: ClipDo, fx: &mut Vec<Effect>) {
+        match what {
+            ClipDo::Query(q) => {
+                self.coding.clip_ui.query = q;
+                self.coding.sync_clip_selection();
+            }
+            ClipDo::ClearQuery => {
+                self.coding.clip_ui.query.clear();
+                self.coding.clip_ui.query_turn = self.coding.clip_ui.query_turn.wrapping_add(1);
+                self.coding.sync_clip_selection();
+            }
+            ClipDo::Filter(filter) => {
+                self.coding.clip_ui.filter = filter;
+                self.coding.sync_clip_selection();
+            }
+            ClipDo::Nav(nav) => self.clip_nav(now, nav, fx),
+            ClipDo::Pin(id) => self.clip_pin(now, id, fx),
+            ClipDo::Undo => {
+                if self.coding.clip_ui.undo.take().is_some() {
+                    fx.push(Effect::ClipUndo);
+                }
+            }
+            ClipDo::Preview(id) => self.clip_preview(id, fx),
+            ClipDo::ClosePreview => {
+                self.coding.clip_ui.preview = None;
+            }
+            ClipDo::Zoom(delta) => {
+                if let Some(p) = &mut self.coding.clip_ui.preview {
+                    if delta == 0 {
+                        p.zoom = 100;
+                    } else {
+                        let idx = ZOOM_STEPS.iter().position(|&z| z == p.zoom).unwrap_or(0);
+                        let next = if delta > 0 {
+                            (idx + 1).min(ZOOM_STEPS.len() - 1)
+                        } else {
+                            idx.saturating_sub(1)
+                        };
+                        p.zoom = ZOOM_STEPS[next];
+                    }
+                }
+            }
+            ClipDo::Fix(fix) => {
+                let Some(p) = &mut self.coding.clip_ui.preview else { return };
+                match &p.body {
+                    Some(ClipBody::Text { cut: true, .. }) => {
+                        p.result = None;
+                        p.error = Some("Bản gốc dài quá 200 KB nên chỉ xem trước, không biến đổi.".into());
+                    }
+                    Some(ClipBody::Text { text, cut: false }) => match clip_fix::apply(fix, text) {
+                        Ok(out) => {
+                            p.result = Some((fix, out));
+                            p.error = None;
+                        }
+                        Err(err) => {
+                            p.result = None;
+                            p.error = Some(err);
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            ClipDo::FixReset => {
+                if let Some(p) = &mut self.coding.clip_ui.preview {
+                    p.result = None;
+                    p.error = None;
+                }
+            }
+            ClipDo::CopyResult => {
+                let text = self.coding.clip_ui.preview.as_ref().and_then(|p| {
+                    p.result.as_ref().map(|(_, s)| s.clone()).or_else(|| match p.body.as_ref()? {
+                        ClipBody::Text { text, .. } => Some(text.clone()),
+                        ClipBody::Files(paths) => Some(paths.clone()),
+                        ClipBody::Image(_) => None,
+                    })
+                });
+                if let Some(t) = text {
+                    fx.push(Effect::Copy(t));
+                    self.state.pill.show_said(now, "Đã chép".into(), FEEDBACK_MS);
+                }
+            }
+            ClipDo::Paste { id, plain } => {
+                self.set_open(None, fx);
+                fx.push(Effect::ClipPaste { id, plain });
+            }
+        }
+    }
+
+    fn clip_nav(&mut self, now: Ms, nav: Nav, fx: &mut Vec<Effect>) {
+        if let Some(preview_id) = self.coding.clip_ui.preview.as_ref().map(|p| p.id) {
+            match nav {
+                Nav::Space => self.coding.clip_ui.preview = None,
+                Nav::Enter { shift, .. } => {
+                    self.set_open(None, fx);
+                    fx.push(Effect::ClipPaste { id: preview_id, plain: shift });
+                }
+                Nav::Pin => self.clip_pin(now, preview_id, fx),
+                Nav::Delete => self.clip_drop(now, preview_id, fx),
+                _ => {}
+            }
+            return;
+        }
+        let shown: Vec<u32> = self.coding.shown_clips().iter().map(|c| c.id).collect();
+        let active = || {
+            self.coding
+                .clip_ui
+                .selected
+                .filter(|id| shown.contains(id))
+                .or_else(|| shown.first().copied())
+        };
+        match nav {
+            Nav::Up | Nav::Down => {
+                if shown.is_empty() {
+                    self.coding.clip_ui.selected = None;
+                    return;
+                }
+                let cur = self.coding.clip_ui.selected.and_then(|id| shown.iter().position(|&x| x == id));
+                let next = match (cur, nav) {
+                    (Some(i), Nav::Down) => (i + 1) % shown.len(),
+                    (Some(i), Nav::Up) => (i + shown.len() - 1) % shown.len(),
+                    (None, Nav::Up) => shown.len() - 1,
+                    _ => 0,
+                };
+                self.coding.clip_ui.selected = Some(shown[next]);
+                self.coding.clip_ui.scroll_turn = self.coding.clip_ui.scroll_turn.wrapping_add(1);
+            }
+            Nav::Left | Nav::Right => {
+                let cur = FILTERS.iter().position(|(f, _)| *f == self.coding.clip_ui.filter).unwrap_or(0);
+                let next = if nav == Nav::Right {
+                    (cur + 1) % FILTERS.len()
+                } else {
+                    (cur + FILTERS.len() - 1) % FILTERS.len()
+                };
+                self.coding.clip_ui.filter = FILTERS[next].0;
+                self.coding.sync_clip_selection();
+            }
+            Nav::Enter { shift, .. } => {
+                if let Some(id) = active() {
+                    self.set_open(None, fx);
+                    fx.push(Effect::ClipPaste { id, plain: shift });
+                }
+            }
+            Nav::Digit(d) if (1..=9).contains(&d) && self.coding.clip_ui.query.is_empty() => {
+                if let Some(&id) = shown.get((d - 1) as usize) {
+                    self.set_open(None, fx);
+                    fx.push(Effect::ClipPaste { id, plain: false });
+                }
+            }
+            Nav::Pin => {
+                if let Some(id) = active() {
+                    self.clip_pin(now, id, fx);
+                }
+            }
+            Nav::Delete => {
+                if let Some(id) = active() {
+                    self.clip_drop(now, id, fx);
+                }
+            }
+            Nav::Space => {
+                if let Some(id) = active() {
+                    self.clip_preview(id, fx);
+                }
+            }
+            Nav::Digit(_) => {}
+        }
+    }
+
+    fn clip_pin(&mut self, now: Ms, id: u32, fx: &mut Vec<Effect>) {
+        let Some(clip) = self.coding.clips.iter().find(|c| c.id == id) else { return };
+        if matches!(clip.kind, ClipKind::Image(..) | ClipKind::Files(_)) {
+            self.state.pill.show_said(now, "Chỉ ghim được đoạn chữ".into(), FEEDBACK_MS);
+            return;
+        }
+        if !clip.pinned && self.coding.clips.iter().filter(|c| c.pinned).count() >= MAX_PINNED_CLIPS {
+            self.state.pill.show_said(now, format!("Tối đa {MAX_PINNED_CLIPS} mục ghim"), FEEDBACK_MS);
+            return;
+        }
+        fx.push(Effect::ClipPin(id));
+    }
+
+    fn clip_drop(&mut self, now: Ms, id: u32, fx: &mut Vec<Effect>) {
+        let Some(line) = self.coding.clips.iter().find(|c| c.id == id).map(|c| c.line.clone()) else { return };
+        let shown: Vec<u32> = self.coding.shown_clips().iter().map(|c| c.id).collect();
+        let next_sel = shown.iter().position(|&x| x == id).and_then(|pos| {
+            shown.get(pos + 1).or_else(|| pos.checked_sub(1).and_then(|p| shown.get(p))).copied()
+        });
+        self.coding.clips.retain(|x| x.id != id);
+        self.coding.clip_ui.selected = next_sel;
+        if self.coding.clip_ui.preview.as_ref().is_some_and(|p| p.id == id) {
+            self.coding.clip_ui.preview = None;
+        }
+        self.coding.clip_ui.undo = Some(ClipUndo { line, until: now.saturating_add(CLIP_UNDO_MS) });
+        self.coding.sync_clip_selection();
+        fx.push(Effect::ClipDrop(id));
+    }
+
+    fn clip_preview(&mut self, id: u32, fx: &mut Vec<Effect>) {
+        if !self.coding.clips.iter().any(|c| c.id == id) {
+            return;
+        }
+        self.coding.clip_ui.selected = Some(id);
+        self.coding.clip_ui.preview = Some(ClipPreview { id, body: None, result: None, error: None, zoom: 100 });
+        fx.push(Effect::ClipRead(id));
+    }
 }
 
 #[cfg(test)]
@@ -312,7 +631,7 @@ mod tests {
     use super::*;
     use crate::app::Pill;
     use crate::config::Config;
-    use crate::msg::Msg;
+    use crate::msg::{Hot, Msg};
 
     fn app() -> App {
         let mut app = App::new(Config::default(), Saved::default());
@@ -497,5 +816,127 @@ mod tests {
         // Đổi cấu hình thì nguồn được tạo lại, và nguồn mới chưa biết đang mở gì.
         assert!(app.on(10, Msg::Event(Event::Config(Box::new(app.config.clone())))).contains(&look));
         assert!(!app.on(20, Msg::Event(Event::Wake)).contains(&look));
+    }
+
+    fn sample_clips() -> Vec<Clip> {
+        vec![
+            Clip { id: 10, kind: ClipKind::Json, line: r#"{"a":1}"#.into(), thumb: None, at: 100, pinned: true },
+            Clip { id: 11, kind: ClipKind::Link, line: "github.com/pilune".into(), thumb: None, at: 90, pinned: false },
+            Clip { id: 12, kind: ClipKind::Image(800, 600), line: "Ảnh 800 × 600".into(), thumb: None, at: 80, pinned: false },
+            Clip { id: 13, kind: ClipKind::Text, line: "Cảm ơn bạn".into(), thumb: None, at: 70, pinned: false },
+        ]
+    }
+
+    #[test]
+    fn clip_keyboard_nav_quick_paste_pin_delete_undo_and_preview() {
+        let mut app = app();
+        app.on(0, Msg::Event(Event::Clips(sample_clips())));
+        app.on(10, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
+        assert_eq!(app.direct, None, "mở bằng chuột thì bấm vào mục chỉ chép");
+        // Mở ra đứng sẵn ở mục vừa chép, không phải mục ghim nằm trên cùng.
+        assert_eq!(app.coding.clip_ui.selected, Some(11));
+
+        // Mũi tên xuống/lên đi qua danh sách.
+        app.on(20, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Down))));
+        assert_eq!(app.coding.clip_ui.selected, Some(12));
+        app.on(25, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Up))));
+        app.on(30, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Up))));
+        assert_eq!(app.coding.clip_ui.selected, Some(10));
+
+        // Enter dán vào cửa sổ trước đó và đóng bảng; Shift+Enter dán chữ trơn.
+        let fx = app.on(40, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Enter { ctrl: false, shift: false }))));
+        assert!(fx.contains(&Effect::ClipPaste { id: 10, plain: false }));
+        assert!(app.open.is_none());
+
+        // Win+V: Enter dán đúng thứ vừa chép, bấm chuột vào mục cũng dán.
+        app.on(50, Msg::Do(0, Action::Hot(Hot::Clips)));
+        assert_eq!(app.direct, Some(Page::Clips));
+        let fx = app.on(60, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Enter { ctrl: false, shift: true }))));
+        assert!(fx.contains(&Effect::ClipPaste { id: 11, plain: true }));
+        assert!(app.open.is_none() && app.direct.is_none());
+
+        // Phím 1..9 dán nhanh khi ô tìm đang trống, không dán khi đang gõ tìm.
+        app.on(70, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
+        app.on(75, Msg::Do(0, Action::Clip(ClipDo::Query("cam".into()))));
+        let fx = app.on(80, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Digit(1)))));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::ClipPaste { .. })));
+        app.on(85, Msg::Do(0, Action::Clip(ClipDo::ClearQuery)));
+        let fx = app.on(90, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Digit(2)))));
+        assert!(fx.contains(&Effect::ClipPaste { id: 11, plain: false }));
+
+        // Ctrl+P ghim mục chữ, từ chối ảnh.
+        app.on(100, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
+        let fx = app.on(110, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Pin)))); // id 11 (Link)
+        assert!(fx.contains(&Effect::ClipPin(11)));
+        app.on(115, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Down)))); // id 12 (Image)
+        let fx = app.on(120, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Pin))));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::ClipPin(_))));
+
+        // Del xoá và mở hoàn tác 5 giây; bấm Hoàn tác gửi ClipUndo; để quá 5 giây gửi ClipCommitDrop.
+        let fx = app.on(10_000, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Delete))));
+        assert!(fx.contains(&Effect::ClipDrop(12)));
+        assert_eq!(app.coding.clip_ui.undo.as_ref().map(|u| u.until), Some(15_000));
+        assert!(fx.contains(&Effect::Wake(Some(15_000))));
+        let fx = app.on(12_000, Msg::Do(0, Action::Clip(ClipDo::Undo)));
+        assert!(fx.contains(&Effect::ClipUndo));
+        assert!(app.coding.clip_ui.undo.is_none());
+
+        app.on(13_000, Msg::Do(0, Action::ClipDrop(13)));
+        let fx = app.on(18_000, Msg::Event(Event::Wake));
+        assert!(fx.contains(&Effect::ClipCommitDrop));
+        assert!(app.coding.clip_ui.undo.is_none());
+
+        // Xoá hết giữ lại mục đã ghim.
+        app.on(18_100, Msg::Do(0, Action::ClipClear));
+        assert_eq!(app.coding.clips.iter().map(|c| c.id).collect::<Vec<_>>(), [10]);
+    }
+
+    #[test]
+    fn clip_preview_transforms_keep_original_on_error_and_handle_zoom_and_esc() {
+        let mut app = app();
+        app.on(0, Msg::Event(Event::Clips(sample_clips())));
+        app.on(10, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
+        app.on(15, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Up)))); // id 10 (JSON)
+
+        // Dấu cách mở xem trước, gửi ClipRead.
+        let fx = app.on(20, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Space))));
+        assert!(fx.contains(&Effect::ClipRead(10)));
+        assert_eq!(app.coding.clip_ui.preview.as_ref().map(|p| p.id), Some(10));
+
+        // Nhận nội dung JSON -> định dạng ra kết quả trước rồi mới chép.
+        app.on(30, Msg::Event(Event::ClipBody(10, Some(ClipBody::Text { text: r#"{"a":1}"#.into(), cut: false }))));
+        let fx = app.on(40, Msg::Do(0, Action::Clip(ClipDo::Fix(Fix::JsonPretty))));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Copy(_))), "kết quả phải hiện trước, chưa tự chép");
+        let p = app.coding.clip_ui.preview.as_ref().unwrap();
+        assert_eq!(p.result.as_ref().map(|(_, s)| s.as_str()), Some("{\n  \"a\": 1\n}"));
+        let fx = app.on(50, Msg::Do(0, Action::Clip(ClipDo::CopyResult)));
+        assert!(fx.contains(&Effect::Copy("{\n  \"a\": 1\n}".into())));
+
+        // Dữ liệu hỏng báo lỗi rõ và giữ nguyên bản gốc.
+        app.on(60, Msg::Event(Event::ClipBody(10, Some(ClipBody::Text { text: "không phải json".into(), cut: false }))));
+        app.on(70, Msg::Do(0, Action::Clip(ClipDo::Fix(Fix::JsonPretty))));
+        let p = app.coding.clip_ui.preview.as_ref().unwrap();
+        assert!(p.result.is_none() && p.error.as_ref().is_some_and(|e| e.contains("dòng 1")));
+        assert_eq!(p.body, Some(ClipBody::Text { text: "không phải json".into(), cut: false }));
+
+        // Bản gốc cắt ở 200 KB thì không cho biến đổi.
+        app.on(80, Msg::Event(Event::ClipBody(10, Some(ClipBody::Text { text: "dài".into(), cut: true }))));
+        app.on(90, Msg::Do(0, Action::Clip(ClipDo::Fix(Fix::Upper))));
+        assert!(app.coding.clip_ui.preview.as_ref().unwrap().error.as_ref().is_some_and(|e| e.contains("200 KB")));
+
+        // Phóng ảnh: 100 -> 150 -> 200 -> 300 -> 100.
+        app.on(100, Msg::Do(0, Action::Clip(ClipDo::Zoom(1))));
+        assert_eq!(app.coding.clip_ui.preview.as_ref().unwrap().zoom, 150);
+        app.on(110, Msg::Do(0, Action::Clip(ClipDo::Zoom(1))));
+        assert_eq!(app.coding.clip_ui.preview.as_ref().unwrap().zoom, 200);
+        app.on(120, Msg::Do(0, Action::Clip(ClipDo::Zoom(0))));
+        assert_eq!(app.coding.clip_ui.preview.as_ref().unwrap().zoom, 100);
+
+        // Esc đóng xem trước nhưng vẫn ở lại trang Kho tạm.
+        app.on(130, Msg::Do(0, Action::Back));
+        assert!(app.coding.clip_ui.preview.is_none());
+        assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Panel(Page::Clips)));
+        app.on(140, Msg::Do(0, Action::Back));
+        assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Panel(Page::Home)));
     }
 }

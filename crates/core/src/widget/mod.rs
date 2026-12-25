@@ -647,9 +647,11 @@ impl App {
         c.trai.iter().chain(&c.phai).map(|id| intern(id))
     }
 
-    /// Bảng chính đang mở ở trang đầu, nơi có các ô.
+    /// Bảng chính (thật hoặc giả lập trong Cài đặt → Pill) đang ở trước mắt người dùng.
     fn panel_home(&self) -> bool {
-        !self.away && matches!(self.open.as_ref().map(|o| &o.place), Some(Place::Panel(Page::Home)))
+        !self.away
+            && (matches!(self.open.as_ref().map(|o| &o.place), Some(Place::Panel(Page::Home)))
+                || self.pill_preview_open())
     }
 
     /// Ô này của bảng chính đang ở trước mắt người dùng.
@@ -695,10 +697,8 @@ impl App {
         on.dedup();
         let open = match self.open.as_ref().map(|o| &o.place) {
             Some(Place::Card(Card::Widget(id))) if !self.away => Some(*id),
-            // Mở bảng chính khi đã chọn nơi xem thời tiết: bật nguồn để đọc nếu số đã cũ, đóng bảng thì thôi.
-            Some(Place::Panel(Page::Home))
-                if self.tile_visible("thoi_tiet") && !self.config.thoi_tiet.noi.trim().is_empty() =>
-            {
+            // Mở bảng chính (thật hay giả lập) khi đã chọn nơi xem thời tiết: bật nguồn để đọc nếu số đã cũ.
+            _ if self.tile_visible("thoi_tiet") && !self.config.thoi_tiet.noi.trim().is_empty() => {
                 Some(intern("thoi_tiet"))
             }
             _ => None,

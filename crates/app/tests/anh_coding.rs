@@ -131,34 +131,8 @@ fn mockup_bang3_pages_match() {
     check_panel(&ink, &app, Page::Sites, "bang3-may", PANEL_TOL);
     check_panel(&ink, &app, Page::Code, "bang3-code", PANEL_TOL);
     check_panel(&ink, &app, Page::Hooks, "bang3-gan", PANEL_TOL);
-
-    // Kiểm tra vị trí từng dòng, nút xoá và cỡ trang bang3-kho theo bang3-kho.json.
-    let (kho_node, kho_laid, kho_bmp) = render_panel(&ink, &app, Page::Clips);
-    assert_eq!((kho_bmp.w, kho_bmp.h), (438, 399), "bang3-kho phải đúng cỡ 438x399");
-    let mut row_ys = Vec::new();
-    let mut del_xs = Vec::new();
-    walk_laid(&kho_node, &kho_laid, &mut |n, l| {
-        if (1..=6).any(|id| n.key == Some(Key::at("clip", id))) {
-            assert!((l.rect.x - 18.0).abs() < 0.05 && (l.rect.w - 402.0).abs() < 0.05);
-            assert!((l.rect.h - 48.0).abs() < 0.05);
-            row_ys.push(l.rect.y);
-        }
-        if n.on.iter().any(|(_, a)| matches!(a, Action::ClipDrop(_))) {
-            assert!((l.rect.w - 28.0).abs() < 0.05 && (l.rect.h - 28.0).abs() < 0.05);
-            del_xs.push(l.rect.x);
-        }
-    });
-    assert_eq!(row_ys, vec![64.0, 112.0, 160.0, 208.0, 256.0, 304.0]);
-    assert_eq!(del_xs, vec![384.0; 6]);
-    // shortcut: giống bang-viec, ảnh mẫu bang3-kho.png cố định hover `.re` trên dòng 1 và ẩn nút xoá `×`
-    // ở các dòng còn lại; `crates/ui::Node` chưa hỗ trợ ẩn/hiện con theo hover nên cả 6 dòng đều hiện `×`,
-    // đẩy nhãn thời gian sang trái 32 px và làm tăng sai khác với ảnh mẫu tĩnh.
-    let kho_diff = compare_with("bang3-kho", &kho_bmp, Diff { mean: 8.5, edge: 16.0 })
-        .unwrap_or_else(|e| panic!("ảnh bang3-kho lệch mockup: {e}"));
-    eprintln!(
-        "CODING {:12}: mean={:.2}, edge={:.2}, size={}x{}",
-        "bang3-kho", kho_diff.mean, kho_diff.edge, kho_bmp.w, kho_bmp.h
-    );
+    // `Page::Clips` đã thêm ô tìm, thanh lọc, ghim và xem trước ở Đợt 6 việc 12,
+    // kiểm tra bố cục và ảnh riêng ở `crates/app/tests/anh_kho.rs`.
 }
 
 #[test]
@@ -454,6 +428,7 @@ fn extreme_data_does_not_overflow_at_1366x706() {
             line: format!("Mục {i}: {long}"),
             thumb: None,
             at: sample::NOW - i64::from(i) * 60,
+            pinned: i <= 2,
         })
         .collect();
     app.saved.code.push(CodeDay {

@@ -27,14 +27,14 @@ const tcell=t=>`<span class="tc" role="button" tabindex="0" data-tr="${t.id}" ar
 const pins=()=>TRAY.filter(t=>t.pin).map(tcell).join('');
 const T={tray:'Khay hệ thống',pc:'Máy tính',ai:'Hạn mức AI',quick:'Control Center',walls:'Hình nền',weather:'Thời tiết',github:'GitHub',repo:'Git',agents:'Agent',ports:'Cổng dev'};
 
-const lim=(cls,name,tag,a,b,ra,rb,warn,day)=>`<div class="who"><span class="lg ${cls}">${cls=='claude'?logo('claude',1):logo(cls)}</span>${name}<span class="tag">${tag}</span></div>
-<div class="lim">${ring(a,b,76)}<dl><div><i class="dot" style="color:var(--ac)"></i>Tuần ${a}%<dd>${ra}</dd></div><div><i class="dot" style="color:var(--acl)"></i>5 giờ ${b}%<dd class="${warn?'warn':''}">${rb}</dd></div><div class="g"><i class="dot" style="color:rgba(255,255,255,.22)"></i>Còn ${100-a}%<dd>${day}</dd></div></dl></div>`;
+const lim=(cls,name,tag,a,b,ra,rb,warn,day,rhy,rw)=>`<div class="who"><span class="lg ${cls}">${cls=='claude'?logo('claude',1):logo(cls)}</span>${name}<span class="tag">${tag}</span></div>
+<div class="lim">${ring(a,b,76)}<dl><div><i class="dot" style="color:var(--ac)"></i>Tuần ${a}%<dd>${ra}</dd></div><div><i class="dot" style="color:var(--acl)"></i>5 giờ ${b}%<dd class="${warn?'warn':''}">${rb}</dd></div><div class="g"><i class="dot" style="color:rgba(255,255,255,.22)"></i>Còn ${100-a}%<dd>${day}</dd></div></dl></div><p class="rhy el ${rw?'warn':'g'}">${rhy}</p>`;
 const li=(ic,t,s,r)=>`<div class="li">${ic}<div><b class="el" style="display:block">${t}</b><p class="el">${s}</p></div>${r?`<span class="r">${r}</span>`:''}</div>`;
 const heat=()=>HM.map(v=>`<i style="--h:${v/16*100}"></i>`).join('');
 const CARD={
   tray:()=>`<div class="trg">${TRAY.filter(t=>!t.pin).map(tcell).join('')}</div><p class="ft">Kéo lên thanh để luôn hiện</p>`,
-  ai:()=>`<h3>Hạn mức AI</h3>${lim('claude','Claude','Max',23,62,'làm mới 09:00 thứ 2','hết trong 1 giờ 10 phút',1,'đủ dùng tới thứ 2')}${lim('codex','Codex','Plus',8,31,'làm mới 21:40 thứ 4','làm mới sau 3 giờ 5 phút',0,'đủ dùng tới thứ 4')}
-    <div class="who"><span class="lg">${logo('antigravity')}</span>Antigravity<span class="tag">Pro</span><span class="r g" style="font-size:14px;font-weight:500">Tuần 41%</span></div><p class="ft">Claude Code và Codex báo lúc 14:02</p>`,
+  ai:()=>`<h3>Hạn mức AI</h3>${lim('claude','Claude','Max',23,62,'làm mới 09:00 thứ 2','làm mới sau 1 giờ 10 phút',0,'đủ dùng tới thứ 2','còn khoảng 20% mỗi ngày tới lúc đó',0)}${lim('codex','Codex','Plus',8,31,'làm mới 21:40 thứ 4','làm mới sau 3 giờ 5 phút',0,'đủ dùng tới thứ 4','còn khoảng 15% mỗi ngày tới lúc đó',0)}
+    <div class="who"><span class="lg">${logo('antigravity')}</span>Antigravity<span class="tag">Pro</span><span class="r g" style="font-size:14px;font-weight:500">Tuần 41%</span></div><p class="rhy one el warn">hết sau 3 ngày 10 giờ nếu giữ nhịp này</p><p class="ft">Claude Code, Codex và Antigravity báo lúc 14:02</p>`,
   github:()=>`<h3>GitHub</h3><div class="st"><div><b>1</b><span>chờ xem</span></div><div><b>2</b><span>PR mở</span></div><div><b>13</b><span>hôm nay</span></div></div><div class="heat">${heat()}</div>
     <h4>Chờ bạn xem</h4>${li('','Bo góc các ô trong bảng chính','du-an-web #41','12 phút')}<h4>PR của bạn</h4>${li('<i class="dot ok"></i>','Đọc hạn mức khi mở thẻ','pilune #12, CI đã qua','35 phút')}${li('<i class="dot bad"></i>','Đăng nhập bằng mã một lần','api-server #88, 2 test lỗi','1 giờ')}<div class="act auto"><button>Mở GitHub</button></div>`,
   agents:()=>`<h3>Agent trong T3 Code</h3><div class="li" style="padding-top:0"><span class="lg xl">${logo('codex')}</span><div><b class="el" style="display:block;font-size:16px">Thêm trang đăng nhập</b><p>du-an-web, chờ bạn duyệt một lệnh</p></div></div>
@@ -81,21 +81,25 @@ const CC={
 };
 
 /* ---- Máy tính: CPU, GPU, RAM ---- */
-const wave=(seed,base,amp,n)=>{let s=seed,v=base;return Array.from({length:n},()=>{s=(s*1103515245+12345)%2147483648;v=Math.max(1,Math.min(96,v+(s/2147483648-.5)*amp+(base-v)*.18));return v})};
-const H={cpu:[...wave(11,16,16,53),38,46,41,29,22,19,18],gpu:[...wave(5,5,5,58),8,7],ram:[...wave(3,60,2.4,58),61.6,62]};
-const line=(a,w,h,top=100)=>a.map((v,i)=>`${i?'L':'M'}${(i*w/(a.length-1)).toFixed(1)} ${(h-1.5-v/top*(h-3)).toFixed(1)}`).join('');
-const mini=(a,top)=>`<svg viewBox="0 0 86 20" width="100%" height="20" preserveAspectRatio="none"><path d="${line(a.slice(-30),86,20,top)}" fill="none" stroke="var(--ac)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
+const H={
+  cpu:[14,17,13,20,24,19,15,12,16,22,27,21,18,14,11,15,19,23,20,17,13,16,21,38,46,41,29,22,19,18],
+  gpu:[5,6,4,5,7,6,5,4,5,6,5,7,6,5,4,5,6,5,4,5,6,7,5,6,5,4,5,6,8,7],
+  ram:[60,60,60,61,61,60,60,61,61,61,60,60,61,61,61,62,61,61,60,61,61,61,62,61,61,61,62,62,62,62],
+};
+const line=(a,w,h,top=100)=>a.map((v,i)=>`${i?'L':'M'}${(i*w/(a.length-1)).toFixed(1)} ${(h-1.5-Math.min(1,v/top)*(h-3)).toFixed(1)}`).join('');
+const mini=(a,top)=>`<svg viewBox="0 0 67 20" width="100%" height="20" preserveAspectRatio="none"><path d="${line(a,67,20,top)}" fill="none" stroke="var(--ac)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
 const plot=(a,l)=>`<div class="plot" role="img" aria-label="${l}"><svg viewBox="0 0 350 76" width="100%" height="76" preserveAspectRatio="none"><path d="M0 19H350M0 38H350M0 57H350" stroke="rgba(255,255,255,.07)" vector-effect="non-scaling-stroke"/><path d="${line(a,350,76)}L350 76L0 76Z" fill="color-mix(in srgb,var(--ac) 20%,transparent)"/><path d="${line(a,350,76)}" fill="none" stroke="var(--ac)" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg></div><div class="ax"><span>60 giây trước</span><span>bây giờ</span></div>`;
-const ram={p:62,use:9.4,cache:3.9,free:1.9,note:'Lần dọn lúc 13:20 lấy lại 1,2 GB, sau 60 giây còn 0,7 GB'},vi=v=>String(v.toFixed(1)).replace('.',',');
-const tabs=on=>`<h3>Máy tính</h3><div class="tb">${[['cpu','CPU','18%','49°',40],['gpu','GPU','7%','47°',24],['ram','RAM',`<i data-r="p">${ram.p}</i>%`,`<i data-r="use">${vi(ram.use)}</i> GB`,100]].map(a=>`<button data-go="${a[0]}" aria-pressed="${on==a[0]}"><span>${a[1]}<em>${a[3]}</em></span><b>${a[2]}</b>${mini(H[a[0]],a[4])}</button>`).join('')}</div>`;
+const ram={p:61,use:9.4,cache:3.9,free:1.9,note:'Lần dọn lúc 13:20 lấy lại 1,2 GB, sau 60 giây còn 0,7 GB'},vi=v=>String(v.toFixed(1)).replace('.',',');
+const peak=a=>Math.max(...a,14)*1.1;
+const tabs=on=>`<h3>Máy tính</h3><div class="tb">${[['cpu','CPU','18%',on=='cpu'?'49°':'',peak(H.cpu)],['gpu','GPU','7%',on=='gpu'?'47°':'',peak(H.gpu)],['ram','RAM',`<i data-r="p">${ram.p}</i>%`,`<i data-r="use">${vi(ram.use)}</i> GB`,100]].map(a=>`<button data-go="${a[0]}" aria-pressed="${on==a[0]}"><span>${a[1]}<em>${a[3]}</em></span><b>${a[2]}</b>${mini(H[a[0]],a[4])}</button>`).join('')}<button type="button" aria-pressed="false"><span class="pr-t">Tiến trình</span><i class="m f-apps-list pr-i"></i><span class="pr-s">Xem</span></button></div>`;
 const pr=(l,u)=>l.map(a=>`<div class="row">${logo(a[0])}<span class="el">${a[1]}</span><b class="r">${a[2]}${u}</b><span class="track"><i style="width:${a[3]}%"></i></span></div>`).join('');
 const gpu=(n,s,v,t,mem,mp)=>`<div class="md gp"><div class="hd"><b style="color:#fff;font-size:14px">${n}</b><span class="r">${t}</span></div><p>${s}</p><div class="gl"><span>Xử lý</span><span class="track"><i style="width:${v}%"></i></span><b>${v}%</b></div><div class="gl"><span>Bộ nhớ</span><span class="track"><i style="width:${mp}%"></i></span><b>${mem}</b></div></div>`;
 const zone=[['Bộ nhớ của app chạy nền','Đẩy phần ít dùng ra ngoài','3,1 GB',1],['Bộ đệm file của Windows','Nạp lại khi cần','640 MB',1],['File đang chờ ghi','Ghi xuống ổ đĩa ngay','',1],['Danh sách chờ, phần ít dùng','Windows cũng sẽ tự bỏ','1,7 GB',1],['Bộ đệm registry','','',1],['Gộp các trang trùng nhau','','',1],['Toàn bộ danh sách chờ','Có thể khựng khi mở lại app','7,6 GB',0,1],['Danh sách đã sửa','Có thể khựng vì phải ghi đĩa','110 MB',0,1]];
 const PC={
   cpu:()=>`${plot(H.cpu,'CPU trong 60 giây qua, hiện 18%, cao nhất 46%')}<h4>16 luồng, 2,5 GHz</h4><div class="cr">${[34,12,28,9,22,6,18,41,15,8,26,11,7,19,5,13].map(v=>`<i style="--c:${v}%"></i>`).join('')}</div><h4>Dùng nhiều nhất</h4>${pr([['rust','cargo build',9.2,100],['app-t3','T3 Code',3.1,34],['app-edge','Microsoft Edge',1.8,20],['app-vscode','Visual Studio Code',1.2,13]].map(a=>[a[0],a[1],String(a[2]).replace('.',','),a[3]]),'%').replace('class="c i-rust"','class="m i-rust"')}`,
-  gpu:()=>`<div style="display:grid;gap:10px;margin-top:10px">${gpu('GeForce RTX 3060','Màn chính, 180 Hz',7,'47°','1,9 / 6 GB',32)}${gpu('Radeon 680M','Màn phụ, 60 Hz',2,'46°','0,5 / 0,5 GB',92)}</div><h4>Dùng nhiều nhất</h4>${pr([['app-edge','Microsoft Edge','4',100],['app-t3','T3 Code','2',50],['app-discord','Discord','1',25]],'%')}`,
-  ram:()=>`<div class="seg"><i data-w="use" style="width:${ram.p}%;background:var(--ac)"></i><i data-w="cache" style="width:${ram.cache/15.2*100}%;background:color-mix(in srgb,var(--ac) 40%,#000)"></i><i style="flex:1;background:rgba(255,255,255,.16)"></i></div>
-    <div class="key"><span><i style="background:var(--ac)"></i>Đang dùng <b data-r="use">${vi(ram.use)}</b></span><span><i style="background:color-mix(in srgb,var(--ac) 40%,#000)"></i>Để sẵn <b data-r="cache">${vi(ram.cache)}</b></span><span><i style="background:rgba(255,255,255,.22)"></i>Trống <b><i data-r="free">${vi(ram.free)}</i> GB</b></span></div>
+  gpu:()=>`<div style="display:grid;gap:10px;margin-top:10px">${gpu('GeForce RTX 3060','Màn chính, 180 Hz',7,'47°','1,9 / 6 GB',31.67)}${gpu('Radeon 680M','Màn phụ, 60 Hz',2,'46°','0,5 / 0,5 GB',92)}</div><h4>Dùng nhiều nhất</h4>${pr([['app-edge','Microsoft Edge','4',100],['app-t3','T3 Code','2',50],['app-discord','Discord','1',25]],'%')}`,
+  ram:()=>`<div class="seg"><i data-w="use" style="flex:${ram.use} 1 0;background:var(--ac)"></i><i data-w="cache" style="flex:${ram.cache} 1 0;background:color-mix(in srgb,var(--ac) 40%,#000)"></i><i data-w="free" style="flex:${ram.free} 1 0;background:rgba(255,255,255,.2)"></i></div>
+    <div class="key"><span><i style="background:var(--ac)"></i>Đang dùng <b data-r="use">${vi(ram.use)}</b></span><span><i style="background:color-mix(in srgb,var(--ac) 40%,#000)"></i>Để sẵn <b data-r="cache">${vi(ram.cache)}</b></span><span><i style="background:rgba(255,255,255,.2)"></i>Trống <b><i data-r="free">${vi(ram.free)}</i> GB</b></span></div>
     <h4>Dùng nhiều nhất</h4>${pr([['app-edge','Microsoft Edge','1,9 GB',100],['app-vscode','Visual Studio Code','1,4 GB',74],['app-t3','T3 Code','860 MB',44],['app-discord','Discord','410 MB',21]],'')}
     <div class="cl"><button class="go1" data-clean><span class="lbc">${f('broom')}Dọn RAM</span></button><button data-go="clean">Chọn vùng dọn${f('chevron-right')}</button></div><p class="ft"><span data-note>${ram.note}</span></p>`,
   clean:()=>`${back('ram','Dọn RAM')}${zone.map(z=>`<button class="zn" data-tg aria-pressed="${!!z[3]}"><i class="ck">${f('checkmark')}</i><span><b>${z[0]}</b>${z[1]?`<p class="${z[4]?'warn':''}">${z[1]}</p>`:''}</span><span class="r g">${z[2]}</span></button>`).join('')}
@@ -112,7 +116,7 @@ const nav=(c,to)=>{const n=c.dataset.c,from=c.dataset.v;if(from==to)return;
   else swap(c.parentNode,'.card',card(n,to),to=='main'||from=='clean'?'b':'f')};
 const clean=c=>{const b=c.querySelector('[data-clean]'),l=b.querySelector('.lbc');if(b.disabled)return;b.disabled=true;b.classList.add('busy');roll(l,`${f('broom')}Đang dọn`);
   later(()=>{b.classList.remove('busy');Object.assign(ram,{p:54,use:8.2,cache:5,free:2,note:'Vừa lấy lại 1,2 GB. Đo lại sau 60 giây'});
-    for(const e of document.querySelectorAll('[data-r]'))count(e,ram[e.dataset.r],e.dataset.r=='p'?0:1);document.querySelectorAll('.seg [data-w=use],.pt .meter i').forEach(e=>e.style.width=ram.p+'%');document.querySelectorAll('.seg [data-w=cache]').forEach(e=>e.style.width=ram.cache/15.2*100+'%');
+    for(const e of document.querySelectorAll('[data-r]'))count(e,ram[e.dataset.r],e.dataset.r=='p'?0:1);document.querySelectorAll('.seg [data-w]').forEach(e=>e.style.flex=`${ram[e.dataset.w]} 1 0`);document.querySelectorAll('.pt .meter i').forEach(e=>e.style.width=ram.p+'%');
     document.querySelectorAll('[data-note]').forEach(e=>roll(e,ram.note));roll(l,`${f('checkmark')}Đã dọn xong`);later(()=>{roll(l,`${f('broom')}Dọn RAM`,-1);b.disabled=false},1800)},1100)};
 
 /* ---- viên thuốc ---- */

@@ -23,8 +23,12 @@ pub enum Cmd {
     Toggle,
 }
 pub fn shortcut(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
-    if !ctrl || alt {
-        return None;
+    // `Shift+Insert` cũng là cách vài bộ gõ tiếng Việt gửi chữ có dấu.
+    match (vk, ctrl, shift) {
+        (45, false, true) if !alt => return Some(Cmd::Paste),
+        (45, true, false) if !alt => return Some(Cmd::Copy),
+        _ if !ctrl || alt => return None,
+        _ => {}
     }
     Some(match (vk, shift) {
         (84, true) => Cmd::New,
@@ -233,5 +237,7 @@ mod tests {
         assert_eq!(shortcut(84, true, false, false), None);
         assert_eq!(shortcut(13, false, true, false), None);
         assert_eq!(shortcut(9, true, false, false), Some(Cmd::Next));
+        assert_eq!(shortcut(45, false, true, false), Some(Cmd::Paste));
+        assert_eq!(shortcut(45, false, false, false), None);
     }
 }

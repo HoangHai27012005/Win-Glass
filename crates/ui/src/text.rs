@@ -24,7 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::core::{Interface, PCWSTR, w};
 
-use crate::node::TextStyle;
+use crate::node::{Font, TextStyle};
 
 static HANKEN_LATIN_TTF: &[u8] = include_bytes!("../assets/hanken-grotesk-latin.ttf");
 static HANKEN_VIET_TTF: &[u8] = include_bytes!("../assets/hanken-grotesk-vietnamese.ttf");
@@ -48,6 +48,7 @@ struct FormatKey {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct StyleKey {
+    font: Font,
     size_bits: u32,
     weight: u32,
     spacing_bits: u32,
@@ -58,6 +59,7 @@ struct StyleKey {
 impl StyleKey {
     fn from_style(style: TextStyle) -> Self {
         Self {
+            font: style.font,
             size_bits: style.size.to_bits(),
             weight: style.weight,
             spacing_bits: style.spacing.to_bits(),
@@ -384,6 +386,11 @@ fn engine() -> windows::core::Result<&'static TextEngine> {
     Ok(ENGINE.get().expect("TextEngine vừa được khởi tạo"))
 }
 
+/// Ghép dấu rời vào chữ.
+pub(crate) fn joined(s: &str) -> String {
+    String::from_utf16_lossy(&to_nfc_utf16(s, false))
+}
+
 fn to_nfc_utf16(s: &str, single_line: bool) -> Vec<u16> {
     let src: Vec<u16> = if single_line && s.contains(['\n', '\r']) {
         s.chars()
@@ -479,7 +486,7 @@ fn make_layout(
     utf16: &[u16],
     format3: &IDWriteTextFormat3,
     axes: &[DWRITE_FONT_AXIS_VALUE; 1],
-    spacing: f32,
+    style: TextStyle,
     dw_max_w: f32,
 ) -> windows::core::Result<IDWriteTextLayout> {
     // SAFETY: Tạo IDWriteTextLayout hợp lệ từ format3 đã cấu hình và áp trục weight/tnum/letter-spacing.
@@ -492,6 +499,27 @@ fn make_layout(
             length: utf16.len() as u32,
         };
         if range.length > 0 {
+            let spacing = style.spacing;
+            match style.font {
+                Font::Math | Font::Code => {
+                    let fonts = eng
+                        .factory
+                        .GetSystemFontCollection(false, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC)?;
+                    layout.SetFontCollection(&fonts, range)?;
+                    layout.SetFontFamilyName(
+                        if style.font == Font::Math {
+                            w!("Cambria Math")
+                        } else {
+                            w!("Consolas")
+                        },
+                        range,
+                    )?;
+                }
+                Font::Italic => {
+                    layout.SetFontStyle(windows::Win32::Graphics::DirectWrite::DWRITE_FONT_STYLE_ITALIC, range)?
+                }
+                Font::Normal => {}
+            }
             layout.SetTypography(&eng.tabular_typography, range)?;
             if let Ok(layout4) = layout.cast::<IDWriteTextLayout4>() {
                 let _ = layout4.SetFontAxisValues(axes, range);
@@ -642,11 +670,15 @@ pub(crate) fn measure(s: &str, style: TextStyle, max_w: f32) -> windows::core::R
 
 /// Toạ độ ngang (DIP) của con trỏ tại vị trí ký tự `char_idx` (tính theo `char`).
 pub(crate) fn caret_x(s: &str, style: TextStyle, max_w: f32, char_idx: usize) -> f32 {
+    caret_xy(s, style, max_w, char_idx).0
+}
+
+pub(crate) fn caret_xy(s: &str, style: TextStyle, max_w: f32, char_idx: usize) -> (f32, f32) {
     if s.is_empty() || char_idx == 0 {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let Ok(shaped) = shape(s, style, max_w) else {
-        return 0.0;
+        return (0.0, 0.0);
     };
     let prefix: String = s.chars().take(char_idx).collect();
     let utf16_pos = to_nfc_utf16(&prefix, style.lines == 1).len() as u32;
@@ -660,7 +692,7 @@ pub(crate) fn caret_x(s: &str, style: TextStyle, max_w: f32, char_idx: usize) ->
             .HitTestTextPosition(utf16_pos, false, &mut px, &mut py, &mut hm)
             .is_ok()
     };
-    if ok { px } else { shaped.width }
+    if ok { (px, py) } else { (shaped.width, 0.0) }
 }
 
 /// Đo từng ký tự của một dòng chữ: trả về `(x, width)` cho từng `char` trong `s`.
@@ -736,7 +768,7 @@ fn shape_uncached(
     let single_line = style.lines == 1;
     let utf16 = to_nfc_utf16(s, single_line);
     let (format3, axes, line_h) = cached_format(eng, style, !single_line, single_line)?;
-    let mut layout = make_layout(eng, &utf16, &format3, &axes, style.spacing, dw_max_w)?;
+    let mut layout = make_layout(eng, &utf16, &format3, &axes, style, dw_max_w)?;
 
     if utf16.is_empty() {
         return Ok(ShapedText {
@@ -789,7 +821,7 @@ fn shape_uncached(
             let mut cand = Vec::with_capacity(trimmed_end + 1);
             cand.extend_from_slice(&utf16[..trimmed_end]);
             cand.push(0x2026); // '…'
-            let test = make_layout(eng, &cand, &format3, &axes, style.spacing, dw_max_w)?;
+            let test = make_layout(eng, &cand, &format3, &axes, style, dw_max_w)?;
             let tm = metrics(&test);
             if tm.lineCount <= style.lines && tm.width <= dw_max_w + 0.5 {
                 best = trimmed_end;
@@ -804,7 +836,7 @@ fn shape_uncached(
         let mut final_buf = Vec::with_capacity(best + 1);
         final_buf.extend_from_slice(&utf16[..best]);
         final_buf.push(0x2026);
-        layout = make_layout(eng, &final_buf, &format3, &axes, style.spacing, dw_max_w)?;
+        layout = make_layout(eng, &final_buf, &format3, &axes, style, dw_max_w)?;
         m = metrics(&layout);
     }
 

@@ -187,8 +187,66 @@ pub struct AppSorting {
     pub id: String,
     pub monitor: MonitorId,
     pub away: bool,
+    /// Đang giữ chuột ở giữa mục này, chờ đủ 400 ms để bật vòng sáng gộp nhóm.
+    pub pending_merge: Option<(String, Ms)>,
+    /// Đã giữ đủ 400 ms trên mục này: vẽ vòng sáng, thả tay sẽ gộp thành nhóm.
+    pub merge_target: Option<String>,
     before: Vec<String>,
     before_visible: Vec<String>,
+}
+
+/// App đang được kéo trong hàng của một nhóm (đổi chỗ hoặc kéo ra khỏi hàng để bỏ khỏi nhóm).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSorting {
+    pub group: usize,
+    pub id: String,
+    pub monitor: MonitorId,
+    pub away: bool,
+    before: Vec<String>,
+}
+
+/// Một ô trên hàng ứng dụng của thanh: app lẻ hoặc nhóm app.
+#[derive(Clone, Debug)]
+pub enum BarItem<'a> {
+    App(&'a AppEntry),
+    Group { index: usize, name: &'a str, apps: Vec<&'a AppEntry> },
+}
+
+impl<'a> BarItem<'a> {
+    pub fn slot_key(&self) -> String {
+        match self {
+            BarItem::App(a) => a.id.clone(),
+            BarItem::Group { index, .. } => crate::config::group_key(*index),
+        }
+    }
+
+    pub fn is_pinned(&self, pins: &[String]) -> bool {
+        match self {
+            BarItem::App(a) => pins.iter().any(|p| p == &a.id),
+            BarItem::Group { .. } => true,
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        match self {
+            BarItem::App(a) => !a.windows.is_empty(),
+            BarItem::Group { apps, .. } => apps.iter().any(|a| !a.windows.is_empty()),
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        match self {
+            BarItem::App(a) => a.windows.iter().any(|w| w.active),
+            BarItem::Group { apps, .. } => apps.iter().any(|a| a.windows.iter().any(|w| w.active)),
+        }
+    }
+
+    pub fn attention(&self) -> bool {
+        match self {
+            BarItem::App(a) => a.windows.iter().any(|w| w.attention),
+            BarItem::Group { apps, .. } => apps.iter().any(|a| a.windows.iter().any(|w| w.attention)),
+        }
+    }
 }
 
 pub struct App {
@@ -243,6 +301,8 @@ pub struct App {
     /// Biểu tượng khay đang chờ bấm lần hai trong 3 giây để tắt hẳn.
     pub tray_kill_confirm: Option<TrayId>,
     pub media: Option<Media>,
+    pub contexts: Contexts,
+    pub trees: Trees,
     /// Đã lọc và xếp theo mục 4.3. `None` là không có nguồn.
     pub agents: Option<Vec<Agent>>,
     pub quotas: Vec<Quota>,
@@ -256,6 +316,7 @@ pub struct App {
     pub procs: crate::procs::ProcsState,
     pub cleaning: CleanState,
 
+    pub chat: crate::ask::Chat,
     pub start: Start,
     /// Đang giữ Alt để chọn cửa sổ.
     pub switch: Option<Switch>,
@@ -281,6 +342,14 @@ pub struct App {
     pub sorting: Option<crate::settings::Sorting>,
     /// Icon app đang được kéo đổi chỗ trên thanh.
     pub app_sorting: Option<AppSorting>,
+    /// App đang được kéo trong hàng của một nhóm.
+    pub group_sorting: Option<GroupSorting>,
+    /// App đang hiện hình xem trước cửa sổ ngay dưới hàng của nhóm đang bung.
+    pub group_preview: Option<String>,
+    /// Đang đổi tên nhóm trong menu chuột phải: `(chỉ mục, tên đang gõ, lượt)`.
+    pub group_rename: Option<(usize, String, u32)>,
+    /// Trang mở thẳng bằng phím tắt (`Win+V`, `Win+N`): Esc đóng luôn thay vì về bảng chính, và bấm vào mục kho tạm thì dán.
+    pub direct: Option<Page>,
     /// Ô của bảng chính đang được kéo đổi chỗ.
     pub tile_sorting: Option<crate::tiles::TileSorting>,
     /// Chuột đang ở trên thanh tua, nên hiện núm kéo.
@@ -299,8 +368,6 @@ pub struct App {
     pub app_kill_confirm: Option<String>,
     /// Vừa có lệnh mở cửa sổ Cài đặt: đưa nó lên trước dù nó đang nằm dưới app khác. `app` xoá khi đã làm.
     pub settings_up: bool,
-    /// Cửa sổ Cài đặt đang ở trước lúc phím Win được bấm. `shell` cập nhật trước khi chuyển `Hot::Win`.
-    pub settings_front: bool,
     pub(crate) state: State,
 }
 
@@ -399,6 +466,8 @@ impl App {
             tray_over: None,
             tray_kill_confirm: None,
             media: None,
+            contexts: Contexts::new(),
+            trees: Trees::default(),
             agents: None,
             terminal_shells: None,
             terminal_alert: None,
@@ -411,6 +480,7 @@ impl App {
             detail: None,
             procs: crate::procs::ProcsState::default(),
             cleaning: CleanState::Idle,
+            chat: Default::default(),
             start: Start::default(),
             switch: None,
             control: Control::default(),
@@ -426,6 +496,10 @@ impl App {
             settings: None,
             sorting: None,
             app_sorting: None,
+            group_sorting: None,
+            group_preview: None,
+            group_rename: None,
+            direct: None,
             tile_sorting: None,
             seek_near: false,
             tucked: false,
@@ -435,7 +509,6 @@ impl App {
             menu_no_kill: false,
             app_kill_confirm: None,
             settings_up: false,
-            settings_front: false,
             state: State {
                 pill: PillBox::default(),
                 last_wake: None,
@@ -471,6 +544,7 @@ impl App {
                 download_since: None,
             },
         };
+        app.config.ung_dung.sanitize_groups();
         app.rebuild_apps();
         app.start_pins();
         app
@@ -534,7 +608,14 @@ impl App {
                 }
             }
             Msg::Event(Event::Config(cfg)) => {
+                if self.config.tro_chuyen != cfg.tro_chuyen {
+                    self.chat.reset(&mut fx);
+                    if !cfg.tro_chuyen.bat && matches!(self.open, Some(Open { place: Place::Chat, .. })) {
+                        self.set_open(None, &mut fx);
+                    }
+                }
                 self.on_config(now, *cfg);
+                self.sync_open_group(&mut fx);
                 self.advance_timers(now, &mut fx);
             }
             Msg::Event(Event::Monitors(list)) => {
@@ -552,6 +633,7 @@ impl App {
         }
 
         self.coding_after(now, &mut fx);
+        self.watch_trees(&mut fx);
         self.widgets_after(&mut fx);
         self.sync_lyrics(&mut fx);
         self.sync_pill(now);
@@ -644,11 +726,12 @@ impl App {
             return;
         }
         let apart = self.config.pill_apart();
-        let of_bar = |o: &&Open| !apart || !matches!(o.place, Place::Panel(_) | Place::Menu(Menu::Pill));
+        let of_bar = |o: &&Open| !apart || !matches!(o.place, Place::Chat | Place::Panel(_) | Place::Menu(Menu::Pill));
         let near = self.state.bar_near.or(self.state.pill_hovered.filter(|_| !apart));
         let held = (self.open.as_ref().filter(of_bar).map(|o| o.monitor))
             .or(self.sorting.as_ref().and_then(|s| s.bar))
             .or(self.app_sorting.as_ref().map(|s| s.monitor))
+            .or(self.group_sorting.as_ref().map(|s| s.monitor))
             .or(near.filter(|&mon| self.bar_up == Some(mon)));
         let State { bar_show, bar_hide, .. } = &mut self.state;
         if near.is_none() {
@@ -686,7 +769,13 @@ impl App {
         let used = matches!(self.pill, Pill::Volume(_) | Pill::Said(_) | Pill::DropFile)
             || self.pill.is_news()
             || self.state.pill_hovered.is_some()
-            || matches!(self.open, Some(Open { place: Place::Panel(_) | Place::Menu(Menu::Pill), .. }))
+            || matches!(
+                self.open,
+                Some(Open {
+                    place: Place::Chat | Place::Panel(_) | Place::Menu(Menu::Pill),
+                    ..
+                })
+            )
             || (pill.giu_nhac && self.media.as_ref().is_some_and(|m| m.playing));
         // Đổi dáng cũng hiện ra, để người dùng thấy dáng vừa chọn.
         let topic = Some((self.pill.topic(), self.waiting, pill.dang));
@@ -777,7 +866,7 @@ impl App {
         self.dock_tick(now, fx);
         self.start_tick(now, fx);
         self.control_tick(now, fx);
-        self.coding_tick(now);
+        self.coding_tick(now, fx);
         self.widgets_tick(now, fx);
         self.procs.tick(now);
 
@@ -806,6 +895,11 @@ impl App {
         }
         if self.app_kill_confirm.is_some() && now >= self.state.app_kill_until {
             self.app_kill_confirm = None;
+        }
+        if let Some(s) = &mut self.app_sorting
+            && let Some((target, _)) = s.pending_merge.take_if(|(_, at)| now >= *at)
+        {
+            s.merge_target = Some(target);
         }
         if let Some(at) = self.state.app_menu_poll
             && now >= at
@@ -843,6 +937,14 @@ impl App {
                 self.request_quota(now, Why::Idle, fx);
             }
         }
+    }
+
+    /// Pill giả lập trong cửa sổ Cài đặt → Pill ("Sắp xếp ô") đang hiển thị trực tiếp.
+    pub(crate) fn pill_preview_open(&self) -> bool {
+        !self.away
+            && self.settings.as_ref().is_some_and(|s| {
+                s.tab == crate::settings::Tab::Pill && !s.pill_behavior && s.find.trim().is_empty()
+            })
     }
 
     fn next_wake(&self, now: Ms) -> Option<Ms> {
@@ -886,6 +988,9 @@ impl App {
         if self.app_kill_confirm.is_some() {
             consider(self.state.app_kill_until);
         }
+        if let Some((_, at)) = self.app_sorting.as_ref().and_then(|s| s.pending_merge.as_ref()) {
+            consider(*at);
+        }
         if let Some(at) = self.settings.as_ref().and_then(|s| s.motion_pulse_until) {
             consider(at);
         }
@@ -909,7 +1014,8 @@ impl App {
                     || matches!(
                         self.open,
                         Some(Open { place: Place::Panel(Page::Home | Page::Timer | Page::Focus), .. })
-                    ));
+                    )
+                    || self.pill_preview_open());
             if countdown_visible {
                 let elapsed = now.saturating_sub(self.clock_at);
                 let next_sec = self.clock_at.saturating_add((elapsed / 1_000 + 1).saturating_mul(1_000));
@@ -926,7 +1032,7 @@ impl App {
             {
                 consider(ends - left / 1_000 * 1_000);
             }
-            if matches!(self.open, Some(Open { place: Place::Panel(Page::Home), .. }))
+            if (matches!(self.open, Some(Open { place: Place::Panel(Page::Home), .. })) || self.pill_preview_open())
                 && let Some(m) = &self.media
                 && m.playing
                 && m.length > 0
@@ -1015,6 +1121,7 @@ impl App {
             self.state.bar_hide = Some(now.saturating_add(BAR_LOOK_MS));
         }
         self.config = cfg;
+        self.config.ung_dung.sanitize_groups();
         if motion_changed {
             self.trigger_motion_preview(now);
         }
@@ -1097,7 +1204,12 @@ impl App {
             | Event::Fullscreen(_, _)
             | Event::Config(_)
             | Event::Monitors(_) => {}
-            Event::Installed(_) | Event::Repos(_) | Event::Recent(_) | Event::Files(..) => {
+            Event::Installed(_) => {
+                self.start_event(ev, fx);
+                self.rebuild_apps();
+                self.sync_open_group(fx);
+            }
+            Event::Repos(_) | Event::Recent(_) | Event::Files(..) => {
                 self.start_event(ev, fx);
             }
             Event::Icons(mut list) => {
@@ -1125,11 +1237,18 @@ impl App {
             | Event::Containers(_)
             | Event::Sites(_)
             | Event::Clips(_)
+            | Event::ClipBody(..)
             | Event::Walls(_)
             | Event::Tokens(_)
             | Event::Hooks(_)
             | Event::Idle(_)
             | Event::Say(_) => self.coding_event(now, ev),
+            Event::ClipUndoRestored(line) => {
+                self.coding.clip_ui.undo = line.map(|line| crate::coding::ClipUndo {
+                    line,
+                    until: now.saturating_add(crate::coding::CLIP_UNDO_MS),
+                });
+            }
             Event::Widget(data) => self.widget_event(now, data, fx),
             Event::Plugins(list) => self.widgets.plugins = list,
             Event::Shelf(list) => self.shelf = list,
@@ -1154,6 +1273,7 @@ impl App {
                     self.state.pill.push(now, News::DownloadDone(done), self.is_focus());
                 }
             }
+            Event::Chat(u) => self.chat.update(u),
             Event::Snap(ev) => self.on_snap_event(now, ev, fx),
             Event::Copied(code, true) => {
                 let shown = self.state.pill.code() == Some(code.as_str());
@@ -1283,6 +1403,27 @@ impl App {
                 }
             }
             Event::Media(m) => self.on_media(now, m),
+            Event::Contexts(data) => self.contexts = data,
+            Event::TreeCounts(paths, counts) => {
+                if self.trees.projects == paths {
+                    self.trees.counts = counts;
+                }
+            }
+            Event::Trees(seq, rows, error) => {
+                if self.trees.seq == seq {
+                    self.trees.rows = rows;
+                    self.trees.busy = false;
+                    self.trees.error = error;
+                    self.trees.projects.clear();
+                }
+            }
+            Event::TreeSize(seq, path, size) => {
+                if seq == self.trees.seq
+                    && let Some(row) = self.trees.rows.iter_mut().find(|r| r.path == path)
+                {
+                    row.bytes = Some(size);
+                }
+            }
             Event::Agents(opt) => {
                 self.on_agents(now, opt, fx);
                 self.awake_check(fx);
@@ -1302,6 +1443,16 @@ impl App {
                 if machine_tab(&self.open) == Some(Tab::Procs) {
                     self.procs.on_data(now, data);
                 }
+            }
+            Event::CleanFailed => {
+                self.cleaning = CleanState::Idle;
+                self.state.pill.show_said(now, "Không dọn được RAM".into(), ERROR_MS);
+            }
+            Event::CleanPartial(cleaned) => {
+                self.saved.cleaned = Some(cleaned);
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+                self.cleaning = CleanState::Idle;
+                self.state.pill.show_said(now, "Đã dọn một phần".into(), ERROR_MS);
             }
             Event::Cleaned(cleaned) => {
                 self.saved.cleaned = Some(cleaned);
@@ -1469,7 +1620,19 @@ impl App {
                 if self.start_back(fx) {
                     return;
                 }
+                if self.group_rename.take().is_some() {
+                    return;
+                }
+                if self.trees.root.is_some() {
+                    return self.on_action(now, mon, Action::TreePage(None), fx);
+                }
                 if machine_tab(&self.open) == Some(Tab::Procs) && self.procs.back() {
+                    return;
+                }
+                if matches!(self.open, Some(Open { place: Place::Panel(Page::Clips), .. }))
+                    && self.coding.clip_ui.preview.is_some()
+                {
+                    self.coding.clip_ui.preview = None;
                     return;
                 }
                 let next = match &self.open {
@@ -1479,7 +1642,9 @@ impl App {
                     Some(Open { monitor, place: Place::Card(Card::Machine(Tab::Clean)), held }) => {
                         Some(Open { monitor: *monitor, place: Place::Card(Card::Machine(Tab::Ram)), held: *held })
                     }
-                    Some(Open { monitor, place: Place::Panel(page), held }) if *page != Page::Home => {
+                    Some(Open { monitor, place: Place::Panel(page), held })
+                        if *page != Page::Home && self.direct != Some(*page) =>
+                    {
                         Some(Open { monitor: *monitor, place: Place::Panel(Page::Home), held: *held })
                     }
                     _ => None,
@@ -1517,7 +1682,16 @@ impl App {
                     }
                 }
             }
-            Action::Dock(_) | Action::AppEnter(_) | Action::AppLeave | Action::PreviewEnter | Action::PreviewLeave => {
+            Action::Dock(_)
+            | Action::AppEnter(_)
+            | Action::GroupEnter(_)
+            | Action::AppLeave
+            | Action::PreviewEnter
+            | Action::PreviewLeave
+            | Action::GroupAppEnter(_)
+            | Action::GroupAppLeave
+            | Action::GroupPreviewEnter
+            | Action::GroupPreviewLeave => {
                 self.on_dock(now, mon, action);
             }
             Action::AppNew(id) => {
@@ -1567,7 +1741,42 @@ impl App {
                     self.set_open(None, fx);
                 }
             }
-            Action::AppSort(carried, step) => self.sort_app(mon, carried, step, fx),
+            Action::AppSort(carried, step) => self.sort_app(now, mon, carried, step, fx),
+            Action::GroupClick(idx) => {
+                self.state.app_cycle = None;
+                if self.group_apps(idx).len() < 2 {
+                    return;
+                }
+                let next = Open { monitor: mon, place: Place::Card(Card::Group(idx)), held: true };
+                self.set_open(if self.open.as_ref() == Some(&next) { None } else { Some(next) }, fx);
+            }
+            Action::GroupAppSort(carried, step) => self.sort_group_app(mon, carried, step, fx),
+            Action::GroupRemoveApp(idx, id) => self.remove_app_from_group(idx, &id, fx),
+            Action::GroupOpenAll(idx) => self.open_all_in_group(idx, fx),
+            Action::GroupUngroup(idx) => self.ungroup(idx, fx),
+            Action::GroupRenameStart(idx) => {
+                if let Some(g) = self.config.ung_dung.nhom.get(idx) {
+                    let turn = self.group_rename.as_ref().map_or(1, |r| r.2.wrapping_add(1));
+                    self.group_rename = Some((idx, g.ten.clone(), turn));
+                }
+            }
+            Action::GroupRenameType(text) => {
+                if let Some((_, draft, _)) = &mut self.group_rename {
+                    *draft = text;
+                }
+            }
+            Action::GroupRenameSave => {
+                if let Some((idx, draft, _)) = self.group_rename.take()
+                    && let Some(g) = self.config.ung_dung.nhom.get_mut(idx)
+                {
+                    g.ten = draft.trim().to_string();
+                    self.set_open(None, fx);
+                    fx.push(Effect::EditConfig(Edit::AppGroups {
+                        groups: self.config.ung_dung.nhom.clone(),
+                        order: self.config.ung_dung.thu_tu.clone(),
+                    }));
+                }
+            }
             Action::AppHide(id, hide) => {
                 if hide {
                     if !self.config.ung_dung.an.iter().any(|x| x == &id) {
@@ -1624,26 +1833,39 @@ impl App {
                 }
             }
             Action::Hot(Hot::Number(n)) => {
-                let Some(entry) = self.bar_apps().get(n).copied().cloned() else {
-                    return;
+                enum Pick {
+                    Group(usize),
+                    App(AppEntry),
+                }
+                let pick = match self.bar_items().get(n) {
+                    Some(BarItem::Group { index, .. }) => Pick::Group(*index),
+                    Some(BarItem::App(entry)) => Pick::App((*entry).clone()),
+                    None => return,
                 };
-                match entry.windows.as_slice() {
-                    [] => {
+                match pick {
+                    Pick::Group(index) => {
                         self.state.app_cycle = None;
-                        fx.push(Effect::Launch(entry.id));
+                        let next = Open { monitor: mon, place: Place::Card(Card::Group(index)), held: true };
+                        self.set_open(if self.open.as_ref() == Some(&next) { None } else { Some(next) }, fx);
                     }
-                    [w] => {
-                        self.state.app_cycle = None;
-                        if w.active && !w.minimized {
-                            fx.push(Effect::Minimize(w.id));
-                        } else {
-                            fx.push(Effect::Activate(w.id));
+                    Pick::App(entry) => match entry.windows.as_slice() {
+                        [] => {
+                            self.state.app_cycle = None;
+                            fx.push(Effect::Launch(entry.id));
                         }
-                    }
-                    windows => {
-                        let wid = self.cycle_app_window(&entry.id, windows);
-                        fx.push(Effect::Activate(wid));
-                    }
+                        [w] => {
+                            self.state.app_cycle = None;
+                            if w.active && !w.minimized {
+                                fx.push(Effect::Minimize(w.id));
+                            } else {
+                                fx.push(Effect::Activate(w.id));
+                            }
+                        }
+                        windows => {
+                            let wid = self.cycle_app_window(&entry.id, windows);
+                            fx.push(Effect::Activate(wid));
+                        }
+                    },
                 }
             }
             Action::WindowClick(wid) => {
@@ -1653,10 +1875,6 @@ impl App {
             }
             Action::WindowClose(wid) => {
                 fx.push(Effect::CloseWindow(wid));
-            }
-            Action::Hot(Hot::Win) if self.settings.is_some() && self.settings_front => {
-                self.settings = None;
-                self.settings_front = false;
             }
             Action::Hot(Hot::Control) => {
                 let open = matches!(self.open, Some(Open { place: Place::Card(Card::Control(_)), .. }));
@@ -1668,8 +1886,38 @@ impl App {
                 self.set_open(next, fx);
             }
             Action::Hot(Hot::Tray) => {
+                if matches!(self.open, Some(Open { place: Place::Card(Card::Tray), .. })) {
+                    return self.set_open(None, fx);
+                }
                 self.set_open(Some(Open { monitor: mon, place: Place::Card(Card::Tray), held: true }), fx);
                 self.tray_picked = (!self.tray_hidden.is_empty()).then_some(0);
+            }
+            Action::Hot(key @ (Hot::Clips | Hot::Notices | Hot::Quick)) => {
+                let place = match key {
+                    Hot::Clips => Place::Panel(Page::Clips),
+                    Hot::Notices => Place::Panel(Page::Notices),
+                    _ => Place::Menu(Menu::Windows),
+                };
+                // Bấm lần nữa thì đóng, dù chuột đã sang màn hình khác.
+                let shown = self.open.as_ref().is_some_and(|o| o.place == place && o.held);
+                self.state.hover_close = None;
+                let page = match &place {
+                    Place::Panel(p) if !shown => Some(*p),
+                    _ => None,
+                };
+                self.set_open((!shown).then_some(Open { monitor: mon, place, held: true }), fx);
+                self.direct = page;
+            }
+            Action::Hot(Hot::NewWindow(n)) => {
+                match self.bar_items().get(n) {
+                    Some(BarItem::App(a)) => {
+                        let id = a.id.clone();
+                        self.on_action(now, mon, Action::AppNew(id), fx);
+                    }
+                    // Nhóm không có một app để mở thêm: bung hàng của nhóm như `Win+số`.
+                    Some(BarItem::Group { .. }) => self.on_action(now, mon, Action::Hot(Hot::Number(n)), fx),
+                    None => {}
+                }
             }
             Action::Hot(Hot::VolumeUp) => {
                 let next = self.volume.level.saturating_add(2).min(100);
@@ -1702,12 +1950,22 @@ impl App {
                     self.state.pill.show_volume(now, self.volume);
                 }
             }
+            Action::Hot(Hot::Chat) => {
+                if self.config.tro_chuyen.bat {
+                    self.on_action(now, mon, Action::Toggle(Place::Chat), fx)
+                }
+            }
+            Action::Chat(a) => {
+                if self.config.tro_chuyen.bat {
+                    self.chat.act(a, fx)
+                }
+            }
             Action::Hot(Hot::Snap) => {
                 self.set_open(None, fx);
                 fx.push(Effect::Snap(crate::snap::Ask::Start));
             }
             Action::StartButton
-            | Action::Hot(Hot::Win)
+            | Action::Hot(Hot::Win | Hot::Search)
             | Action::StartType(_)
             | Action::StartNav(_)
             | Action::StartGo(_)
@@ -1733,6 +1991,7 @@ impl App {
             | Action::ClipCopy(_)
             | Action::ClipDrop(_)
             | Action::ClipClear
+            | Action::Clip(_)
             | Action::WallSet(_)
             | Action::WallRandom
             | Action::WallUndo
@@ -1801,6 +2060,28 @@ impl App {
                 }
             }
             Action::SeekNear(near) => self.seek_near = near,
+            Action::TreePage(root) => {
+                self.trees.root = root;
+                self.trees.rows.clear();
+                self.tree_job(TreeJob::Read, fx);
+            }
+            Action::TreeAsk(path) => {
+                self.trees.confirm = self
+                    .trees
+                    .rows
+                    .iter()
+                    .filter(|r| r.block.is_none() && path.as_ref().map_or(r.merged, |p| *p == r.path))
+                    .cloned()
+                    .collect();
+            }
+            Action::TreeCancel => self.trees.confirm.clear(),
+            Action::TreeConfirm => {
+                let rows = std::mem::take(&mut self.trees.confirm);
+                if !rows.is_empty() {
+                    self.tree_job(TreeJob::Remove(rows), fx);
+                }
+            }
+            Action::TreeCreate(name) => self.tree_job(TreeJob::Create(name), fx),
             Action::AgentClick(id) => {
                 self.set_open(None, fx);
                 fx.push(Effect::OpenAgent(id));
@@ -1934,6 +2215,7 @@ impl App {
 
     pub(crate) fn set_open(&mut self, next: Option<Open>, fx: &mut Vec<Effect>) {
         self.new_todo = None;
+        self.direct = None;
         let old_tab = machine_tab(&self.open);
         let new_tab = machine_tab(&next);
         if old_tab != new_tab {
@@ -1996,6 +2278,10 @@ impl App {
         }
 
         self.dock_forget();
+        if self.open != next {
+            self.group_preview = None;
+            self.group_rename = None;
+        }
         if !matches!(next, Some(Open { place: Place::Card(Card::Tray), .. })) {
             (self.tray_picked, self.tray_over) = (None, None);
         }
@@ -2046,6 +2332,12 @@ impl App {
         if close_windows {
             self.set_open(None, fx);
         }
+        if let Some(id) = &self.group_preview
+            && !self.apps.iter().any(|a| a.id == *id && !a.windows.is_empty())
+        {
+            self.group_preview = None;
+        }
+        self.sync_open_group(fx);
         if let Some(id) = &self.app_kill_confirm
             && self.app_window_ids(id).is_empty()
         {
@@ -2066,9 +2358,350 @@ impl App {
         self.config.ung_dung.an.iter().any(|x| x == id)
     }
 
-    /// Các app hiện trên thanh (đã lọc app ẩn), theo đúng thứ tự hiển thị và `Win+1..9`.
-    pub fn bar_apps(&self) -> Vec<&AppEntry> {
+    /// Các app hiện trên thanh (đã lọc app ẩn), chưa gộp nhóm.
+    #[cfg(test)]
+    fn bar_apps(&self) -> Vec<&AppEntry> {
         self.apps.iter().filter(|a| !self.is_app_hidden(&a.id)).collect()
+    }
+
+    /// Các ô trên thanh (app lẻ và nhóm, đã lọc app ẩn), theo đúng thứ tự hiển thị và `Win+1..9`.
+    pub fn bar_items(&self) -> Vec<BarItem<'_>> {
+        let mut claimed = std::collections::HashSet::new();
+        for g in &self.config.ung_dung.nhom {
+            for id in &g.app {
+                claimed.insert(id.as_str());
+            }
+        }
+        let mut candidates: Vec<(String, Option<String>, BarItem<'_>)> = Vec::new();
+        let mut emitted = vec![false; self.config.ung_dung.nhom.len()];
+
+        for entry in &self.apps {
+            if let Some(idx) = self.group_of(&entry.id) {
+                if !emitted[idx] {
+                    emitted[idx] = true;
+                    let apps = self.group_apps(idx);
+                    let key = crate::config::group_key(idx);
+                    match apps.len() {
+                        0 => {}
+                        1 => candidates.push((key, Some(apps[0].id.clone()), BarItem::App(apps[0]))),
+                        _ => candidates.push((
+                            key,
+                            None,
+                            BarItem::Group { index: idx, name: &self.config.ung_dung.nhom[idx].ten, apps },
+                        )),
+                    }
+                }
+                continue;
+            }
+            if !self.is_app_hidden(&entry.id) && !claimed.contains(entry.id.as_str()) {
+                candidates.push((entry.id.clone(), None, BarItem::App(entry)));
+            }
+        }
+
+        if self.config.ung_dung.thu_tu.is_empty() {
+            return candidates.into_iter().map(|(_, _, item)| item).collect();
+        }
+        let mut out = Vec::with_capacity(candidates.len());
+        let mut placed = vec![false; candidates.len()];
+        for tok in &self.config.ung_dung.thu_tu {
+            if let Some(pos) = candidates.iter().enumerate().position(|(i, (k, alt, _))| {
+                !placed[i] && (k == tok || alt.as_deref() == Some(tok.as_str()))
+            }) {
+                placed[pos] = true;
+                out.push(candidates[pos].2.clone());
+            }
+        }
+        for (i, (_, _, item)) in candidates.into_iter().enumerate() {
+            if !placed[i] {
+                out.push(item);
+            }
+        }
+        out
+    }
+
+    /// Các app hiện được của nhóm `index` (đã lọc app ẩn và app gỡ cài đặt).
+    pub fn group_apps(&self, index: usize) -> Vec<&AppEntry> {
+        let Some(g) = self.config.ung_dung.nhom.get(index) else {
+            return Vec::new();
+        };
+        g.app
+            .iter()
+            .filter(|id| !self.is_app_hidden(id) && self.is_app_present(id))
+            .filter_map(|id| self.apps.iter().find(|a| a.id == *id))
+            .collect()
+    }
+
+    /// Chỉ mục nhóm chứa `app_id`, nếu có.
+    pub fn group_of(&self, app_id: &str) -> Option<usize> {
+        self.config.ung_dung.nhom.iter().position(|g| g.app.iter().any(|x| x == app_id))
+    }
+
+    /// App còn tồn tại trên máy: đang mở, chưa nhận danh sách cài đặt, hoặc nằm trong `Event::Installed`.
+    pub fn is_app_present(&self, id: &str) -> bool {
+        self.state.raw_apps.iter().any(|a| a.id == id && !a.windows.is_empty())
+            || self.start.apps.is_empty()
+            || self.start.apps.iter().any(|a| a.id == id)
+    }
+
+    fn sync_open_group(&mut self, fx: &mut Vec<Effect>) {
+        if matches!(
+            self.open,
+            Some(Open { place: Place::Card(Card::Group(i)) | Place::Menu(Menu::Group(i)), .. })
+                if self.group_apps(i).len() < 2
+        ) {
+            self.set_open(None, fx);
+        }
+    }
+
+    fn seeded_bar_order(&self) -> Vec<String> {
+        let mut order = self.config.ung_dung.thu_tu.clone();
+        for item in self.bar_items() {
+            let key = item.slot_key();
+            if !order.iter().any(|x| x == &key) {
+                order.push(key);
+            }
+        }
+        order
+    }
+
+    fn detach_from_stale_group(&mut self, app_id: &str) {
+        let Some(idx) = self.group_of(app_id) else {
+            return;
+        };
+        let gkey = crate::config::group_key(idx);
+        self.config.ung_dung.nhom[idx].app.retain(|x| x != app_id);
+        if self.config.ung_dung.nhom[idx].app.len() < 2 {
+            let mut rep = self.config.ung_dung.nhom.remove(idx).app;
+            rep.push(app_id.to_string());
+            if let Some(pos) = self.config.ung_dung.thu_tu.iter().position(|x| x == &gkey) {
+                self.config.ung_dung.thu_tu.splice(pos..=pos, rep);
+            }
+            remap_order_after_remove(&mut self.config.ung_dung.thu_tu, idx);
+        }
+    }
+
+    fn merge_into_group(&mut self, dragged: &str, target: &str, fx: &mut Vec<Effect>) {
+        if dragged == target || crate::config::parse_group_key(dragged).is_some() {
+            return;
+        }
+        self.detach_from_stale_group(dragged);
+        if let Some(idx) = crate::config::parse_group_key(target) {
+            let mut order = self.seeded_bar_order();
+            let Some(g) = self.config.ung_dung.nhom.get_mut(idx) else {
+                return;
+            };
+            if !g.app.iter().any(|x| x == dragged) {
+                g.app.push(dragged.to_string());
+            }
+            order.retain(|x| x != dragged);
+            let gkey = crate::config::group_key(idx);
+            if !order.iter().any(|x| x == &gkey) {
+                order.push(gkey);
+            }
+            self.config.ung_dung.thu_tu = order;
+        } else {
+            self.detach_from_stale_group(target);
+            let mut order = self.seeded_bar_order();
+            let new_idx = self.config.ung_dung.nhom.len();
+            let gkey = crate::config::group_key(new_idx);
+            self.config.ung_dung.nhom.push(crate::config::AppGroup {
+                ten: String::new(),
+                app: vec![target.to_string(), dragged.to_string()],
+            });
+            order.retain(|x| x != dragged);
+            if let Some(pos) = order.iter().position(|x| x == target) {
+                order[pos] = gkey;
+            } else {
+                order.push(gkey);
+            }
+            self.config.ung_dung.thu_tu = order;
+        }
+        self.config.ung_dung.sanitize_groups();
+        self.rebuild_apps();
+        fx.push(Effect::EditConfig(Edit::AppGroups {
+            groups: self.config.ung_dung.nhom.clone(),
+            order: self.config.ung_dung.thu_tu.clone(),
+        }));
+    }
+
+    fn open_all_in_group(&mut self, idx: usize, fx: &mut Vec<Effect>) {
+        let apps: Vec<AppEntry> = self.group_apps(idx).into_iter().cloned().collect();
+        if apps.is_empty() {
+            return;
+        }
+        self.set_open(None, fx);
+        for entry in apps {
+            if let Some(w) = entry.windows.first() {
+                fx.push(Effect::Activate(w.id));
+            } else {
+                fx.push(Effect::Launch(entry.id));
+            }
+        }
+    }
+
+    fn ungroup(&mut self, idx: usize, fx: &mut Vec<Effect>) {
+        if idx >= self.config.ung_dung.nhom.len() {
+            return;
+        }
+        let mut order = self.seeded_bar_order();
+        let gkey = crate::config::group_key(idx);
+        let apps = self.config.ung_dung.nhom.remove(idx).app;
+        if let Some(pos) = order.iter().position(|x| x == &gkey) {
+            order.splice(pos..=pos, apps.iter().cloned());
+        } else {
+            order.extend(apps.iter().cloned());
+        }
+        remap_order_after_remove(&mut order, idx);
+        for id in &apps {
+            if !self.config.ung_dung.ghim.iter().flatten().any(|p| p == id) {
+                self.state.raw_apps.retain(|a| !(a.id == *id && a.windows.is_empty()));
+            }
+        }
+        self.config.ung_dung.thu_tu = order;
+        self.config.ung_dung.sanitize_groups();
+        self.rebuild_apps();
+        self.adjust_open_after_group_remove(idx, fx);
+        fx.push(Effect::EditConfig(Edit::AppGroups {
+            groups: self.config.ung_dung.nhom.clone(),
+            order: self.config.ung_dung.thu_tu.clone(),
+        }));
+    }
+
+    fn remove_app_from_group(&mut self, idx: usize, app_id: &str, fx: &mut Vec<Effect>) {
+        if idx >= self.config.ung_dung.nhom.len()
+            || !self.config.ung_dung.nhom[idx].app.iter().any(|x| x == app_id)
+        {
+            return;
+        }
+        let mut order = self.seeded_bar_order();
+        let gkey = crate::config::group_key(idx);
+        self.config.ung_dung.nhom[idx].app.retain(|x| x != app_id);
+        let remaining = self.config.ung_dung.nhom[idx].app.len();
+
+        if remaining >= 2 {
+            if !order.iter().any(|x| x == app_id) {
+                if let Some(pos) = order.iter().position(|x| x == &gkey) {
+                    order.insert(pos + 1, app_id.to_string());
+                } else {
+                    order.push(app_id.to_string());
+                }
+            }
+        } else {
+            // Còn một app (hoặc rỗng) thì nhóm tự tan.
+            let mut replacement = self.config.ung_dung.nhom.remove(idx).app;
+            replacement.push(app_id.to_string());
+            if let Some(pos) = order.iter().position(|x| x == &gkey) {
+                order.splice(pos..=pos, replacement);
+            } else {
+                order.extend(replacement);
+            }
+            remap_order_after_remove(&mut order, idx);
+            self.adjust_open_after_group_remove(idx, fx);
+        }
+
+        if !self.config.ung_dung.ghim.iter().flatten().any(|p| p == app_id) {
+            self.state.raw_apps.retain(|a| !(a.id == app_id && a.windows.is_empty()));
+        }
+        self.config.ung_dung.thu_tu = order;
+        self.config.ung_dung.sanitize_groups();
+        self.rebuild_apps();
+        self.sync_open_group(fx);
+        fx.push(Effect::EditConfig(Edit::AppGroups {
+            groups: self.config.ung_dung.nhom.clone(),
+            order: self.config.ung_dung.thu_tu.clone(),
+        }));
+    }
+
+    fn adjust_open_after_group_remove(&mut self, removed_idx: usize, fx: &mut Vec<Effect>) {
+        let next = match &self.open {
+            Some(Open { place: Place::Card(Card::Group(i)) | Place::Menu(Menu::Group(i)), .. }) if *i == removed_idx => {
+                Some(None)
+            }
+            Some(Open { monitor, place: Place::Card(Card::Group(i)), held }) if *i > removed_idx => {
+                Some(Some(Open { monitor: *monitor, place: Place::Card(Card::Group(i - 1)), held: *held }))
+            }
+            Some(Open { monitor, place: Place::Menu(Menu::Group(i)), held }) if *i > removed_idx => {
+                Some(Some(Open { monitor: *monitor, place: Place::Menu(Menu::Group(i - 1)), held: *held }))
+            }
+            _ => None,
+        };
+        if let Some(target) = next {
+            self.set_open(target, fx);
+        }
+    }
+
+    fn sort_group_app(&mut self, mon: MonitorId, carried: u64, step: Sorted, fx: &mut Vec<Effect>) {
+        use crate::settings::code;
+        if step == Sorted::Start {
+            let Some(Open { place: Place::Card(Card::Group(idx)), .. }) = self.open else {
+                return;
+            };
+            let Some(id) = self.group_apps(idx).into_iter().find(|a| code(&a.id) == carried).map(|a| a.id.clone()) else {
+                return;
+            };
+            let Some(before) = self.config.ung_dung.nhom.get(idx).map(|g| g.app.clone()) else {
+                return;
+            };
+            self.group_sorting = Some(GroupSorting { group: idx, id, monitor: mon, away: false, before });
+            self.group_preview = None;
+            self.dock_forget();
+            return;
+        }
+        let Some((idx, id)) = self.group_sorting.as_ref().map(|s| (s.group, s.id.clone())) else {
+            return;
+        };
+        match step {
+            Sorted::Start | Sorted::Over(_) => {}
+            Sorted::Near(slot, after) => {
+                let Some(g) = self.config.ung_dung.nhom.get_mut(idx) else {
+                    return;
+                };
+                let Some(target) = g.app.iter().find(|x| code(x) == slot).cloned() else {
+                    return;
+                };
+                if target == id {
+                    return;
+                }
+                if let Some(s) = self.group_sorting.as_mut() {
+                    s.away = false;
+                }
+                g.app.retain(|x| x != &id);
+                if let Some(pos) = g.app.iter().position(|x| x == &target) {
+                    g.app.insert(pos + usize::from(after), id);
+                } else {
+                    g.app.push(id);
+                }
+            }
+            Sorted::Away => {
+                let Some(s) = self.group_sorting.as_mut() else {
+                    return;
+                };
+                s.away = true;
+                if let Some(g) = self.config.ung_dung.nhom.get_mut(idx) {
+                    g.app = s.before.clone();
+                }
+            }
+            Sorted::Cancel => {
+                if let Some(s) = self.group_sorting.take()
+                    && let Some(g) = self.config.ung_dung.nhom.get_mut(s.group)
+                {
+                    g.app = s.before;
+                }
+            }
+            Sorted::Drop => {
+                let Some(s) = self.group_sorting.take() else {
+                    return;
+                };
+                if s.away {
+                    self.remove_app_from_group(s.group, &s.id, fx);
+                } else if self.config.ung_dung.nhom.get(s.group).is_some_and(|g| g.app != s.before) {
+                    fx.push(Effect::EditConfig(Edit::AppGroups {
+                        groups: self.config.ung_dung.nhom.clone(),
+                        order: self.config.ung_dung.thu_tu.clone(),
+                    }));
+                }
+            }
+        }
     }
 
     /// Tên để hiện cho một mã app (dùng ở trang Cài đặt kể cả khi app đang đóng).
@@ -2102,18 +2735,21 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn sort_app(&mut self, mon: MonitorId, carried: u64, step: Sorted, fx: &mut Vec<Effect>) {
+    fn sort_app(&mut self, now: Ms, mon: MonitorId, carried: u64, step: Sorted, fx: &mut Vec<Effect>) {
+        const GROUP_HOLD_MS: Ms = 400;
         use crate::settings::code;
         if step == Sorted::Start {
             if self.state.raw_apps.is_empty() && !self.apps.is_empty() {
                 self.state.raw_apps = self.apps.clone();
             }
-            let visible: Vec<String> = self.bar_apps().iter().map(|a| a.id.clone()).collect();
+            let visible: Vec<String> = self.bar_items().iter().map(BarItem::slot_key).collect();
             let Some(id) = visible.iter().find(|id| code(id) == carried).cloned() else { return };
             self.app_sorting = Some(AppSorting {
                 id,
                 monitor: mon,
                 away: false,
+                pending_merge: None,
+                merge_target: None,
                 before: self.config.ung_dung.thu_tu.clone(),
                 before_visible: visible,
             });
@@ -2125,14 +2761,38 @@ impl App {
         let Some(id) = self.app_sorting.as_ref().map(|s| s.id.clone()) else { return };
         match step {
             Sorted::Start => {}
-            Sorted::Near(slot, after) => {
-                let visible: Vec<String> = self.bar_apps().into_iter().map(|a| a.id.clone()).collect();
-                let Some(target) = visible.iter().find(|x| code(x) == slot).cloned() else { return };
-                if target == id {
+            Sorted::Over(slot) => {
+                if crate::config::parse_group_key(&id).is_some() {
                     return;
                 }
+                let visible: Vec<String> = self.bar_items().into_iter().map(|i| i.slot_key()).collect();
+                let Some(target) = visible.iter().find(|x| code(x) == slot).cloned() else { return };
+                let Some(sorting) = self.app_sorting.as_mut() else { return };
+                if target == id {
+                    sorting.pending_merge = None;
+                    sorting.merge_target = None;
+                    return;
+                }
+                sorting.away = false;
+                if sorting.merge_target.as_deref() == Some(target.as_str()) {
+                    return;
+                }
+                if sorting.pending_merge.as_ref().is_some_and(|(t, _)| t == &target) {
+                    return;
+                }
+                sorting.merge_target = None;
+                sorting.pending_merge = Some((target, now.saturating_add(GROUP_HOLD_MS)));
+            }
+            Sorted::Near(slot, after) => {
+                let visible: Vec<String> = self.bar_items().into_iter().map(|i| i.slot_key()).collect();
+                let Some(target) = visible.iter().find(|x| code(x) == slot).cloned() else { return };
                 if let Some(sorting) = self.app_sorting.as_mut() {
+                    sorting.pending_merge = None;
+                    sorting.merge_target = None;
                     sorting.away = false;
+                }
+                if target == id {
+                    return;
                 }
                 let mut order = self.config.ung_dung.thu_tu.clone();
                 for v in &visible {
@@ -2151,6 +2811,8 @@ impl App {
             }
             Sorted::Away => {
                 let Some(sorting) = self.app_sorting.as_mut() else { return };
+                sorting.pending_merge = None;
+                sorting.merge_target = None;
                 sorting.away = true;
                 self.config.ung_dung.thu_tu = sorting.before.clone();
                 self.rebuild_apps();
@@ -2162,12 +2824,18 @@ impl App {
             }
             Sorted::Drop => {
                 let Some(sorting) = self.app_sorting.take() else { return };
+                if let Some(target) = sorting.merge_target.filter(|_| !sorting.away) {
+                    self.config.ung_dung.thu_tu = sorting.before;
+                    self.rebuild_apps();
+                    self.merge_into_group(&sorting.id, &target, fx);
+                    return;
+                }
                 if sorting.away {
                     self.config.ung_dung.thu_tu = sorting.before;
                     self.rebuild_apps();
                     return;
                 }
-                let now_visible: Vec<String> = self.bar_apps().iter().map(|a| a.id.clone()).collect();
+                let now_visible: Vec<String> = self.bar_items().iter().map(BarItem::slot_key).collect();
                 if now_visible == sorting.before_visible {
                     self.config.ung_dung.thu_tu = sorting.before;
                     self.rebuild_apps();
@@ -2181,24 +2849,36 @@ impl App {
     fn rebuild_apps(&mut self) {
         let mut base = Vec::new();
         let mut used = Vec::new();
-        if let Some(pins) = &self.config.ung_dung.ghim {
-            for pin in pins {
-                if used.iter().any(|u| u == pin) {
-                    continue;
-                }
-                used.push(pin.clone());
-                let mut entry = if let Some(entry) = self.state.raw_apps.iter().find(|a| a.id == *pin) {
-                    entry.clone()
-                } else if let Some((name, icon)) = self.state.known_apps.get(pin) {
-                    AppEntry { id: pin.clone(), name: name.clone(), icon: icon.clone(), windows: Vec::new() }
-                } else {
-                    AppEntry { id: pin.clone(), name: fallback_app_name(pin), icon: None, windows: Vec::new() }
-                };
-                if let Some(custom) = self.custom_icons.get(&entry.id) {
-                    entry.icon = Some(custom.clone());
-                }
-                base.push(entry);
+        let configured = self
+            .config
+            .ung_dung
+            .ghim
+            .iter()
+            .flatten()
+            .chain(self.config.ung_dung.nhom.iter().flat_map(|g| &g.app));
+        for id in configured {
+            if id.is_empty() || used.iter().any(|u| u == id) {
+                continue;
             }
+            used.push(id.clone());
+            let mut entry = if let Some(entry) = self.state.raw_apps.iter().find(|a| a.id == *id) {
+                entry.clone()
+            } else if let Some((name, icon)) = self.state.known_apps.get(id) {
+                AppEntry { id: id.clone(), name: name.clone(), icon: icon.clone(), windows: Vec::new() }
+            } else if let Some(inst) = self.start.apps.iter().find(|a| a.id == *id) {
+                AppEntry {
+                    id: id.clone(),
+                    name: inst.name.clone(),
+                    icon: self.start.icons.get(id).cloned(),
+                    windows: Vec::new(),
+                }
+            } else {
+                AppEntry { id: id.clone(), name: fallback_app_name(id), icon: None, windows: Vec::new() }
+            };
+            if let Some(custom) = self.custom_icons.get(&entry.id) {
+                entry.icon = Some(custom.clone());
+            }
+            base.push(entry);
         }
         for entry in &self.state.raw_apps {
             if !used.iter().any(|u| u == &entry.id) {
@@ -2407,6 +3087,37 @@ impl App {
         self.config.khay.thu_tu = order.clone();
         self.rebuild_tray();
         fx.push(Effect::EditConfig(Edit::Tray { pinned: pins, order }));
+    }
+
+    fn tree_job(&mut self, job: TreeJob, fx: &mut Vec<Effect>) {
+        let t = &mut self.trees;
+        t.seq = t.seq.wrapping_add(1);
+        t.confirm.clear();
+        t.busy = t.root.is_some();
+        t.error = false;
+        fx.push(Effect::Trees(t.seq, t.root.clone(), job));
+    }
+
+    fn watch_trees(&mut self, fx: &mut Vec<Effect>) {
+        if !matches!(
+            self.open.as_ref().map(|o| &o.place),
+            Some(Place::Panel(Page::Project) | Place::Card(Card::Project))
+        ) {
+            if self.trees.root.take().is_some() {
+                self.trees.rows.clear();
+                self.tree_job(TreeJob::Read, fx);
+            }
+            self.trees.projects.clear();
+            return;
+        }
+        let Some(project) = &self.coding.project else { return };
+        let paths = std::iter::once(&project.repo)
+            .chain(self.start.repos.iter().filter(|r| r.path != project.repo.path).take(3))
+            .map(|r| &r.path);
+        if !paths.clone().eq(&self.trees.projects) {
+            self.trees.projects = paths.cloned().collect();
+            fx.push(Effect::TreeCounts(self.trees.projects.clone()));
+        }
     }
 
     fn on_agents(&mut self, now: Ms, opt: Option<Vec<Agent>>, fx: &mut Vec<Effect>) {
@@ -2714,6 +3425,16 @@ fn push_history(buf: &mut VecDeque<u8>, val: u8) {
     buf.push_back(val);
 }
 
+fn remap_order_after_remove(order: &mut [String], removed_idx: usize) {
+    for tok in order.iter_mut() {
+        if let Some(k) = crate::config::parse_group_key(tok)
+            && k > removed_idx
+        {
+            *tok = crate::config::group_key(k - 1);
+        }
+    }
+}
+
 fn fallback_app_name(id: &str) -> String {
     let leaf = id.rsplit(['\\', '/']).next().unwrap_or(id);
     leaf.strip_suffix(".exe").unwrap_or(leaf).to_string()
@@ -2752,6 +3473,49 @@ mod tests {
             body: body.into(),
             at: 10_000,
         }
+    }
+
+    #[test]
+    fn cleanup_only_confirms_eligible_merged_rows_and_discards_stale_sizes() {
+        let mut app = mk_app();
+        let act = |a| Msg::Do(0, a);
+        app.on(1, act(Action::Open(Place::Panel(Page::Project))));
+        app.on(2, act(Action::TreePage(Some("demo".into()))));
+        let seq = app.trees.seq;
+        let eligible = Worktree {
+            path: "a".into(),
+            merged: true,
+            ..Default::default()
+        };
+        let rows = vec![
+            eligible.clone(),
+            Worktree {
+                path: "b".into(),
+                merged: true,
+                block: Some("Khoá".into()),
+                ..Default::default()
+            },
+            Worktree {
+                path: "c".into(),
+                ..Default::default()
+            },
+        ];
+        app.on(3, Msg::Event(Event::Trees(seq, rows, false)));
+        app.on(4, act(Action::TreeAsk(None)));
+        assert_eq!(app.trees.confirm, vec![eligible.clone()]);
+        let fx = app.on(5, act(Action::TreeConfirm));
+        assert!(fx.contains(&Effect::Trees(
+            seq + 1,
+            Some("demo".into()),
+            TreeJob::Remove(vec![eligible])
+        )));
+        app.on(6, Msg::Event(Event::TreeSize(seq, "a".into(), 99)));
+        assert_eq!(app.trees.rows[0].bytes, None);
+        app.on(7, act(Action::Back));
+        assert!(app.trees.root.is_none() && app.open.is_some(), "Esc ở trang worktree thì về trang dự án trước");
+        app.on(8, act(Action::TreePage(Some("demo".into()))));
+        app.on(9, act(Action::Dismiss));
+        assert!(app.trees.root.is_none());
     }
 
     fn mk_agent(id: &str, state: AgentState, since: Unix, child: bool) -> Agent {
@@ -3946,6 +4710,197 @@ mod tests {
         assert_eq!(app.apps[0].icon, None);
     }
 
+    #[test]
+    fn app_group_create_add_remove_dissolve_and_roundtrip_order() {
+        use crate::config::{AppGroup, group_key};
+        use crate::settings::code;
+
+        let mut cfg = Config::default();
+        cfg.ung_dung.ghim = Some(vec!["term".into(), "code".into(), "edge".into(), "slack".into()]);
+        let mut app = App::new(cfg, Saved::default());
+        app.on(
+            0,
+            Msg::Event(Event::Apps(vec![
+                mk_entry("term", vec![mk_win(1, false)]),
+                mk_entry("code", vec![mk_win(2, false)]),
+                mk_entry("edge", vec![]),
+                mk_entry("slack", vec![]),
+            ])),
+        );
+        let keys = |a: &App| a.bar_items().into_iter().map(|i| i.slot_key()).collect::<Vec<_>>();
+
+        // Kéo `term` lên giữa `code`, giữ dưới 400 ms chưa bật vòng sáng; kéo qua mép thì đổi chỗ như việc 1.
+        app.on(100, Msg::Do(0, Action::AppSort(code("term"), Sorted::Start)));
+        app.on(110, Msg::Do(0, Action::AppSort(code("term"), Sorted::Over(code("code")))));
+        app.on(509, Msg::Event(Event::Wake));
+        assert_eq!(app.app_sorting.as_ref().and_then(|s| s.merge_target.as_deref()), None);
+        app.on(510, Msg::Event(Event::Wake));
+        assert_eq!(app.app_sorting.as_ref().and_then(|s| s.merge_target.as_deref()), Some("code"));
+
+        // Kéo qua mép phải trước khi thả: tắt vòng sáng và đổi chỗ thay vì gộp nhóm.
+        app.on(520, Msg::Do(0, Action::AppSort(code("term"), Sorted::Near(code("code"), true))));
+        assert_eq!(app.app_sorting.as_ref().and_then(|s| s.merge_target.as_deref()), None);
+        assert_eq!(keys(&app), ["code", "term", "edge", "slack"]);
+        app.on(530, Msg::Do(0, Action::AppSort(code("term"), Sorted::Cancel)));
+        assert_eq!(keys(&app), ["term", "code", "edge", "slack"]);
+
+        // Giữ đủ 400 ms trên giữa `code` rồi thả -> tạo nhóm ["code", "term"] ở vị trí `code`.
+        app.on(1_000, Msg::Do(0, Action::AppSort(code("term"), Sorted::Start)));
+        app.on(1_010, Msg::Do(0, Action::AppSort(code("term"), Sorted::Over(code("code")))));
+        app.on(1_410, Msg::Event(Event::Wake));
+        let fx = app.on(1_420, Msg::Do(0, Action::AppSort(code("term"), Sorted::Drop)));
+        assert_eq!(app.config.ung_dung.nhom, vec![AppGroup { ten: "".into(), app: vec!["code".into(), "term".into()] }]);
+        assert_eq!(keys(&app), ["nhom:0", "edge", "slack"]);
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
+
+        // Kéo `slack` lên giữa nhóm `nhom:0`, giữ 400 ms rồi thả -> vào nhóm.
+        app.on(2_000, Msg::Do(0, Action::AppSort(code("slack"), Sorted::Start)));
+        app.on(2_010, Msg::Do(0, Action::AppSort(code("slack"), Sorted::Over(code(&group_key(0))))));
+        app.on(2_410, Msg::Event(Event::Wake));
+        assert_eq!(app.app_sorting.as_ref().and_then(|s| s.merge_target.as_deref()), Some("nhom:0"));
+        let fx = app.on(2_420, Msg::Do(0, Action::AppSort(code("slack"), Sorted::Drop)));
+        assert_eq!(app.config.ung_dung.nhom[0].app, vec!["code", "term", "slack"]);
+        assert_eq!(keys(&app), ["nhom:0", "edge"]);
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
+
+        // Kéo đổi chỗ chính nhóm `nhom:0` ra sau `edge`, rồi lưu và đọc lại file cấu hình.
+        app.on(3_000, Msg::Do(0, Action::AppSort(code(&group_key(0)), Sorted::Start)));
+        app.on(3_010, Msg::Do(0, Action::AppSort(code(&group_key(0)), Sorted::Near(code("edge"), true))));
+        let fx = app.on(3_020, Msg::Do(0, Action::AppSort(code(&group_key(0)), Sorted::Drop)));
+        assert_eq!(keys(&app), ["edge", "nhom:0"]);
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppOrder(_)))));
+
+        let toml = crate::config::edit(
+            crate::config::DEFAULT,
+            &Edit::AppGroups { groups: app.config.ung_dung.nhom.clone(), order: app.config.ung_dung.thu_tu.clone() },
+        )
+        .unwrap();
+        let mut reloaded = crate::config::parse(&toml).unwrap();
+        reloaded.ung_dung.ghim = Some(vec!["term".into(), "code".into(), "edge".into(), "slack".into()]);
+        let mut app2 = App::new(reloaded, Saved::default());
+        app2.on(0, Msg::Event(Event::Apps(vec![mk_entry("term", vec![mk_win(1, false)]), mk_entry("code", vec![mk_win(2, false)])])));
+        assert_eq!(keys(&app2), ["edge", "nhom:0"]);
+
+        // Mở hàng nhóm rồi kéo `slack` ra ngoài -> rời nhóm, nhóm còn 2 app.
+        app.on(4_000, Msg::Do(0, Action::GroupClick(0)));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Group(0)), held: true }));
+        app.on(4_010, Msg::Do(0, Action::GroupAppSort(code("slack"), Sorted::Start)));
+        app.on(4_020, Msg::Do(0, Action::GroupAppSort(code("slack"), Sorted::Away)));
+        let fx = app.on(4_030, Msg::Do(0, Action::GroupAppSort(code("slack"), Sorted::Drop)));
+        assert_eq!(app.config.ung_dung.nhom[0].app, vec!["code", "term"]);
+        assert_eq!(keys(&app), ["edge", "nhom:0", "slack"]);
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
+
+        // Bỏ tiếp `term` ra khỏi nhóm -> còn 1 app (`code`), nhóm tự tan!
+        let fx = app.on(4_100, Msg::Do(0, Action::GroupRemoveApp(0, "term".into())));
+        assert!(app.config.ung_dung.nhom.is_empty());
+        assert_eq!(keys(&app), ["edge", "code", "term", "slack"]);
+        assert_eq!(app.open, None);
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
+    }
+
+    #[test]
+    fn app_group_menu_rename_open_all_ungroup_and_win_number() {
+        use crate::config::AppGroup;
+
+        let mut cfg = Config::default();
+        cfg.ung_dung.ghim = Some(vec!["edge".into(), "code".into(), "term".into()]);
+        cfg.ung_dung.nhom = vec![AppGroup { ten: "".into(), app: vec!["code".into(), "term".into()] }];
+        cfg.ung_dung.thu_tu = vec!["edge".into(), "nhom:0".into()];
+        let mut app = App::new(cfg, Saved::default());
+        app.on(
+            0,
+            Msg::Event(Event::Apps(vec![
+                mk_entry("edge", vec![mk_win(1, false)]),
+                mk_entry("code", vec![mk_win(2, false)]),
+                mk_entry("term", vec![]),
+            ])),
+        );
+
+        // Win+2 trỏ vào nhóm 0 -> mở hàng của nhóm; bấm lần nữa đóng.
+        app.on(10, Msg::Do(0, Action::Hot(Hot::Number(1))));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Group(0)), held: true }));
+        app.on(20, Msg::Do(0, Action::Hot(Hot::Number(1))));
+        assert_eq!(app.open, None);
+        // Win+Shift+số cũng đếm theo ô: ô 1 mở thêm cửa sổ của app lẻ, ô 2 là nhóm nên bung hàng.
+        assert_eq!(app.on(22, Msg::Do(0, Action::Hot(Hot::NewWindow(0)))), vec![Effect::Launch("edge".into())]);
+        app.on(24, Msg::Do(0, Action::Hot(Hot::NewWindow(1))));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Group(0)), held: true }));
+        app.on(26, Msg::Do(0, Action::Hot(Hot::NewWindow(1))));
+        assert_eq!(app.open, None);
+
+        // Đổi tên trong menu nhóm (Esc huỷ đổi tên trước khi đóng menu).
+        app.on(30, Msg::Do(0, Action::Open(Place::Menu(Menu::Group(0)))));
+        app.on(40, Msg::Do(0, Action::GroupRenameStart(0)));
+        assert!(app.group_rename.is_some());
+        app.on(50, Msg::Do(0, Action::GroupRenameType("Làm việc".into())));
+        app.on(60, Msg::Do(0, Action::Back));
+        assert_eq!(app.group_rename, None);
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Menu(Menu::Group(0)), held: true }));
+
+        app.on(70, Msg::Do(0, Action::GroupRenameStart(0)));
+        app.on(80, Msg::Do(0, Action::GroupRenameType("  Làm việc  ".into())));
+        let fx = app.on(90, Msg::Do(0, Action::GroupRenameSave));
+        assert_eq!(app.config.ung_dung.nhom[0].ten, "Làm việc");
+        assert_eq!(app.open, None);
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
+
+        // Mở tất cả: app đang mở được Activate, app đang đóng được Launch.
+        let fx = app.on(100, Msg::Do(0, Action::GroupOpenAll(0)));
+        assert!(fx.contains(&Effect::Activate(2)));
+        assert!(fx.contains(&Effect::Launch("term".into())));
+
+        // Tách nhóm: giữ đúng vị trí của nhóm trong `thu_tu`.
+        let fx = app.on(110, Msg::Do(0, Action::GroupUngroup(0)));
+        assert!(app.config.ung_dung.nhom.is_empty());
+        assert_eq!(app.config.ung_dung.thu_tu, vec!["edge", "code", "term"]);
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
+    }
+
+    #[test]
+    fn app_group_handles_uninstalled_apps_and_keeps_autohide_bar_open() {
+        use crate::config::AppGroup;
+
+        let installed = |id: &str| Installed { id: id.into(), name: id.into(), exe: id.into(), since: None };
+        let mut cfg = Config::default();
+        cfg.thanh.tu_an = true;
+        cfg.ung_dung.nhom = vec![
+            AppGroup { ten: "Ba".into(), app: vec!["code".into(), "term".into(), "gone1".into()] },
+            AppGroup { ten: "Hai".into(), app: vec!["edge".into(), "gone2".into()] },
+        ];
+        cfg.ung_dung.thu_tu = vec!["nhom:0".into(), "nhom:1".into()];
+        let mut app = App::new(cfg, Saved::default());
+        app.on(0, Msg::Event(Event::Installed(vec![installed("code"), installed("term"), installed("edge")])));
+
+        // Nhóm 0 còn 2 app đã cài -> vẫn là nhóm; nhóm 1 chỉ còn 1 app (`edge`) -> hiện thẳng như app lẻ.
+        let items = app.bar_items();
+        assert_eq!(items.len(), 2);
+        match &items[0] {
+            BarItem::Group { index, apps, .. } => {
+                assert_eq!(*index, 0);
+                assert_eq!(apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["code", "term"]);
+            }
+            other => panic!("phải là nhóm 0: {other:?}"),
+        }
+        match &items[1] {
+            BarItem::App(a) => assert_eq!(a.id, "edge"),
+            other => panic!("chỉ còn một app nên phải hiện như app lẻ: {other:?}"),
+        }
+
+        // Mở tất cả trên nhóm 0 không được chạy `gone1`.
+        let fx = app.on(10, Msg::Do(0, Action::GroupOpenAll(0)));
+        assert!(fx.contains(&Effect::Launch("code".into())));
+        assert!(fx.contains(&Effect::Launch("term".into())));
+        assert!(!fx.contains(&Effect::Launch("gone1".into())));
+
+        // Thanh tự ẩn phải ở lại khi hàng của nhóm đang mở, kể cả khi chuột rời khỏi thanh quá thời gian ẩn.
+        app.on(20, Msg::Do(0, Action::GroupClick(0)));
+        assert_eq!(app.bar_up, Some(0));
+        app.on(30, Msg::Do(0, Action::BarNear(false)));
+        app.on(10_000, Msg::Event(Event::Wake));
+        assert_eq!(app.bar_up, Some(0));
+    }
+
     // ---- Khay ----
 
     #[test]
@@ -4059,6 +5014,36 @@ mod tests {
     }
 
     // ---- Dọn RAM ----
+
+    #[test]
+    fn partial_clean_ends_running_without_just_done() {
+        let mut app = mk_app();
+        app.cleaning = CleanState::Running;
+        let report = Cleaned { at: 10, freed: 12, freed_after: None };
+        app.on(100, Msg::Event(Event::CleanPartial(report)));
+        assert_eq!(app.cleaning, CleanState::Idle);
+        assert_eq!(app.saved.cleaned, Some(report));
+    }
+
+    #[test]
+    fn failed_clip_edit_resyncs_undo() {
+        let mut app = mk_app();
+        app.on(100, Msg::Event(Event::ClipUndoRestored(Some("a".into()))));
+        assert_eq!(app.coding.clip_ui.undo.as_ref().unwrap().line, "a");
+        app.on(200, Msg::Event(Event::ClipUndoRestored(None)));
+        assert!(app.coding.clip_ui.undo.is_none());
+    }
+
+    #[test]
+    fn failed_clean_does_not_save() {
+        let mut app = mk_app();
+        app.cleaning = CleanState::Running;
+        let old = app.saved.cleaned;
+        let fx = app.on(100, Msg::Event(Event::CleanFailed));
+        assert_eq!(app.cleaning, CleanState::Idle);
+        assert_eq!(app.saved.cleaned, old);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Save(_))));
+    }
 
     #[test]
     fn clean_runs_once_while_running_and_just_done_for_1_8s() {
@@ -4326,27 +5311,48 @@ mod tests {
     }
 
     #[test]
-    fn win_key_closes_foreground_settings_before_opening_start() {
+    fn win_key_opens_start_and_leaves_the_settings_window_alone() {
         let mut app = mk_app();
-        app.on(10, Msg::Do(0, Action::Settings(crate::settings::Do::Open(crate::settings::Tab::Start))));
-        assert!(app.settings.is_some());
-        app.settings_front = true;
-
-        // Lần bấm Win thứ nhất: đóng Cài đặt, không mở Start.
+        app.on(10, Msg::Do(0, Action::Settings(crate::settings::Do::Open(crate::settings::Tab::Bar))));
         app.on(20, Msg::Do(0, Action::Hot(Hot::Win)));
-        assert!(app.settings.is_none());
-        assert_eq!(app.open, None);
-
-        // Lần bấm Win thứ hai: mở Start.
-        app.on(30, Msg::Do(0, Action::Hot(Hot::Win)));
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Start, held: true }));
-
-        // Cài đặt mở nhưng nằm dưới app khác -> bấm Win mở Start như thường.
-        app.on(40, Msg::Do(0, Action::Settings(crate::settings::Do::Open(crate::settings::Tab::Bar))));
-        app.settings_front = false;
-        app.on(50, Msg::Do(0, Action::Hot(Hot::Win)));
         assert!(app.settings.is_some());
-        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Start, held: true }));
+        app.on(30, Msg::Do(0, Action::Hot(Hot::Win)));
+        assert_eq!(app.open, None);
+        assert!(app.settings.is_some(), "đóng Start thì Cài đặt vẫn còn");
+    }
+
+    #[test]
+    fn windows_own_shortcuts_open_and_close_the_matching_place() {
+        let mut app = mk_app();
+        for (key, place) in [
+            (Hot::Clips, Place::Panel(Page::Clips)),
+            (Hot::Notices, Place::Panel(Page::Notices)),
+            (Hot::Quick, Place::Menu(Menu::Windows)),
+            (Hot::Tray, Place::Card(Card::Tray)),
+            (Hot::Search, Place::Start),
+        ] {
+            app.on(10, Msg::Do(1, Action::Hot(key)));
+            assert_eq!(app.open, Some(Open { monitor: 1, place, held: true }), "{key:?}");
+            // Bấm lần nữa thì đóng, dù chuột đã sang màn hình khác.
+            app.on(20, Msg::Do(0, Action::Hot(key)));
+            assert_eq!(app.open, None, "{key:?}");
+        }
+        // Mở thẳng bằng phím thì Esc đóng luôn; đi từ bảng chính thì Esc về bảng chính.
+        app.on(22, Msg::Do(0, Action::Hot(Hot::Notices)));
+        app.on(24, Msg::Do(0, Action::Back));
+        assert_eq!(app.open, None);
+        app.on(26, Msg::Do(0, Action::Open(Place::Panel(Page::Notices))));
+        app.on(28, Msg::Do(0, Action::Back));
+        assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Panel(Page::Home)));
+        // Đang mở chỗ khác thì chuyển sang, không phải đóng rồi mới mở.
+        app.on(30, Msg::Do(0, Action::Hot(Hot::Notices)));
+        app.on(40, Msg::Do(0, Action::Hot(Hot::Clips)));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Clips), held: true }));
+        // Bảng mới hiện vì rê chuột thì phím giữ nó lại chứ không đóng.
+        app.open.as_mut().unwrap().held = false;
+        app.on(50, Msg::Do(0, Action::Hot(Hot::Clips)));
+        assert!(app.open.as_ref().is_some_and(|o| o.held));
     }
 
     #[test]

@@ -335,10 +335,16 @@ impl App {
         if !found.is_empty() {
             search::add_files(&mut found, self.start.files.clone());
         }
+        if self.config.tro_chuyen.bat && !self.start.query.trim().is_empty() {
+            found.push(Found::Chat(self.start.query.trim().into()));
+        }
         self.start.found = found;
     }
 
     fn start_nav(&mut self, mon: MonitorId, nav: Nav, fx: &mut Vec<Effect>) {
+        if !matches!(nav, Nav::Up | Nav::Down | Nav::Left | Nav::Right | Nav::Enter { .. }) {
+            return;
+        }
         let s = &mut self.start;
         if s.found.is_empty() {
             let cells = cells(s);
@@ -369,6 +375,7 @@ impl App {
                     self.start_run(mon, found, ctrl, shift, fx);
                 }
             }
+            _ => {}
         }
     }
 
@@ -433,6 +440,11 @@ impl App {
             Found::Timer(n) => self.on_action(now, mon, Action::StartTimer(TimerKind::Timer, n), fx),
             Found::Focus(n) => self.on_action(now, mon, Action::StartTimer(TimerKind::Focus, n), fx),
             Found::Port(n) => fx.push(Effect::OpenUrl(format!("http://localhost:{n}"))),
+            Found::Chat(q) if self.config.tro_chuyen.bat => {
+                self.on_action(now, mon, Action::Open(Place::Chat), fx);
+                self.chat.act(crate::ask::Do::Draft(q), fx);
+                self.chat.refill += 1;
+            }
             Found::Web(q) => fx.push(Effect::OpenUrl(search::web_url(&self.config.start.web, &q))),
             _ => {}
         }

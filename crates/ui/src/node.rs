@@ -7,7 +7,7 @@
 // So hai hàm bị coi là khác nhau thì chỉ thừa một lần dựng lại vùng bấm, không sai hình.
 #![allow(unpredictable_function_pointer_comparisons)]
 
-use pilune_core::color::{Color, WHITE};
+use pilune_core::color::{Color, MUTED, WHITE};
 use pilune_core::data::{Pic, WindowId};
 use pilune_core::msg::{Nav, Sorted, TrayNav};
 
@@ -100,8 +100,18 @@ impl Key {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Font {
+    #[default]
+    Normal,
+    Math,
+    Code,
+    Italic,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
+    pub font: Font,
     pub size: f32,
     pub weight: u32,
     /// Giãn chữ, pixel.
@@ -114,7 +124,14 @@ pub struct TextStyle {
 
 impl TextStyle {
     pub const fn new(size: f32, weight: u32) -> Self {
-        Self { size, weight, spacing: 0.0, line: 1.25, lines: 1 }
+        Self {
+            font: Font::Normal,
+            size,
+            weight,
+            spacing: 0.0,
+            line: 1.25,
+            lines: 1,
+        }
     }
 }
 
@@ -209,6 +226,8 @@ pub struct Node<A> {
     pub follow: Option<Follow<A>>,
     /// Đặt ở nút gốc của khung không có ô gõ: nhận phím mũi tên, Enter, `Shift+F10` hoặc phím Menu.
     pub on_nav: Option<fn(TrayNav) -> Option<A>>,
+    /// Đặt ở nút gốc của khung không có ô gõ: nhận phím điều hướng mở rộng (như Dấu cách, Ctrl+P, Del trong xem trước).
+    pub on_keys: Option<fn(Nav) -> Option<A>>,
     /// Tên đọc cho công cụ hỗ trợ. Rê chuột 0,4 giây thì hiện tên này khi `tip` bật.
     pub label: Option<String>,
     pub tip: bool,
@@ -228,6 +247,7 @@ pub struct Zoom {
 /// Cuộn tới con có khoá `key` mỗi khi `turn` đổi. `turn` đứng yên thì người dùng cuộn đi đâu cũng được.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reveal {
+    pub follow_end: bool,
     pub key: Key,
     pub turn: u32,
     /// Đưa con lên sát mép trên. Không thì chỉ cuộn vừa đủ để thấy trọn con đó, đang thấy trọn thì đứng yên.
@@ -269,6 +289,12 @@ pub struct Sort<A> {
     pub group: u64,
     /// `None` là món đứng yên, chỉ làm mốc cho món khác.
     pub make: Option<fn(u64, Sorted) -> A>,
+    /// Kéo lên phần giữa của món khác thì báo [`Sorted::Over`] thay vì đổi chỗ ngay.
+    pub nest: bool,
+    /// Khoảng cách rời khỏi hàng để báo [`Sorted::Away`]; `0` dùng mặc định.
+    pub away: f32,
+    /// Chỉ kéo đi được, không làm mốc cho món khác (như mục trong kho kéo vào pill).
+    pub source: bool,
 }
 
 impl<A> Node<A> {
@@ -303,6 +329,7 @@ impl<A> Node<A> {
             zoom: None,
             follow: None,
             on_nav: None,
+            on_keys: None,
             label: None,
             tip: false,
         }
@@ -398,7 +425,12 @@ impl<A> Node<A> {
         self
     }
     pub fn reveal(mut self, key: Key, turn: u32, top: bool) -> Self {
-        self.reveal = Some(Reveal { key, turn, top });
+        self.reveal = Some(Reveal {
+            key,
+            turn,
+            top,
+            follow_end: false,
+        });
         self
     }
     pub fn drag(mut self, slot: u64, inset: f32, make: fn(u64, f32) -> A) -> Self {
@@ -409,7 +441,25 @@ impl<A> Node<A> {
         self.sort_in(0, id, make)
     }
     pub fn sort_in(mut self, group: u64, id: u64, make: Option<fn(u64, Sorted) -> A>) -> Self {
-        self.sort = Some(Sort { id, group, make });
+        self.sort = Some(Sort { id, group, make, nest: false, away: 0.0, source: false });
+        self
+    }
+    pub fn sort_source(mut self) -> Self {
+        if let Some(s) = &mut self.sort {
+            s.source = true;
+        }
+        self
+    }
+    pub fn sort_nest(mut self) -> Self {
+        if let Some(s) = &mut self.sort {
+            s.nest = true;
+        }
+        self
+    }
+    pub fn sort_away(mut self, px: f32) -> Self {
+        if let Some(s) = &mut self.sort {
+            s.away = px;
+        }
         self
     }
     pub fn carry(mut self, id: u64) -> Self {
@@ -440,10 +490,221 @@ impl<A> Node<A> {
         self.on_nav = Some(f);
         self
     }
+    pub fn on_keys(mut self, f: fn(Nav) -> Option<A>) -> Self {
+        self.on_keys = Some(f);
+        self
+    }
     pub fn tip(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self.tip = true;
         self
+    }
+
+    /// Nhân mọi số đo pixel của cả cây với `k` để thu nhỏ hoặc phóng đều.
+    pub fn shrink(self, k: f32) -> Self {
+        let Self {
+            kind,
+            w,
+            h,
+            max_w,
+            max_h,
+            pad,
+            gap,
+            justify,
+            align,
+            fill,
+            hover,
+            radius,
+            color,
+            opacity,
+            key,
+            motion,
+            scroll,
+            reveal,
+            press,
+            on,
+            wheel,
+            drag,
+            carry,
+            accept,
+            sort,
+            drag_file,
+            zoom,
+            follow,
+            on_nav,
+            on_keys,
+            label,
+            tip,
+        } = self;
+        let kind = match kind {
+            Kind::Row(kids) => Kind::Row(kids.into_iter().map(|c| c.shrink(k)).collect()),
+            Kind::Col(kids) => Kind::Col(kids.into_iter().map(|c| c.shrink(k)).collect()),
+            Kind::Stack(kids) => Kind::Stack(kids.into_iter().map(|c| c.shrink(k)).collect()),
+            Kind::Text(s, style) => Kind::Text(s, scale_style(style, k)),
+            Kind::Icon(ic, size) => Kind::Icon(ic, size * k),
+            Kind::Pic(p) => Kind::Pic(p),
+            Kind::Shape(sh) => Kind::Shape(scale_shape(sh, k)),
+            Kind::Input { hint, style, make, live, secret } => {
+                Kind::Input { hint, style: scale_style(style, k), make, live, secret }
+            }
+            Kind::Window(win) => Kind::Window(win),
+            Kind::Space => Kind::Space,
+        };
+        Self {
+            kind,
+            w: scale_len(w, k),
+            h: scale_len(h, k),
+            max_w: max_w.map(|v| v * k),
+            max_h: max_h.map(|v| v * k),
+            pad: pad.map(|v| v * k),
+            gap: gap * k,
+            justify,
+            align,
+            fill: fill.map(|f| scale_fill(f, k)),
+            hover,
+            radius: radius * k,
+            color,
+            opacity,
+            key,
+            motion,
+            scroll,
+            reveal,
+            press,
+            on,
+            wheel,
+            drag: drag.map(|Drag { make, slot, inset }| Drag { make, slot, inset: inset * k }),
+            carry,
+            accept,
+            sort: sort.map(|Sort { id, group, make, nest, away, source }| {
+                Sort { id, group, make, nest, away: away * k, source }
+            }),
+            drag_file,
+            zoom: zoom.map(|Zoom { by, y }| Zoom { by, y: y * k }),
+            follow,
+            on_nav,
+            on_keys,
+            label,
+            tip,
+        }
+    }
+
+    /// Bỏ hết cử chỉ, kéo, thả, cuộn, khoá, nhãn và nền rê chuột của cả cây; biến ô gõ thành chữ gợi ý mờ.
+    pub fn inert(self) -> Self {
+        let Self {
+            kind,
+            w,
+            h,
+            max_w,
+            max_h,
+            pad,
+            gap,
+            justify,
+            align,
+            fill,
+            hover: _,
+            radius,
+            color,
+            opacity,
+            key: _,
+            motion: _,
+            scroll: _,
+            reveal: _,
+            press: _,
+            on: _,
+            wheel: _,
+            drag: _,
+            carry: _,
+            accept: _,
+            sort: _,
+            drag_file: _,
+            zoom: _,
+            follow: _,
+            on_nav: _,
+            on_keys: _,
+            label: _,
+            tip: _,
+        } = self;
+        let (kind, color) = match kind {
+            Kind::Row(kids) => (Kind::Row(kids.into_iter().map(Self::inert).collect()), color),
+            Kind::Col(kids) => (Kind::Col(kids.into_iter().map(Self::inert).collect()), color),
+            Kind::Stack(kids) => (Kind::Stack(kids.into_iter().map(Self::inert).collect()), color),
+            Kind::Input { hint, style, make: _, live: _, secret: _ } => (Kind::Text(hint, style), Some(MUTED)),
+            Kind::Text(s, style) => (Kind::Text(s, style), color),
+            Kind::Icon(ic, size) => (Kind::Icon(ic, size), color),
+            Kind::Pic(p) => (Kind::Pic(p), color),
+            Kind::Shape(sh) => (Kind::Shape(sh), color),
+            Kind::Window(win) => (Kind::Window(win), color),
+            Kind::Space => (Kind::Space, color),
+        };
+        Self {
+            kind,
+            w,
+            h,
+            max_w,
+            max_h,
+            pad,
+            gap,
+            justify,
+            align,
+            fill,
+            hover: None,
+            radius,
+            color,
+            opacity,
+            key: None,
+            motion: Motion::Slide,
+            scroll: false,
+            reveal: None,
+            press: 1.0,
+            on: vec![],
+            wheel: None,
+            drag: None,
+            carry: None,
+            accept: None,
+            sort: None,
+            drag_file: None,
+            zoom: None,
+            follow: None,
+            on_nav: None,
+            on_keys: None,
+            label: None,
+            tip: false,
+        }
+    }
+}
+
+fn scale_len(len: Len, k: f32) -> Len {
+    match len {
+        Len::Fit => Len::Fit,
+        Len::Px(v) => Len::Px(v * k),
+        Len::Fill(v) => Len::Fill(v),
+    }
+}
+
+fn scale_style(style: TextStyle, k: f32) -> TextStyle {
+    let TextStyle { font, size, weight, spacing, line, lines } = style;
+    TextStyle { font, size: size * k, weight, spacing: spacing * k, line, lines }
+}
+
+fn scale_fill(fill: Fill, k: f32) -> Fill {
+    match fill {
+        Fill::Color(c) => Fill::Color(c),
+        Fill::Down(stops) => Fill::Down(stops.into_iter().map(|(y, c)| (y * k, c)).collect()),
+        Fill::Fade(stops) => Fill::Fade(stops),
+        Fill::Pic(p) => Fill::Pic(p),
+        Fill::Glass(inner) => Fill::Glass(Box::new(scale_fill(*inner, k))),
+    }
+}
+
+fn scale_shape(shape: Shape, k: f32) -> Shape {
+    match shape {
+        Shape::Terminal(row) => Shape::Terminal(row),
+        Shape::Ring { radius, width, value, color, track } => {
+            Shape::Ring { radius: radius * k, width: width * k, value, color, track }
+        }
+        Shape::Bar { value, color, track } => Shape::Bar { value, color, track },
+        Shape::Line { points, width, color, area } => Shape::Line { points, width: width * k, color, area },
+        Shape::Edge { width, value, color } => Shape::Edge { width: width * k, value, color },
     }
 }
 
@@ -484,5 +745,119 @@ mod tests {
     fn keys_are_stable_and_distinct() {
         assert_eq!(Key::of("pill"), Key::of("pill"));
         assert_ne!(Key::at("tray", 1), Key::at("tray", 2));
+    }
+
+    #[test]
+    fn shrink_scales_every_measurement_in_the_tree() {
+        let style = TextStyle { font: Font::Code, size: 20.0, weight: 700, spacing: -1.0, line: 1.25, lines: 2 };
+        let tree: Node<()> = col([
+            row([
+                Node::new(Kind::Text("14:05".into(), style)).max_w(100.0).max_h(40.0),
+                icon("f-play", 24.0),
+                shape(
+                    Shape::Ring { radius: 10.0, width: 3.0, value: 0.7, color: WHITE, track: MUTED },
+                    Len::Px(24.0),
+                    Len::Fill(1.0),
+                ),
+                shape(Shape::Line { points: vec![0.2, 0.8], width: 2.0, color: WHITE, area: None }, Len::Px(40.0), Len::Px(16.0)),
+                shape(Shape::Edge { width: 2.0, value: 1.0, color: WHITE }, Len::Fill(1.0), Len::Fill(1.0)),
+                Node::new(Kind::Input { hint: "Gõ".into(), style, make: |_| (), live: None, secret: false }),
+            ])
+            .gap(10.0)
+            .pad(12.0, 8.0, 14.0, 6.0)
+            .radius(18.0)
+            .drag(1, 6.0, |_, _| ())
+            .zoom(1.5, 20.0)
+            .sort_in(2, 9, None)
+            .sort_away(30.0)
+            .sort_source(),
+        ])
+        .size(200.0, 100.0)
+        .fill(Fill::Glass(Box::new(Fill::Down(vec![(0.0, WHITE), (200.0, MUTED)]))));
+
+        let s = tree.shrink(0.5);
+        assert_eq!((s.w, s.h), (Len::Px(100.0), Len::Px(50.0)));
+        assert_eq!(
+            s.fill,
+            Some(Fill::Glass(Box::new(Fill::Down(vec![(0.0, WHITE), (100.0, MUTED)]))))
+        );
+        let Kind::Col(cols) = &s.kind else { panic!() };
+        let r = &cols[0];
+        assert_eq!((r.gap, r.pad, r.radius), (5.0, [6.0, 4.0, 7.0, 3.0], 9.0));
+        assert_eq!(r.drag.as_ref().unwrap().inset, 3.0);
+        assert_eq!(r.zoom, Some(Zoom { by: 1.5, y: 10.0 }));
+        assert_eq!(r.sort.as_ref().map(|x| (x.away, x.source)), Some((15.0, true)));
+
+        let Kind::Row(kids) = &r.kind else { panic!() };
+        assert_eq!((kids[0].max_w, kids[0].max_h), (Some(50.0), Some(20.0)));
+        assert_eq!(
+            kids[0].kind,
+            Kind::Text("14:05".into(), TextStyle { font: Font::Code, size: 10.0, weight: 700, spacing: -0.5, line: 1.25, lines: 2 })
+        );
+        assert_eq!(kids[1].kind, Kind::Icon(Icon("f-play"), 12.0));
+        assert_eq!((kids[1].w, kids[1].h), (Len::Px(12.0), Len::Px(12.0)));
+        assert_eq!((kids[2].w, kids[2].h), (Len::Px(12.0), Len::Fill(1.0)));
+        assert_eq!(
+            kids[2].kind,
+            Kind::Shape(Shape::Ring { radius: 5.0, width: 1.5, value: 0.7, color: WHITE, track: MUTED })
+        );
+        assert_eq!(
+            kids[3].kind,
+            Kind::Shape(Shape::Line { points: vec![0.2, 0.8], width: 1.0, color: WHITE, area: None })
+        );
+        assert_eq!(
+            kids[4].kind,
+            Kind::Shape(Shape::Edge { width: 1.0, value: 1.0, color: WHITE })
+        );
+        match &kids[5].kind {
+            Kind::Input { style: st, .. } => assert_eq!((st.size, st.spacing, st.line), (10.0, -0.5, 1.25)),
+            other => panic!("không phải Input: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inert_strips_all_interactions_keys_scroll_and_turns_input_into_muted_text() {
+        let input = Node::new(Kind::Input {
+            hint: "Thêm việc".into(),
+            style: TextStyle::new(14.0, 500),
+            make: |_| (),
+            live: Some(Live { value: "abc".into(), turn: 2, typed: |_| (), nav: |_| None }),
+            secret: true,
+        })
+        .color(WHITE)
+        .key(Key::of("inp"), Motion::Slide);
+        let child = row([input])
+            .hover(WHITE.alpha(0.1))
+            .button("Nút con", ())
+            .tip("Gợi ý")
+            .wheel(|_| ())
+            .drag(1, 4.0, |_, _| ())
+            .carry(5)
+            .accept(6, |_, _| ())
+            .sort_in(2, 7, Some(|_, _| ()))
+            .drag_file("a.txt")
+            .zoom(1.3, 10.0)
+            .key(Key::of("child"), Motion::Roll);
+        let root = col([child])
+            .scroll()
+            .reveal(Key::of("child"), 1, false)
+            .follow(|_| ())
+            .on_nav(|_| None)
+            .on_keys(|_| None)
+            .key(Key::of("root"), Motion::PageForward)
+            .inert();
+
+        assert!(root.key.is_none() && !root.scroll && root.reveal.is_none());
+        assert!(root.follow.is_none() && root.on_nav.is_none() && root.on_keys.is_none());
+        let Kind::Col(cols) = &root.kind else { panic!() };
+        let c = &cols[0];
+        assert!(c.on.is_empty() && c.hover.is_none() && c.label.is_none() && !c.tip);
+        assert!(c.wheel.is_none() && c.drag.is_none() && c.carry.is_none() && c.accept.is_none());
+        assert!(c.sort.is_none() && c.drag_file.is_none() && c.zoom.is_none() && c.key.is_none());
+        assert_eq!(c.press, 1.0);
+        let Kind::Row(kids) = &c.kind else { panic!() };
+        assert_eq!(kids[0].kind, Kind::Text("Thêm việc".into(), TextStyle::new(14.0, 500)));
+        assert_eq!(kids[0].color, Some(MUTED));
+        assert!(kids[0].key.is_none());
     }
 }

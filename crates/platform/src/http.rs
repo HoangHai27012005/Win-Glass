@@ -109,6 +109,20 @@ pub fn send(
     timeout: Duration,
     redirects: Redirects,
 ) -> io::Result<Reply> {
+    stream(method, url, headers, body, limit, timeout, redirects, |_, _| Ok(()))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stream(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    limit: usize,
+    timeout: Duration,
+    redirects: Redirects,
+    mut receive: impl FnMut(u16, &[u8]) -> io::Result<()>,
+) -> io::Result<Reply> {
     if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "phương thức HTTP không hợp lệ"));
     }
@@ -273,6 +287,7 @@ pub fn send(
             if resp_body.len().saturating_add(got as usize) > limit {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "nội dung vượt quá giới hạn"));
             }
+            receive(status, &buf[..got as usize])?;
             resp_body.extend_from_slice(&buf[..got as usize]);
             if Instant::now() >= deadline {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "hết hạn kết nối"));

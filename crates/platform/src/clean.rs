@@ -158,7 +158,23 @@ fn owner(process: HANDLE) -> Result<Vec<usize>> {
         Ok(buf)
     }
 }
-fn trim(skip: &[String]) -> Result<()> {
+
+#[derive(Default)]
+struct Outcome {
+    done: bool,
+    failed: bool,
+}
+
+impl Outcome {
+    fn record(&mut self, ok: bool) {
+        self.done |= ok;
+        self.failed |= !ok;
+    }
+}
+
+/// Trả về `true` khi có ít nhất một app nhả bộ nhớ. App nào không cho thì bỏ qua, lần dọn nào cũng có vài app như thế.
+fn trim(skip: &[String]) -> Result<bool> {
+    let mut any = false;
     let mut protected = playing()?;
     let list = processes()?;
     // SAFETY: Các SID nằm trong bộ đệm token còn sống; xác định lại tên trên cùng handle trước khi dọn.
@@ -204,11 +220,11 @@ fn trim(skip: &[String]) -> Result<()> {
                     == Some(&name)
                 && window_pid(GetForegroundWindow()) != pid
             {
-                let _ = EmptyWorkingSet(p);
+                any |= EmptyWorkingSet(p).is_ok();
             }
             CloseHandle(p)?;
         }
-        Ok(())
+        Ok(any)
     }
 }
 
@@ -313,8 +329,9 @@ pub fn clean(zones: &[Zone], skip: &[String], admin_task: bool, emit: Emit) {
     let id = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let used = || crate::machine::ram().map(|r| r.used as i64);
     let before = used();
+    let mut outcome = Outcome::default();
     if zones.contains(&Zone::AppMemory) {
-        let _ = com(|| trim(skip));
+        outcome.record(com(|| trim(skip)).unwrap_or(false));
     }
     let args = Zone::ALL
         .into_iter()
@@ -323,7 +340,11 @@ pub fn clean(zones: &[Zone], skip: &[String], admin_task: bool, emit: Emit) {
         .collect::<Vec<_>>()
         .join(",");
     if !args.is_empty() {
-        let _ = run_helper(&args, admin_task);
+        outcome.record(run_helper(&args, admin_task).is_ok());
+    }
+    if !outcome.done {
+        emit(Event::CleanFailed);
+        return;
     }
     let delta = move || before.zip(used()).map(|(a, b)| a - b).unwrap_or_default();
     let mut report = Cleaned {
@@ -334,7 +355,7 @@ pub fn clean(zones: &[Zone], skip: &[String], admin_task: bool, emit: Emit) {
         freed: delta(),
         freed_after: None,
     };
-    emit(Event::Cleaned(report));
+    emit(if outcome.failed { Event::CleanPartial(report) } else { Event::Cleaned(report) });
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(60));
         if GENERATION.load(Ordering::SeqCst) == id {
@@ -511,5 +532,21 @@ mod tests {
         assert!(force_kill(4, 100).is_err());
         assert!(force_kill(std::process::id(), 100).is_err());
         assert!(force_kill(100, 0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+    #[test]
+    fn clean_outcomes() {
+        let mut outcome = Outcome::default();
+        outcome.record(false);
+        assert!(!outcome.done);
+        outcome.record(true);
+        assert!(outcome.done && outcome.failed);
+        let mut ok = Outcome::default();
+        ok.record(true);
+        assert!(ok.done && !ok.failed);
     }
 }

@@ -2,14 +2,14 @@
 
 use std::sync::{Arc, OnceLock};
 
-use pilune_core::app::Pill;
+use pilune_core::app::{BarItem, Pill};
 use pilune_core::color::{BLACK, MUTED, OK, WARN, WHITE};
-use pilune_core::config::Magnify;
+use pilune_core::config::{Magnify, group_key};
 use pilune_core::data::{AppEntry, Battery, Bitmap, Pic, Quota, QuotaKind, QuotaState, Rect, TrayClick, TrayIcon, TrayId};
 use pilune_core::msg::{Action, Card, Menu, Place, Tab};
 use pilune_core::settings::{self, Part};
 use pilune_core::widget::{WidgetId, intern};
-use pilune_ui::node::{Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, icon, pic, row, shape, stack, text};
+use pilune_ui::node::{Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, col, icon, pic, row, shape, stack, text};
 use pilune_ui::{RectF, layout};
 
 use super::pill::{LYRIC_ALONE_W, LYRIC_MAX_W, LYRIC_W};
@@ -157,7 +157,7 @@ fn fit_apps(pad: f32, total: usize, room: f32) -> usize {
 /// Tính số ô app được hiện trên thanh từ chỗ còn lại. Cụm app giữ được 12 ô (và mọi app ghim)
 /// thì mới xét tới cụm khác; thiếu chỗ thì app chưa ghim ngoài 12 ô vào nút "…" trước rồi mới ẩn cụm khác.
 pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
-    let apps_list = cx.app.bar_apps();
+    let apps_list = cx.app.bar_items();
     let total = apps_list.len();
     if total == 0 {
         return 0;
@@ -238,11 +238,11 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
     fit_apps(pad, total, (rem - after_used).max(0.0))
 }
 
-/// Số app không bao giờ phải nhường chỗ cho cụm khác: mọi app ghim, ít nhất [`MIN_APP_SLOTS`].
-fn apps_kept(cx: &Cx, apps: &[&AppEntry]) -> usize {
+/// Số ô không bao giờ phải nhường chỗ cho cụm khác: mọi app ghim và nhóm, ít nhất [`MIN_APP_SLOTS`].
+fn apps_kept(cx: &Cx, items: &[BarItem<'_>]) -> usize {
     let pins = cx.app.config.ung_dung.ghim.as_deref().unwrap_or(&[]);
-    let pinned = apps.iter().filter(|a| pins.contains(&a.id)).count();
-    pinned.max(MIN_APP_SLOTS).min(apps.len())
+    let pinned = items.iter().filter(|i| i.is_pinned(pins)).count();
+    pinned.max(MIN_APP_SLOTS).min(items.len())
 }
 
 /// Các cụm có gì để hiện ở bên trái và bên phải pill, không kể hình nền.
@@ -609,20 +609,20 @@ fn cluster_quota(cx: &Cx) -> Node<Action> {
         .button("Hạn mức AI", Action::Toggle(Place::Card(Card::Quota)))
 }
 
-/// App hiện trên thanh, và app không đủ chỗ. Ưu tiên giữ app đã ghim, cắt app chưa ghim ở cuối trước.
-fn split_apps<'a>(cx: &Cx<'a>) -> (Vec<&'a AppEntry>, Vec<&'a AppEntry>) {
-    let all = cx.app.bar_apps();
+/// Ô hiện trên thanh, và ô không đủ chỗ. Ưu tiên giữ app đã ghim và nhóm, cắt app chưa ghim ở cuối trước.
+fn split_items<'a>(cx: &Cx<'a>) -> (Vec<BarItem<'a>>, Vec<BarItem<'a>>) {
+    let all = cx.app.bar_items();
     let cap = cx.apps_cap.unwrap_or_else(|| apps_limit(cx, cx.screen_w(), bar_pill_w(cx)));
     if all.len() <= cap {
         return (all, vec![]);
     }
     let pins = cx.app.config.ung_dung.ghim.as_deref().unwrap_or(&[]);
-    let pinned = |a: &AppEntry| pins.contains(&a.id);
-    let pinned_count = all.iter().filter(|a| pinned(a)).count();
+    let pinned = |i: &BarItem<'_>| i.is_pinned(pins);
+    let pinned_count = all.iter().filter(|i| pinned(i)).count();
     if pinned_count <= cap {
         let mut unpinned_room = cap - pinned_count;
-        all.into_iter().partition(|a| {
-            if pinned(a) {
+        all.into_iter().partition(|i| {
+            if pinned(i) {
                 return true;
             }
             let fits = unpinned_room > 0;
@@ -631,8 +631,8 @@ fn split_apps<'a>(cx: &Cx<'a>) -> (Vec<&'a AppEntry>, Vec<&'a AppEntry>) {
         })
     } else {
         let mut pinned_room = cap;
-        all.into_iter().partition(|a| {
-            if !pinned(a) {
+        all.into_iter().partition(|i| {
+            if !pinned(i) {
                 return false;
             }
             let fits = pinned_room > 0;
@@ -642,9 +642,31 @@ fn split_apps<'a>(cx: &Cx<'a>) -> (Vec<&'a AppEntry>, Vec<&'a AppEntry>) {
     }
 }
 
-/// App đang mở nhưng không đủ chỗ trên thanh, hiện trong thẻ "Ứng dụng khác".
-pub(super) fn overflow<'a>(cx: &Cx<'a>) -> Vec<&'a AppEntry> {
-    split_apps(cx).1
+/// App hoặc nhóm không đủ chỗ trên thanh, hiện trong thẻ "Ứng dụng khác".
+pub(super) fn overflow<'a>(cx: &Cx<'a>) -> Vec<BarItem<'a>> {
+    split_items(cx).1
+}
+
+/// Icon nhóm: ô bo góc với tối đa bốn icon thật thu nhỏ, app không có icon thì để trống.
+pub(super) fn group_icon(apps: &[&AppEntry], size: f32) -> Node<Action> {
+    let pad = 2.0;
+    let gap = 2.0;
+    let mini = ((size - 2.0 * pad - gap) * 0.5).floor().max(6.0);
+    let cell = |app: Option<&&AppEntry>| match app.and_then(|a| a.icon.as_ref()) {
+        Some(p) => pic(p, mini, mini),
+        None => Node::new(Kind::Space).size(mini, mini),
+    };
+    let grid = if apps.len() <= 2 {
+        row([cell(apps.first()), cell(apps.get(1))]).gap(gap)
+    } else {
+        col([
+            row([cell(apps.first()), cell(apps.get(1))]).gap(gap),
+            row([cell(apps.get(2)), cell(apps.get(3))]).gap(gap),
+        ])
+        .gap(gap)
+    };
+    let rad = if size >= 22.0 { 6.0 } else { 5.5 };
+    row([grid]).size(size, size).center().bg(WHITE.alpha(0.14)).radius(rad)
 }
 
 fn amber_tile(key: Key, h: f32) -> Node<Action> {
@@ -657,9 +679,22 @@ fn amber_tile(key: Key, h: f32) -> Node<Action> {
     row([tile]).size(APP_SLOT_W, h).center()
 }
 
+/// Vòng sáng quanh icon đích khi đang kéo giữ đủ 400 ms để tạo hoặc thêm vào nhóm.
+fn merge_ring(cx: &Cx, key: Key, h: f32) -> Node<Action> {
+    let ring = shape(
+        Shape::Edge { width: 1.75, value: 1.0, color: cx.theme().accent_light },
+        Len::Px(28.0),
+        Len::Px(27.0),
+    )
+    .bg(cx.theme().accent.alpha(0.18))
+    .radius(8.0)
+    .key(key, Motion::Slide);
+    row([ring]).size(APP_SLOT_W, h).justify(Align::Center).align(Align::Start).pad(0.0, 2.5, 0.0, 0.0)
+}
+
 fn cluster_apps(cx: &Cx) -> Node<Action> {
     let h = bar_h(cx);
-    let (visible, trimmed) = split_apps(cx);
+    let (visible, trimmed) = split_items(cx);
     let most = zoom_most(cx);
     let sorting = cx.app.sorting.is_some() || cx.app.app_sorting.is_some();
     // Bề rộng ô thứ `i`, và độ phóng của icon trong ô.
@@ -684,11 +719,15 @@ fn cluster_apps(cx: &Cx) -> Node<Action> {
 
     let mut kids = Vec::with_capacity(visible.len() + 2);
     kids.push(start);
-    for entry in &visible {
-        kids.push(app_slot(cx, entry, h, size(kids.len())));
+    for item in &visible {
+        let slot_sz = size(kids.len());
+        match item {
+            BarItem::App(entry) => kids.push(app_slot(cx, entry, h, slot_sz)),
+            BarItem::Group { index, name, apps } => kids.push(group_slot(cx, *index, name, apps, h, slot_sz)),
+        }
     }
     if !trimmed.is_empty() {
-        let more_attn = trimmed.iter().any(|a| a.windows.iter().any(|w| w.attention));
+        let more_attn = trimmed.iter().any(BarItem::attention);
         let dots = row([icon("f-more-horizontal", 18.0).color(if more_attn { WARN } else { MUTED })]);
         let more_bg = more_attn.then(|| amber_tile(Key::of("app-more-attn"), h));
         let mut more_under = vec![];
@@ -752,6 +791,11 @@ fn app_slot(cx: &Cx, entry: &AppEntry, h: f32, size: (f32, Option<f32>)) -> Node
     let active = entry.windows.iter().any(|w| w.active);
     let attention = entry.windows.iter().any(|w| w.attention);
     let carried = cx.app.app_sorting.as_ref().is_some_and(|s| s.id == entry.id && s.monitor == cx.monitor);
+    let merging = cx
+        .app
+        .app_sorting
+        .as_ref()
+        .is_some_and(|s| s.monitor == cx.monitor && s.merge_target.as_deref() == Some(entry.id.as_str()));
 
     let pic_node = match &entry.icon {
         Some(p) => pic(p, APP_ICON_SZ, APP_ICON_SZ),
@@ -761,10 +805,14 @@ fn app_slot(cx: &Cx, entry: &AppEntry, h: f32, size: (f32, Option<f32>)) -> Node
     if carried {
         image = image.opacity(0.3);
     }
-    let back = attention.then(|| {
+    let back = if merging {
+        Some(merge_ring(cx, Key::at("app-ring", &entry.id), h))
+    } else if attention {
         let tile = amber_tile(Key::at("app-attn", &entry.id), h);
-        if carried { tile.opacity(0.3) } else { tile }
-    });
+        Some(if carried { tile.opacity(0.3) } else { tile })
+    } else {
+        None
+    };
 
     let mut under = vec![];
     if running {
@@ -793,9 +841,65 @@ fn app_slot(cx: &Cx, entry: &AppEntry, h: f32, size: (f32, Option<f32>)) -> Node
         .on(Gesture::Right, Action::Open(Place::Menu(Menu::App(entry.id.clone()))))
         .on(Gesture::Enter, Action::AppEnter(entry.id.clone()))
         .on(Gesture::Leave, Action::AppLeave)
-        .sort_in(APP_SORT_GROUP, settings::code(&entry.id), Some(Action::AppSort));
+        .sort_in(APP_SORT_GROUP, settings::code(&entry.id), Some(Action::AppSort))
+        .sort_nest();
     // App đang mở thì hình xem trước đã có tên cửa sổ.
     if running { slot } else { slot.tip(&entry.name) }
+}
+
+fn group_slot(cx: &Cx, index: usize, name: &str, apps: &[&AppEntry], h: f32, size: (f32, Option<f32>)) -> Node<Action> {
+    let gkey = group_key(index);
+    let running = apps.iter().any(|a| !a.windows.is_empty());
+    let active = apps.iter().any(|a| a.windows.iter().any(|w| w.active));
+    let attention = apps.iter().any(|a| a.windows.iter().any(|w| w.attention));
+    let carried = cx.app.app_sorting.as_ref().is_some_and(|s| s.id == gkey && s.monitor == cx.monitor);
+    let merging = cx
+        .app
+        .app_sorting
+        .as_ref()
+        .is_some_and(|s| s.monitor == cx.monitor && s.merge_target.as_deref() == Some(gkey.as_str()));
+
+    let mut image = row([group_icon(apps, APP_ICON_SZ)]).size(APP_SLOT_W, h).center();
+    if carried {
+        image = image.opacity(0.3);
+    }
+    let back = if merging {
+        Some(merge_ring(cx, Key::at("group-ring", index), h))
+    } else if attention {
+        let tile = amber_tile(Key::at("group-attn", index), h);
+        Some(if carried { tile.opacity(0.3) } else { tile })
+    } else {
+        None
+    };
+
+    let mut under = vec![];
+    if running {
+        let (iw, col) = if attention {
+            (15.0, WARN)
+        } else if active {
+            (15.0, WHITE)
+        } else {
+            (5.0, WHITE.alpha(0.55))
+        };
+        let mut ind = Node::new(Kind::Space)
+            .size(iw, 2.5)
+            .bg(col)
+            .radius(1.25)
+            .key(Key::at("group-ind", index), Motion::Stretch);
+        if carried {
+            ind = ind.opacity(0.3);
+        }
+        let bottom_pad = indicator_pad(cx);
+        under.push(row([ind]).justify(Align::Center).align(Align::End).pad(0.0, 0.0, 0.0, bottom_pad));
+    }
+
+    let label = if !name.is_empty() { name.to_string() } else { format!("Nhóm ({} app)", apps.len()) };
+    dock_slot(back, image, Key::at("group", index), under, h, size, cx.below())
+        .button(label, Action::GroupClick(index))
+        .on(Gesture::Right, Action::Open(Place::Menu(Menu::Group(index))))
+        .on(Gesture::Enter, Action::GroupEnter(index))
+        .on(Gesture::Leave, Action::AppLeave)
+        .sort_in(APP_SORT_GROUP, settings::code(&gkey), Some(Action::AppSort))
 }
 
 fn cluster_status(cx: &Cx) -> Node<Action> {

@@ -584,6 +584,10 @@ impl Shell {
         }
         let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
         let character = matches!(msg, WM_CHAR | WM_SYSCHAR);
+        // Bộ gõ gửi chữ có dấu bằng phím giả `VK_PACKET`, chữ thật tới ngay sau đó trong `WM_CHAR`.
+        if !character && vk == 231 {
+            return;
+        }
         if !character && let Some(c) = shortcut(vk, ctrl, shift, alt) {
             drop(s);
             if down {

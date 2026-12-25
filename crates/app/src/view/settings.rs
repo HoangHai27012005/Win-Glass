@@ -10,7 +10,9 @@ use pilune_core::msg::{Action, Sys};
 use pilune_core::settings::{self, Do, LEFT_END, RIGHT_END, Settings, Side, Slot, Tab};
 use pilune_core::widget::time::city_now;
 use pilune_core::widget::{ALL, Group, Plugin, PluginField, PluginState, WidgetId, find, zones};
-use pilune_ui::node::{Align, Fill, Gesture, Key, Kind, Len, Live, Motion, Node, TextStyle, col, icon, pic, row, space, stack, text};
+use pilune_ui::node::{
+    Align, Fill, Key, Kind, Len, Live, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text,
+};
 
 use super::cards::{blank, switch, title};
 use super::{Cluster, Cx, ellipsis, small_button, tool_badge, tool_logo};
@@ -59,39 +61,43 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
             // Đổi nhóm trong kho thì danh sách mới bắt đầu lại từ đầu.
             None if s.tab == Tab::Bar && !s.query.trim().is_empty() => "Bar/tìm".into(),
             None if s.tab == Tab::Bar => format!("Bar/{}", s.group.map_or("", Group::name)),
+            None if s.tab == Tab::Pill => {
+                if s.pill_behavior { "Pill/behavior".into() } else { "Pill/tiles".into() }
+            }
             None => format!("{:?}", s.tab),
         }
     };
-    // Mô hình của thanh và các ô của pill đứng yên ở trên, nên thêm bớt gì trong kho bên dưới cũng thấy ngay.
-    let (model, model_h) = match s.tab {
-        Tab::Bar if !searching => {
-            let (store, h) = store_head(s);
-            (Some(col([model(cx, s), store])), MODEL_H + h)
-        }
-        Tab::Pill if !searching => {
-            let (model, h) = tile_model(cx, s);
-            (Some(model), h)
-        }
-        _ => (None, 0.0),
-    };
-    let mut rows = if searching { search_results(cx, &s.find) } else { body(cx, s) };
-    let highlighted = !searching
-        && s.highlight.as_deref().is_some_and(|target| apply_highlight(&mut rows, target, theme.accent));
-    let body = col(rows)
-        .pad(PAD, 2.0, PAD, PAD)
-        .w(Len::Px(win_w - SIDE_W))
-        .h(Len::Px(win_h - HEAD_H - model_h))
-        .scroll()
-        .key(Key::at("settings-page", page), motion);
-    // Cuộn tới dòng vừa nhảy từ ô tìm, hoặc danh sách thành phố đang mở ở cuối trang.
-    let body = if highlighted {
-        body.reveal(Key::of("settings-highlight"), s.turn, false)
-    } else if !searching && s.editing == Some(Slot::Zone) {
-        body.reveal(Key::of("zone-pick"), s.turn, false)
+    let main: Vec<N> = if !searching && s.tab == Tab::Pill && !s.pill_behavior {
+        vec![pill_editor(cx, s, win_h - HEAD_H).key(Key::at("settings-page", page), motion)]
     } else {
-        body
+        // Mô hình của thanh đứng yên ở trên, nên thêm bớt gì trong kho bên dưới cũng thấy ngay.
+        let (model, model_h) = match s.tab {
+            Tab::Bar if !searching => {
+                let (store, h) = store_head(s);
+                (Some(col([model(cx, s), store])), MODEL_H + h)
+            }
+            _ => (None, 0.0),
+        };
+        let mut rows = if searching { search_results(cx, &s.find) } else { body(cx, s) };
+        let highlighted = !searching
+            && s.highlight.as_deref().is_some_and(|target| apply_highlight(&mut rows, target, theme.accent));
+        let body = col(rows)
+            .pad(PAD, 2.0, PAD, PAD)
+            .w(Len::Px(win_w - SIDE_W))
+            .h(Len::Px(win_h - HEAD_H - model_h))
+            .scroll()
+            .key(Key::at("settings-page", page), motion);
+        // Cuộn tới dòng vừa nhảy từ ô tìm, hoặc danh sách thành phố đang mở ở cuối trang.
+        let body = if highlighted {
+            body.reveal(Key::of("settings-highlight"), s.turn, false)
+        } else if !searching && s.editing == Some(Slot::Zone) {
+            body.reveal(Key::of("zone-pick"), s.turn, false)
+        } else {
+            body
+        };
+        model.into_iter().chain([body]).collect()
     };
-    let page: Vec<N> = [head(cx, s)].into_iter().chain(model).chain([body]).collect();
+    let page: Vec<N> = std::iter::once(head(cx, s)).chain(main).collect();
     row([side(cx, s, win_h), col(page).w(Len::Px(win_w - SIDE_W)).h(Len::Px(win_h))])
         .align(Align::Start)
         .size(win_w, win_h)
@@ -196,6 +202,16 @@ fn head(cx: &Cx, s: &Settings) -> N {
         }
     };
     kids.push(ellipsis(name, 20.0, 600).grow());
+    if s.find.trim().is_empty() && s.tab == Tab::Pill {
+        kids.push(segments(
+            cx,
+            "Trang Pill",
+            &[
+                ("Sắp xếp ô", !s.pill_behavior, act(Do::PillMode(false))),
+                ("Cách hoạt động", s.pill_behavior, act(Do::PillMode(true))),
+            ],
+        ));
+    }
     kids.push(round("f-subtract", "Thu nhỏ", act(Do::Minimize)));
     kids.push(round("f-dismiss", "Đóng", act(Do::Close)));
     row(kids).gap(10.0).h(Len::Px(HEAD_H)).pad(PAD, 0.0, 16.0, 0.0).w(Len::Px(SIZE.0 - SIDE_W))
@@ -243,7 +259,13 @@ fn collect_rows(tab: Tab, nodes: &[N], group_name: &str, out: &mut Vec<SettingHi
     for n in nodes {
         if let Some((name, sub)) = row_title(n) {
             if !out.iter().any(|h| h.tab == tab && h.name == name) {
-                out.push(SettingHit { tab, name: name.into(), sub: sub.into(), group: group_name.into() });
+                // Dòng phím tắt thì tìm được cả theo tổ hợp phím.
+                let keys = match &n.kind {
+                    Kind::Row(kids) => kids.iter().find(|k| k.on.is_empty() && k.label.is_some()).and_then(|k| k.label.clone()),
+                    _ => None,
+                };
+                let sub = keys.map_or(sub.to_string(), |k| format!("{k} · {sub}"));
+                out.push(SettingHit { tab, name: name.into(), sub, group: group_name.into() });
             }
             continue;
         }
@@ -267,7 +289,7 @@ fn collect_rows(tab: Tab, nodes: &[N], group_name: &str, out: &mut Vec<SettingHi
 fn build_index(cx: &Cx) -> Vec<SettingHit> {
     let mut out = Vec::new();
     for tab in Tab::ALL {
-        let probe = Settings { tab, ..Settings::default() };
+        let probe = Settings { tab, pill_behavior: tab == Tab::Pill, ..Settings::default() };
         let nodes = body(cx, &probe);
         collect_rows(tab, &nodes, "", &mut out);
     }
@@ -404,6 +426,26 @@ fn onoff(cx: &Cx, name: &str, on: bool, a: Action) -> N {
 
 fn toggle(cx: &Cx, name: &str, sub: &str, on: bool, section: &str, key: &str) -> N {
     setting(name, sub, onoff(cx, name, on, put(section, key, Value::Bool(!on))))
+}
+
+/// Tổ hợp phím vẽ như phím thật. Nhãn để ô tìm cài đặt tìm được theo tên phím.
+fn caps(keys: &[&str]) -> N {
+    let cap = |k: &&str| {
+        // Phím một chữ thì vuông như phím thật.
+        let cap = row([text(*k, 12.0, 600)]).h(Len::Px(24.0));
+        let cap = if k.chars().count() == 1 { cap.w(Len::Px(24.0)) } else { cap.pad(8.0, 0.0, 8.0, 0.0) };
+        cap.center()
+            .radius(7.0)
+            .fill(Fill::Fade(vec![(0.0, WHITE.alpha(0.18)), (1.0, WHITE.alpha(0.10))]))
+    };
+    let mut n = row(keys.iter().map(cap).collect::<Vec<_>>()).gap(4.0);
+    n.label = Some(keys.join("+"));
+    n
+}
+
+fn key_row(cx: &Cx, keys: &[&str], name: &str, sub: &str, on: bool, section: &str, key: &str) -> N {
+    let flip = onoff(cx, name, on, put(section, key, Value::Bool(!on)));
+    line(vec![words(name, sub), caps(keys).opacity(if on { 1.0 } else { 0.45 }), flip]).h(Len::Px(54.0))
 }
 
 /// Chọn một trong vài lựa chọn. Nền của mục đang chọn trượt tới mục mới.
@@ -1274,73 +1316,21 @@ fn tiny_screen(cx: &Cx, shape: BarShape, w: f32) -> N {
 
 // ---- Pill ----
 
-/// Cỡ một ô thu nhỏ: bốn ô vừa một hàng.
-const CELL: (f32, f32) = ((W - 3.0 * CELL_GAP) / 4.0, 38.0);
-const CELL_GAP: f32 = 8.0;
+const PREVIEW_W: f32 = 289.0;
+const PILL_COL_GAP: f32 = 20.0;
+const SPARE_W: f32 = W - PREVIEW_W - PILL_COL_GAP;
+const PREVIEW_SCALE: f32 = PREVIEW_W / super::panel::PANEL_W;
+const PREVIEW_TILE_RAD: f32 = 17.0 * PREVIEW_SCALE;
+/// Nửa đường qua khe giữa pill giả lập và cột kho để kéo trong kho không tự nhảy vào pill.
+const PREVIEW_AWAY: f32 = 22.0;
+const SPARE_GAP: f32 = 8.0;
+const SPARE_CELL: (f32, f32) = ((SPARE_W - SPARE_GAP) * 0.5, 36.0);
+const SPARE_HEAD_H: f32 = 26.0;
+const ABOUT_TILE_H: f32 = 52.0;
 
-/// Một ô thu nhỏ: icon, tên, rồi tới `end`.
-fn cell(cx: &Cx, id: WidgetId, end: Vec<N>) -> N {
-    let mut kids = vec![cluster_icon(cx, id, 17.0), ellipsis(cx.app.cluster_name(id), 13.0, 600).grow()];
-    kids.extend(end);
-    row(kids)
-        .gap(8.0)
-        .align(Align::Center)
-        .size(CELL.0, CELL.1)
-        .pad(11.0, 0.0, 10.0, 0.0)
-        .radius(11.0)
-        .hover(HOVER)
-}
-
-fn cells(list: Vec<N>) -> N {
-    let mut rows = vec![];
-    let mut list = list.into_iter().peekable();
-    while list.peek().is_some() {
-        rows.push(row(list.by_ref().take(4).collect::<Vec<_>>()).gap(CELL_GAP));
-    }
-    col(rows).gap(CELL_GAP)
-}
-
-/// Các ô đang có trong bảng chính: kéo để đổi chỗ, kéo ra ngoài để bỏ, bấm để chọn. Trả về cả chiều cao.
-fn tile_model(cx: &Cx, s: &Settings) -> (N, f32) {
-    /// Nhiều ô hơn chừng này hàng thì cuộn, để còn chỗ cho phần bên dưới.
-    const ROWS: usize = 6;
-    let ids = cx.app.tiles();
-    let list = ids.iter().map(|&id| {
-        let on = s.picked == Some(id);
-        let carried = cx.app.tile_sorting.as_ref().is_some_and(|x| x.id == id);
-        let empty = super::panel::tile_span(cx, id).is_none();
-        cell(cx, id, vec![])
-            .bg(if on { cx.theme().accent.alpha(0.24) } else { WHITE.alpha(0.09) })
-            .opacity(if carried { 0.3 } else if empty { 0.5 } else { 1.0 })
-            .button(cx.app.cluster_name(id), act(Do::Pick(if on { None } else { Some(id) })))
-            .sort_in(super::panel::TILES, settings::code(id), Some(|id, step| act(Do::TileSort { id, step })))
-            .key(Key::at("tile", id), Motion::Slide)
-    });
-    let grid = if ids.is_empty() {
-        row([text("Chưa có ô nào. Bấm một mục bên dưới để thêm.", 13.0, 500).color(MUTED)]).size(W - 24.0, CELL.1).center()
-    } else {
-        cells(list.collect())
-    };
-    let rows = ids.len().div_ceil(4).clamp(1, ROWS) as f32;
-    let h = rows * (CELL.1 + CELL_GAP) - CELL_GAP;
-    let grid = col([grid]).h(Len::Px(h)).scroll().key(Key::of("tile-model"), Motion::Slide);
-    let about = about_tile(cx, s.picked.filter(|id| ids.contains(id)));
-    let h = h + 52.0 + 8.0;
-    (col([grid, about]).pad(PAD, 2.0, PAD, 0.0).w(Len::Px(SIZE.0 - SIDE_W)).h(Len::Px(h)), h)
-}
-
-/// Dòng dưới các ô: việc làm được với ô đang chọn, hoặc cách dùng.
-fn about_tile(cx: &Cx, picked: Option<WidgetId>) -> N {
-    let base = |kids: Vec<N>| row(kids).gap(8.0).align(Align::Center).h(Len::Px(52.0)).pad(4.0, 0.0, 0.0, 0.0).w(Len::Px(W));
-    let Some(id) = picked else {
-        let how = "Kéo để đổi chỗ, kéo ra ngoài để bỏ. Cầm ô ngay trong pill mà kéo cũng được.";
-        return base(vec![ellipsis(how, 13.0, 500).color(MUTED)]);
-    };
-    let shows = super::panel::tile_span(cx, id).is_some();
-    let on_bar = cx.app.side_of(id).is_some();
-    let why = match id {
-        _ if shows && on_bar => "đang hiện trong pill và trên thanh",
-        _ if shows => "đang hiện trong pill",
+/// Câu nói khi nào một ô đang chưa có dữ liệu sẽ tự hiện trong pill.
+fn tile_when(id: WidgetId) -> &'static str {
+    match id {
         "nhac" => "tự hiện khi có nhạc đang phát",
         "thoi_tiet" => "tự hiện khi đã chọn nơi xem ở trang Lịch và thời tiết",
         "agent" => "tự hiện khi có công cụ báo trạng thái agent",
@@ -1354,6 +1344,216 @@ fn about_tile(cx: &Cx, picked: Option<WidgetId>) -> N {
         "server" => "tự hiện khi có địa chỉ đang theo dõi",
         "hen_gio" | "tap_trung" => "nhường chỗ cho đồng hồ đang chạy",
         _ => "chưa có gì để hiện",
+    }
+}
+
+/// Ô mờ cho mục đang chưa có gì để hiện trong pill giả lập (vẽ ở cỡ bảng thật rồi mới thu nhỏ).
+fn empty_preview_tile(cx: &Cx, id: WidgetId) -> N {
+    let lb = row([
+        cluster_icon(cx, id, 15.0),
+        ellipsis(cx.app.cluster_name(id), 14.0, 600).color(MUTED),
+    ])
+    .gap(7.0)
+    .h(Len::Px(17.5));
+    let hint_style = TextStyle { lines: 2, line: 1.15, ..TextStyle::new(12.0, 500) };
+    let hint = Node::new(Kind::Text(tile_when(id).into(), hint_style)).color(MUTED);
+    col([lb, hint])
+        .h(Len::Px(super::panel::TILE_H))
+        .pad(14.0, 9.0, 14.0, 7.0)
+        .gap(3.0)
+        .bg(WHITE.alpha(0.05))
+        .radius(17.0)
+        .opacity(0.72)
+}
+
+/// Một ô bên trong pill giả lập: không bấm như thật, bấm để chọn, kéo để đổi chỗ hoặc bỏ.
+fn preview_tile(cx: &Cx, s: &Settings, id: WidgetId, full: bool) -> N {
+    let name = cx.app.cluster_name(id);
+    let accent = cx.theme().accent;
+    let picked = s.picked == Some(id);
+    let carried = cx.app.tile_sorting.as_ref().is_some_and(|x| x.id == id);
+    let raw = if super::panel::tile_span(cx, id).is_some() {
+        super::panel::tile_body(cx, id, full)
+    } else {
+        empty_preview_tile(cx, id)
+    };
+    // Khử hết cử chỉ và khoá bên trong trước khi bọc khoá riêng của ô, tránh trùng khoá trong cửa sổ Cài đặt.
+    let mut inner = raw.inert().shrink(PREVIEW_SCALE).w(Len::Fill(1.0));
+    let card = if carried {
+        let tint = Node::new(Kind::Space)
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .bg(accent.alpha(0.16))
+            .radius(PREVIEW_TILE_RAD);
+        let border = shape(
+            Shape::Edge { width: 1.5, value: 1.0, color: accent },
+            Len::Fill(1.0),
+            Len::Fill(1.0),
+        )
+        .radius(PREVIEW_TILE_RAD);
+        stack([tint, inner.opacity(0.35), border]).radius(PREVIEW_TILE_RAD)
+    } else if picked {
+        let border = shape(
+            Shape::Edge { width: 1.5, value: 1.0, color: accent },
+            Len::Fill(1.0),
+            Len::Fill(1.0),
+        )
+        .radius(PREVIEW_TILE_RAD);
+        stack([inner, border]).radius(PREVIEW_TILE_RAD)
+    } else {
+        if inner.radius <= 0.0 {
+            inner = inner.radius(PREVIEW_TILE_RAD);
+        }
+        inner
+    };
+    card.hover(WHITE.alpha(0.08))
+        .button(name, act(Do::Pick(if picked { None } else { Some(id) })))
+        .tip(name)
+        .sort_in(super::panel::TILES, settings::code(id), Some(|id, step| act(Do::TileSort { id, step })))
+        .sort_away(PREVIEW_AWAY)
+        .key(Key::at("tile", id), Motion::Slide)
+}
+
+/// Cột trái: pill thật thu còn 0,66 lần, đầu pill đứng yên, các ô cuộn bên trong như bảng thật.
+fn pill_preview(cx: &Cx, s: &Settings, col_h: f32) -> N {
+    let pill_cx = cx.for_pill();
+    let ids = cx.app.tiles();
+    let header_h = super::panel::HOME_HEADER_H * PREVIEW_SCALE;
+    let header = super::panel::home_header(&pill_cx)
+        .inert()
+        .shrink(PREVIEW_SCALE)
+        .key(Key::of("pill-preview-head"), Motion::Slide);
+    let grid = if ids.is_empty() {
+        let empty = stack([
+            row([text("Kéo một mục vào đây", 12.5, 500).color(MUTED)])
+                .w(Len::Fill(1.0))
+                .h(Len::Px(72.0))
+                .center()
+                .bg(WHITE.alpha(0.05))
+                .radius(PREVIEW_TILE_RAD),
+            shape(
+                Shape::Edge { width: 1.0, value: 1.0, color: WHITE.alpha(0.16) },
+                Len::Fill(1.0),
+                Len::Fill(1.0),
+            )
+            .radius(PREVIEW_TILE_RAD),
+        ])
+        .h(Len::Px(72.0))
+        .radius(PREVIEW_TILE_RAD)
+        .sort_in(super::panel::TILES, 0, None);
+        col([empty])
+    } else {
+        let items = ids.iter().map(|&id| {
+            let full = super::panel::tile_span(&pill_cx, id).unwrap_or(matches!(id, "nhac" | "thoi_tiet" | "agent"));
+            (id, full)
+        });
+        super::panel::pack_tiles(items, 10.0 * PREVIEW_SCALE, |id, full| preview_tile(&pill_cx, s, id, full))
+    };
+    let pad_x = 18.0 * PREVIEW_SCALE;
+    let pad_b = 14.0 * PREVIEW_SCALE;
+    let mut body = grid
+        .pad(pad_x, 0.0, pad_x, pad_b)
+        .w(Len::Px(PREVIEW_W))
+        .max_h((col_h - header_h).max(0.0))
+        .scroll()
+        .key(Key::of("pill-preview-scroll"), Motion::Slide);
+    if let Some((id, turn)) = s.pill_reveal.filter(|(id, _)| ids.contains(id)) {
+        body = body.reveal(Key::at("tile", id), turn, false);
+    }
+    let content = col([header, body]).w(Len::Px(PREVIEW_W));
+    let shell = super::panel::panel_shell(&pill_cx, content, PREVIEW_W, col_h, PREVIEW_SCALE, true);
+    col([shell]).w(Len::Px(PREVIEW_W)).h(Len::Px(col_h))
+}
+
+/// Một ô mục trong cột kho bên phải: kéo vào pill để đặt đúng chỗ, bấm để thêm vào cuối.
+fn spare_cell(cx: &Cx, id: WidgetId) -> N {
+    let name = cx.app.cluster_name(id);
+    let label = format!("Thêm {name} vào pill");
+    row([
+        cluster_icon(cx, id, 17.0),
+        ellipsis(name, 13.0, 600).grow(),
+        icon("f-add", 12.0).color(MUTED),
+    ])
+    .gap(8.0)
+    .align(Align::Center)
+    .size(SPARE_CELL.0, SPARE_CELL.1)
+    .pad(11.0, 0.0, 10.0, 0.0)
+    .radius(11.0)
+    .bg(WHITE.alpha(0.05))
+    .hover(HOVER)
+    .button(label.clone(), act(Do::Tile(id, true)))
+    .tip(label)
+    .sort_in(super::panel::TILES, settings::code(id), Some(|id, step| act(Do::TileSort { id, step })))
+    .sort_source()
+    .sort_away(PREVIEW_AWAY)
+}
+
+/// Cột phải: các mục chưa có trong pill xếp 2 cột và nút Thêm từ plugin, tự cuộn riêng.
+fn pill_spare(cx: &Cx, col_h: f32) -> N {
+    let extra = row([icon("f-plug-connected", 15.0), text("Thêm từ plugin", 13.0, 600)])
+        .gap(8.0)
+        .size(SPARE_CELL.0, SPARE_CELL.1)
+        .center()
+        .radius(11.0)
+        .bg(CHIP)
+        .hover(HOVER)
+        .button("Thêm từ plugin", act(Do::Open(Tab::Plugins)));
+    let spare = cx.app.spare_tiles().into_iter().filter(|id| {
+        let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == *id);
+        plugin.is_none_or(|p| !p.bundled || cx.app.side_of(id).is_some())
+    });
+    let mut rows = vec![];
+    let mut items = spare.map(|id| spare_cell(cx, id)).chain([extra]).peekable();
+    while items.peek().is_some() {
+        rows.push(row(items.by_ref().take(2).collect::<Vec<_>>()).gap(SPARE_GAP));
+    }
+    let grid = col(rows)
+        .gap(SPARE_GAP)
+        .pad(0.0, 0.0, 0.0, 6.0)
+        .w(Len::Px(SPARE_W))
+        .h(Len::Px((col_h - SPARE_HEAD_H).max(0.0)))
+        .scroll()
+        .key(Key::of("pill-spare-scroll"), Motion::Slide);
+    let head = row([title("Chưa có trong pill")])
+        .h(Len::Px(SPARE_HEAD_H))
+        .pad(2.0, 2.0, 0.0, 6.0)
+        .align(Align::Start);
+    col([head, grid]).w(Len::Px(SPARE_W)).h(Len::Px(col_h))
+}
+
+/// Trang "Sắp xếp ô": trái là pill giả lập, phải là các mục chưa thêm, dưới là thông tin ô đang chọn.
+fn pill_editor(cx: &Cx, s: &Settings, avail_h: f32) -> N {
+    const TOP_PAD: f32 = 2.0;
+    const BOT_PAD: f32 = 8.0;
+    const FOOT_GAP: f32 = 8.0;
+    let col_h = (avail_h - TOP_PAD - BOT_PAD - FOOT_GAP - ABOUT_TILE_H).max(120.0);
+    let ids = cx.app.tiles();
+    let cols = row([pill_preview(cx, s, col_h), pill_spare(cx, col_h)])
+        .gap(PILL_COL_GAP)
+        .align(Align::Start)
+        .size(W, col_h);
+    let about = about_tile(cx, s.picked.filter(|id| ids.contains(id)));
+    col([cols, about])
+        .gap(FOOT_GAP)
+        .pad(PAD, TOP_PAD, PAD, BOT_PAD)
+        .size(SIZE.0 - SIDE_W, avail_h)
+}
+
+/// Dòng dưới cùng: việc làm được với ô đang chọn, hoặc hướng dẫn kéo thả.
+fn about_tile(cx: &Cx, picked: Option<WidgetId>) -> N {
+    let base = |kids: Vec<N>| row(kids).gap(8.0).align(Align::Center).h(Len::Px(ABOUT_TILE_H)).pad(4.0, 0.0, 0.0, 0.0).w(Len::Px(W));
+    let Some(id) = picked else {
+        let how = "Kéo một mục vào pill để đặt đúng chỗ đó. Kéo ô ra ngoài để bỏ.";
+        return base(vec![ellipsis(how, 13.0, 500).color(MUTED)]);
+    };
+    let shows = super::panel::tile_span(cx, id).is_some();
+    let on_bar = cx.app.side_of(id).is_some();
+    let why = if shows && on_bar {
+        "đang hiện trong pill và trên thanh"
+    } else if shows {
+        "đang hiện trong pill"
+    } else {
+        tile_when(id)
     };
     let mut kids = vec![col([ellipsis(cx.app.cluster_name(id), 14.0, 600), ellipsis(why, 13.0, 500).color(MUTED)]).grow()];
     if !pilune_core::widget::PILL_ONLY.iter().any(|i| i.id == id) {
@@ -1385,27 +1585,7 @@ fn pill(cx: &Cx, s: &Settings) -> Vec<N> {
         step("+", "Tăng thời gian hiện tin", secs < 15, (secs + 1).min(15)),
     ])
     .gap(4.0);
-    let extra = row([icon("f-plug-connected", 15.0), text("Thêm từ plugin", 13.0, 600)])
-        .gap(8.0)
-        .size(CELL.0, CELL.1)
-        .center()
-        .radius(11.0)
-        .bg(CHIP)
-        .hover(HOVER)
-        .button("Thêm từ plugin", act(Do::Open(Tab::Plugins)));
-    let spare = cx.app.spare_tiles().into_iter().filter(|id| {
-        let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == *id);
-        plugin.is_none_or(|p| !p.bundled || cx.app.side_of(id).is_some())
-    });
-    let spare = spare.map(|id| {
-        let name = cx.app.cluster_name(id);
-        let mark = icon("f-add", 12.0).color(MUTED);
-        let add = cell(cx, id, vec![mark]).bg(WHITE.alpha(0.05)).on(Gesture::Click, act(Do::Tile(id, true)));
-        // Tên dài bị cắt bớt nên chỉ chuột vào thì hiện đủ.
-        add.tip(format!("Thêm {name} vào pill"))
-    });
     vec![
-        col([title("Thêm vào pill").pad(4.0, 0.0, 0.0, 8.0), cells(spare.chain([extra]).collect())]).pad(0.0, 0.0, 0.0, 20.0),
         group(
             "",
             vec![
@@ -1416,7 +1596,14 @@ fn pill(cx: &Cx, s: &Settings) -> Vec<N> {
                 ),
                 setting("Thời gian hiện tin trên pill", "Từ 3 tới 15 giây", duration),
                 toggle(cx, "Lời bài hát", "Chạy theo nhạc trên pill, tìm ở lrclib.net", c.nhac.loi, "nhac", "loi"),
-                toggle(cx, "Kho tạm", "Nhớ 30 thứ vừa chép, chỉ giữ trong RAM", c.kho_tam.bat, "kho_tam", "bat"),
+                toggle(
+                    cx,
+                    "Kho tạm",
+                    "Nhớ 30 thứ vừa chép trong RAM, mục ghim lưu mã hoá trên máy này",
+                    c.kho_tam.bat,
+                    "kho_tam",
+                    "bat",
+                ),
             ],
         ),
         group(
@@ -1641,6 +1828,38 @@ fn apps(cx: &Cx, s: &Settings) -> Vec<N> {
             toggle(cx, "Xem trước cửa sổ", "Dừng chuột trên app đang mở", c.dock.xem_truoc, "dock", "xem_truoc"),
         ],
     )];
+    if !c.ung_dung.nhom.is_empty() {
+        for (idx, g) in c.ung_dung.nhom.iter().enumerate() {
+            let heading = if g.ten.trim().is_empty() {
+                format!("Nhóm {}", idx + 1)
+            } else {
+                format!("Nhóm: {}", g.ten)
+            };
+            let mut rows: Vec<N> = g
+                .app
+                .iter()
+                .map(|id| {
+                    let img = match cx.app.app_icon(id) {
+                        Some(p) => pic(p, 20.0, 20.0),
+                        None => blank(Len::Px(20.0), 20.0),
+                    };
+                    let sub = if cx.app.is_app_present(id) { "" } else { "Đã gỡ cài đặt" };
+                    line(vec![
+                        img,
+                        words(&cx.app.app_display_name(id), sub),
+                        button("Bỏ ra", Action::GroupRemoveApp(idx, id.clone())),
+                    ])
+                    .h(Len::Px(if sub.is_empty() { 46.0 } else { 54.0 }))
+                })
+                .collect();
+            rows.push(setting(
+                "Tách nhóm",
+                "Đưa các app trở lại hàng chính",
+                button("Tách nhóm", Action::GroupUngroup(idx)),
+            ));
+            out.push(group(&heading, rows));
+        }
+    }
     if !c.ung_dung.an.is_empty() {
         let rows = c.ung_dung.an.iter().map(|id| app_row(id, "Hiện lại", Action::AppHide(id.clone(), false))).collect();
         out.push(group("App đang ẩn", rows));
@@ -1728,12 +1947,30 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
     };
     vec![
         group(
-            "Phím",
+            "Phím tắt",
             vec![
-                toggle(cx, "Phím Win mở Start của Pilune", "Tắt thì Start của Windows mở như cũ", c.phim_win, "start", "phim_win"),
-                toggle(cx, "Alt+Tab của Pilune", "Có hình cửa sổ và gõ tên để lọc", c.alt_tab, "start", "alt_tab"),
-                toggle(cx, "Win+A mở Control Center", "Tắt thì mở bảng cài đặt nhanh của Windows", k.win_a, "phim", "win_a"),
-                toggle(cx, "Win+B mở khay hệ thống", "Đi giữa các biểu tượng khay bằng phím mũi tên", k.win_b, "phim", "win_b"),
+                key_row(cx, &["Win"], "Start", "Tắt thì mở Start của Windows", c.phim_win, "start", "phim_win"),
+                key_row(cx, &["Win", "S"], "Tìm kiếm", "Mở Start để gõ ngay, Win+Q cũng vậy", k.win_s, "phim", "win_s"),
+                key_row(
+                    cx,
+                    &["Win", "V"],
+                    "Kho tạm",
+                    if cx.app.config.kho_tam.bat { "Thay bảng clipboard của Windows" } else { "Kho tạm đang tắt, bật ở trang Pill" },
+                    k.win_v,
+                    "phim",
+                    "win_v",
+                ),
+                key_row(cx, &["Win", "N"], "Thông báo", "Thay trung tâm thông báo của Windows", k.win_n, "phim", "win_n"),
+                key_row(cx, &["Win", "A"], "Control Center", "Thay bảng cài đặt nhanh của Windows", k.win_a, "phim", "win_a"),
+                key_row(cx, &["Win", "B"], "Khay hệ thống", "Đi giữa các biểu tượng bằng mũi tên", k.win_b, "phim", "win_b"),
+                key_row(cx, &["Win", "X"], "Menu nhanh", "Công cụ hệ thống và nút nguồn", k.win_x, "phim", "win_x"),
+                key_row(cx, &["Alt", "Tab"], "Chuyển cửa sổ", "Có hình cửa sổ, gõ tên để lọc", c.alt_tab, "start", "alt_tab"),
+                line(vec![
+                    words("App trên thanh", "Thêm Shift thì mở cửa sổ mới"),
+                    caps(&["Win", "1…9"]),
+                    row([]).size(46.0, 30.0),
+                ])
+                .h(Len::Px(54.0)),
                 toggle(cx, "Phím âm lượng hiện trên pill", "Tắt thì Windows hiện ô âm lượng như cũ", k.am_luong, "phim", "am_luong"),
             ],
         ),
@@ -1811,6 +2048,93 @@ fn ai(cx: &Cx, s: &Settings) -> Vec<N> {
             toggle(cx, "GitHub", "Cần lệnh gh đã đăng nhập", c.github.bat, "github", "bat"),
         ],
     )];
+
+    use pilune_core::config::{Api, Provider};
+    let chat = &c.tro_chuyen;
+    let field = |name, value: &str, hint, key: &str| {
+        editable(cx, s, name, value, hint, Slot::Text("tro_chuyen".into(), key.into()))
+    };
+    let mut rows = vec![
+        toggle(
+            cx,
+            "Trò chuyện",
+            "Hội thoại chỉ nằm trong bộ nhớ Pilune và mất khi tắt ứng dụng.",
+            chat.bat,
+            "tro_chuyen",
+            "bat",
+        ),
+        field("Phím tắt", &chat.phim, "Để trống để tắt", "phim"),
+        setting(
+            "Nguồn",
+            "",
+            segments(
+                cx,
+                "Nguồn",
+                &[
+                    (
+                        "Claude Code",
+                        chat.nguon == Provider::ClaudeCode,
+                        choose("tro_chuyen", "nguon", "claude_code"),
+                    ),
+                    (
+                        "Codex",
+                        chat.nguon == Provider::Codex,
+                        choose("tro_chuyen", "nguon", "codex"),
+                    ),
+                    (
+                        "Khoá API",
+                        chat.nguon == Provider::Khoa,
+                        choose("tro_chuyen", "nguon", "khoa"),
+                    ),
+                ],
+            ),
+        ),
+    ];
+    if chat.nguon == Provider::Khoa {
+        rows.push(setting(
+            "Kiểu API",
+            "",
+            segments(
+                cx,
+                "Kiểu API",
+                &[
+                    ("OpenAI", chat.api == Api::Openai, choose("tro_chuyen", "api", "openai")),
+                    (
+                        "Anthropic",
+                        chat.api == Api::Anthropic,
+                        choose("tro_chuyen", "api", "anthropic"),
+                    ),
+                ],
+            ),
+        ));
+        rows.push(field(
+            "Địa chỉ",
+            &chat.dia_chi,
+            "URL HTTPS đầy đủ, gồm cả đường dẫn",
+            "dia_chi",
+        ));
+        rows.push(field("Model", &chat.model, "Tên model", "model"));
+        if !chat.dia_chi.is_empty() {
+            let slot = Slot::Secret("tro_chuyen", chat.dia_chi.clone());
+            rows.push(if s.editing.as_ref() == Some(&slot) {
+                typing(cx, s, "Khoá API", true)
+            } else {
+                setting(
+                    "Khoá API",
+                    "Lưu riêng theo địa chỉ trong Windows",
+                    row([
+                        button("Xoá", act(Do::Forget("tro_chuyen", chat.dia_chi.clone()))),
+                        button("Nhập khoá", act(Do::Edit(Some(slot)))),
+                    ])
+                    .gap(6.0),
+                )
+            });
+        }
+    }
+    rows.push(note(
+        "Khi gửi, nguồn AI nhận cả cuộc trò chuyện. Đổi cấu hình trò chuyện sẽ xoá cuộc hiện tại.",
+    ));
+    out.push(group("Hỏi AI", rows));
     let hooks = &cx.app.coding.hooks;
     if !hooks.is_empty() {
         let rows = hooks.iter().map(|h| {
@@ -2028,7 +2352,16 @@ fn privacy(cx: &Cx) -> Vec<N> {
             rows.push((name.into(), what.into()));
         }
     };
-    add(true, "Hạn mức AI", "Do chính Claude Code, Codex, Antigravity hoặc T3 Code hỏi hãng của nó");
+    add(
+        c.tro_chuyen.bat,
+        "Trò chuyện",
+        "Gửi hội thoại tới nguồn đã chọn khi bạn bấm Gửi",
+    );
+    add(
+        true,
+        "Hạn mức AI",
+        "Do chính Claude Code, Codex, Antigravity hoặc T3 Code hỏi hãng của nó",
+    );
     add(c.nhac.loi, "Lời bài hát", "lrclib.net: tên bài, ca sĩ và độ dài");
     add(!c.theo_doi.server.is_empty(), "Theo dõi server", "Các địa chỉ bạn thêm, mỗi phút một lần");
     add(!c.lich.nguon.is_empty(), "Lịch", "Địa chỉ của từng lịch, 15 phút một lần");

@@ -31,6 +31,7 @@ pub enum Found {
     Port(u16),
     /// Luôn là dòng cuối.
     Web(String),
+    Chat(String),
 }
 
 /// Trang mở được ngay trong Pilune.
@@ -94,14 +95,14 @@ const VOWELS: [(&str, char, &str); 12] = [
     ("ưứừửữự", 'u', "w"),
     ("yýỳỷỹỵ", 'y', ""),
 ];
-/// Phím Telex của năm thanh có dấu.
-const TONES: [char; 5] = ['s', 'f', 'r', 'x', 'j'];
+/// Phím của năm thanh có dấu, kiểu Telex rồi kiểu VNI.
+const TONES: [[char; 5]; 2] = [['s', 'f', 'r', 'x', 'j'], ['1', '2', '3', '4', '5']];
 
-/// Chữ gốc, phím thêm dấu của chữ, phím thanh.
-fn split(c: char) -> Option<(char, &'static str, Option<char>)> {
+/// Chữ gốc, phím Telex thêm dấu của chữ, thanh thứ mấy.
+fn split(c: char) -> Option<(char, &'static str, Option<usize>)> {
     VOWELS.iter().find_map(|(row, base, shape)| {
         let i = row.chars().position(|v| v == c)?;
-        Some((*base, *shape, i.checked_sub(1).map(|t| TONES[t])))
+        Some((*base, *shape, i.checked_sub(1)))
     })
 }
 
@@ -124,15 +125,22 @@ pub fn bare(s: &str) -> String {
     out
 }
 
-/// Trả chữ Telex về các phím đã gõ, để "dícord" lại thành "discord". Có nhiều cách, vì phím thanh gõ ngay sau nguyên âm
-/// hay ở cuối từ đều ra cùng một chữ, và phím `w` một mình cũng ra "ư".
+/// Trả chữ có dấu về các phím đã gõ, để "dícord" lại thành "discord". Có nhiều cách, vì phím thanh gõ ngay sau nguyên âm
+/// hay ở cuối từ đều ra cùng một chữ, phím `w` một mình cũng ra "ư", và người gõ VNI thì dấu là các chữ số.
 pub fn typed(s: &str) -> Vec<String> {
     if s.is_ascii() {
         return vec![];
     }
     let lower = s.to_lowercase();
-    let mut out: Vec<String> = Vec::with_capacity(4);
-    for (late_tone, lone_w) in [(false, false), (true, false), (false, true), (true, true)] {
+    let mut out: Vec<String> = Vec::with_capacity(6);
+    for (late_tone, lone_w, vni) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
         let mut way = String::with_capacity(lower.len() + 4);
         for (i, word) in lower.split(' ').enumerate() {
             if i > 0 {
@@ -141,14 +149,24 @@ pub fn typed(s: &str) -> Vec<String> {
             let mut late = None;
             for c in word.chars() {
                 if c == 'đ' {
-                    way.push_str("dd");
+                    way.push_str(if vni { "d9" } else { "dd" });
                     continue;
                 }
                 let Some((base, shape, tone)) = split(c) else {
                     way.push(c);
                     continue;
                 };
+                let tone = tone.map(|t| TONES[usize::from(vni)][t]);
                 match (base, shape, lone_w) {
+                    _ if vni => {
+                        way.push(base);
+                        way.push_str(match (base, shape) {
+                            (_, "") => "",
+                            ('a', "w") => "8",
+                            (_, "w") => "7",
+                            _ => "6",
+                        });
+                    }
                     ('u', "w", true) => way.push('w'),
                     ('o', "w", true) => way.push('o'),
                     _ => {
@@ -577,6 +595,9 @@ mod tests {
         }
         assert_eq!(bare("Đồ Ắn cafe\u{301}"), "do an cafe");
         assert!(typed("fócu").contains(&"focus".to_string()));
+        // Người gõ VNI: số đứng sau nguyên âm biến thành dấu.
+        assert!(typed("notepàd").contains(&"notepad2".to_string()));
+        assert!(typed("đơn vị").contains(&"d9o7n vi5".to_string()));
         assert!(typed("discord").is_empty());
     }
 

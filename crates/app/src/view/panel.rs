@@ -19,9 +19,9 @@ use super::{Cx, coding, ellipsis, single_line, tool_badge, tool_logo};
 
 pub const PANEL_W: f32 = 438.0;
 pub const PANEL_RAD: f32 = 30.0;
-const HOME_HEADER_H: f32 = 74.0;
+pub(super) const HOME_HEADER_H: f32 = 74.0;
 const SUB_HEADER_H: f32 = 62.0;
-const TILE_H: f32 = 69.0;
+pub(super) const TILE_H: f32 = 69.0;
 const SCREEN_MARGIN_H: f32 = 56.0;
 
 /// Dựng bảng chính rộng 438 px cho trang `page`.
@@ -82,9 +82,77 @@ fn page_slug(page: Page) -> &'static str {
     }
 }
 
-fn wrap_panel(cx: &Cx, page: Page, content: Node<Action>, max_h: f32) -> Node<Action> {
+/// Lớp nền, hình nền mờ (`backdrop`) và lớp phủ tối của bảng chính, dùng chung cho bảng thật và pill giả lập.
+pub(super) fn panel_layers(cx: &Cx, scale: f32) -> Vec<Node<Action>> {
     let notch = cx.notch();
     let theme = cx.theme();
+    let mut layers = Vec::with_capacity(3);
+    let base = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Fill(1.0));
+    layers.push(if notch {
+        base.bg(BLACK)
+    } else {
+        base.fill(Fill::Down(vec![(0.0, theme.top), (210.0 * scale, BLACK)]))
+    });
+
+    if let Some(bg) = &theme.backdrop {
+        layers.push(
+            Node::new(Kind::Space)
+                .w(Len::Fill(1.0))
+                .h(Len::Fill(1.0))
+                .fill(Fill::Pic(bg.clone())),
+        );
+        let scrim = if notch {
+            // Phía dính mép phải đen hẳn để liền với viền máy.
+            let (top, bottom) = if cx.below() { (0.62, 1.0) } else { (1.0, 0.94) };
+            Fill::Fade(vec![
+                (0.0, BLACK.alpha(top)),
+                (0.24, BLACK.alpha(0.25)),
+                (0.55, BLACK.alpha(0.20)),
+                (1.0, BLACK.alpha(bottom)),
+            ])
+        } else {
+            Fill::Fade(vec![
+                (0.0, BLACK.alpha(0.62)),
+                (0.22, BLACK.alpha(0.18)),
+                (0.55, BLACK.alpha(0.20)),
+                (1.0, BLACK.alpha(0.94)),
+            ])
+        };
+        layers.push(
+            Node::new(Kind::Space)
+                .w(Len::Fill(1.0))
+                .h(Len::Fill(1.0))
+                .fill(scrim),
+        );
+    }
+    layers
+}
+
+/// Bọc phần ruột bảng bằng nền, góc bo và mũ phẳng phía dính mép (nếu dáng Notch).
+pub(super) fn panel_shell(
+    cx: &Cx,
+    content: Node<Action>,
+    w: f32,
+    max_h: f32,
+    scale: f32,
+    draw_bg: bool,
+) -> Node<Action> {
+    let rad = PANEL_RAD * scale;
+    let mut layers = if draw_bg { panel_layers(cx, scale) } else { Vec::with_capacity(1) };
+    layers.push(content);
+    let rounded = stack(layers).w(Len::Px(w)).max_h(max_h).radius(rad);
+    if cx.notch() {
+        // Nền đen vuông phía dính mép, hai góc còn lại bo theo bán kính bảng.
+        let cap = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Px(rad)).bg(BLACK);
+        let edge = if cx.below() { Align::End } else { Align::Start };
+        let cap = row([cap]).w(Len::Fill(1.0)).h(Len::Fill(1.0)).align(edge);
+        stack([cap, rounded]).w(Len::Px(w)).max_h(max_h)
+    } else {
+        rounded
+    }
+}
+
+fn wrap_panel(cx: &Cx, page: Page, content: Node<Action>, max_h: f32) -> Node<Action> {
     let page_motion = if page == Page::Home {
         Motion::PageBack
     } else {
@@ -93,63 +161,11 @@ fn wrap_panel(cx: &Cx, page: Page, content: Node<Action>, max_h: f32) -> Node<Ac
     let page_node = content
         .w(Len::Px(PANEL_W))
         .key(Key::at("panel-page", page_slug(page)), page_motion);
-
-    let mut layers = Vec::with_capacity(4);
-    if !cx.glass() {
-        let base = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Fill(1.0));
-        layers.push(if notch {
-            base.bg(BLACK)
-        } else {
-            base.fill(Fill::Down(vec![(0.0, theme.top), (210.0, BLACK)]))
-        });
-
-        if let Some(bg) = &theme.backdrop {
-            layers.push(
-                Node::new(Kind::Space)
-                    .w(Len::Fill(1.0))
-                    .h(Len::Fill(1.0))
-                    .fill(Fill::Pic(bg.clone())),
-            );
-            let scrim = if notch {
-                // Phía dính mép phải đen hẳn để liền với viền máy.
-                let (top, bottom) = if cx.below() { (0.62, 1.0) } else { (1.0, 0.94) };
-                Fill::Fade(vec![
-                    (0.0, BLACK.alpha(top)),
-                    (0.24, BLACK.alpha(0.25)),
-                    (0.55, BLACK.alpha(0.20)),
-                    (1.0, BLACK.alpha(bottom)),
-                ])
-            } else {
-                Fill::Fade(vec![
-                    (0.0, BLACK.alpha(0.62)),
-                    (0.22, BLACK.alpha(0.18)),
-                    (0.55, BLACK.alpha(0.20)),
-                    (1.0, BLACK.alpha(0.94)),
-                ])
-            };
-            layers.push(
-                Node::new(Kind::Space)
-                    .w(Len::Fill(1.0))
-                    .h(Len::Fill(1.0))
-                    .fill(scrim),
-            );
-        }
-    }
-    layers.push(page_node);
-
-    let rounded = stack(layers).w(Len::Px(PANEL_W)).max_h(max_h).radius(PANEL_RAD);
-
-    if notch {
-        // Nền đen vuông 30 px phía dính mép, hai góc còn lại bo 30 px.
-        let cap = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Px(PANEL_RAD)).bg(BLACK);
-        let edge = if cx.below() { Align::End } else { Align::Start };
-        let cap = row([cap]).w(Len::Fill(1.0)).h(Len::Fill(1.0)).align(edge);
-        stack([cap, rounded])
-            .w(Len::Px(PANEL_W))
-            .max_h(max_h)
-            .key(Key::of("panel"), Motion::Slide)
+    let root = panel_shell(cx, page_node, PANEL_W, max_h, 1.0, !cx.glass()).key(Key::of("panel"), Motion::Slide);
+    if page == Page::Clips && cx.app.coding.clip_ui.preview.is_some() {
+        root.on_keys(|n| Some(Action::Clip(pilune_core::coding::ClipDo::Nav(n))))
     } else {
-        rounded.key(Key::of("panel"), Motion::Slide)
+        root
     }
 }
 
@@ -214,7 +230,14 @@ fn home_weather(cx: &Cx) -> Node<Action> {
             .button("Thời tiết", open);
     };
 
-    let temp_style = TextStyle { size: 26.0, weight: 700, spacing: -0.26, line: 1.15, lines: 1 };
+    let temp_style = TextStyle {
+        font: Default::default(),
+        size: 26.0,
+        weight: 700,
+        spacing: -0.26,
+        line: 1.15,
+        lines: 1,
+    };
     let info = col([
         Node::new(Kind::Text(w.temp, temp_style)).color(WHITE),
         ellipsis(w.condition, 13.0, 500).color(WHITE.alpha(0.85)),
@@ -409,7 +432,7 @@ fn home_today(cx: &Cx) -> Node<Action> {
         .radius(17.0)
 }
 
-fn home_header(cx: &Cx) -> Node<Action> {
+pub(super) fn home_header(cx: &Cx) -> Node<Action> {
     let c = &cx.app.clock;
     let base_greet = fmt::greeting(c.hour);
     let trimmed_name = single_line(cx.app.name.trim());
@@ -420,6 +443,7 @@ fn home_header(cx: &Cx) -> Node<Action> {
     };
 
     let greet_style = TextStyle {
+        font: Default::default(),
         size: 20.0,
         weight: 650,
         spacing: -0.24,
@@ -434,6 +458,7 @@ fn home_header(cx: &Cx) -> Node<Action> {
     .grow();
 
     let clock_style = TextStyle {
+        font: Default::default(),
         size: 27.0,
         weight: 700,
         spacing: -0.27,
@@ -596,6 +621,23 @@ fn has_coding(cx: &Cx) -> bool {
         || !cx.app.shelf.is_empty()
 }
 
+/// Ghép danh sách `(mục, trọn_hàng)` thành các hàng: hai ô nửa hàng đi thành đôi, ô lẻ đôi giãn ra hết hàng.
+pub(super) fn pack_tiles<T>(
+    items: impl IntoIterator<Item = (T, bool)>,
+    gap: f32,
+    mut build: impl FnMut(T, bool) -> Node<Action>,
+) -> Node<Action> {
+    let mut rows = Vec::new();
+    let mut rest = items.into_iter().peekable();
+    while let Some((id, full)) = rest.next() {
+        rows.push(match rest.next_if(|next| !full && !next.1) {
+            Some((right, _)) => row([build(id, false).grow(), build(right, false).grow()]).gap(gap),
+            None => build(id, true),
+        });
+    }
+    col(rows).gap(gap)
+}
+
 /// Các ô theo thứ tự người dùng xếp: hai ô nửa hàng đi thành đôi, ô lẻ đôi thì giãn ra hết hàng.
 fn home_grid(cx: &Cx) -> Node<Action> {
     let shown: Vec<_> = cx.app.tiles().into_iter().filter_map(|id| Some((id, tile_span(cx, id)?))).collect();
@@ -604,24 +646,16 @@ fn home_grid(cx: &Cx) -> Node<Action> {
         let val = row([ellipsis("Bấm để chọn thứ muốn thấy ở đây", 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
         return col([tile_frame("f-add", "Chưa có ô nào", None, val, "Thêm ô vào pill", edit)]);
     }
-    let mut rows = Vec::with_capacity(shown.len());
-    let mut rest = shown.into_iter().peekable();
-    while let Some((id, full)) = rest.next() {
-        rows.push(match rest.next_if(|next| !full && !next.1) {
-            Some((right, _)) => row([tile(cx, id, false).grow(), tile(cx, right, false).grow()]).gap(10.0),
-            None => tile(cx, id, true),
-        });
-    }
-    col(rows).gap(10.0)
+    pack_tiles(shown, 10.0, |id, full| tile(cx, id, full))
 }
 
 /// Nhóm kéo thả của các ô, để không lẫn với cụm và app trên thanh.
 pub(super) const TILES: u64 = 2;
 
-/// Một ô: kéo để đổi chỗ, kéo ra ngoài để bỏ, bấm phải để mở phần tuỳ chỉnh.
-fn tile(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
+/// Nội dung thật của một ô đang có dữ liệu trong bảng chính (chưa gắn kéo thả, khoá hay menu phải).
+pub(super) fn tile_body(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
     let app = cx.app;
-    let body = match (id, &app.saved.timer) {
+    match (id, &app.saved.timer) {
         ("nhac", _) => app.media.as_ref().map_or_else(space, |m| home_media(cx, m)),
         ("thoi_tiet", _) => home_weather(cx),
         ("lich", _) => home_today(cx),
@@ -640,8 +674,13 @@ fn tile(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
         ("thoi_gian_code", _) => coding::tile_code(cx),
         ("server", _) => coding::tile_sites(cx),
         _ => tile_widget(cx, id),
-    };
-    let carried = app.tile_sorting.as_ref().is_some_and(|s| s.id == id);
+    }
+}
+
+/// Một ô: kéo để đổi chỗ, kéo ra ngoài để bỏ, bấm phải để mở phần tuỳ chỉnh.
+fn tile(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
+    let body = tile_body(cx, id, full);
+    let carried = cx.app.tile_sorting.as_ref().is_some_and(|s| s.id == id);
     body.opacity(if carried { 0.3 } else { 1.0 })
         .sort_in(TILES, settings::code(id), Some(|id, step| Action::Settings(settings::Do::TileSort { id, step })))
         .on(Gesture::Right, Action::Settings(settings::Do::Tiles(Some(id))))
@@ -1040,7 +1079,7 @@ fn page_agents(cx: &Cx, max_h: f32) -> Node<Action> {
         items.push(text("Đang chạy", 13.0, 600).color(MUTED));
         items.push(Node::new(Kind::Space).size(1.0, 7.0));
         for a in running {
-            items.push(agent_list_row(a, short_ago(a.since, now)));
+            items.push(agent_list_row(cx, a, short_ago(a.since, now)));
         }
     }
 
@@ -1051,7 +1090,7 @@ fn page_agents(cx: &Cx, max_h: f32) -> Node<Action> {
         items.push(text("Vừa xong", 13.0, 600).color(MUTED));
         items.push(Node::new(Kind::Space).size(1.0, 7.0));
         for a in done {
-            items.push(agent_list_row(a, fmt::ago(a.since, now)));
+            items.push(agent_list_row(cx, a, fmt::ago(a.since, now)));
         }
     }
 
@@ -1076,7 +1115,9 @@ fn agent_waiting_block(cx: &Cx, a: &Agent) -> Node<Action> {
     .gap(0.0)
     .grow();
 
-    let hero = row([tool_badge(a.tool, true), info])
+    let mut children = vec![tool_badge(a.tool, true), info];
+    children.extend(context(cx, a));
+    let hero = row(children)
         .gap(11.0)
         .pad(0.0, 0.0, 0.0, 8.0)
         .button(&a.title, Action::AgentClick(a.id.clone()));
@@ -1097,7 +1138,7 @@ fn agent_waiting_block(cx: &Cx, a: &Agent) -> Node<Action> {
         .key(Key::at("agent", &a.id), Motion::Slide)
 }
 
-fn agent_list_row(a: &Agent, time_str: String) -> Node<Action> {
+fn agent_list_row(cx: &Cx, a: &Agent, time_str: String) -> Node<Action> {
     let (sub_text, sub_col) = if a.state == AgentState::Failed {
         let s = if a.project.is_empty() {
             "Bị lỗi".to_string()
@@ -1116,11 +1157,10 @@ fn agent_list_row(a: &Agent, time_str: String) -> Node<Action> {
     .gap(0.0)
     .grow();
 
-    row([
-        tool_badge(a.tool, false),
-        info,
-        ellipsis(time_str, 13.0, 500).color(MUTED).max_w(110.0),
-    ])
+    let mut children = vec![tool_badge(a.tool, false), info];
+    children.extend(context(cx, a));
+    children.push(ellipsis(time_str, 13.0, 500).color(MUTED).max_w(110.0));
+    row(children)
     .gap(11.0)
     .pad(0.0, 8.0, 0.0, 8.0)
     .radius(12.0)
@@ -1215,6 +1255,7 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
         .key(Key::of("timer-ring"), Motion::Value);
 
         let big_style = TextStyle {
+            font: Default::default(),
             size: 27.0,
             weight: 700,
             spacing: -0.27,
@@ -1567,7 +1608,14 @@ fn page_shelf(cx: &Cx, max_h: f32) -> Node<Action> {
 
     let mut items: Vec<Node<Action>> = list.iter().map(shelf_row).collect();
     items.push(Node::new(Kind::Space).size(1.0, 12.0));
-    let foot_style = TextStyle { size: 13.0, weight: 500, spacing: 0.0, line: 1.25, lines: 2 };
+    let foot_style = TextStyle {
+        font: Default::default(),
+        size: 13.0,
+        weight: 500,
+        spacing: 0.0,
+        line: 1.25,
+        lines: 2,
+    };
     items.push(
         Node::new(Kind::Text(
             "Chỉ nhớ đường dẫn, không chép file. Kéo dòng ra ngoài để thả vào app khác".into(),
@@ -1650,4 +1698,38 @@ fn shelf_row(item: &ShelfItem) -> Node<Action> {
         .radius(14.0)
         .hover(TILE)
         .key(Key::at("shelf", &item.path), Motion::Slide)
+}
+
+fn context(cx: &Cx, a: &Agent) -> Option<Node<Action>> {
+    let &(used, limit) = cx.app.contexts.get(&a.id)?;
+    let tip = pilune_core::agents::token_label(used, limit);
+    let Some(max) = limit.filter(|&n| n > 0) else {
+        return Some(text(tip, 12.0, 500).color(MUTED));
+    };
+    let value = (used as f32 / max as f32).min(1.0);
+    let color = if value >= 0.8 {
+        pilune_core::color::WARN
+    } else {
+        cx.theme().accent
+    };
+    Some(
+        row([
+            shape(
+                Shape::Ring {
+                    radius: 8.0,
+                    width: 2.5,
+                    value,
+                    color,
+                    track: WHITE.alpha(0.15),
+                },
+                Len::Px(20.0),
+                Len::Px(20.0),
+            )
+            .key(Key::at("agent-ring", &a.id), Motion::Value),
+            text(format!("{:.0}%", value * 100.0), 12.0, 600).color(color),
+        ])
+        .gap(4.0)
+        .h(Len::Px(28.0))
+        .tip(tip),
+    )
 }

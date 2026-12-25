@@ -78,15 +78,20 @@ thread_local! {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct TaskbarState {
     autohide: bool,
-    work_areas: Vec<RECT>,
+    work_areas: Vec<(RECT, RECT)>,
+}
+
+/// Bản này do tiến trình canh mở, nên có chết đột ngột thì taskbar vẫn được trả lại.
+pub fn has_guard() -> bool {
+    env::var(GUARD_PID_ENV).ok().and_then(|s| s.parse::<u32>().ok()).is_some_and(|pid| pid != 0)
 }
 
 fn save_state(path: &Path, s: &TaskbarState) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
-    let areas: Vec<[i32; 4]> = s
+    let areas: Vec<[i32; 8]> = s
         .work_areas
         .iter()
-        .map(|r| [r.left, r.top, r.right, r.bottom])
+        .map(|(m, r)| [m.left, m.top, m.right, m.bottom, r.left, r.top, r.right, r.bottom])
         .collect();
     let f = fs::File::create(&tmp)?;
     serde_json::to_writer(&f, &(s.autohide, areas))?;
@@ -96,22 +101,27 @@ fn save_state(path: &Path, s: &TaskbarState) -> io::Result<()> {
 }
 
 fn load_state_strict(path: &Path) -> io::Result<TaskbarState> {
-    let (autohide, areas): (bool, Vec<[i32; 4]>) = serde_json::from_reader(fs::File::open(path)?)?;
-    if areas.is_empty() || areas.iter().any(|[l, t, r, b]| l >= r || t >= b) {
+    let (autohide, areas): (bool, Vec<Vec<i32>>) = serde_json::from_reader(fs::File::open(path)?)?;
+    if areas.is_empty() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(TaskbarState {
-        autohide,
-        work_areas: areas
-            .into_iter()
-            .map(|[left, top, right, bottom]| RECT {
-                left,
-                top,
-                right,
-                bottom,
-            })
-            .collect(),
-    })
+    let mut work_areas = Vec::new();
+    for area in areas {
+        match *area.as_slice() {
+            // Bản cũ chỉ có vùng làm việc, để Explorer tự tính lại.
+            [l, t, r, b] if l < r && t < b => {}
+            [l, t, r, b, left, top, right, bottom]
+                if l <= left && left < right && right <= r && t <= top && top < bottom && bottom <= b =>
+            {
+                work_areas.push((
+                    RECT { left: l, top: t, right: r, bottom: b },
+                    RECT { left, top, right, bottom },
+                ));
+            }
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    Ok(TaskbarState { autohide, work_areas })
 }
 
 /// File trạng thái hỏng thì trả về mặc định (tắt tự ẩn, để Explorer tự đặt vùng làm việc) để không bao giờ kẹt mất taskbar.
@@ -165,14 +175,8 @@ fn occupied(m: RECT, work: RECT, auto: bool) -> bool {
     work.top > m.top || auto
 }
 
-fn matching_area(m: RECT, saved: &[RECT]) -> Option<RECT> {
-    saved.iter().copied().find(|r| {
-        r.left == m.left
-            && r.top == m.top
-            && r.right == m.right
-            && r.bottom > m.top
-            && r.bottom <= m.bottom
-    })
+fn matching_area(m: RECT, saved: &[(RECT, RECT)]) -> Option<RECT> {
+    saved.iter().find_map(|&(monitor, work)| (monitor == m).then_some(work))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -182,7 +186,7 @@ enum Areas {
     Set(Vec<RECT>),
 }
 
-fn area_plan(screens: &[MONITORINFO], saved: &[RECT], elapsed: Duration) -> Areas {
+fn area_plan(screens: &[MONITORINFO], saved: &[(RECT, RECT)], elapsed: Duration) -> Areas {
     let mut wrong = Vec::new();
     for m in screens {
         if let Some(area) = matching_area(m.rcMonitor, saved)
@@ -562,7 +566,7 @@ fn visible(h: HWND) -> bool {
 fn snapshot(ms: &[MONITORINFO]) -> TaskbarState {
     TaskbarState {
         autohide: auto(),
-        work_areas: ms.iter().map(|m| m.rcWork).collect(),
+        work_areas: ms.iter().map(|m| (m.rcMonitor, m.rcWork)).collect(),
     }
 }
 
@@ -1367,6 +1371,10 @@ struct Wanted {
 const RETRY_MS: u32 = 250;
 const RETRIES: u8 = 12;
 
+fn retry_warning(tries: u8, result: Result<(), Option<String>>) -> Option<String> {
+    (tries == 0).then(|| result.err().flatten().unwrap_or_else(|| "Không giữ được chỗ cho thanh".into()))
+}
+
 impl Wanted {
     fn apply(&mut self, keeper: &Rc<RefCell<Keeper>>, bars: &mut Vec<Bar>, emit: &Emit, busy_reported: &mut Option<String>) {
         let result = apply_screen_update(keeper, bars, &self.screens, &self.heights);
@@ -1379,9 +1387,7 @@ impl Wanted {
         }
         self.tries = self.tries.saturating_sub(1);
         // Chỉ báo có app khác chiếm chỗ khi đã thử đủ, để không báo nhầm lúc Explorer đang bận.
-        if self.tries == 0
-            && let Err(Some(reason)) = result
-        {
+        if let Some(reason) = retry_warning(self.tries, result) {
             emit_busy(emit, busy_reported, reason);
         }
     }
@@ -1964,25 +1970,29 @@ mod tests {
     }
 
     #[test]
+    fn legacy_state_keeps_autohide() {
+        let path = std::env::temp_dir().join(format!("pilune-guard-{}-legacy.json", std::process::id()));
+        fs::write(&path, "[true,[[0,0,1920,1040]]]").unwrap();
+        let state = load_state_strict(&path).unwrap();
+        assert!(state.autohide && state.work_areas.is_empty());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn retry_exhaustion_reports_unsettled_and_failed() {
+        assert!(retry_warning(1, Err(None)).is_none());
+        assert!(retry_warning(0, Err(None)).is_some());
+        assert!(retry_warning(0, Ok(())).is_some());
+        assert_eq!(retry_warning(0, Err(Some("bận".into()))).as_deref(), Some("bận"));
+    }
+
+    #[test]
     fn state_round_trip() {
         let path =
             std::env::temp_dir().join(format!("pilune-guard-{}-round.json", std::process::id()));
         let s = TaskbarState {
             autohide: true,
-            work_areas: vec![
-                RECT {
-                    left: -900,
-                    top: 20,
-                    right: 0,
-                    bottom: 700,
-                },
-                RECT {
-                    left: 0,
-                    top: 0,
-                    right: 1000,
-                    bottom: 800,
-                },
-            ],
+            work_areas: vec![(LEFT, LEFT), (MAIN, WORK)],
         };
         save_state(&path, &s).unwrap();
         assert_eq!(load_state(&path), s);
@@ -2021,16 +2031,16 @@ mod tests {
     fn explorer_can_finish_without_spi() {
         let screens = [screen(MAIN, MAIN), screen(LEFT, LEFT)];
         assert_eq!(
-            area_plan(&screens, &[WORK, LEFT], Duration::from_millis(999)),
+            area_plan(&screens, &[(MAIN, WORK), (LEFT, LEFT)], Duration::from_millis(999)),
             Areas::Wait
         );
         let ready = [screen(MAIN, WORK), screen(LEFT, LEFT)];
         assert_eq!(
-            area_plan(&ready, &[WORK, LEFT], Duration::from_millis(800)),
+            area_plan(&ready, &[(MAIN, WORK), (LEFT, LEFT)], Duration::from_millis(800)),
             Areas::Ready
         );
         assert_eq!(
-            area_plan(&ready, &[WORK, LEFT], Duration::from_secs(1)),
+            area_plan(&ready, &[(MAIN, WORK), (LEFT, LEFT)], Duration::from_secs(1)),
             Areas::Ready
         );
     }
@@ -2039,11 +2049,11 @@ mod tests {
     fn fallback_only_changes_still_wrong_matching_monitors() {
         let screens = [screen(LEFT, LEFT), screen(MAIN, MAIN)];
         assert_eq!(
-            area_plan(&screens, &[WORK, LEFT], Duration::from_secs(1)),
+            area_plan(&screens, &[(MAIN, WORK), (LEFT, LEFT)], Duration::from_secs(1)),
             Areas::Set(vec![WORK])
         );
         assert_eq!(
-            area_plan(&screens, &[LEFT], Duration::from_secs(1)),
+            area_plan(&screens, &[(LEFT, LEFT)], Duration::from_secs(1)),
             Areas::Ready
         );
     }
@@ -2071,13 +2081,14 @@ mod tests {
 
     #[test]
     fn unplug_secondary_keeps_primary_area() {
-        assert_eq!(matching_area(MAIN, &[LEFT, WORK]), Some(WORK));
-        assert_eq!(matching_area(MAIN, &[LEFT]), None);
+        assert_eq!(matching_area(MAIN, &[(LEFT, LEFT), (MAIN, WORK)]), Some(WORK));
+        assert_eq!(matching_area(MAIN, &[(LEFT, LEFT)]), None);
     }
 
     #[test]
     fn resolution_change_skips_old_area() {
         for m in [
+            RECT { bottom: 1200, ..MAIN },
             RECT {
                 right: 2560,
                 ..MAIN
@@ -2089,7 +2100,7 @@ mod tests {
             RECT { top: -10, ..MAIN },
             RECT { left: -10, ..MAIN },
         ] {
-            assert_eq!(matching_area(m, &[WORK]), None);
+            assert_eq!(matching_area(m, &[(MAIN, WORK)]), None);
         }
     }
 
@@ -2099,12 +2110,12 @@ mod tests {
             bottom: 776,
             ..LEFT
         };
-        assert_eq!(matching_area(LEFT, &[WORK, saved]), Some(saved));
+        assert_eq!(matching_area(LEFT, &[(MAIN, WORK), (LEFT, saved)]), Some(saved));
     }
 
     #[test]
     fn bottom_taskbar_leaves_room() {
-        assert_eq!(matching_area(MAIN, &[WORK]), Some(WORK));
+        assert_eq!(matching_area(MAIN, &[(MAIN, WORK)]), Some(WORK));
     }
 
     #[test]

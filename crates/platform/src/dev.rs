@@ -45,6 +45,8 @@ struct State {
     web_cache: HashMap<(u16, u32, u64), bool>, icons: HashMap<String, Option<Pic>>,
     known_ports: HashMap<(u16, u32), PortMeta>, docker_ports: DockerPorts,
     docker_at: Option<Instant>,
+    parents: HashMap<(u32, u64), (u32, u64)>,
+    agent_poll: Option<PollHandle>,
 }
 
 pub struct Dev { worker: Worker, emit: Emit, state: Arc<Mutex<State>> }
@@ -66,6 +68,35 @@ impl Dev {
         // ~5 giây và ~15 giây theo nhịp 2 giây của Worker.
         if ports { st.ports_poll.get_or_insert_with(|| make(3, false)); } else { st.ports_poll = None; }
         if containers { st.docker_poll.get_or_insert_with(|| make(8, true)); } else { st.docker_poll = None; }
+    }
+
+    // Ghi nhận quan hệ cha con trước khi agent thoát, kể cả lúc thẻ cổng chưa mở.
+    pub fn agents(&self, running: bool) {
+        let mut st = self.state.lock().unwrap();
+        if !running {
+            st.agent_poll = None;
+        } else if st.agent_poll.is_none() {
+            let weak = Arc::downgrade(&self.state);
+            st.agent_poll = Some(self.worker.every(5, move || {
+                let Some(state) = weak.upgrade() else { return };
+                if state.lock().unwrap().ports_poll.is_some() {
+                    return;
+                }
+                let Some(snapshot) = processes() else { return };
+                let mut parents = HashMap::new();
+                for l in tcp_listeners() {
+                    let Some(h) = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, l.pid) else {
+                        continue;
+                    };
+                    if let Some(start) = handle_start(HANDLE(h.as_raw_handle())) {
+                        forgotten(&snapshot, &mut parents, l.pid, start);
+                    }
+                }
+                let mut st = state.lock().unwrap();
+                st.parents.retain(|&(pid, _), _| snapshot.contains_key(&pid));
+                st.parents.extend(parents);
+            }));
+        }
     }
 
     /// Tắt tiến trình đang giữ `port`, chỉ khi `pid` vẫn đang giữ cổng đó.
@@ -118,6 +149,8 @@ fn kick(weak: &Weak<Mutex<State>>, worker: &Worker, emit: &Emit, docker: bool) {
 }
 
 fn refresh_ports(arc: &Arc<Mutex<State>>, emit: &Emit) {
+    let snapshot = processes().unwrap_or_default();
+    let mut parents = arc.lock().unwrap().parents.clone();
     let (extra, mut web_cache, mut icon_cache, mut docker_ports, stale) = {
         let st = arc.lock().unwrap();
         (st.extra.clone(), st.web_cache.clone(), st.icons.clone(), st.docker_ports.clone(), st.docker_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))
@@ -152,6 +185,10 @@ fn refresh_ports(arc: &Arc<Mutex<State>>, emit: &Emit) {
             (n, g, p, None, matches!(info.stem.as_str(), "postgres" | "redis-server" | "mongod" | "mysqld") || db_port)
         };
         let key = (l.port, l.pid, info.start);
+        let mut place = place;
+        if !docker && forgotten(&snapshot, &mut parents, l.pid, info.start) {
+            place = "Agent để quên".into();
+        }
         active.insert(key);
         let web = !db && *web_cache.entry(key).or_insert_with(|| probe_http(l.port, l.v4, l.v6));
         if l.port >= 49_152 && !web { continue; }
@@ -166,6 +203,13 @@ fn refresh_ports(arc: &Arc<Mutex<State>>, emit: &Emit) {
     let ports: Vec<_> = pairs.into_iter().map(|(p, _)| p).collect();
     let send = {
         let mut st = arc.lock().unwrap();
+        parents.retain(|&(pid, start), _| {
+            infos
+                .get(&pid)
+                .and_then(Option::as_ref)
+                .is_some_and(|i| i.start == start)
+        });
+        st.parents = parents;
         (st.ports_busy, st.web_cache, st.icons, st.known_ports) = (false, web_cache, icon_cache, known);
         if refreshed_docker { (st.docker_ports, st.docker_at) = (docker_ports, Some(Instant::now())); }
         (st.ports_poll.is_some() && st.last_ports.as_ref() != Some(&ports)).then(|| { st.last_ports = Some(ports.clone()); ports })
@@ -257,7 +301,7 @@ fn read_remote_us(h: HANDLE, us: UNICODE_STRING) -> Option<String> {
     Some(String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string())
 }
 
-fn read_peb(h: HANDLE) -> Option<(String, String)> {
+fn read_peb(h: HANDLE, command: bool) -> Option<(String, String)> {
     const { assert!(size_of::<ProcParams>() == size_of::<RTL_USER_PROCESS_PARAMETERS>()) };
     let (mut pbi, mut ret, mut peb) = (PROCESS_BASIC_INFORMATION::default(), 0u32, PEB::default());
     // SAFETY: Đọc địa chỉ PEB rồi đọc struct `PEB` và `ProcParams` (khớp `RTL_USER_PROCESS_PARAMETERS`) từ tiến trình đích.
@@ -269,21 +313,42 @@ fn read_peb(h: HANDLE) -> Option<(String, String)> {
         ReadProcessMemory(h, peb.ProcessParameters.cast(), p.as_mut_ptr().cast(), size_of::<ProcParams>(), None).ok()?;
         p.assume_init()
     };
-    Some((read_remote_us(h, params.cmd_line).unwrap_or_default(), read_remote_us(h, params.cwd).unwrap_or_default()))
+    Some((
+        if command {
+            read_remote_us(h, params.cmd_line).unwrap_or_default()
+        } else {
+            String::new()
+        },
+        read_remote_us(h, params.cwd).unwrap_or_default(),
+    ))
 }
 
 fn read_proc_info(pid: u32) -> Option<ProcInfo> {
     let (h, vm) = open_proc(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, pid).map(|h| (h, true))
         .or_else(|| open_proc(PROCESS_QUERY_LIMITED_INFORMATION, pid).map(|h| (h, false)))?;
     let raw = HANDLE(h.as_raw_handle());
+    let exe = process_image(raw)?;
+    let start = handle_start(raw)?;
+    let stem = norm_exe(Path::new(&exe).file_name()?.to_str().unwrap_or_default());
+    let (cmdline, cwd) = if vm {
+        read_peb(raw, true).unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    Some(ProcInfo {
+        exe,
+        stem,
+        start,
+        cmdline,
+        cwd,
+    })
+}
+
+fn process_image(raw: HANDLE) -> Option<String> {
     let (mut buf, mut len) = (vec![0u16; 512], 512u32);
     // SAFETY: Bộ đệm UTF-16 đủ `len` phần tử cho `QueryFullProcessImageNameW`.
     unsafe { QueryFullProcessImageNameW(raw, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).ok()? };
-    let exe = String::from_utf16_lossy(&buf[..len as usize]);
-    let start = handle_start(raw)?;
-    let stem = norm_exe(Path::new(&exe).file_name()?.to_str().unwrap_or_default());
-    let (cmdline, cwd) = if vm { read_peb(raw).unwrap_or_default() } else { Default::default() };
-    Some(ProcInfo { exe, stem, start, cmdline, cwd })
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 fn kill_verified(pid: u32, expected_start: u64, still_holds: impl FnOnce(u32) -> bool) -> bool {
@@ -502,6 +567,90 @@ fn parse_timestamp(s: &str) -> Option<Unix> {
     Some(days * 86_400 + hh * 3_600 + mm * 60 + ss - offset)
 }
 
+
+fn processes() -> Option<HashMap<u32, (u32, String)>> {
+    let mut rows = HashMap::new();
+    // SAFETY: Snapshot còn sống trong vòng lặp, cấu trúc có đúng kích thước.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let _snap = OwnedHandle::from_raw_handle(snap.0);
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        Process32FirstW(snap, &mut e).ok()?;
+        loop {
+            let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            rows.insert(
+                e.th32ProcessID,
+                (
+                    e.th32ParentProcessID,
+                    norm_exe(&String::from_utf16_lossy(&e.szExeFile[..end])),
+                ),
+            );
+            if Process32NextW(snap, &mut e).is_err() {
+                break;
+            }
+        }
+    }
+    Some(rows)
+}
+
+pub(crate) fn process_dirs() -> Option<Vec<std::path::PathBuf>> {
+    let mut paths = vec![];
+    for &pid in processes()?.keys() {
+        let Some(h) = open_proc(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, pid)
+            .or_else(|| open_proc(PROCESS_QUERY_LIMITED_INFORMATION, pid))
+        else {
+            continue;
+        };
+        let raw = HANDLE(h.as_raw_handle());
+        if let Some(exe) = process_image(raw) {
+            paths.push(exe.into());
+        }
+        if let Some((_, cwd)) = read_peb(raw, false)
+            && !cwd.is_empty()
+        {
+            paths.push(cwd.into());
+        }
+    }
+    Some(paths)
+}
+
+// Chỉ gắn nhãn khi đã thấy tiến trình cha còn sống. PID có thể được dùng lại.
+fn forgotten(
+    snapshot: &HashMap<u32, (u32, String)>,
+    parents: &mut HashMap<(u32, u64), (u32, u64)>,
+    pid: u32,
+    start: u64,
+) -> bool {
+    let born = |id| {
+        let h = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, id)?;
+        handle_start(HANDLE(h.as_raw_handle()))
+    };
+    if let Some(&(parent, time)) = parents.get(&(pid, start)) {
+        return !snapshot.is_empty() && (!snapshot.contains_key(&parent) || born(parent).is_some_and(|t| t != time));
+    }
+    let mut current = pid;
+    let mut limit = start;
+    for _ in 0..12 {
+        let Some(&(parent, _)) = snapshot.get(&current) else {
+            break;
+        };
+        let Some((_, name)) = snapshot.get(&parent) else { break };
+        let Some(time) = born(parent).filter(|t| *t <= limit) else {
+            break;
+        };
+        if matches!(name.as_str(), "claude" | "codex") {
+            parents.insert((pid, start), (parent, time));
+            break;
+        }
+        current = parent;
+        limit = time;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,6 +660,15 @@ mod tests {
     impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
     struct ChildGuard(Child);
     impl Drop for ChildGuard { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+
+    #[test]
+    fn orphan_requires_observed_parent_and_same_listener() {
+        let mut parents = HashMap::from([((11, 100), (10, 90))]);
+        let snapshot = HashMap::from([(11, (10, "node".into()))]);
+        assert!(forgotten(&snapshot, &mut parents, 11, 100));
+        assert!(!forgotten(&snapshot, &mut parents, 11, 200));
+        assert!(!forgotten(&HashMap::new(), &mut parents, 11, 100));
+    }
 
     #[test]
     fn filters_dev_processes_and_detects_tools() {

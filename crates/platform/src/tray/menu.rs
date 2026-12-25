@@ -36,8 +36,9 @@ pub enum Step {
     Leave,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct MenuWatch {
+    before: Vec<(u32, isize)>,
     since: Ms,
     pid: Option<u32>,
     /// Lần cuối thấy menu còn mở.
@@ -46,7 +47,20 @@ pub struct MenuWatch {
 
 impl MenuWatch {
     pub fn new(now: Ms) -> Self {
-        Self { since: now, pid: None, seen: None }
+        let mut ctx = Popup { pid: None, before: &[], visible: Vec::new(), found: false };
+        enumerate(&mut ctx);
+        Self { since: now, pid: None, seen: None, before: ctx.visible }
+    }
+
+    pub fn opened(mut self, now: Ms) -> Self {
+        self.since = now;
+        self
+    }
+
+    fn has_new_popup(&self, pid: u32) -> bool {
+        let mut ctx = Popup { pid: Some(pid), before: &self.before, visible: Vec::new(), found: false };
+        enumerate(&mut ctx);
+        ctx.found
     }
 
     pub fn step(&mut self, now: Ms, front: Option<Front>) -> Step {
@@ -68,8 +82,10 @@ impl MenuWatch {
     }
 }
 
-struct Popup {
-    pid: u32,
+struct Popup<'a> {
+    pid: Option<u32>,
+    before: &'a [(u32, isize)],
+    visible: Vec<(u32, isize)>,
     found: bool,
 }
 
@@ -80,24 +96,30 @@ unsafe extern "system" fn enum_popup(h: HWND, l: LPARAM) -> BOOL {
     // SAFETY: Chỉ đọc trạng thái của cửa sổ do Windows truyền vào.
     unsafe {
         GetWindowThreadProcessId(h, Some(&mut pid));
-        ctx.found = pid == ctx.pid
+        if ctx.pid.is_none_or(|wanted| pid == wanted)
             && IsWindowVisible(h).as_bool()
             && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
             && GetWindowRect(h, &mut r).is_ok()
             && r.right > r.left
-            && r.bottom > r.top;
+            && r.bottom > r.top
+        {
+            let key = (pid, h.0 as isize);
+            if ctx.pid.is_none() {
+                ctx.visible.push(key);
+            } else {
+                ctx.found = !ctx.before.contains(&key);
+            }
+        }
     }
     BOOL::from(!ctx.found)
 }
 
-fn has_popup(pid: u32) -> bool {
-    let mut ctx = Popup { pid, found: false };
+fn enumerate(ctx: &mut Popup<'_>) {
     // SAFETY: `ctx` sống suốt lời gọi đồng bộ. Hàm trả lỗi khi dừng giữa chừng, nên không xem kết quả.
-    let _ = unsafe { EnumWindows(Some(enum_popup), LPARAM((&raw mut ctx) as isize)) };
-    ctx.found
+    let _ = unsafe { EnumWindows(Some(enum_popup), LPARAM((ctx as *mut Popup) as isize)) };
 }
 
-pub fn front() -> Option<Front> {
+pub fn front(watch: &MenuWatch) -> Option<Front> {
     let mut pid = 0u32;
     // SAFETY: Chỉ đọc cửa sổ đang ở trước.
     let (hwnd, visible) = unsafe {
@@ -105,7 +127,7 @@ pub fn front() -> Option<Front> {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         (hwnd, IsWindowVisible(hwnd).as_bool())
     };
-    (pid != 0).then(|| Front { hwnd: hwnd.0 as isize, pid, popup: has_popup(pid), visible })
+    (pid != 0).then(|| Front { hwnd: hwnd.0 as isize, pid, popup: watch.has_new_popup(pid), visible })
 }
 
 #[cfg(test)]
@@ -159,16 +181,19 @@ mod tests {
 
     #[test]
     fn a_floating_window_of_the_app_counts_as_its_menu() {
+        let before = MenuWatch::new(0);
         // SAFETY: Cửa sổ 2 px ngoài màn hình của chính luồng này, không nhận tiêu điểm, huỷ ngay sau khi đo.
         unsafe {
             let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             let h = CreateWindowExW(style, w!("STATIC"), None, WS_POPUP, -30_000, -30_000, 2, 2, None, None, None, None)
                 .unwrap();
-            assert!(!has_popup(std::process::id()), "chưa hiện thì chưa tính");
+            assert!(!before.has_new_popup(std::process::id()), "chưa hiện thì chưa tính");
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-            assert!(has_popup(std::process::id()));
+            assert!(before.has_new_popup(std::process::id()));
+            let watch = MenuWatch::new(0);
+            assert!(!watch.has_new_popup(std::process::id()));
             DestroyWindow(h).unwrap();
         }
-        assert!(!has_popup(std::process::id()));
+        assert!(!before.has_new_popup(std::process::id()));
     }
 }

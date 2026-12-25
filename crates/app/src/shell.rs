@@ -177,6 +177,8 @@ struct Sources {
     machine: Machine,
     procs: Procs,
     quotas: Quotas,
+    sessions: pilune_platform::tokens::SessionWatch,
+    trees: pilune_platform::worktrees::Browser,
     t3: Option<T3>,
     catalog: Catalog,
     repos: Repos,
@@ -228,6 +230,7 @@ struct Shell {
     settings_frames: Vec<Frame<Action>>,
     /// Đang lấy màu: cửa sổ nhận chuột, và cửa sổ của kính lúp.
     picking: Option<(Picker, Win<Action>)>,
+    chat: Option<pilune_platform::ask::Run>,
     /// Lớp phủ chụp màn hình đang mở; thả ra là trả ngay bộ nhớ ảnh các màn hình.
     snapping: Option<SnapOverlay>,
     /// Các ảnh đã ghim nổi lên màn hình.
@@ -236,8 +239,10 @@ struct Shell {
     typing: Option<Role>,
     /// Mạng Wi-Fi đang có ô mật khẩu.
     asking: Option<String>,
+    /// Màn hình đang mở danh sách Kho tạm có ô tìm cần tự nhận tiêu điểm.
+    clips_focus: Option<MonitorId>,
     /// Lần bấm phải gần nhất vào icon trong thẻ khay, và menu của app đang mở từ đó.
-    tray_right: Option<Ms>,
+    tray_right: Option<(Ms, MenuWatch)>,
     tray_menu: Option<MenuWatch>,
     focus_back: HWND,
     placed: Vec<(TrayId, Rect)>,
@@ -324,6 +329,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
         machine: Machine::start(&worker, emit.clone()),
         procs: Procs::start(&worker, emit.clone()),
         quotas: Quotas::start(&worker, config.t3code.enabled, saved.quotas.clone(), emit.clone()),
+        sessions: pilune_platform::tokens::SessionWatch::start(&worker, emit.clone()),
+        trees: Default::default(),
         t3,
         catalog: Catalog::start(&worker, files.local().into(), emit.clone()),
         repos: Repos::start(&worker, config.start.du_an.clone(), emit.clone()),
@@ -332,7 +339,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         github: GitHubSource::start(&worker, config.github.bat, emit.clone()),
         dev: Dev::start(&worker, config.cong_dev.them.clone(), emit.clone()),
         _sites: Sites::start(&worker, config.theo_doi.server.clone(), emit.clone()),
-        clips: config.kho_tam.bat.then(|| Clips::start(emit.clone())),
+        clips: config.kho_tam.bat.then(|| Clips::start(files.local().into(), emit.clone())),
         walls: walls(&worker, &files, &config, &screens, &emit),
         widgets: Widgets::new(Ctx {
             worker: worker.clone(),
@@ -351,7 +358,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
             .then(|| QuietWindows::start(platform_procs::quiet_state_path(files.local()))),
         hidden,
     };
-    src.apps.pinned(config.ung_dung.ghim.as_deref().unwrap_or_default());
+    src.apps.pinned(&config.ung_dung.meta_ids());
     if !config.ung_dung.icon.is_empty() {
         let icon_dir = files.local().join("icon");
         let entries = config.ung_dung.icon.clone();
@@ -414,10 +421,12 @@ fn start(opt: Options) -> windows::core::Result<()> {
         settings: None,
         settings_frames: Vec::new(),
         picking: None,
+        chat: None,
         snapping: None,
         pinned_snaps: Vec::new(),
         typing: None,
         asking: None,
+        clips_focus: None,
         tray_right: None,
         tray_menu: None,
         focus_back: HWND::default(),
@@ -505,10 +514,21 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
         tab: config.start.alt_tab,
         win_a: config.phim.win_a,
         win_b: config.phim.win_b,
+        win_v: config.phim.win_v && config.kho_tam.bat,
+        win_n: config.phim.win_n,
+        win_s: config.phim.win_s,
+        win_x: config.phim.win_x,
         volume: config.phim.am_luong,
         numbers: hidden,
         prtsc: pilune_snap && config.chup.phim_prtsc,
-        snap: pilune_snap.then(|| core_snap::parse_shortcut(&config.chup.phim)).flatten(),
+        chat: config
+            .tro_chuyen
+            .bat
+            .then(|| core_snap::parse_shortcut(&config.tro_chuyen.phim))
+            .flatten(),
+        snap: pilune_snap
+            .then(|| core_snap::parse_shortcut(&config.chup.phim))
+            .flatten(),
         terminal: config.terminal.hotkey(),
     }
 }
@@ -676,13 +696,31 @@ impl Shell {
             Msg::Event(Event::Battery(_)) => self.sync_glass(),
             Msg::Do(_, Action::Hot(Hot::Terminal)) => return self.term_event(term::Event::Cmd(pilune_core::term::Cmd::Toggle)),
             Msg::Do(_, Action::Term(c)) => return self.term_event(term::Event::Cmd(*c)),
-            Msg::Event(Event::Agents(Some(agents))) => self.term_agents(agents),
+            Msg::Event(Event::Agents(list)) => {
+                use pilune_core::data::AgentState;
+                self.src.dev.agents(
+                    list.iter()
+                        .flatten()
+                        .any(|a| !matches!(a.state, AgentState::Done | AgentState::Failed)),
+                );
+                if let Some(agents) = list {
+                    self.term_agents(agents);
+                }
+            }
             Msg::Event(Event::Away(on)) => self.worker.pause(*on),
-            Msg::Do(_, Action::Hot(Hot::Win)) => self.app.settings_front = self.settings_in_front(),
             _ => {}
         }
         let old = matches!(msg, Msg::Event(Event::Config(_))).then(|| self.app.config.clone());
         effects.extend(self.app.on(now(), msg));
+        let visible = matches!(
+            self.app.open.as_ref().map(|o| &o.place),
+            Some(Place::Panel(pilune_core::msg::Page::Agents))
+        ) || self.app.side_of("agent").is_some();
+        self.src.sessions.look(if visible {
+            self.app.agents.as_deref().unwrap_or_default()
+        } else {
+            &[]
+        });
         if let Some(old) = old {
             self.config_changed(&old, effects);
         }
@@ -711,14 +749,6 @@ impl Shell {
         let _ = unsafe { GetCursorPos(&mut at) };
         let inside = |r: &Rect| (r.x..r.x + r.w).contains(&at.x) && (r.y..r.y + r.h).contains(&at.y);
         self.monitors.iter().position(|m| inside(&m.screen.info.rect)).unwrap_or(0)
-    }
-
-    /// Cửa sổ Cài đặt của Pilune có đang ở trước hay không.
-    fn settings_in_front(&self) -> bool {
-        // SAFETY: Chỉ đọc cửa sổ đang ở trước để so với cửa sổ Cài đặt của chính Pilune.
-        self.settings
-            .as_ref()
-            .is_some_and(|w| w.is_visible() && unsafe { GetForegroundWindow() } == w.hwnd())
     }
 
     fn clipboard_key(&mut self, confirmed: bool) {
@@ -781,7 +811,7 @@ impl Shell {
             self.src.repos = Repos::start(&self.worker, c.start.du_an.clone(), self.emit.clone());
             self.src.repos.count_commits(c.github.bat);
         }
-        self.src.apps.pinned(c.ung_dung.ghim.as_deref().unwrap_or_default());
+        self.src.apps.pinned(&c.ung_dung.meta_ids());
         if c.ung_dung.icon != old.ung_dung.icon {
             let icon_dir = self.files.local().join("icon");
             let entries = c.ung_dung.icon.clone();
@@ -802,8 +832,10 @@ impl Shell {
             self.src._sites = Sites::start(&self.worker, c.theo_doi.server.clone(), self.emit.clone());
         }
         if c.kho_tam != old.kho_tam {
-            self.src.clips = c.kho_tam.bat.then(|| Clips::start(self.emit.clone()));
-            (self.emit)(Event::Clips(vec![]));
+            self.src.clips = c.kho_tam.bat.then(|| Clips::start(self.files.local().into(), self.emit.clone()));
+            if !c.kho_tam.bat {
+                (self.emit)(Event::Clips(vec![]));
+            }
         }
         if c.pill.tai_file != old.pill.tai_file {
             self.src.downloads = c.pill.tai_file.then(|| Downloads::start(self.emit.clone()));
@@ -1039,6 +1071,7 @@ impl Shell {
         self.render_settings();
         self.move_typing();
         self.focus_password();
+        self.focus_clips();
         self.place_tray();
         self.set_wave();
     }
@@ -1066,8 +1099,15 @@ impl Shell {
         let found = match place {
             Place::Card(Card::Tray) => key(ARROW).or_else(|| cluster(Cluster::Status)),
             Place::Card(Card::Windows(id)) if id.is_empty() => key(Key::of("app-more")),
+            Place::Card(Card::Group(idx)) | Place::Menu(Menu::Group(idx)) => {
+                key(Key::at("group", *idx)).or_else(|| cluster(Cluster::Apps))
+            }
             Place::Card(Card::Windows(id)) | Place::Menu(Menu::App(id)) => {
-                key(Key::at("app", id)).or_else(|| cluster(Cluster::Apps))
+                let in_pop = (self.pop_on == Some(i)).then(|| self.pop.rect_of(Key::at("group-app", id))).flatten();
+                in_pop
+                    .or_else(|| key(Key::at("app", id)))
+                    .or_else(|| self.app.group_of(id).and_then(|idx| key(Key::at("group", idx))))
+                    .or_else(|| cluster(Cluster::Apps))
             }
             Place::Card(card) => cluster(frames::home(card)),
             Place::Menu(Menu::StartApp(id)) => m.pill.rect_of(Key::at("start-app", id)),
@@ -1077,7 +1117,7 @@ impl Shell {
                 let in_card = (self.pop_on == Some(i)).then(|| self.pop.rect_of(tray_key(*id))).flatten();
                 in_card.or_else(|| key(tray_key(*id))).or_else(|| key(ARROW)).or_else(|| cluster(Cluster::Status))
             }
-            Place::Menu(Menu::Pill) | Place::Panel(_) | Place::Start => None,
+            Place::Menu(Menu::Pill) | Place::Panel(_) | Place::Chat | Place::Start => None,
         };
         found.unwrap_or(m.pill_rect)
     }
@@ -1086,7 +1126,7 @@ impl Shell {
         let open = self.app.open.clone().and_then(|mut o| {
             match (&o.place, &self.app.start.menu) {
                 (Place::Start, Some(id)) => o.place = Place::Menu(Menu::StartApp(id.clone())),
-                (Place::Start | Place::Panel(_), _) => return None,
+                (Place::Start | Place::Chat | Place::Panel(_), _) => return None,
                 _ => {}
             }
             Some(o)
@@ -1386,22 +1426,42 @@ impl Shell {
         let open = self.app.open.as_ref()?;
         match open.place {
             Place::Panel(_) => open.held.then_some(Role::Pill(open.monitor)),
-            Place::Start => Some(Role::Pill(open.monitor)),
-            // Hình xem trước hiện ra lúc rê chuột thì không được cướp chỗ đang gõ của app khác.
-            Place::Card(Card::Windows(_)) if !open.held => None,
+            Place::Start | Place::Chat => Some(Role::Pill(open.monitor)),
+            // Hình xem trước hoặc hàng nhóm hiện ra lúc rê chuột thì không được cướp chỗ đang gõ của app khác.
+            Place::Card(Card::Windows(_) | Card::Group(_)) if !open.held => None,
             _ => Some(Role::Pop(open.monitor)),
         }
     }
 
-    /// Ô mật khẩu vừa hiện trong thẻ đang mở thì gõ được ngay, khỏi bấm thêm lần nữa.
+    /// Ô mật khẩu hoặc ô đổi tên nhóm vừa hiện trong thẻ đang mở thì gõ được ngay, khỏi bấm thêm lần nữa.
     fn focus_password(&mut self) {
         let joining = self.app.control.wifi_ui.joining.as_ref().filter(|j| j.ask);
-        let now = joining.map(|j| j.name.clone());
+        let now = joining
+            .map(|j| j.name.clone())
+            .or_else(|| self.app.group_rename.as_ref().map(|(i, _, t)| format!("group-rename:{i}:{t}")));
         if now != self.asking {
             if now.is_some() {
                 self.pop.focus();
             }
             self.asking = now;
+        }
+    }
+
+    /// Trang Kho tạm vừa mở (hoặc vừa đóng xem trước) thì ô tìm nhận phím ngay.
+    fn focus_clips(&mut self) {
+        let now = self.app.open.as_ref().and_then(|o| {
+            (o.held
+                && o.place == Place::Panel(pilune_core::msg::Page::Clips)
+                && self.app.coding.clip_ui.preview.is_none())
+            .then_some(o.monitor)
+        });
+        if now != self.clips_focus {
+            if let Some(mon) = now
+                && let Some(m) = self.monitors.get(mon)
+            {
+                m.pill.focus();
+            }
+            self.clips_focus = now;
         }
     }
 
@@ -1473,17 +1533,18 @@ impl Shell {
 
     /// Thẻ khay vừa mất quyền gõ vì app mở menu chuột phải: giữ thẻ lại và bắt đầu theo dõi menu đó.
     fn tray_menu_opens(&mut self) -> bool {
-        let at = self.tray_right.take();
-        let opens = self.tray_open() && at.is_some_and(|at| now().saturating_sub(at) < TRAY_MENU_OPENS);
-        if opens {
-            self.tray_menu = Some(MenuWatch::new(now()));
-            self.timer(TIMER_TRAY, Some(TRAY_MENU_MS));
+        let Some((at, watch)) = self.tray_right.take() else { return false };
+        let now = now();
+        if !self.tray_open() || now.saturating_sub(at) >= TRAY_MENU_OPENS {
+            return false;
         }
-        opens
+        self.tray_menu = Some(watch.opened(now));
+        self.timer(TIMER_TRAY, Some(TRAY_MENU_MS));
+        true
     }
 
     fn tray_menu_tick(&mut self) {
-        let front = tray::front();
+        let front = self.tray_menu.as_ref().and_then(tray::front);
         let ours = front.is_some_and(|f| self.owns(HWND(f.hwnd as _)));
         let open = self.tray_open();
         let Some(watch) = self.tray_menu.as_mut().filter(|_| open && !ours) else {
@@ -1529,7 +1590,7 @@ impl Shell {
         let pill_seen = |i: usize| {
             self.bar_visible(i)
                 && !app.pill_tucked(i)
-                && !app.open.as_ref().is_some_and(|o| o.monitor == i && matches!(o.place, Place::Panel(_)))
+                && !app.open.as_ref().is_some_and(|o| o.monitor == i && matches!(o.place, Place::Chat | Place::Panel(_)))
         };
         let on = matches!(&app.pill, Pill::Media(m) if m.playing)
             && !app.away
@@ -1669,6 +1730,12 @@ impl Shell {
             }),
             Effect::OpenWindowsPage(idx) => self.aside("windows", move || catalog::open_windows_page(idx)),
             Effect::OpenUrl(url) => self.aside("web", move || system::open_url(&url)),
+            Effect::TreeCounts(paths) => pilune_platform::worktrees::counts(paths, self.emit.clone()),
+            Effect::Trees(seq, root, job) => {
+                self.src
+                    .trees
+                    .run(seq, root, job, self.app.config.t3code.enabled, self.emit.clone())
+            }
             Effect::Look(look) => {
                 self.src.repos.look(look.project, look.changes);
                 self.src.github.look(look.github);
@@ -1683,9 +1750,39 @@ impl Shell {
                     clips.copy(id);
                 }
             }
+            Effect::ClipPaste { id, plain } => {
+                if let Some(clips) = &self.src.clips {
+                    // Bảng mở bằng rê chuột không lấy tiêu điểm, khi đó cửa sổ đang ở trước mới là nơi cần dán.
+                    // SAFETY: Chỉ đọc cửa sổ đang ở trước.
+                    let front = unsafe { GetForegroundWindow() };
+                    let back = if self.owns(front) { self.focus_back } else { front };
+                    let target = (!back.is_invalid() && !self.owns(back)).then_some(back.0 as isize);
+                    clips.paste(id, plain, target);
+                }
+            }
+            Effect::ClipPin(id) => {
+                if let Some(clips) = &self.src.clips {
+                    clips.pin(id);
+                }
+            }
             Effect::ClipDrop(id) => {
                 if let Some(clips) = &self.src.clips {
                     clips.drop(id);
+                }
+            }
+            Effect::ClipUndo => {
+                if let Some(clips) = &self.src.clips {
+                    clips.undo();
+                }
+            }
+            Effect::ClipCommitDrop => {
+                if let Some(clips) = &self.src.clips {
+                    clips.commit_drop();
+                }
+            }
+            Effect::ClipRead(id) => {
+                if let Some(clips) = &self.src.clips {
+                    clips.read(id);
                 }
             }
             Effect::ClipClear => {
@@ -1706,6 +1803,9 @@ impl Shell {
             }
             Effect::Widget(widget::Ask::PickColor) => self.pick_color(),
             Effect::Widget(what) => self.src.widgets.ask(what),
+            Effect::Settings(settings::Ask::Secret(owner, entry, password)) if owner == "tro_chuyen" => {
+                self.aside("khoa", move || secrets::set(&owner, &entry, &password));
+            }
             Effect::Settings(settings::Ask::Secret(owner, entry, password)) if owner == settings::MAIL => {
                 let queue = self.queue.clone();
                 self.src.widgets.save_mail(&self.files, entry, password, move |result| {
@@ -1789,6 +1889,18 @@ impl Shell {
                     layout::Ask::Undo => arrange.undo(),
                 });
             }
+            Effect::Chat(req) => {
+                self.chat = None;
+                if self.app.config.tro_chuyen.bat
+                    && let Some(req) = req
+                {
+                    self.chat = Some(pilune_platform::ask::start(
+                        self.app.config.tro_chuyen.clone(),
+                        req,
+                        self.emit.clone(),
+                    ));
+                }
+            }
             Effect::Snap(what) => match what {
                 core_snap::Ask::Start => self.start_snap(),
                 core_snap::Ask::Reopen(path) => {
@@ -1827,7 +1939,8 @@ impl Shell {
                         at
                     };
                     if click == TrayClick::Right {
-                        self.tray_right = Some(now());
+                        let now = now();
+                        self.tray_right = Some((now, MenuWatch::new(now)));
                     }
                     tray.click(id, click, at);
                 }
@@ -1875,7 +1988,7 @@ impl Shell {
             Effect::Save(saved) => self.files.save(&saved),
             Effect::EditConfig(edit) => {
                 self.files.edit(&edit);
-                self.src.apps.pinned(self.app.config.ung_dung.ghim.as_deref().unwrap_or_default());
+                self.src.apps.pinned(&self.app.config.ung_dung.meta_ids());
             }
             Effect::OpenConfig => self.perform(Effect::OpenFile(self.files.config_path().to_string_lossy().into())),
             Effect::OpenLicenses => {
@@ -2065,5 +2178,19 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         // SAFETY: Tin khác giao lại cho Windows.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+#[cfg(test)]
+mod chat_tests {
+    use super::keys_want;
+    #[test]
+    fn shortcuts() {
+        let mut c = pilune_core::config::Config::default();
+        assert!(keys_want(&c, false).chat.is_none());
+        c.tro_chuyen.bat = true;
+        assert_eq!(keys_want(&c, false).chat, pilune_core::snap::parse_shortcut("Alt+C"));
+        c.tro_chuyen.phim.clear();
+        assert!(keys_want(&c, false).chat.is_none());
     }
 }

@@ -82,7 +82,10 @@ fn search_box(cx: &Cx) -> Node<Action> {
             value: cx.app.start.query.clone(),
             turn: cx.app.start.refill,
             typed: Action::StartType,
-            nav: |n| Some(Action::StartNav(n)),
+            nav: |n| {
+                matches!(n, pilune_core::msg::Nav::Up | pilune_core::msg::Nav::Down | pilune_core::msg::Nav::Left | pilune_core::msg::Nav::Right | pilune_core::msg::Nav::Enter { .. })
+                    .then_some(Action::StartNav(n))
+            },
         }),
         secret: false,
     })
@@ -459,7 +462,12 @@ fn result(cx: &Cx, i: usize, f: &Found, w: f32) -> Node<Action> {
         Found::Timer(n) => line(plain("f-timer"), &format!("Hẹn giờ {n} phút"), "Bắt đầu ngay"),
         Found::Focus(n) => line(plain("f-weather-moon"), &format!("Tập trung {n} phút"), "Bắt đầu ngay"),
         Found::Port(n) => line(plain("f-globe"), &format!("localhost:{n}"), "Mở trong trình duyệt"),
-        Found::Web(q) => line(plain("f-globe"), &format!("Tìm “{q}” trên web"), &web_name(&cx.app.config.start.web)),
+        Found::Chat(q) => line(plain("k-bot-sparkle"), &format!("Hỏi AI: {q}"), "Trò chuyện"),
+        Found::Web(q) => line(
+            plain("f-globe"),
+            &format!("Tìm “{q}” trên web"),
+            &web_name(&cx.app.config.start.web),
+        ),
     };
     let title = if matches!(f, Found::Calc { .. }) {
         ellipsis(&l.name, 20.0, 600).color(cx.theme().accent)
@@ -686,6 +694,19 @@ fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
         Found::Todo(t) => {
             actions.push(DetailAction { icon: "f-add", label: "Thêm", key: Some(None), action: run_now });
             (detail_icon_box(icon("f-checkmark-circle", 30.0)), t.clone(), "Việc cần làm")
+        }
+        Found::Chat(q) => {
+            actions.push(DetailAction {
+                icon: "f-open",
+                label: "Soạn câu hỏi",
+                key: Some(None),
+                action: run_now,
+            });
+            (
+                detail_icon_box(icon("k-bot-sparkle", 30.0)),
+                format!("Hỏi AI: {q}"),
+                "Trò chuyện",
+            )
         }
         Found::Web(q) => {
             infos.push(web_name(&cx.app.config.start.web));

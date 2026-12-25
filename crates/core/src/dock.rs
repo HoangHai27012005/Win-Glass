@@ -21,11 +21,18 @@ pub struct Dock {
     pub x: Option<i32>,
 }
 
+enum DockTarget {
+    App(String),
+    Group(usize),
+}
+
 #[derive(Default)]
 pub(crate) struct Timers {
-    open: Option<(MonitorId, String, Ms)>,
+    open: Option<(MonitorId, DockTarget, Ms)>,
     close: Option<Ms>,
     shrunk: Option<Ms>,
+    group_preview_open: Option<(String, Ms)>,
+    group_preview_close: Option<Ms>,
 }
 
 impl App {
@@ -37,11 +44,15 @@ impl App {
         }
     }
 
+    fn hovering_dock(&self) -> bool {
+        matches!(&self.open, Some(Open { place: Place::Card(Card::Windows(_) | Card::Group(_)), held: false, .. }))
+    }
+
     pub(crate) fn on_dock(&mut self, now: Ms, monitor: MonitorId, action: Action) {
-        if self.sorting.is_some() || self.app_sorting.is_some() {
+        if self.sorting.is_some() || self.app_sorting.is_some() || self.group_sorting.is_some() {
             return;
         }
-        let leaving = self.previewing().is_some().then(|| now.saturating_add(CLOSE_MS));
+        let leaving = self.hovering_dock().then(|| now.saturating_add(CLOSE_MS));
         match action {
             Action::Dock(_) if self.reduced_motion => {}
             Action::Dock(Some(x)) => {
@@ -63,43 +74,124 @@ impl App {
                 }
                 if self.config.dock.xem_truoc && self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
                     let wait = if leaving.is_some() { SWITCH_MS } else { OPEN_MS };
-                    self.state.dock.open = Some((monitor, id, now.saturating_add(wait)));
+                    self.state.dock.open = Some((monitor, DockTarget::App(id), now.saturating_add(wait)));
                 } else {
                     self.state.dock.close = leaving;
                 }
             }
-            Action::AppLeave | Action::PreviewLeave => {
+            Action::GroupEnter(idx) => {
+                self.state.dock.open = None;
+                self.state.dock.close = None;
+                let same = matches!(&self.open, Some(Open { place: Place::Card(Card::Group(i)), held: false, .. }) if *i == idx);
+                if self.open.as_ref().is_some_and(|o| o.held) || same {
+                    return;
+                }
+                if self.group_apps(idx).len() >= 2 {
+                    let wait = if leaving.is_some() { SWITCH_MS } else { OPEN_MS };
+                    self.state.dock.open = Some((monitor, DockTarget::Group(idx), now.saturating_add(wait)));
+                } else {
+                    self.state.dock.close = leaving;
+                }
+            }
+            Action::AppLeave => {
                 self.state.dock.open = None;
                 self.state.dock.close = leaving;
             }
+            Action::PreviewLeave => {
+                self.state.dock.open = None;
+                self.state.dock.close = leaving;
+                self.state.dock.group_preview_open = None;
+                if self.group_preview.is_some() {
+                    self.state.dock.group_preview_close = Some(now.saturating_add(CLOSE_MS));
+                }
+            }
             Action::PreviewEnter => self.state.dock.close = None,
+            Action::GroupAppEnter(id) => {
+                self.state.dock.close = None;
+                self.state.dock.group_preview_open = None;
+                self.state.dock.group_preview_close = None;
+                if !matches!(self.open, Some(Open { place: Place::Card(Card::Group(_)), .. })) {
+                    return;
+                }
+                if self.group_preview.as_deref() == Some(id.as_str()) {
+                    return;
+                }
+                if self.config.dock.xem_truoc && self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
+                    let wait = if self.group_preview.is_some() { SWITCH_MS } else { OPEN_MS };
+                    self.state.dock.group_preview_open = Some((id, now.saturating_add(wait)));
+                } else if self.group_preview.is_some() {
+                    self.state.dock.group_preview_close = Some(now.saturating_add(CLOSE_MS));
+                }
+            }
+            Action::GroupAppLeave => {
+                self.state.dock.group_preview_open = None;
+                if self.group_preview.is_some() {
+                    self.state.dock.group_preview_close = Some(now.saturating_add(CLOSE_MS));
+                }
+            }
+            Action::GroupPreviewEnter => {
+                self.state.dock.close = None;
+                self.state.dock.group_preview_close = None;
+            }
+            Action::GroupPreviewLeave if self.group_preview.is_some() => {
+                self.state.dock.group_preview_close = Some(now.saturating_add(CLOSE_MS));
+            }
             _ => {}
         }
     }
 
     pub(crate) fn dock_tick(&mut self, now: Ms, fx: &mut Vec<Effect>) {
-        if let Some((monitor, id, _)) = self.state.dock.open.take_if(|(.., at)| now >= *at)
-            && self.apps.iter().any(|a| a.id == id && !a.windows.is_empty())
-        {
-            self.set_open(Some(Open { monitor, place: Place::Card(Card::Windows(id)), held: false }), fx);
+        if let Some((monitor, target, _)) = self.state.dock.open.take_if(|(.., at)| now >= *at) {
+            match target {
+                DockTarget::App(id) => {
+                    if self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
+                        self.set_open(Some(Open { monitor, place: Place::Card(Card::Windows(id)), held: false }), fx);
+                    }
+                }
+                DockTarget::Group(idx) => {
+                    if self.group_apps(idx).len() >= 2 {
+                        self.set_open(Some(Open { monitor, place: Place::Card(Card::Group(idx)), held: false }), fx);
+                    }
+                }
+            }
         }
-        if self.state.dock.close.take_if(|at| now >= *at).is_some() && self.previewing().is_some() {
+        if self.state.dock.close.take_if(|at| now >= *at).is_some() && self.hovering_dock() {
             self.set_open(None, fx);
         }
         if self.state.dock.shrunk.take_if(|at| now >= *at).is_some() {
             self.dock = None;
         }
+        if let Some((id, _)) = self.state.dock.group_preview_open.take_if(|(_, at)| now >= *at)
+            && matches!(self.open, Some(Open { place: Place::Card(Card::Group(_)), .. }))
+            && self.apps.iter().any(|a| a.id == id && !a.windows.is_empty())
+        {
+            self.group_preview = Some(id);
+        }
+        if self.state.dock.group_preview_close.take_if(|at| now >= *at).is_some() {
+            self.group_preview = None;
+        }
     }
 
     pub(crate) fn dock_wake(&self) -> Option<Ms> {
         let t = &self.state.dock;
-        [t.open.as_ref().map(|o| o.2), t.close, t.shrunk].into_iter().flatten().min()
+        [
+            t.open.as_ref().map(|o| o.2),
+            t.close,
+            t.shrunk,
+            t.group_preview_open.as_ref().map(|o| o.1),
+            t.group_preview_close,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Người dùng đã bấm vào đâu đó, nên thôi chờ mở hay đóng hình xem trước.
     pub(crate) fn dock_forget(&mut self) {
         self.state.dock.open = None;
         self.state.dock.close = None;
+        self.state.dock.group_preview_open = None;
+        self.state.dock.group_preview_close = None;
     }
 }
 
@@ -236,5 +328,49 @@ mod tests {
         assert_eq!(app.dock, None);
         enter(&mut app, 130, "hai");
         assert_eq!(wake(&mut app, 1_000), None);
+    }
+
+    #[test]
+    fn hovering_a_group_opens_its_row_and_hovering_an_app_inside_shows_previews() {
+        let mut cfg = crate::config::Config::default();
+        cfg.ung_dung.nhom = vec![crate::config::AppGroup { ten: "Code".into(), app: vec!["mot".into(), "hai".into()] }];
+        let mut app = App::new(cfg, Default::default());
+        app.on(0, Msg::Event(Event::Apps(vec![entry("mot", &[1]), entry("hai", &[2, 3])])));
+
+        // Trỏ vào nhóm 0 -> sau 350 ms bung hàng nhóm (không giữ tay).
+        app.on(10, Msg::Do(0, Action::GroupEnter(0)));
+        app.on(359, Msg::Event(Event::Wake));
+        assert_eq!(app.open, None);
+        app.on(360, Msg::Event(Event::Wake));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Group(0)), held: false }));
+
+        // Đi chuột từ icon nhóm xuống hàng nhóm -> vẫn mở.
+        app.on(400, Msg::Do(0, Action::AppLeave));
+        app.on(550, Msg::Do(0, Action::PreviewEnter));
+        app.on(2_000, Msg::Event(Event::Wake));
+        assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Group(0)), held: false }));
+
+        // Trỏ vào app `hai` bên trong hàng nhóm -> sau 350 ms hiện hình xem trước cửa sổ.
+        app.on(2_010, Msg::Do(0, Action::GroupAppEnter("hai".into())));
+        app.on(2_359, Msg::Event(Event::Wake));
+        assert_eq!(app.group_preview, None);
+        app.on(2_360, Msg::Event(Event::Wake));
+        assert_eq!(app.group_preview.as_deref(), Some("hai"));
+
+        // Di chuột sang hình xem trước rồi rời đi -> đóng xem trước sau 300 ms.
+        app.on(2_400, Msg::Do(0, Action::GroupAppLeave));
+        app.on(2_500, Msg::Do(0, Action::GroupPreviewEnter));
+        app.on(4_000, Msg::Event(Event::Wake));
+        assert_eq!(app.group_preview.as_deref(), Some("hai"));
+        app.on(4_100, Msg::Do(0, Action::GroupPreviewLeave));
+        app.on(4_400, Msg::Event(Event::Wake));
+        assert_eq!(app.group_preview, None);
+
+        // Rời khỏi hàng nhóm -> đóng hàng nhóm sau 300 ms.
+        app.on(5_000, Msg::Do(0, Action::PreviewLeave));
+        app.on(5_299, Msg::Event(Event::Wake));
+        assert!(app.open.is_some());
+        app.on(5_300, Msg::Event(Event::Wake));
+        assert_eq!(app.open, None);
     }
 }

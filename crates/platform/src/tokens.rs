@@ -146,6 +146,8 @@ struct ClaudeMessage {
 
 #[derive(Deserialize)]
 struct ClaudeUsage {
+    #[serde(alias = "context_window_size")]
+    context_window: Option<u64>,
     #[serde(default)]
     input_tokens: u64,
     #[serde(default)]
@@ -439,6 +441,275 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
+
+#[test]
+fn session_usage_ignores_sidechains_and_totals() {
+    let mut usage = SessionTail::default();
+    usage.parse(br#"{"message":{"model":"claude-sonnet-4","usage":{"input_tokens":2,"cache_read_input_tokens":5,"cache_creation_input_tokens":7,"output_tokens":90}}}"#);
+    usage.parse(br#"{"isSidechain":true,"message":{"usage":{"input_tokens":999}}}"#);
+    assert_eq!(usage.value, Some((14, Some(200000))));
+    usage.parse(br#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":9999},"last_token_usage":{"total_tokens":88},"model_context_window":110}}}"#);
+    assert_eq!(usage.value, Some((88, Some(110))));
+    usage.parse(br#"{"message":{"model":"unknown","usage":{"input_tokens":6}}}"#);
+    assert_eq!(usage.value, Some((6, None)));
+}
+
+#[derive(Default)]
+struct SessionTail {
+    path: Option<PathBuf>,
+    stamp: Option<(SystemTime, u64)>,
+    offset: u64,
+    value: Option<(u64, Option<u64>)>,
+    limit: Option<u64>,
+    searched: Option<Instant>,
+}
+
+#[derive(Deserialize)]
+struct UsageLine {
+    #[serde(default, rename = "isSidechain")]
+    side: bool,
+    message: Option<ClaudeMessage>,
+    payload: Option<Payload>,
+    #[serde(alias = "context_window_size")]
+    context_window: Option<u64>,
+}
+#[derive(Deserialize)]
+struct Payload {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    model: Option<String>,
+    info: Option<Info>,
+}
+#[derive(Deserialize)]
+struct Info {
+    model_context_window: Option<u64>,
+    last_token_usage: Option<Last>,
+}
+#[derive(Deserialize)]
+struct Last {
+    total_tokens: u64,
+}
+
+fn window(model: Option<&str>) -> Option<u64> {
+    match model? {
+        m if m.starts_with("claude-") && m.ends_with("[1m]") => Some(1_000_000),
+        m if ["claude-3-", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4"]
+            .iter()
+            .any(|s| m.starts_with(s)) =>
+        {
+            Some(200_000)
+        }
+        "gpt-5" | "gpt-5-codex" | "gpt-5.1-codex" | "gpt-5.2-codex" => Some(400_000),
+        _ => None,
+    }
+}
+
+impl SessionTail {
+    fn parse(&mut self, line: &[u8]) {
+        let Ok(entry) = serde_json::from_slice::<UsageLine>(line) else {
+            return;
+        };
+        if entry.side {
+            return;
+        }
+        if let Some(m) = entry.message
+            && let Some(u) = m.usage
+        {
+            let used = u
+                .input_tokens
+                .saturating_add(u.cache_read_input_tokens)
+                .saturating_add(u.cache_creation_input_tokens);
+            self.value = Some((
+                used,
+                u.context_window
+                    .or(entry.context_window)
+                    .filter(|&n| n > 0)
+                    .or_else(|| window(m.model.as_deref())),
+            ));
+        }
+        if let Some(p) = entry.payload {
+            if p.model.is_some() {
+                self.limit = window(p.model.as_deref())
+            }
+            if p.kind.as_deref() == Some("token_count")
+                && let Some(info) = p.info
+                && let Some(last) = info.last_token_usage
+            {
+                self.value = Some((
+                    last.total_tokens,
+                    info.model_context_window.filter(|&n| n > 0).or(self.limit),
+                ));
+            }
+        }
+    }
+
+    fn update(&mut self, path: &Path) -> Option<()> {
+        let meta = path.metadata().ok()?;
+        let stamp = (meta.modified().ok()?, meta.len());
+        if self.stamp == Some(stamp) {
+            return Some(());
+        }
+        let mut reader = BufReader::new(File::open(path).ok()?);
+        let reset = self.stamp.is_none_or(|(_, len)| stamp.1 <= len);
+        if reset {
+            self.offset = stamp.1.saturating_sub(4 * 1024 * 1024);
+            self.value = None;
+            self.limit = None;
+        }
+        reader.seek(SeekFrom::Start(self.offset)).ok()?;
+        let mut line = Vec::new();
+        if reset && self.offset > 0 {
+            self.offset += reader.skip_until(b'\n').ok()? as u64
+        }
+        loop {
+            match read_bounded_line(&mut reader, &mut line, MAX_LINE_BYTES) {
+                LineRead::Complete(n) => {
+                    self.parse(&line);
+                    self.offset += n as u64
+                }
+                LineRead::Oversize(n) => self.offset += n as u64,
+                LineRead::Incomplete | LineRead::Eof => break,
+            }
+        }
+        self.stamp = Some(stamp);
+        Some(())
+    }
+}
+
+use pilune_core::data::{Contexts, Tool};
+
+fn locate(tool: Tool, id: &str) -> Option<PathBuf> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    if tool == Tool::Claude {
+        return fs::read_dir(claude_projects_dir()?)
+            .ok()?
+            .flatten()
+            .map(|d| d.path().join(format!("{id}.jsonl")))
+            .find(|p| p.is_file());
+    }
+    let root = env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(env::home_dir()?.join(".codex")))?;
+    let mut dirs = vec![root.join("sessions")];
+    let suffix = format!("-{id}.jsonl");
+    for level in 0..4 {
+        let mut next = vec![];
+        for dir in dirs {
+            let Ok(entries) = fs::read_dir(dir) else { continue };
+            for e in entries.flatten() {
+                if level == 3 && e.file_name().to_string_lossy().ends_with(&suffix) {
+                    return Some(e.path());
+                }
+                if level < 3 && e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                    next.push(e.path())
+                }
+            }
+        }
+        dirs = next;
+    }
+    None
+}
+
+type Watch = Vec<(String, Tool)>;
+pub struct SessionWatch {
+    _poll: crate::worker::PollHandle,
+    wanted: Arc<Mutex<Watch>>,
+}
+
+impl SessionWatch {
+    pub fn start(worker: &Worker, emit: Emit) -> Self {
+        let wanted = Arc::new(Mutex::new(Watch::new()));
+        let shared = wanted.clone();
+        let mut tails = HashMap::<String, SessionTail>::new();
+        let mut previous = Contexts::new();
+        let scan = Arc::new(Mutex::new(move || {
+            let ids = shared.lock().unwrap().clone();
+            if ids.is_empty() {
+                return;
+            }
+            let sessions = if ids
+                .iter()
+                .any(|(id, _)| !id.starts_with("claude:") && !id.starts_with("codex:"))
+            {
+                crate::agents::sessions()
+            } else {
+                HashMap::new()
+            };
+            let mut used = HashSet::new();
+            let mut values = Contexts::new();
+            for (id, tool) in ids {
+                if shared.lock().unwrap().is_empty() {
+                    return;
+                }
+                let mut fallback = None;
+                let native = if let Some((native, count, max)) = sessions.get(&id) {
+                    fallback = count.map(|n| (n, *max));
+                    native.as_str()
+                } else if let Some((_, native)) = id.split_once(':') {
+                    native
+                } else {
+                    continue;
+                };
+                used.insert(native.to_owned());
+                let tail = tails.entry(native.to_owned()).or_default();
+                if tail.path.is_none() && tail.searched.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                    tail.path = locate(tool, native);
+                    tail.searched = Some(Instant::now());
+                }
+                if let Some(path) = tail.path.clone()
+                    && tail.update(&path).is_none()
+                {
+                    *tail = SessionTail::default()
+                }
+                if let Some((n, max)) = tail.value.or(fallback) {
+                    values.insert(id, (n, fallback.and_then(|f| f.1).filter(|&v| v > 0).or(max)));
+                }
+            }
+            tails.retain(|id, _| used.contains(id));
+            if previous != values {
+                previous = values.clone();
+                emit(Event::Contexts(values));
+            }
+        }));
+        let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let queue = worker.clone();
+        let watch = wanted.clone();
+        let poll = worker.every(1, move || {
+            use std::sync::atomic::Ordering;
+            if watch.lock().unwrap().is_empty() || busy.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let busy = busy.clone();
+            let scan = scan.clone();
+            queue.slow(move || {
+                scan.lock().unwrap()();
+                busy.store(false, Ordering::Release);
+            });
+        });
+        Self { _poll: poll, wanted }
+    }
+
+    pub fn look(&self, agents: &[pilune_core::data::Agent]) {
+        let mut wanted = self.wanted.lock().unwrap();
+        if wanted.iter().map(|(id, tool)| (id, *tool)).eq(agents
+            .iter()
+            .filter(|a| matches!(a.tool, Tool::Claude | Tool::Codex))
+            .map(|a| (&a.id, a.tool)))
+        {
+            return;
+        }
+        wanted.clear();
+        wanted.extend(
+            agents
+                .iter()
+                .filter(|a| matches!(a.tool, Tool::Claude | Tool::Codex))
+                .map(|a| (a.id.clone(), a.tool)),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +734,32 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn tail_reads_completed_records_after_append_and_truncation() {
+        let tmp = TempDir::new("session");
+        let file = tmp.0.join("fake.jsonl");
+        let mut tail = SessionTail::default();
+        fs::write(&file, b"{\"message\":{\"usage\":{\"input_tokens\":4}}}\n").unwrap();
+        tail.update(&file).unwrap();
+        let offset = tail.offset;
+        let mut append = OpenOptions::new().append(true).open(&file).unwrap();
+        write!(append, "{{\"payload\":{{\"type\":\"token_count\",").unwrap();
+        tail.update(&file).unwrap();
+        assert_eq!(tail.offset, offset);
+        assert_eq!(tail.value, Some((4, None)));
+        writeln!(
+            append,
+            "\"info\":{{\"last_token_usage\":{{\"total_tokens\":81}},\"model_context_window\":100}}}}}}"
+        )
+        .unwrap();
+        tail.update(&file).unwrap();
+        assert_eq!(tail.value, Some((81, Some(100))));
+        drop(append);
+        fs::write(&file, b"{}\n").unwrap();
+        tail.update(&file).unwrap();
+        assert!(tail.value.is_none());
     }
 
     fn line(ts: &str, msg_id: &str, req_id: &str, inp: u64, out: u64, create: u64, read: u64) -> String {

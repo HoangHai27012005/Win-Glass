@@ -8,6 +8,7 @@ const G='<style>.bar .isl[data-card=walls],.bar .isl[data-card=weather],.bar .is
 +'.nhap{display:flex;align-items:center;gap:10px;height:44px;border-radius:14px;background:var(--tile);padding:0 14px;margin-top:10px;font-size:14px;color:var(--g)}.nhap .m{font-size:16px}'
 +'.vc{display:flex;align-items:center;gap:12px;height:44px;border-radius:14px;padding:0 8px 0 12px;font-size:14px;font-weight:600}.vc:hover,.vc.re{background:var(--tile)}.vc i.o{width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 2px rgba(255,255,255,.45);display:grid;place-items:center;flex:none}.vc.xong{color:var(--g);font-weight:500;text-decoration:line-through}.vc.xong i.o{background:var(--ac);box-shadow:none;color:#000}.vc.xong i.o .m{font-size:13px}.vc .x{margin-left:auto;width:28px;height:28px;display:grid;place-items:center;color:var(--g)}.vc .x .m{font-size:14px}'
 +'.xt{display:flex;padding:5px 6px 6px}.xc{width:234px;box-sizing:border-box;padding:5px 7px 7px;display:grid;gap:5px}.xd{display:flex;align-items:center;gap:8px;height:28px;padding-left:3px;font-size:13px;font-weight:600}.xd .el{flex:1}.xd .x{width:28px;height:28px;display:grid;place-items:center;color:var(--g)}.xd .x .m{font-size:12px}.xh{height:136px;border-radius:12px;background:#111;display:grid;place-items:center}'
++'.mnu.own.app{width:272px;line-height:1.25}.mnu.own .mh{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px}.mnu.own .mh .c{width:20px;height:20px;font-size:20px;flex:none}.mnu.own button.mw{height:32px;font-size:13.5px;font-weight:500}.mnu.own button.mw.on{font-weight:600}.mnu.own button.mw .m{width:15px;height:15px;font-size:15px}.mnu.own button.mw.on .m{color:#fff}.mnu.own button.bad,.mnu.own button.bad .m{color:var(--bad)}'
 +'</style>';
 document.head.insertAdjacentHTML('beforeend',G);
 const bk=(t,r='')=>`<div class="bk"><button aria-label="Quay lại">${f('chevron-left')}</button><b>${t}</b>${r?`<span class="r">${r}</span>`:''}</div>`;
@@ -43,7 +44,13 @@ const the=(html,x)=>{const e=document.createElement('div');e.className='sf pop';
 const mn=(L,x)=>{const e=document.createElement('div');e.className='mnu own';e.id='d1the';e.style.cssText=`left:${x}px;top:52px`;e.innerHTML=L.map(a=>a?`<button>${f(a[1])}${a[0]}</button>`:'<hr>').join('');lay.append(e)};
 const C1={
   cuaso:()=>the(`<div class="xt">${[['login.tsx, du-an-web',1],['session.ts, api-server',0]].map(a=>`<div class="xc"><div class="xd"><i class="c i-app-vscode" style="width:16px;height:16px"></i><span class="el" style="color:${a[1]?'#fff':'var(--g)'}">${a[0]}</span><span class="x">${f('dismiss')}</span></div><div class="xh"><i class="c i-app-vscode" style="width:58px;height:58px"></i></div></div>`).join('')}</div>`,1100),
-  menuapp:()=>mn([['Cửa sổ mới','add'],['Bỏ ghim khỏi thanh','pin-off'],0,['Đóng tất cả cửa sổ','dismiss']],1100),
+  menuapp:()=>{const e=document.createElement('div');e.className='mnu own app';e.id='d1the';e.style.cssText='left:1100px;top:52px';
+    e.innerHTML=`<div class="mh">${logo('app-vscode')}<span class="el">Visual Studio Code</span></div><hr>`
+      +`<button class="mw on">${f('window')}<span class="el">login.tsx, du-an-web</span></button>`
+      +`<button class="mw">${f('window')}<span class="el">session.ts, api-server</span></button><hr>`
+      +[['Cửa sổ mới','add'],['Bỏ ghim khỏi thanh','pin-off'],['Ẩn khỏi thanh','eye'],['Đổi icon','image'],0,['Đóng tất cả cửa sổ','dismiss'],['Buộc tắt','error-circle','bad']]
+        .map(a=>a?`<button${a[2]?` class="${a[2]}"`:''}>${f(a[1])}${a[0]}</button>`:'<hr>').join('');
+    lay.append(e)},
   menupill:()=>mn([['Cài đặt Pilune','settings'],['Hiện taskbar Windows','desktop'],['Chạy cùng Windows','checkmark'],0,['Thoát Pilune','power']],860),
 };
 /* Nhóm: thanh (chụp dải 60 px), pill, bang, the */

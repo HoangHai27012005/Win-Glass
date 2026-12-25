@@ -117,6 +117,7 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
     let pill_w = match open_place(cx) {
         _ if cx.apart() => 0.0,
         Some(Place::Panel(_)) => view::PANEL_W,
+        Some(Place::Chat) => view::ask::width(cx),
         Some(Place::Start) => view::start_width(cx),
         _ => layout(cx.ink, &view::pill(cx), screen_w, 100.0).rect.w,
     };
@@ -237,6 +238,7 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
     let y = if notch { 0.0 } else { 10.0 };
     let mut out = match open_place(cx) {
         Some(Place::Panel(page)) => vec![grown(cx, view::panel(cx, *page), screen_w, y)],
+        Some(Place::Chat) => vec![grown(cx, view::ask::panel(cx), screen_w, y)],
         Some(Place::Start) => vec![grown(cx, view::start(cx), screen_w, y)],
         _ => {
             let mut body = view::pill_body(cx);
@@ -296,7 +298,7 @@ pub fn home(c: &Card) -> Cluster {
         Card::Machine(_) => Cluster::Machine,
         Card::Quota => Cluster::Quota,
         Card::Tray | Card::Control(_) => Cluster::Status,
-        Card::Windows(_) => Cluster::Apps,
+        Card::Windows(_) | Card::Group(_) => Cluster::Apps,
         Card::Project => Cluster::Project,
         Card::GitHub => Cluster::GitHub,
         Card::Walls(_) => Cluster::Walls,
@@ -308,6 +310,7 @@ pub fn home(c: &Card) -> Cluster {
 pub fn same_spot(a: &Place, b: &Place) -> bool {
     match (a, b) {
         (Place::Card(Card::Windows(a)), Place::Card(Card::Windows(b))) => a == b,
+        (Place::Card(Card::Group(a)), Place::Card(Card::Group(b))) => a == b,
         (Place::Card(Card::Widget(a)), Place::Card(Card::Widget(b))) => a == b,
         (Place::Card(a), Place::Card(b)) => std::mem::discriminant(a) == std::mem::discriminant(b),
         _ => a == b,
@@ -321,35 +324,38 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
     let cx = &Cx { below: if cx.apart() { low } else { cx.below }, ..*cx };
     let (id, mut content, grows) = match place {
         Place::Card(c) => {
-            let kind = match c {
-                // Lướt sang app khác thì hình xem trước mờ chéo sang nhau.
-                Card::Windows(id) if !id.is_empty() => id.as_str(),
-                Card::Machine(_) => "machine",
-                Card::Quota => "quota",
-                Card::Tray => "tray",
-                Card::Windows(_) => "windows",
-                Card::Control(_) => "control",
-                Card::Project => "project",
-                Card::GitHub => "github",
-                Card::Walls(_) => "walls",
-                Card::Widget(id) => id,
+            let key = match c {
+                // Lướt sang app hoặc nhóm khác thì nội dung mờ chéo sang nhau.
+                Card::Windows(id) if !id.is_empty() => Key::at("card", id.as_str()),
+                Card::Group(i) => Key::at("card-group", *i),
+                Card::Machine(_) => Key::at("card", "machine"),
+                Card::Quota => Key::at("card", "quota"),
+                Card::Tray => Key::at("card", "tray"),
+                Card::Windows(_) => Key::at("card", "windows"),
+                Card::Control(_) => Key::at("card", "control"),
+                Card::Project => Key::at("card", "project"),
+                Card::GitHub => Key::at("card", "github"),
+                Card::Walls(_) => Key::at("card", "walls"),
+                Card::Widget(id) => Key::at("card", id),
             };
             // Cùng một khung cho mọi thẻ, nên bấm sang cụm khác thì thẻ trượt sang và mờ chéo nội dung.
-            ("card", view::card(cx, c).key(Key::at("card", kind), Motion::Slide), true)
+            ("card", view::card(cx, c).key(key, Motion::Slide), true)
         }
         Place::Menu(m) => {
-            let kind = match m {
-                Menu::App(id) | Menu::StartApp(id) => id.as_str(),
-                Menu::Pill => "",
-                Menu::Windows => "windows",
-                Menu::Cluster(id) => id,
-                Menu::Tray(_) => "tray",
+            let key = match m {
+                Menu::App(id) | Menu::StartApp(id) => Key::at("menu", id.as_str()),
+                Menu::Group(i) => Key::at("menu-group", *i),
+                Menu::Pill => Key::at("menu", ""),
+                Menu::Windows => Key::at("menu", "windows"),
+                Menu::Cluster(id) => Key::at("menu", id),
+                Menu::Tray(_) => Key::at("menu", "tray"),
             };
-            ("menu", view::menu(cx, m).key(Key::at("menu", kind), Motion::Slide), false)
+            ("menu", view::menu(cx, m).key(key, Motion::Slide), false)
         }
-        Place::Panel(_) | Place::Start => return None,
+        Place::Panel(_) | Place::Chat | Place::Start => return None,
     };
-    let previewing = matches!(place, Place::Card(Card::Windows(id)) if !id.is_empty());
+    let previewing = matches!(place, Place::Card(Card::Windows(id)) if !id.is_empty())
+        || matches!(place, Place::Card(Card::Group(_)));
     let room = if previewing { screen_w - 2.0 * EDGE } else { 440.0 };
     let size = layout(cx.ink, &content, room, f32::INFINITY).rect;
     let (fill, radius) = lift(&mut content);
@@ -360,7 +366,7 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
             (anchor.y + anchor.h - 12.0).min(cx.screen_h() - EDGE - size.h).max(EDGE)
         }
         // Dưới một icon trên Dock thì chừa chỗ cho icon phóng to.
-        Place::Card(Card::Windows(_)) | Place::Menu(Menu::App(_)) => {
+        Place::Card(Card::Windows(_) | Card::Group(_)) | Place::Menu(Menu::App(_) | Menu::Group(_)) => {
             view::DOCK_H + if cx.notch() { 0.0 } else { 10.0 }
         }
         _ if cx.notch() => 40.0,

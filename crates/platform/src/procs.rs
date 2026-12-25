@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -870,7 +871,7 @@ pub fn kill_process(pid: u32, expected_start: u64) -> bool {
 /// Kiểm tra đường dẫn có nằm trên mạng (UNC hoặc ổ mạng `DRIVE_REMOTE`) hay không.
 pub fn is_network_path(path: &str) -> bool {
     let trimmed = path.trim();
-    if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+    if trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case(r"\\?\UNC\")) {
         return true;
     }
     if trimmed.starts_with(r"\\") && !trimmed.starts_with(r"\\?\") && !trimmed.starts_with(r"\\.\")
@@ -896,8 +897,33 @@ impl Drop for RmSession {
     }
 }
 
+static QUERIES: AtomicUsize = AtomicUsize::new(0);
+struct QuerySlot<'a>(&'a AtomicUsize);
+
+impl<'a> QuerySlot<'a> {
+    fn take(count: &'a AtomicUsize) -> Option<Self> {
+        count.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 2).then_some(n + 1)).ok()?;
+        Some(Self(count))
+    }
+}
+
+impl Drop for QuerySlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn busy_query() -> FileLockResult {
+    FileLockResult::Error("Đang bận, thử lại sau".into())
+}
+
 /// Tìm các tiến trình đang giữ `path` bằng Restart Manager. Chạy trên luồng riêng có hạn giờ `timeout`.
 pub fn file_lockers(path: &str, timeout: Duration) -> FileLockResult {
+    let Some(slot) = QuerySlot::take(&QUERIES) else { return busy_query() };
+    query_with_slot(path, timeout, slot)
+}
+
+fn query_with_slot(path: &str, timeout: Duration, slot: QuerySlot<'static>) -> FileLockResult {
     let path = path.trim().to_string();
     if path.is_empty() {
         return FileLockResult::NotFound;
@@ -905,6 +931,8 @@ pub fn file_lockers(path: &str, timeout: Duration) -> FileLockResult {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let spawned = thread::Builder::new().name("khoa-file".into()).spawn(move || {
         let _com = ComGuard::init();
+        // Hết hạn chờ ở luồng ngoài vẫn phải giữ chỗ cho tới khi tra xong.
+        let _slot = slot;
         let res = query_file_lockers_sync(&path);
         let _ = tx.send(res);
     });
@@ -915,6 +943,14 @@ pub fn file_lockers(path: &str, timeout: Duration) -> FileLockResult {
         Ok(res) => res,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => FileLockResult::TimedOut,
         Err(_) => FileLockResult::Error("không nhận được kết quả kiểm tra file".into()),
+    }
+}
+
+fn locker_verified(start: u64, live: Option<u64>) -> Option<bool> {
+    match live {
+        Some(t) if t != start => None,
+        Some(t) => Some(t != 0),
+        None => Some(false),
     }
 }
 
@@ -981,11 +1017,11 @@ fn query_file_lockers_sync(path: &str) -> FileLockResult {
     let mut out = Vec::with_capacity(infos.len());
     for info in infos {
         let pid = info.Process.dwProcessId;
-        if !seen.insert(pid) {
-            continue;
-        }
         let rm_start = (u64::from(info.Process.ProcessStartTime.dwHighDateTime) << 32)
             | u64::from(info.Process.ProcessStartTime.dwLowDateTime);
+        if !seen.insert((pid, rm_start)) {
+            continue;
+        }
         let rm_name_end = info
             .strAppName
             .iter()
@@ -1011,10 +1047,9 @@ fn query_file_lockers_sync(path: &str) -> FileLockResult {
                 (nt_image_path(pid).unwrap_or_default(), false, false, None, None)
             };
 
-        let sample = sys_map.get(&pid);
-        let start = live_start
-            .or_else(|| sample.map(|s| s.start))
-            .unwrap_or(rm_start);
+        let Some(verified) = locker_verified(rm_start, live_start) else { continue };
+        let start = rm_start;
+        let sample = sys_map.get(&pid).filter(|s| s.start == start);
         let exe = sample
             .map(|s| s.exe.clone())
             .filter(|s| !s.is_empty())
@@ -1035,7 +1070,7 @@ fn query_file_lockers_sync(path: &str) -> FileLockResult {
             pid,
             ppid: sample.map_or(0, |s| s.ppid),
             start,
-            started_unix: if start > 0 { filetime_to_unix(start) } else { 0 },
+            started_unix: if verified { filetime_to_unix(start) } else { 0 },
             name,
             exe,
             in_windows: pid <= 4 || path.is_empty() || is_in_windows_dir(&path, &win_dir),
@@ -1144,13 +1179,13 @@ impl Procs {
 
     pub fn file_lock(&self, seq: u32, path: String) {
         let emit = self.emit.clone();
-        let timeout = if is_network_path(&path) {
-            NETWORK_LOCK_TIMEOUT
-        } else {
-            LOCAL_LOCK_TIMEOUT
+        let Some(slot) = QuerySlot::take(&QUERIES) else {
+            emit(Event::Procs(Data::FileLock { seq, self_pid: std::process::id(), result: busy_query() }));
+            return;
         };
         let _ = thread::Builder::new().name("khoa-file-ui".into()).spawn(move || {
-            let result = file_lockers(&path, timeout);
+            let timeout = if is_network_path(&path) { NETWORK_LOCK_TIMEOUT } else { LOCAL_LOCK_TIMEOUT };
+            let result = query_with_slot(&path, timeout, slot);
             emit(Event::Procs(Data::FileLock {
                 seq,
                 self_pid: std::process::id(),
@@ -2067,4 +2102,32 @@ mod tests {
         );
         assert!(ticks >= 3);
     }
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+
+    #[test]
+    fn locker_identity() {
+        assert_eq!(locker_verified(5, Some(6)), None);
+        assert_eq!(locker_verified(5, None), Some(false));
+        assert_eq!(locker_verified(5, Some(5)), Some(true));
+    }
+
+    #[test]
+    fn bounded_queries() {
+        let count = AtomicUsize::new(0);
+        let a = QuerySlot::take(&count).unwrap();
+        let _b = QuerySlot::take(&count).unwrap();
+        assert!(QuerySlot::take(&count).is_none());
+        drop(a);
+        assert!(QuerySlot::take(&count).is_some());
+    }
+
+    #[test]
+    fn unicode_path() {
+        assert_eq!(is_network_path(r"D:\abcdế.txt"), is_network_path(r"D:\abcde.txt"));
+    }
+
 }

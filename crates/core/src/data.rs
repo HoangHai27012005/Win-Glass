@@ -881,6 +881,9 @@ pub enum ClipKind {
     Text,
     /// Một dòng lệnh, ví dụ `npm run dev`.
     Command,
+    /// Mã nguồn có dấu hiệu chắc chắn. Không đoán ngôn ngữ.
+    Code,
+    Json,
     Link,
     Color(crate::color::Color),
     /// Rộng, cao.
@@ -897,6 +900,18 @@ pub struct Clip {
     pub line: String,
     pub thumb: Option<Pic>,
     pub at: Unix,
+    /// Đã ghim: giữ lại sau khi tắt app, không đổi chỗ khi có mục mới.
+    pub pinned: bool,
+}
+
+/// Nội dung đầy đủ để xem trước một mục kho tạm.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClipBody {
+    /// Tối đa 200 KB. `cut` là bản gốc dài hơn, khi đó không biến đổi.
+    Text { text: String, cut: bool },
+    Image(Pic),
+    /// Danh sách đường dẫn, mỗi dòng một file.
+    Files(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1053,4 +1068,39 @@ mod tests {
         assert_eq!((odd.shrunk(128).0.w, odd.shrunk(128).0.h), (128, 1));
         assert!(odd.shrunk(128).0.px.iter().all(|&v| v == 9));
     }
+}
+
+pub type Contexts = std::collections::HashMap<String, (u64, Option<u64>)>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: String,
+    pub branch: String,
+    pub head: String,
+    pub dirty: Option<usize>,
+    pub delta: Option<(u32, u32)>,
+    pub merged: bool,
+    pub changed: Unix,
+    pub bytes: Option<u64>,
+    pub block: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TreeJob {
+    #[default]
+    Read,
+    Create(String),
+    Remove(Vec<Worktree>),
+}
+
+#[derive(Default)]
+pub struct Trees {
+    pub root: Option<String>,
+    pub rows: Vec<Worktree>,
+    pub confirm: Vec<Worktree>,
+    pub counts: std::collections::HashMap<String, usize>,
+    pub projects: Vec<String>,
+    pub busy: bool,
+    pub error: bool,
+    pub seq: u64,
 }

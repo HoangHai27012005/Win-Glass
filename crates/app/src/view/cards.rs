@@ -5,14 +5,14 @@ use pilune_core::data::{
     Amount, AppEntry, Cleaned, Clock, Detail, Gpu, Quota, QuotaKind, QuotaSource, QuotaState, QuotaWindow, Rect,
     Tokens, Tool, TopApp, TrayClick, TrayIcon, Unix, Zone,
 };
-use pilune_core::app::CleanState;
+use pilune_core::app::{BarItem, CleanState};
 use pilune_core::fmt;
-use pilune_core::msg::{Action, Card, Menu, Place, Sys, Tab, Verb};
+use pilune_core::msg::{Action, Card, Menu, Nav, Place, Sys, Tab, Verb};
 use pilune_core::widget::Glyph;
 use pilune_core::settings::{self, Part, Side};
 use pilune_ui::layout;
 use pilune_ui::node::{
-    Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, col, icon, pic, row, shape, space, stack, text, TextStyle,
+    Align, Fill, Gesture, Key, Kind, Len, Live, Motion, Node, Shape, col, icon, pic, row, shape, space, stack, text, TextStyle,
 };
 
 use super::{Cx, digits, ellipsis, library, tool_badge};
@@ -36,6 +36,7 @@ pub fn card(cx: &Cx, c: &Card) -> Node<Action> {
         }
         Card::Tray => tray(cx),
         Card::Windows(id) => windows(cx, id),
+        Card::Group(idx) => group_card(cx, *idx),
         Card::Control(page) => super::control(cx, *page),
         Card::Project => sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], library::project(cx)),
         Card::GitHub => sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], library::github(cx)),
@@ -1049,7 +1050,13 @@ fn tray_cell(t: &TrayIcon) -> Node<Action> {
 
 fn windows(cx: &Cx, id: &str) -> Node<Action> {
     if id.is_empty() {
-        let rows = super::bar::overflow(cx).into_iter().map(more_app).collect();
+        let rows = super::bar::overflow(cx)
+            .into_iter()
+            .map(|item| match item {
+                BarItem::App(app) => more_app(app),
+                BarItem::Group { index, name, apps } => more_group(index, name, &apps),
+            })
+            .collect();
         return list_card(cx, "Ứng dụng khác", rows);
     }
     let Some(app) = cx.app.apps.iter().find(|a| a.id == id) else {
@@ -1060,70 +1067,207 @@ fn windows(cx: &Cx, id: &str) -> Node<Action> {
     if app.windows.len() as f32 * (SHOT_W + 2.0 * SHOT_PAD) + 40.0 <= screen {
         return previews(cx, app);
     }
-    let rows = app.windows.iter().map(|w| {
-        let name = if w.title.is_empty() { &app.name } else { &w.title };
-        let mut line = row([
-            ellipsis(name, 14.0, 600).grow(),
-            row([icon("f-dismiss", 14.0).color(MUTED)])
-                .size(28.0, 28.0)
-                .center()
-                .radius(9.0)
-                .hover(WHITE.alpha(0.14))
-                .button(format!("Đóng {name}"), Action::WindowClose(w.id)),
-        ])
-        .h(Len::Px(40.0))
-        .gap(10.0)
-        .pad(10.0, 0.0, 6.0, 0.0)
-        .radius(12.0)
-        .hover(HOVER)
-        .key(Key::at("window", w.id), Motion::Slide)
-        .button(name, Action::WindowClick(w.id));
-        if w.active {
-            line = line.bg(TILE);
-        }
-        line
-    });
-    list_card(cx, &app.name, rows.collect())
+    list_card(cx, &app.name, window_rows(app))
+}
+
+fn window_rows(app: &AppEntry) -> Vec<Node<Action>> {
+    app.windows
+        .iter()
+        .map(|w| {
+            let name = if w.title.is_empty() { &app.name } else { &w.title };
+            let mut line = row([
+                ellipsis(name, 14.0, 600).grow(),
+                row([icon("f-dismiss", 14.0).color(MUTED)])
+                    .size(28.0, 28.0)
+                    .center()
+                    .radius(9.0)
+                    .hover(WHITE.alpha(0.14))
+                    .button(format!("Đóng {name}"), Action::WindowClose(w.id)),
+            ])
+            .h(Len::Px(40.0))
+            .gap(10.0)
+            .pad(10.0, 0.0, 6.0, 0.0)
+            .radius(12.0)
+            .hover(HOVER)
+            .key(Key::at("window", w.id), Motion::Slide)
+            .button(name, Action::WindowClick(w.id));
+            if w.active {
+                line = line.bg(TILE);
+            }
+            line
+        })
+        .collect()
 }
 
 const SHOT_W: f32 = 220.0;
 const SHOT_H: f32 = 136.0;
 const SHOT_PAD: f32 = 7.0;
+/// Nhóm `Sort` riêng của các app trong hàng nhóm đang bung, và ngưỡng kéo ra ngoài để bỏ khỏi nhóm.
+const GROUP_APP_SORT_GROUP: u64 = 3;
+const GROUP_APP_AWAY_PX: f32 = 20.0;
+
+/// Các ô hình xem trước của mọi cửa sổ thuộc một app, xếp ngang.
+fn preview_cells(app: &AppEntry) -> Vec<Node<Action>> {
+    app.windows
+        .iter()
+        .map(|w| {
+            let name = if w.title.trim().is_empty() { &app.name } else { &w.title };
+            let image = match &app.icon {
+                Some(p) => pic(p, 16.0, 16.0),
+                None => blank(Len::Px(16.0), 16.0),
+            };
+            let head = row([
+                image,
+                ellipsis(name, 13.0, 600).color(if w.active { WHITE } else { MUTED }).grow(),
+                row([icon("f-dismiss", 12.0).color(MUTED)])
+                    .size(28.0, 28.0)
+                    .center()
+                    .radius(9.0)
+                    .hover(WHITE.alpha(0.14))
+                    .button(format!("Đóng {name}"), Action::WindowClose(w.id)),
+            ])
+            .h(Len::Px(28.0))
+            .gap(8.0)
+            .pad(3.0, 0.0, 0.0, 0.0);
+            col([head, super::switch::shot(app, w, SHOT_W, SHOT_H, 1.0)])
+                .gap(5.0)
+                .w(Len::Px(SHOT_W + 2.0 * SHOT_PAD))
+                .pad(SHOT_PAD, 5.0, SHOT_PAD, SHOT_PAD)
+                .radius(17.0)
+                .hover(HOVER)
+                .key(Key::at("window", w.id), Motion::Slide)
+                .button(name, Action::WindowClick(w.id))
+        })
+        .collect()
+}
 
 /// Hình xem trước của mọi cửa sổ thuộc một app, xếp ngang.
 fn previews(cx: &Cx, app: &AppEntry) -> Node<Action> {
-    let cells = app.windows.iter().map(|w| {
-        let name = if w.title.trim().is_empty() { &app.name } else { &w.title };
-        let image = match &app.icon {
-            Some(p) => pic(p, 16.0, 16.0),
-            None => blank(Len::Px(16.0), 16.0),
-        };
-        let head = row([
-            image,
-            ellipsis(name, 13.0, 600).color(if w.active { WHITE } else { MUTED }).grow(),
-            row([icon("f-dismiss", 12.0).color(MUTED)])
-                .size(28.0, 28.0)
-                .center()
-                .radius(9.0)
-                .hover(WHITE.alpha(0.14))
-                .button(format!("Đóng {name}"), Action::WindowClose(w.id)),
-        ])
-        .h(Len::Px(28.0))
-        .gap(8.0)
-        .pad(3.0, 0.0, 0.0, 0.0);
-        col([head, super::switch::shot(app, w, SHOT_W, SHOT_H, 1.0)])
-            .gap(5.0)
-            .w(Len::Px(SHOT_W + 2.0 * SHOT_PAD))
-            .pad(SHOT_PAD, 5.0, SHOT_PAD, SHOT_PAD)
-            .radius(17.0)
-            .hover(HOVER)
-            .key(Key::at("window", w.id), Motion::Slide)
-            .button(name, Action::WindowClick(w.id))
-    });
-    row(cells.collect::<Vec<_>>())
+    row(preview_cells(app))
         .pad(6.0, 5.0, 6.0, 6.0)
         .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
         .radius(22.0)
+}
+
+/// Hàng app gọn bung ra ngay dưới icon nhóm; khi rê vào app đang mở thì hiện thêm hình xem trước cửa sổ.
+fn group_card(cx: &Cx, idx: usize) -> Node<Action> {
+    let apps = cx.app.group_apps(idx);
+    if apps.is_empty() {
+        return list_card(cx, "Nhóm trống", vec![]);
+    }
+    let name = cx.app.config.ung_dung.nhom.get(idx).map_or("", |g| g.ten.as_str());
+    let preview_app = cx
+        .app
+        .group_preview
+        .as_deref()
+        .filter(|_| cx.app.config.dock.xem_truoc)
+        .and_then(|id| apps.iter().copied().find(|a| a.id == id && !a.windows.is_empty()));
+
+    let cells: Vec<Node<Action>> = apps
+        .iter()
+        .map(|entry| {
+            let running = !entry.windows.is_empty();
+            let active = entry.windows.iter().any(|w| w.active);
+            let attention = entry.windows.iter().any(|w| w.attention);
+            let selected = preview_app.is_some_and(|p| p.id == entry.id);
+            let carried = cx.app.group_sorting.as_ref().filter(|s| s.group == idx && s.id == entry.id);
+
+            let icon_node = match &entry.icon {
+                Some(p) => pic(p, 24.0, 24.0),
+                None => blank(Len::Px(24.0), 24.0),
+            };
+            let mut layers = vec![row([icon_node]).size(42.0, 42.0).center()];
+            if running {
+                let (iw, col) = if attention {
+                    (14.0, WARN)
+                } else if active {
+                    (14.0, WHITE)
+                } else {
+                    (5.0, WHITE.alpha(0.55))
+                };
+                let ind = Node::new(Kind::Space)
+                    .size(iw, 2.5)
+                    .bg(col)
+                    .radius(1.25)
+                    .key(Key::at("group-app-ind", &entry.id), Motion::Stretch);
+                layers.push(row([ind]).size(42.0, 42.0).justify(Align::Center).align(Align::End).pad(0.0, 0.0, 0.0, 2.0));
+            }
+            let mut cell = stack(layers)
+                .size(42.0, 42.0)
+                .radius(12.0)
+                .hover(WHITE.alpha(0.11))
+                .key(Key::at("group-app", &entry.id), Motion::Slide)
+                .button(&entry.name, Action::AppClick(entry.id.clone()))
+                .on(Gesture::Middle, Action::AppNew(entry.id.clone()))
+                .on(Gesture::Right, Action::Open(Place::Menu(Menu::App(entry.id.clone()))))
+                .on(Gesture::Enter, Action::GroupAppEnter(entry.id.clone()))
+                .on(Gesture::Leave, Action::GroupAppLeave)
+                .sort_in(GROUP_APP_SORT_GROUP, settings::code(&entry.id), Some(Action::GroupAppSort))
+                .sort_away(GROUP_APP_AWAY_PX);
+            if attention {
+                cell = cell.bg(WARN.alpha(0.22));
+            } else if selected {
+                cell = cell.bg(WHITE.alpha(0.1));
+            }
+            if let Some(s) = carried {
+                cell = cell.opacity(if s.away { 0.2 } else { 0.35 });
+            }
+            if running { cell } else { cell.tip(&entry.name) }
+        })
+        .collect();
+
+    let mut strip_kids = Vec::new();
+    if !name.is_empty() {
+        strip_kids.push(row([ellipsis(name, 12.5, 600).color(MUTED)]).pad(6.0, 2.0, 6.0, 5.0));
+    }
+    strip_kids.push(row(cells).gap(4.0));
+    let strip = col(strip_kids).align(Align::Center);
+
+    let Some(app) = preview_app else {
+        return strip
+            .pad(7.0, 6.0, 7.0, 6.0)
+            .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+            .radius(18.0);
+    };
+
+    let screen = cx.app.monitors.get(cx.monitor).map_or(1920.0, |m| m.rect.w as f32 / m.scale);
+    let preview_body = if app.windows.len() as f32 * (SHOT_W + 2.0 * SHOT_PAD) + 40.0 <= screen {
+        row(preview_cells(app))
+    } else {
+        col(window_rows(app)).w(Len::Px(284.0))
+    };
+    let preview_section = preview_body
+        .on(Gesture::Enter, Action::GroupPreviewEnter)
+        .on(Gesture::Leave, Action::GroupPreviewLeave);
+    let sep_w = (SHOT_W + 2.0 * SHOT_PAD - 16.0).max(120.0);
+    let sep = row([blank(Len::Px(sep_w), 1.0).bg(WHITE.alpha(0.1))]).pad(0.0, 5.0, 0.0, 4.0);
+    let parts = if cx.below() {
+        vec![preview_section, sep, strip]
+    } else {
+        vec![strip, sep, preview_section]
+    };
+    col(parts)
+        .align(Align::Center)
+        .pad(7.0, 6.0, 7.0, 6.0)
+        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+        .radius(22.0)
+}
+
+fn more_group(index: usize, name: &str, apps: &[&AppEntry]) -> Node<Action> {
+    let label = if !name.is_empty() { name.to_string() } else { format!("Nhóm {}", index + 1) };
+    row([
+        super::bar::group_icon(apps, 20.0),
+        ellipsis(&label, 14.0, 600).grow(),
+        note(format!("{} app", apps.len())),
+    ])
+    .h(Len::Px(40.0))
+    .gap(10.0)
+    .pad(10.0, 0.0, 10.0, 0.0)
+    .radius(12.0)
+    .hover(HOVER)
+    .key(Key::at("more-group", index), Motion::Slide)
+    .button(label, Action::GroupClick(index))
+    .on(Gesture::Right, Action::Open(Place::Menu(Menu::Group(index))))
 }
 
 fn more_app(app: &AppEntry) -> Node<Action> {
@@ -1358,6 +1502,57 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 ],
                 None,
             )
+        }
+        Menu::Group(idx) => {
+            let apps = cx.app.group_apps(*idx);
+            let name = cx.app.config.ung_dung.nhom.get(*idx).map_or("", |g| g.ten.as_str());
+            let title_text = if !name.is_empty() { name.to_string() } else { format!("Nhóm ({} app)", apps.len()) };
+            let mut kids = vec![
+                row([super::bar::group_icon(&apps, 20.0), ellipsis(&title_text, 14.0, 600).grow()])
+                    .h(Len::Px(34.0))
+                    .gap(10.0)
+                    .pad(10.0, 0.0, 10.0, 0.0),
+                rule(),
+            ];
+            if let Some((i, draft, turn)) = &cx.app.group_rename
+                && *i == *idx
+            {
+                let field = Node::new(Kind::Input {
+                    hint: "Tên nhóm".into(),
+                    style: TextStyle::new(13.5, 500),
+                    make: |_| Action::GroupRenameSave,
+                    live: Some(Live {
+                        value: draft.clone(),
+                        turn: *turn,
+                        typed: Action::GroupRenameType,
+                        nav: |n| matches!(n, Nav::Enter { .. }).then_some(Action::GroupRenameSave),
+                    }),
+                    secret: false,
+                })
+                .grow()
+                .key(Key::at("group-rename", *idx), Motion::Slide);
+                let box_field = row([field])
+                    .h(Len::Px(32.0))
+                    .pad(9.0, 0.0, 9.0, 0.0)
+                    .bg(BLACK.alpha(0.35))
+                    .radius(9.0)
+                    .grow();
+                let save = row([text("Lưu", 13.0, 600).color(BLACK)])
+                    .h(Len::Px(32.0))
+                    .pad(11.0, 0.0, 11.0, 0.0)
+                    .center()
+                    .bg(cx.theme().accent)
+                    .hover(WHITE.alpha(0.15))
+                    .radius(9.0)
+                    .button("Lưu tên nhóm", Action::GroupRenameSave);
+                kids.push(row([box_field, save]).gap(6.0).pad(6.0, 3.0, 6.0, 3.0));
+            } else {
+                kids.push(item("Đổi tên", Some("f-text-t"), Action::GroupRenameStart(*idx)));
+            }
+            kids.push(item("Mở tất cả", Some("f-open"), Action::GroupOpenAll(*idx)));
+            kids.push(rule());
+            kids.push(item("Tách nhóm", Some("f-apps"), Action::GroupUngroup(*idx)));
+            (kids, Some(244.0))
         }
         Menu::Tray(id) => {
             let found = cx.app.tray_pinned.iter().chain(&cx.app.tray_hidden).find(|t| t.id == *id);

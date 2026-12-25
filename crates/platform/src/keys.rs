@@ -40,16 +40,33 @@ pub struct Want {
     pub tab: bool,
     pub win_a: bool,
     pub win_b: bool,
+    pub win_v: bool,
+    pub win_n: bool,
+    pub win_s: bool,
+    pub win_x: bool,
     pub volume: bool,
     pub numbers: bool,
     pub prtsc: bool,
     pub snap: Option<Shortcut>,
+    pub chat: Option<Shortcut>,
 }
 
 impl Want {
     pub fn any(self) -> bool {
         self.terminal != 0
-            || self.win || self.tab || self.win_a || self.win_b || self.volume || self.numbers || self.prtsc || self.snap.is_some()
+            || self.win
+            || self.tab
+            || self.win_a
+            || self.win_b
+            || self.win_v
+            || self.win_n
+            || self.win_s
+            || self.win_x
+            || self.volume
+            || self.numbers
+            || self.prtsc
+            || self.snap.is_some()
+            || self.chat.is_some()
     }
 }
 
@@ -102,8 +119,9 @@ struct Machine {
     /// đúng quyết định đó, dù lúc ấy bảng đã mở hay đã đóng. Nếu không, app nhận tin nhấn mà không có tin nhả.
     eaten: Keyset,
     passed: Keyset,
-    /// Phím nhấn gần nhất, kể cả phím phụ. Windows chỉ lặp phím này.
-    last: (VIRTUAL_KEY, u64),
+    /// Thời điểm nhấn gần nhất của từng mã phím.
+    last: [u64; 256],
+    last_vk: VIRTUAL_KEY,
 }
 
 /// Mỗi phím một bit.
@@ -113,6 +131,9 @@ struct Keyset([u64; 4]);
 impl Keyset {
     fn at(vk: VIRTUAL_KEY) -> (usize, u64) {
         (usize::from(vk.0 >> 6) & 3, 1 << (vk.0 & 63))
+    }
+    fn any_pressed(&self, pressed: impl Fn(VIRTUAL_KEY) -> bool) -> bool {
+        (0..256).map(VIRTUAL_KEY).any(|vk| self.has(vk) && pressed(vk))
     }
     fn has(&self, vk: VIRTUAL_KEY) -> bool {
         let (i, bit) = Self::at(vk);
@@ -155,8 +176,13 @@ fn volume_key(vk: VIRTUAL_KEY) -> Option<Hot> {
     }
 }
 
-fn is_volume_hot(hot: Hot) -> bool {
-    matches!(hot, Hot::VolumeUp | Hot::VolumeDown | Hot::VolumeMute)
+fn return_on_failure(hot: Hot) -> bool {
+    matches!(
+        hot,
+        Hot::VolumeUp | Hot::VolumeDown | Hot::VolumeMute | Hot::Clips | Hot::Notices | Hot::Search
+            | Hot::Quick | Hot::Tray | Hot::Control | Hot::Number(_) | Hot::NewWindow(_)
+            | Hot::Terminal | Hot::Snap | Hot::Chat
+    )
 }
 
 impl Machine {
@@ -168,7 +194,8 @@ impl Machine {
             alt_full: None,
             eaten: Keyset::default(),
             passed: Keyset::default(),
-            last: (VIRTUAL_KEY(0), 0),
+            last: [0; 256],
+            last_vk: VIRTUAL_KEY(0),
         }
     }
 
@@ -185,9 +212,13 @@ impl Machine {
         audio: impl FnOnce() -> bool,
         char: impl FnOnce() -> Option<char>,
     ) -> Out {
-        let repeat = down && self.last.0 == vk && ms.saturating_sub(self.last.1) <= REPEAT_MS;
+        let last = &mut self.last[usize::from(vk.0 & 255)];
+        // Phím đã cho qua vẫn thuộc app khi Win xen vào. Phím đã chặn có thể mất tin nhả
+        // khi đổi desktop, nên vẫn nhận tổ hợp mới sau một phím khác.
+        let repeat = down && (self.passed.has(vk) || self.last_vk == vk) && ms.saturating_sub(*last) <= REPEAT_MS;
         if down {
-            self.last = (vk, ms);
+            *last = ms;
+            self.last_vk = vk;
         }
         if is_alt(vk) {
             // Nhấn Alt mới, hoặc nhả Alt: lần giữ trước đã hết.
@@ -270,6 +301,28 @@ impl Machine {
         full: impl FnOnce() -> bool,
         audio: impl FnOnce() -> bool,
     ) -> Out {
+        // Phím người dùng tự đặt thắng phím có sẵn.
+        for (shortcut, hot) in [(self.want.snap, Hot::Snap), (self.want.chat, Hot::Chat)] {
+            if let Some(sc) = shortcut
+                && vk.0 == sc.vk
+                && mods
+                    == (Mods {
+                        win: sc.win,
+                        alt: sc.alt,
+                        shift: sc.shift,
+                        ctrl: sc.ctrl,
+                    })
+            {
+                return if mods.win || mods.alt {
+                    Out {
+                        mask: Mask::Key,
+                        ..block(hot)
+                    }
+                } else {
+                    block(hot)
+                };
+            }
+        }
         if mods == (Mods { win: true, ..Mods::default() }) {
             if self.want.numbers
                 && let Some(n) = digit(vk)
@@ -279,13 +332,23 @@ impl Machine {
             if self.want.terminal != 0 && vk.0 == self.want.terminal {
                 return Out { mask: Mask::Key, ..block(Hot::Terminal) };
             }
-            if vk == VK_A && self.want.win_a {
-                return if full() { PASS } else { Out { mask: Mask::Key, ..block(Hot::Control) } };
-            }
-            if vk == VK_B && self.want.win_b {
-                return if full() { PASS } else { Out { mask: Mask::Key, ..block(Hot::Tray) } };
-            }
-            return PASS;
+            let hot = match vk {
+                VK_A if self.want.win_a => Some(Hot::Control),
+                VK_B if self.want.win_b => Some(Hot::Tray),
+                VK_V if self.want.win_v => Some(Hot::Clips),
+                VK_N if self.want.win_n => Some(Hot::Notices),
+                VK_S | VK_Q if self.want.win_s => Some(Hot::Search),
+                VK_X if self.want.win_x => Some(Hot::Quick),
+                _ => None,
+            };
+            // Đang chơi game hay xem phim toàn màn hình thì để Windows lo.
+            return hot.filter(|_| !full()).map_or(PASS, |hot| Out { mask: Mask::Key, ..block(hot) });
+        }
+        if mods == (Mods { win: true, shift: true, ..Mods::default() })
+            && self.want.numbers
+            && let Some(n) = digit(vk)
+        {
+            return Out { mask: Mask::Key, ..block(Hot::NewWindow(n)) };
         }
         if let Some(hot) = volume_key(vk)
             && self.want.volume
@@ -297,19 +360,18 @@ impl Machine {
         if self.want.prtsc && vk == VK_SNAPSHOT && mods == Mods::default() {
             return block(Hot::Snap);
         }
-        if let Some(sc) = self.want.snap
-            && vk.0 == sc.vk
-            && mods == (Mods { win: sc.win, alt: sc.alt, shift: sc.shift, ctrl: sc.ctrl })
+        if vk == VK_TAB
+            && self.want.tab
+            && mods.alt
+            && !mods.ctrl
+            && !mods.win
+            && !*self.alt_full.get_or_insert_with(full)
         {
-            return if mods.win || mods.alt {
-                Out { mask: Mask::Key, ..block(Hot::Snap) }
-            } else {
-                block(Hot::Snap)
-            };
-        }
-        if vk == VK_TAB && self.want.tab && mods.alt && !mods.ctrl && !mods.win && !*self.alt_full.get_or_insert_with(full) {
             self.choosing = true;
-            return Out { mask: Mask::Key, ..block(Hot::Switch { back: mods.shift }) };
+            return Out {
+                mask: Mask::Key,
+                ..block(Hot::Switch { back: mods.shift })
+            };
         }
         PASS
     }
@@ -460,10 +522,10 @@ impl State {
         }
     }
 
-    /// Gửi phím qua kênh. Với phím âm lượng, hàng chờ đầy hoặc bên nhận đóng thì trả `false` để nhường lại cho Windows.
+    /// Gửi phím qua kênh. Với âm lượng và lệnh một lần, hàng chờ đầy hoặc bên nhận đóng thì trả `false` để nhường lại cho Windows.
     fn deliver(&mut self, vk: VIRTUAL_KEY, out: Out) -> bool {
         if let Some(hot) = out.hot {
-            if is_volume_hot(hot) {
+            if return_on_failure(hot) {
                 if !self.try_send_now(hot) {
                     self.machine.give_back(vk);
                     return false;
@@ -587,12 +649,17 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe { CallNextHookEx(None, code, w, l) }
 }
 
+fn spoils_win(msg: u32, flags: u32) -> bool {
+    flags & LLMHF_INJECTED == 0 && matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
+    )
+}
+
 unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        let click = matches!(
-            w.0 as u32,
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
-        );
+        // SAFETY: WH_MOUSE_LL cung cấp MSLLHOOKSTRUCT hợp lệ trong HC_ACTION.
+        let click = spoils_win(w.0 as u32, unsafe { (*(l.0 as *const MSLLHOOKSTRUCT)).flags });
         let done = with(|s| {
             if click {
                 s.machine.spoil();
@@ -656,23 +723,9 @@ impl Watchdog {
         }
         let missed = with(|s| self.previous != now && now.wrapping_sub(s.seen) as i32 > 0).unwrap_or_default();
         if missed {
-            let held = [
-                VK_LWIN,
-                VK_RWIN,
-                VK_SHIFT,
-                VK_CONTROL,
-                VK_MENU,
-                VK_TAB,
-                VK_ESCAPE,
-                VK_A,
-                VK_B,
-                VK_VOLUME_UP,
-                VK_VOLUME_DOWN,
-                VK_VOLUME_MUTE,
-                VK_SNAPSHOT,
-            ];
-            let custom_held = with(|s| s.machine.want.snap.is_some_and(|sc| pressed(VIRTUAL_KEY(sc.vk)))).unwrap_or(false);
-            if custom_held || held.into_iter().any(pressed) || (0x31..=0x39).any(|v| pressed(VIRTUAL_KEY(v))) {
+            if with(|s| s.machine.eaten.any_pressed(pressed)).unwrap_or(false)
+                || [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU].into_iter().any(pressed)
+            {
                 return;
             }
             // Không phím nào đang giữ, nên mọi thứ máy trạng thái còn chờ đều là tin nhả đã mất.
@@ -800,11 +853,64 @@ mod tests {
         tab: true,
         win_a: true,
         win_b: true,
+        win_v: true,
+        win_n: true,
+        win_s: true,
+        win_x: true,
         volume: true,
         numbers: true,
         prtsc: false,
         snap: None,
+        chat: None,
     };
+    #[test]
+    fn watchdog_waits_for_eaten_keys() {
+        let mut b = Board::new(ALL);
+        b.down(VK_LWIN);
+        b.down(VK_V);
+        b.up(VK_LWIN);
+        assert!(b.m.eaten.any_pressed(|k| k == VK_V));
+        assert!(!b.m.eaten.any_pressed(|_| false));
+        assert_eq!(b.up(VK_V), BLOCK);
+    }
+
+    #[test]
+    fn synthetic_click_does_not_spoil_win() {
+        for msg in [WM_LBUTTONDOWN, WM_MOUSEWHEEL] {
+            assert!(!spoils_win(msg, LLMHF_INJECTED));
+            assert!(spoils_win(msg, 0));
+        }
+    }
+
+    #[test]
+    fn passed_repeat_after_win() {
+        let mut b = Board::new(ALL);
+        assert_eq!(b.down(VK_V), PASS);
+        b.down(VK_LWIN);
+        assert_eq!(b.down(VK_V), PASS);
+        assert_eq!(b.up(VK_V), PASS);
+    }
+
+    #[test]
+    fn missed_release_expires_per_key() {
+        let mut b = Board::new(ALL);
+        assert_eq!(b.down(VK_V), PASS);
+        b.ms += REPEAT_MS + 1;
+        b.down(VK_LWIN);
+        assert_eq!(b.hot(VK_V), Some(Hot::Clips));
+    }
+
+    #[test]
+    fn full_queue_returns_shortcut() {
+        let (tx, _rx) = mpsc::sync_channel(0);
+        let mut s = State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None };
+        let mods = Mods { win: true, ..Mods::default() };
+        let out = s.machine.on(VK_V, true, 100, mods, || false, || true, || None);
+        assert_eq!(out.hot, Some(Hot::Clips));
+        assert!(!s.deliver(VK_V, out));
+        assert_eq!(s.machine.on(VK_V, false, 120, mods, || false, || true, || None), PASS);
+    }
+
     const E: VIRTUAL_KEY = VIRTUAL_KEY(0x45);
     const ONE: VIRTUAL_KEY = VIRTUAL_KEY(0x31);
 
@@ -935,7 +1041,7 @@ mod tests {
             b.up(VK_LWIN);
             b.idle();
         }
-        for vk in [VK_LSHIFT, VK_LCONTROL, VK_LMENU] {
+        for vk in [VK_LCONTROL, VK_LMENU] {
             let mut b = Board::new(ALL);
             b.down(VK_LWIN);
             b.down(vk);
@@ -1269,6 +1375,61 @@ mod tests {
         let keys = Keys::start(Want::default(), |_| {}).unwrap();
         assert_eq!(keys.id, 0);
         assert!(keys.hook.is_none());
+    }
+
+    #[test]
+    fn windows_own_shortcuts_go_to_pilune_only_when_wanted() {
+        for (vk, hot) in [
+            (VK_V, Hot::Clips),
+            (VK_N, Hot::Notices),
+            (VK_S, Hot::Search),
+            (VK_Q, Hot::Search),
+            (VK_X, Hot::Quick),
+        ] {
+            let mut b = Board::new(ALL);
+            b.down(VK_LWIN);
+            assert_eq!(b.down(vk), Out { mask: Mask::Key, ..block(hot) }, "{vk:?}");
+            assert_eq!(b.up(vk), BLOCK);
+            assert_eq!(b.up(VK_LWIN), PASS, "không được mở thêm Start");
+            b.idle();
+            // Tắt trong Cài đặt thì Windows nhận như cũ.
+            let mut off = Board::new(Want { win: true, ..Want::default() });
+            off.down(VK_LWIN);
+            assert_eq!((off.down(vk), off.up(vk)), (PASS, PASS), "{vk:?}");
+        }
+        // Win+Shift+số mở thêm cửa sổ của app đó.
+        let mut b = Board::new(ALL);
+        b.down(VK_LWIN);
+        b.down(VK_LSHIFT);
+        assert_eq!(b.down(VIRTUAL_KEY(0x32)), Out { mask: Mask::Key, ..block(Hot::NewWindow(1)) });
+        // Phím người dùng tự đặt thắng phím có sẵn.
+        let mut own = Board::new(Want { chat: pilune_core::snap::parse_shortcut("Win+N"), ..ALL });
+        own.down(VK_LWIN);
+        assert_eq!(own.down(VK_N), Out { mask: Mask::Key, ..block(Hot::Chat) });
+    }
+
+    #[test]
+    fn chat_shortcut_is_optional() {
+        let mut off = Board::new(Want::default());
+        let c = VIRTUAL_KEY(0x43);
+        off.down(VK_LMENU);
+        assert_eq!(off.down(c), PASS);
+        let mut on = Board::new(Want {
+            chat: pilune_core::snap::parse_shortcut("Alt+C"),
+            ..Want::default()
+        });
+        on.down(VK_LMENU);
+        assert_eq!(
+            on.down(c),
+            Out {
+                mask: Mask::Key,
+                ..block(Hot::Chat)
+            }
+        );
+        assert_eq!(on.down(c), BLOCK);
+        assert_eq!(on.up(c), BLOCK);
+        on.up(VK_LMENU);
+        on.idle();
     }
 
     #[test]

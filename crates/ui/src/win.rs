@@ -45,7 +45,9 @@ use windows::Win32::System::Com::{
     DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl,
     IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
-use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
@@ -78,13 +80,14 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::Ime::{
-    CFS_POINT, COMPOSITIONFORM, GCS_COMPSTR, GCS_RESULTSTR, ImmGetCompositionStringW,
-    ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow,
+    CFS_POINT, COMPOSITIONFORM, GCS_COMPSTR, GCS_RESULTSTR, HIMC, IACE_DEFAULT, ISC_SHOWUICOMPOSITIONWINDOW,
+    ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     VIRTUAL_KEY, VK_APPS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F, VK_F10, VK_HOME,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V,
+    VK_A, VK_C, VK_INSERT, VK_LEFT, VK_MENU, VK_NUMPAD1, VK_NUMPAD9, VK_P, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP, VK_V, VK_X,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
@@ -95,7 +98,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
     WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    HTTRANSPARENT, WM_ERASEBKGND, WM_IME_COMPOSITION, WM_NCHITTEST, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+    GetQueueStatus, HTTRANSPARENT, QS_KEY, UNICODE_NOCHAR, WM_ERASEBKGND, WM_IME_COMPOSITION, WM_IME_SETCONTEXT, WM_UNICHAR, WM_NCHITTEST, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
@@ -134,10 +137,17 @@ const TIMER_SETTLE: usize = 1;
 const TIMER_TIP: usize = 2;
 const TIMER_HIDDEN_DISCARD: usize = 3;
 const TIMER_THUMBS: usize = 4;
+/// Hết tràng phím mà bộ gõ gửi dồn thì mới vẽ và báo chữ mới ra ngoài.
+const TIMER_TYPED: usize = 5;
+/// Tự cuộn vùng cuộn chứa các mốc khi đang kéo một món sát mép trên hoặc dưới.
+const TIMER_SORT_SCROLL: usize = 6;
 const TIMER_TRIM: usize = 10;
 
 const TRIM_DELAY_MS: u32 = 15_000;
 const TIP_DELAY_MS: u32 = 400;
+const SORT_SCROLL_MS: u32 = 16;
+/// Kéo tới sát mép trên hoặc dưới vùng cuộn trong khoảng này thì vùng đó tự cuộn.
+const SORT_SCROLL_EDGE: f32 = 36.0;
 /// Dải trên cùng của cửa sổ thường, dùng để kéo đi.
 const GRIP_H: f32 = 52.0;
 const CARRY_THRESHOLD_PX: f32 = 6.0;
@@ -1860,6 +1870,7 @@ fn find_key_rect<A>(
 
 /// Vị trí của con mà một nút cuộn muốn cho thấy, tính từ đầu nội dung.
 struct Want {
+    follow_end: bool,
     turn: u32,
     top: bool,
     y0: f32,
@@ -1896,6 +1907,7 @@ fn find_scrolls<A>(n: &Node<A>, l: &Laid, out: &mut Vec<(Key, Option<Want>)>) {
         let want = n.reveal.and_then(|r| {
             let at = find_key_rect(n, l, r.key, (0.0, 0.0), &HashMap::new())?;
             Some(Want {
+                follow_end: r.follow_end,
                 turn: r.turn,
                 top: r.top,
                 y0: at.y - top,
@@ -1945,6 +1957,28 @@ pub fn clipboard_text(hwnd: HWND) -> Option<String> {
     }
 }
 
+/// Chép chữ đang bôi đen trong ô gõ.
+fn set_clipboard_text(hwnd: HWND, text: &str) {
+    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    // SAFETY: Vùng nhớ đủ chỗ cho `units`, ghi giữa `GlobalLock` và `GlobalUnlock`. Đặt vào clipboard xong thì Windows giữ nó.
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return;
+        }
+        if EmptyClipboard().is_ok()
+            && let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2)
+        {
+            let p = GlobalLock(mem).cast::<u16>();
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());
+                _ = GlobalUnlock(mem);
+                _ = SetClipboardData(CF_UNICODETEXT.0.into(), Some(windows::Win32::Foundation::HANDLE(mem.0)));
+            }
+        }
+        _ = CloseClipboard();
+    }
+}
+
 fn escape_down() -> bool {
     // SAFETY: Chỉ đọc trạng thái phím. Thanh không bao giờ giữ bàn phím nên không nhận được `WM_KEYDOWN`.
     unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) < 0 }
@@ -1952,18 +1986,45 @@ fn escape_down() -> bool {
 
 /// Món mà chuột đang ở gần nhất trong cùng nhóm. `None` khi đó chính là chỗ của món đang kéo.
 fn sort_near<A>(st: &WinState<A>, id: u64, group: u64, x: f32, y: f32, bounded_x: bool) -> Option<Sorted> {
-    let away = st.active_press.as_ref()?.sort.as_ref()?.last == Some(Sorted::Away);
-    let marks = st
-        .frames
-        .iter()
-        .flat_map(|f| &f.hit.targets)
-        .filter_map(|t| t.sort.as_ref().filter(|s| s.group == group).map(|s| (s.id, t.rect)));
-    let marks: Vec<(u64, RectF)> = marks.filter(|m| !away || m.0 != id).collect();
-    nearest(&marks, x, y, bounded_x).filter(|n| !matches!(n, Sorted::Near(near, _) if *near == id))
+    let sp = st.active_press.as_ref()?.sort.as_ref()?;
+    let exclude_self = matches!(sp.last, Some(Sorted::Away | Sorted::Over(_)));
+    let marks = st.frames.iter().flat_map(|f| &f.hit.targets).filter_map(|t| {
+        let s = t.sort.as_ref().filter(|s| s.group == group && !s.source)?;
+        let rect = match t.clip {
+            Some(c) => hit::rect_intersect(t.rect, c)?,
+            None => t.rect,
+        };
+        Some((s.id, rect))
+    });
+    let marks: Vec<(u64, RectF)> = marks.filter(|m| !exclude_self || m.0 != id).collect();
+    nearest(&marks, x, y, bounded_x, sp.away, sp.nest)
+        .filter(|n| !matches!(n, Sorted::Near(near, _) | Sorted::Over(near) if *near == id))
+}
+
+/// Bước cuộn tự động khi kéo tới gần mép trên hoặc dưới (`SORT_SCROLL_EDGE`) của vùng cuộn.
+fn edge_scroll_delta(rect: RectF, x: f32, y: f32, cur: f32, max: f32) -> f32 {
+    if max <= 0.0 || x < rect.x || x > rect.x + rect.w || y < rect.y || y > rect.y + rect.h {
+        return 0.0;
+    }
+    let edge = SORT_SCROLL_EDGE.min(rect.h * 0.5);
+    if edge <= 0.0 {
+        return 0.0;
+    }
+    let top = rect.y + edge;
+    let bottom = rect.y + rect.h - edge;
+    if y < top && cur > 0.0 {
+        let t = ((top - y) / edge).clamp(0.0, 1.0);
+        -(1.5 + 12.5 * t * t)
+    } else if y > bottom && cur < max {
+        let t = ((y - bottom) / edge).clamp(0.0, 1.0);
+        1.5 + 12.5 * t * t
+    } else {
+        0.0
+    }
 }
 
 /// Chỗ gần `(x, y)` nhất trong các món xếp thành một hay nhiều hàng.
-fn nearest(marks: &[(u64, RectF)], x: f32, y: f32, bounded_x: bool) -> Option<Sorted> {
+fn nearest(marks: &[(u64, RectF)], x: f32, y: f32, bounded_x: bool, away: f32, nest: bool) -> Option<Sorted> {
     let off_x = |r: RectF| (r.x - x).max(x - r.x - r.w).max(0.0);
     let off_y = |r: RectF| (r.y - y).max(y - r.y - r.h).max(0.0);
     let same_row = |a: RectF, b: RectF| a.y < b.y + b.h && b.y < a.y + a.h;
@@ -1971,8 +2032,12 @@ fn nearest(marks: &[(u64, RectF)], x: f32, y: f32, bounded_x: bool) -> Option<So
     let row = marks.iter().min_by(|a, b| off_y(a.1).total_cmp(&off_y(b.1)))?.1;
     let in_row = || marks.iter().filter(|m| same_row(m.1, row));
     let &(near, r) = in_row().min_by(|a, b| off_x(a.1).total_cmp(&off_x(b.1)))?;
-    if off_y(r) > SORT_AWAY || (bounded_x && off_x(r) > SORT_AWAY) {
+    if off_y(r) > away || (bounded_x && off_x(r) > away) {
         return Some(Sorted::Away);
+    }
+    // Phần giữa của món cùng hàng: báo `Over` để giữ đủ lâu thì gộp thành nhóm.
+    if nest && off_y(r) <= 6.0 && x >= r.x + r.w * 0.25 && x <= r.x + r.w * 0.75 {
+        return Some(Sorted::Over(near));
     }
     // Món chiếm trọn một hàng giữa các hàng khác thì trước hay sau là ở trên hay ở dưới nó.
     let after = if in_row().count() == 1 && marks.len() > 1 { y > r.y + r.h * 0.5 } else { x > r.x + r.w * 0.5 };
@@ -2511,12 +2576,16 @@ struct InputFieldState {
     style: TextStyle,
     text: String,
     caret: usize,
+    /// Đầu kia của đoạn đang bôi đen.
+    anchor: Option<usize>,
     comp: String,
     high_surrogate: Option<u16>,
     /// Chữ đã báo ra ngoài lần cuối, chỉ cho ô báo từng thay đổi.
     told: String,
     /// `Live::turn` đã làm theo.
     turn: u32,
+    /// Bỏ `WM_CHAR` kế tiếp khi phím ký tự (như Dấu cách hoặc 1..9) đã được xử lý làm phím tắt ở `WM_KEYDOWN`.
+    skip_char: Option<u16>,
 }
 
 impl InputFieldState {
@@ -2527,12 +2596,51 @@ impl InputFieldState {
             self.comp.clear();
             self.text = value.into();
             self.caret = value.chars().count();
+            self.anchor = None;
             self.told = value.into();
         }
     }
 
+    /// Đoạn đang bôi đen.
+    fn selected(&self) -> Option<(usize, usize)> {
+        let a = self.anchor.filter(|&a| a != self.caret)?;
+        Some((a.min(self.caret), a.max(self.caret)))
+    }
+
+    fn selected_text(&self) -> Option<&str> {
+        let (from, to) = self.selected()?;
+        Some(&self.text[self.char_to_byte(from)..self.char_to_byte(to)])
+    }
+
+    /// Bỏ đoạn đang bôi đen. Nhiều bộ gõ sửa dấu bằng cách bôi đen chữ cũ rồi gõ đè.
+    fn cut_selected(&mut self) -> bool {
+        let range = self.selected();
+        self.anchor = None;
+        let Some((from, to)) = range else { return false };
+        self.text.replace_range(self.char_to_byte(from)..self.char_to_byte(to), "");
+        self.caret = from;
+        true
+    }
+
+    /// Dời con trỏ, giữ Shift thì bôi đen theo.
+    fn move_to(&mut self, caret: usize, shift: bool) {
+        self.anchor = shift.then(|| self.anchor.unwrap_or(self.caret));
+        self.caret = caret.min(self.text.chars().count());
+    }
+
+    /// Chữ để báo ra ngoài, gồm cả phần đang soạn, vì bộ gõ của Windows soạn nguyên một từ rồi mới chốt.
+    /// Bộ gõ để ở "Unicode tổ hợp" gửi dấu rời, ghép lại để tìm và lưu cho đúng.
+    fn value(&self) -> String {
+        let at = self.char_to_byte(self.caret);
+        let all = [&self.text[..at], &self.comp, &self.text[at..]].concat();
+        if all.contains(|c| ('\u{300}'..='\u{36f}').contains(&c)) { crate::text::joined(&all) } else { all }
+    }
+
     /// Xoá tới đầu từ, như Ctrl+Backspace ở mọi nơi khác.
     fn delete_word(&mut self) {
+        if self.cut_selected() {
+            return;
+        }
         let before = |s: &Self| s.caret.checked_sub(1).and_then(|i| s.text.chars().nth(i));
         while before(self).is_some_and(char::is_whitespace) {
             self.backspace();
@@ -2543,13 +2651,14 @@ impl InputFieldState {
     }
 
     fn insert_str(&mut self, s: &str) {
+        self.cut_selected();
         let byte_idx = self.char_to_byte(self.caret);
         self.text.insert_str(byte_idx, s);
         self.caret += s.chars().count();
     }
 
     fn backspace(&mut self) {
-        if self.caret == 0 {
+        if self.cut_selected() || self.caret == 0 {
             return;
         }
         let end = self.char_to_byte(self.caret);
@@ -2560,7 +2669,7 @@ impl InputFieldState {
 
     fn delete(&mut self) {
         let len = self.text.chars().count();
-        if self.caret >= len {
+        if self.cut_selected() || self.caret >= len {
             return;
         }
         let start = self.char_to_byte(self.caret);
@@ -2623,6 +2732,8 @@ struct SortPress<A> {
     id: u64,
     group: u64,
     make: fn(u64, Sorted) -> A,
+    nest: bool,
+    away: f32,
     down: (f32, f32),
     /// Các khung đi theo chuột và chỗ của chúng lúc bắt đầu kéo. Trống là dùng bóng.
     held: Vec<(Key, RectF)>,
@@ -2661,12 +2772,13 @@ struct WinState<A> {
     input_state: Option<InputFieldState>,
     input_overlay: Option<InputOverlay>,
     /// Số `turn` đã làm theo của từng nút cuộn.
-    reveals: HashMap<Key, u32>,
+    reveals: HashMap<Key, (u32, f32)>,
     thumbs: Thumbs,
     /// Có khung chứa ảnh cửa sổ còn đang trượt: đứng yên rồi mới đặt ảnh, vì ảnh không đi theo khung được.
     thumbs_wait: bool,
     cursor: CursorKind,
     wheel_accum: i32,
+    sort_scroll_timer: bool,
 }
 
 type RawInput = Box<dyn Fn(u32, usize, isize) -> bool>;
@@ -2744,6 +2856,7 @@ impl<A: Clone + PartialEq + 'static> Drop for Win<A> {
                 let _ = KillTimer(Some(self.inner.hwnd), TIMER_SETTLE);
                 let _ = KillTimer(Some(self.inner.hwnd), TIMER_TIP);
                 let _ = KillTimer(Some(self.inner.hwnd), TIMER_HIDDEN_DISCARD);
+                let _ = KillTimer(Some(self.inner.hwnd), TIMER_SORT_SCROLL);
                 let _ = DestroyWindow(self.inner.hwnd);
             }
         }
@@ -2878,6 +2991,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 thumbs_wait: false,
                 cursor: CursorKind::Arrow,
                 wheel_accum: 0,
+                sort_scroll_timer: false,
             }),
         });
 
@@ -3041,9 +3155,11 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 if let Some(g) = st.ghost.take() {
                     g.close(&self.inner.host_root);
                 }
-                // SAFETY: Huỷ timer tooltip và đặt timer bỏ mặt vẽ sau 15 giây.
+                st.sort_scroll_timer = false;
+                // SAFETY: Huỷ timer tooltip, tự cuộn và đặt timer bỏ mặt vẽ sau 15 giây.
                 unsafe {
                     let _ = KillTimer(Some(self.inner.hwnd), TIMER_TIP);
+                    let _ = KillTimer(Some(self.inner.hwnd), TIMER_SORT_SCROLL);
                     let _ = SetTimer(
                         Some(self.inner.hwnd),
                         TIMER_HIDDEN_DISCARD,
@@ -3298,6 +3414,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         self.sync_input_after_frames(&mut st);
         self.reveal_kids(&mut st);
         self.refresh_hover(&mut st);
+        if st.active_press.as_ref().and_then(|p| p.sort.as_ref()).is_some_and(|s| s.last.is_some()) {
+            self.sync_sort_scroll(&mut st);
+        }
 
         // Nếu mọi lò xo đã đứng yên ngay (như reduced_motion hoặc không có animation) thì thu cửa sổ luôn.
         let all_done = st.exiting_frames.is_empty() && st.frames.iter().all(|f| f.is_settled(now));
@@ -3342,13 +3461,22 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             for (key, want) in wants {
                 seen.insert(key);
                 let Some(w) = want else { continue };
-                if st.reveals.insert(key, w.turn) == Some(w.turn) {
-                    continue;
-                }
+                let prev = st.reveals.insert(key, (w.turn, w.max));
                 let cur = st.scrolls.get(&key).copied().unwrap_or(0.0);
-                let next = w.scroll_from(cur);
+                let next = if w.follow_end {
+                    if prev.is_some_and(|(_, max)| cur + 1.0 < max) {
+                        cur.min(w.max)
+                    } else {
+                        w.max
+                    }
+                } else {
+                    if prev.is_some_and(|(turn, _)| turn == w.turn) {
+                        continue;
+                    }
+                    w.scroll_from(cur)
+                };
                 if (next - cur).abs() > 0.1 {
-                    self.scroll(st, i, key, next, !w.live);
+                    self.scroll(st, i, key, next, !w.live && !w.follow_end);
                 }
             }
         }
@@ -3774,14 +3902,23 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 told: text.clone(),
                 turn: t.input_live.as_ref().map_or(0, |l| l.turn),
                 text,
+                anchor: None,
                 comp: String::new(),
                 high_surrogate: None,
+                skip_char: None,
             });
         }
         if let Some(inp) = st.input_state.as_mut() {
             if let Some(cx) = click_x {
                 let rel_x = (cx - inp.rect.x - inp.pad[0]).max(0.0);
                 inp.caret = crate::text::char_index_at_x(&inp.text, inp.style, inner_w, rel_x);
+                inp.anchor = None;
+            }
+            // Ô mật khẩu thì tắt bộ gõ của Windows, để mật khẩu không tự thành chữ có dấu.
+            // SAFETY: Gỡ hoặc trả lại ngữ cảnh bộ gõ mặc định cho cửa sổ của chính luồng này.
+            unsafe {
+                let flags = if inp.secret { 0 } else { IACE_DEFAULT };
+                let _ = ImmAssociateContextEx(self.hwnd, HIMC::default(), flags);
             }
             if let Some(lk) = inp.layer_key
                 && let Some(f) = st.frames.iter().find(|f| f.id == inp.frame_id)
@@ -3818,8 +3955,23 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             h: (r.h - inp.pad[1] - inp.pad[3]).max(1.0),
         };
         let (disp, comp_start, comp_end) = inp.display_text();
-        let caret_px = crate::text::caret_x(&disp, inp.style, ir.w, comp_end);
+        let (caret_px, caret_y) = crate::text::caret_xy(&disp, inp.style, ir.w, comp_end);
+        let offset = if inp.style.lines == 1 {
+            0.0
+        } else {
+            let height = crate::text::measure(&disp, inp.style, ir.w).map_or(0.0, |v| v.1);
+            caret_y - (height - inp.style.size * inp.style.line).max(0.0) * 0.5
+        };
         let comp_x0 = crate::text::caret_x(&disp, inp.style, ir.w, comp_start);
+        // Đoạn bôi đen, mỗi dòng một dải `(trái, phải, y)`.
+        let marked: Vec<(f32, f32, f32)> = inp.selected().filter(|_| inp.comp.is_empty()).map_or(vec![], |(from, to)| {
+            let at = |i| crate::text::caret_xy(&disp, inp.style, ir.w, i);
+            let ((x0, y0), (x1, y1)) = (at(from), at(to));
+            let step = inp.style.size * inp.style.line;
+            let rows = ((y1 - y0) / step).round().max(0.0) as usize;
+            let left = |i| if i == 0 { x0 } else { 0.0 };
+            (0..=rows).map(|i| (left(i), if i == rows { x1 } else { ir.w }, y0 + i as f32 * step)).collect()
+        });
 
         let draw = |rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget| {
             if disp.is_empty() {
@@ -3833,6 +3985,15 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     WHITE.alpha(0.55),
                 );
             } else {
+                if let Some(b) = solid_brush(rt, WHITE.alpha(0.26)) {
+                    let line_h = inp.style.size * inp.style.line;
+                    let top = |y: f32| ir.y + (ir.h - line_h) * 0.5 + if inp.style.lines == 1 { 0.0 } else { offset - caret_y + y };
+                    for (x0, x1, y) in &marked {
+                        let (left, right) = (ir.x + x0, (ir.x + x1).min(ir.x + ir.w));
+                        // SAFETY: Tô nền đoạn bôi đen trong phiên vẽ Direct2D hợp lệ.
+                        unsafe { rt.FillRectangle(&D2D_RECT_F { left, top: top(*y), right, bottom: top(*y) + line_h }, &b) };
+                    }
+                }
                 draw_text_in(rt, &disp, inp.style, ir, Align::Start, Align::Center, WHITE);
                 if comp_end > comp_start
                     && let Some(b) = solid_brush(rt, WHITE.alpha(0.75))
@@ -3856,7 +4017,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             // Con trỏ tĩnh sắc nét (không dùng timer nhấp nháy để CPU lúc rảnh bằng 0).
             if let Some(cb) = solid_brush(rt, WHITE) {
                 let line_h = (inp.style.size * inp.style.line).min(ir.h);
-                let cy = ir.y + (ir.h - line_h) * 0.5;
+                let cy = ir.y + (ir.h - line_h) * 0.5 + offset;
                 let cx = (ir.x + caret_px).min(ir.x + ir.w - 1.5);
                 // SAFETY: Vẽ vạch con trỏ trong phiên vẽ Direct2D hợp lệ.
                 unsafe {
@@ -3928,15 +4089,30 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
     /// Chữ trong ô vừa đổi: vẽ lại, và báo ra ngoài nếu ô muốn biết từng thay đổi.
     fn edited(&self, st: &mut WinState<A>) -> Option<Input<A>> {
+        // Bộ gõ sửa một chữ bằng cả tràng phím: xoá mấy lần rồi gõ lại. Vẽ và tìm theo từng phím thì kết quả nháy
+        // liên tục, nên còn phím đang chờ thì để hẹn giờ làm một lần khi hết tràng.
+        // SAFETY: Chỉ đọc hàng đợi và đặt hẹn giờ cho cửa sổ của luồng này.
+        unsafe {
+            if (GetQueueStatus(QS_KEY) >> 16) & QS_KEY.0 != 0 {
+                SetTimer(Some(self.hwnd), TIMER_TYPED, 10, None);
+                return None;
+            }
+        }
+        self.tell(st)
+    }
+
+    /// Vẽ lại ô gõ và báo chữ mới, nếu có.
+    fn tell(&self, st: &mut WinState<A>) -> Option<Input<A>> {
         self.redraw_input_overlay(st);
         self.update_ime_position(st);
         let live = self.live(st)?;
         let inp = st.input_state.as_mut()?;
-        if inp.told == inp.text {
+        let value = inp.value();
+        if inp.told == value {
             return None;
         }
-        inp.told.clone_from(&inp.text);
-        Some(Input::Do((live.typed)(inp.text.clone())))
+        inp.told.clone_from(&value);
+        Some(Input::Do((live.typed)(value)))
     }
 
     /// Cách báo của ô đang gõ, nếu ô đó báo từng thay đổi.
@@ -4010,6 +4186,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     fn release_active_press(&self, st: &mut WinState<A>) {
+        self.stop_sort_scroll(st);
         if let Some(p) = st.active_press.take() {
             let reduced = self.ui.is_reduced_motion();
             if p.press_scale < 0.999
@@ -4365,6 +4542,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         id: s.id,
                         group: s.group,
                         make: s.make?,
+                        nest: s.nest,
+                        away: if s.away > 0.0 { s.away } else { SORT_AWAY },
                         down: (lx, ly),
                         held: vec![],
                         last: None,
@@ -4480,11 +4659,95 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             sort.last = Some(step);
             out.push(Input::Do(make(id, step)));
         }
+        self.sync_sort_scroll(st);
         Some(out)
+    }
+
+    fn sort_scroll_step(&self, st: &WinState<A>) -> Option<(usize, Key, f32)> {
+        let sp = st.active_press.as_ref()?.sort.as_ref().filter(|s| s.last.is_some())?;
+        let (lx, ly) = st.pointer;
+        for (fi, f) in st.frames.iter().enumerate() {
+            for (ti, t) in f.hit.targets.iter().enumerate() {
+                let Some(sk) = t.scroll_key.filter(|_| t.scroll_max > 0.0) else { continue };
+                let has_marks = f.hit.targets[ti + 1..]
+                    .iter()
+                    .take_while(|c| c.depth > t.depth)
+                    .any(|c| c.sort.as_ref().is_some_and(|s| s.group == sp.group && !s.source));
+                if !has_marks {
+                    continue;
+                }
+                let cur = st.scrolls.get(&sk).copied().unwrap_or(0.0);
+                let delta = edge_scroll_delta(t.rect, lx, ly, cur, t.scroll_max);
+                if delta != 0.0 {
+                    let next = (cur + delta).clamp(0.0, t.scroll_max);
+                    if (next - cur).abs() > 0.01 {
+                        return Some((fi, sk, next));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn stop_sort_scroll(&self, st: &mut WinState<A>) {
+        if st.sort_scroll_timer {
+            st.sort_scroll_timer = false;
+            // SAFETY: Huỷ đồng hồ tự cuộn khi thôi kéo hoặc rời mép vùng cuộn.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SORT_SCROLL);
+            }
+        }
+    }
+
+    fn sync_sort_scroll(&self, st: &mut WinState<A>) {
+        if self.sort_scroll_step(st).is_some() {
+            if !st.sort_scroll_timer {
+                st.sort_scroll_timer = true;
+                // SAFETY: Chỉ bật đồng hồ tự cuộn trong lúc đang kéo sát mép vùng cuộn.
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), TIMER_SORT_SCROLL, SORT_SCROLL_MS, None);
+                }
+            }
+        } else {
+            self.stop_sort_scroll(st);
+        }
+    }
+
+    fn tick_sort_scroll(&self) -> Vec<Input<A>> {
+        let mut st = self.state.borrow_mut();
+        if st.active_press.as_ref().and_then(|p| p.sort.as_ref()).is_none_or(|s| s.last.is_none()) {
+            self.stop_sort_scroll(&mut st);
+            return vec![];
+        }
+        if escape_down() {
+            return self.sort_end(&mut st, Sorted::Cancel).into_iter().collect();
+        }
+        let Some((fi, sk, next)) = self.sort_scroll_step(&st) else {
+            self.stop_sort_scroll(&mut st);
+            return vec![];
+        };
+        self.scroll(&mut st, fi, sk, next, false);
+        self.sync_thumbs(&mut st);
+        let (lx, ly) = st.pointer;
+        let (id, group, make, bounded_x) = {
+            let sp = st.active_press.as_ref().unwrap().sort.as_ref().unwrap();
+            (sp.id, sp.group, sp.make, sp.held.is_empty() && sp.group != 0)
+        };
+        let near = sort_near(&st, id, group, lx, ly, bounded_x);
+        let mut out = vec![];
+        if let Some(sp) = st.active_press.as_mut().and_then(|p| p.sort.as_mut())
+            && let Some(step) = near.filter(|n| sp.last != Some(*n))
+        {
+            sp.last = Some(step);
+            out.push(Input::Do(make(id, step)));
+        }
+        self.sync_sort_scroll(&mut st);
+        out
     }
 
     /// Thôi kéo món của hàng, nếu đang kéo: nó trượt về chỗ đang trống chờ nó.
     fn sort_end(&self, st: &mut WinState<A>, how: Sorted) -> Option<Input<A>> {
+        self.stop_sort_scroll(st);
         let press = st.active_press.take_if(|p| p.sort.as_ref().is_some_and(|s| s.last.is_some()))?;
         let sort = press.sort?;
         let (comp, reduced, scale) = (self.ui.compositor(), self.ui.is_reduced_motion(), st.scale);
@@ -4695,19 +4958,81 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
         // SAFETY: Chỉ đọc trạng thái phím của luồng này.
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(k.0)) } < 0;
+        let alt = held(VK_MENU);
 
-        // Ô tìm dùng mũi tên và Enter để chọn kết quả. Trái phải thì chỉ khi chưa gõ gì, còn lại là đi trong chữ.
+        if let Some(inp) = st.input_state.as_mut() {
+            inp.skip_char = None;
+        }
+
+        // Ô tìm dùng mũi tên và Enter để chọn kết quả; phím tắt (1..9, Dấu cách, Ctrl+P, Del) chỉ chiếm khi `live.nav` nhận.
         if let Some(live) = self.live(&st) {
+            if vk == VK_RETURN.0
+                && shift
+                && let Some(inp) = st.input_state.as_mut()
+                && inp.style.lines != 1
+            {
+                inp.insert_str("\n");
+                out.extend(self.edited(&mut st));
+                return out;
+            }
             let empty = st.input_state.as_ref().is_some_and(|i| i.text.is_empty() && i.comp.is_empty());
+            let at_end = st
+                .input_state
+                .as_ref()
+                .is_some_and(|i| i.comp.is_empty() && i.selected_text().is_none() && i.caret == i.text.chars().count());
+            let mapped = match vk {
+                v if v == VK_UP.0 => Some((Nav::Up, None)),
+                v if v == VK_DOWN.0 => Some((Nav::Down, None)),
+                v if v == VK_LEFT.0 && empty => Some((Nav::Left, None)),
+                v if v == VK_RIGHT.0 && empty => Some((Nav::Right, None)),
+                v if v == VK_RETURN.0 => Some((Nav::Enter { ctrl, shift }, None)),
+                v if v == VK_P.0 && ctrl && !shift && !alt => Some((Nav::Pin, None)),
+                v if v == VK_DELETE.0 && !ctrl && !shift && !alt && at_end => Some((Nav::Delete, None)),
+                v if v == VK_SPACE.0 && empty && !ctrl && !shift && !alt => Some((Nav::Space, Some(u16::from(b' ')))),
+                v if empty && !ctrl && !shift && !alt && (u16::from(b'1')..=u16::from(b'9')).contains(&v) => {
+                    Some((Nav::Digit((v - u16::from(b'0')) as u8), Some(v)))
+                }
+                v if empty && !ctrl && !shift && !alt && (VK_NUMPAD1.0..=VK_NUMPAD9.0).contains(&v) => {
+                    let d = (v - VK_NUMPAD1.0 + 1) as u8;
+                    Some((Nav::Digit(d), Some(u16::from(b'0' + d))))
+                }
+                _ => None,
+            };
+            if let Some((nav, skip)) = mapped
+                && let Some(a) = (live.nav)(nav)
+            {
+                if let Some(inp) = st.input_state.as_mut() {
+                    inp.skip_char = skip;
+                }
+                // Chữ của tràng phím vừa rồi phải tới trước, để Enter mở đúng thứ vừa gõ.
+                out.extend(self.tell(&mut st));
+                out.push(Input::Do(a));
+                return out;
+            }
+        }
+
+        // Khung không có ô gõ tự nhận phím mở rộng (như màn xem trước của Kho tạm).
+        if st.input_state.is_none()
+            && let Some(on_keys) = st.frames.last().and_then(|f| f.frame.content.on_keys)
+        {
             let nav = match vk {
                 v if v == VK_UP.0 => Some(Nav::Up),
                 v if v == VK_DOWN.0 => Some(Nav::Down),
-                v if v == VK_LEFT.0 && empty => Some(Nav::Left),
-                v if v == VK_RIGHT.0 && empty => Some(Nav::Right),
+                v if v == VK_LEFT.0 => Some(Nav::Left),
+                v if v == VK_RIGHT.0 => Some(Nav::Right),
                 v if v == VK_RETURN.0 => Some(Nav::Enter { ctrl, shift }),
+                v if v == VK_P.0 && ctrl && !shift && !alt => Some(Nav::Pin),
+                v if v == VK_DELETE.0 && !ctrl && !shift && !alt => Some(Nav::Delete),
+                v if v == VK_SPACE.0 && !ctrl && !shift && !alt => Some(Nav::Space),
+                v if !ctrl && !shift && !alt && (u16::from(b'1')..=u16::from(b'9')).contains(&v) => {
+                    Some(Nav::Digit((v - u16::from(b'0')) as u8))
+                }
+                v if !ctrl && !shift && !alt && (VK_NUMPAD1.0..=VK_NUMPAD9.0).contains(&v) => {
+                    Some(Nav::Digit((v - VK_NUMPAD1.0 + 1) as u8))
+                }
                 _ => None,
             };
-            if let Some(a) = nav.and_then(live.nav) {
+            if let Some(a) = nav.and_then(on_keys) {
                 out.push(Input::Do(a));
                 return out;
             }
@@ -4749,6 +5074,36 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     out.extend(self.edited(&mut st));
                     return out;
                 }
+                v if v == VK_A.0 && ctrl => {
+                    if let Some(inp) = st.input_state.as_mut() {
+                        (inp.anchor, inp.caret) = (Some(0), inp.text.chars().count());
+                    }
+                    self.redraw_input_overlay(&mut st);
+                    return out;
+                }
+                v if ctrl && (v == VK_C.0 || v == VK_X.0 || v == VK_INSERT.0) => {
+                    let copied = st.input_state.as_ref().filter(|i| !i.secret).and_then(|i| i.selected_text().map(String::from));
+                    if copied.is_some() && v == VK_X.0 {
+                        if let Some(inp) = st.input_state.as_mut() {
+                            inp.cut_selected();
+                        }
+                        out.extend(self.edited(&mut st));
+                    }
+                    // Ghi clipboard ngoài `borrow_mut`: app theo dõi clipboard có thể bắt Windows gửi tin tới đây.
+                    drop(st);
+                    if let Some(text) = copied {
+                        set_clipboard_text(self.hwnd, &text);
+                    }
+                    return out;
+                }
+                // Bộ gõ để ở chế độ "dùng clipboard" chép chữ có dấu rồi gửi Shift+Insert, nên phải giữ nguyên từng dấu cách.
+                v if v == VK_INSERT.0 && shift => {
+                    drop(st);
+                    if let Some(text) = clipboard_text(self.hwnd) {
+                        out.extend(self.insert_pasted(&text));
+                    }
+                    return out;
+                }
                 v if v == VK_V.0 && ctrl => {
                     // Đọc clipboard ngoài `borrow_mut`: app giữ clipboard có thể bắt Windows gửi tin tới đây.
                     drop(st);
@@ -4759,7 +5114,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 }
                 v if v == VK_LEFT.0 => {
                     if let Some(inp) = st.input_state.as_mut() {
-                        inp.caret = inp.caret.saturating_sub(1);
+                        let to = inp.selected().filter(|_| !shift).map_or(inp.caret.saturating_sub(1), |s| s.0);
+                        inp.move_to(to, shift);
                     }
                     self.redraw_input_overlay(&mut st);
                     self.update_ime_position(&st);
@@ -4767,8 +5123,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 }
                 v if v == VK_RIGHT.0 => {
                     if let Some(inp) = st.input_state.as_mut() {
-                        let max = inp.text.chars().count();
-                        inp.caret = (inp.caret + 1).min(max);
+                        let to = inp.selected().filter(|_| !shift).map_or(inp.caret + 1, |s| s.1);
+                        inp.move_to(to, shift);
                     }
                     self.redraw_input_overlay(&mut st);
                     self.update_ime_position(&st);
@@ -4776,7 +5132,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 }
                 v if v == VK_HOME.0 => {
                     if let Some(inp) = st.input_state.as_mut() {
-                        inp.caret = 0;
+                        inp.move_to(0, shift);
                     }
                     self.redraw_input_overlay(&mut st);
                     self.update_ime_position(&st);
@@ -4784,7 +5140,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 }
                 v if v == VK_END.0 => {
                     if let Some(inp) = st.input_state.as_mut() {
-                        inp.caret = inp.text.chars().count();
+                        inp.move_to(usize::MAX, shift);
                     }
                     self.redraw_input_overlay(&mut st);
                     self.update_ime_position(&st);
@@ -4797,13 +5153,13 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                             target_id: inp.target_id,
                         };
                         let make = self.get_target(&st, tr)?.input_make?;
-                        Some((make, inp.text.clone()))
+                        Some((make, inp.value()))
                     });
                     if let Some((make, text)) = submit {
                         if let Some(inp) = st.input_state.as_mut() {
                             inp.text.clear();
                             inp.comp.clear();
-                            inp.caret = 0;
+                            (inp.caret, inp.anchor) = (0, None);
                         }
                         self.redraw_input_overlay(&mut st);
                         self.update_ime_position(&st);
@@ -4865,8 +5221,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
     /// Chèn chữ dán vào ô đang gõ. Ô chỉ có một dòng nên xuống dòng thành dấu cách.
     fn paste(&self, text: &str) -> Option<Input<A>> {
+        self.insert_pasted(text.trim())
+    }
+
+    fn insert_pasted(&self, text: &str) -> Option<Input<A>> {
         let mut st = self.state.borrow_mut();
-        let text: String = text.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).take(PASTE_MAX).collect();
+        let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(PASTE_MAX).collect();
         st.input_state.as_mut()?.insert_str(&text);
         self.edited(&mut st)
     }
@@ -4874,6 +5234,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     fn handle_char(&self, unit: u16) -> Option<Input<A>> {
         let mut st = self.state.borrow_mut();
         let inp = st.input_state.as_mut()?;
+        if inp.skip_char.take() == Some(unit) {
+            return None;
+        }
         // Bỏ qua ký tự điều khiển (Enter/Backspace/Esc đã xử lý trong WM_KEYDOWN).
         if unit < 0x20 || unit == 0x7f {
             return None;
@@ -4896,7 +5259,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         self.edited(&mut st)
     }
 
-    /// `None` khi không phải việc của ô gõ. Chữ đang soạn dở chỉ hiện, tới khi chốt mới báo ra ngoài.
+    /// `None` khi không phải việc của ô gõ. Chữ đang soạn dở cũng được báo ra ngoài, xem [`InputFieldState::value`].
     fn handle_ime_composition(&self, lparam: isize) -> Option<Vec<Input<A>>> {
         let mut st = self.state.borrow_mut();
         st.input_state.as_ref()?;
@@ -4933,6 +5296,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 inp.insert_str(&r);
             }
             if let Some(c) = comp_str {
+                if !c.is_empty() {
+                    inp.cut_selected();
+                }
                 inp.comp = c;
             }
         }
@@ -5170,10 +5536,28 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 self.emit(input.into_iter().collect());
                 Some(LRESULT(0))
             }
+            // Bộ gõ hỏi có nhận thẳng ký tự Unicode không, rồi gửi từng mã.
+            WM_UNICHAR => {
+                if wparam.0 as u32 == UNICODE_NOCHAR {
+                    return Some(LRESULT(1));
+                }
+                let mut units = [0; 2];
+                if let Some(c) = char::from_u32(wparam.0 as u32) {
+                    let told = c.encode_utf16(&mut units).iter().filter_map(|u| self.handle_char(*u)).collect();
+                    self.emit(told);
+                }
+                Some(LRESULT(0))
+            }
+            // Chữ đang soạn đã vẽ ngay trong ô, nên không để Windows mở thêm cửa sổ soạn riêng của nó.
+            WM_IME_SETCONTEXT => {
+                let shown = LPARAM(lparam.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize));
+                // SAFETY: Chuyển tiếp đúng thông điệp của chính cửa sổ này.
+                Some(unsafe { DefWindowProcW(hwnd, msg, wparam, shown) })
+            }
             WM_IME_STARTCOMPOSITION => {
                 let st = self.state.borrow();
                 self.update_ime_position(&st);
-                None
+                st.input_state.is_some().then_some(LRESULT(0))
             }
             WM_IME_COMPOSITION => {
                 let inputs = self.handle_ime_composition(lparam.0)?;
@@ -5182,16 +5566,31 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
             WM_IME_ENDCOMPOSITION => {
                 let mut st = self.state.borrow_mut();
+                let mut told = None;
                 if let Some(inp) = st.input_state.as_mut()
                     && !inp.comp.is_empty()
                 {
                     inp.comp.clear();
-                    self.redraw_input_overlay(&mut st);
+                    told = self.tell(&mut st);
                 }
+                drop(st);
+                self.emit(told.into_iter().collect());
                 Some(LRESULT(0))
             }
             WM_TIMER => {
                 match wparam.0 {
+                    TIMER_TYPED => {
+                        // SAFETY: Hẹn giờ này chỉ chạy một lần cho mỗi tràng phím.
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_TYPED);
+                        }
+                        let told = self.tell(&mut self.state.borrow_mut());
+                        self.emit(told.into_iter().collect());
+                    }
+                    TIMER_SORT_SCROLL => {
+                        let out = self.tick_sort_scroll();
+                        self.emit(out);
+                    }
                     TIMER_SETTLE => {
                         let mut st = self.state.borrow_mut();
                         self.cleanup_expired(&mut st);
@@ -6082,7 +6481,7 @@ mod tests {
         let r = |x, y, w| RectF { x, y, w, h: 60.0 };
         let marks =
             [(1, r(0.0, 0.0, 200.0)), (2, r(210.0, 0.0, 200.0)), (3, r(0.0, 70.0, 410.0)), (4, r(0.0, 140.0, 200.0)), (5, r(210.0, 140.0, 200.0))];
-        let near = |x, y| nearest(&marks, x, y, true);
+        let near = |x, y| nearest(&marks, x, y, true, SORT_AWAY, false);
         assert_eq!(near(50.0, 30.0), Some(Sorted::Near(1, false)));
         assert_eq!(near(150.0, 30.0), Some(Sorted::Near(1, true)));
         assert_eq!(near(400.0, 30.0), Some(Sorted::Near(2, true)));
@@ -6092,8 +6491,8 @@ mod tests {
         assert_eq!(near(100.0, 260.0), Some(Sorted::Near(4, false)), "vừa ra khỏi lưới thì vẫn là hàng cuối");
         assert_eq!(near(100.0, 270.0), Some(Sorted::Away));
         assert_eq!(near(480.0, 100.0), Some(Sorted::Away));
-        assert_eq!(nearest(&marks[..1], 150.0, 10.0, true), Some(Sorted::Near(1, true)));
-        assert_eq!(nearest(&[], 0.0, 0.0, true), None);
+        assert_eq!(nearest(&marks[..1], 150.0, 10.0, true, SORT_AWAY, false), Some(Sorted::Near(1, true)));
+        assert_eq!(nearest(&[], 0.0, 0.0, true, SORT_AWAY, false), None);
     }
 
     #[test]
@@ -6113,6 +6512,111 @@ mod tests {
         // Món đứng yên thì không kéo được.
         win.inner.handle_lbutton_down(90, 10);
         assert_eq!(win.inner.handle_mouse_move(10, 10), []);
+    }
+
+    #[test]
+    fn sort_source_item_can_be_dragged_but_is_ignored_as_a_landmark() {
+        let ui = Ui::new().unwrap();
+        let win: Win<Row> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let mark = |id: u64| {
+            Node::new(Kind::Space).size(40.0, 40.0).bg(OK).sort_in(2, id, Some(Row::Sort)).sort_away(20.0)
+        };
+        let src = |id: u64| {
+            Node::new(Kind::Space)
+                .size(40.0, 40.0)
+                .bg(WARN)
+                .sort_in(2, id, Some(Row::Sort))
+                .sort_source()
+                .sort_away(20.0)
+        };
+        // Trái: 2 mốc [0..40], [40..80]; cách 40 px; phải: 1 nguồn [120..160].
+        let layout_row = row([mark(1), mark(2), Node::new(Kind::Space).size(40.0, 40.0), src(9)]);
+        win.set(vec![at_origin(layout_row, 160.0, 40.0)]);
+        let sort = |id, s| Input::Do(Row::Sort(id, s));
+
+        // Kéo nguồn 9 từ phải (140, 20) sang giữa mốc 1..2 (30, 20) -> Start, Away (ở ngoài), rồi Near(1, true).
+        win.inner.handle_lbutton_down(140, 20);
+        assert_eq!(win.inner.handle_mouse_move(130, 20), [sort(9, Sorted::Start), sort(9, Sorted::Away)]);
+        assert_eq!(win.inner.handle_mouse_move(30, 20), [sort(9, Sorted::Near(1, true))]);
+        assert_eq!(win.inner.handle_lbutton_up(30, 20), [sort(9, Sorted::Drop)]);
+
+        // Kéo mốc 1 sang nằm ngay trên nguồn 9 (140, 20): nguồn không làm mốc nên báo Away, không phải Near(9, _).
+        win.inner.handle_lbutton_down(20, 20);
+        assert_eq!(win.inner.handle_mouse_move(140, 20), [sort(1, Sorted::Start), sort(1, Sorted::Away)]);
+        assert_eq!(win.inner.handle_lbutton_up(140, 20), [sort(1, Sorted::Drop)]);
+    }
+
+    #[test]
+    fn dragging_near_scroll_edges_auto_scrolls_faster_closer_to_edge_and_stops_when_leaving() {
+        let vp = RectF { x: 0.0, y: 0.0, w: 120.0, h: 160.0 };
+        // Giữa khung: không cuộn.
+        assert_eq!(edge_scroll_delta(vp, 60.0, 80.0, 50.0, 200.0), 0.0);
+        // Ngoài khung theo chiều ngang: không cuộn.
+        assert_eq!(edge_scroll_delta(vp, 140.0, 150.0, 50.0, 200.0), 0.0);
+        // Sát mép dưới cuộn nhanh hơn xa mép dưới.
+        let slow_dn = edge_scroll_delta(vp, 60.0, 130.0, 0.0, 200.0);
+        let fast_dn = edge_scroll_delta(vp, 60.0, 158.0, 0.0, 200.0);
+        assert!(slow_dn > 0.0 && fast_dn > slow_dn, "slow={slow_dn} fast={fast_dn}");
+        // Đã chạm đáy thì dừng.
+        assert_eq!(edge_scroll_delta(vp, 60.0, 158.0, 200.0, 200.0), 0.0);
+        // Sát mép trên cuộn lên nhanh hơn xa mép trên, chạm đỉnh thì dừng.
+        let slow_up = edge_scroll_delta(vp, 60.0, 30.0, 100.0, 200.0);
+        let fast_up = edge_scroll_delta(vp, 60.0, 2.0, 100.0, 200.0);
+        assert!(slow_up < 0.0 && fast_up < slow_up, "slow={slow_up} fast={fast_up}");
+        assert_eq!(edge_scroll_delta(vp, 60.0, 2.0, 0.0, 200.0), 0.0);
+
+        // Kiểm tra trên Win thật: 10 ô cao 40 px trong khung cuộn cao 160 px.
+        let ui = Ui::new().unwrap();
+        let win: Win<Row> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let sk = Key::of("sort-scroll-list");
+        let items: Vec<Node<Row>> = (1..=10)
+            .map(|id| {
+                Node::new(Kind::Space)
+                    .size(120.0, 40.0)
+                    .bg(OK)
+                    .sort_in(2, id, Some(Row::Sort))
+                    .key(Key::at("tile", id), Motion::Slide)
+            })
+            .collect();
+        let list = col(items).size(120.0, 160.0).scroll().key(sk, Motion::Slide);
+        win.set(vec![at_origin(list, 120.0, 160.0)]);
+        assert!(!win.inner.state.borrow().sort_scroll_timer);
+
+        // Kéo ô 1 xuống sát mép dưới (y = 152, cách đáy 8 px < 36 px) -> bật đồng hồ tự cuộn.
+        win.inner.handle_lbutton_down(60, 20);
+        win.inner.handle_mouse_move(60, 152);
+        assert!(win.inner.state.borrow().sort_scroll_timer, "phải bật đồng hồ khi kéo sát mép dưới");
+
+        // Chuột đứng yên, mỗi nhịp tự cuộn thêm và bắt được ô mới trượt vào tầm nhìn.
+        let mut saw_lower = false;
+        for _ in 0..20 {
+            let events = win.inner.tick_sort_scroll();
+            if events.iter().any(|e| matches!(e, Input::Do(Row::Sort(1, Sorted::Near(id, _))) if *id >= 5)) {
+                saw_lower = true;
+            }
+        }
+        let after_down = win.inner.state.borrow().scrolls.get(&sk).copied().unwrap_or(0.0);
+        assert!(after_down > 100.0, "phải tự cuộn xuống khi giữ chuột ở mép dưới: {after_down}");
+        assert!(saw_lower, "tự cuộn phải cập nhật vị trí mốc mới vào khung nhìn");
+
+        // Rời mép vào giữa khung (y = 80) -> đồng hồ tắt ngay.
+        win.inner.handle_mouse_move(60, 80);
+        assert!(!win.inner.state.borrow().sort_scroll_timer, "rời mép thì phải tắt đồng hồ");
+
+        // Đưa lên sát mép trên (y = 8) -> bật đồng hồ và cuộn ngược lên.
+        win.inner.handle_mouse_move(60, 8);
+        assert!(win.inner.state.borrow().sort_scroll_timer);
+        for _ in 0..10 {
+            win.inner.tick_sort_scroll();
+        }
+        let after_up = win.inner.state.borrow().scrolls.get(&sk).copied().unwrap_or(0.0);
+        assert!(after_up < after_down, "phải tự cuộn lên: {after_up} < {after_down}");
+
+        // Thả tay -> đồng hồ tắt.
+        win.inner.handle_lbutton_up(60, 8);
+        assert!(!win.inner.state.borrow().sort_scroll_timer);
     }
 
     #[test]
@@ -6206,6 +6710,62 @@ mod tests {
         // Bấm chuột phải huỷ kéo.
         assert_eq!(win.inner.handle_button_action(180, 17, Gesture::Right), [Input::Do(Ev::AppSort(1, Sorted::Cancel))]);
         assert_eq!(win.inner.handle_lbutton_up(180, 17), []);
+    }
+
+    #[test]
+    fn sort_nest_reports_over_on_center_near_on_edges_and_sort_away_tightens_exit() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Ev {
+            Sort(u64, Sorted),
+        }
+        let ui = Ui::new().unwrap();
+        let win: Win<Ev> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+
+        // Hai ô app rộng 31 px cạnh nhau (0..31 và 31..62), cho phép gộp nhóm (`sort_nest`).
+        let cell = |id: u64| {
+            Node::new(Kind::Space)
+                .size(31.0, 34.0)
+                .bg(OK)
+                .key(Key::at("app", id), Motion::Slide)
+                .sort_in(1, id, Some(Ev::Sort))
+                .sort_nest()
+        };
+        win.set(vec![at_origin(row([cell(1), cell(2)]), 62.0, 34.0)]);
+
+        // Kéo app 1 tới giữa app 2 (x = 46, nằm trong 31 + 25%..75% = 38.75..54.25) -> Over(2).
+        win.inner.handle_lbutton_down(15, 17);
+        assert_eq!(
+            win.inner.handle_mouse_move(46, 17),
+            [Input::Do(Ev::Sort(1, Sorted::Start)), Input::Do(Ev::Sort(1, Sorted::Over(2)))]
+        );
+        // Rời giữa về lại ô của chính app 1 (x = 15) -> phải thoát Over bằng Near(2, false).
+        assert_eq!(win.inner.handle_mouse_move(15, 17), [Input::Do(Ev::Sort(1, Sorted::Near(2, false)))]);
+        // Kéo lại vào giữa -> Over(2), rồi kéo qua mép phải (x = 58 > 54.25) -> Near(2, true).
+        assert_eq!(win.inner.handle_mouse_move(46, 17), [Input::Do(Ev::Sort(1, Sorted::Over(2)))]);
+        assert_eq!(win.inner.handle_mouse_move(58, 17), [Input::Do(Ev::Sort(1, Sorted::Near(2, true)))]);
+        assert_eq!(win.inner.handle_lbutton_up(58, 17), [Input::Do(Ev::Sort(1, Sorted::Drop))]);
+
+        // Hàng nhóm nhỏ với ngưỡng rời `sort_away(20.0)`: kéo lên 25 px (trên đỉnh 34 px -> off_y = 25) báo Away.
+        let group_cell = |id: u64| {
+            Node::new(Kind::Space)
+                .size(36.0, 36.0)
+                .bg(OK)
+                .key(Key::at("gapp", id), Motion::Slide)
+                .sort_in(3, id, Some(Ev::Sort))
+                .sort_away(20.0)
+        };
+        win.set(vec![Frame {
+            id: Key::of("group"),
+            rect: RectF { x: 0.0, y: 60.0, w: 72.0, h: 36.0 },
+            ..at_origin(row([group_cell(1), group_cell(2)]), 72.0, 36.0)
+        }]);
+        win.inner.handle_lbutton_down(18, 78);
+        assert_eq!(
+            win.inner.handle_mouse_move(18, 35),
+            [Input::Do(Ev::Sort(1, Sorted::Start)), Input::Do(Ev::Sort(1, Sorted::Away))]
+        );
+        assert_eq!(win.inner.handle_lbutton_up(18, 35), [Input::Do(Ev::Sort(1, Sorted::Drop))]);
     }
 
     #[test]
@@ -6386,6 +6946,85 @@ mod tests {
         assert_eq!(text_of(&win), ("đồ ".into(), 3));
     }
 
+    /// Mỗi bộ gõ tiếng Việt sửa chữ một kiểu, ô gõ phải ra đúng chữ với cả bốn.
+    #[test]
+    fn every_way_vietnamese_keyboards_fix_a_word() {
+        let ui = Ui::new().unwrap();
+        let (win, _) = search_win(&ui, |_| None);
+        let chars = |s: &str| s.encode_utf16().for_each(|u| drop(win.inner.handle_char(u)));
+        let key = |vk: VIRTUAL_KEY, ctrl, shift| win.inner.handle_key_down_inner(vk.0, ctrl, shift);
+        let told = || win.inner.state.borrow().input_state.as_ref().unwrap().told.clone();
+        let clear = || {
+            key(VK_A, true, false);
+            key(VK_BACK, false, false);
+            assert_eq!(text_of(&win), (String::new(), 0));
+        };
+
+        // 1. Xoá lùi rồi gõ lại.
+        chars("tieng");
+        for _ in 0..3 {
+            key(VK_BACK, false, false);
+        }
+        chars("ếng");
+        assert_eq!(text_of(&win), ("tiếng".into(), 5));
+
+        // 2. Bôi đen bằng Shift+Trái rồi gõ đè.
+        clear();
+        chars("vie");
+        key(VK_LEFT, false, true);
+        chars("ệt");
+        assert_eq!(text_of(&win), ("việt".into(), 4));
+
+        // 3. Chép chữ có dấu vào clipboard rồi dán: giữ nguyên từng dấu cách.
+        clear();
+        chars("ch");
+        assert_eq!(win.inner.insert_pasted("ữ "), typed("chữ "));
+
+        // 4. Dấu rời: mỗi lần xoá chỉ mất một dấu, còn chữ báo ra ngoài thì đã ghép.
+        clear();
+        chars("e\u{302}\u{301}");
+        assert_eq!(told(), "ế");
+        key(VK_BACK, false, false);
+        assert_eq!(told(), "ê");
+
+        // 5. Gửi thẳng mã Unicode.
+        clear();
+        let raw = |code: usize| win.inner.on_msg(win.hwnd(), WM_UNICHAR, WPARAM(code), LPARAM(0));
+        assert_eq!(raw(UNICODE_NOCHAR as usize), Some(LRESULT(1)));
+        assert_eq!(raw('đ' as usize), Some(LRESULT(0)));
+        assert_eq!(text_of(&win).0, "đ");
+
+        // 6. Bộ gõ của Windows soạn cả từ: đang soạn đã tìm được, bỏ dở thì chữ mất theo.
+        clear();
+        chars("bộ ");
+        win.inner.state.borrow_mut().input_state.as_mut().unwrap().comp = "gõ".into();
+        assert_eq!(win.inner.tell(&mut win.inner.state.borrow_mut()), typed("bộ gõ"));
+        win.inner.on_msg(win.hwnd(), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+        assert_eq!(told(), "bộ ");
+    }
+
+    #[test]
+    fn selected_text_is_replaced_moved_past_and_removed() {
+        let ui = Ui::new().unwrap();
+        let (win, _) = search_win(&ui, |_| None);
+        let key = |vk: VIRTUAL_KEY, ctrl, shift| win.inner.handle_key_down_inner(vk.0, ctrl, shift);
+        win.inner.paste("một hai ba");
+        key(VK_HOME, false, true);
+        let marked = || win.inner.state.borrow().input_state.as_ref().unwrap().selected_text().map(String::from);
+        assert_eq!(marked().as_deref(), Some("một hai ba"));
+        // Mũi tên không kèm Shift thì đứng ở đầu đoạn vừa bôi.
+        key(VK_RIGHT, false, false);
+        assert_eq!((marked(), text_of(&win).1), (None, 10));
+        for _ in 0..2 {
+            key(VK_LEFT, false, true);
+        }
+        key(VK_DELETE, false, false);
+        assert_eq!(text_of(&win), ("một hai ".into(), 8));
+        key(VK_A, true, false);
+        win.inner.handle_char('x' as u16);
+        assert_eq!(text_of(&win), ("x".into(), 1));
+    }
+
     #[test]
     fn value_from_outside_replaces_text_without_echo() {
         let ui = Ui::new().unwrap();
@@ -6411,7 +7050,7 @@ mod tests {
     }
 
     #[test]
-    fn ime_composition_is_not_reported_until_committed() {
+    fn ime_composition_is_reported_while_it_is_being_typed() {
         let ui = Ui::new().unwrap();
         let (win, show) = search_win(&ui, |_| None);
         let set = |text: &str, comp: &str| {
@@ -6421,11 +7060,14 @@ mod tests {
             i.comp = comp.into();
             win.inner.edited(&mut st)
         };
-        assert_eq!(set("", "ti"), None);
+        assert_eq!(set("", "ti"), typed("ti"));
         // Danh sách đổi giữa lúc soạn không được làm mất chữ đang soạn.
         show("", 0);
         assert_eq!(win.inner.state.borrow().input_state.as_ref().unwrap().comp, "ti");
         assert_eq!(set("tiếng", ""), typed("tiếng"));
+        // Chốt đúng chữ đã báo thì không báo lại lần nữa.
+        assert_eq!(set("", " Việt"), typed("tiếng Việt"));
+        assert_eq!(set(" Việt", ""), None);
     }
 
     #[test]
@@ -6447,6 +7089,38 @@ mod tests {
         let (win, _) = search_win(&ui, |_| None);
         win.inner.handle_char('a' as u16);
         assert_eq!(win.inner.handle_key_down(VK_RETURN.0), [Input::Do(Say::Enter("a".into()))]);
+    }
+
+    #[test]
+    fn live_shortcuts_consume_matching_char_and_unhandled_keys_still_type() {
+        let ui = Ui::new().unwrap();
+        let (win, _) = search_win(&ui, |n| Some(Say::Nav(n)));
+        assert_eq!(win.inner.handle_key_down_inner(u16::from(b'3'), false, false), [Input::Do(Say::Nav(Nav::Digit(3)))]);
+        assert_eq!(win.inner.handle_char(u16::from(b'3')), None, "phím tắt 3 không được gõ vào ô tìm");
+        assert_eq!(text_of(&win).0, "");
+        assert_eq!(win.inner.handle_key_down_inner(VK_SPACE.0, false, false), [Input::Do(Say::Nav(Nav::Space))]);
+        assert_eq!(win.inner.handle_char(u16::from(b' ')), None);
+        assert_eq!(win.inner.handle_key_down_inner(VK_P.0, true, false), [Input::Do(Say::Nav(Nav::Pin))]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_DELETE.0, false, false), [Input::Do(Say::Nav(Nav::Delete))]);
+
+        // Đang bôi đen chữ thì Del xoá chữ, không xoá mục đang chọn.
+        win.inner.paste("bỏ");
+        win.inner.handle_key_down_inner(VK_A.0, true, false);
+        let out = win.inner.handle_key_down_inner(VK_DELETE.0, false, false);
+        assert!(!out.contains(&Input::Do(Say::Nav(Nav::Delete))), "{out:?}");
+        assert_eq!(text_of(&win).0, "");
+
+        // Khi ô đã có chữ thì 3 và dấu cách vẫn gõ bình thường.
+        win.inner.handle_char(u16::from(b'a'));
+        assert_eq!(win.inner.handle_key_down_inner(u16::from(b'3'), false, false), []);
+        win.inner.handle_char(u16::from(b'3'));
+        assert_eq!(text_of(&win).0, "a3");
+
+        // Ô không nhận Digit/Space (như Start) thì gõ bình thường kể cả khi trống.
+        let (start, _) = search_win(&ui, |n| matches!(n, Nav::Up | Nav::Down | Nav::Enter { .. }).then_some(Say::Nav(n)));
+        assert_eq!(start.inner.handle_key_down_inner(u16::from(b'1'), false, false), []);
+        start.inner.handle_char(u16::from(b'1'));
+        assert_eq!(text_of(&start).0, "1");
     }
 
     #[test]
@@ -6547,6 +7221,34 @@ mod tests {
         // Cuộn khuất thì chữ bị cắt cùng ô, không nằm đè lên phần khác của cửa sổ.
         let st = win.inner.state.borrow();
         assert!(st.input_overlay.as_ref().unwrap().parent != st.frames[0].view.root);
+    }
+
+    #[test]
+    fn follow_end_respects_scroll_and_multiline_enter() {
+        let ui = Ui::new().unwrap();
+        let (field, _) = search_win(&ui, |_| None);
+        field.inner.state.borrow_mut().input_state.as_mut().unwrap().style.lines = 3;
+        field.inner.handle_char('a' as u16);
+        assert_eq!(field.inner.handle_key_down_inner(VK_RETURN.0, false, true), [typed("a\n").unwrap()]);
+        assert_eq!(text_of(&field), ("a\n".into(), 2));
+
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let key = Key::of("list");
+        let show = |h: f32| {
+            let end = Key::of("end");
+            let line = Node::new(Kind::Space).size(100.0, h).key(end, Motion::Jump);
+            let mut list = col([line]).size(100.0, 100.0).key(key, Motion::Jump).scroll().reveal(end, 0, false);
+            list.reveal.as_mut().unwrap().follow_end = true;
+            win.set(vec![at_origin(col([list]), 100.0, 100.0)]);
+            win.inner.state.borrow().scrolls.get(&key).copied().unwrap_or_default()
+        };
+        assert_eq!(show(200.0), 100.0);
+        assert_eq!(show(240.0), 140.0);
+        win.inner.handle_wheel(50, 50, 120);
+        assert_eq!(show(280.0), 100.0);
+        win.inner.handle_wheel(50, 50, -240);
+        assert_eq!(show(300.0), 200.0);
     }
 
     #[test]

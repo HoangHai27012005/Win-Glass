@@ -50,6 +50,10 @@ pub enum Event {
     Tray(Vec<TrayIcon>),
     Media(Option<Media>),
     /// `None` khi không có nguồn nào.
+    Contexts(Contexts),
+    TreeCounts(Vec<String>, std::collections::HashMap<String, usize>),
+    Trees(u64, Vec<Worktree>, bool),
+    TreeSize(u64, String, u64),
     Agents(Option<Vec<Agent>>),
     /// Kết quả của một công cụ. Thay mọi [`Quota`] cùng `tool`.
     Quota(Tool, Vec<Quota>),
@@ -57,6 +61,8 @@ pub enum Event {
     Detail(Detail),
     Procs(crate::procs::Data),
     Cleaned(Cleaned),
+    CleanPartial(Cleaned),
+    CleanFailed,
     /// Thông báo mới tới.
     Notice(Notice),
     /// Thông báo đang nằm trong trung tâm thông báo của Windows, mới nhất đứng trước.
@@ -94,6 +100,9 @@ pub enum Event {
     Sites(Vec<Site>),
     /// Mới nhất trước.
     Clips(Vec<Clip>),
+    ClipUndoRestored(Option<String>),
+    /// Nội dung đầy đủ của một mục kho tạm để xem trước.
+    ClipBody(u32, Option<ClipBody>),
     Walls(Walls),
     Tokens(Option<Tokens>),
     /// Các công cụ đã cài. Trống khi đang lấy trạng thái agent từ T3 Code.
@@ -124,6 +133,7 @@ pub enum Event {
     /// Một file vừa tải xong trong thư mục Tải về.
     DownloadDone(DownloadDone),
     /// Tin từ công cụ chụp màn hình.
+    Chat(crate::ask::Update),
     Snap(snap::SnapEvent),
 }
 
@@ -134,6 +144,7 @@ pub enum Place {
     Panel(Page),
     /// Start, pill giãn ra. Trang đang hiện nằm ở `App::start`.
     Start,
+    Chat,
     /// Thẻ chảy ra từ cụm.
     Card(Card),
     Menu(Menu),
@@ -168,6 +179,8 @@ pub enum Card {
     Tray,
     /// Danh sách cửa sổ của một app, theo `AppEntry::id`.
     Windows(String),
+    /// Hàng app của một nhóm trên thanh, theo chỉ mục trong `config.ung_dung.nhom`.
+    Group(usize),
     /// Control Center.
     Control(ControlPage),
     Project,
@@ -214,6 +227,8 @@ pub enum Tab {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Menu {
     App(String),
+    /// Bấm phải một nhóm app trên thanh.
+    Group(usize),
     Pill,
     /// Bấm phải nút Windows.
     Windows,
@@ -231,6 +246,8 @@ pub enum Sorted {
     Start,
     /// Đang ở ngay trước (`false`) hoặc ngay sau (`true`) món có mã này.
     Near(u64, bool),
+    /// Đang giữ chuột ở phần giữa món có mã này (dùng để gộp thành nhóm).
+    Over(u64),
     /// Đã kéo hẳn ra khỏi hàng.
     Away,
     Drop,
@@ -250,12 +267,23 @@ pub enum Hot {
     Control,
     /// `Win+B`: mở bảng biểu tượng khay.
     Tray,
+    /// `Win+V`: mở kho tạm.
+    Clips,
+    /// `Win+N`: mở thông báo.
+    Notices,
+    /// `Win+S` hoặc `Win+Q`: mở Start để tìm.
+    Search,
+    /// `Win+X`: menu nhanh của nút Windows.
+    Quick,
+    /// `Win+Shift` + số, đếm từ 0: mở thêm cửa sổ của app đó.
+    NewWindow(usize),
     /// Phím tăng, giảm, tắt âm lượng.
     VolumeUp,
     VolumeDown,
     VolumeMute,
     /// Phím Print Screen hoặc phím chụp người dùng đặt.
     Snap,
+    Chat,
     /// Alt+Tab, hoặc Alt+Shift+Tab khi `back`. Lần đầu thì mở, những lần sau thì đi tiếp.
     Switch { back: bool },
     // Các phím dưới đây chỉ gửi khi đang giữ Alt để chọn cửa sổ.
@@ -270,7 +298,7 @@ pub enum Hot {
     Commit,
 }
 
-/// Phím đi lại trong Start. Chữ thì đi vào ô tìm, không qua đây.
+/// Phím đi lại trong ô tìm (Start, Kho tạm). Chữ thì đi vào ô tìm, không qua đây.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav {
     Up,
@@ -278,6 +306,14 @@ pub enum Nav {
     Left,
     Right,
     Enter { ctrl: bool, shift: bool },
+    /// Phím `1` tới `9` khi ô tìm đang trống.
+    Digit(u8),
+    /// `Ctrl+P`: ghim hoặc bỏ ghim mục đang chọn.
+    Pin,
+    /// `Del`: xoá mục đang chọn.
+    Delete,
+    /// `Dấu cách`: xem trước hoặc đóng xem trước.
+    Space,
 }
 
 /// Phím đi lại trong bảng biểu tượng khay mở bằng `Win+B`.
@@ -400,6 +436,29 @@ pub enum Action {
     AppResetIcon(String),
     /// Buộc tắt app: phải nhận hai lần trong 3 giây.
     AppKill(String),
+    /// Bấm vào icon nhóm trên thanh: mở hoặc đóng hàng app của nhóm.
+    GroupClick(usize),
+    /// Rê chuột vào icon nhóm trên thanh.
+    GroupEnter(usize),
+    /// Rê chuột vào một app trong hàng nhóm đang bung.
+    GroupAppEnter(String),
+    GroupAppLeave,
+    GroupPreviewEnter,
+    GroupPreviewLeave,
+    /// Kéo app trong hàng nhóm để đổi chỗ hoặc kéo ra ngoài để bỏ khỏi nhóm.
+    GroupAppSort(u64, Sorted),
+    /// Bỏ một app khỏi nhóm (dùng từ Cài đặt hoặc khi kéo ra khỏi hàng nhóm).
+    GroupRemoveApp(usize, String),
+    /// Mở tất cả app trong nhóm.
+    GroupOpenAll(usize),
+    /// Tách nhóm thành các app lẻ trên thanh.
+    GroupUngroup(usize),
+    /// Bắt đầu đổi tên nhóm trong menu.
+    GroupRenameStart(usize),
+    /// Đang gõ tên nhóm.
+    GroupRenameType(String),
+    /// Lưu tên nhóm đang gõ.
+    GroupRenameSave,
     WindowClick(WindowId),
     WindowClose(WindowId),
     /// Chuột đi trên hàng app, theo chiều ngang của màn hình. `None` khi rời đi.
@@ -449,6 +508,7 @@ pub enum Action {
     ClipCopy(u32),
     ClipDrop(u32),
     ClipClear,
+    Clip(crate::coding::ClipDo),
     WallSet(String),
     WallRandom,
     WallUndo,
@@ -468,6 +528,7 @@ pub enum Action {
     ShelfClear,
 
     Layout(crate::layout::Do),
+    Chat(crate::ask::Do),
     Snap(snap::Do),
 
     Set(Set),
@@ -496,6 +557,11 @@ pub enum Action {
     Seek(u16),
     /// Chuột vào hoặc rời thanh tua.
     SeekNear(bool),
+    TreePage(Option<String>),
+    TreeAsk(Option<String>),
+    TreeCancel,
+    TreeConfirm,
+    TreeCreate(String),
     AgentClick(String),
     NoticeClick(u32),
     /// Bỏ một thông báo mà không mở app của nó.
@@ -571,7 +637,17 @@ pub enum Effect {
     KillPort(u16, u32),
     ContainerRun(String, bool),
     ClipCopy(u32),
+    /// Chép (hoặc chữ trơn khi `plain`) rồi trả tiêu điểm và gửi `Ctrl+V` vào cửa sổ trước đó.
+    ClipPaste { id: u32, plain: bool },
+    /// Bật hoặc tắt ghim cho một mục chữ.
+    ClipPin(u32),
     ClipDrop(u32),
+    /// Khôi phục mục vừa xoá trong vòng 5 giây.
+    ClipUndo,
+    /// Hết hạn hoàn tác: thả hẳn mục đã xoá khỏi RAM.
+    ClipCommitDrop,
+    /// Đọc nội dung đầy đủ của một mục để xem trước, trả lời bằng [`Event::ClipBody`].
+    ClipRead(u32),
     ClipClear,
     /// Đặt hình nền cho một màn hình.
     WallSet(MonitorId, String),
@@ -591,6 +667,7 @@ pub enum Effect {
     ShelfClear,
     ShelfRefresh,
     Layout(crate::layout::Ask),
+    Chat(Option<crate::ask::Request>),
     Snap(snap::Ask),
     /// Mở thư mục chứa file và chọn sẵn file đó.
     RevealFile(String),
@@ -612,6 +689,8 @@ pub enum Effect {
     CopyText(String),
     /// Chép như bình thường, ví dụ kết quả phép tính.
     Copy(String),
+    TreeCounts(Vec<String>),
+    Trees(u64, Option<String>, TreeJob),
     OpenAgent(String),
     /// Mở app gửi thông báo rồi bỏ thông báo đó khỏi Windows.
     OpenNotice(u32),

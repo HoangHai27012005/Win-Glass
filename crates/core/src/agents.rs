@@ -116,3 +116,21 @@ fn capitalize(s: &str) -> String {
         None => String::new(),
     }
 }
+
+pub fn token_label(used: u64, limit: Option<u64>) -> String {
+    fn number(n: u64) -> String {
+        let digits = n.to_string();
+        let mut s = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                s.push('.')
+            }
+            s.push(c);
+        }
+        s
+    }
+    match limit {
+        Some(n) => format!("{} trên {} token", number(used), number(n)),
+        None => format!("{} token", number(used)),
+    }
+}
