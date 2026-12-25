@@ -21,12 +21,12 @@ use pilune_core::msg::Action;
 use pilune_ui::Ink;
 use pilune_ui::node::{Key, Kind, Len, Motion, Node, icon, pic, row, text};
 
-pub use bar::{ARROW, Cluster, DOCK_H, bar, cluster, dock_pointer, lyric_room, movable, notch_bar, tray_key};
+pub use bar::{ARROW, Cluster, DOCK_H, apps_limit, bar, cluster, dock_pointer, lyric_room, movable, notch_bar, tray_key};
 pub use cards::{card, menu, quotas};
 pub use control::control;
 pub use panel::{PANEL_RAD, PANEL_W, panel};
 pub use pill::{LYRIC_W, NOTCH_RADIUS, SHOULDER_SZ, pill, pill_body, shoulders};
-pub use start::{START_W, start};
+pub use start::{START_SEARCH_W, START_W, start, start_width};
 pub use switch::switch;
 
 /// Thông tin cần thiết để dựng cây giao diện cho một màn hình.
@@ -41,6 +41,8 @@ pub struct Cx<'a> {
     pub pointer: Option<f32>,
     /// Pill hiện lời bài hát được rộng tới đây mà không đẩy mất cụm nào, xem [`lyric_room`].
     pub lyric_room: f32,
+    /// Số ô app tối đa trên thanh cho bề rộng hiện tại; `None` thì tự tính từ bề rộng màn hình.
+    pub apps_cap: Option<usize>,
 }
 
 static FALLBACK_THEME: Theme = Theme {
@@ -55,7 +57,7 @@ static FALLBACK_THEME: Theme = Theme {
 
 impl<'a> Cx<'a> {
     pub fn new(app: &'a App, monitor: MonitorId, ink: &'a Ink) -> Self {
-        Self { app, monitor, ink, wave: [1.0; 4], pointer: None, lyric_room: LYRIC_W }
+        Self { app, monitor, ink, wave: [1.0; 4], pointer: None, lyric_room: LYRIC_W, apps_cap: None }
     }
 
     /// Dáng Notch dính vào mép trên, nên chỉ có khi thanh nằm ở trên.

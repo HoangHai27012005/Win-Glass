@@ -22,7 +22,7 @@ use windows::{
         Radios::{Radio as Switch, RadioAccessStatus, RadioKind, RadioState},
     },
     Foundation::{IPropertyValue, TypedEventHandler},
-    Networking::{Connectivity::{NetworkInformation as Network, NetworkStatusChangedEventHandler}, HostNameType},
+    Networking::Connectivity::{NetworkInformation as Network, NetworkStatusChangedEventHandler},
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_ContainerId,
         Foundation::HANDLE,
@@ -112,7 +112,16 @@ impl Radio {
         send_job(&self.emit, &self.tx, &self.memory, Job::Page(page), true);
     }
     pub fn set(&self, set: Set) {
-        if !matches!(set, Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_) | Set::WifiJoin(_) | Set::WifiLeave | Set::BtConnect(..)) {
+        if !matches!(set, Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_) | Set::WifiJoin(..) | Set::WifiLeave | Set::BtConnect(..)) {
+            return;
+        }
+        if let Set::WifiJoin(name, key) = set {
+            // Nối mất vài giây, trang đang mở vẫn phải đọc tiếp nên không chạy trên luồng của trang.
+            let emit = self.emit.clone();
+            worker::aside(move || {
+                let how = super::wifi::join(&name, key.as_ref());
+                emit(Event::WifiTried(name, how));
+            });
             return;
         }
         if matches!(set, Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_)) {
@@ -208,6 +217,7 @@ impl Session {
     }
     fn refresh(&mut self) {
         if self.w.page.is_none() { return; }
+        self.w.wifi_sample.kept = None;
         let state = states(&radios());
         self.memory.lock().unwrap().airplane.observe(state);
         self.publish(state);
@@ -269,11 +279,6 @@ impl Session {
     }
     fn run(&mut self, set: Set) {
         match set {
-            Set::WifiJoin(name) => {
-                self.memory.lock().unwrap().last_wifi = None;
-                if !Wlan::open().is_some_and(|w| w.join(&name)) { open_settings(Sys::SettingsWifi); }
-                return self.refresh();
-            }
             Set::WifiLeave => {
                 self.memory.lock().unwrap().last_wifi = None;
                 if let Some(w) = Wlan::open() { w.leave(); }
@@ -440,7 +445,7 @@ fn emit_if_changed<T: PartialEq + Clone>(last: &mut Option<T>, value: T, emit: i
     true
 }
 
-struct Wlan(HANDLE);
+pub(super) struct Wlan(pub HANDLE);
 impl Drop for Wlan {
     fn drop(&mut self) {
         // SAFETY: Handle do WlanOpenHandle cấp, chỉ đóng một lần.
@@ -448,12 +453,12 @@ impl Drop for Wlan {
     }
 }
 impl Wlan {
-    fn open() -> Option<Self> {
+    pub fn open() -> Option<Self> {
         let mut handle = HANDLE::default();
         // SAFETY: Hai biến đầu ra còn sống trong lời gọi.
         (unsafe { WlanOpenHandle(2, None, &mut 0, &mut handle) } == 0).then(|| Self(handle))
     }
-    fn adapter(&self) -> Option<WLAN_INTERFACE_INFO> {
+    pub fn adapter(&self) -> Option<WLAN_INTERFACE_INFO> {
         let mut data = ptr::null_mut();
         // SAFETY: API cấp mảng mềm chứa đúng dwNumberOfItems mục. Sao chép trước khi giải phóng.
         unsafe {
@@ -464,7 +469,7 @@ impl Wlan {
             result
         }
     }
-    fn networks(&self, id: &GUID) -> Vec<WLAN_AVAILABLE_NETWORK_V2> {
+    pub fn networks(&self, id: &GUID) -> Vec<WLAN_AVAILABLE_NETWORK_V2> {
         let mut data = ptr::null_mut();
         // SAFETY: WLAN cấp bộ nhớ cho toàn bộ mảng Network, sao chép xong mới trả lại.
         unsafe {
@@ -474,7 +479,7 @@ impl Wlan {
             rows
         }
     }
-    fn current(&self, id: &GUID) -> Option<WLAN_CONNECTION_ATTRIBUTES> {
+    pub fn current(&self, id: &GUID) -> Option<WLAN_CONNECTION_ATTRIBUTES> {
         let mut data = ptr::null_mut();
         let mut len = 0;
         // SAFETY: Opcode xác định kiểu kết quả, kiểm tra kích thước trước khi sao chép.
@@ -487,21 +492,6 @@ impl Wlan {
             value
         }
     }
-    fn join(&self, name: &str) -> bool {
-        let Some(a) = self.adapter() else { return false };
-        for n in self.networks(&a.InterfaceGuid) {
-            if ssid(&n.dot11Ssid).as_deref() != Some(name) || !known(&n) { continue; }
-            let params = WLAN_CONNECTION_PARAMETERS {
-                wlanConnectionMode: wlan_connection_mode_profile,
-                strProfile: PCWSTR(n.strProfileName.as_ptr()),
-                dot11BssType: n.dot11BssType,
-                ..Default::default()
-            };
-            // SAFETY: Tên hồ sơ có NUL nằm trong n, sống tới khi WlanConnect trả về.
-            return unsafe { WlanConnect(self.0, &a.InterfaceGuid, &params, None) } == 0;
-        }
-        false
-    }
     fn leave(&self) {
         if let Some(a) = self.adapter().filter(|a| a.isState == wlan_interface_state_connected) {
             // SAFETY: GUID lấy từ phiên WLAN còn mở.
@@ -509,10 +499,10 @@ impl Wlan {
         }
     }
 }
-fn known(n: &WLAN_AVAILABLE_NETWORK_V2) -> bool {
+pub(super) fn known(n: &WLAN_AVAILABLE_NETWORK_V2) -> bool {
     n.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0 && n.strProfileName[0] != 0 && n.strProfileName.contains(&0)
 }
-fn ssid(s: &DOT11_SSID) -> Option<String> {
+pub(super) fn ssid(s: &DOT11_SSID) -> Option<String> {
     let bytes = s.ucSSID.get(..s.uSSIDLength as usize)?;
     (!bytes.is_empty()).then(|| String::from_utf8_lossy(bytes).into_owned())
 }
@@ -544,6 +534,7 @@ fn should_scan(wifi_on: Option<bool>, ready: bool, next_scan: Option<Instant>, n
 struct Sample {
     last: Option<(GUID, Instant, u64, u64)>,
     next_scan: Option<Instant>,
+    kept: Option<super::wifi::Kept>,
 }
 fn read_wifi(wifi_on: Option<bool>, sample: Option<&mut Sample>) -> Option<Wifi> {
     if wifi_on != Some(true) {
@@ -554,19 +545,14 @@ fn read_wifi(wifi_on: Option<bool>, sample: Option<&mut Sample>) -> Option<Wifi>
         let a = client.adapter()?;
         let id = a.InterfaceGuid;
         let connected = a.isState == wlan_interface_state_connected;
-        let current = connection(connected, client.current(&id));
+        let link = client.current(&id);
+        let current = connection(connected, link);
         let Some(sample) = sample else { return current };
         let mut wifi = current.unwrap_or_default();
         let now = Instant::now();
         if connected {
-            wifi.ip = Network::GetHostNames().ok().into_iter().flatten().find_map(|host| {
-                if host.Type().ok()? != HostNameType::Ipv4
-                    || host.IPInformation().ok()?.NetworkAdapter().ok()?.NetworkAdapterId().ok()? != id
-                {
-                    return None;
-                }
-                Some(host.CanonicalName().ok()?.to_string_lossy())
-            });
+            let (ip, about) = super::wifi::about(&client, &id, link.as_ref(), &mut sample.kept);
+            (wifi.ip, wifi.about) = (ip, Some(about));
             let mut row = MIB_IF_ROW2::default();
             // SAFETY: LUID lấy từ đúng GUID, row có đủ chỗ cho kết quả.
             if unsafe { ConvertInterfaceGuidToLuid(&id, &mut row.InterfaceLuid).is_ok() && GetIfEntry2(&mut row).is_ok() }
@@ -577,7 +563,7 @@ fn read_wifi(wifi_on: Option<bool>, sample: Option<&mut Sample>) -> Option<Wifi>
                 (wifi.down, wifi.up) = (rate(down, row.InOctets, seconds), rate(up, row.OutOctets, seconds));
             }
         } else {
-            sample.last = None;
+            (sample.last, sample.kept) = (None, None);
         }
         if should_scan(wifi_on, a.isState != wlan_interface_state_not_ready, sample.next_scan, now) {
             // SAFETY: Yêu cầu quét không có bộ lọc, trên phiên WLAN còn mở khi sóng Wi-Fi đang bật.
@@ -594,6 +580,7 @@ fn read_wifi(wifi_on: Option<bool>, sample: Option<&mut Sample>) -> Option<Wifi>
                     bars: wifi_bars(n.wlanSignalQuality),
                     known: known(n),
                     locked: n.bSecurityEnabled.as_bool(),
+                    account: super::wifi::lock(n).is_none(),
                 })
             }).collect(),
         );
@@ -1066,7 +1053,7 @@ mod tests {
     }
     #[test]
     fn networks_are_merged_by_name_and_sorted() {
-        let net = |n: u8, bars, known| WifiNet { name: n.to_string(), bars, known, locked: true };
+        let net = |n: u8, bars, known| WifiNet { name: n.to_string(), bars, known, locked: true, account: false };
         let list = merge(vec![net(1, 1, true), net(2, 3, false), net(1, 4, false)]);
         assert!(list == [net(1, 4, true), net(2, 3, false)]);
     }

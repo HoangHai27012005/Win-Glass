@@ -1,7 +1,7 @@
 //! Dự án: các repo dùng gần nhất, trạng thái git, và mở bằng công cụ.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{self, Read};
@@ -34,6 +34,7 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateEventW, INFINITE,
     OpenThread, ResumeThread, SetEvent, THREAD_SUSPEND_RESUME, WaitForMultipleObjects,
@@ -58,6 +59,11 @@ const MAX_UNTRACKED_BYTES: u64 = 1024 * 1024;
 const WATCH_DEBOUNCE_MS: u32 = 1_000;
 /// 30 giây theo nhịp 2 giây chung.
 const PROJECT_POLL_TICKS: u32 = 15;
+/// Đếm lại commit mỗi 5 phút, và khi dự án đang làm vừa đổi, cách nhau ít nhất 20 giây.
+const COMMIT_POLL_TICKS: u32 = 150;
+const COMMIT_GAP: Duration = Duration::from_secs(20);
+/// Bằng số ngày của lưới 27 tuần trong thẻ GitHub.
+const COMMIT_DAYS: usize = 27 * 7;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadReason {
@@ -80,6 +86,16 @@ struct State {
     last_project: Option<Option<Project>>,
     poll: Option<PollHandle>,
     watcher: Option<GitWatcher>,
+    commits: Commits,
+}
+
+/// Đếm commit của người dùng cho cụm GitHub. Tắt thì không chạy `git log`.
+#[derive(Default)]
+struct Commits {
+    poll: Option<PollHandle>,
+    running: bool,
+    last: Option<Instant>,
+    sent: Option<Vec<u32>>,
 }
 
 pub struct Repos {
@@ -89,11 +105,11 @@ pub struct Repos {
 
 impl Drop for Repos {
     fn drop(&mut self) {
-        let (poll, watcher) = {
+        let (poll, commits, watcher) = {
             let mut st = self.state.lock().unwrap();
-            (st.poll.take(), st.watcher.take())
+            (st.poll.take(), st.commits.poll.take(), st.watcher.take())
         };
-        drop(poll);
+        drop((poll, commits));
         drop(watcher);
     }
 }
@@ -117,10 +133,22 @@ impl Repos {
                 last_project: None,
                 poll: None,
                 watcher: None,
+                commits: Commits::default(),
             })),
         };
         this.refresh();
         this
+    }
+
+    /// Có cần đếm commit mỗi ngày không: chỉ khi GitHub đang bật.
+    pub fn count_commits(&self, on: bool) {
+        let old = self.state.lock().unwrap().commits.poll.take();
+        drop(old);
+        if on {
+            let weak = Arc::downgrade(&self.state);
+            let poll = self.worker.every(COMMIT_POLL_TICKS, move || trigger_commits(&weak));
+            self.state.lock().unwrap().commits.poll = Some(poll);
+        }
     }
 
     /// Nơi nào đang hiện dự án: `project` thì giữ `Event::Project` luôn mới, `changes` thì kèm danh sách file.
@@ -181,6 +209,7 @@ impl Repos {
                 (st.emit.clone(), st.look_project || st.look_changes)
             };
             emit(Event::Repos(repos));
+            trigger_commits(&weak);
             if has_repos && open {
                 // Đang có thẻ mở: để luồng đọc của thẻ làm, không ghi đè danh sách file nó vừa đọc.
                 trigger_project_read(&weak, ReadReason::Look);
@@ -326,7 +355,86 @@ fn apply_project_result(weak: &Weak<Mutex<State>>, mut project: Option<Project>,
     }
     if let Some((emit, project)) = emit_event {
         emit(Event::Project(project));
+        trigger_commits(weak);
     }
+}
+
+fn trigger_commits(weak: &Weak<Mutex<State>>) {
+    let Some(arc) = weak.upgrade() else { return };
+    let repos: Vec<PathBuf> = {
+        let mut st = arc.lock().unwrap();
+        let c = &st.commits;
+        if c.poll.is_none() || c.running || st.repos.is_empty() || c.last.is_some_and(|t| t.elapsed() < COMMIT_GAP) {
+            return;
+        }
+        st.commits.running = true;
+        st.repos.iter().map(|r| PathBuf::from(&r.path)).collect()
+    };
+    let weak = Arc::downgrade(&arc);
+    let spawned = thread::Builder::new().name("dem-commit".into()).spawn(move || {
+        let cancel = || weak.strong_count() == 0;
+        let days = find_in_path("git", &["exe"]).map(|git| commit_days(&git, &repos, &cancel));
+        let Some(arc) = weak.upgrade() else { return };
+        let mut st = arc.lock().unwrap();
+        st.commits.running = false;
+        st.commits.last = Some(Instant::now());
+        if let Some(days) = days.filter(|d| st.commits.sent.as_ref() != Some(d)) {
+            st.commits.sent = Some(days.clone());
+            let emit = st.emit.clone();
+            drop(st);
+            emit(Event::Commits(days));
+        }
+    });
+    if spawned.is_err() {
+        arc.lock().unwrap().commits.running = false;
+    }
+}
+
+/// Commit của người dùng theo ngày trên máy này, ở mọi nhánh, không tính commit gộp. Phần tử cuối là hôm nay.
+fn commit_days(git: &Path, repos: &[PathBuf], cancel: &dyn Fn() -> bool) -> Vec<u32> {
+    // SAFETY: hàm chỉ trả giờ hiện tại, không nhận con trỏ.
+    let t = unsafe { GetLocalTime() };
+    let number = |y, m, d| pilune_core::widget::time::day_number(y, m, d);
+    let today = number(i32::from(t.wYear), t.wMonth as u8, t.wDay as u8);
+    let mut days = vec![0u32; COMMIT_DAYS];
+    // Các worktree của một kho dùng chung lịch sử: mỗi kho chỉ đếm một lần, mỗi commit cũng vậy.
+    let (mut stores, mut seen) = (HashSet::new(), HashSet::new());
+    for repo in repos {
+        if cancel() {
+            break;
+        }
+        let Some(dir) = git_dir_of(repo) else { continue };
+        let store = match dir.parent() {
+            Some(p) if p.file_name().is_some_and(|n| n == "worktrees") => p.parent().unwrap_or(p).to_path_buf(),
+            _ => dir,
+        };
+        if !stores.insert(store.to_string_lossy().replace('/', "\\").to_lowercase()) {
+            continue;
+        }
+        let read = |args: &[&str]| run_hidden_output(git, args, Some(repo), &[], PROJECT_TIMEOUT, Some(cancel));
+        let Some(mail) = read(&["config", "user.email"]).filter(|o| o.code == Some(0)) else { continue };
+        let mail = String::from_utf8_lossy(&mail.stdout).trim().to_string();
+        if mail.is_empty() {
+            continue;
+        }
+        let (since, author) = (format!("--since={COMMIT_DAYS} days ago"), format!("--author=<{mail}>"));
+        let Some(log) = read(&[
+            "log", "--branches", "--remotes", "--no-merges", "--fixed-strings", &since, &author,
+            "--date=format-local:%Y %m %d", "--format=%H %ad",
+        ]) else {
+            continue;
+        };
+        for line in String::from_utf8_lossy(&log.stdout).lines() {
+            let mut p = line.split(' ');
+            let (Some(id), Some(y), Some(m), Some(d)) = (p.next(), p.next(), p.next(), p.next()) else { continue };
+            let (Ok(y), Ok(m), Ok(d)) = (y.parse(), m.parse(), d.parse()) else { continue };
+            let back = today - number(y, m, d);
+            if (0..COMMIT_DAYS as i64).contains(&back) && seen.insert(id.to_string()) {
+                days[COMMIT_DAYS - 1 - back as usize] += 1;
+            }
+        }
+    }
+    days
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2041,6 +2149,29 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         assert!(matches!(ev, Event::Project(Some(p)) if p.changes.len() == 1 && p.changes[0].path == "hello.rs"));
         repos.look(false, false);
         drop(repos);
+        clear_readonly(&tmp.0);
+    }
+
+    #[test]
+    fn commits_are_counted_once_per_store_for_this_user_only() {
+        let Some(git) = find_in_path("git", &["exe"]) else { return };
+        let tmp = TempDir::new("dem-commit");
+        let (repo, tree) = (tmp.0.join("kho"), tmp.0.join("cay"));
+        init_real_repo(&git, &repo);
+        let commit = |dir: &Path, who: &str, when: &str| {
+            let date = format!("--date={when}");
+            git_ok(&git, dir, &["commit", "--allow-empty", "-m", "x", &date, &format!("--author=A <{who}>")]);
+        };
+        commit(&repo, "test@example.com", "now");
+        commit(&repo, "nguoi-khac@example.com", "now");
+        commit(&repo, "test@example.com", "2 days ago");
+        // Nhánh khác, chưa gộp, trong một worktree của cùng kho.
+        git_ok(&git, &repo, &["worktree", "add", "-b", "khac", tree.to_str().unwrap()]);
+        commit(&tree, "test@example.com", "now");
+
+        let days = commit_days(&git, &[repo.clone(), tree, tmp.0.join("khong-co")], &|| false);
+        assert_eq!(days.len(), COMMIT_DAYS);
+        assert_eq!(days[COMMIT_DAYS - 3..], [1, 0, 2]);
         clear_readonly(&tmp.0);
     }
 

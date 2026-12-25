@@ -10,7 +10,7 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use pilune_core::color::{Color, WHITE};
-use pilune_core::msg::{Nav, Sorted};
+use pilune_core::msg::{Nav, Sorted, TrayNav};
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::System::DispatcherQueueController;
 use windows::UI::Color as UiColor;
@@ -67,8 +67,8 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V,
+    VIRTUAL_KEY, VK_APPS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
@@ -81,7 +81,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
     HTTRANSPARENT, WM_ERASEBKGND, WM_IME_COMPOSITION, WM_NCHITTEST, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -1668,13 +1668,17 @@ fn escape_down() -> bool {
     unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) < 0 }
 }
 
-/// Món mà chuột đang ở gần nhất theo chiều ngang. `None` khi đó chính là chỗ của món đang kéo.
-fn sort_near<A>(st: &WinState<A>, id: u64, x: f32, y: f32) -> Option<Sorted> {
+/// Món mà chuột đang ở gần nhất theo chiều ngang trong cùng nhóm. `None` khi đó chính là chỗ của món đang kéo.
+fn sort_near<A>(st: &WinState<A>, id: u64, group: u64, x: f32, y: f32, bounded_x: bool) -> Option<Sorted> {
     let away = st.active_press.as_ref()?.sort.as_ref()?.last == Some(Sorted::Away);
-    let marks = st.frames.iter().flat_map(|f| &f.hit.targets).filter_map(|t| Some((t.sort.as_ref()?.id, t.rect)));
+    let marks = st
+        .frames
+        .iter()
+        .flat_map(|f| &f.hit.targets)
+        .filter_map(|t| t.sort.as_ref().filter(|s| s.group == group).map(|s| (s.id, t.rect)));
     let off = |r: RectF| (r.x - x).max(x - r.x - r.w).max(0.0);
     let (near, r) = marks.filter(|m| !away || m.0 != id).min_by(|a, b| off(a.1).total_cmp(&off(b.1)))?;
-    if (r.y - y).max(y - r.y - r.h) > SORT_AWAY {
+    if (r.y - y).max(y - r.y - r.h) > SORT_AWAY || (bounded_x && off(r) > SORT_AWAY) {
         return Some(Sorted::Away);
     }
     (near != id).then_some(Sorted::Near(near, x > r.x + r.w * 0.5))
@@ -1685,14 +1689,20 @@ fn lifted_rect(r: RectF) -> RectF {
     RectF { x: r.x - 32.0, y: r.y - 24.0, w: r.w + 64.0, h: r.h + 64.0 }
 }
 
-/// Nút có [`crate::node::Sort`] mang mã `id`.
-fn find_sort<'a, A>(n: &'a Node<A>, l: &'a Laid, id: u64, inherited: Color) -> Option<(&'a Node<A>, &'a Laid, Color)> {
+/// Nút có [`crate::node::Sort`] mang mã `id` trong nhóm `group`.
+fn find_sort<'a, A>(
+    n: &'a Node<A>,
+    l: &'a Laid,
+    id: u64,
+    group: u64,
+    inherited: Color,
+) -> Option<(&'a Node<A>, &'a Laid, Color)> {
     let color = n.color.unwrap_or(inherited);
-    if n.sort.as_ref().is_some_and(|s| s.id == id) {
+    if n.sort.as_ref().is_some_and(|s| s.id == id && s.group == group) {
         return Some((n, l, color));
     }
     let (Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids)) = &n.kind else { return None };
-    kids.iter().zip(&l.kids).find_map(|(n, l)| find_sort(n, l, id, color))
+    kids.iter().zip(&l.kids).find_map(|(n, l)| find_sort(n, l, id, group, color))
 }
 
 fn find_node_by_rect<'a, A>(
@@ -2303,6 +2313,9 @@ struct TargetRef {
 struct ActivePress<A> {
     target: TargetRef,
     layer_key: Option<Key>,
+    /// Vùng nút và hành động lúc bắt đầu nhấn: hàng đổi chỗ giữa lúc nhấn và lúc thả vẫn mở đúng nút đã nhấn.
+    down_rect: RectF,
+    click: Option<A>,
     frame_press: bool,
     press_scale: f32,
     drag: bool,
@@ -2313,6 +2326,7 @@ struct ActivePress<A> {
 /// Một món [`crate::node::Sort`] đang bị nhấn hoặc đang được kéo.
 struct SortPress<A> {
     id: u64,
+    group: u64,
     make: fn(u64, Sorted) -> A,
     down: (f32, f32),
     /// Các khung đi theo chuột và chỗ của chúng lúc bắt đầu kéo. Trống là dùng bóng.
@@ -3350,6 +3364,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 if let Some(style) = t.input_style {
                     inp.style = style;
                 }
+                inp.secret = t.input_secret;
                 if let Some(live) = &t.input_live {
                     inp.give(&live.value, live.turn);
                 }
@@ -4004,7 +4019,14 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 let sort = st.frames.iter().find(|f| f.id == fid).filter(|_| !own).and_then(|f| {
                     let movable = |t: &hit::Target<A>| t.sort.as_ref().is_some_and(|s| s.make.is_some());
                     let s = hit::holding(&f.hit, lx, ly, movable)?.sort.as_ref()?;
-                    Some(SortPress { id: s.id, make: s.make?, down: (lx, ly), held: vec![], last: None })
+                    Some(SortPress {
+                        id: s.id,
+                        group: s.group,
+                        make: s.make?,
+                        down: (lx, ly),
+                        held: vec![],
+                        last: None,
+                    })
                 });
 
                 let drag = target.drag.is_some();
@@ -4015,6 +4037,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 st.active_press = Some(ActivePress {
                     target: tr,
                     layer_key: target.key,
+                    down_rect: target.rect,
+                    click: target.gesture(Gesture::Click).cloned(),
                     frame_press,
                     press_scale: target.press,
                     drag,
@@ -4047,7 +4071,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let comp = self.ui.compositor();
         let press = st.active_press.as_mut()?;
         let sort = press.sort.as_mut()?;
-        let (id, make, down) = (sort.id, sort.make, sort.down);
+        let (id, group, make, down) = (sort.id, sort.group, sort.make, sort.down);
         let mut out = vec![];
         if sort.last.is_none() {
             if (lx - down.0).hypot(ly - down.1) < CARRY_THRESHOLD_PX {
@@ -4061,12 +4085,13 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 ho.hide(comp, true);
             }
             st.hovered_target = None;
+            st.following = None;
             let mut held = vec![];
             for f in &mut st.frames {
                 if let Some(lk) = layer.filter(|lk| f.id == pressed && f.view.has_layer(*lk)) {
                     f.view.set_press(comp, lk, 1.0, reduced);
                 }
-                if f.frame.content.sort.as_ref().is_some_and(|s| s.id == id) {
+                if f.frame.content.sort.as_ref().is_some_and(|s| s.id == id && s.group == group) {
                     held.push((f.id, f.frame.rect));
                     f.set_frame_press(comp, LIFT, reduced);
                     if let Ok(kids) = self.host_root.Children() {
@@ -4077,8 +4102,11 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
             if held.is_empty() {
                 let f = st.frames.iter().find(|f| f.id == pressed)?;
-                let at = hit::holding(&f.hit, down.0, down.1, |t| t.sort.as_ref().is_some_and(|s| s.id == id))?.rect;
-                let (node, laid, color) = find_sort(&f.frame.content, &f.laid, id, INK)?;
+                let at = hit::holding(&f.hit, down.0, down.1, |t| {
+                    t.sort.as_ref().is_some_and(|s| s.id == id && s.group == group)
+                })?
+                .rect;
+                let (node, laid, color) = find_sort(&f.frame.content, &f.laid, id, group, INK)?;
                 let grab = (down.0 - at.x, down.1 - at.y);
                 st.ghost = GhostOverlay::show(&self.ui, &self.host_root, node, laid, color, grab, (lx, ly), scale).ok();
             }
@@ -4102,7 +4130,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 f.hold_at(at.x, at.y, scale);
             }
         }
-        let near = sort_near(st, id, lx, ly);
+        let bounded_x = held.is_empty() && group != 0;
+        let near = sort_near(st, id, group, lx, ly, bounded_x);
         let sort = st.active_press.as_mut()?.sort.as_mut()?;
         sort.held = held;
         if let Some(step) = near.filter(|n| sort.last != Some(*n)) {
@@ -4173,11 +4202,17 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         None => elsewhere = Some((carry_id, cx + st.hwnd_rect.left, cy + st.hwnd_rect.top)),
                     }
                 } else if !p.drag
-                    && let Some(t) = self.get_target(&st, p.target)
-                    && hit::rect_contains(hit::expanded_rect(t.rect), lx, ly)
-                    && let Some(a) = t.gesture(Gesture::Click)
+                    && let Some(click) = p.click
+                    && let Some(frame) = st.frames.iter().find(|f| f.id == p.target.frame_id)
                 {
-                    out.push(Input::Do(a.clone()));
+                    let on_down = hit::rect_contains(hit::expanded_rect(p.down_rect), lx, ly);
+                    let on_now = p
+                        .layer_key
+                        .and_then(|k| frame.hit.targets.iter().find(|t| t.key == Some(k)))
+                        .is_some_and(|t| hit::rect_contains(hit::expanded_rect(t.rect), lx, ly));
+                    if on_down || on_now {
+                        out.push(Input::Do(click));
+                    }
                 }
             }
         }
@@ -4269,10 +4304,20 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     fn handle_key_down(&self, vk: u16) -> Vec<Input<A>> {
+        // SAFETY: Chỉ đọc trạng thái phím của luồng này.
+        let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+        self.handle_key_down_inner(vk, shift)
+    }
+
+    fn handle_key_down_inner(&self, vk: u16, shift: bool) -> Vec<Input<A>> {
         let mut out = Vec::new();
         let mut st = self.state.borrow_mut();
 
         if vk == VK_ESCAPE.0 {
+            if let Some(cancel) = self.sort_end(&mut st, Sorted::Cancel) {
+                out.push(cancel);
+                return out;
+            }
             if let Some(inp) = st.input_state.as_mut()
                 && !inp.comp.is_empty()
             {
@@ -4296,10 +4341,29 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 v if v == VK_DOWN.0 => Some(Nav::Down),
                 v if v == VK_LEFT.0 && empty => Some(Nav::Left),
                 v if v == VK_RIGHT.0 && empty => Some(Nav::Right),
-                v if v == VK_RETURN.0 => Some(Nav::Enter { ctrl, shift: held(VK_SHIFT) }),
+                v if v == VK_RETURN.0 => Some(Nav::Enter { ctrl, shift }),
                 _ => None,
             };
             if let Some(a) = nav.and_then(live.nav) {
+                out.push(Input::Do(a));
+                return out;
+            }
+        }
+
+        // Khung không có ô gõ tự nhận điều hướng (như bảng khay mở bằng Win+B).
+        if st.input_state.is_none()
+            && let Some(on_nav) = st.frames.last().and_then(|f| f.frame.content.on_nav)
+        {
+            let nav = match vk {
+                v if v == VK_UP.0 => Some(TrayNav::Up),
+                v if v == VK_DOWN.0 => Some(TrayNav::Down),
+                v if v == VK_LEFT.0 => Some(TrayNav::Left),
+                v if v == VK_RIGHT.0 => Some(TrayNav::Right),
+                v if v == VK_RETURN.0 => Some(TrayNav::Enter),
+                v if v == VK_APPS.0 || (v == VK_F10.0 && shift) => Some(TrayNav::Menu),
+                _ => None,
+            };
+            if let Some(a) = nav.and_then(on_nav) {
                 out.push(Input::Do(a));
                 return out;
             }
@@ -4712,6 +4776,19 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 let inputs = self.handle_key_down(vk);
                 self.emit(inputs);
                 Some(LRESULT(0))
+            }
+            WM_SYSKEYDOWN => {
+                let vk = (wparam.0 & 0xffff) as u16;
+                // SAFETY: Chỉ đọc trạng thái phím của luồng hiện tại; chỉ chặn Shift+F10, còn Alt+F4 giữ nguyên.
+                let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+                if vk == VK_F10.0 && shift {
+                    let inputs = self.handle_key_down_inner(vk, true);
+                    if !inputs.is_empty() {
+                        self.emit(inputs);
+                        return Some(LRESULT(0));
+                    }
+                }
+                None
             }
             WM_CHAR => {
                 let unit = (wparam.0 & 0xffff) as u16;
@@ -5645,6 +5722,99 @@ mod tests {
     }
 
     #[test]
+    fn fast_click_opens_pressed_app_even_if_row_shifts_before_release() {
+        let ui = Ui::new().unwrap();
+        let win: Win<Row> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let app_row = |ids: &[u64], widths: &[f32]| {
+            let cells: Vec<_> = ids
+                .iter()
+                .zip(widths)
+                .map(|(&id, &w)| {
+                    Node::new(Kind::Space)
+                        .size(w, 34.0)
+                        .key(Key::at("app", id), Motion::Slide)
+                        .button("app", Row::Click(id))
+                })
+                .collect();
+            let total: f32 = widths.iter().sum();
+            vec![at_origin(row(cells), total, 34.0)]
+        };
+
+        // 1. Nhấn trên app 2 (x = 31..62), rồi một app mới (99) mở vào trước đẩy app 2 sang 62..93.
+        win.set(app_row(&[1, 2, 3], &[31.0, 31.0, 31.0]));
+        win.inner.handle_lbutton_down(45, 17);
+        win.set(app_row(&[99, 1, 2, 3], &[31.0, 31.0, 31.0, 31.0]));
+        assert_eq!(win.inner.handle_lbutton_up(45, 17), [Input::Do(Row::Click(2))]);
+
+        // 2. Nhấn trên app 2, rồi phóng to làm các ô dịch chỗ trước khi thả.
+        win.set(app_row(&[1, 2, 3], &[31.0, 31.0, 31.0]));
+        win.inner.handle_lbutton_down(45, 17);
+        win.set(app_row(&[1, 2, 3], &[42.0, 48.0, 42.0]));
+        assert_eq!(win.inner.handle_lbutton_up(45, 17), [Input::Do(Row::Click(2))]);
+
+        // 3. Kéo chuột ra xa hẳn nút thường rồi thả thì vẫn huỷ bấm.
+        win.set(app_row(&[1, 2, 3], &[31.0, 31.0, 31.0]));
+        win.inner.handle_lbutton_down(15, 17);
+        assert_eq!(win.inner.handle_lbutton_up(85, 17), []);
+    }
+
+    #[test]
+    fn sort_groups_isolate_app_icons_from_clusters() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Ev {
+            Click(u64),
+            ClusterSort(u64, Sorted),
+            AppSort(u64, Sorted),
+        }
+        let ui = Ui::new().unwrap();
+        let win: Win<Ev> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+
+        let logo = Node::new(Kind::Space).size(31.0, 34.0).button("start", Ev::Click(0));
+        let app_node = |id: u64| {
+            Node::new(Kind::Space)
+                .size(31.0, 34.0)
+                .bg(OK)
+                .key(Key::at("app", id), Motion::Slide)
+                .button("app", Ev::Click(id))
+                .sort_in(1, id, Some(Ev::AppSort))
+        };
+        // Cụm app ở x = 0..105 (lề 6 + logo 31 + app1 31 + app2 31 + lề 6), cụm khác ở x = 120..180.
+        let apps_cluster = row([logo, app_node(1), app_node(2)])
+            .pad(6.0, 0.0, 6.0, 0.0)
+            .size(105.0, 34.0)
+            .sort(100, Some(Ev::ClusterSort));
+        let other_cluster = Node::new(Kind::Space)
+            .size(60.0, 34.0)
+            .sort(200, Some(Ev::ClusterSort));
+        win.set(vec![
+            Frame { id: Key::of("apps"), rect: RectF { x: 0.0, y: 0.0, w: 105.0, h: 34.0 }, ..at_origin(apps_cluster, 105.0, 34.0) },
+            Frame { id: Key::of("other"), rect: RectF { x: 120.0, y: 0.0, w: 60.0, h: 34.0 }, ..at_origin(other_cluster, 60.0, 34.0) },
+        ]);
+
+        // Kéo từ logo Windows (x=20) kéo cả cụm trong nhóm 0, nhường chỗ với cụm 200.
+        win.inner.handle_lbutton_down(20, 17);
+        assert_eq!(
+            win.inner.handle_mouse_move(140, 17),
+            [Input::Do(Ev::ClusterSort(100, Sorted::Start)), Input::Do(Ev::ClusterSort(100, Sorted::Near(200, false)))]
+        );
+        assert_eq!(win.inner.handle_lbutton_up(140, 17), [Input::Do(Ev::ClusterSort(100, Sorted::Drop))]);
+
+        // Kéo từ icon app 1 (x=50) chỉ kéo trong nhóm 1: tới app 2 (x=88) báo Near(2, true), không đụng cụm 200.
+        win.inner.handle_lbutton_down(50, 17);
+        assert_eq!(
+            win.inner.handle_mouse_move(88, 17),
+            [Input::Do(Ev::AppSort(1, Sorted::Start)), Input::Do(Ev::AppSort(1, Sorted::Near(2, true)))]
+        );
+        // Kéo xa ngang ra khỏi hàng app (x = 180, cách mép app 2 > 64 px) báo Away.
+        assert_eq!(win.inner.handle_mouse_move(180, 17), [Input::Do(Ev::AppSort(1, Sorted::Away))]);
+        // Bấm chuột phải huỷ kéo.
+        assert_eq!(win.inner.handle_button_action(180, 17, Gesture::Right), [Input::Do(Ev::AppSort(1, Sorted::Cancel))]);
+        assert_eq!(win.inner.handle_lbutton_up(180, 17), []);
+    }
+
+    #[test]
     fn vietnamese_input_typing_and_enter_submit() {
         let ui = Ui::new().unwrap();
         let win: Win<String> = Win::new(&ui, true, |_| {}).unwrap();
@@ -5883,6 +6053,25 @@ mod tests {
         let (win, _) = search_win(&ui, |_| None);
         win.inner.handle_char('a' as u16);
         assert_eq!(win.inner.handle_key_down(VK_RETURN.0), [Input::Do(Say::Enter("a".into()))]);
+    }
+
+    #[test]
+    fn frame_on_nav_handles_arrows_enter_apps_and_shift_f10() {
+        let ui = Ui::new().unwrap();
+        let win: Win<TrayNav> = Win::new(&ui, true, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let root = col([text("Khay", 14.0, 500)]).size(200.0, 100.0).on_nav(Some);
+        win.set(vec![at_origin(root, 200.0, 100.0)]);
+
+        assert_eq!(win.inner.handle_key_down_inner(VK_RIGHT.0, false), [Input::Do(TrayNav::Right)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_LEFT.0, false), [Input::Do(TrayNav::Left)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_UP.0, false), [Input::Do(TrayNav::Up)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_DOWN.0, false), [Input::Do(TrayNav::Down)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_RETURN.0, false), [Input::Do(TrayNav::Enter)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_APPS.0, false), [Input::Do(TrayNav::Menu)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_F10.0, true), [Input::Do(TrayNav::Menu)]);
+        assert_eq!(win.inner.handle_key_down_inner(VK_F10.0, false), []);
+        assert_eq!(win.inner.handle_key_down_inner(VK_ESCAPE.0, false), [Input::Escape]);
     }
 
     #[test]

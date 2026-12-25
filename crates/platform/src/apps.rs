@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex, Once};
 use pilune_core::data::{AppEntry, AppWindow, MonitorId, Pic, Rect, WindowId};
 use pilune_core::msg::{Emit, Event};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, HWND, LPARAM, LRESULT, MAX_PATH, RECT, WIN32_ERROR, WPARAM,
+    CloseHandle, E_ACCESSDENIED, ERROR_ACCESS_DENIED, ERROR_SUCCESS, FILETIME, HANDLE, HWND,
+    LPARAM, LRESULT, MAX_PATH, RECT, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -34,8 +35,11 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
+use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessTimes, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -57,7 +61,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetLastActivePopup,
     GetShellWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, GW_OWNER, HSHELL_HIGHBIT, HSHELL_LANGUAGE, HSHELL_REDRAW, HSHELL_WINDOWACTIVATED,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, KillTimer, OBJID_WINDOW, PostMessageW,
+    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, KillTimer, OBJID_WINDOW, PostMessageW,
     RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SW_MINIMIZE, SW_RESTORE,
     SW_SHOWNORMAL, SetForegroundWindow, SetTimer, ShowWindow, ShowWindowAsync, SwitchToThisWindow,
     WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_TIMER, WNDCLASSEXW, WS_CAPTION,
@@ -82,6 +86,21 @@ const HSHELL_FLASH: usize = (HSHELL_REDRAW | HSHELL_HIGHBIT) as usize;
 const HSHELL_RUDEAPPACTIVATED: usize = (HSHELL_WINDOWACTIVATED | HSHELL_HIGHBIT) as usize;
 const APPS_HOST_CLASS: PCWSTR = w!("Pilune.Apps.Host");
 const APPS_FOLDER_GUID_PREFIX: &str = "::{4234d49b-0245-4df3-b780-389394415653}\\";
+
+/// Các trình gọi app (launcher) chỉ bật hộp tìm ngắn hạn, không có cửa sổ làm việc thật,
+/// nên không bao giờ đưa lên hàng ứng dụng trên thanh.
+const IGNORED_LAUNCHERS: &[&str] = &[
+    "raycast.exe",
+    "powertoys.powerlauncher.exe",
+    "microsoft.cmdpal.ui.exe",
+    "flow.launcher.exe",
+    "wox.exe",
+    "keypirinha-x64.exe",
+    "keypirinha-x86.exe",
+    "ueli.exe",
+    "launchy.exe",
+    "listary.exe",
+];
 
 static REGISTER_HOST_CLASS: Once = Once::new();
 
@@ -637,6 +656,9 @@ impl Inner {
             .or(child_aumid)
             .or(proc_aumid)
             .or_else(|| exe.clone())?;
+        if exe.as_deref().is_some_and(is_ignored_launcher) || is_ignored_launcher(&id) {
+            return None;
+        }
         let ident = WindowIdentity { id, exe };
         self.hwnd_cache.insert(wid, (pid, ident.clone()));
         Some((effective_pid, ident))
@@ -926,12 +948,224 @@ pub fn minimize(w: WindowId) {
     }
 }
 
-pub fn close(w: WindowId) {
+/// Gửi `WM_CLOSE` tới cửa sổ. Nếu bị từ chối quyền (app đang chạy bằng quyền quản trị) thì trả về PID
+/// để tầng gọi nhờ `pilune-clean` đóng thay.
+pub fn close(w: WindowId) -> Option<u32> {
     let hwnd = HWND(w as *mut c_void);
     // SAFETY: Gửi WM_CLOSE bất đồng bộ để cửa sổ tự đóng sạch (giữ hộp thoại hỏi lưu nếu có).
     unsafe {
-        if !hwnd.0.is_null() && IsWindow(Some(hwnd)).as_bool() {
-            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        if hwnd.0.is_null() || !IsWindow(Some(hwnd)).as_bool() {
+            return None;
+        }
+        if let Err(e) = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))
+            && (e.code() == ERROR_ACCESS_DENIED.to_hresult() || e.code() == E_ACCESSDENIED)
+        {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid > 4 && pid != std::process::id() {
+                return Some(pid);
+            }
+        }
+    }
+    None
+}
+
+fn is_ignored_launcher(path_or_name: &str) -> bool {
+    let name = path_or_name.rsplit(['\\', '/']).next().unwrap_or(path_or_name);
+    IGNORED_LAUNCHERS
+        .iter()
+        .any(|x| name.eq_ignore_ascii_case(x))
+}
+
+fn windows_directory() -> String {
+    let mut buf = [0u16; 32768];
+    // SAFETY: GetWindowsDirectoryW đọc thư mục cài Windows trực tiếp từ hệ điều hành.
+    let n = unsafe { GetWindowsDirectoryW(Some(&mut buf)) } as usize;
+    if n == 0 || n >= buf.len() {
+        return r"C:\Windows".into();
+    }
+    String::from_utf16_lossy(&buf[..n])
+}
+
+fn is_protected_exe_path(exe: &str, windows_dir: &str) -> bool {
+    let norm = |s: &str| {
+        let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+        s.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+    };
+    let path = norm(exe);
+    if path.is_empty() {
+        return true;
+    }
+    let name = path.rsplit('\\').next().unwrap_or(&path);
+    if matches!(name, "explorer.exe" | "pilune.exe" | "pilune-clean.exe") {
+        return true;
+    }
+    let win = norm(windows_dir);
+    if win.is_empty() {
+        return true;
+    }
+    path == win
+        || path
+            .strip_prefix(&win)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+fn effective_window_pid(hwnd: HWND) -> Option<u32> {
+    let mut pid = 0u32;
+    // SAFETY: Đọc PID của HWND đang sống và truy cửa sổ con UWP nếu nằm trong ApplicationFrameWindow.
+    unsafe {
+        if hwnd.0.is_null() || !IsWindow(Some(hwnd)).as_bool() {
+            return None;
+        }
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return None;
+    }
+    if is_class(hwnd, "ApplicationFrameWindow")
+        && let Some((_, child_pid)) = find_uwp_child(hwnd, pid)
+    {
+        return Some(child_pid);
+    }
+    Some(pid)
+}
+
+fn handle_start_time(h: HANDLE) -> Option<u64> {
+    let (mut c, mut e, mut k, mut u) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: Handle còn sống có quyền PROCESS_QUERY_LIMITED_INFORMATION.
+    unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).ok()? };
+    Some((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
+}
+
+fn query_exe_and_start(pid: u32) -> Option<(String, u64)> {
+    // SAFETY: Mở tiến trình chỉ để đọc đường dẫn ảnh và giờ khởi động, đóng handle trước khi trả về.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        let exe = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            .ok()
+            .map(|_| String::from_utf16_lossy(&buf[..len as usize]));
+        let start = handle_start_time(h);
+        let _ = CloseHandle(h);
+        Some((exe?, start?))
+    }
+}
+
+/// Kiểm tra cửa sổ nào đang treo (`IsHungAppWindow`) và app có được phép hiện mục "Buộc tắt" hay không.
+pub fn inspect_menu(windows: &[WindowId]) -> (Vec<WindowId>, bool) {
+    let win_dir = windows_directory();
+    let self_pid = std::process::id();
+    let mut hung = Vec::new();
+    let mut any_pid = false;
+    let mut any_protected = false;
+
+    for &wid in windows {
+        let hwnd = HWND(wid as *mut c_void);
+        if hwnd.0.is_null() {
+            continue;
+        }
+        // SAFETY: Kiểm tra cửa sổ tồn tại và trạng thái treo, không chặn ngay cả khi app đích đang đứng hình.
+        let (alive, is_hung) = unsafe {
+            let alive = IsWindow(Some(hwnd)).as_bool();
+            let is_hung = alive && IsHungAppWindow(hwnd).as_bool();
+            (alive, is_hung)
+        };
+        if !alive {
+            continue;
+        }
+        if is_hung {
+            hung.push(wid);
+        }
+        if let Some(pid) = effective_window_pid(hwnd) {
+            any_pid = true;
+            if pid <= 4
+                || pid == self_pid
+                || query_exe_and_start(pid)
+                    .is_none_or(|(exe, _)| is_protected_exe_path(&exe, &win_dir))
+            {
+                any_protected = true;
+            }
+        }
+    }
+    (hung, any_pid && !any_protected)
+}
+
+fn terminate_pid_if_matches(pid: u32, expected_start: u64) -> io::Result<bool> {
+    if pid <= 4 || pid == std::process::id() || expected_start == 0 {
+        return Ok(false);
+    }
+    // SAFETY: Mở tiến trình, kiểm tra lại giờ khởi động ngay trước TerminateProcess rồi đóng handle.
+    unsafe {
+        let h = match OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        ) {
+            Ok(h) => h,
+            Err(e) => return Err(io::Error::from_raw_os_error(e.code().0)),
+        };
+        let killed = if handle_start_time(h) == Some(expected_start) {
+            let ok = TerminateProcess(h, 1).is_ok();
+            if ok {
+                WaitForSingleObject(h, 1_500);
+            }
+            ok
+        } else {
+            false
+        };
+        let _ = CloseHandle(h);
+        Ok(killed)
+    }
+}
+
+/// Buộc tắt các tiến trình đang giữ `windows`, kiểm tra lại PID, giờ khởi động và danh sách bảo vệ
+/// (`explorer.exe`, thư mục Windows) ngay trước khi tắt. Bị từ chối quyền thì nhờ `pilune-clean`.
+pub fn force_kill(windows: &[WindowId]) {
+    let win_dir = windows_directory();
+    let self_pid = std::process::id();
+    let mut targets: Vec<(u32, u64)> = Vec::new();
+    for &wid in windows {
+        let hwnd = HWND(wid as *mut c_void);
+        let Some(pid) = effective_window_pid(hwnd) else {
+            continue;
+        };
+        if pid <= 4 || pid == self_pid || targets.iter().any(|(p, _)| *p == pid) {
+            continue;
+        }
+        let Some((exe, start)) = query_exe_and_start(pid) else {
+            continue;
+        };
+        if is_protected_exe_path(&exe, &win_dir) {
+            continue;
+        }
+        targets.push((pid, start));
+    }
+
+    for (pid, start) in targets {
+        // Kiểm tra lại trước lúc tắt rằng tiến trình vẫn thuộc vùng cho phép và vẫn giữ một trong các cửa sổ.
+        let still_owns = windows
+            .iter()
+            .any(|&wid| effective_window_pid(HWND(wid as *mut c_void)) == Some(pid));
+        if !still_owns
+            || query_exe_and_start(pid)
+                .is_none_or(|(exe, s)| s != start || is_protected_exe_path(&exe, &win_dir))
+        {
+            continue;
+        }
+        match terminate_pid_if_matches(pid, start) {
+            Ok(_) => {}
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32)
+                || e.raw_os_error() == Some(E_ACCESSDENIED.0) =>
+            {
+                let _ = crate::clean::force_kill(pid, start);
+            }
+            Err(_) => {}
         }
     }
 }
@@ -2763,5 +2997,74 @@ mod tests {
         assert!(!unsafe { IsWindow(Some(main_win.0)).as_bool() }, "cửa sổ thử phải đã đóng");
 
         drop(apps);
+    }
+
+    #[test]
+    fn ignored_launchers_and_protected_kill_paths() {
+        for launcher in [
+            "raycast.exe",
+            r"C:\Program Files\Raycast\Raycast.exe",
+            r"C:\Program Files\PowerToys\PowerToys.PowerLauncher.exe",
+            r"C:\Program Files\PowerToys\Microsoft.CmdPal.UI.exe",
+            r"D:\Tools\Flow.Launcher.exe",
+        ] {
+            assert!(is_ignored_launcher(launcher), "phải bỏ qua {launcher}");
+        }
+        assert!(!is_ignored_launcher(r"C:\Program Files\VSCode\Code.exe"));
+        assert!(!is_ignored_launcher(r"C:\Windows\explorer.exe"));
+
+        for bad in [
+            r"C:\Windows\explorer.exe",
+            r"C:\Windows\System32\notepad.exe",
+            r"c:\windows\syswow64\cmd.exe",
+            r"D:\fake\explorer.exe",
+            r"C:\Program Files\Pilune\pilune.exe",
+            r"C:\Program Files\Pilune\pilune-clean.exe",
+        ] {
+            assert!(is_protected_exe_path(bad, r"C:\Windows"), "phải bảo vệ {bad}");
+        }
+        assert!(!is_protected_exe_path(r"C:\WindowsOld\app.exe", r"C:\Windows"));
+        assert!(!is_protected_exe_path(r"C:\Program Files\VSCode\Code.exe", r"C:\Windows"));
+    }
+
+    #[test]
+    fn terminate_pid_if_matches_verifies_start_time_before_killing_own_child() {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{CREATE_NO_WINDOW, GetProcessTimes};
+
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", "ping", "-n", "20", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .expect("tạo tiến trình thử");
+        let pid = child.id();
+        // SAFETY: Mở tiến trình con vừa tự tạo để lấy giờ khởi động.
+        let start = unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).unwrap();
+            let (mut c, mut e, mut k, mut u) = (
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+            );
+            GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).unwrap();
+            let _ = CloseHandle(h);
+            (u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime)
+        };
+
+        // Sai giờ khởi động -> không được tắt.
+        assert!(!terminate_pid_if_matches(pid, start.saturating_add(1)).unwrap());
+        assert!(child.try_wait().unwrap().is_none());
+
+        // Đúng giờ khởi động -> tắt gọn tiến trình thử.
+        let killed = terminate_pid_if_matches(pid, start).unwrap();
+        if !killed {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        assert!(killed, "phải tắt được tiến trình khi khớp PID và giờ khởi động");
     }
 }

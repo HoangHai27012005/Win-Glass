@@ -2356,7 +2356,7 @@ fn render_blocks(blocks: &[BlockSpec], root: &Value, now: Now, interpolate: bool
                     Some(StringOrList::One(s)) => vec![s.clone()],
                     None => vec![],
                 };
-                out.push(Block::Chart(Chart { points, bars: b.cot, labels }));
+                out.push(Block::Chart(Chart { points, bars: b.cot, labels, picked: None, actions: None }));
             }
             "o_nhiet" => {
                 let days: Vec<u32> = b

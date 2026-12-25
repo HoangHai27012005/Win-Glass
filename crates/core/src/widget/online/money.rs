@@ -213,7 +213,7 @@ pub fn face(app: &App) -> Face {
             short_date(series[series.len() / 2].0),
             short_date(series.last().unwrap().0),
         ];
-        card.push(Block::Chart(Chart { points, bars: false, labels }));
+        card.push(Block::Chart(Chart { points, bars: false, labels, picked: None, actions: None }));
         let tail = if rep.stale { format!("mất mạng, {date_tag}") } else { format!("ngày {date_tag}") };
         footer = format!("30 ngày: {} – {} {to} · {tail}", fmt_amount(min), fmt_amount(max));
     }

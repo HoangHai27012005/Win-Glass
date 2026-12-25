@@ -1,6 +1,7 @@
 //! PR, CI và số đóng góp trên GitHub, qua lệnh `gh` người dùng đã đăng nhập.
 
 use std::cmp::Reverse;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 use pilune_core::data::{Ci, GitHub, GitHubState, Pull, Unix};
 use pilune_core::msg::{Emit, Event};
 use serde_json::Value;
+use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
 use crate::repos::{find_in_path, run_hidden_output};
 use crate::tokens::{now_unix, parse_iso_unix};
@@ -88,6 +90,24 @@ impl GitHubSource {
         if open && let Some(state) = &self.state {
             maybe_fetch(&Arc::downgrade(state), true);
         }
+    }
+}
+
+/// Mở cửa sổ dòng lệnh chạy `gh auth login`: người dùng đăng nhập trên trình duyệt, xong thì đọc lại ngay.
+impl GitHubSource {
+    pub fn login(&self) {
+        let Some(state) = &self.state else { return };
+        let (exe, weak) = (state.lock().unwrap().exe.clone(), Arc::downgrade(state));
+        let _ = thread::Builder::new().name("github-dang-nhap".into()).spawn(move || {
+            let done = std::process::Command::new(exe)
+                .args(["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"])
+                .creation_flags(CREATE_NEW_CONSOLE.0)
+                .status();
+            if done.is_ok_and(|s| s.success()) && let Some(state) = weak.upgrade() {
+                state.lock().unwrap().last_attempt = None;
+                maybe_fetch(&weak, true);
+            }
+        });
     }
 }
 

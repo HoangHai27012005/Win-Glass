@@ -597,8 +597,8 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     // 3. ARROW và tray_key, icon khay nhỏ hơn 17 px giữ cỡ gốc ở giữa ô.
     let small_pic = Pic(Arc::new(Bitmap { w: 12, h: 12, px: vec![255; 12 * 12 * 4] }));
     app.tray_pinned = vec![
-        TrayIcon { id: 7, key: "small".into(), tip: "Nhỏ".into(), icon: Some(small_pic) },
-        TrayIcon { id: 8, key: "empty".into(), tip: "Trống".into(), icon: None },
+        TrayIcon { id: 7, key: "small".into(), app: "Nhỏ".into(), tip: "Nhỏ".into(), icon: Some(small_pic), can_kill: true },
+        TrayIcon { id: 8, key: "empty".into(), app: "Trống".into(), tip: "Trống".into(), icon: None, can_kill: true },
     ];
     let st = view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status);
     let l_st = layout(&ink, &st, 1920.0, 40.0);
@@ -713,4 +713,171 @@ fn typing_mode_shows_as_vi_or_en() {
         switches |= n.on.iter().any(|(_, a)| *a == Action::NextKeyboard);
     });
     assert!(switches);
+}
+
+#[test]
+fn app_slots_adapt_to_bar_width_across_1366_1920_2560_and_5_15_40_apps() {
+    let ink = Ink::new().unwrap();
+    let icon_pic = sample_pic(&ink, "i-app-edge");
+    let make_app = |count: usize, with_github: bool| {
+        let mut app = if with_github {
+            sample::coding(&|name| sample_pic(&ink, name))
+        } else {
+            sample_app(&ink)
+        };
+        app.waiting = false;
+        app.config.ung_dung.ghim = Some(vec!["pin-0".into(), "pin-1".into(), "pin-2".into()]);
+        app.apps = (0..count)
+            .map(|i| {
+                let id = if i < 3 { format!("pin-{i}") } else { format!("open-{i}") };
+                AppEntry {
+                    id,
+                    name: format!("App {i}"),
+                    icon: Some(icon_pic.clone()),
+                    windows: vec![AppWindow {
+                        id: i as isize + 1,
+                        title: format!("Cửa sổ {i}"),
+                        monitor: 0,
+                        minimized: false,
+                        active: i == 0,
+                        attention: i == count - 1,
+                        used: 0,
+                    }],
+                }
+            })
+            .collect();
+        app
+    };
+
+    let inspect = |screen_w: f32, count: usize, with_github: bool, clock_pill: bool| {
+        let mut app = make_app(count, with_github);
+        if clock_pill {
+            app.pill = Pill::Date;
+        }
+        app.monitors[0].rect.w = screen_w as i32;
+        let cx = Cx::new(&app, 0, &ink);
+        let pill_w = layout(&ink, &view::pill(&cx), 440.0, 100.0).rect.w;
+        let places = view::bar(&cx, screen_w, pill_w);
+        let (frames, _) = pilune::frames::bar(&cx, screen_w);
+        let dock = frames.iter().find(|f| f.id == Key::of("dock")).expect("phải có cụm app");
+        let mut shown = 0usize;
+        let mut has_more = false;
+        let mut more_amber = false;
+        walk_nodes(&dock.content, &mut |n| {
+            for (_, a) in &n.on {
+                if matches!(a, Action::AppClick(_)) {
+                    shown += 1;
+                }
+                if matches!(a, Action::Toggle(Place::Card(Card::Windows(s))) if s.is_empty()) {
+                    has_more = true;
+                }
+            }
+            if n.key == Some(Key::of("app-more-attn")) {
+                more_amber = true;
+            }
+        });
+        let has_github = places.iter().any(|p| p.0 == Cluster::GitHub);
+        (shown, has_more, more_amber, has_github)
+    };
+
+    // 2560: đủ rộng để hiện hết 15 app không cần nút "…" (bỏ MAX_VISIBLE_APPS = 12), 40 app hiện > 12 ô.
+    let (s2560_5, m2560_5, _, gh2560_5) = inspect(2560.0, 5, true, false);
+    assert_eq!((s2560_5, m2560_5, gh2560_5), (5, false, true));
+    let (s2560_15, m2560_15, _, gh2560_15) = inspect(2560.0, 15, true, false);
+    assert_eq!((s2560_15, m2560_15, gh2560_15), (15, false, true));
+    let (s2560_40, m2560_40, amber2560_40, gh2560_40) = inspect(2560.0, 40, true, false);
+    assert!(s2560_40 > 12 && s2560_40 < 40 && m2560_40 && amber2560_40 && gh2560_40);
+
+    // 1920: 5 app hiện hết cùng GitHub; 15 app cắt vào "…" (có hổ phách); 40 app với pill ngày
+    // khi cụm GitHub đầy không đủ chỗ cạnh 12 ô thì ẩn GitHub để mở rộng hàng app, còn khi cụm ngoài
+    // vừa chỗ cạnh 12 ô thì cắt app chưa ghim ngoài 12 ô vào "…" trước để giữ cụm ngoài.
+    let (s1920_5, m1920_5, _, gh1920_5) = inspect(1920.0, 5, true, false);
+    assert_eq!((s1920_5, m1920_5, gh1920_5), (5, false, true));
+    let (s1920_15, m1920_15, amber1920_15, gh1920_15) = inspect(1920.0, 15, true, false);
+    assert!(s1920_15 >= 12 && m1920_15 && amber1920_15, "1920/15: {:?}", (s1920_15, m1920_15, amber1920_15, gh1920_15));
+    let (s1920_40, m1920_40, amber1920_40, gh1920_40) = inspect(1920.0, 40, true, true);
+    assert!(
+        s1920_40 > 12 && s1920_40 < 40 && m1920_40 && amber1920_40 && !gh1920_40,
+        "1920/40/full-gh: {:?}",
+        (s1920_40, m1920_40, amber1920_40, gh1920_40)
+    );
+    let mut app_narrow_gh = make_app(40, true);
+    app_narrow_gh.pill = Pill::Date;
+    let hub = app_narrow_gh.coding.github.as_mut().unwrap();
+    (hub.state, hub.days) = (pilune_core::data::GitHubState::LoggedOut, vec![]);
+    app_narrow_gh.monitors[0].rect.w = 1920;
+    let cx_narrow = Cx::new(&app_narrow_gh, 0, &ink);
+    let pill_w_narrow = layout(&ink, &view::pill(&cx_narrow), 440.0, 100.0).rect.w;
+    let places_narrow = view::bar(&cx_narrow, 1920.0, pill_w_narrow);
+    let cap_narrow = view::apps_limit(&cx_narrow, 1920.0, pill_w_narrow);
+    assert!(
+        cap_narrow >= 12 && cap_narrow < s1920_40 && places_narrow.iter().any(|p| p.0 == Cluster::GitHub),
+        "1920/40/narrow-gh phải giữ GitHub và cắt hàng app còn >= 12 ô: cap={cap_narrow}, full={s1920_40}"
+    );
+
+    // 1366: pill ngày đủ hiện cả 5 app; với 15 và 40 app thì ẩn GitHub trước rồi co hàng app vừa khít chỗ còn lại.
+    let (s1366_5_clk, m1366_5_clk, _, _) = inspect(1366.0, 5, true, true);
+    assert_eq!((s1366_5_clk, m1366_5_clk), (5, false));
+    let (s1366_5_mus, m1366_5_mus, amber1366_5_mus, gh1366_5_mus) = inspect(1366.0, 5, true, false);
+    assert!(s1366_5_mus > 0 && s1366_5_mus < 5 && m1366_5_mus && amber1366_5_mus && !gh1366_5_mus);
+    let (s1366_15, m1366_15, amber1366_15, gh1366_15) = inspect(1366.0, 15, true, false);
+    assert!(s1366_15 > 0 && s1366_15 < 12 && m1366_15 && amber1366_15 && !gh1366_15);
+    let (s1366_40, m1366_40, amber1366_40, gh1366_40) = inspect(1366.0, 40, true, false);
+    assert_eq!(s1366_40, s1366_15);
+    assert!(m1366_40 && amber1366_40 && !gh1366_40);
+}
+
+#[test]
+fn attention_uses_amber_tile_and_long_amber_bar_without_corner_dot() {
+    use pilune_core::color::WARN;
+    use pilune_ui::node::Fill;
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    app.apps[3].windows[0].attention = true;
+    let cx = Cx::new(&app, 0, &ink);
+    let node = view::cluster(&cx, Cluster::Apps);
+
+    let mut has_amber_tile = false;
+    let mut has_amber_bar = false;
+    let mut has_corner_dot = false;
+    walk_nodes(&node, &mut |n| {
+        if n.key == Some(Key::at("app-attn", "t3"))
+            && n.fill == Some(Fill::Color(WARN.alpha(0.24)))
+            && (n.radius - 8.0).abs() < 0.01
+        {
+            has_amber_tile = true;
+        }
+        if n.key == Some(Key::at("app-ind", "t3")) && n.fill == Some(Fill::Color(WARN)) {
+            has_amber_bar = true;
+        }
+        if n.fill == Some(Fill::Color(WARN)) && (n.radius - 4.0).abs() < 0.01 {
+            has_corner_dot = true;
+        }
+    });
+    assert!(has_amber_tile, "app cần chú ý phải có nền ô hổ phách mờ 0,24 bo 8");
+    assert!(has_amber_bar, "app cần chú ý phải có gạch dưới màu WARN");
+    assert!(!has_corner_dot, "phải bỏ chấm ở góc");
+}
+
+#[test]
+fn tray_arrow_points_at_the_panel_and_menus_have_no_blank_icons() {
+    use pilune_core::config::Edge;
+    use pilune_core::msg::Menu;
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    for (edge, want, other) in [(Edge::Tren, "f-chevron-down", "f-chevron-up"), (Edge::Duoi, "f-chevron-up", "f-chevron-down")] {
+        app.config.thanh.vi_tri = edge;
+        let bar = view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status);
+        assert!(has_icon(&bar, want) && !has_icon(&bar, other), "{edge:?}");
+    }
+    let count = |n: &Node<Action>, f: &dyn Fn(&Node<Action>) -> bool| {
+        let mut c = 0;
+        walk_nodes(n, &mut |x| c += usize::from(f(x)));
+        c
+    };
+    for menu in [Menu::Windows, Menu::StartApp("vscode".into())] {
+        let node = view::menu(&Cx::new(&app, 0, &ink), &menu);
+        let icons = count(&node, &|x| matches!(x.kind, Kind::Icon(..)));
+        assert_eq!(icons, count(&node, &|x| !x.on.is_empty()), "mục nào cũng phải có hình: {menu:?}");
+    }
 }

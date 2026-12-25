@@ -88,6 +88,7 @@ fn stops() -> Vec<Stop> {
         ControlPage::Bluetooth,
         ControlPage::Sound,
         ControlPage::Display,
+        ControlPage::Power,
         ControlPage::Awake,
     ];
     all.extend(control.map(|page| Place::Card(Card::Control(page))));

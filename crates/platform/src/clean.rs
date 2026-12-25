@@ -24,7 +24,7 @@ use windows::{
         },
         UI::{Shell::*, WindowsAndMessaging::*},
     },
-    core::{BOOL, BSTR, Interface, PCWSTR, PWSTR, Result, w},
+    core::{BOOL, BSTR, Error, Interface, PCWSTR, PWSTR, Result, w},
 };
 
 pub(crate) fn processes() -> Result<Vec<(u32, String)>> {
@@ -282,6 +282,32 @@ fn scheduled(args: &str) -> Result<()> {
     }
 }
 
+fn run_helper(args: &str, admin_task: bool) -> Result<()> {
+    if admin_task {
+        com(|| scheduled(args))
+    } else {
+        let path = helper().map_err(|_| Error::from(E_FAIL))?;
+        com(|| elevate(&path, args))
+    }
+}
+
+/// Nhờ `pilune-clean` gửi `WM_CLOSE` tới cửa sổ chạy bằng quyền quản trị.
+pub fn close_window(hwnd: isize, pid: u32, admin_task: bool) -> Result<()> {
+    if hwnd == 0 || pid <= 4 || pid == std::process::id() {
+        return Err(E_INVALIDARG.into());
+    }
+    let args = format!("--dong {} {}", hwnd as usize, pid);
+    run_helper(&args, admin_task)
+}
+
+/// Nhờ `pilune-clean` buộc tắt tiến trình chạy bằng quyền quản trị sau khi khớp PID và giờ khởi động. Luôn hỏi quyền.
+pub fn force_kill(pid: u32, start: u64) -> Result<()> {
+    if pid <= 4 || pid == std::process::id() || start == 0 {
+        return Err(E_INVALIDARG.into());
+    }
+    run_helper(&format!("--tat {pid} {start}"), false)
+}
+
 pub fn clean(zones: &[Zone], skip: &[String], admin_task: bool, emit: Emit) {
     static GENERATION: AtomicU64 = AtomicU64::new(0);
     let id = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
@@ -297,11 +323,7 @@ pub fn clean(zones: &[Zone], skip: &[String], admin_task: bool, emit: Emit) {
         .collect::<Vec<_>>()
         .join(",");
     if !args.is_empty() {
-        if admin_task {
-            let _ = com(|| scheduled(&args));
-        } else if let Ok(path) = helper() {
-            let _ = com(|| elevate(&path, &args));
-        }
+        let _ = run_helper(&args, admin_task);
     }
     let delta = move || before.zip(used()).map(|(a, b)| a - b).unwrap_or_default();
     let mut report = Cleaned {
@@ -451,7 +473,8 @@ pub fn enable_admin_task() -> io::Result<()> {
             settings.SetStopIfGoingOnBatteries(VARIANT_FALSE)?;
             let action: IExecAction = task.Actions()?.Create(TASK_ACTION_EXEC)?.cast()?;
             action.SetPath(&BSTR::from(exe.to_str().ok_or(E_INVALIDARG)?))?;
-            action.SetArguments(&BSTR::from("$(Arg0)"))?;
+            // `--tac-vu` để pilune-clean từ chối buộc tắt: tác vụ này không hỏi quyền, chương trình nào cũng gọi được.
+            action.SetArguments(&BSTR::from("--tac-vu $(Arg0)"))?;
             let v = VARIANT::default();
             folder.RegisterTaskDefinition(
                 &BSTR::from(TASK),
@@ -482,5 +505,11 @@ mod tests {
         assert!(!skip_process(4, "b.exe", &protected, &[]));
         assert!(!allow_auto(["MemReduct.exe"]));
         assert!(allow_auto(["other.exe"]));
+        assert!(close_window(0, 100, false).is_err());
+        assert!(close_window(10, 4, false).is_err());
+        assert!(close_window(10, std::process::id(), false).is_err());
+        assert!(force_kill(4, 100).is_err());
+        assert!(force_kill(std::process::id(), 100).is_err());
+        assert!(force_kill(100, 0).is_err());
     }
 }

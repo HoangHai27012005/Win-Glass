@@ -31,11 +31,21 @@ const TAP_MS: u64 = 500;
 /// Windows cho chỉnh thời gian chờ trước khi lặp tới 2 giây.
 const REPEAT_MS: u64 = 2_100;
 
-/// Những phím người dùng cho Pilune nhận. `Win`+số luôn nhận, vì Windows không xử lý khi taskbar bị ẩn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Những phím người dùng cho Pilune nhận. `numbers` là `Win`+số khi taskbar bị ẩn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Want {
     pub win: bool,
     pub tab: bool,
+    pub win_a: bool,
+    pub win_b: bool,
+    pub volume: bool,
+    pub numbers: bool,
+}
+
+impl Want {
+    pub fn any(self) -> bool {
+        self.win || self.tab || self.win_a || self.win_b || self.volume || self.numbers
+    }
 }
 
 /// Các phím phụ đang giữ lúc một phím tới, không tính chính phím đó.
@@ -131,6 +141,19 @@ fn digit(vk: VIRTUAL_KEY) -> Option<usize> {
     (0x31..=0x39).contains(&vk.0).then(|| usize::from(vk.0 - 0x31))
 }
 
+fn volume_key(vk: VIRTUAL_KEY) -> Option<Hot> {
+    match vk {
+        VK_VOLUME_UP => Some(Hot::VolumeUp),
+        VK_VOLUME_DOWN => Some(Hot::VolumeDown),
+        VK_VOLUME_MUTE => Some(Hot::VolumeMute),
+        _ => None,
+    }
+}
+
+fn is_volume_hot(hot: Hot) -> bool {
+    matches!(hot, Hot::VolumeUp | Hot::VolumeDown | Hot::VolumeMute)
+}
+
 impl Machine {
     fn new(want: Want) -> Self {
         Self {
@@ -144,7 +167,9 @@ impl Machine {
         }
     }
 
-    /// `full` cho biết app đang dùng có chiếm trọn màn hình không, `char` đổi phím thành chữ. Chỉ gọi khi cần.
+    /// `full` cho biết app đang dùng có chiếm trọn màn hình không, `audio` cho biết máy có nơi phát tiếng không,
+    /// `char` đổi phím thành chữ. Chỉ gọi khi cần.
+    #[allow(clippy::too_many_arguments)]
     fn on(
         &mut self,
         vk: VIRTUAL_KEY,
@@ -152,6 +177,7 @@ impl Machine {
         ms: u64,
         mods: Mods,
         full: impl FnOnce() -> bool,
+        audio: impl FnOnce() -> bool,
         char: impl FnOnce() -> Option<char>,
     ) -> Out {
         let repeat = down && self.last.0 == vk && ms.saturating_sub(self.last.1) <= REPEAT_MS;
@@ -182,12 +208,13 @@ impl Machine {
             if down {
                 self.spoil();
             }
-            if is_modifier(vk) { PASS } else { self.plain(vk, down, repeat, mods, full, char) }
+            if is_modifier(vk) { PASS } else { self.plain(vk, down, repeat, mods, full, audio, char) }
         };
         Out { commit: lost, ..out }
     }
 
     /// Phím thường.
+    #[allow(clippy::too_many_arguments)]
     fn plain(
         &mut self,
         vk: VIRTUAL_KEY,
@@ -195,6 +222,7 @@ impl Machine {
         repeat: bool,
         mods: Mods,
         full: impl FnOnce() -> bool,
+        audio: impl FnOnce() -> bool,
         char: impl FnOnce() -> Option<char>,
     ) -> Out {
         if !down {
@@ -205,26 +233,58 @@ impl Machine {
             if self.passed.has(vk) {
                 return PASS;
             }
-            // Giữ Tab hay mũi tên thì vẫn đi tiếp, miễn là bảng còn mở. Phím khác chỉ tính một lần: giữ Del không được
-            // đóng cả loạt cửa sổ.
+            // Giữ Tab hay mũi tên thì vẫn đi tiếp, miễn là bảng còn mở. Giữ phím tăng/giảm âm lượng thì lặp lại.
+            // Phím khác chỉ tính một lần: giữ Del hay tắt tiếng không được lặp liên tục.
             let walks = matches!(vk, VK_TAB | VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN | VK_BACK);
-            if self.eaten.has(vk) && !(self.choosing && walks) {
-                return BLOCK;
+            let vol_repeat = !self.choosing && matches!(vk, VK_VOLUME_UP | VK_VOLUME_DOWN);
+            if self.eaten.has(vk) {
+                if vol_repeat {
+                    if !audio() {
+                        self.give_back(vk);
+                        return PASS;
+                    }
+                    return volume_key(vk).map_or(BLOCK, block);
+                }
+                if !(self.choosing && walks) {
+                    return BLOCK;
+                }
             }
         }
         // Lần nhấn mới. Còn dấu của lần trước nghĩa là tin nhả đã mất.
-        let out = if self.choosing { self.choose(vk, mods, char) } else { self.first(vk, mods, full) };
+        let out = if self.choosing { self.choose(vk, mods, char) } else { self.first(vk, mods, full, audio) };
         self.eaten.set(vk, out.block);
         self.passed.set(vk, !out.block);
         out
     }
 
     /// Lần nhấn mới khi chưa chọn cửa sổ.
-    fn first(&mut self, vk: VIRTUAL_KEY, mods: Mods, full: impl FnOnce() -> bool) -> Out {
-        if let Some(n) = digit(vk)
-            && mods == (Mods { win: true, ..Mods::default() })
+    fn first(
+        &mut self,
+        vk: VIRTUAL_KEY,
+        mods: Mods,
+        full: impl FnOnce() -> bool,
+        audio: impl FnOnce() -> bool,
+    ) -> Out {
+        if mods == (Mods { win: true, ..Mods::default() }) {
+            if self.want.numbers
+                && let Some(n) = digit(vk)
+            {
+                return Out { mask: Mask::Key, ..block(Hot::Number(n)) };
+            }
+            if vk == VK_A && self.want.win_a {
+                return if full() { PASS } else { Out { mask: Mask::Key, ..block(Hot::Control) } };
+            }
+            if vk == VK_B && self.want.win_b {
+                return if full() { PASS } else { Out { mask: Mask::Key, ..block(Hot::Tray) } };
+            }
+            return PASS;
+        }
+        if let Some(hot) = volume_key(vk)
+            && self.want.volume
+            && mods == Mods::default()
+            && audio()
         {
-            return Out { mask: Mask::Key, ..block(Hot::Number(n)) };
+            return block(hot);
         }
         if vk == VK_TAB && self.want.tab && mods.alt && !mods.ctrl && !mods.win && !*self.alt_full.get_or_insert_with(full) {
             self.choosing = true;
@@ -379,6 +439,39 @@ impl State {
         }
     }
 
+    /// Gửi phím qua kênh. Với phím âm lượng, hàng chờ đầy hoặc bên nhận đóng thì trả `false` để nhường lại cho Windows.
+    fn deliver(&mut self, vk: VIRTUAL_KEY, out: Out) -> bool {
+        if let Some(hot) = out.hot {
+            if is_volume_hot(hot) {
+                if !self.try_send_now(hot) {
+                    self.machine.give_back(vk);
+                    return false;
+                }
+            } else {
+                self.tell(hot);
+            }
+        }
+        out.block
+    }
+
+    fn try_send_now(&mut self, hot: Hot) -> bool {
+        if let Some(owed) = self.owed.take() {
+            self.push(owed);
+        }
+        if self.owed.is_some() || self.dead {
+            return false;
+        }
+        match self.tx.try_send(hot) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(_)) => false,
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.dead = true;
+                self.machine.choosing = false;
+                false
+            }
+        }
+    }
+
     /// Còn việc phải xem lại theo nhịp hay không.
     fn waiting(&self) -> bool {
         self.machine.choosing || self.owed.is_some()
@@ -409,7 +502,15 @@ fn handle(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
             shift: pressed(VK_SHIFT),
             ctrl: pressed(VK_CONTROL),
         };
-        let out = s.machine.on(vk, down, now(), mods, crate::apps::foreground_is_fullscreen, || letter(k));
+        let out = s.machine.on(
+            vk,
+            down,
+            now(),
+            mods,
+            crate::apps::foreground_is_fullscreen,
+            crate::status::has_audio_output,
+            || letter(k),
+        );
         // Báo ngay, vì phím mới có thể bị trả lại ở dưới.
         if out.commit {
             s.tell(Hot::Commit);
@@ -428,15 +529,13 @@ fn handle(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         with(|s| s.machine.give_back(vk));
         return false;
     }
-    if let Some(hot) = out.hot {
-        with(|s| s.tell(hot));
-    }
+    let block = with(|s| s.deliver(vk, out)).unwrap_or(false);
     watch_clicks(vk);
     if before != with(|s| s.waiting()) {
         // SAFETY: gửi vào hàng đợi của chính luồng này.
         let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_CHOOSING, WPARAM(0), LPARAM(0)) };
     }
-    out.block
+    block
 }
 
 fn watch_clicks(vk: VIRTUAL_KEY) {
@@ -536,7 +635,20 @@ impl Watchdog {
         }
         let missed = with(|s| self.previous != now && now.wrapping_sub(s.seen) as i32 > 0).unwrap_or_default();
         if missed {
-            let held = [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_TAB, VK_ESCAPE];
+            let held = [
+                VK_LWIN,
+                VK_RWIN,
+                VK_SHIFT,
+                VK_CONTROL,
+                VK_MENU,
+                VK_TAB,
+                VK_ESCAPE,
+                VK_A,
+                VK_B,
+                VK_VOLUME_UP,
+                VK_VOLUME_DOWN,
+                VK_VOLUME_MUTE,
+            ];
             if held.into_iter().any(pressed) || (0x31..=0x39).any(|v| pressed(VIRTUAL_KEY(v))) {
                 return;
             }
@@ -578,6 +690,9 @@ pub struct Keys {
 impl Keys {
     /// `on` chạy trên luồng riêng, không phải trong hook.
     pub fn start(want: Want, on: impl Fn(Hot) + Send + 'static) -> io::Result<Self> {
+        if !want.any() {
+            return Ok(Self { id: 0, hook: None, dispatch: None });
+        }
         // Kênh có sẵn chỗ, nên gửi từ hook không phải cấp phát.
         let (tx, rx) = mpsc::sync_channel(64);
         let dispatch = thread::Builder::new().spawn(move || rx.into_iter().for_each(on))?;
@@ -638,9 +753,11 @@ impl Keys {
 
 impl Drop for Keys {
     fn drop(&mut self) {
-        // SAFETY: chỉ gửi mã tin, không truyền con trỏ giữa các luồng.
-        unsafe {
-            let _ = PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0));
+        if self.id != 0 {
+            // SAFETY: chỉ gửi mã tin, không truyền con trỏ giữa các luồng.
+            unsafe {
+                let _ = PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
         }
         for handle in [self.hook.take(), self.dispatch.take()].into_iter().flatten() {
             if handle.thread().id() != thread::current().id() {
@@ -654,7 +771,7 @@ impl Drop for Keys {
 mod tests {
     use super::*;
 
-    const ALL: Want = Want { win: true, tab: true };
+    const ALL: Want = Want { win: true, tab: true, win_a: true, win_b: true, volume: true, numbers: true };
     const E: VIRTUAL_KEY = VIRTUAL_KEY(0x45);
     const ONE: VIRTUAL_KEY = VIRTUAL_KEY(0x31);
 
@@ -664,16 +781,18 @@ mod tests {
         mods: Mods,
         ms: u64,
         full: bool,
+        audio: bool,
     }
 
     impl Board {
         fn new(want: Want) -> Self {
-            Self { m: Machine::new(want), mods: Mods::default(), ms: 10_000, full: false }
+            Self { m: Machine::new(want), mods: Mods::default(), ms: 10_000, full: false, audio: true }
         }
         fn key(&mut self, vk: VIRTUAL_KEY, down: bool) -> Out {
             self.ms += 20;
             let full = self.full;
-            let out = self.m.on(vk, down, self.ms, self.mods, || full, || Some('e'));
+            let audio = self.audio;
+            let out = self.m.on(vk, down, self.ms, self.mods, || full, || audio, || Some('e'));
             match vk {
                 VK_LWIN | VK_RWIN => self.mods.win = down,
                 VK_LMENU => self.mods.alt = down,
@@ -754,7 +873,7 @@ mod tests {
     fn win_number_still_works_and_is_not_a_tap() {
         for n in 0..9 {
             let vk = VIRTUAL_KEY(0x31 + n);
-            let mut b = Board::new(Want { win: false, tab: false });
+            let mut b = Board::new(Want { numbers: true, ..Want::default() });
             b.down(VK_LWIN);
             let out = Out { mask: Mask::Key, ..block(Hot::Number(n.into())) };
             assert_eq!(b.down(vk), out);
@@ -983,11 +1102,20 @@ mod tests {
 
     #[test]
     fn turned_off_keys_pass() {
-        let mut b = Board::new(Want { win: false, tab: false });
+        let mut b = Board::new(Want::default());
         b.down(VK_LWIN);
         assert_eq!(b.up(VK_LWIN), PASS);
         b.down(VK_LMENU);
         assert_eq!(b.down(VK_TAB), PASS);
+        b.up(VK_TAB);
+        b.up(VK_LMENU);
+        b.down(VK_LWIN);
+        assert_eq!((b.down(VK_A), b.up(VK_A)), (PASS, PASS));
+        assert_eq!((b.down(VK_B), b.up(VK_B)), (PASS, PASS));
+        b.up(VK_LWIN);
+        for vk in [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE] {
+            assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS));
+        }
     }
 
     #[test]
@@ -999,5 +1127,104 @@ mod tests {
         assert_eq!(b.up(VK_TAB), PASS);
         assert_eq!(b.up(VK_LMENU), PASS);
         b.idle();
+    }
+
+    #[test]
+    fn win_a_and_win_b_eat_without_opening_start_and_respect_mods_and_fullscreen() {
+        for (vk, hot) in [(VK_A, Hot::Control), (VK_B, Hot::Tray)] {
+            let mut b = Board::new(ALL);
+            assert_eq!(b.down(VK_LWIN), PASS);
+            let want = Out { mask: Mask::Key, ..block(hot) };
+            assert_eq!(b.down(vk), want, "{vk:?}");
+            // Giữ phím không lặp bật tắt liên tục, và không lọt sang app.
+            assert_eq!(b.down(vk), BLOCK);
+            // Thả Win trước rồi mới thả A/B: không mở Start, không lọt tin nhả.
+            assert_eq!(b.up(VK_LWIN), PASS);
+            assert_eq!(b.down(vk), BLOCK);
+            assert_eq!(b.up(vk), BLOCK);
+            b.idle();
+            // Nhấn bình thường sau đó vẫn tới app.
+            assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS));
+
+            // Kèm Ctrl, Alt hoặc Shift -> trả cho Windows.
+            for m in [VK_LCONTROL, VK_LMENU, VK_LSHIFT] {
+                let mut b = Board::new(ALL);
+                b.down(VK_LWIN);
+                b.down(m);
+                assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS), "{vk:?}+{m:?}");
+                assert_eq!(b.up(m), PASS);
+                assert_eq!(b.up(VK_LWIN), PASS);
+                b.idle();
+            }
+
+            // App toàn màn hình -> trả cho Windows.
+            let mut b = Board::new(ALL);
+            b.full = true;
+            b.down(VK_LWIN);
+            assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS), "fullscreen {vk:?}");
+            assert_eq!(b.up(VK_LWIN), PASS);
+            b.idle();
+        }
+    }
+
+    #[test]
+    fn volume_keys_repeat_ignore_fullscreen_respect_mods_audio_and_full_channel() {
+        // Tăng / giảm: nhấn, giữ lặp, thả đều bị nuốt. Toàn màn hình vẫn nhận.
+        for (vk, hot) in [(VK_VOLUME_UP, Hot::VolumeUp), (VK_VOLUME_DOWN, Hot::VolumeDown)] {
+            let mut b = Board::new(ALL);
+            b.full = true;
+            assert_eq!(b.down(vk), block(hot));
+            assert_eq!(b.down(vk), block(hot), "giữ {vk:?} phải lặp");
+            assert_eq!(b.up(vk), BLOCK);
+            b.idle();
+        }
+        // Tắt tiếng: chỉ gửi một lần khi giữ, toàn màn hình vẫn nhận.
+        let mut b = Board::new(ALL);
+        b.full = true;
+        assert_eq!(b.down(VK_VOLUME_MUTE), block(Hot::VolumeMute));
+        assert_eq!(b.down(VK_VOLUME_MUTE), BLOCK);
+        assert_eq!(b.up(VK_VOLUME_MUTE), BLOCK);
+        b.idle();
+
+        // Kèm Ctrl/Alt/Shift/Win -> trả cho Windows.
+        for m in [VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN] {
+            for vk in [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE] {
+                let mut b = Board::new(ALL);
+                b.down(m);
+                assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS), "{vk:?}+{m:?}");
+                b.up(m);
+                b.idle();
+            }
+        }
+
+        // Không có nơi phát tiếng -> trả cho Windows.
+        let mut b = Board::new(ALL);
+        b.audio = false;
+        for vk in [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE] {
+            assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS), "no audio {vk:?}");
+        }
+        b.idle();
+
+        // Hàng chờ đầy -> trả phím âm lượng về Windows, kể cả tin nhả sau đó.
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut s = State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None };
+        let out1 = s.machine.on(VK_VOLUME_UP, true, 100, Mods::default(), || false, || true, || None);
+        assert!(s.deliver(VK_VOLUME_UP, out1));
+        let out2 = s.machine.on(VK_VOLUME_UP, true, 120, Mods::default(), || false, || true, || None);
+        assert!(!s.deliver(VK_VOLUME_UP, out2), "hàng chờ đầy phải trả phím về Windows");
+        let up = s.machine.on(VK_VOLUME_UP, false, 140, Mods::default(), || false, || true, || None);
+        assert_eq!(up, PASS, "tin nhả sau khi trả về Windows cũng phải đi qua");
+        assert_eq!(rx.try_recv(), Ok(Hot::VolumeUp));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn empty_want_skips_installing_hook() {
+        assert!(!Want::default().any());
+        assert!(Want { win_a: true, ..Want::default() }.any());
+        // Không cài hook thật khi Want rỗng.
+        let keys = Keys::start(Want::default(), |_| {}).unwrap();
+        assert_eq!(keys.id, 0);
+        assert!(keys.hook.is_none());
     }
 }

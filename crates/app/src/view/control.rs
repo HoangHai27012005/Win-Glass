@@ -2,12 +2,13 @@
 
 use pilune_core::color::{BLACK, Color, MUTED, TILE, WARN, WHITE};
 use pilune_core::control::Awake;
-use pilune_core::data::{BtDevice, DeviceKind, Display, Layout, Net, PowerMode, WifiNet};
+use pilune_core::data::{BtDevice, DeviceKind, Display, Layout, Net, PowerMode, Secret, Wifi, WifiAbout, WifiNet};
 use pilune_core::fmt;
-use pilune_core::msg::{Action, Card, ControlPage, Place, Set, Sys};
+use pilune_core::msg::{Action, Card, ControlPage, Nav, Place, Set, Sys};
+use pilune_core::wifi::{Do, Joining, KeyView, band};
 use pilune_ui::layout;
 use pilune_ui::node::{
-    Align, Fill, Key, Kind, Len, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text,
+    Align, Fill, Key, Kind, Len, Live, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text,
 };
 
 use super::{Cx, ellipsis, single_line, small_button, speaker_icon, wifi_icon};
@@ -35,6 +36,7 @@ pub fn control(cx: &Cx, page: ControlPage) -> Node<Action> {
         ControlPage::Bluetooth => bluetooth(cx),
         ControlPage::Sound => sound(cx),
         ControlPage::Display => display(cx),
+        ControlPage::Power => power_page(cx),
         ControlPage::Awake => awake(cx),
     };
     let screen = cx.app.monitors.get(cx.monitor).map_or(1080.0, |m| m.rect.h as f32 / m.scale);
@@ -76,8 +78,12 @@ fn head(name: &str, right: Node<Action>) -> Node<Action> {
 }
 
 fn more(label: &str, page: ControlPage) -> Node<Action> {
+    more_max(label, page, 190.0)
+}
+
+fn more_max(label: &str, page: ControlPage, max_w: f32) -> Node<Action> {
     // Vùng bấm rộng hơn chữ, nhưng chữ vẫn thẳng lề với ô.
-    row([ellipsis(label, 13.0, 600).max_w(190.0), icon("f-chevron-right", 13.0).color(MUTED)])
+    row([ellipsis(label, 13.0, 600).max_w(max_w), icon("f-chevron-right", 13.0).color(MUTED)])
         .h(Len::Px(32.25))
         .gap(3.0)
         .key(Key::at("control-more", page as u8), Motion::Slide)
@@ -442,10 +448,10 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
             (PowerMode::Performance, "f-rocket", "Hiệu suất"),
         ];
         let picked = all.iter().position(|m| m.0 == now).unwrap_or(1);
-        let name = text(all[picked].2, 13.0, 600).color(MUTED);
+        let right = more_max(all[picked].2, ControlPage::Power, if w == HALF { 76.0 } else { 190.0 });
         let options = all.map(|(m, image, name)| (Some(image), name.to_string(), Action::Set(Set::Mode(m))));
         let body = segments("control-mode", w - 2.0 * INNER, 46.0, picked, options.into());
-        tile(vec![head("Nguồn điện", name), below(body, 9.0)]).size(w, 99.25)
+        tile(vec![head("Nguồn điện", right), below(body, 9.0)]).size(w, 99.25)
     });
     let battery = (!batteries.is_empty()).then(|| {
         let right = match (cx.app.battery, c.power.left) {
@@ -569,44 +575,179 @@ fn wifi(cx: &Cx) -> Vec<Node<Action>> {
     }
     let joined = c.wifi.as_ref().filter(|w| w.connected);
     if let Some(w) = joined {
-        let sub = match w.locked {
-            Some(true) => "Đã kết nối, có mật khẩu",
-            Some(false) => "Đã kết nối, mạng mở",
-            None => "Đã kết nối",
-        };
-        let name = w.name.as_deref().unwrap_or("Wi-Fi");
-        let sub = text(sub, 13.0, 500).color(MUTED);
-        let mut kids = vec![
-            entry(cx, "f-wifi-1", true, name, sub, small_button("Ngắt", Action::Set(Set::WifiLeave)))
-                .h(Len::Px(41.0))
-                .align(Align::Start),
-        ];
-        if let Some(ip) = &w.ip {
-            let copy = super::icon_button("f-copy", 16.0, "Chép địa chỉ IP", Action::CopyIp);
-            kids.push(field("Địa chỉ IP", ip, Some(copy)));
-        }
-        kids.push(field("Tải xuống", &rate(w.down), None));
-        kids.push(field("Tải lên", &rate(w.up), None));
-        out.push(below(tile(kids), 14.0));
+        out.push(below(tile(connected(cx, w)), 14.0));
     }
     let others = c.wifi.as_ref().map_or(&[][..], |w| &w.others);
     out.push(heading(if joined.is_some() { "Mạng khác" } else { "Mạng quanh đây" }, if joined.is_some() { 15.0 } else { 14.0 }));
     if others.is_empty() {
         out.push(note("Chưa thấy mạng nào"));
     }
-    out.extend(others.iter().map(network));
+    out.extend(others.iter().map(|n| network(cx, n)));
     out
 }
 
-fn network(n: &WifiNet) -> Node<Action> {
+fn connected(cx: &Cx, w: &Wifi) -> Vec<Node<Action>> {
+    let ui = &cx.app.control.wifi_ui;
+    let sub = match w.locked {
+        Some(true) => "Đã kết nối, có mật khẩu",
+        Some(false) => "Đã kết nối, mạng mở",
+        None => "Đã kết nối",
+    };
+    let name = w.name.as_deref().unwrap_or("Wi-Fi");
+    let sub = text(sub, 13.0, 500).color(MUTED);
+    let mut kids = vec![
+        entry(cx, "f-wifi-1", true, name, sub, small_button("Ngắt", Action::Set(Set::WifiLeave)))
+            .h(Len::Px(41.0))
+            .align(Align::Start),
+    ];
+    if w.about.as_ref().is_some_and(|a| a.saved) {
+        let (value, eye) = match &ui.key {
+            KeyView::Shown(key) => (key.0.as_str(), ("f-eye-off", "Che mật khẩu")),
+            KeyView::Denied => ("Windows không cho xem", ("f-eye", "Hiện mật khẩu")),
+            KeyView::Hidden | KeyView::Reading(_) => ("••••••••", ("f-eye", "Hiện mật khẩu")),
+        };
+        kids.push(
+            row([
+                text("Mật khẩu", 14.0, 500).color(MUTED),
+                row([ellipsis(value, 14.0, 600)]).justify(Align::End).grow(),
+                super::icon_button(eye.0, 16.0, eye.1, Action::Wifi(Do::ShowKey)),
+                super::icon_button("f-copy", 16.0, "Chép mật khẩu", Action::Wifi(Do::CopyKey)),
+            ])
+            .h(Len::Px(32.0))
+            .gap(10.0),
+        );
+    }
+    if let Some(ip) = &w.ip {
+        let copy = super::icon_button("f-copy", 16.0, "Chép địa chỉ IP", Action::Wifi(Do::Copy("địa chỉ IP", ip.clone())));
+        kids.push(field("Địa chỉ IP", ip, Some(copy)));
+    }
+    kids.push(field("Tải xuống", &rate(w.down), None));
+    kids.push(field("Tải lên", &rate(w.up), None));
+    if let Some(a) = &w.about {
+        let chevron = icon(if ui.more { "f-chevron-up" } else { "f-chevron-down" }, 14.0).color(MUTED);
+        kids.push(
+            row([text("Thông tin chi tiết", 14.0, 500).color(MUTED), space(), chevron])
+                .h(Len::Px(32.0))
+                .button("Thông tin chi tiết", Action::Wifi(Do::More)),
+        );
+        if ui.more {
+            kids.extend(details(a));
+        }
+    }
+    kids
+}
+
+fn details(a: &WifiAbout) -> Vec<Node<Action>> {
+    let mut signal = format!("{}%", a.quality);
+    if let Some(dbm) = a.dbm {
+        signal += &format!(", {dbm} dBm");
+    }
+    let mut out: Vec<_> = [
+        ("Bảo mật", a.security.to_string()),
+        ("Chuẩn", a.standard.to_string()),
+        ("Băng tần", a.mhz.and_then(band).map_or(String::new(), |(name, channel)| format!("{name}, kênh {channel}"))),
+        ("Tín hiệu", signal),
+        ("Tốc độ nhận", if a.rx > 0 { format!("{} Mb/s", a.rx) } else { String::new() }),
+        ("Tốc độ gửi", if a.tx > 0 { format!("{} Mb/s", a.tx) } else { String::new() }),
+        ("Mặt nạ mạng", a.prefix.map_or(String::new(), mask)),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(name, value)| field(name, &value, None))
+    .collect();
+    let gateway = a.gateway.clone().unwrap_or_default();
+    let ipv6 = a.ipv6.clone().unwrap_or_default();
+    out.extend(
+        [
+            ("Cổng mạng", "cổng mạng", gateway),
+            ("DNS", "DNS", a.dns.join(", ")),
+            ("MAC máy này", "MAC máy này", a.mac.clone()),
+            ("MAC bộ phát", "MAC bộ phát", a.bssid.clone()),
+            ("IPv6", "địa chỉ IPv6", ipv6),
+        ]
+        .into_iter()
+        .filter(|(.., value)| !value.is_empty())
+        .map(|(name, said, value)| address(name, said, value)),
+    );
+    out
+}
+
+fn mask(prefix: u8) -> String {
+    let bits = u32::MAX.checked_shl(32 - u32::from(prefix.min(32))).unwrap_or(0);
+    std::net::Ipv4Addr::from(bits).to_string()
+}
+
+/// Địa chỉ dài, bấm cả dòng để chép. Không vừa thì xuống dòng chứ không cắt.
+fn address(name: &'static str, said: &'static str, value: String) -> Node<Action> {
+    let label = text(name, 14.0, 500).color(MUTED);
+    let copy = icon("f-copy", 14.0).color(MUTED);
+    let line = if value.chars().count() > 24 {
+        let words = col([label, Node::new(Kind::Text(value.clone(), TextStyle { lines: 3, ..TextStyle::new(13.0, 600) }))]).gap(2.0).grow();
+        row([words, copy]).pad(0.0, 5.0, 0.0, 5.0)
+    } else {
+        row([label, space(), text(value.clone(), 14.0, 600), copy]).h(Len::Px(32.0))
+    };
+    line.gap(10.0).radius(9.0).hover(HOVER).button(format!("Chép {said}"), Action::Wifi(Do::Copy(said, value)))
+}
+
+fn network(cx: &Cx, n: &WifiNet) -> Node<Action> {
+    let joining = cx.app.control.wifi_ui.joining.as_ref().filter(|j| j.name == n.name);
     let mut kids = vec![
         icon(wifi_icon(Net::Wifi(n.bars)), 18.0).color(MUTED),
         ellipsis(&n.name, 14.0, 600).grow(),
     ];
+    if joining.is_some_and(|j| j.busy) {
+        kids.push(text("Đang nối…", 13.0, 500).color(MUTED));
+    }
     if n.locked {
         kids.push(icon("f-lock-closed", 14.0).color(MUTED));
     }
-    line(kids).button(format!("Nối {}", n.name), Action::Set(Set::WifiJoin(n.name.clone())))
+    let head = line(kids).button(format!("Nối {}", n.name), Action::Wifi(Do::Pick(n.name.clone())));
+    let Some(j) = joining else { return head };
+    let mut kids = vec![head];
+    if j.ask {
+        kids.push(password(cx, j));
+    }
+    if let Some(error) = j.error {
+        kids.push(row([text(error, 13.0, 500).color(WARN)]).pad(12.0, 0.0, 12.0, 10.0));
+    }
+    col(kids).bg(TILE).radius(12.0)
+}
+
+/// Ô mật khẩu, nút mắt để xem chữ đang gõ, và nút Nối.
+fn password(cx: &Cx, j: &Joining) -> Node<Action> {
+    let field = Node::new(Kind::Input {
+        hint: "Mật khẩu Wi-Fi".into(),
+        style: TextStyle::new(14.0, 500),
+        make: |t| Action::Wifi(Do::Typed(Secret(t))),
+        live: Some(Live {
+            value: j.key.0.clone(),
+            turn: 0,
+            typed: |t| Action::Wifi(Do::Typed(Secret(t))),
+            nav: |n| matches!(n, Nav::Enter { .. }).then_some(Action::Wifi(Do::Join)),
+        }),
+        secret: !j.shown,
+    })
+    .grow()
+    .key(Key::at("wifi-password", &j.name), Motion::Slide);
+    let (image, name) = if j.shown { ("f-eye-off", "Che mật khẩu") } else { ("f-eye", "Hiện mật khẩu") };
+    let eye = row([icon(image, 16.0).color(MUTED)])
+        .size(28.0, 28.0)
+        .center()
+        .radius(8.0)
+        .hover(WHITE.alpha(0.1))
+        .button(name, Action::Wifi(Do::Reveal));
+    let field = row([field, eye]).h(Len::Px(34.0)).pad(11.0, 0.0, 3.0, 0.0).bg(BLACK.alpha(0.35)).radius(10.0).grow();
+    let join = row([text("Nối", 13.0, 600).color(BLACK)])
+        .h(Len::Px(34.0))
+        .pad(15.0, 0.0, 15.0, 0.0)
+        .center()
+        .bg(cx.theme().accent)
+        .hover(WHITE.alpha(0.15))
+        .radius(10.0)
+        .opacity(if j.busy { 0.5 } else { 1.0 })
+        .button("Nối mạng này", Action::Wifi(Do::Join));
+    row([field, join]).gap(8.0).pad(10.0, 0.0, 10.0, 10.0)
 }
 
 // ---- Trang Bluetooth ----
@@ -784,6 +925,47 @@ fn screen(cx: &Cx, s: &Display) -> Node<Action> {
         kids.push(below(row([ask, keep]).h(Len::Px(28.0)).gap(GAP), GAP));
     }
     tile(kids)
+}
+
+// ---- Trang nguồn ----
+
+fn power_page(cx: &Cx) -> Vec<Node<Action>> {
+    let c = &cx.app.control;
+    let mut out = vec![back("Nguồn điện", None)];
+    if let Some(now) = c.power.mode {
+        let rows = vec![
+            ("f-leaf-one", "Tiết kiệm".into(), now == PowerMode::Saver, Action::Set(Set::Mode(PowerMode::Saver))),
+            ("f-scales", "Cân bằng".into(), now == PowerMode::Balanced, Action::Set(Set::Mode(PowerMode::Balanced))),
+            (
+                "f-rocket",
+                "Hiệu suất".into(),
+                now == PowerMode::Performance,
+                Action::Set(Set::Mode(PowerMode::Performance)),
+            ),
+        ];
+        out.push(heading("Chế độ", 14.0));
+        out.push(choices(cx, "control-power-mode", rows));
+    } else {
+        out.push(below(note("Chưa đọc được chế độ nguồn"), 8.0));
+    }
+    if c.plans.len() > 1 {
+        let rows = c
+            .plans
+            .iter()
+            .map(|p| ("f-flash", p.name.clone(), p.active, Action::Set(Set::PowerPlan(p.id.clone()))))
+            .collect();
+        out.push(heading("Kế hoạch nguồn", 15.0));
+        out.push(choices(cx, "control-power-plan", rows));
+    }
+    let more = row([text("Thêm cài đặt nguồn", 14.0, 600)])
+        .center()
+        .h(Len::Px(36.0))
+        .bg(WHITE.alpha(0.12))
+        .hover(WHITE.alpha(0.18))
+        .radius(12.0)
+        .button("Thêm cài đặt nguồn", Action::Sys(Sys::SettingsPower));
+    out.push(below(more, 14.0));
+    out
 }
 
 // ---- Trang giữ máy thức ----

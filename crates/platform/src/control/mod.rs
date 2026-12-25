@@ -4,6 +4,7 @@ pub mod display;
 pub mod power;
 pub mod radio;
 pub mod sound;
+pub mod wifi;
 
 use pilune_core::msg::{ControlPage, Emit, Set};
 
@@ -41,17 +42,18 @@ impl ControlCenter {
 
     pub fn set(&self, set: Set) {
         match set {
-            Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_) | Set::WifiJoin(_) | Set::WifiLeave | Set::BtConnect(..) => {
+            Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_) | Set::WifiJoin(..) | Set::WifiLeave | Set::BtConnect(..) => {
                 self.radio.set(set);
             }
             Set::Brightness(..) | Set::Layout(_) | Set::Rate(..) | Set::KeepRate(_) | Set::Dark(_) => {
                 self.display.set(set);
             }
             Set::Volume(v) => status::set_volume(v),
-            Set::Mute(_) | Set::Output(_) | Set::AppVolume(..) | Set::MicVolume(_) | Set::MicMute(_) => {
+            Set::Mute(on) => status::set_mute(on),
+            Set::Output(_) | Set::AppVolume(..) | Set::MicVolume(_) | Set::MicMute(_) => {
                 self.sound.set(set);
             }
-            Set::Mode(_) | Set::Quiet(_) | Set::Night(_) => self.power.set(set),
+            Set::Mode(_) | Set::PowerPlan(_) | Set::Quiet(_) | Set::Night(_) => self.power.set(set),
         }
     }
 }

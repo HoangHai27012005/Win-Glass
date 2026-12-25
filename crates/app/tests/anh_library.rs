@@ -177,11 +177,11 @@ fn mockup_cards_bar_and_pills_match() {
     let cx = Cx::new(&app, 0, &ink);
 
     let mut bad = Vec::new();
+    // Thẻ `the3-ai-token` đã thêm dòng nhịp tuần ở Đợt 6 (kiểm tra ở `anh_tin.rs` và `tokens_appear_in_card_and_panel_with_time_and_units`), ảnh mẫu chưa dựng lại.
     let card_cases = [
         ("the3-repo", Card::Project, Diff { mean: 7.5, edge: 1.0 }),
         ("the3-github", Card::GitHub, Diff { mean: 7.5, edge: 1.0 }),
         ("the3-walls", Card::Walls(WallTab::Art), Diff { mean: 7.5, edge: 1.0 }),
-        ("the3-ai-token", Card::Quota, Diff { mean: 7.5, edge: 3.0 }),
     ];
     for (name, card, tol) in card_cases {
         let node = view::card(&cx, &card);
@@ -191,9 +191,7 @@ fn mockup_cards_bar_and_pills_match() {
         if let Err(e) = res {
             bad.push(e);
         }
-        if name != "the3-ai-token" {
-            assert_targets_at_least_28(&ink, &node, 440.0, 2000.0, name);
-        }
+        assert_targets_at_least_28(&ink, &node, 440.0, 2000.0, name);
     }
 
     // Thanh Đợt 3 có đầy đủ bảy cụm.
@@ -355,10 +353,15 @@ fn github_states_ci_dots_weekday_and_actions() {
         assert!((y - expected_y).abs() < 0.3, "weekday={wd}: y={y}, kỳ vọng {expected_y}");
     }
 
-    // LoggedOut: một dòng hướng dẫn.
+    // LoggedOut: nút đăng nhập, và số commit đếm được trên máy vẫn hiện.
     app.coding.github.as_mut().unwrap().state = GitHubState::LoggedOut;
     let out = words(&view::card(&Cx::new(&app, 0, &ink), &Card::GitHub)).join("|");
-    assert!(out.contains("Chưa đăng nhập. Chạy lệnh gh auth login"), "{out}");
+    assert!(out.contains("Đăng nhập GitHub"), "{out}");
+    app.coding.commits = vec![2, 41];
+    let card = view::card(&Cx::new(&app, 0, &ink), &Card::GitHub);
+    assert!(words(&card).join("|").contains("41 commit hôm nay trên máy này"));
+    assert!(actions(&card).contains(&Action::GitHubLogin));
+    app.coding.commits.clear();
 
     // Unreadable: giữ số cũ kèm giờ đọc cuối (14:04).
     app.coding.github.as_mut().unwrap().state = GitHubState::Unreadable;
@@ -369,6 +372,11 @@ fn github_states_ci_dots_weekday_and_actions() {
     let gh_bar = view::cluster(&Cx::new(&coding_app(&ink), 0, &ink), Cluster::GitHub);
     assert!(actions(&gh_bar).contains(&Action::Toggle(Place::Card(Card::GitHub))));
     assert!(words(&gh_bar).join(" ").contains("13 hôm nay"));
+    // Không có `gh` thì cụm vẫn đếm commit trên máy.
+    let mut local = coding_app(&ink);
+    local.coding.github = None;
+    local.coding.commits = vec![0, 5];
+    assert!(words(&view::cluster(&Cx::new(&local, 0, &ink), Cluster::GitHub)).join(" ").contains("5 hôm nay"));
 }
 
 #[test]

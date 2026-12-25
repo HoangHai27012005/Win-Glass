@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+use std::ffi::c_void;
 use std::process::ExitCode;
 use windows::{
     Win32::{
@@ -7,29 +8,344 @@ use windows::{
         Storage::FileSystem::*,
         System::{
             Environment::*, LibraryLoader::*, Memory::SetSystemFileCacheSize,
-            SystemInformation::GetSystemDirectoryW, Threading::*, WindowsProgramming::DRIVE_FIXED,
+            RemoteDesktop::ProcessIdToSessionId,
+            SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW},
+            Threading::*,
+            WindowsProgramming::DRIVE_FIXED,
+        },
+        UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetWindowThreadProcessId, IsWindow, PostMessageW, WM_CLOSE,
         },
     },
-    core::{Error, PCWSTR, Result},
+    core::{BOOL, Error, PCWSTR, PWSTR, Result},
 };
 
-fn dispatch(args: &[&str], mut run: impl FnMut(u8) -> Result<()>) -> Result<()> {
-    let [list] = args else {
-        return Err(E_INVALIDARG.into());
+/// Các tiến trình hệ thống cốt lõi và chính Pilune: tuyệt đối không đóng hay buộc tắt bằng quyền cao.
+const CRITICAL_PROCESSES: &[&str] = &[
+    "csrss.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "services.exe",
+    "lsass.exe",
+    "lsaiso.exe",
+    "smss.exe",
+    "svchost.exe",
+    "dwm.exe",
+    "fontdrvhost.exe",
+    "sihost.exe",
+    "taskhostw.exe",
+    "ntoskrnl.exe",
+    "system",
+    "registry",
+    "memory compression",
+    "audiodg.exe",
+    "ctfmon.exe",
+    "runtimebroker.exe",
+    "searchindexer.exe",
+    "securityhealthservice.exe",
+    "msmpeng.exe",
+    "explorer.exe",
+    "pilune.exe",
+    "pilune-clean.exe",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Command {
+    Zones(Vec<u8>),
+    Close { hwnd: usize, pid: u32 },
+    Kill { pid: u32, start: u64 },
+}
+
+fn parse_positive_u64(s: &str) -> Option<u64> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes[0] == b'0' || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    s.parse::<u64>().ok().filter(|&v| v > 0)
+}
+
+fn parse_command(args: &[&str]) -> Result<Command> {
+    match args {
+        [list] => {
+            let mut selected = [false; 9];
+            for token in list.split(',') {
+                let [n @ b'2'..=b'8'] = token.as_bytes() else {
+                    return Err(E_INVALIDARG.into());
+                };
+                if std::mem::replace(&mut selected[(n - b'0') as usize], true) {
+                    return Err(E_INVALIDARG.into());
+                }
+            }
+            let zones = (2..=8).filter(|&z| selected[z as usize]).collect();
+            Ok(Command::Zones(zones))
+        }
+        ["--dong", hwnd_s, pid_s] => {
+            let hwnd = parse_positive_u64(hwnd_s)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(|| Error::from(E_INVALIDARG))?;
+            let pid = parse_positive_u64(pid_s)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&p| p > 4)
+                .ok_or_else(|| Error::from(E_INVALIDARG))?;
+            Ok(Command::Close { hwnd, pid })
+        }
+        ["--tat", pid_s, start_s] => {
+            let pid = parse_positive_u64(pid_s)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&p| p > 4)
+                .ok_or_else(|| Error::from(E_INVALIDARG))?;
+            let start = parse_positive_u64(start_s).ok_or_else(|| Error::from(E_INVALIDARG))?;
+            Ok(Command::Kill { pid, start })
+        }
+        _ => Err(E_INVALIDARG.into()),
+    }
+}
+
+/// `--tac-vu` đứng đầu khi được gọi qua tác vụ đã lên lịch. Tác vụ đó không hỏi quyền và chương trình nào cũng gọi được,
+/// nên không cho buộc tắt.
+fn dispatch(args: &[&str], mut run: impl FnMut(Command) -> Result<()>) -> Result<()> {
+    let cmd = match args {
+        ["--tac-vu", rest @ ..] => match parse_command(rest)? {
+            Command::Kill { .. } => return Err(E_ACCESSDENIED.into()),
+            cmd => cmd,
+        },
+        _ => parse_command(args)?,
     };
-    let mut selected = [false; 9];
-    for token in list.split(',') {
-        let [n @ b'2'..=b'8'] = token.as_bytes() else {
-            return Err(E_INVALIDARG.into());
-        };
-        if std::mem::replace(&mut selected[(n - b'0') as usize], true) {
-            return Err(E_INVALIDARG.into());
+    run(cmd)
+}
+
+fn is_in_windows_dir(exe: &str, windows_dir: &str) -> bool {
+    let norm = |s: &str| {
+        let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+        s.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+    };
+    let win = norm(windows_dir);
+    if win.is_empty() {
+        return true;
+    }
+    let path = norm(exe);
+    if path.is_empty() {
+        return true;
+    }
+    path == win
+        || path
+            .strip_prefix(&win)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+fn is_protected_close_path(exe: &str) -> bool {
+    let trimmed = exe.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let name = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    CRITICAL_PROCESSES
+        .iter()
+        .any(|bad| name.eq_ignore_ascii_case(bad))
+}
+
+fn is_protected_kill_path(exe: &str, windows_dir: &str) -> bool {
+    is_protected_close_path(exe) || is_in_windows_dir(exe, windows_dir)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_kill_policy(
+    pid: u32,
+    self_pid: u32,
+    my_session: u32,
+    target_session: u32,
+    critical: bool,
+    actual_start: u64,
+    expected_start: u64,
+    exe: &str,
+    windows_dir: &str,
+) -> Result<()> {
+    if pid <= 4
+        || pid == self_pid
+        || my_session == 0
+        || target_session != my_session
+        || critical
+        || expected_start == 0
+        || actual_start != expected_start
+        || is_protected_kill_path(exe, windows_dir)
+    {
+        return Err(E_ACCESSDENIED.into());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_close_policy(
+    hwnd: usize,
+    is_window: bool,
+    is_root: bool,
+    actual_pid: u32,
+    expected_pid: u32,
+    self_pid: u32,
+    my_session: u32,
+    target_session: u32,
+    critical: bool,
+    exe: &str,
+) -> Result<()> {
+    if hwnd == 0
+        || !is_window
+        || !is_root
+        || expected_pid <= 4
+        || expected_pid == self_pid
+        || actual_pid != expected_pid
+        || my_session == 0
+        || target_session != my_session
+        || critical
+        || is_protected_close_path(exe)
+    {
+        return Err(E_ACCESSDENIED.into());
+    }
+    Ok(())
+}
+
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: Handle thuộc sở hữu riêng của OwnedHandle.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
         }
     }
-    for zone in 2..=8 {
-        if selected[zone as usize] {
-            run(zone)?
+}
+
+fn windows_dir() -> Result<String> {
+    let mut buf = [0u16; 32768];
+    // SAFETY: GetWindowsDirectoryW đọc thư mục Windows trực tiếp từ hệ điều hành, không dùng biến môi trường.
+    let n = unsafe { GetWindowsDirectoryW(Some(&mut buf)) } as usize;
+    if n == 0 || n >= buf.len() {
+        return Err(E_FAIL.into());
+    }
+    Ok(String::from_utf16_lossy(&buf[..n]))
+}
+
+fn session_of(pid: u32) -> Result<u32> {
+    let mut session = 0u32;
+    // SAFETY: `session` là biến hợp lệ trên stack.
+    unsafe { ProcessIdToSessionId(pid, &mut session)? };
+    Ok(session)
+}
+
+fn process_start_time(h: HANDLE) -> Result<u64> {
+    let (mut c, mut e, mut k, mut u) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: `h` là handle tiến trình còn sống có quyền PROCESS_QUERY_LIMITED_INFORMATION.
+    unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u)? };
+    Ok((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
+}
+
+fn process_is_critical(h: HANDLE) -> Result<bool> {
+    let mut crit = BOOL(0);
+    // SAFETY: `h` còn sống và `crit` nằm trên stack.
+    unsafe { IsProcessCritical(h, &mut crit)? };
+    Ok(crit.as_bool())
+}
+
+fn process_exe_path(h: HANDLE) -> Result<String> {
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` đủ `len` phần tử UTF-16 cho QueryFullProcessImageNameW.
+    unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)? };
+    Ok(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+fn close_window(hwnd_raw: usize, expected_pid: u32) -> Result<()> {
+    let self_pid = std::process::id();
+    let my_session = session_of(self_pid)?;
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    // SAFETY: Kiểm tra tính hợp lệ, cửa sổ gốc và PID hiện tại của HWND trước khi mở tiến trình.
+    let (is_win, is_root, actual_pid) = unsafe {
+        let is_win = IsWindow(Some(hwnd)).as_bool();
+        let is_root = is_win && GetAncestor(hwnd, GA_ROOT) == hwnd;
+        let mut pid = 0u32;
+        if is_win {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
         }
+        (is_win, is_root, pid)
+    };
+    if !is_win || !is_root || actual_pid != expected_pid || expected_pid <= 4 || expected_pid == self_pid {
+        return Err(E_ACCESSDENIED.into());
+    }
+    let target_session = session_of(expected_pid)?;
+    // SAFETY: Mở tiến trình chỉ để kiểm tra danh tính và cờ tiến trình hệ thống trọng yếu.
+    let proc_h = OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, expected_pid)? });
+    let critical = process_is_critical(proc_h.0)?;
+    let exe = process_exe_path(proc_h.0)?;
+    verify_close_policy(
+        hwnd_raw,
+        is_win,
+        is_root,
+        actual_pid,
+        expected_pid,
+        self_pid,
+        my_session,
+        target_session,
+        critical,
+        &exe,
+    )?;
+    // Kiểm tra lại ngay trước khi gửi WM_CLOSE để tránh cửa sổ vừa đổi chủ.
+    let mut recheck_pid = 0u32;
+    // SAFETY: Đọc lại PID và gửi WM_CLOSE bất đồng bộ sau khi đã xác minh đầy đủ chính sách an toàn.
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return Err(E_ACCESSDENIED.into());
+        }
+        GetWindowThreadProcessId(hwnd, Some(&mut recheck_pid));
+        if recheck_pid != expected_pid {
+            return Err(E_ACCESSDENIED.into());
+        }
+        PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))
+    }
+}
+
+fn kill_process(pid: u32, expected_start: u64) -> Result<()> {
+    let self_pid = std::process::id();
+    if pid <= 4 || pid == self_pid || expected_start == 0 {
+        return Err(E_ACCESSDENIED.into());
+    }
+    let my_session = session_of(self_pid)?;
+    let target_session = session_of(pid)?;
+    let win_dir = windows_dir()?;
+    // SAFETY: Mở tiến trình để kiểm tra giờ khởi động, cờ critical và đường dẫn trước khi quyết định tắt.
+    let proc_h = OwnedHandle(unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        )?
+    });
+    let actual_start = process_start_time(proc_h.0)?;
+    let critical = process_is_critical(proc_h.0)?;
+    let exe = process_exe_path(proc_h.0)?;
+    verify_kill_policy(
+        pid,
+        self_pid,
+        my_session,
+        target_session,
+        critical,
+        actual_start,
+        expected_start,
+        &exe,
+        &win_dir,
+    )?;
+    if process_start_time(proc_h.0)? != expected_start {
+        return Err(E_ACCESSDENIED.into());
+    }
+    // SAFETY: Đã xác minh đúng PID, đúng giờ khởi động, cùng phiên đăng nhập và không phải tiến trình hệ thống.
+    unsafe {
+        TerminateProcess(proc_h.0, 1)?;
+        WaitForSingleObject(proc_h.0, 2_000);
     }
     Ok(())
 }
@@ -159,11 +475,22 @@ fn main() -> ExitCode {
     if isolate().is_err() {
         return ExitCode::FAILURE;
     }
-    let mut args = std::env::args_os().skip(1);
-    let Some(list) = args.next() else {
+    let raw: Vec<_> = std::env::args_os().skip(1).collect();
+    let Some(strs) = raw.iter().map(|s| s.to_str()).collect::<Option<Vec<&str>>>() else {
         return ExitCode::FAILURE;
     };
-    if args.next().is_none() && list.to_str().is_some_and(|s| dispatch(&[s], run).is_ok()) {
+    if dispatch(&strs, |cmd| match cmd {
+        Command::Zones(zones) => {
+            for z in zones {
+                run(z)?;
+            }
+            Ok(())
+        }
+        Command::Close { hwnd, pid } => close_window(hwnd, pid),
+        Command::Kill { pid, start } => kill_process(pid, start),
+    })
+    .is_ok()
+    {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -187,18 +514,155 @@ mod tests {
             vec!["-2"],
             vec!["2, 3"],
             vec!["2,3/a"],
+            vec!["--dong"],
+            vec!["--dong", "100"],
+            vec!["--dong", "100", "200", "300"],
+            vec!["--dong", "0", "200"],
+            vec!["--dong", "0100", "200"],
+            vec!["--dong", "100", "0"],
+            vec!["--dong", "100", "4"],
+            vec!["--dong", "100", "0200"],
+            vec!["--dong", "+100", "200"],
+            vec!["--dong", "-100", "200"],
+            vec!["--dong", "0x64", "200"],
+            vec!["--dong", "100 ", "200"],
+            vec!["--tat"],
+            vec!["--tat", "200"],
+            vec!["--tat", "200", "300", "400"],
+            vec!["--tat", "0", "300"],
+            vec!["--tat", "4", "300"],
+            vec!["--tat", "0200", "300"],
+            vec!["--tat", "200", "0"],
+            vec!["--tat", "200", "0300"],
+            vec!["--tat", "+200", "300"],
+            vec!["--tat", "200", "-300"],
+            vec!["--tat", "4294967296", "300"],
+            vec!["--tat", "200", "abc"],
+            vec!["--khac", "100", "200"],
+            vec!["-dong", "100", "200"],
+            vec!["--tac-vu"],
+            vec!["--tac-vu", "--tat", "200", "300"],
+            vec!["--tac-vu", "--tac-vu", "2"],
+            vec!["2", "--tac-vu"],
         ] {
-            assert!(dispatch(&args, |_| panic!("không được chạy")).is_err());
+            assert!(dispatch(&args, |_| panic!("không được chạy")).is_err(), "phải từ chối {args:?}");
         }
     }
+
     #[test]
-    fn ordered() {
+    fn ordered_and_valid_close_and_kill_commands() {
+        let mut ran = vec![];
+        for args in [&["--tac-vu", "3,2"][..], &["--tac-vu", "--dong", "65536", "4321"]] {
+            dispatch(args, |cmd| {
+                ran.push(cmd);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(ran, [Command::Zones(vec![2, 3]), Command::Close { hwnd: 65536, pid: 4321 }]);
+
         let mut seen = vec![];
-        dispatch(&["8,2,6"], |z| {
-            seen.push(z);
+        dispatch(&["8,2,6"], |cmd| {
+            let Command::Zones(z) = cmd else { panic!("sai lệnh") };
+            seen = z;
             Ok(())
         })
         .unwrap();
         assert_eq!(seen, [2, 6, 8]);
+
+        assert_eq!(
+            parse_command(&["--dong", "65536", "4321"]).unwrap(),
+            Command::Close { hwnd: 65536, pid: 4321 }
+        );
+        assert_eq!(
+            parse_command(&["--tat", "4321", "133500000000000000"]).unwrap(),
+            Command::Kill { pid: 4321, start: 133_500_000_000_000_000 }
+        );
+    }
+
+    #[test]
+    fn rejects_critical_and_windows_paths() {
+        for bad in [
+            r"C:\Windows\System32\csrss.exe",
+            r"C:\Windows\System32\lsass.exe",
+            r"C:\Windows\System32\winlogon.exe",
+            r"C:\Windows\System32\dwm.exe",
+            r"C:\Windows\System32\svchost.exe",
+            r"C:\Windows\System32\services.exe",
+            r"C:\Windows\System32\smss.exe",
+            r"C:\Windows\System32\wininit.exe",
+            r"C:\Windows\explorer.exe",
+            r"C:\Program Files\Pilune\pilune.exe",
+            r"C:\Program Files\Pilune\pilune-clean.exe",
+        ] {
+            assert!(is_protected_close_path(bad), "phải chặn đóng {bad}");
+            assert!(is_protected_kill_path(bad, r"C:\Windows"), "phải chặn buộc tắt {bad}");
+        }
+        // Đóng nhẹ cho phép cửa sổ quyền quản trị trong Windows (như cmd, regedit), nhưng buộc tắt phải chặn.
+        assert!(!is_protected_close_path(r"C:\Windows\System32\cmd.exe"));
+        assert!(is_protected_kill_path(r"C:\Windows\System32\cmd.exe", r"C:\Windows"));
+        assert!(is_protected_kill_path(r"c:\windows\regedit.exe", r"C:\Windows\"));
+        assert!(!is_protected_kill_path(r"C:\WindowsBackup\app.exe", r"C:\Windows"));
+        assert!(!is_protected_kill_path(r"C:\Program Files\App\app.exe", r"C:\Windows"));
+    }
+
+    #[test]
+    fn policy_rejects_every_unsafe_close_and_kill_case() {
+        let ok_app = r"C:\Program Files\Tool\tool.exe";
+        assert!(verify_close_policy(1234, true, true, 500, 500, 999, 1, 1, false, ok_app).is_ok());
+        assert!(verify_close_policy(0, true, true, 500, 500, 999, 1, 1, false, ok_app).is_err());
+        assert!(verify_close_policy(1234, false, true, 500, 500, 999, 1, 1, false, ok_app).is_err());
+        assert!(verify_close_policy(1234, true, false, 500, 500, 999, 1, 1, false, ok_app).is_err());
+        assert!(verify_close_policy(1234, true, true, 501, 500, 999, 1, 1, false, ok_app).is_err());
+        assert!(verify_close_policy(1234, true, true, 999, 999, 999, 1, 1, false, ok_app).is_err());
+        assert!(verify_close_policy(1234, true, true, 4, 4, 999, 1, 1, false, ok_app).is_err());
+        assert!(verify_close_policy(1234, true, true, 500, 500, 999, 1, 0, false, ok_app).is_err());
+        assert!(verify_close_policy(1234, true, true, 500, 500, 999, 1, 2, false, ok_app).is_err());
+        assert!(verify_close_policy(1234, true, true, 500, 500, 999, 1, 1, true, ok_app).is_err());
+        assert!(verify_close_policy(1234, true, true, 500, 500, 999, 1, 1, false, r"C:\Windows\explorer.exe").is_err());
+
+        assert!(verify_kill_policy(500, 999, 1, 1, false, 777, 777, ok_app, r"C:\Windows").is_ok());
+        assert!(verify_kill_policy(4, 999, 1, 1, false, 777, 777, ok_app, r"C:\Windows").is_err());
+        assert!(verify_kill_policy(999, 999, 1, 1, false, 777, 777, ok_app, r"C:\Windows").is_err());
+        assert!(verify_kill_policy(500, 999, 1, 0, false, 777, 777, ok_app, r"C:\Windows").is_err());
+        assert!(verify_kill_policy(500, 999, 1, 2, false, 777, 777, ok_app, r"C:\Windows").is_err());
+        assert!(verify_kill_policy(500, 999, 1, 1, true, 777, 777, ok_app, r"C:\Windows").is_err());
+        assert!(verify_kill_policy(500, 999, 1, 1, false, 778, 777, ok_app, r"C:\Windows").is_err());
+        assert!(verify_kill_policy(500, 999, 1, 1, false, 777, 0, ok_app, r"C:\Windows").is_err());
+        assert!(verify_kill_policy(500, 999, 1, 1, false, 777, 777, r"C:\Windows\System32\cmd.exe", r"C:\Windows").is_err());
+        assert!(verify_kill_policy(500, 999, 1, 1, false, 777, 777, r"C:\Windows\explorer.exe", r"C:\Windows").is_err());
+    }
+
+    #[test]
+    fn live_close_and_kill_reject_invalid_targets_and_wrong_start_time() {
+        use std::os::windows::process::CommandExt;
+
+        let self_pid = std::process::id();
+        assert!(close_window(0, self_pid).is_err());
+        assert!(close_window(12345, self_pid).is_err());
+        assert!(kill_process(self_pid, 1).is_err());
+        assert!(kill_process(4, 1).is_err());
+
+        // Tự mở một tiến trình ẩn không cửa sổ trong thư mục Windows để kiểm tra từ chối cả sai giờ khởi động
+        // lẫn từ chối tiến trình nằm trong thư mục Windows, rồi tự dọn sạch.
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", "ping", "-n", "15", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .expect("tạo tiến trình thử");
+        let pid = child.id();
+        // SAFETY: Mở tiến trình con vừa tự tạo để đọc giờ khởi động thật.
+        let h = OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).unwrap() });
+        let real_start = process_start_time(h.0).unwrap();
+        // Sai giờ khởi động -> từ chối.
+        assert!(kill_process(pid, real_start.saturating_add(1)).is_err());
+        // Đúng giờ khởi động nhưng là cmd.exe trong thư mục Windows -> vẫn phải từ chối.
+        assert!(kill_process(pid, real_start).is_err());
+        // Tiến trình con vẫn còn sống cho tới khi chính bài test dọn.
+        assert!(child.try_wait().unwrap().is_none());
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

@@ -1,7 +1,7 @@
 //! Chế độ nguồn, thời lượng pin, Không làm phiền và ánh sáng đêm.
 use crate::worker::{PollHandle, Worker};
 use pilune_core::{
-    data::{Power, PowerMode},
+    data::{Power, PowerMode, PowerPlan as PlanInfo},
     msg::{ControlPage, Emit, Event, Set},
 };
 use std::{
@@ -10,11 +10,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows::{
-    Win32::System::{
-        Com::{CLSCTX_ALL, CoCreateInstance},
-        LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
-        Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
-        Registry::*,
+    Win32::{
+        Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HLOCAL, LocalFree},
+        System::{
+            Com::{CLSCTX_ALL, CoCreateInstance},
+            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+            Power::{
+                ACCESS_SCHEME, GetSystemPowerStatus, PowerEnumerate, PowerGetActiveScheme,
+                PowerReadFriendlyName, PowerSetActiveScheme, SYSTEM_POWER_STATUS,
+            },
+            Registry::*,
+        },
     },
     core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR, s, w},
 };
@@ -22,7 +28,7 @@ use windows::{
 pub struct PowerPlan {
     worker: Worker,
     emit: Emit,
-    poll: Mutex<Option<(PollHandle, Arc<()>)>>,
+    poll: Mutex<Option<(ControlPage, PollHandle, Arc<()>)>>,
 }
 impl PowerPlan {
     pub fn start(worker: &Worker, emit: Emit) -> Self {
@@ -30,35 +36,55 @@ impl PowerPlan {
     }
     pub fn watch(&self, page: Option<ControlPage>) {
         let mut poll = self.poll.lock().unwrap();
-        if page != Some(ControlPage::Main) {
+        let Some(want) = page.filter(|p| matches!(p, ControlPage::Main | ControlPage::Power)) else {
             *poll = None;
             return;
+        };
+        if poll.as_ref().is_some_and(|(p, _, _)| *p == want) {
+            return;
         }
-        if poll.is_none() {
-            let emit = self.emit.clone();
-            let page = Arc::new(());
-            let active = Arc::downgrade(&page);
-            let handle = self.worker.every(5, move || {
-                if active.strong_count() == 0 {
-                    return;
-                }
-                let power = read();
+        let emit = self.emit.clone();
+        let token = Arc::new(());
+        let active = Arc::downgrade(&token);
+        let handle = self.worker.every(5, move || {
+            if active.strong_count() == 0 {
+                return;
+            }
+            let power = read();
+            if active.strong_count() > 0 {
+                emit(Event::Power(power));
+            }
+            if want == ControlPage::Power && active.strong_count() > 0 {
+                let plans = read_plans();
                 if active.strong_count() > 0 {
-                    emit(Event::Power(power));
+                    emit(Event::PowerPlans(plans));
                 }
-            });
-            *poll = Some((handle, page));
-        }
+            }
+        });
+        *poll = Some((want, handle, token));
     }
     pub fn set(&self, set: Set) {
         let emit = self.emit.clone();
-        let active = self.poll.lock().unwrap().as_ref().map(|(_, p)| Arc::downgrade(p));
+        let active = self.poll.lock().unwrap().as_ref().map(|(_, _, p)| Arc::downgrade(p));
         self.worker.run(move || {
             // Đóng thẻ ngay sau khi bấm thì lệnh vẫn phải chạy, chỉ khỏi báo lại.
             let mut quiet = None;
             match set {
                 Set::Mode(m) => {
                     overlay(Some(m));
+                }
+                Set::PowerPlan(id) => {
+                    let (ok, plans) = set_plan(&id);
+                    if !ok || active.as_ref().is_some_and(|a| a.strong_count() > 0) {
+                        emit(Event::PowerPlans(plans));
+                    }
+                    if !ok {
+                        emit(Event::Say("Không đổi được kế hoạch nguồn".into()));
+                    }
+                    if active.is_some_and(|a| a.strong_count() > 0) {
+                        emit(Event::Power(read()));
+                    }
+                    return;
                 }
                 Set::Quiet(on) => {
                     quiet = set_quiet(on).map(|()| on);
@@ -301,6 +327,127 @@ fn wrap(payload: &[u8], now: u64) -> Vec<u8> {
     data
 }
 
+fn format_scheme_guid(g: GUID) -> String {
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g.data1,
+        g.data2,
+        g.data3,
+        g.data4[0],
+        g.data4[1],
+        g.data4[2],
+        g.data4[3],
+        g.data4[4],
+        g.data4[5],
+        g.data4[6],
+        g.data4[7],
+    )
+}
+
+fn parse_scheme_guid(s: &str) -> Option<GUID> {
+    let s = s.trim();
+    let s = s.strip_prefix('{').and_then(|r| r.strip_suffix('}')).unwrap_or(s);
+    if !s.is_ascii() || s.len() != 36 {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b[8] != b'-' || b[13] != b'-' || b[18] != b'-' || b[23] != b'-' {
+        return None;
+    }
+    let d1 = u32::from_str_radix(s.get(0..8)?, 16).ok()?;
+    let d2 = u16::from_str_radix(s.get(9..13)?, 16).ok()?;
+    let d3 = u16::from_str_radix(s.get(14..18)?, 16).ok()?;
+    let mut d4 = [0u8; 8];
+    d4[0] = u8::from_str_radix(s.get(19..21)?, 16).ok()?;
+    d4[1] = u8::from_str_radix(s.get(21..23)?, 16).ok()?;
+    for (i, slot) in d4[2..].iter_mut().enumerate() {
+        let start = 24 + i * 2;
+        *slot = u8::from_str_radix(s.get(start..start + 2)?, 16).ok()?;
+    }
+    Some(GUID { data1: d1, data2: d2, data3: d3, data4: d4 })
+}
+
+fn plan_change_succeeded(set_ok: bool, target_id: &str, read_back: &[PlanInfo]) -> bool {
+    set_ok && read_back.iter().any(|p| p.id == target_id && p.active)
+}
+
+fn active_scheme() -> Option<GUID> {
+    let mut ptr: *mut GUID = std::ptr::null_mut();
+    // SAFETY: Windows cấp phát `GUID` bằng `LocalAlloc`, đọc giá trị rồi giải phóng ngay bằng `LocalFree`.
+    unsafe {
+        if PowerGetActiveScheme(None, &mut ptr) != ERROR_SUCCESS || ptr.is_null() {
+            return None;
+        }
+        let g = *ptr;
+        let _ = LocalFree(Some(HLOCAL(ptr.cast())));
+        Some(g)
+    }
+}
+
+fn friendly_name(scheme: &GUID) -> Option<String> {
+    let mut bytes = 0u32;
+    // SAFETY: Truy vấn độ dài tên thân thiện của kế hoạch nguồn trước khi cấp bộ đệm.
+    let status = unsafe { PowerReadFriendlyName(None, Some(scheme), None, None, None, &mut bytes) };
+    if (status != ERROR_SUCCESS && status != ERROR_MORE_DATA) || !(2..=65_536).contains(&bytes) {
+        return None;
+    }
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: Đọc chuỗi UTF-16 vào `buf` đúng kích thước `len` byte.
+    let status = unsafe {
+        PowerReadFriendlyName(None, Some(scheme), None, None, Some(buf.as_mut_ptr().cast::<u8>()), &mut len)
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let units = (len as usize / 2).min(buf.len());
+    let end = buf[..units].iter().position(|&c| c == 0).unwrap_or(units);
+    let name = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+pub(crate) fn read_plans() -> Vec<PlanInfo> {
+    let active = active_scheme();
+    let mut out = Vec::new();
+    for index in 0..256u32 {
+        let mut scheme = GUID::zeroed();
+        let mut size = size_of::<GUID>() as u32;
+        // SAFETY: Bộ đệm `scheme` đủ `size_of::<GUID>()` byte cho `PowerEnumerate(ACCESS_SCHEME)`.
+        let status = unsafe {
+            PowerEnumerate(
+                None,
+                None,
+                None,
+                ACCESS_SCHEME,
+                index,
+                Some((&raw mut scheme).cast::<u8>()),
+                &mut size,
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if status != ERROR_SUCCESS || size as usize != size_of::<GUID>() {
+            break;
+        }
+        let id = format_scheme_guid(scheme);
+        let name = friendly_name(&scheme).unwrap_or_else(|| id.clone());
+        out.push(PlanInfo { id, name, active: active == Some(scheme) });
+    }
+    out
+}
+
+fn set_plan(id: &str) -> (bool, Vec<PlanInfo>) {
+    let Some(target) = parse_scheme_guid(id) else {
+        return (false, read_plans());
+    };
+    // SAFETY: `target` là GUID hợp lệ của kế hoạch nguồn trên ngăn xếp.
+    let set_ok = unsafe { PowerSetActiveScheme(None, Some(&target)) } == ERROR_SUCCESS;
+    let plans = read_plans();
+    let canonical = format_scheme_guid(target);
+    (plan_change_succeeded(set_ok, &canonical, &plans), plans)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +528,32 @@ mod tests {
         assert_eq!(read_quiet(&record("PriorityOnly")), Some(true));
         assert_eq!(read_quiet(&record("AlarmsOnly")), Some(true));
         assert_eq!((read_quiet(EMPTY), read_quiet(&[]), read_quiet(&wrap(BOND, 1))), (Some(false), None, None));
+    }
+
+    #[test]
+    fn scheme_guid_round_trips_and_verifies_switch() {
+        let g = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
+        let text = format_scheme_guid(g);
+        assert_eq!(text, "381b4222-f694-41f0-9685-ff5bb260df2e");
+        assert_eq!(parse_scheme_guid(&text), Some(g));
+        assert_eq!(parse_scheme_guid(&format!("{{{}}}", text.to_uppercase())), Some(g));
+        assert_eq!(parse_scheme_guid("khong-hop-le"), None);
+
+        let plans = vec![
+            PlanInfo { id: text.clone(), name: "A".into(), active: true },
+            PlanInfo { id: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".into(), name: "B".into(), active: false },
+        ];
+        assert!(plan_change_succeeded(true, &text, &plans));
+        assert!(!plan_change_succeeded(false, &text, &plans));
+        assert!(!plan_change_succeeded(true, "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", &plans));
+    }
+
+    #[test]
+    fn reads_real_windows_power_plans_read_only() {
+        let plans = read_plans();
+        println!("power_plans_count={}", plans.len());
+        assert!(!plans.is_empty(), "phải đọc được ít nhất một kế hoạch nguồn của Windows");
+        assert!(plans.iter().all(|p| parse_scheme_guid(&p.id).is_some() && !p.name.is_empty()));
+        assert_eq!(plans.iter().filter(|p| p.active).count(), 1, "phải có đúng một kế hoạch đang dùng");
     }
 }

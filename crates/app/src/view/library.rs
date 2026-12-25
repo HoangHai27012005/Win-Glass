@@ -73,6 +73,14 @@ fn mix_heat(accent: Color, ratio: f32) -> Color {
     Color { r: ch(accent.r), g: ch(accent.g), b: ch(accent.b), a }
 }
 
+/// Số được vẽ đậm hết cỡ. Một ngày đột biến không được làm mờ mọi ngày còn lại, nên chặn ở bốn lần mức thường.
+fn heat_top(vals: &[u32]) -> f32 {
+    let mut busy: Vec<u32> = vals.iter().copied().filter(|v| *v > 0).collect();
+    busy.sort_unstable();
+    let (Some(most), Some(usual)) = (busy.last(), busy.get(busy.len() / 2)) else { return 1.0 };
+    (*most).min(usual * 4) as f32
+}
+
 fn heatmap_values(days: &[u32], weekday: u8) -> [u32; HEAT_WEEKS * 7] {
     let today_slot = (HEAT_WEEKS - 1) * 7 + (weekday % 7) as usize;
     std::array::from_fn(|idx| {
@@ -152,15 +160,23 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
 // ---- Thẻ GitHub ----
 
 pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
-    let Some(g) = &cx.app.coding.github else {
-        return vec![title("GitHub").pad(0.0, 0.0, 0.0, 12.0), note("Chưa có dữ liệu GitHub")];
+    let days = cx.app.coding.days();
+    let Some(g) = cx.app.coding.github.as_ref().filter(|g| g.state != GitHubState::LoggedOut) else {
+        // Chưa đăng nhập thì vẫn có số commit trên máy này.
+        let (why, name, action) = match &cx.app.coding.github {
+            Some(_) => ("Đăng nhập để xem PR và CI.", "Đăng nhập GitHub", Action::GitHubLogin),
+            None => ("Cài GitHub CLI rồi đăng nhập để xem PR và CI.", "Tải GitHub CLI", Action::Url("https://cli.github.com".into())),
+        };
+        let mut out = vec![title("GitHub").pad(0.0, 0.0, 0.0, 12.0)];
+        if !days.is_empty() {
+            let today = days.last().copied().unwrap_or(0);
+            out.push(text(format!("{today} commit hôm nay trên máy này"), 14.0, 600));
+            out.push(heat(cx, &days).pad(0.0, 12.0, 0.0, 12.0));
+        }
+        out.push(note(why));
+        out.push(row([action_button(cx, name, true, Some(action)).pad(15.0, 0.0, 15.0, 0.0)]).pad(0.0, 12.0, 0.0, 0.0));
+        return out;
     };
-    if g.state == GitHubState::LoggedOut {
-        return vec![
-            title("GitHub").pad(0.0, 0.0, 0.0, 12.0),
-            note("Chưa đăng nhập. Chạy lệnh gh auth login"),
-        ];
-    }
 
     let mut out = Vec::new();
     if g.state == GitHubState::Unreadable {
@@ -178,7 +194,7 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
         out.push(title("GitHub").pad(0.0, 0.0, 0.0, 12.0));
     }
 
-    let today = g.days.last().copied().unwrap_or(0);
+    let today = days.last().copied().unwrap_or(0);
     let stat = |n: usize, label: &str| {
         col([
             text(n.to_string(), 20.0, 600),
@@ -199,7 +215,10 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
         .gap(8.0),
     );
 
-    out.push(heat(cx, &g.days).pad(0.0, 12.0, 0.0, 0.0));
+    out.push(heat(cx, &days).pad(0.0, 12.0, 0.0, 0.0));
+    if today > g.days.last().copied().unwrap_or(0) {
+        out.push(text("Gồm commit trên máy ở kho riêng và nhánh khác, GitHub không tính.", 12.0, 500).color(MUTED).pad(0.0, 8.0, 0.0, 0.0));
+    }
 
     let now = cx.app.unix();
     if !g.reviews.is_empty() {
@@ -224,15 +243,14 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
 /// Ô đậm nhạt của 26 tuần gần nhất, số cuối là hôm nay.
 pub(super) fn heat(cx: &Cx, days: &[u32]) -> Node<Action> {
     let vals = heatmap_values(days, cx.app.clock.weekday);
-    let most = vals.iter().copied().max().unwrap_or(0);
+    let top = heat_top(&vals);
     let accent = cx.theme().accent;
     let cols: Vec<Node<Action>> = (0..HEAT_WEEKS)
         .map(|w| {
             let cells: Vec<Node<Action>> = (0..7)
                 .map(|d| {
                     let v = vals[w * 7 + d];
-                    let ratio = if most > 0 { v as f32 / most as f32 } else { 0.0 };
-                    blank(Len::Px(HEAT_CELL), HEAT_CELL).bg(mix_heat(accent, ratio)).radius(2.5)
+                    blank(Len::Px(HEAT_CELL), HEAT_CELL).bg(mix_heat(accent, v as f32 / top)).radius(2.5)
                 })
                 .collect();
             col(cells).gap(HEAT_GAP)
@@ -448,30 +466,19 @@ pub(super) fn project_cluster(cx: &Cx) -> Node<Action> {
 
 pub(super) fn github_cluster(cx: &Cx) -> Node<Action> {
     let mut kids = vec![icon("m-github", 16.0).color(WHITE)];
-    if let Some(g) = &cx.app.coding.github {
-        if g.state == GitHubState::LoggedOut || (g.state == GitHubState::Unreadable && g.read_at == 0) {
-            let notch = cx.notch();
-            kids.push(text("GitHub", 14.5, 500).color(if notch { WHITE.alpha(0.82) } else { MUTED }));
-        } else {
-            let today = g.days.last().copied().unwrap_or(0);
-            kids.push(text(format!("{today} hôm nay"), 14.5, 600));
-            let most = heatmap_values(&g.days, cx.app.clock.weekday)
-                .into_iter()
-                .max()
-                .unwrap_or(0)
-                .max(1) as f32;
-            let light = cx.theme().accent_light;
-            let n = g.days.len();
-            let squares: Vec<Node<Action>> = (0..7)
-                .map(|i| {
-                    let back = 6 - i;
-                    let v = if back < n { g.days[n - 1 - back] } else { 0 };
-                    let op = 0.25 + (v as f32 / most).min(1.0) * 0.75;
-                    blank(Len::Px(6.0), 6.0).bg(light.alpha(op)).radius(1.5)
-                })
-                .collect();
-            kids.push(row(squares).gap(2.5));
-        }
+    let days = cx.app.coding.days();
+    if days.is_empty() {
+        kids.push(text("GitHub", 14.5, 500).color(if cx.notch() { WHITE.alpha(0.82) } else { MUTED }));
+    } else {
+        kids.push(text(format!("{} hôm nay", days[days.len() - 1]), 14.5, 600));
+        let week = &days[days.len().saturating_sub(7)..];
+        let (top, light) = (heat_top(week), cx.theme().accent_light);
+        // Ngày có đóng góp phải đậm hơn hẳn ngày trống, dù chỉ một commit.
+        let squares = week.iter().map(|&v| {
+            let op = if v == 0 { 0.25 } else { 0.45 + (v as f32 / top).min(1.0) * 0.55 };
+            blank(Len::Px(6.0), 6.0).bg(light.alpha(op)).radius(1.5)
+        });
+        kids.push(row(squares.collect::<Vec<_>>()).gap(2.5));
     }
     row(kids).gap(8.0).button("GitHub", Action::Toggle(Place::Card(Card::GitHub)))
 }

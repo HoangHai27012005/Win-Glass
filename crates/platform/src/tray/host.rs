@@ -59,12 +59,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
 
-use super::click::{focus_pid_window, launch_fallback_path, send_live_click, should_open_fallback};
+use super::click::{
+    can_kill_process, focus_pid_window, kill_process_verified, launch_fallback_path,
+    process_start_time, send_live_click, should_open_fallback, windows_dir,
+};
 use super::parse::{
     IconKey, Op, format_guid, is_ignored_exe, is_ignored_guid, pack_rect_part, parse_guid,
     parse_icon, parse_rect_query,
 };
-use super::store::{ClickTarget, FallbackEntry, Store};
+use super::store::{ClickTarget, FallbackEntry, ProcMeta, Store};
 
 const CLASS: PCWSTR = w!("Shell_TrayWnd");
 const TASKBAND: PCWSTR = w!("TaskbandHWND");
@@ -73,11 +76,14 @@ const NOTIFY_SETTINGS_PATH: PCWSTR = w!("Control Panel\\NotifyIconSettings");
 const TIMER_CHECK: usize = 1;
 const TIMER_EMIT: usize = 2;
 const TIMER_FALLBACK: usize = 3;
+const TIMER_RESUME: usize = 4;
 
 /// Thời gian gộp các tin cập nhật khay liên tiếp (30 ms theo quyết định thiết kế).
 const EMIT_COALESCE_MS: u32 = 30;
 /// Sau 3 giây khởi động, dùng bản lưu registry cho app đang chạy chưa gửi lại icon.
 const FALLBACK_DELAY_MS: u32 = 3_000;
+/// Sau khi máy ngủ dậy 2 giây thì kiểm tra một lần và sửa đúng trường hợp gặp phải.
+const RESUME_DELAY_MS: u32 = 2_000;
 /// Chờ taskbar gốc tối đa 1 giây khi chuyển tiếp `WM_COPYDATA` hay tin đồng bộ.
 const FORWARD_TIMEOUT_MS: u32 = 1_000;
 
@@ -691,15 +697,24 @@ fn snapshot_exe_for_pid(target_pid: u32) -> Option<String> {
     }
 }
 
-fn exe_name_for_hwnd(hwnd: isize) -> Option<String> {
-    let id = pid_of(HWND(hwnd as _));
-    if id == 0 {
-        return None;
+fn proc_meta_for_hwnd(hwnd: isize, win_dir: &str) -> ProcMeta {
+    let pid = pid_of(HWND(hwnd as _));
+    if pid == 0 {
+        return ProcMeta::default();
     }
-    if let Some(full) = query_process_full_path(id) {
-        return Some(exe_basename(&full));
-    }
-    snapshot_exe_for_pid(id)
+    let full = query_process_full_path(pid);
+    let exe = full
+        .as_deref()
+        .map(exe_basename)
+        .or_else(|| snapshot_exe_for_pid(pid));
+    let app = full
+        .as_deref()
+        .map(crate::status::resolve_exe_display_name)
+        .or_else(|| exe.as_deref().map(|s| s.strip_suffix(".exe").unwrap_or(s).to_string()))
+        .unwrap_or_default();
+    let start = process_start_time(pid);
+    let can_kill = can_kill_process(pid, std::process::id(), full.as_deref(), win_dir, start);
+    ProcMeta { exe, app, pid, start, can_kill }
 }
 
 struct RunningProc {
@@ -771,7 +786,7 @@ fn skip_fallback_exe(exe_lower: &str) -> bool {
     )
 }
 
-fn load_running_fallbacks(store: &Store, slot_px: u32) -> Vec<FallbackEntry> {
+fn load_running_fallbacks(store: &Store, slot_px: u32, win_dir: &str) -> Vec<FallbackEntry> {
     let procs = running_processes();
     if procs.is_empty() {
         return Vec::new();
@@ -823,7 +838,26 @@ fn load_running_fallbacks(store: &Store, slot_px: u32) -> Vec<FallbackEntry> {
         } else {
             entry.tip
         };
-        out.push(FallbackEntry { key, exe: entry.exe_name, path: launch_path, pid, tip, pic });
+        let full_path = query_process_full_path(pid);
+        let app = full_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .or_else(|| (!launch_path.is_empty()).then_some(launch_path.as_str()))
+            .map(crate::status::resolve_exe_display_name)
+            .unwrap_or_else(|| entry.exe_name.strip_suffix(".exe").unwrap_or(&entry.exe_name).to_string());
+        let start = process_start_time(pid);
+        let can_kill = can_kill_process(pid, std::process::id(), full_path.as_deref(), win_dir, start);
+        out.push(FallbackEntry {
+            key,
+            exe: entry.exe_name,
+            app,
+            path: launch_path,
+            pid,
+            start,
+            can_kill,
+            tip,
+            pic,
+        });
     }
     out
 }
@@ -835,8 +869,15 @@ struct HostState {
     fake_explorer: Option<u32>,
     /// Cửa sổ taskbar gốc và pid của Explorer lúc tìm ra nó.
     target: Option<(HWND, u32)>,
+    win_dir: String,
     created_msg: u32,
     launch_msg: u32,
+    resume_msg: u32,
+    recheck_msg: u32,
+    /// Đang chờ kiểm tra một lần sau khi máy ngủ dậy 2 giây.
+    resume_pending: bool,
+    resume_baseline_target: Option<(isize, u32)>,
+    resume_slipped: bool,
     slot_px: u32,
     store: Store,
     dirty: bool,
@@ -1033,7 +1074,8 @@ fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
                     return;
                 };
                 let op = msg.op;
-                let changed = st.store.apply(msg, bmp, exe_name_for_hwnd);
+                let win_dir = st.win_dir.clone();
+                let changed = st.store.apply(msg, bmp, |hw| proc_meta_for_hwnd(hw, &win_dir));
                 if changed || matches!(op, Op::Add | Op::Modify | Op::Delete | Op::SetVersion) {
                     sync_targets(st);
                 }
@@ -1067,21 +1109,70 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         return handle_copydata(h, w, l);
     }
 
-    let (is_created, is_launch) = STATE.with_borrow(|slot| {
-        slot.as_ref().map_or((false, false), |st| {
-            (m != 0 && m == st.created_msg, m != 0 && m == st.launch_msg)
+    let (is_created, is_launch, is_resume, is_recheck) = STATE.with_borrow(|slot| {
+        slot.as_ref().map_or((false, false, false, false), |st| {
+            (
+                m != 0 && m == st.created_msg,
+                m != 0 && m == st.launch_msg,
+                m != 0 && m == st.resume_msg,
+                m != 0 && m == st.recheck_msg,
+            )
         })
     });
 
     if is_created {
+        let slipped = first_tray() != Some(h);
         STATE.with_borrow_mut(|slot| {
             if let Some(st) = slot.as_mut() {
+                if st.resume_pending && slipped {
+                    st.resume_slipped = true;
+                }
                 retarget(h, st);
             }
         });
-        if first_tray() != Some(h) {
+        if slipped {
             let _ = bring_front(h);
         }
+        return LRESULT(0);
+    }
+
+    if is_resume {
+        let slipped = first_tray() != Some(h);
+        STATE.with_borrow_mut(|slot| {
+            if let Some(st) = slot.as_mut() {
+                if !st.resume_pending {
+                    st.resume_pending = true;
+                    st.resume_baseline_target = st.target.map(|(t, pid)| (t.0 as isize, pid));
+                    st.resume_slipped = slipped;
+                } else if slipped {
+                    st.resume_slipped = true;
+                }
+            }
+        });
+        // Đặt lại bộ hẹn một lần 2 giây (gộp cả PBT_APMRESUMEAUTOMATIC và PBT_APMRESUMESUSPEND).
+        // SAFETY: Bộ hẹn một lần trên cửa sổ do chính luồng này sở hữu.
+        unsafe {
+            let _ = SetTimer(Some(h), TIMER_RESUME, RESUME_DELAY_MS, None);
+        }
+        return LRESULT(0);
+    }
+
+    if is_recheck {
+        STATE.with_borrow_mut(|slot| {
+            if let Some(st) = slot.as_mut() {
+                let dropped = st.store.drop_dead(
+                    |v| {
+                        // SAFETY: Chỉ kiểm tra cửa sổ còn tồn tại.
+                        unsafe { IsWindow(Some(HWND(v as _))).as_bool() }
+                    },
+                    process_alive,
+                );
+                if dropped {
+                    sync_targets(st);
+                    schedule_emit(h, st);
+                }
+            }
+        });
         return LRESULT(0);
     }
 
@@ -1138,20 +1229,88 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                     if st.fake_explorer.is_some() {
                         return;
                     }
-                    let entries = load_running_fallbacks(&st.store, st.slot_px);
+                    let entries = load_running_fallbacks(&st.store, st.slot_px, &st.win_dir);
                     if st.store.apply_fallback(entries) {
                         sync_targets(st);
                         schedule_emit(h, st);
                     }
                 });
+            } else if w.0 == TIMER_RESUME {
+                // SAFETY: Huỷ ngay bộ hẹn một lần sau khi máy ngủ dậy, không quét định kỳ.
+                unsafe {
+                    let _ = KillTimer(Some(h), TIMER_RESUME);
+                }
+                let on_top = first_tray() == Some(h);
+                // SAFETY: Kiểm tra thuộc tính `TaskbandHWND` gắn trên chính cửa sổ của luồng này.
+                let taskband_ok = unsafe { IsWindow(Some(HWND(GetPropW(h, TASKBAND).0))).as_bool() };
+                let (fix, created_msg, is_real) = STATE.with_borrow_mut(|slot| {
+                    let Some(st) = slot.as_mut() else {
+                        return (ResumeFix::default(), 0, false);
+                    };
+                    let saved_target = st
+                        .resume_baseline_target
+                        .take()
+                        .or_else(|| st.target.map(|(t, pid)| (t.0 as isize, pid)));
+                    let slipped = std::mem::take(&mut st.resume_slipped);
+                    st.resume_pending = false;
+                    let current_hwnd = find_explorer(st.fake_explorer);
+                    let current_target = current_hwnd.map(|t| (t.0 as isize, pid_of(t)));
+                    let has_dead_icons = st.store.has_dead(
+                        |v| {
+                            // SAFETY: Chỉ kiểm tra cửa sổ còn tồn tại.
+                            unsafe { IsWindow(Some(HWND(v as _))).as_bool() }
+                        },
+                        process_alive,
+                    );
+                    let fix = decide_resume_fix(ResumeProbe {
+                        on_top,
+                        slipped,
+                        saved_target,
+                        current_target,
+                        taskband_ok,
+                        has_dead_icons,
+                    });
+                    if fix.retarget {
+                        st.target = current_hwnd.map(|t| (t, pid_of(t)));
+                        let _ = refresh_taskband(h, current_hwnd);
+                    }
+                    if fix.drop_dead {
+                        let dropped = st.store.drop_dead(
+                            |v| {
+                                // SAFETY: Chỉ kiểm tra cửa sổ còn tồn tại.
+                                unsafe { IsWindow(Some(HWND(v as _))).as_bool() }
+                            },
+                            process_alive,
+                        );
+                        if dropped {
+                            sync_targets(st);
+                            schedule_emit(h, st);
+                        }
+                    }
+                    (fix, st.created_msg, st.fake_explorer.is_none())
+                });
+                if fix.bring_front {
+                    let _ = bring_front(h);
+                }
+                if fix.ask_readd && is_real && created_msg != 0 {
+                    // SAFETY: Yêu cầu các app đăng ký lại icon bị lỡ, và nạp fallback một lần cho app quyền quản trị.
+                    unsafe {
+                        let _ = SendNotifyMessageW(HWND_BROADCAST, created_msg, WPARAM(0), LPARAM(0));
+                        let _ = SetTimer(Some(h), TIMER_FALLBACK, FALLBACK_DELAY_MS, None);
+                    }
+                }
             } else if w.0 == TIMER_CHECK {
-                if first_tray() != Some(h) {
+                let behind = first_tray() != Some(h);
+                if behind {
                     let _ = bring_front(h);
                 }
                 STATE.with_borrow_mut(|slot| {
                     let Some(st) = slot.as_mut() else {
                         return;
                     };
+                    if st.resume_pending && behind {
+                        st.resume_slipped = true;
+                    }
                     // SAFETY: Kiểm tra thuộc tính `TaskbandHWND` trên chính cửa sổ của luồng này.
                     let band_ok = unsafe { IsWindow(Some(HWND(GetPropW(h, TASKBAND).0))).as_bool() };
                     if st.target.is_none() || !band_ok {
@@ -1198,9 +1357,12 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 pub struct Host {
     hwnd: isize,
     launch_msg: u32,
+    recheck_msg: u32,
+    win_dir: String,
     targets: Arc<Mutex<HashMap<TrayId, ClickTarget>>>,
     placed: Arc<Mutex<HashMap<TrayId, Rect>>>,
     launch_queue: Arc<Mutex<VecDeque<String>>>,
+    _resume: Option<crate::status::ResumeHook>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -1212,31 +1374,52 @@ impl Host {
         let targets = Arc::new(Mutex::new(HashMap::new()));
         let placed = Arc::new(Mutex::new(HashMap::new()));
         let launch_queue = Arc::new(Mutex::new(VecDeque::new()));
-        let (tx, rx) = mpsc::sync_channel::<Result<(isize, u32), String>>(1);
+        let win_dir = windows_dir();
+        let (tx, rx) = mpsc::sync_channel::<Result<(isize, u32, u32, u32), String>>(1);
 
         let t_targets = targets.clone();
         let t_placed = placed.clone();
         let t_launch = launch_queue.clone();
+        let t_win_dir = win_dir.clone();
 
         let thread = thread::Builder::new()
             .name("khay".into())
-            .spawn(move || run_thread(emit, fake_explorer, t_targets, t_placed, t_launch, tx))
+            .spawn(move || run_thread(emit, fake_explorer, t_win_dir, t_targets, t_placed, t_launch, tx))
             .map_err(|e| format!("Không tạo được luồng khay: {e}"))?;
 
-        let (hwnd, launch_msg) = rx
+        let (hwnd, launch_msg, resume_msg, recheck_msg) = rx
             .recv()
             .map_err(|_| "Luồng khay dừng trước khi khởi tạo xong".to_string())??;
 
-        Ok(Self { hwnd, launch_msg, targets, placed, launch_queue, thread: Some(thread) })
+        let resume = fake_explorer.is_none().then(|| {
+            crate::status::register_resume_hook(move || {
+                // SAFETY: Chỉ gửi tin số nguyên tới cửa sổ của luồng khay.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as _)), resume_msg, WPARAM(0), LPARAM(0));
+                }
+            })
+        }).flatten();
+
+        Ok(Self {
+            hwnd,
+            launch_msg,
+            recheck_msg,
+            win_dir,
+            targets,
+            placed,
+            launch_queue,
+            _resume: resume,
+            thread: Some(thread),
+        })
     }
 
     pub fn click(&self, id: TrayId, c: TrayClick, at: Rect) {
         let target = self.targets.lock().ok().and_then(|map| map.get(&id).cloned());
         match target {
-            Some(ClickTarget::Live { hwnd, uid, version, callback }) => {
+            Some(ClickTarget::Live { hwnd, uid, version, callback, .. }) => {
                 let _ = send_live_click(hwnd, callback, version, uid, c, at);
             }
-            Some(ClickTarget::Fallback { pid, path })
+            Some(ClickTarget::Fallback { pid, path, .. })
                 if should_open_fallback(c) && !focus_pid_window(pid) =>
             {
                 if let Ok(mut q) = self.launch_queue.lock() {
@@ -1257,6 +1440,59 @@ impl Host {
             map.extend(rects);
         }
     }
+
+    pub fn kill(&self, id: TrayId) {
+        let info = self
+            .targets
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&id).and_then(ClickTarget::kill_info));
+        let Some((pid, start, tray_hwnd)) = info else {
+            return;
+        };
+        let win_dir = self.win_dir.clone();
+        let host_hwnd = self.hwnd;
+        let recheck_msg = self.recheck_msg;
+        crate::worker::aside(move || {
+            kill_process_verified(pid, start, tray_hwnd, &win_dir);
+            if host_hwnd != 0 && recheck_msg != 0 {
+                // SAFETY: Báo luồng khay dọn ngay icon vừa tắt.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(host_hwnd as _)), recheck_msg, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+    }
+}
+
+/// Trạng thái quan sát được 2 giây sau khi máy ngủ dậy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ResumeProbe {
+    pub on_top: bool,
+    pub slipped: bool,
+    pub saved_target: Option<(isize, u32)>,
+    pub current_target: Option<(isize, u32)>,
+    pub taskband_ok: bool,
+    pub has_dead_icons: bool,
+}
+
+/// Việc cần làm sau khi máy ngủ dậy (chỉ sửa đúng lỗi gặp phải).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ResumeFix {
+    pub bring_front: bool,
+    pub retarget: bool,
+    pub ask_readd: bool,
+    pub drop_dead: bool,
+}
+
+pub(crate) fn decide_resume_fix(p: ResumeProbe) -> ResumeFix {
+    let explorer_changed = p.current_target.is_some() && p.saved_target != p.current_target;
+    let explorer_gone = p.current_target.is_none() && p.saved_target.is_some();
+    let lost_z = !p.on_top || p.slipped;
+    let bring_front = !p.on_top || explorer_changed;
+    let retarget = explorer_changed || explorer_gone || (p.current_target.is_some() && !p.taskband_ok);
+    let ask_readd = p.current_target.is_some() && (explorer_changed || lost_z);
+    ResumeFix { bring_front, retarget, ask_readd, drop_dead: p.has_dead_icons }
 }
 
 impl Drop for Host {
@@ -1276,17 +1512,18 @@ impl Drop for Host {
 fn run_thread(
     emit: Emit,
     fake_explorer: Option<u32>,
+    win_dir: String,
     targets: Arc<Mutex<HashMap<TrayId, ClickTarget>>>,
     placed: Arc<Mutex<HashMap<TrayId, Rect>>>,
     launch_queue: Arc<Mutex<VecDeque<String>>>,
-    ready: mpsc::SyncSender<Result<(isize, u32), String>>,
+    ready: mpsc::SyncSender<Result<(isize, u32, u32, u32), String>>,
 ) {
     // SAFETY: Chỉ đặt DPI cho luồng khay để lấy đúng pixel vật lý, không đổi cài đặt tiến trình.
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    let setup = (|| -> Result<(HWND, windows::Win32::Foundation::HINSTANCE, u32), String> {
+    let setup = (|| -> Result<(HWND, windows::Win32::Foundation::HINSTANCE, u32, u32, u32), String> {
         let shell = find_explorer(fake_explorer)
             .ok_or_else(|| format!("Không tìm thấy Shell_TrayWnd của Explorer (mã {})", ERROR_NOT_FOUND.0))?;
 
@@ -1299,6 +1536,14 @@ fn run_thread(
             let launch_msg = RegisterWindowMessageW(w!("Pilune.Tray.Launch"));
             if launch_msg == 0 {
                 return Err(format!("RegisterWindowMessageW Launch lỗi: {}", GetLastError().0));
+            }
+            let resume_msg = RegisterWindowMessageW(w!("Pilune.Tray.Resume"));
+            if resume_msg == 0 {
+                return Err(format!("RegisterWindowMessageW Resume lỗi: {}", GetLastError().0));
+            }
+            let recheck_msg = RegisterWindowMessageW(w!("Pilune.Tray.Recheck"));
+            if recheck_msg == 0 {
+                return Err(format!("RegisterWindowMessageW Recheck lỗi: {}", GetLastError().0));
             }
             let instance = windows::Win32::Foundation::HINSTANCE(
                 GetModuleHandleW(None)
@@ -1357,8 +1602,14 @@ fn run_thread(
                     emit,
                     fake_explorer,
                     target: Some((shell, pid_of(shell))),
+                    win_dir,
                     created_msg: created,
                     launch_msg,
+                    resume_msg,
+                    recheck_msg,
+                    resume_pending: false,
+                    resume_baseline_target: None,
+                    resume_slipped: false,
                     slot_px: max_tray_px(),
                     store: Store::default(),
                     dirty: false,
@@ -1378,13 +1629,13 @@ fn run_thread(
                 return Err(format!("SendNotifyMessageW TaskbarCreated lỗi: {e}"));
             }
 
-            Ok((h, instance, launch_msg))
+            Ok((h, instance, launch_msg, resume_msg, recheck_msg))
         }
     })();
 
     let (h, instance) = match setup {
-        Ok((h, instance, launch_msg)) => {
-            let _ = ready.send(Ok((h.0 as isize, launch_msg)));
+        Ok((h, instance, launch_msg, resume_msg, recheck_msg)) => {
+            let _ = ready.send(Ok((h.0 as isize, launch_msg, resume_msg, recheck_msg)));
             (h, instance)
         }
         Err(err) => {

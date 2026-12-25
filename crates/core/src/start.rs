@@ -5,11 +5,12 @@ use std::collections::{HashMap, HashSet};
 use crate::app::{App, Open};
 use crate::config::Edit;
 use crate::data::{FileHit, Installed, MonitorId, Ms, Pic, Repo, TimerKind, Unix};
-use crate::msg::{Action, Card, ControlPage, Effect, Event, Nav, Place, RepoIn, Sys, Tab};
+use crate::msg::{Action, Card, ControlPage, Effect, Event, Nav, Place, RepoIn, Sys, Tab, Verb};
 use crate::pill::FEEDBACK_MS;
 use crate::search::{self, Found, Setting, Source};
 use crate::settings;
 use crate::widget;
+use crate::windows_pages;
 
 /// Gõ ít hơn chừng này chữ thì chưa tìm file.
 const FIND_FROM: usize = 2;
@@ -50,6 +51,10 @@ pub struct Start {
     pub apps: Vec<Installed>,
     /// App ghim còn cài trên máy, theo thứ tự trong cấu hình.
     pub pinned: Vec<String>,
+    /// App ẩn khỏi "Tất cả" và tìm kiếm, đồng bộ từ `config.start.an`.
+    pub hidden: Vec<String>,
+    /// Trang chính chỉ hiện app đã ghim, đồng bộ từ `config.start.chi_ghim`.
+    pub pinned_only: bool,
     /// Dùng gần nhất đứng trước. Trang chính hiện bốn cái đầu.
     pub repos: Vec<Repo>,
     pub recent: Vec<FileHit>,
@@ -72,8 +77,21 @@ pub enum Cell {
     File(usize),
 }
 
+impl Start {
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.hidden.iter().any(|h| h == id)
+    }
+
+    pub fn visible_apps(&self) -> impl Iterator<Item = &Installed> {
+        self.apps.iter().filter(|a| !self.is_hidden(&a.id))
+    }
+}
+
 /// Số dự án và số file hiện ở trang chính. Màn hình thấp thì bỏ file trước, rồi tới dự án.
 pub fn home_counts(s: &Start) -> (usize, usize) {
+    if s.pinned_only {
+        return (0, 0);
+    }
     // Số đo lấy từ mockup: ô tìm và hàng dưới, tiêu đề và lưới app ghim, dự án, file.
     let half = |n: usize| n.div_ceil(2) as f32;
     let (repos, files) = (s.repos.len().min(HOME_ROWS), s.recent.len().min(HOME_ROWS));
@@ -96,7 +114,7 @@ pub fn cells(s: &Start) -> Vec<(u16, u16, Cell)> {
     if s.view == View::All {
         let mut at = (0, 0);
         let mut group = None;
-        for app in &s.apps {
+        for app in s.visible_apps() {
             let l = letter(&app.name);
             if group.replace(l).is_some_and(|g| g != l) && at.1 != 0 {
                 at = (at.0 + 1, 0);
@@ -188,7 +206,7 @@ impl App {
                 (s.view, s.picked, s.menu, s.letter) = (view, None, None, None);
                 self.start_clear(fx);
                 if view == View::All {
-                    let all = self.start.apps.iter().map(|a| a.id.clone()).collect();
+                    let all = self.start.visible_apps().map(|a| a.id.clone()).collect();
                     self.load_icons(all, fx);
                 }
             }
@@ -199,7 +217,7 @@ impl App {
             Action::StartPick(i) => self.start.picked = i,
             Action::StartRun(i) => {
                 if let Some(found) = self.start.found.get(i).cloned() {
-                    self.start_run(mon, found, RepoIn::Default, fx);
+                    self.start_run(mon, found, false, false, fx);
                 }
             }
             Action::StartMenu(id) => self.start.menu = id,
@@ -210,6 +228,20 @@ impl App {
                     pins.push(id);
                 }
                 self.save_pins(pins, fx);
+            }
+            Action::StartHide(id, hide) => {
+                let mut hidden = self.config.start.an.clone();
+                hidden.retain(|h| *h != id);
+                if hide {
+                    hidden.push(id);
+                }
+                self.config.start.an = hidden.clone();
+                self.start.menu = None;
+                self.start_pins();
+                if !self.start.found.is_empty() {
+                    self.start_refind(fx);
+                }
+                fx.push(Effect::EditConfig(Edit::StartHidden(hidden)));
             }
             Action::StartMove(from, to) => {
                 let s = &self.start;
@@ -239,6 +271,10 @@ impl App {
             Action::FileOpen(path) => {
                 self.set_open(None, fx);
                 fx.push(Effect::OpenFile(path));
+            }
+            Action::FileReveal(path) => {
+                self.set_open(None, fx);
+                fx.push(Effect::RevealFile(path));
             }
             _ => {}
         }
@@ -277,6 +313,7 @@ impl App {
         s.picked = (!s.found.is_empty()).then_some(at);
         let shown = s.found.iter().filter_map(|f| match f {
             Found::App(id) => Some(id.clone()),
+            Found::WindowsPage(i) => windows_pages::get(*i).map(|p| p.icon_key().to_string()),
             _ => None,
         });
         let shown = shown.collect();
@@ -288,6 +325,7 @@ impl App {
             apps: &self.start.apps,
             repos: &self.start.repos,
             pinned: &self.start.pinned,
+            hidden: &self.config.start.an,
             uses: &self.saved.uses,
             plugins: &self.widgets.plugins,
             now: self.unix(),
@@ -311,6 +349,9 @@ impl App {
                 return;
             };
             let action = match s.picked.and_then(|i| cells.into_iter().nth(i)) {
+                Some((_, _, Cell::App(id))) if ctrl && shift && !id.starts_with("steam:") => {
+                    Action::AppVerb(id, Verb::Admin)
+                }
                 Some((_, _, Cell::App(id))) => Action::AppOpen(id),
                 Some((_, _, Cell::Repo(i))) => Action::RepoOpen(s.repos[i].path.clone(), repo_in(ctrl, shift)),
                 Some((_, _, Cell::File(i))) => Action::FileOpen(s.recent[i].path.clone()),
@@ -325,18 +366,26 @@ impl App {
             Nav::Left | Nav::Right => {}
             Nav::Enter { ctrl, shift } => {
                 if let Some(found) = s.found.get(at).cloned() {
-                    self.start_run(mon, found, repo_in(ctrl, shift), fx);
+                    self.start_run(mon, found, ctrl, shift, fx);
                 }
             }
         }
     }
 
-    fn start_run(&mut self, mon: MonitorId, found: Found, how: RepoIn, fx: &mut Vec<Effect>) {
+    fn start_run(&mut self, mon: MonitorId, found: Found, ctrl: bool, shift: bool, fx: &mut Vec<Effect>) {
         let now = self.now;
         match found {
+            Found::App(id) if ctrl && shift && !id.starts_with("steam:") => {
+                return self.start_do(mon, Action::AppVerb(id, Verb::Admin), fx);
+            }
             Found::App(id) => return self.start_do(mon, Action::AppOpen(id), fx),
-            Found::Repo(path) => return self.start_do(mon, Action::RepoOpen(path, how), fx),
+            Found::Repo(path) => return self.start_do(mon, Action::RepoOpen(path, repo_in(ctrl, shift)), fx),
             Found::File(f) => return self.start_do(mon, Action::FileOpen(f.path), fx),
+            Found::WindowsPage(idx) => {
+                self.set_open(None, fx);
+                fx.push(Effect::OpenWindowsPage(idx));
+                return;
+            }
             Found::Setting(setting) => {
                 let card = match setting {
                     Setting::Wifi => Card::Control(ControlPage::Wifi),
@@ -423,10 +472,21 @@ impl App {
         fx.push(Effect::EditConfig(Edit::StartPins(pins)));
     }
 
-    /// Tính lại app ghim đang hiện: app đã gỡ thì ẩn, nhưng vẫn nằm trong cấu hình để cài lại là có.
+    /// Tính lại app ghim và đồng bộ danh sách ẩn, chế độ chỉ hiện app ghim từ cấu hình.
+    /// App đã gỡ hoặc đang ẩn thì không hiện, nhưng vẫn giữ trong cấu hình để cài lại hay hiện lại là có.
     pub(crate) fn start_pins(&mut self) {
-        let known = |id: &String| self.start.apps.is_empty() || self.start.apps.iter().any(|a| a.id == *id);
+        self.start.hidden = self.config.start.an.clone();
+        self.start.pinned_only = self.config.start.chi_ghim;
+        let hidden = &self.start.hidden;
+        let known = |id: &String| {
+            !hidden.iter().any(|h| h == id)
+                && (self.start.apps.is_empty() || self.start.apps.iter().any(|a| a.id == *id))
+        };
         self.start.pinned = self.config.start.ghim.iter().flatten().filter(|id| known(id)).cloned().collect();
+        if !self.start.found.is_empty() {
+            self.start_find();
+            self.start.picked = (!self.start.found.is_empty()).then(|| self.start.picked.unwrap_or(0).min(self.start.found.len() - 1));
+        }
     }
 
     fn load_icons(&mut self, ids: Vec<String>, fx: &mut Vec<Effect>) {
@@ -511,7 +571,9 @@ impl App {
         s.drop_icons_at = None;
         s.room = self.monitors.get(monitor).map_or(0.0, |m| m.rect.h as f32 / m.scale);
         if !was {
-            fx.push(Effect::LoadStart);
+            if !self.config.start.chi_ghim {
+                fx.push(Effect::LoadStart);
+            }
             self.load_icons(self.start.pinned.clone(), fx);
         }
     }
@@ -882,5 +944,50 @@ mod tests {
         assert_eq!(app.saved.todos.len(), 1);
         assert_eq!(app.saved.todos[0].text, "mua sữa");
         assert!(fx.iter().any(|e| matches!(e, Effect::Save(_))));
+    }
+
+    #[test]
+    fn hiding_an_app_removes_it_from_all_search_and_pins_until_unhidden() {
+        let mut app = app(1080);
+        act(&mut app, 0, Action::StartButton);
+        act(&mut app, 1, Action::StartType("dis".into()));
+        assert!(app.start.found.contains(&Found::App("discord".into())));
+
+        let fx = act(&mut app, 2, Action::StartHide("discord".into(), true));
+        assert!(fx.contains(&Effect::EditConfig(Edit::StartHidden(vec!["discord".into()]))));
+        assert!(!app.start.found.contains(&Found::App("discord".into())));
+
+        act(&mut app, 3, Action::StartGo(View::All));
+        assert!(!cells(&app.start).iter().any(|(_, _, c)| *c == Cell::App("discord".into())));
+
+        // Ẩn một app đang ghim thì nó biến mất khỏi trang chính, hiện lại thì quay lại.
+        act(&mut app, 4, Action::StartGo(View::Home));
+        act(&mut app, 5, Action::StartHide("a1".into(), true));
+        assert!(!app.start.pinned.contains(&"a1".to_string()));
+        act(&mut app, 6, Action::StartHide("a1".into(), false));
+        assert!(app.start.pinned.contains(&"a1".to_string()));
+    }
+
+    #[test]
+    fn pinned_only_hides_and_skips_loading_repos_and_recent() {
+        let mut app = app(1080);
+        app.config.start.chi_ghim = true;
+        app.start_pins();
+        let fx = act(&mut app, 10, Action::StartButton);
+        assert!(!fx.contains(&Effect::LoadStart), "chi_ghim bật thì không đọc dự án và file gần đây");
+        assert_eq!(home_counts(&app.start), (0, 0));
+        assert!(cells(&app.start).iter().all(|(_, _, c)| matches!(c, Cell::App(_))));
+    }
+
+    #[test]
+    fn ctrl_shift_enter_runs_app_as_admin_and_file_reveal_emits_effect() {
+        let mut app = app(1080);
+        act(&mut app, 0, Action::StartButton);
+        act(&mut app, 10, Action::StartType("discord".into()));
+        let fx = act(&mut app, 20, Action::StartNav(Nav::Enter { ctrl: true, shift: true }));
+        assert!(fx.contains(&Effect::AppVerb("discord".into(), crate::msg::Verb::Admin)));
+
+        let fx = act(&mut app, 30, Action::FileReveal(r"e:\a\b.txt".into()));
+        assert!(fx.contains(&Effect::RevealFile(r"e:\a\b.txt".into())));
     }
 }

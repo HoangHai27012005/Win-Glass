@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock};
 use pilune_core::app::{CalendarPill, Pill};
 use pilune_core::color::{BAD, BLACK, INFO, MUTED, OK, WARN, WHITE};
 use pilune_core::data::{
-    Agent, AgentState, Bitmap, Ci, DeviceKind, Headset, Media, Notice, Pic, Pull, Site, Timer,
-    TimerKind, Volume,
+    ActiveDownload, Agent, AgentState, Bitmap, Ci, DeviceKind, DownloadDone, Headset, Media,
+    Notice, Pic, Pull, Site, Timer, TimerKind, Volume,
 };
 use pilune_core::fmt;
 use pilune_core::msg::{Action, Menu, Place};
@@ -73,6 +73,8 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
         }
         Pill::Calendar(ev) => ("calendar", pill_calendar(cx, ev, show_wait), None, None),
         Pill::Headset(headset) => ("headset", pill_headset(cx, headset), None, None),
+        Pill::Download(list) => ("download", pill_download(cx, list, show_wait, max_w), None, None),
+        Pill::DownloadDone(done) => ("download-done", pill_download_done(cx, done, show_wait, max_w), None, None),
         Pill::DropFile => ("drop-file", pill_drop(cx), Some(DROP_PILL_W), None),
     };
 
@@ -405,10 +407,12 @@ fn action_chip(cx: &Cx, label: &str) -> Node<Action> {
 
 fn format_otp(code: &str) -> String {
     let trimmed = code.trim();
-    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+    if trimmed.chars().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase()) {
         match trimmed.len() {
             6 => return format!("{} {}", &trimmed[..3], &trimmed[3..]),
-            8 => return format!("{} {}", &trimmed[..4], &trimmed[4..]),
+            8 if trimmed.chars().all(|c| c.is_ascii_digit()) => {
+                return format!("{} {}", &trimmed[..4], &trimmed[4..]);
+            }
             _ => {}
         }
     }
@@ -481,4 +485,168 @@ fn pill_headset(cx: &Cx, h: &Headset) -> Node<Action> {
         }
     }
     row(kids).h(Len::Px(PILL_H)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
+}
+
+// ---- Tải file ----
+
+const KB: f64 = 1_024.0;
+const MB: f64 = 1_048_576.0;
+const GB: f64 = 1_073_741_824.0;
+
+fn fmt_speed(bps: u64) -> String {
+    let b = bps as f64;
+    if b >= GB {
+        format!("{:.1} GB/s", b / GB).replace('.', ",")
+    } else if b >= MB {
+        format!("{:.1} MB/s", b / MB).replace('.', ",")
+    } else if b >= KB {
+        format!("{:.0} KB/s", b / KB)
+    } else {
+        format!("{bps} B/s")
+    }
+}
+
+/// Cắt giữa tên file theo ký tự Unicode (không cắt giữa byte UTF-8) và giữ nguyên phần đuôi mở rộng.
+pub(crate) fn middle_truncate(name: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max_chars || max_chars < 4 {
+        return name.to_string();
+    }
+    let dot_idx = chars
+        .iter()
+        .rposition(|&c| c == '.')
+        .filter(|&i| i > 0 && chars.len() - i <= 10);
+
+    let (stem, ext) = match dot_idx {
+        Some(i) => (&chars[..i], &chars[i..]),
+        None => (&chars[..], &[][..]),
+    };
+
+    if ext.len() + 2 >= max_chars {
+        let keep = max_chars.saturating_sub(ext.len() + 1);
+        let mut out = String::new();
+        out.extend(&stem[..keep.min(stem.len())]);
+        out.push('…');
+        out.extend(ext);
+        return out;
+    }
+
+    let budget = max_chars - ext.len() - 1;
+    let tail = if ext.is_empty() { budget / 2 } else { (budget / 3).clamp(1, 5) };
+    let head = budget.saturating_sub(tail).max(1);
+    let mut out = String::new();
+    out.extend(&stem[..head.min(stem.len())]);
+    out.push('…');
+    if tail > 0 && stem.len() > head {
+        let start = stem.len().saturating_sub(tail).max(head);
+        out.extend(&stem[start..]);
+    }
+    out.extend(ext);
+    out
+}
+
+fn fit_middle_name(cx: &Cx, name: &str, size: f32, weight: u32, max_w: f32) -> String {
+    let measure = |s: &str| layout(cx.ink, &text::<Action>(s, size, weight), f32::INFINITY, PILL_H).rect.w;
+    if measure(name) <= max_w {
+        return name.to_string();
+    }
+    let total = name.chars().count();
+    let mut lo = 4usize;
+    let mut hi = total;
+    let mut best = middle_truncate(name, lo);
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let cand = middle_truncate(name, mid);
+        if measure(&cand) <= max_w {
+            best = cand;
+            lo = mid + 1;
+        } else {
+            if mid == 0 {
+                break;
+            }
+            hi = mid - 1;
+        }
+    }
+    best
+}
+
+fn pill_download(cx: &Cx, list: &[ActiveDownload], show_wait: bool, max_w: f32) -> Node<Action> {
+    let right_pad = if show_wait { 24.0 } else { 14.0 };
+    if list.len() >= 2 {
+        let total_speed: u64 = list.iter().map(|d| d.speed).sum();
+        let total_bytes: u64 = list.iter().map(|d| d.bytes).sum();
+        let lead = format!("{} file", list.len());
+        let stat = if total_speed > 0 { fmt_speed(total_speed) } else { fmt::bytes(total_bytes) };
+        return row([
+            icon("f-arrow-download", 16.0).color(cx.theme().accent_light),
+            text(lead, 14.5, 600).color(WHITE),
+            text(stat, 14.0, 500).color(MUTED),
+        ])
+        .h(Len::Px(PILL_H))
+        .pad(14.0, 0.0, right_pad, 0.0)
+        .gap(9.0);
+    }
+
+    let Some(dl) = list.first() else {
+        return pill_date(cx);
+    };
+    let stat = if dl.speed > 0 {
+        format!("{} · {}", fmt::bytes(dl.bytes), fmt_speed(dl.speed))
+    } else {
+        fmt::bytes(dl.bytes)
+    };
+    let stat_w = layout(cx.ink, &text::<Action>(&stat, 14.0, 500), f32::INFINITY, PILL_H).rect.w;
+    let name_room = (max_w - 14.0 - right_pad - 16.0 - 9.0 - 9.0 - stat_w).max(60.0);
+    let shown = fit_middle_name(cx, &dl.name, 14.5, 600, name_room);
+
+    row([
+        icon("f-arrow-download", 16.0).color(cx.theme().accent_light),
+        text(shown, 14.5, 600).color(WHITE),
+        text(stat, 14.0, 500).color(MUTED),
+    ])
+    .h(Len::Px(PILL_H))
+    .pad(14.0, 0.0, right_pad, 0.0)
+    .gap(9.0)
+}
+
+fn pill_download_done(cx: &Cx, done: &DownloadDone, show_wait: bool, max_w: f32) -> Node<Action> {
+    let right_pad = if show_wait { 24.0 } else { 14.0 };
+    let prefix = "Đã tải xong ";
+    let prefix_w = layout(cx.ink, &text::<Action>(prefix, 14.5, 600), f32::INFINITY, PILL_H).rect.w;
+    let name_room = (max_w - 14.0 - right_pad - 16.0 - 9.0 - prefix_w).max(60.0);
+    let shown = fit_middle_name(cx, &done.name, 14.5, 600, name_room);
+
+    row([
+        icon("f-checkmark-circle", 16.0).color(OK),
+        ellipsis(format!("{prefix}{shown}"), 14.5, 600).color(WHITE),
+    ])
+    .h(Len::Px(PILL_H))
+    .pad(14.0, 0.0, right_pad, 0.0)
+    .gap(9.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn middle_truncate_keeps_extension_and_handles_vietnamese_utf8() {
+        assert_eq!(middle_truncate("setup.exe", 20), "setup.exe");
+        let long = middle_truncate("ubuntu-24.04.1-desktop-amd64.iso", 20);
+        assert!(long.ends_with(".iso"), "{long}");
+        assert!(long.contains('…'), "{long}");
+        assert!(long.chars().count() <= 20, "{long}");
+
+        let vn = middle_truncate("Báo-cáo-tổng-kết-dự-án-quý-4-năm-2026.pdf", 22);
+        assert!(vn.ends_with(".pdf"), "{vn}");
+        assert!(vn.contains('…'), "{vn}");
+        assert!(vn.chars().count() <= 22, "{vn}");
+    }
+
+    #[test]
+    fn format_otp_keeps_uppercase_for_six_char_alphanumeric() {
+        assert_eq!(format_otp("7KQ2XM"), "7KQ 2XM");
+        assert_eq!(format_otp("482913"), "482 913");
+        assert_eq!(format_otp("12345678"), "1234 5678");
+    }
 }

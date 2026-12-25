@@ -1,9 +1,11 @@
 //! Đổi `HICON` / `HBITMAP` sang `Pic` (BGRA nhân sẵn alpha) và lấy icon thật của ứng dụng.
 
 use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
+use std::io;
 use std::mem::size_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pilune_core::data::{Bitmap, Pic};
@@ -12,20 +14,31 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
 };
-use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
+    GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
+    WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnLoad,
 };
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, STREAM_SEEK_END, STREAM_SEEK_SET,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    ExtractIconExW, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
-    SIIGBF_RESIZETOFIT,
+    ExtractIconExW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS, FileOpenDialog,
+    IFileOpenDialog, IShellItemImageFactory, SHCreateItemFromParsingName, SHCreateMemStream,
+    SIGDN_FILESYSPATH, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, GetIconInfo, HICON, ICON_BIG,
     ICON_SMALL, ICON_SMALL2, ICONINFO, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETICON,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
 const MAX_ICON_SIDE: u32 = 4096;
+const CUSTOM_ICON_MAX_PX: u32 = 128;
+const MAX_CUSTOM_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
 /// Khởi tạo COM STA trong phạm vi gọi hiện tại và dọn sạch khi thoát nếu chính nó vừa khởi tạo.
 pub(crate) struct ComGuard {
@@ -450,6 +463,313 @@ pub(crate) fn icon_for_app(id: &str, exe: Option<&str>, hwnd: Option<HWND>, px: 
     hwnd.and_then(from_window)
 }
 
+fn is_safe_icon_filename(name: &str) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['\\', '/', ':', '\0'])
+    {
+        return false;
+    }
+    Path::new(name).file_name().and_then(|s| s.to_str()) == Some(name)
+}
+
+fn decode_wic_bytes(bytes: &[u8], max_px: u32) -> Option<Pic> {
+    if bytes.is_empty() || max_px == 0 {
+        return None;
+    }
+    let _com = ComGuard::init();
+    // SAFETY: COM STA đã khởi tạo; WIC giải mã khung ảnh phù hợp nhất trong bộ nhớ sang 32bppPBGRA.
+    unsafe {
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .ok()?;
+        let count = decoder.GetFrameCount().ok()?.max(1);
+        let mut best_idx = 0u32;
+        let mut best_score: Option<(bool, u32)> = None;
+        for idx in 0..count {
+            if let Ok(frame) = decoder.GetFrame(idx) {
+                let (mut w, mut h) = (0u32, 0u32);
+                if frame.GetSize(&mut w, &mut h).is_ok()
+                    && w > 0
+                    && h > 0
+                    && w <= MAX_ICON_SIDE
+                    && h <= MAX_ICON_SIDE
+                {
+                    let side = w.max(h);
+                    // Ưu tiên khung lớn nhất vẫn >= max_px (gần max_px nhất), không thì khung lớn nhất có sẵn.
+                    let big_enough = side >= max_px;
+                    let better = match best_score {
+                        None => true,
+                        Some((prev_ok, prev_side)) => match (big_enough, prev_ok) {
+                            (true, false) => true,
+                            (false, true) => false,
+                            (true, true) => side < prev_side,
+                            (false, false) => side > prev_side,
+                        },
+                    };
+                    if better {
+                        best_score = Some((big_enough, side));
+                        best_idx = idx;
+                    }
+                }
+            }
+        }
+        let frame = decoder.GetFrame(best_idx).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 || w > MAX_ICON_SIDE || h > MAX_ICON_SIDE {
+            return None;
+        }
+        let conv = factory.CreateFormatConverter().ok()?;
+        conv.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .ok()?;
+        let (dst_w, dst_h, source): (u32, u32, IWICBitmapSource) = if w > max_px || h > max_px {
+            let scale = (max_px as f64 / w as f64).min(max_px as f64 / h as f64);
+            let dw = ((w as f64 * scale).round() as u32).clamp(1, max_px);
+            let dh = ((h as f64 * scale).round() as u32).clamp(1, max_px);
+            let scaler = factory.CreateBitmapScaler().ok()?;
+            scaler
+                .Initialize(&conv, dw, dh, WICBitmapInterpolationModeFant)
+                .ok()?;
+            (dw, dh, scaler.into())
+        } else {
+            (w, h, conv.into())
+        };
+        let stride = dst_w.checked_mul(4)?;
+        let len = (stride as usize).checked_mul(dst_h as usize)?;
+        let mut px = vec![0u8; len];
+        source.CopyPixels(std::ptr::null(), stride, &mut px).ok()?;
+        if !has_visible_pixel(&px) {
+            return None;
+        }
+        Some(Pic(Arc::new(Bitmap {
+            w: dst_w,
+            h: dst_h,
+            px,
+        })))
+    }
+}
+
+fn decode_wic_file(path: &Path, max_px: u32) -> Option<Pic> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CUSTOM_FILE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    decode_wic_bytes(&bytes, max_px)
+}
+
+fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
+    let expected = (bmp.w as usize)
+        .checked_mul(bmp.h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "kích thước ảnh tràn"))?;
+    if bmp.w == 0 || bmp.h == 0 || bmp.px.len() < expected {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ảnh rỗng"));
+    }
+    let mut straight = Vec::with_capacity(expected);
+    for c in bmp.px[..expected].as_chunks::<4>().0 {
+        let a = c[3];
+        if a == 0 {
+            straight.extend_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            straight.extend_from_slice(c);
+        } else {
+            let a32 = u32::from(a);
+            let unp = |v: u8| ((u32::from(v) * 255 + a32 / 2) / a32).min(255) as u8;
+            straight.extend_from_slice(&[unp(c[0]), unp(c[1]), unp(c[2]), a]);
+        }
+    }
+    let _com = ComGuard::init();
+    // SAFETY: COM STA đã khởi tạo; ghi khung 32bppBGRA vào memory stream bằng WIC PNG encoder rồi đọc lại byte.
+    unsafe {
+        let stream = SHCreateMemStream(None)
+            .ok_or_else(|| io::Error::other("không tạo được luồng nhớ"))?;
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        let encoder = factory
+            .CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        encoder
+            .Initialize(&stream, WICBitmapEncoderNoCache)
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        let mut frame = None;
+        let mut props = None;
+        encoder
+            .CreateNewFrame(&mut frame, &mut props)
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        let frame = frame.ok_or_else(|| io::Error::other("thiếu khung PNG"))?;
+        frame
+            .Initialize(props.as_ref())
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        frame
+            .SetSize(bmp.w, bmp.h)
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        let mut fmt = GUID_WICPixelFormat32bppBGRA;
+        frame
+            .SetPixelFormat(&mut fmt)
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        if fmt != GUID_WICPixelFormat32bppBGRA {
+            return Err(io::Error::other("bộ mã hoá PNG không nhận định dạng 32bppBGRA"));
+        }
+        frame
+            .WritePixels(bmp.h, bmp.w * 4, &straight)
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        frame
+            .Commit()
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        encoder
+            .Commit()
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+
+        let mut end = 0u64;
+        stream
+            .Seek(0, STREAM_SEEK_END, Some(&mut end))
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        let total = usize::try_from(end).map_err(|_| io::Error::other("ảnh PNG quá lớn"))?;
+        stream
+            .Seek(0, STREAM_SEEK_SET, None)
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        let mut out = vec![0u8; total];
+        let mut offset = 0usize;
+        while offset < total {
+            let mut got = 0u32;
+            let want = (total - offset).min(u32::MAX as usize) as u32;
+            let hr = stream.Read(out[offset..].as_mut_ptr().cast(), want, Some(&mut got));
+            if hr.is_err() || got == 0 {
+                return Err(io::Error::other("không đọc đủ dữ liệu PNG"));
+            }
+            offset += got as usize;
+        }
+        Ok(out)
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Mở hộp thoại chọn file của Windows (`IFileOpenDialog`) cho `.png .ico .exe .lnk`.
+/// Phải gọi trên luồng nền có COM STA, không chặn luồng giao diện.
+pub fn pick_icon_file() -> Option<PathBuf> {
+    let _com = ComGuard::init();
+    // SAFETY: COM STA đã khởi tạo; chuỗi bộ lọc sống suốt lời gọi SetFileTypes và Show; PWSTR được giải phóng bằng CoTaskMemFree.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dialog.SetTitle(w!("Chọn icon"));
+        if let Ok(opts) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(
+                opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NODEREFERENCELINKS,
+            );
+        }
+        let specs = [COMDLG_FILTERSPEC {
+            pszName: w!("Icon và ứng dụng (*.png; *.ico; *.exe; *.lnk)"),
+            pszSpec: w!("*.png;*.ico;*.exe;*.lnk"),
+        }];
+        let _ = dialog.SetFileTypes(&specs);
+        dialog.Show(None).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(raw.0.cast()));
+        path
+    }
+}
+
+/// Đọc icon từ `.png`, `.ico`, `.exe` hoặc `.lnk`, chép dạng PNG đặt tên theo mã băm vào `icon_dir`.
+pub fn import_custom_icon(src: &Path, icon_dir: &Path) -> io::Result<(String, Pic)> {
+    if !src.is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "không thấy file icon"));
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let src_str = src
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "đường dẫn không hợp lệ"))?;
+    let pic = match ext.as_str() {
+        "png" => decode_wic_file(src, CUSTOM_ICON_MAX_PX),
+        "ico" => {
+            let _com = ComGuard::init();
+            decode_wic_file(src, CUSTOM_ICON_MAX_PX)
+                .or_else(|| shell_item_icon(src_str, CUSTOM_ICON_MAX_PX))
+        }
+        "exe" => {
+            let _com = ComGuard::init();
+            icon_from_exe(src_str, CUSTOM_ICON_MAX_PX).or_else(|| icon_from_exe(src_str, 48))
+        }
+        "lnk" => {
+            let _com = ComGuard::init();
+            shell_item_icon(src_str, CUSTOM_ICON_MAX_PX)
+                .filter(|p| !is_blank_page(p, CUSTOM_ICON_MAX_PX))
+                .or_else(|| shell_item_icon(src_str, 48).filter(|p| !is_blank_page(p, 48)))
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "chỉ nhận file .png, .ico, .exe hoặc .lnk",
+            ));
+        }
+    }
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "không đọc được hình từ file đã chọn"))?;
+
+    let png = encode_png_wic(&pic.0)?;
+    let filename = format!("{:016x}.png", fnv1a_64(&png));
+    std::fs::create_dir_all(icon_dir)?;
+    let dst = icon_dir.join(&filename);
+    if !dst.exists() {
+        let tmp = icon_dir.join(format!("{filename}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, &png)?;
+        if std::fs::rename(&tmp, &dst).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            if !dst.exists() {
+                std::fs::write(&dst, &png)?;
+            }
+        }
+    }
+    Ok((filename, pic))
+}
+
+/// Nạp icon riêng từ thư mục `icon_dir` theo tên file đã lưu trong cấu hình. File mất hoặc hỏng trả về `None`.
+pub fn load_custom_icon(icon_dir: &Path, filename: &str, px: u32) -> Option<Pic> {
+    if !is_safe_icon_filename(filename) || px == 0 {
+        return None;
+    }
+    let path = icon_dir.join(filename);
+    decode_wic_file(&path, px)
+}
+
+pub fn load_custom_icons(
+    icon_dir: &Path,
+    entries: &BTreeMap<String, String>,
+    px: u32,
+) -> HashMap<String, Pic> {
+    let mut out = HashMap::new();
+    for (id, file) in entries {
+        if let Some(pic) = load_custom_icon(icon_dir, file, px) {
+            out.insert(id.clone(), pic);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,5 +906,86 @@ mod tests {
         {
             assert!(icon_of(path, 32).is_none());
         }
+    }
+
+    #[test]
+    fn custom_icon_import_and_load_png_ico_exe_lnk_and_reject_corrupt_or_traversal() {
+        let dir = std::env::temp_dir().join(format!("pilune-icon-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("store");
+
+        // 1. Tạo file .ico 1x1 32-bpp hợp lệ (BMP DIB bên trong ICO).
+        let mut ico = Vec::new();
+        ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]); // ICONDIR
+        let dib_size: u32 = 40 + 4 + 4; // BITMAPINFOHEADER + 1 px BGRA + 1 row AND mask (4B aligned)
+        ico.extend_from_slice(&[1, 1, 0, 0, 1, 0, 32, 0]); // w=1, h=1, colors=0, res=0, planes=1, bpp=32
+        ico.extend_from_slice(&dib_size.to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes()); // offset = 6 + 16
+        ico.extend_from_slice(&40u32.to_le_bytes()); // biSize
+        ico.extend_from_slice(&1i32.to_le_bytes()); // biWidth
+        ico.extend_from_slice(&2i32.to_le_bytes()); // biHeight (color + mask)
+        ico.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+        ico.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+        ico.extend_from_slice(&[0u8; 24]); // compression..important
+        ico.extend_from_slice(&[40, 160, 255, 255]); // 1 pixel BGRA đục
+        ico.extend_from_slice(&[0, 0, 0, 0]); // AND mask = 0 (đục)
+        let ico_path = dir.join("mau.ico");
+        std::fs::write(&ico_path, &ico).unwrap();
+
+        let (ico_name, ico_pic) = import_custom_icon(&ico_path, &store).expect("nhập .ico phải đạt");
+        assert!(ico_name.ends_with(".png") && !ico_name.contains(['\\', '/']));
+        assert!(has_visible_pixel(&ico_pic.0.px));
+        let loaded_ico = load_custom_icon(&store, &ico_name, 48).expect("đọc lại icon vừa nhập");
+        assert!(has_visible_pixel(&loaded_ico.0.px));
+
+        // 2. Nhập chính file .png vừa sinh làm nguồn .png -> ra cùng mã băm nội dung.
+        let png_src = store.join(&ico_name);
+        let (png_name, png_pic) = import_custom_icon(&png_src, &store).expect("nhập .png phải đạt");
+        assert!(png_name.ends_with(".png"));
+        assert!(has_visible_pixel(&png_pic.0.px));
+
+        // 3. Nhập .exe (explorer.exe).
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let explorer = Path::new(&windir).join("explorer.exe");
+        let (exe_name, exe_pic) = import_custom_icon(&explorer, &store).expect("nhập .exe phải đạt");
+        assert!(exe_name.ends_with(".png") && has_visible_pixel(&exe_pic.0.px));
+        assert!(load_custom_icon(&store, &exe_name, 48).is_some());
+
+        // 4. Tạo .lnk tạm trỏ tới explorer.exe bằng IShellLinkW rồi nhập.
+        let lnk_path = dir.join("mau.lnk");
+        {
+            use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+            use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+            use windows::core::Interface;
+            let _com = ComGuard::init();
+            // SAFETY: Tạo lối tắt tạm trong thư mục test rồi giải phóng COM theo ComGuard.
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                let target_w = encode_wide_nul(explorer.to_str().unwrap());
+                link.SetPath(PCWSTR(target_w.as_ptr())).unwrap();
+                let persist: IPersistFile = link.cast().unwrap();
+                let lnk_w = encode_wide_nul(lnk_path.to_str().unwrap());
+                persist.Save(PCWSTR(lnk_w.as_ptr()), true).unwrap();
+            }
+        }
+        let (lnk_name, lnk_pic) = import_custom_icon(&lnk_path, &store).expect("nhập .lnk phải đạt");
+        assert!(lnk_name.ends_with(".png") && has_visible_pixel(&lnk_pic.0.px));
+
+        // 5. Từ chối đuôi lạ, file hỏng, file mất và tên file leo thư mục.
+        let txt_path = dir.join("khong-hop-le.txt");
+        std::fs::write(&txt_path, b"hello").unwrap();
+        assert!(import_custom_icon(&txt_path, &store).is_err());
+
+        let corrupt_png = store.join("hong.png");
+        std::fs::write(&corrupt_png, b"not a png").unwrap();
+        assert!(import_custom_icon(&corrupt_png, &store).is_err());
+        assert!(load_custom_icon(&store, "hong.png", 48).is_none());
+        assert!(load_custom_icon(&store, "khong-ton-tai.png", 48).is_none());
+        assert!(load_custom_icon(&store, r"..\mau.ico", 48).is_none());
+        assert!(load_custom_icon(&store, "a/b.png", 48).is_none());
+        assert!(load_custom_icon(&store, r"C:\Windows\explorer.exe", 48).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

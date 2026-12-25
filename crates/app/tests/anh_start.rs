@@ -7,8 +7,9 @@ use pilune_core::data::{Installed, MonitorInfo, Rect};
 use pilune_core::msg::{Action, Menu, Msg, Nav, Sys};
 use pilune_core::sample;
 use pilune_core::start::View;
-use pilune_ui::node::{Gesture, Kind, Node};
-use pilune_ui::{Diff, Ink, Laid, RectF, compare_with, layout, paint, sample_pic, save_png};
+use pilune_ui::layer::LayerOp;
+use pilune_ui::node::{Gesture, Key, Kind, Node};
+use pilune_ui::{Diff, Ink, Laid, RectF, changes, compare_with, layout, paint, sample_pic, save_png};
 
 fn app(ink: &Ink) -> App {
     sample::start(&|name| sample_pic(ink, name))
@@ -19,8 +20,9 @@ fn act(app: &mut App, action: Action) {
 }
 
 fn view(ink: &Ink, app: &App) -> (Node<Action>, Laid) {
-    let node = view::start(&Cx::new(app, 0, ink));
-    let laid = layout(ink, &node, view::START_W, f32::INFINITY);
+    let cx = Cx::new(app, 0, ink);
+    let node = view::start(&cx);
+    let laid = layout(ink, &node, view::start_width(&cx), f32::INFINITY);
     (node, laid)
 }
 
@@ -96,10 +98,11 @@ fn start_fits_a_small_screen() {
         for page in [Action::StartGo(View::Home), Action::StartGo(View::All), Action::StartType("tên".into())] {
             act(&mut app, page.clone());
             let (node, laid) = view(&ink, &app);
+            let want_w = view::start_width(&Cx::new(&app, 0, &ink));
             assert!(laid.rect.h <= 706.0 - 24.0, "{pins} app ghim, {page:?}: cao {}", laid.rect.h);
-            assert!((laid.rect.w - view::START_W).abs() < 0.1);
+            assert!((laid.rect.w - want_w).abs() < 0.1);
             for (n, r) in all(&node, &laid) {
-                assert!(r.x >= -0.1 && r.x + r.w <= view::START_W + 0.1, "{page:?}: {:?} tràn {r:?}", n.label);
+                assert!(r.x >= -0.1 && r.x + r.w <= want_w + 0.1, "{page:?}: {:?} tràn {r:?}", n.label);
             }
         }
     }
@@ -152,16 +155,20 @@ fn picked_row_is_highlighted() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     act(&mut app, Action::StartType("t".into()));
+    let (before_node, before_laid) = view(&ink, &app);
     act(&mut app, Action::StartNav(Nav::Down));
     let (node, laid) = view(&ink, &app);
     let nodes = all(&node, &laid);
-    let mark = nodes.iter().find(|(n, _)| n.key == Some(pilune_ui::node::Key::of("start-picked"))).unwrap().1;
+    let mark = nodes.iter().find(|(n, _)| n.key == Some(Key::of("start-picked"))).unwrap().1;
     let rows: Vec<_> = nodes.iter().filter(|(n, _)| n.on.iter().any(|(_, a)| matches!(a, Action::StartRun(_)))).collect();
     assert!(rows.len() >= 2);
     assert_eq!((mark.x, mark.y, mark.h), (rows[1].1.x, rows[1].1.y, rows[1].1.h));
-    // Chữ việc sẽ làm chỉ có ở dòng đang chọn.
-    let act_word = words(&node, &laid).split('|').filter(|w| matches!(*w, "Mở" | "Mở trong T3 Code")).count();
-    assert_eq!(act_word, 1);
+    // Đổi dòng đang chọn thì chỉ khung chi tiết vẽ lại; danh sách kết quả và gợi ý phím giữ nguyên.
+    let ops = changes(&ink, &before_node, &node, before_laid.rect.w, before_laid.rect.h.max(laid.rect.h));
+    let repainted = |k: Key| ops.iter().any(|op| matches!(op, LayerOp::Repaint { key, .. } if *key == k));
+    assert!(repainted(Key::of("start-detail")), "khung chi tiết phải vẽ lại khi đổi dòng: {ops:?}");
+    assert!(!repainted(Key::of("start-list")), "danh sách kết quả không được vẽ lại khi đổi dòng: {ops:?}");
+    assert!(!repainted(Key::of("start-hint")), "dòng gợi ý phím không được vẽ lại khi đổi dòng: {ops:?}");
 }
 
 #[test]
@@ -218,4 +225,94 @@ fn start_event_and_todo_rows_render_cleanly() {
     let wb = words(&node_b, &laid_b);
     assert!(wb.contains("mua sữa") && wb.contains("Việc cần làm") && wb.contains("Thêm"), "{wb}");
     save("start-viec", &b, &node_b, &laid_b);
+}
+
+#[test]
+fn dot6_search_mixed_detail_and_pinned_only_render_cleanly() {
+    let ink = Ink::new().unwrap();
+    let save = |name: &str, app: &App, node: &Node<Action>, laid: &Laid| {
+        if let Ok(dir) = std::env::var("RA") {
+            let dir = std::path::Path::new(&dir);
+            let _ = std::fs::create_dir_all(dir);
+            let mut n = node.clone();
+            let frame = &frames::pill(&Cx::new(app, 0, &ink), 1920.0)[0];
+            (n.fill, n.radius) = (Some(frame.fill.clone()), frame.radius[0]);
+            save_png(&paint(&ink, &n, laid, 1.0), &dir.join(format!("{name}.png"))).unwrap();
+        }
+    };
+
+    // 1. Trang tìm có app, game Steam và trang cài đặt Windows.
+    let mut mixed = app(&ink);
+    mixed.start.apps.push(Installed {
+        id: "steam:1145360".into(),
+        name: "Display Hades".into(),
+        exe: String::new(),
+        since: None,
+    });
+    mixed.start.apps.push(Installed {
+        id: "app-display-cal".into(),
+        name: "DisplayCal".into(),
+        exe: String::new(),
+        since: None,
+    });
+    mixed.start.icons.insert("steam:1145360".into(), sample_pic(&ink, "t-steam"));
+    mixed.start.icons.insert("app-display-cal".into(), sample_pic(&ink, "k-image"));
+    mixed.start.icons.insert(pilune_core::windows_pages::SETTINGS_ICON_KEY.into(), sample_pic(&ink, "k-settings"));
+    act(&mut mixed, Action::StartType("display".into()));
+    let (node, laid) = view(&ink, &mixed);
+    let w = words(&node, &laid);
+    assert!(w.contains("DisplayCal") && w.contains("Display Hades") && w.contains("Trò chơi Steam") && w.contains("Màn hình"), "{w}");
+    assert!((laid.rect.w - view::START_SEARCH_W).abs() < 0.1);
+    save("dot6-tim-hon-hop", &mixed, &node, &laid);
+
+    // 2. Khung chi tiết của app (đủ việc làm được và phím Ctrl ⇧ ↵).
+    let mut app_det = app(&ink);
+    act(&mut app_det, Action::StartType("vsc".into()));
+    let (node, laid) = view(&ink, &app_det);
+    let w = words(&node, &laid);
+    for must in ["Visual Studio Code", "Ứng dụng", "Mở", "Quyền quản trị", "Ctrl ⇧", "Vị trí file", "Bỏ ghim Start", "Ghim lên thanh", "Ẩn khỏi Start", "Gỡ cài đặt"] {
+        assert!(w.contains(must), "thiếu `{must}` trong khung chi tiết app: {w}");
+    }
+    save("dot6-chi-tiet-app", &app_det, &node, &laid);
+
+    // 3. Khung chi tiết của dự án (nhánh git và các cách mở kèm phím).
+    let mut repo_det = app(&ink);
+    act(&mut repo_det, Action::StartType("api".into()));
+    let (node, laid) = view(&ink, &repo_det);
+    let w = words(&node, &laid);
+    for must in ["api-server", "Dự án", "feat/login, 2 commit chưa đẩy", "Mở trong T3 Code", "Mở bằng VS Code", "Ctrl", "Mở Terminal", "⇧"] {
+        assert!(w.contains(must), "thiếu `{must}` trong khung chi tiết dự án: {w}");
+    }
+    save("dot6-chi-tiet-du-an", &repo_det, &node, &laid);
+
+    // 4. Trang chính chỉ có app ghim (`chi_ghim = true`).
+    let mut pinned = app(&ink);
+    pinned.config.start.chi_ghim = true;
+    pinned.start.pinned_only = true;
+    let (node, laid) = view(&ink, &pinned);
+    let w = words(&node, &laid);
+    assert!(w.contains("Đã ghim") && !w.contains("Dự án") && !w.contains("Mở gần đây"), "{w}");
+    assert!((laid.rect.w - view::START_W).abs() < 0.1);
+    save("dot6-chi-ghim", &pinned, &node, &laid);
+
+    // 5. Trang chính bình thường (tham khảo cỡ chữ và lề).
+    let normal = app(&ink);
+    let (node, laid) = view(&ink, &normal);
+    save("dot6-nha-tham-khao", &normal, &node, &laid);
+
+    // 6. Trang Start trong Cài đặt có app ẩn và nút Hiện lại.
+    let mut with_hidden = app(&ink);
+    with_hidden.config.start.an = vec!["i-app-discord".into(), "i-app-spotify".into()];
+    with_hidden.config.start.chi_ghim = true;
+    let s = pilune_core::settings::Settings { tab: pilune_core::settings::Tab::Start, ..Default::default() };
+    let sf = frames::settings(&Cx::new(&with_hidden, 0, &ink), &s);
+    let snode = sf.content.fill(sf.fill);
+    let slaid = layout(&ink, &snode, view::settings::SIZE.0, view::settings::SIZE.1);
+    let sw = words(&snode, &slaid);
+    for must in ["Chỉ hiện app đã ghim", "App đã ẩn", "Discord", "Spotify", "Hiện lại"] {
+        assert!(sw.contains(must), "thiếu `{must}` trong Cài đặt Start: {sw}");
+    }
+    if let Ok(dir) = std::env::var("RA") {
+        save_png(&paint(&ink, &snode, &slaid, 1.0), &std::path::Path::new(&dir).join("dot6-cai-dat-start.png")).unwrap();
+    }
 }

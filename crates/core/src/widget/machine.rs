@@ -1,13 +1,13 @@
 //! Tiện ích về máy: mạng, độ trễ, ổ đĩa, thùng rác, pin, pin thiết bị, máy chạy được, thời gian dùng máy, nút nhanh.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
 use super::time::{date_of, day_number, weekday_of};
 use super::{Bit, Block, Button, Chart, Face, Glyph, Hero, Line, Mark, Tile, Tone, Track};
 use crate::app::{App, Open};
-use crate::data::{Clock, DeviceKind, Ms, Unix};
+use crate::data::{Clock, DeviceKind, Ms, Pic, Unix};
 use crate::fmt;
 use crate::msg::{Action, Card, Effect, Place, Sys};
 use crate::pill::FEEDBACK_MS;
@@ -145,6 +145,11 @@ pub struct State {
 
     /// App đang ở trước và mốc đã cộng tới cho `thoi_gian_may`.
     pub(crate) tracked: Option<(String, Ms)>,
+    /// Ngày đang chọn trong thẻ `thoi_gian_may` (`None` là hôm nay).
+    pub(crate) usage_picked: Option<i64>,
+    /// Icon nạp thêm từ danh sách app đã cài khi thẻ `thoi_gian_may` đang mở.
+    pub(crate) usage_icons: HashMap<String, Pic>,
+    usage_asked: HashSet<String>,
 }
 
 /// Thời gian dùng máy trong một ngày. Chỉ lưu tên app, số giây và 24 giờ, không lưu tiêu đề cửa sổ.
@@ -193,6 +198,8 @@ pub enum Do {
     OpenDownloads,
     /// Chạy lệnh riêng thứ mấy trong `config.nut_nhanh`.
     Run(usize),
+    /// Chọn một ngày (theo `day_number`) trong thẻ `thoi_gian_may`.
+    PickUsageDay(i64),
 }
 
 /// Việc `platform` phải làm.
@@ -321,6 +328,10 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
             app.set_open(None, fx);
             fx.push(Effect::Widget(super::Ask::Machine(Ask::OpenDownloads)));
         }
+        Do::PickUsageDay(day) => {
+            let today = usage_today_num(app);
+            app.widgets.machine.usage_picked = (day != today && day >= today - 6 && day <= today).then_some(day);
+        }
     }
 }
 
@@ -363,8 +374,21 @@ pub(crate) fn count(app: &mut App, now: Ms) {
     app.unsaved = true;
 }
 
+/// Nhận icon đã nạp từ `catalog` cho các app đang hiện trong thẻ `thoi_gian_may`.
+pub(crate) fn on_icons(app: &mut App, list: &[(String, Pic)]) {
+    if !is_open(app, "thoi_gian_may") {
+        return;
+    }
+    let st = &mut app.widgets.machine;
+    for (id, pic) in list {
+        if st.usage_asked.contains(id) {
+            st.usage_icons.insert(id.clone(), pic.clone());
+        }
+    }
+}
+
 /// Cập nhật app đang theo dõi và dọn trạng thái tạm khi thẻ đóng. Gọi trong `widgets_after`.
-pub(crate) fn after(app: &mut App) {
+pub(crate) fn after(app: &mut App, fx: &mut Vec<Effect>) {
     let active = active_app(app);
     if app.widgets.machine.tracked.as_ref().map(|t| &t.0) != active.as_ref() {
         app.widgets.machine.tracked = active.map(|name| (name, app.now));
@@ -374,6 +398,39 @@ pub(crate) fn after(app: &mut App) {
     }
     if !is_open(app, "o_dia") {
         app.widgets.machine.disk_activity = None;
+    }
+    if !is_open(app, "thoi_gian_may") {
+        app.widgets.machine.usage_picked = None;
+        app.widgets.machine.usage_icons.clear();
+        app.widgets.machine.usage_asked.clear();
+    } else {
+        request_usage_icons(app, fx);
+    }
+}
+
+fn request_usage_icons(app: &mut App, fx: &mut Vec<Effect>) {
+    let picked = usage_picked_num(app);
+    let Some(day) = app.saved.widgets.machine.usage.iter().find(|d| d.day == picked) else {
+        return;
+    };
+    let mut missing = Vec::new();
+    for (name, _) in day.apps.iter().take(5) {
+        if find_bar_app_icon(app, name).is_some() {
+            continue;
+        }
+        let Some(id) = find_installed_id(app, name) else {
+            continue;
+        };
+        if app.start.icons.contains_key(id) || app.widgets.machine.usage_icons.contains_key(id) {
+            continue;
+        }
+        let id = id.to_string();
+        if app.widgets.machine.usage_asked.insert(id.clone()) {
+            missing.push(id);
+        }
+    }
+    if !missing.is_empty() {
+        fx.push(Effect::LoadIcons(missing));
     }
 }
 
@@ -424,12 +481,16 @@ fn traffic_face(app: &App) -> Face {
             points: normalize_all(&st.down_history),
             bars: false,
             labels: Vec::new(),
+            picked: None,
+            actions: None,
         }));
         card.push(Block::Lines(vec![Line::new("↑ Tải lên", fmt_rate(net.up))]));
         card.push(Block::Chart(Chart {
             points: normalize_all(&st.up_history),
             bars: false,
             labels: Vec::new(),
+            picked: None,
+            actions: None,
         }));
     } else {
         card.push(Block::Tiles(vec![
@@ -540,7 +601,7 @@ fn ping_face(app: &App) -> Face {
     if hist.len() >= 2 {
         let peak = valid.iter().copied().max().unwrap_or(1).max(1) as f32;
         let points = hist.iter().map(|s| s.map_or(0.0, |v| (v as f32 / peak).clamp(0.05, 1.0))).collect();
-        card.push(Block::Chart(Chart { points, bars: false, labels: Vec::new() }));
+        card.push(Block::Chart(Chart { points, bars: false, labels: Vec::new(), picked: None, actions: None }));
     }
 
     if !valid.is_empty() {
@@ -870,21 +931,80 @@ fn uptime_face(app: &App) -> Face {
 
 // ---- Thời gian dùng máy ----
 
+fn usage_today_num(app: &App) -> i64 {
+    if app.clock.year > 0 {
+        day_number(app.clock.year, app.clock.month, app.clock.day)
+    } else {
+        app.saved.widgets.machine.usage.last().map_or(0, |d| d.day)
+    }
+}
+
+fn usage_picked_num(app: &App) -> i64 {
+    let today = usage_today_num(app);
+    app.widgets
+        .machine
+        .usage_picked
+        .filter(|&d| d >= today - 6 && d <= today)
+        .unwrap_or(today)
+}
+
+fn usage_day_title(day: i64) -> String {
+    let (_, m, d) = date_of(day);
+    let w = match weekday_of(day) {
+        0 => "Thứ Hai",
+        1 => "Thứ Ba",
+        2 => "Thứ Tư",
+        3 => "Thứ Năm",
+        4 => "Thứ Sáu",
+        5 => "Thứ Bảy",
+        _ => "Chủ nhật",
+    };
+    format!("{w}, {d} tháng {m}")
+}
+
+fn find_bar_app_icon(app: &App, name: &str) -> Option<Pic> {
+    app.apps
+        .iter()
+        .find(|a| a.name == name)
+        .or_else(|| app.apps.iter().find(|a| a.name.eq_ignore_ascii_case(name)))
+        .and_then(|a| a.icon.clone())
+}
+
+fn find_installed_id<'a>(app: &'a App, name: &str) -> Option<&'a str> {
+    app.start
+        .apps
+        .iter()
+        .find(|a| a.name == name)
+        .or_else(|| app.start.apps.iter().find(|a| a.name.eq_ignore_ascii_case(name)))
+        .map(|a| a.id.as_str())
+}
+
+fn usage_app_icon(app: &App, name: &str) -> Option<Pic> {
+    if let Some(icon) = find_bar_app_icon(app, name) {
+        return Some(icon);
+    }
+    let id = find_installed_id(app, name)?;
+    app.start.icons.get(id).or_else(|| app.widgets.machine.usage_icons.get(id)).cloned()
+}
+
 fn screen_time_face(app: &App) -> Face {
     const DAYS: [&str; 7] = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
     let usage = &app.saved.widgets.machine.usage;
-    let today_num = if app.clock.year > 0 {
-        day_number(app.clock.year, app.clock.month, app.clock.day)
-    } else {
-        usage.last().map_or(0, |d| d.day)
-    };
+    let today_num = usage_today_num(app);
     let today = usage.iter().find(|d| d.day == today_num);
     let today_secs: u32 = today.map_or(0, |d| d.apps.iter().map(|a| a.1).sum());
-    let total_text = fmt_hm_secs(today_secs);
+    let chip_text = fmt_hm_secs(today_secs);
 
-    let mut card = vec![Block::Hero(Hero::new(total_text.clone(), "hôm nay"))];
+    let picked_day = usage_picked_num(app);
+    let is_today = picked_day == today_num;
+    let picked_idx = (picked_day - (today_num - 6)).clamp(0, 6) as usize;
+    let selected = usage.iter().find(|d| d.day == picked_day);
+    let selected_secs: u32 = selected.map_or(0, |d| d.apps.iter().map(|a| a.1).sum());
+    let hero_note = if is_today { "hôm nay".into() } else { usage_day_title(picked_day) };
 
-    let week_totals: Vec<(u8, u32)> = (0..7)
+    let mut card = vec![Block::Hero(Hero::new(fmt_hm_secs(selected_secs), hero_note))];
+
+    let week_days: Vec<(i64, u8, u32)> = (0..7)
         .map(|i| {
             let back = 6 - i as i64;
             let day = today_num - back;
@@ -894,19 +1014,25 @@ fn screen_time_face(app: &App) -> Face {
             } else {
                 weekday_of(day)
             };
-            (wd, secs)
+            (day, wd, secs)
         })
         .collect();
-    let week_max = week_totals.iter().map(|(_, s)| *s).max().unwrap_or(0).max(1) as f32;
+    let week_max = week_days.iter().map(|(_, _, s)| *s).max().unwrap_or(0).max(1) as f32;
+    let week_actions = week_days
+        .iter()
+        .map(|&(day, _, _)| Action::Widget(super::Do::Machine(Do::PickUsageDay(day))))
+        .collect();
     card.push(Block::Section("Bảy ngày gần nhất".into()));
     card.push(Block::Chart(Chart {
-        points: week_totals.iter().map(|(_, s)| (*s as f32 / week_max).clamp(0.0, 1.0)).collect(),
+        points: week_days.iter().map(|(_, _, s)| (*s as f32 / week_max).clamp(0.0, 1.0)).collect(),
         bars: true,
-        labels: week_totals.iter().map(|(wd, _)| DAYS[usize::from(*wd % 7)].into()).collect(),
+        labels: week_days.iter().map(|(_, wd, _)| DAYS[usize::from(*wd % 7)].into()).collect(),
+        picked: Some(picked_idx),
+        actions: Some(week_actions),
     }));
 
-    card.push(Block::Section("Nhiều nhất hôm nay".into()));
-    if let Some(day) = today
+    card.push(Block::Section(if is_today { "Nhiều nhất hôm nay".into() } else { "Nhiều nhất".into() }));
+    if let Some(day) = selected
         && !day.apps.is_empty()
     {
         let top_max = day.apps[0].1.max(1) as f32;
@@ -916,7 +1042,7 @@ fn screen_time_face(app: &App) -> Face {
             .take(5)
             .map(|(name, secs)| {
                 let mut line = Line::new(name, fmt_hm_secs(*secs)).track(Track::Side((*secs as f32 / top_max).clamp(0.0, 1.0)));
-                if let Some(icon) = app.apps.iter().find(|a| a.name == *name).and_then(|a| a.icon.clone()) {
+                if let Some(icon) = usage_app_icon(app, name) {
                     line = line.mark(Glyph::Pic(icon));
                 }
                 line
@@ -924,19 +1050,28 @@ fn screen_time_face(app: &App) -> Face {
             .collect();
         card.push(Block::Lines(lines));
     } else {
-        card.push(Block::Note("Chưa ghi nhận thời gian dùng máy hôm nay.".into()));
+        card.push(Block::Note(
+            if is_today {
+                "Chưa ghi nhận thời gian dùng máy hôm nay."
+            } else {
+                "Không có dữ liệu ngày này."
+            }
+            .into(),
+        ));
     }
 
-    let hours = today.map_or([0; 24], |d| d.hours);
+    let hours = selected.map_or([0; 24], |d| d.hours);
     let hour_max = hours.iter().copied().max().unwrap_or(0).max(60) as f32;
     card.push(Block::Section("Theo từng giờ".into()));
     card.push(Block::Chart(Chart {
         points: hours.iter().map(|&s| (s as f32 / hour_max).clamp(0.0, 1.0)).collect(),
         bars: true,
         labels: ["0h", "6h", "12h", "18h", "24h"].map(String::from).into(),
+        picked: None,
+        actions: None,
     }));
 
-    Face { chip: vec![Bit::Text(total_text, Tone::Plain)], card }
+    Face { chip: vec![Bit::Text(chip_text, Tone::Plain)], card }
 }
 
 // ---- Nút nhanh ----
@@ -1431,6 +1566,135 @@ mod tests {
             })
             .collect();
         assert_eq!(bar_charts, [7, 24], "cần biểu đồ 7 ngày và dải 24 giờ");
+    }
+
+    #[test]
+    fn screen_time_picks_day_resets_on_reopen_and_resolves_app_icons() {
+        use crate::data::{Bitmap, Installed, Pic};
+        use std::sync::Arc;
+
+        let pic = |v: u8| Pic(Arc::new(Bitmap { w: 2, h: 2, px: vec![v; 16] }));
+        let bar_icon = pic(10);
+        let installed_icon = pic(20);
+
+        let mut app = app_with_bar(&["thoi_gian_may"]);
+        let today = day_number(2026, 12, 24); // Thứ Năm, 24 tháng 12
+        let yesterday = today - 1; // Thứ Tư, 23 tháng 12
+
+        let mut today_hours = [0u32; 24];
+        today_hours[9] = 1_800;
+        let mut yest_hours = [0u32; 24];
+        yest_hours[15] = 3_600;
+        yest_hours[16] = 1_800;
+
+        app.saved.widgets.machine.usage = vec![
+            UsageDay {
+                day: yesterday,
+                apps: vec![
+                    ("VS Code".into(), 3_600),
+                    ("Blender".into(), 1_200),
+                    ("UnknownTool".into(), 600),
+                ],
+                hours: yest_hours,
+            },
+            UsageDay {
+                day: today,
+                apps: vec![("VS Code".into(), 1_800)],
+                hours: today_hours,
+            },
+        ];
+
+        app.apps = vec![AppEntry {
+            id: "vscode".into(),
+            name: "VS Code".into(),
+            icon: Some(bar_icon.clone()),
+            windows: vec![],
+        }];
+        app.start.apps = vec![Installed {
+            id: "blender.exe".into(),
+            name: "Blender".into(),
+            exe: "blender".into(),
+            since: None,
+        }];
+
+        // Mở thẻ: mặc định là hôm nay (cột 6).
+        app.on(1_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thoi_gian_may")))));
+        let f_today = face(&app, "thoi_gian_may").unwrap();
+        assert!(f_today.card.iter().any(|b| matches!(b, Block::Hero(h) if h.value == "30 phút" && h.note == "hôm nay")));
+        let week_chart = f_today
+            .card
+            .iter()
+            .find_map(|b| match b {
+                Block::Chart(c) if c.bars && c.points.len() == 7 => Some(c),
+                _ => None,
+            })
+            .expect("cần biểu đồ 7 ngày");
+        assert_eq!(week_chart.picked, Some(6));
+        let actions = week_chart.actions.as_ref().expect("7 cột phải bấm được");
+        assert_eq!(actions.len(), 7);
+
+        // Bấm vào cột hôm qua (chỉ số 5): số lớn, tiêu đề, danh sách app và biểu đồ giờ đều đổi theo ngày đó; chip giữ hôm nay.
+        let fx = app.on(2_000, Msg::Do(0, actions[5].clone()));
+        assert!(
+            fx.contains(&Effect::LoadIcons(vec!["blender.exe".into()])),
+            "app chưa có trên thanh nhưng có trong danh sách đã cài phải hỏi nạp icon"
+        );
+        app.on(2_100, Msg::Event(Event::Icons(vec![("blender.exe".into(), installed_icon.clone())])));
+
+        let f_yest = face(&app, "thoi_gian_may").unwrap();
+        assert_eq!(f_yest.chip, [Bit::Text("30 phút".into(), Tone::Plain)], "trên thanh vẫn giữ tổng hôm nay");
+        assert!(f_yest.card.iter().any(|b| matches!(b, Block::Hero(h) if h.value == "1 giờ 30 phút" && h.note == "Thứ Tư, 23 tháng 12")));
+
+        let week_chart_y = f_yest
+            .card
+            .iter()
+            .find_map(|b| match b {
+                Block::Chart(c) if c.bars && c.points.len() == 7 => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(week_chart_y.picked, Some(5));
+
+        let lines = f_yest
+            .card
+            .iter()
+            .find_map(|b| match b {
+                Block::Lines(l) => Some(l),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].title, "VS Code");
+        assert_eq!(lines[0].mark, Some(Glyph::Pic(bar_icon)), "ưu tiên icon từ hàng app");
+        assert_eq!(lines[1].title, "Blender");
+        assert_eq!(lines[1].mark, Some(Glyph::Pic(installed_icon)), "lấy tiếp từ danh sách app đã cài");
+        assert_eq!(lines[2].title, "UnknownTool");
+        assert_eq!(lines[2].mark, None, "không có icon thì để trống");
+
+        let hour_chart = f_yest
+            .card
+            .iter()
+            .find_map(|b| match b {
+                Block::Chart(c) if c.bars && c.points.len() == 24 => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        assert!(hour_chart.points[15] > 0.9 && hour_chart.points[9] == 0.0, "biểu đồ giờ phải theo ngày đã chọn");
+
+        // Đóng thẻ rồi mở lại -> về hôm nay.
+        app.on(3_000, Msg::Do(0, Action::Dismiss));
+        app.on(4_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thoi_gian_may")))));
+        let f_reopen = face(&app, "thoi_gian_may").unwrap();
+        assert!(f_reopen.card.iter().any(|b| matches!(b, Block::Hero(h) if h.value == "30 phút" && h.note == "hôm nay")));
+        let week_reopen = f_reopen
+            .card
+            .iter()
+            .find_map(|b| match b {
+                Block::Chart(c) if c.bars && c.points.len() == 7 => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(week_reopen.picked, Some(6));
     }
 
     #[test]

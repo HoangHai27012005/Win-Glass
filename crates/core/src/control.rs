@@ -1,9 +1,8 @@
 //! Control Center: những gì đọc được từ Windows. Phần nào là `None` thì máy không có, giao diện ẩn phần đó.
 
 use crate::app::{App, Open, is_finished};
-use crate::data::{BtDevice, Displays, MonitorId, Ms, Power, Radios, Sound, Unix, Volume, Wifi};
+use crate::data::{BtDevice, Displays, MonitorId, Ms, Power, PowerPlan, Radios, Sound, Unix, Volume, Wifi};
 use crate::msg::{Action, Card, ControlPage, Effect, Event, Place, Set, Sys};
-use crate::pill::FEEDBACK_MS;
 
 /// Màn hình rời trả lời chậm, gửi dày hơn thì lệnh dồn lại và thanh bị trễ.
 const BRIGHTNESS_GAP_MS: Ms = 100;
@@ -29,11 +28,13 @@ pub enum Awake {
 pub struct Control {
     pub radios: Radios,
     pub wifi: Option<Wifi>,
+    pub wifi_ui: crate::wifi::State,
     /// Thiết bị đã ghép đôi. Trang chính lấy pin từ đây.
     pub devices: Vec<BtDevice>,
     pub sound: Option<Sound>,
     pub displays: Option<Displays>,
     pub power: Power,
+    pub plans: Vec<PowerPlan>,
     pub awake: Awake,
     /// Tắt máy hoặc khởi động lại đã bấm một lần, chờ bấm lần hai.
     pub confirm: Option<Sys>,
@@ -93,12 +94,6 @@ impl App {
                 self.awake_check(fx);
             }
             Action::Sys(what) => self.system(what, fx),
-            Action::CopyIp => {
-                if let Some(ip) = self.control.wifi.as_ref().and_then(|w| w.ip.clone()) {
-                    fx.push(Effect::Copy(ip));
-                    self.state.pill.show_said(self.now, "Đã chép địa chỉ IP".into(), FEEDBACK_MS);
-                }
-            }
             _ => {}
         }
     }
@@ -113,7 +108,7 @@ impl App {
                 c.radios.wifi = c.radios.wifi.and(Some(false));
                 c.radios.bluetooth = c.radios.bluetooth.and(Some(false));
             }
-            Set::Airplane(false) | Set::WifiJoin(_) | Set::WifiLeave | Set::BtConnect(..) => {}
+            Set::Airplane(false) | Set::WifiJoin(..) | Set::WifiLeave | Set::BtConnect(..) => {}
             Set::Brightness(monitor, v) => {
                 let (monitor, v) = (*monitor, (*v).min(100));
                 self.put(Slider::Brightness(monitor), v);
@@ -179,12 +174,21 @@ impl App {
                 }
             }
             Set::Mode(mode) => c.power.mode = Some(*mode),
+            Set::PowerPlan(id) => {
+                for p in &mut c.plans {
+                    p.active = p.id == *id;
+                }
+            }
             Set::Quiet(_) if c.power.quiet.is_none() => return self.system(Sys::SettingsQuiet, fx),
             Set::Night(_) if c.power.night.is_none() => return self.system(Sys::SettingsNight, fx),
             Set::Quiet(on) => c.power.quiet = Some(*on),
             Set::Night(on) => c.power.night = Some(*on),
         }
         fx.push(Effect::Set(set));
+    }
+
+    pub(crate) fn control_page(&self) -> Option<ControlPage> {
+        page(self.open.as_ref())
     }
 
     /// Khởi động lại và tắt máy phải bấm hai lần trong 3 giây.
@@ -291,9 +295,9 @@ impl App {
         let held = &mut c.private.held;
         match ev {
             Event::Radios(radios) => c.radios = radios,
-            Event::Wifi(wifi) => c.wifi = wifi,
             Event::Bluetooth(devices) => c.devices = devices,
             Event::Power(power) => c.power = power,
+            Event::PowerPlans(plans) => c.plans = plans,
             Event::Sound(mut sound) => {
                 if let Some(new) = &mut sound {
                     let old = c.sound.as_ref();
@@ -326,6 +330,9 @@ impl App {
         if page(before) != now {
             if self.control.confirm.is_some() {
                 self.drop_confirm();
+            }
+            if page(before) == Some(ControlPage::Wifi) {
+                self.wifi_left();
             }
             fx.push(Effect::WatchControl(now.filter(|_| !self.away)));
         }
@@ -629,10 +636,23 @@ mod tests {
     }
 
     #[test]
-    fn copies_the_address() {
+    fn power_page_watches_and_switches_plan_immediately() {
         let mut app = app();
-        assert!(act(&mut app, 1, Action::CopyIp).contains(&Effect::Copy("192.168.1.23".into())));
-        app.control.wifi = None;
-        assert!(!act(&mut app, 2, Action::CopyIp).iter().any(|e| matches!(e, Effect::Copy(_))));
+        let fx = act(&mut app, 1, Action::Open(Place::Card(Card::Control(ControlPage::Power))));
+        assert!(fx.contains(&Effect::WatchControl(Some(ControlPage::Power))));
+        let plans = vec![
+            PowerPlan { id: "a".into(), name: "Cân bằng".into(), active: true },
+            PowerPlan { id: "b".into(), name: "Hiệu suất cao".into(), active: false },
+        ];
+        app.on(2, Msg::Event(Event::PowerPlans(plans.clone())));
+        assert_eq!(app.control.plans, plans);
+
+        let fx = set(&mut app, 3, Set::PowerPlan("b".into()));
+        assert!(fx.contains(&Effect::Set(Set::PowerPlan("b".into()))));
+        assert_eq!(app.control.plans.iter().map(|p| p.active).collect::<Vec<_>>(), [false, true]);
+
+        // Bị từ chối -> Windows gửi lại danh sách cũ và trả dấu chọn về cũ.
+        app.on(4, Msg::Event(Event::PowerPlans(plans)));
+        assert_eq!(app.control.plans.iter().map(|p| p.active).collect::<Vec<_>>(), [true, false]);
     }
 }

@@ -331,12 +331,18 @@ fn weather_hourly(card: &mut Vec<Block>, rep: &WeatherReport, fc: &Forecast) {
     let labels = hour_labels(hours.len(), 5, |i| local_hm(hours[i].time, rep.utc_offset).0);
 
     card.push(Block::Section(format!("Nhiệt độ 24 giờ · {} – {}", fmt_deg(min_t), fmt_deg(max_t))));
-    card.push(Block::Chart(Chart { points: normalize_series(&temps), bars: false, labels: labels.clone() }));
+    card.push(Block::Chart(Chart {
+        points: normalize_series(&temps),
+        bars: false,
+        labels: labels.clone(),
+        picked: None,
+        actions: None,
+    }));
 
     let rain: Vec<f32> = hours.iter().map(|h| f32::from(h.rain_prob) / 100.0).collect();
     let max_rain = hours.iter().map(|h| h.rain_prob).max().unwrap_or(0);
     card.push(Block::Section(format!("Khả năng mưa · cao nhất {max_rain}%")));
-    card.push(Block::Chart(Chart { points: rain, bars: true, labels }));
+    card.push(Block::Chart(Chart { points: rain, bars: true, labels, picked: None, actions: None }));
 }
 
 fn weather_daily(card: &mut Vec<Block>, rep: &WeatherReport, fc: &Forecast) {
@@ -402,7 +408,7 @@ pub fn air_face(app: &App) -> Face {
         let points = slice.iter().map(|&(_, v)| f32::from(v) / scale).collect();
         let labels = hour_labels(slice.len(), 4, |i| local_hm(slice[i].0, rep.utc_offset).0);
         card.push(Block::Section(format!("12 giờ tới · {min_v} – {max_v}")));
-        card.push(Block::Chart(Chart { points, bars: true, labels }));
+        card.push(Block::Chart(Chart { points, bars: true, labels, picked: None, actions: None }));
     }
 
     let footer = if rep.stale {

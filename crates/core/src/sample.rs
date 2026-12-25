@@ -32,11 +32,9 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         icon: Some(pic(&format!("i-app-{id}"))),
         windows,
     };
-    let tray = |id, key: &str, icon: &str, tip: &str| TrayIcon {
-        id,
-        key: key.into(),
-        tip: tip.into(),
-        icon: Some(pic(icon)),
+    let tray = |id, key: &str, icon: &str, tip: &str| {
+        let app = tip.split(':').next().unwrap_or(tip).trim().to_string();
+        TrayIcon { id, key: key.into(), app, tip: tip.into(), icon: Some(pic(icon)), can_kill: true }
     };
     let quota = |tool, plan: &str, week, week_reset, five: Option<(u8, Unix)>| Quota {
         tool,
@@ -354,7 +352,7 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
         level,
         muted: false,
     };
-    let net = |name: &str, bars, locked| WifiNet { name: name.into(), bars, locked, known: locked };
+    let net = |name: &str, bars, locked| WifiNet { name: name.into(), bars, locked, known: locked, account: false };
     let display = |monitor, hz, rates: &[u32], brightness| Display {
         monitor,
         w: 1920,
@@ -374,6 +372,22 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
             down: 13_002_342,
             up: 838_861,
             others: vec![net("Nhà 2.4G", 4, true), net("Điện thoại", 3, true), net("Cafe Góc Phố", 2, false)],
+            about: Some(WifiAbout {
+                security: "WPA2",
+                standard: "Wi-Fi 6",
+                mhz: Some(5_220),
+                rx: 1_201,
+                tx: 960,
+                quality: 86,
+                dbm: Some(-52),
+                bssid: "3C:52:A1:08:7E:41".into(),
+                mac: "A4:6B:B6:1F:20:C9".into(),
+                prefix: Some(24),
+                ipv6: Some("2405:4802:1a2b:3c40:91d:7fe2:44c0:18ab".into()),
+                gateway: Some("192.168.1.1".into()),
+                dns: vec!["1.1.1.1".into(), "8.8.8.8".into()],
+                saved: true,
+            }),
         }),
         devices: vec![
             device("1", "Tai nghe", DeviceKind::Headphones, true, Some(70)),
@@ -407,6 +421,11 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
             quiet: Some(false),
             night: Some(true),
         },
+        plans: vec![
+            PowerPlan { id: "381b4222-f694-41f0-9685-ff5bb260df2e".into(), name: "Cân bằng".into(), active: true },
+            PowerPlan { id: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".into(), name: "Hiệu suất cao".into(), active: false },
+            PowerPlan { id: "a1841308-3541-4fab-bc81-f71556f20b4a".into(), name: "Tiết kiệm điện".into(), active: false },
+        ],
         awake: Awake::Agents,
         ..Control::default()
     };

@@ -175,6 +175,10 @@ pub struct Chart {
     pub bars: bool,
     /// Chữ dưới biểu đồ: mỗi cột một chữ, hoặc vài chữ rải từ mép này sang mép kia. Có thể trống.
     pub labels: Vec<String>,
+    /// Chỉ số cột đang chọn để tô đậm màu nhấn.
+    pub picked: Option<usize>,
+    /// Hành động khi bấm từng cột (cùng thứ tự với `points`).
+    pub actions: Option<Vec<Action>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -621,7 +625,7 @@ impl App {
 
     /// Gọi sau khi xử lý mỗi tin: chỉ những tiện ích đang trên thanh hoặc đang mở thẻ mới được đọc.
     pub(crate) fn widgets_after(&mut self, fx: &mut Vec<Effect>) {
-        machine::after(self);
+        machine::after(self, fx);
         let mut on: Vec<WidgetId> = if self.away { vec![] } else { self.on_bar().collect() };
         // Đã nối lịch thì vẫn cần đọc lịch để nhắc trên pill dù cụm Lịch không đặt trên thanh.
         if !self.away && !self.config.lich.nguon.is_empty() {

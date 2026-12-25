@@ -9,7 +9,7 @@
 
 use pilune_core::color::{Color, WHITE};
 use pilune_core::data::{Pic, WindowId};
-use pilune_core::msg::{Nav, Sorted};
+use pilune_core::msg::{Nav, Sorted, TrayNav};
 
 /// Tên icon, trùng tên class trong `docs/mockup/assets/icons.css`:
 /// `f-…` là icon đặc một màu và `m-…` là logo một màu, tô theo [`Node::color`]. `k-…` là icon màu, `i-…` là logo.
@@ -204,6 +204,8 @@ pub struct Node<A> {
     /// Đặt ở nút gốc của khung: báo chỗ của chuột theo chiều ngang mỗi khi nó đi trên một nút bấm trong khung,
     /// và báo `None` một lần khi nó rời đi.
     pub follow: Option<Follow<A>>,
+    /// Đặt ở nút gốc của khung không có ô gõ: nhận phím mũi tên, Enter, `Shift+F10` hoặc phím Menu.
+    pub on_nav: Option<fn(TrayNav) -> Option<A>>,
     /// Tên đọc cho công cụ hỗ trợ. Rê chuột 0,4 giây thì hiện tên này khi `tip` bật.
     pub label: Option<String>,
     pub tip: bool,
@@ -260,6 +262,8 @@ pub struct Drop<A> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sort<A> {
     pub id: u64,
+    /// Món đang kéo chỉ nhường chỗ với các món cùng nhóm (nhóm cụm và nhóm app tách riêng).
+    pub group: u64,
     /// `None` là món đứng yên, chỉ làm mốc cho món khác.
     pub make: Option<fn(u64, Sorted) -> A>,
 }
@@ -295,6 +299,7 @@ impl<A> Node<A> {
             drag_file: None,
             zoom: None,
             follow: None,
+            on_nav: None,
             label: None,
             tip: false,
         }
@@ -397,8 +402,11 @@ impl<A> Node<A> {
         self.drag = Some(Drag { make, slot, inset });
         self
     }
-    pub fn sort(mut self, id: u64, make: Option<fn(u64, Sorted) -> A>) -> Self {
-        self.sort = Some(Sort { id, make });
+    pub fn sort(self, id: u64, make: Option<fn(u64, Sorted) -> A>) -> Self {
+        self.sort_in(0, id, make)
+    }
+    pub fn sort_in(mut self, group: u64, id: u64, make: Option<fn(u64, Sorted) -> A>) -> Self {
+        self.sort = Some(Sort { id, group, make });
         self
     }
     pub fn carry(mut self, id: u64) -> Self {
@@ -423,6 +431,10 @@ impl<A> Node<A> {
     }
     pub fn follow(mut self, f: Follow<A>) -> Self {
         self.follow = Some(f);
+        self
+    }
+    pub fn on_nav(mut self, f: fn(TrayNav) -> Option<A>) -> Self {
+        self.on_nav = Some(f);
         self
     }
     pub fn tip(mut self, label: impl Into<String>) -> Self {

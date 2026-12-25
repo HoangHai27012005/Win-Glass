@@ -34,7 +34,7 @@ fn app(ink: &Ink) -> App {
                 card: vec![
                     Block::Hero(Hero::new("41", "đợi 5 giờ 20 phút nữa").unit("ms").mark(Mark::Bars(3))),
                     Block::Tiles(vec![Tile::new("36°", "Cảm giác"), Tile::new("42° / 34°", "Hôm nay"), Tile::new("10%", "Mưa").note("lặng gió")]),
-                    Block::Chart(Chart { points: wave(30, 0.5), bars: false, labels: ["12", "14", "16", "18"].map(String::from).into() }),
+                    Block::Chart(Chart { points: wave(30, 0.5), bars: false, labels: ["12", "14", "16", "18"].map(String::from).into(), picked: None, actions: None }),
                     Block::Strip((0..6).map(|i| Cell { top: format!("{}h", 12 + i), mark: Some(Glyph::Icon("f-weather-sunny")), bottom: "41°".into(), on: i == 0 }).collect()),
                     Block::Section("Bảy ngày tới".into()),
                     Block::Lines(vec![
@@ -66,7 +66,7 @@ fn app(ink: &Ink) -> App {
                         line("Màu", "#4aa8ff").mark(Glyph::Swatch(Color::rgb(0x4aa8ff))),
                     ]),
                     Block::Heat((0..180).map(|i| (i * 7 % 11) as u32).collect()),
-                    Block::Chart(Chart { points: wave(7, 1.3), bars: true, labels: ["T2", "T3", "T4", "T5", "T6", "T7", "CN"].map(String::from).into() }),
+                    Block::Chart(Chart { points: wave(7, 1.3), bars: true, labels: ["T2", "T3", "T4", "T5", "T6", "T7", "CN"].map(String::from).into(), picked: None, actions: None }),
                 ],
             },
         ),

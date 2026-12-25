@@ -71,8 +71,27 @@ fn local(id: &str) -> String {
 
 fn parse(text: &str) -> Result<Config, String> {
     let mut config = config::parse(text)?;
-    for id in config.ung_dung.ghim.iter_mut().chain(&mut config.start.ghim).flatten() {
+    for id in config
+        .ung_dung
+        .ghim
+        .iter_mut()
+        .chain(&mut config.start.ghim)
+        .flatten()
+        .chain(&mut config.ung_dung.thu_tu)
+        .chain(&mut config.ung_dung.an)
+    {
         *id = local(id);
+    }
+    for id in &mut config.start.an {
+        *id = local(id);
+    }
+    if !config.ung_dung.icon.is_empty() {
+        config.ung_dung.icon = config
+            .ung_dung
+            .icon
+            .into_iter()
+            .map(|(k, v)| (local(&k), v))
+            .collect();
     }
     Ok(config)
 }
@@ -219,7 +238,11 @@ impl Shared {
         let e = &edit;
         let pins = match e {
             Edit::PinnedApps(ids) => Some(Edit::PinnedApps(ids.iter().map(|id| portable(id)).collect())),
+            Edit::AppOrder(ids) => Some(Edit::AppOrder(ids.iter().map(|id| portable(id)).collect())),
+            Edit::HiddenApps(ids) => Some(Edit::HiddenApps(ids.iter().map(|id| portable(id)).collect())),
+            Edit::AppIcon(id, file) => Some(Edit::AppIcon(portable(id), file.clone())),
             Edit::StartPins(ids) => Some(Edit::StartPins(ids.iter().map(|id| portable(id)).collect())),
+            Edit::StartHidden(ids) => Some(Edit::StartHidden(ids.iter().map(|id| portable(id)).collect())),
             _ => None,
         };
         let text = match config::edit(&src, pins.as_ref().unwrap_or(e)) {
@@ -531,7 +554,16 @@ mod tests {
         f.edit(&Edit::PinnedApps(ids.clone()));
         let text = fs::read_to_string(f.config_path()).unwrap();
         assert!(!text.to_lowercase().contains(&home) && text.contains("%LOCALAPPDATA%"), "{text}");
-        assert_eq!(parse(&text).unwrap().ung_dung.ghim, Some(ids));
+        assert_eq!(parse(&text).unwrap().ung_dung.ghim, Some(ids.clone()));
+        f.edit(&Edit::AppOrder(ids.clone()));
+        f.edit(&Edit::HiddenApps(vec![ids[0].clone()]));
+        f.edit(&Edit::AppIcon(ids[0].clone(), Some("abc.png".into())));
+        let text = fs::read_to_string(f.config_path()).unwrap();
+        assert!(!text.to_lowercase().contains(&home), "{text}");
+        let cfg = parse(&text).unwrap();
+        assert_eq!(cfg.ung_dung.thu_tu, ids);
+        assert_eq!(cfg.ung_dung.an, vec![ids[0].clone()]);
+        assert_eq!(cfg.ung_dung.icon.get(&ids[0]).map(String::as_str), Some("abc.png"));
         // Bản đang giữ trùng với file, nên không báo như người dùng vừa sửa.
         quiet(&rx);
     }

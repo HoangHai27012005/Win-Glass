@@ -395,8 +395,8 @@ fn hash_node_content<A>(
                 }
             }
         }
-        Kind::Input { hint, style, live, .. } => {
-            h.byte(17);
+        Kind::Input { hint, style, live, secret, .. } => {
+            h.byte(if *secret { 19 } else { 17 });
             h.bytes(hint.as_bytes());
             h.bytes(live.as_ref().map_or(b"", |l| l.value.as_bytes()));
             h.style(*style);

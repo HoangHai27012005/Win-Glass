@@ -38,6 +38,9 @@ impl App {
     }
 
     pub(crate) fn on_dock(&mut self, now: Ms, monitor: MonitorId, action: Action) {
+        if self.sorting.is_some() || self.app_sorting.is_some() {
+            return;
+        }
         let leaving = self.previewing().is_some().then(|| now.saturating_add(CLOSE_MS));
         match action {
             Action::Dock(_) if self.reduced_motion => {}
@@ -216,5 +219,22 @@ mod tests {
         app.reduced_motion = true;
         app.on(2_000, Msg::Do(1, Action::Dock(Some(5))));
         assert_eq!(app.dock, None);
+    }
+
+    #[test]
+    fn dragging_an_app_icon_stops_zoom_and_preview() {
+        let mut app = app();
+        enter(&mut app, 0, "mot");
+        app.on(50, Msg::Do(0, Action::Dock(Some(100))));
+        assert!(app.dock.is_some());
+
+        // Bắt đầu kéo icon: tắt phóng to và huỷ hình xem trước đang chờ.
+        let id = crate::settings::code("mot");
+        app.on(100, Msg::Do(0, Action::AppSort(id, crate::msg::Sorted::Start)));
+        assert_eq!(app.dock, None);
+        app.on(120, Msg::Do(0, Action::Dock(Some(140))));
+        assert_eq!(app.dock, None);
+        enter(&mut app, 130, "hai");
+        assert_eq!(wake(&mut app, 1_000), None);
     }
 }

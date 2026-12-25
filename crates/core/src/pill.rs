@@ -1,7 +1,10 @@
 //! Quản lý hàng đợi tin tức thời, ưu tiên và lớp phản hồi ngắn trên pill (mục 4.2).
 
 use crate::app::Pill;
-use crate::data::{Agent, Headset, Media, Ms, Notice, Pull, Site, Timer, TimerKind, Unix, Volume};
+use crate::data::{
+    ActiveDownload, Agent, DownloadDone, Headset, Media, Ms, Notice, Pull, Site, Timer, TimerKind,
+    Unix, Volume,
+};
 
 /// Sự kiện lịch sắp bắt đầu (trong vòng 30 phút) hiện trên pill ở mức ưu tiên ngang mục 6.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,13 +16,14 @@ pub struct CalendarPill {
 pub(crate) const CODE_MS: Ms = 60_000;
 pub(crate) const TIME_UP_MS: Ms = 60_000;
 pub(crate) const AGENT_WAITING_MS: Ms = 10_000;
-pub(crate) const AGENT_DONE_MS: Ms = 6_000;
 pub(crate) const NOTICE_MS: Ms = 6_000;
 pub(crate) const QUEUE_TTL_MS: Ms = 30_000;
 pub(crate) const FEEDBACK_MS: Ms = 1_300;
 pub(crate) const ERROR_MS: Ms = 6_000;
 pub(crate) const RESUME_MIN_MS: Ms = 1_000;
 pub(crate) const HEADSET_MS: Ms = 5_000;
+/// File đang tải đứng trước nhạc trong 5 giây đầu rồi nhường nhạc.
+pub(crate) const DOWNLOAD_BEFORE_MEDIA_MS: Ms = 5_000;
 
 #[derive(Clone, Debug)]
 pub(crate) enum News {
@@ -31,6 +35,7 @@ pub(crate) enum News {
     Ci(Pull),
     Site(Site),
     Headset(Headset),
+    DownloadDone(DownloadDone),
 }
 
 impl News {
@@ -40,17 +45,17 @@ impl News {
             News::TimeUp(_) => 2,
             News::AgentWaiting(_) => 3,
             News::AgentDone(_) => 4,
-            News::Notice(_) | News::Ci(_) | News::Site(_) | News::Headset(_) => 5,
+            News::Notice(_) | News::Ci(_) | News::Site(_) | News::Headset(_) | News::DownloadDone(_) => 5,
         }
     }
 
-    pub(crate) fn duration(&self) -> Ms {
+    pub(crate) fn duration(&self, notice_ms: Ms) -> Ms {
         match self {
             News::Code { .. } => CODE_MS,
             News::TimeUp(_) => TIME_UP_MS,
             News::AgentWaiting(_) => AGENT_WAITING_MS,
-            News::AgentDone(_) => AGENT_DONE_MS,
-            News::Notice(_) | News::Ci(_) | News::Site(_) => NOTICE_MS,
+            News::AgentDone(_) => notice_ms,
+            News::Notice(_) | News::Ci(_) | News::Site(_) | News::DownloadDone(_) => notice_ms,
             News::Headset(_) => HEADSET_MS,
         }
     }
@@ -67,6 +72,7 @@ impl News {
             News::Ci(p) => Pill::Ci(p.clone()),
             News::Site(s) => Pill::Site(s.clone()),
             News::Headset(h) => Pill::Headset(h.clone()),
+            News::DownloadDone(d) => Pill::DownloadDone(d.clone()),
         }
     }
 }
@@ -95,14 +101,23 @@ struct Overlay {
     ends: Ms,
 }
 
-#[derive(Default)]
 pub(crate) struct PillBox {
     active: Option<Active>,
     queue: Vec<Queued>,
     overlay: Option<Overlay>,
+    notice_ms: Ms,
+}
+
+impl Default for PillBox {
+    fn default() -> Self {
+        Self { active: None, queue: Vec::new(), overlay: None, notice_ms: NOTICE_MS }
+    }
 }
 
 impl PillBox {
+    pub(crate) fn set_notice_ms(&mut self, ms: Ms) {
+        self.notice_ms = ms;
+    }
     pub(crate) fn tick(&mut self, now: Ms, focus: bool) {
         if self.overlay.as_ref().is_some_and(|o| now >= o.ends) {
             self.overlay = None;
@@ -128,7 +143,7 @@ impl PillBox {
         if matches!(news, News::Code { ends, .. } if now >= ends) {
             return;
         }
-        let duration = news.duration();
+        let duration = news.duration(self.notice_ms);
         if let Some(cur) = self.active.take() {
             if news.priority() < cur.news.priority() {
                 let was_paused = cur.ends.is_none();
@@ -247,8 +262,10 @@ impl PillBox {
 
     pub(crate) fn resolve(
         &self,
+        now: Ms,
         timer: Option<&Timer>,
         calendar: Option<CalendarPill>,
+        downloads: Option<(&[ActiveDownload], Ms)>,
         media: Option<&Media>,
     ) -> Pill {
         if let Some(ov) = &self.overlay {
@@ -266,9 +283,17 @@ impl PillBox {
         if let Some(ev) = calendar {
             return Pill::Calendar(ev);
         }
-        if let Some(m) = media
-            && m.playing
+        let playing = media.filter(|m| m.playing);
+        if let Some((list, started_at)) = downloads
+            && !list.is_empty()
         {
+            let yield_to_media =
+                playing.is_some() && now >= started_at.saturating_add(DOWNLOAD_BEFORE_MEDIA_MS);
+            if !yield_to_media {
+                return Pill::Download(list.to_vec());
+            }
+        }
+        if let Some(m) = playing {
             return Pill::Media(m.clone());
         }
         Pill::Date

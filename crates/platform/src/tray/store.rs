@@ -8,26 +8,52 @@ use pilune_core::data::{Bitmap, Pic, Rect, TrayIcon, TrayId};
 use super::ARROW;
 use super::parse::{IconKey, IconMsg, Op, format_guid, is_ignored_exe, is_ignored_guid};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProcMeta {
+    pub exe: Option<String>,
+    pub app: String,
+    pub pid: u32,
+    pub start: Option<u64>,
+    pub can_kill: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct FallbackEntry {
     pub key: String,
     pub exe: String,
+    pub app: String,
     pub path: String,
     pub pid: u32,
+    pub start: Option<u64>,
+    pub can_kill: bool,
     pub tip: String,
     pub pic: Option<Pic>,
 }
 
 #[derive(Clone, Debug)]
 pub enum ClickTarget {
-    Live { hwnd: isize, uid: u32, version: u32, callback: u32 },
-    Fallback { pid: u32, path: String },
+    Live { hwnd: isize, uid: u32, version: u32, callback: u32, pid: u32, start: Option<u64>, can_kill: bool },
+    Fallback { pid: u32, path: String, start: Option<u64>, can_kill: bool },
+}
+
+impl ClickTarget {
+    pub fn kill_info(&self) -> Option<(u32, u64, isize)> {
+        match *self {
+            ClickTarget::Live { hwnd, pid, start: Some(start), can_kill: true, .. } if pid != 0 => {
+                Some((pid, start, hwnd))
+            }
+            ClickTarget::Fallback { pid, start: Some(start), can_kill: true, .. } if pid != 0 => {
+                Some((pid, start, 0))
+            }
+            _ => None,
+        }
+    }
 }
 
 struct LiveEntry {
     id: TrayId,
     stable_key: String,
-    exe: Option<String>,
+    meta: ProcMeta,
     msg: IconMsg,
     pic: Option<Pic>,
 }
@@ -89,7 +115,7 @@ impl Store {
     }
 
     pub fn has_live_exe(&self, exe: &str) -> bool {
-        self.live.iter().any(|e| e.exe.as_deref() == Some(exe))
+        self.live.iter().any(|e| e.meta.exe.as_deref() == Some(exe))
     }
 
     pub fn has_key(&self, stable_key: &str) -> bool {
@@ -102,7 +128,7 @@ impl Store {
         &mut self,
         mut m: IconMsg,
         bmp: Option<Bitmap>,
-        exe_of: impl Fn(isize) -> Option<String>,
+        proc_of: impl Fn(isize) -> ProcMeta,
     ) -> bool {
         if let IconKey::Guid(g) = m.key
             && is_ignored_guid(g)
@@ -114,13 +140,14 @@ impl Store {
             // Icon bị lỡ lúc khởi động: tin sửa có đủ cách báo bấm thì coi như thêm mới.
             let missed = m.op == Op::Modify && m.callback.is_some() && m.icon.is_some();
             if m.op != Op::Add && !missed {
-                return m.op == Op::Modify && self.refresh_fallback(&m, bmp, exe_of);
+                return m.op == Op::Modify && self.refresh_fallback(&m, bmp, proc_of);
             }
-            let exe = exe_of(m.hwnd).map(|s| s.to_ascii_lowercase());
-            if exe.as_deref().is_some_and(is_ignored_exe) {
+            let mut meta = proc_of(m.hwnd);
+            meta.exe = meta.exe.map(|s| s.to_ascii_lowercase());
+            if meta.exe.as_deref().is_some_and(is_ignored_exe) {
                 return false;
             }
-            let stable_key = build_stable_key(&m.key, exe.as_deref());
+            let stable_key = build_stable_key(&m.key, meta.exe.as_deref());
 
             // Nếu trước đó đang dùng bản lưu registry cho cùng app thì thay thế và giữ nguyên TrayId.
             let mut reused_id = None;
@@ -131,7 +158,7 @@ impl Store {
                 reused_id = Some(removed.id);
                 reused_pic = removed.entry.pic;
                 replaced_fallback = true;
-            } else if let Some(ref exe_name) = exe {
+            } else if let Some(ref exe_name) = meta.exe {
                 let before = self.fallback.len();
                 self.fallback.retain(|f| f.entry.exe != *exe_name);
                 replaced_fallback = self.fallback.len() != before;
@@ -144,7 +171,7 @@ impl Store {
             };
             let id = reused_id.unwrap_or_else(|| self.alloc_id());
             let show = visible(&m);
-            self.live.push(LiveEntry { id, stable_key, exe, msg: m, pic });
+            self.live.push(LiveEntry { id, stable_key, meta, msg: m, pic });
             return show || replaced_fallback;
         };
 
@@ -178,6 +205,11 @@ impl Store {
                     }
                     m.icon = m.icon.or(old.msg.icon);
                 }
+                if m.hwnd != 0 && m.hwnd != old.msg.hwnd {
+                    let mut next = proc_of(m.hwnd);
+                    next.exe = next.exe.map(|s| s.to_ascii_lowercase());
+                    old.meta = next;
+                }
 
                 let mut icon_changed = false;
                 let next_pic = if m.icon.is_some() {
@@ -209,8 +241,8 @@ impl Store {
     }
 
     /// App chỉ báo hình hoặc tên mới mà không báo cách bấm: cập nhật bản lưu đang hiện.
-    fn refresh_fallback(&mut self, m: &IconMsg, bmp: Option<Bitmap>, exe_of: impl Fn(isize) -> Option<String>) -> bool {
-        let exe = exe_of(m.hwnd).map(|s| s.to_ascii_lowercase());
+    fn refresh_fallback(&mut self, m: &IconMsg, bmp: Option<Bitmap>, proc_of: impl Fn(isize) -> ProcMeta) -> bool {
+        let exe = proc_of(m.hwnd).exe.map(|s| s.to_ascii_lowercase());
         let key = build_stable_key(&m.key, exe.as_deref());
         let Some(f) = self.fallback.iter_mut().find(|f| f.entry.key == key) else {
             return false;
@@ -257,16 +289,38 @@ impl Store {
         before != self.len()
     }
 
+    /// Kiểm tra xem còn icon nào của cửa sổ hoặc tiến trình đã chết hay không.
+    pub fn has_dead(
+        &self,
+        win_alive: impl Fn(isize) -> bool,
+        proc_alive: impl Fn(u32) -> bool,
+    ) -> bool {
+        self.live.iter().any(|e| !win_alive(e.msg.hwnd))
+            || self.fallback.iter().any(|f| !proc_alive(f.entry.pid))
+    }
+
     /// Danh sách đầy đủ các icon đang hiện để gửi qua `Event::Tray`.
     pub fn snapshot(&self) -> Vec<TrayIcon> {
         let mut out = Vec::with_capacity(self.len());
         for e in &self.live {
             if visible(&e.msg) {
+                let tip = e.msg.tip.clone().unwrap_or_default();
+                let app = if !e.meta.app.is_empty() {
+                    e.meta.app.clone()
+                } else {
+                    e.meta
+                        .exe
+                        .as_deref()
+                        .map(|s| s.strip_suffix(".exe").unwrap_or(s).to_string())
+                        .unwrap_or_else(|| tip.clone())
+                };
                 out.push(TrayIcon {
                     id: e.id,
                     key: e.stable_key.clone(),
-                    tip: e.msg.tip.clone().unwrap_or_default(),
+                    app,
+                    tip,
                     icon: e.pic.clone(),
+                    can_kill: e.meta.can_kill,
                 });
             }
         }
@@ -274,8 +328,10 @@ impl Store {
             out.push(TrayIcon {
                 id: f.id,
                 key: f.entry.key.clone(),
+                app: f.entry.app.clone(),
                 tip: f.entry.tip.clone(),
                 icon: f.entry.pic.clone(),
+                can_kill: f.entry.can_kill,
             });
         }
         out
@@ -295,6 +351,9 @@ impl Store {
                         uid: e.msg.uid,
                         version: e.msg.version.unwrap_or(0),
                         callback: cb,
+                        pid: e.meta.pid,
+                        start: e.meta.start,
+                        can_kill: e.meta.can_kill,
                     },
                 );
             }
@@ -302,7 +361,12 @@ impl Store {
         for f in &self.fallback {
             map.insert(
                 f.id,
-                ClickTarget::Fallback { pid: f.entry.pid, path: f.entry.path.clone() },
+                ClickTarget::Fallback {
+                    pid: f.entry.pid,
+                    path: f.entry.path.clone(),
+                    start: f.entry.start,
+                    can_kill: f.entry.can_kill,
+                },
             );
         }
         map

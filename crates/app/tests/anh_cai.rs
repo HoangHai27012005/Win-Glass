@@ -188,4 +188,22 @@ fn hello_settings_tab_renders_with_all_first_run_items() {
     let ref_node = ref_f.content.fill(ref_f.fill);
     let ref_laid = look("cai-dat-tham-khao-thanh", &ink, &ref_node, false);
     assert_eq!((ref_laid.rect.w, ref_laid.rect.h), view::settings::SIZE);
+
+    // Trang Start và phím có đủ 3 công tắc mới của bảng [phim].
+    let start_s = Settings { tab: Tab::Start, hello: false, ..Settings::default() };
+    let start_f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &start_s);
+    let start_node = start_f.content.fill(start_f.fill);
+    let start_laid = look("cai-dat-start-phim", &ink, &start_node, false);
+    assert_eq!((start_laid.rect.w, start_laid.rect.h), view::settings::SIZE);
+    let mut start_texts = vec![];
+    collect_texts(&start_node, &start_laid, &mut start_texts);
+    for must in [
+        "Phím Win mở Start của Pilune",
+        "Alt+Tab của Pilune",
+        "Win+A mở Control Center",
+        "Win+B mở khay hệ thống",
+        "Phím âm lượng hiện trên pill",
+    ] {
+        assert!(start_texts.iter().any(|t| t == must), "thiếu `{must}` trong trang Start: {start_texts:?}");
+    }
 }

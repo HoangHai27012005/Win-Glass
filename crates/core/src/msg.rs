@@ -10,6 +10,7 @@ use crate::lyrics::{Lyrics, TrackKey};
 use crate::settings;
 use crate::start;
 use crate::widget::{self, WidgetId};
+use crate::wifi;
 
 /// Hàm gửi sự kiện về luồng giao diện. Gọi được từ mọi luồng.
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
@@ -33,6 +34,12 @@ pub enum Event {
     Fullscreen(MonitorId, bool),
     /// Danh sách đầy đủ, theo thứ tự mở. Đã gộp cửa sổ theo app.
     Apps(Vec<AppEntry>),
+    /// Trạng thái treo và quyền buộc tắt cho menu chuột phải của một app.
+    AppMenuStatus { app_id: String, hung: Vec<WindowId>, can_kill: bool },
+    /// Các icon riêng đã đọc từ `%LOCALAPPDATA%\Pilune\icon\`.
+    CustomIcons(std::collections::HashMap<String, Pic>),
+    /// Người dùng vừa chọn file icon riêng cho một app.
+    AppIconPicked(String, String, Pic),
     Net(Net),
     Volume(Volume),
     Battery(Option<Battery>),
@@ -70,11 +77,14 @@ pub enum Event {
     Sound(Option<Sound>),
     Displays(Option<Displays>),
     Power(Power),
+    PowerPlans(Vec<PowerPlan>),
 
     /// `None` khi không có repo nào hoặc máy không có `git`.
     Project(Option<Project>),
     /// `None` khi máy không có `gh`.
     GitHub(Option<GitHub>),
+    /// Commit mỗi ngày của người dùng trong các dự án trên máy, phần tử cuối là hôm nay.
+    Commits(Vec<u32>),
     Ports(Vec<Port>),
     /// `None` khi Docker không chạy.
     Containers(Option<Vec<Container>>),
@@ -90,6 +100,10 @@ pub enum Event {
     Idle(bool),
     /// Báo một câu ngắn trên pill, ví dụ khi không dừng được container.
     Say(String),
+    /// Kết quả của [`Set::WifiJoin`].
+    WifiTried(String, wifi::Tried),
+    /// Mật khẩu của mạng đang nối, trả lời [`Effect::WifiKey`]. `None` là Windows không cho đọc.
+    WifiKey(Option<Secret>),
     /// Kết quả của [`Effect::CopyText`], kèm chính mã đã chép.
     Copied(String, bool),
     Widget(widget::Data),
@@ -103,6 +117,10 @@ pub enum Event {
     Lyrics(TrackKey, Option<Lyrics>),
     /// Tai nghe hoặc loa Bluetooth vừa kết nối.
     Headset(Headset),
+    /// Các file đang được trình duyệt tải về. Trống khi không còn file nào đang lớn dần.
+    Downloads(Vec<ActiveDownload>),
+    /// Một file vừa tải xong trong thư mục Tải về.
+    DownloadDone(DownloadDone),
 }
 
 /// Nơi đang mở. Mỗi lúc chỉ mở một nơi, trên một màn hình.
@@ -174,6 +192,7 @@ pub enum ControlPage {
     Bluetooth,
     Sound,
     Display,
+    Power,
     /// Chọn cách giữ máy thức.
     Awake,
 }
@@ -197,6 +216,8 @@ pub enum Menu {
     Cluster(WidgetId),
     /// Bấm phải một app trong Start. Chỉ dùng để dựng hình khi `Start::menu` có giá trị, không nằm trong `App::open`.
     StartApp(String),
+    /// `Shift` + chuột phải một biểu tượng khay.
+    Tray(TrayId),
 }
 
 /// Từng bước khi kéo một món trong hàng để đổi chỗ, xem `Node::sort` của `ui`.
@@ -219,6 +240,14 @@ pub enum Hot {
     Win,
     /// `Win` + số, đếm từ 0.
     Number(usize),
+    /// `Win+A`: mở hoặc đóng Control Center.
+    Control,
+    /// `Win+B`: mở bảng biểu tượng khay.
+    Tray,
+    /// Phím tăng, giảm, tắt âm lượng.
+    VolumeUp,
+    VolumeDown,
+    VolumeMute,
     /// Alt+Tab, hoặc Alt+Shift+Tab khi `back`. Lần đầu thì mở, những lần sau thì đi tiếp.
     Switch { back: bool },
     // Các phím dưới đây chỉ gửi khi đang giữ Alt để chọn cửa sổ.
@@ -241,6 +270,17 @@ pub enum Nav {
     Left,
     Right,
     Enter { ctrl: bool, shift: bool },
+}
+
+/// Phím đi lại trong bảng biểu tượng khay mở bằng `Win+B`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayNav {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Menu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +316,7 @@ pub enum Sys {
     SettingsQuiet,
     SettingsNight,
     SettingsSound,
+    SettingsPower,
     Terminal,
     TerminalAdmin,
     TaskManager,
@@ -291,8 +332,8 @@ pub enum Set {
     Bluetooth(bool),
     /// Tắt mọi sóng rồi nhớ lại, để bật lại đúng những sóng đó.
     Airplane(bool),
-    /// Nối mạng Windows đã lưu mật khẩu.
-    WifiJoin(String),
+    /// Nối một mạng. Không kèm mật khẩu khi mạng mở hoặc Windows đã lưu. Trả lời bằng [`Event::WifiTried`].
+    WifiJoin(String, Option<Secret>),
     WifiLeave,
     BtConnect(String, bool),
     Brightness(MonitorId, u8),
@@ -310,6 +351,7 @@ pub enum Set {
     MicVolume(u8),
     MicMute(bool),
     Mode(PowerMode),
+    PowerPlan(String),
     Quiet(bool),
     Night(bool),
 }
@@ -333,6 +375,16 @@ pub enum Action {
     AppNew(String),
     AppPin(String, bool),
     AppClose(String),
+    /// Kéo từng icon app đổi chỗ trong hàng app.
+    AppSort(u64, Sorted),
+    /// Ẩn khỏi thanh (`true`) hoặc hiện lại (`false`).
+    AppHide(String, bool),
+    /// Mở hộp thoại chọn icon riêng cho app.
+    AppPickIcon(String),
+    /// Trả app về icon gốc.
+    AppResetIcon(String),
+    /// Buộc tắt app: phải nhận hai lần trong 3 giây.
+    AppKill(String),
     WindowClick(WindowId),
     WindowClose(WindowId),
     /// Chuột đi trên hàng app, theo chiều ngang của màn hình. `None` khi rời đi.
@@ -357,12 +409,15 @@ pub enum Action {
     /// Mở hoặc đóng menu bấm phải của một app.
     StartMenu(Option<String>),
     StartPin(String, bool),
+    /// Ẩn (`true`) hoặc hiện lại (`false`) một app khỏi Start.
+    StartHide(String, bool),
     /// Kéo app ghim từ ô này sang ô kia.
     StartMove(usize, usize),
     AppOpen(String),
     AppVerb(String, Verb),
     RepoOpen(String, RepoIn),
     FileOpen(String),
+    FileReveal(String),
 
     /// Bấm vào thẻ cửa sổ trong Alt+Tab.
     SwitchClick(WindowId),
@@ -383,6 +438,8 @@ pub enum Action {
     WallRandom,
     WallUndo,
     Hook(Tool, bool),
+    /// Mở cửa sổ đăng nhập của `gh`.
+    GitHubLogin,
     Widget(widget::Do),
     Settings(settings::Do),
 
@@ -401,7 +458,7 @@ pub enum Action {
     Awake(Awake),
     /// Khởi động lại và tắt máy phải nhận hai lần trong 3 giây.
     Sys(Sys),
-    CopyIp,
+    Wifi(wifi::Do),
 
     /// Bấm vào cụm trạng thái, ngoài mũi tên và icon ghim.
     StatusClick,
@@ -411,6 +468,10 @@ pub enum Action {
     Scroll(i32),
 
     TrayClick(TrayId, TrayClick, Rect),
+    /// Điều hướng bàn phím trong bảng biểu tượng khay.
+    TrayNav(TrayNav),
+    /// Tắt hẳn ứng dụng sở hữu biểu tượng khay. Phải nhận hai lần trong 3 giây.
+    TrayKill(TrayId),
     /// Thả icon: `pinned` là thả lên thanh, `before` là icon đứng ngay sau chỗ thả.
     TrayDrop { id: TrayId, pinned: bool, before: Option<TrayId> },
 
@@ -456,6 +517,12 @@ pub enum Effect {
     Activate(WindowId),
     Minimize(WindowId),
     CloseWindow(WindowId),
+    /// Hỏi `IsHungAppWindow` và quyền buộc tắt cho các cửa sổ của app đang mở menu.
+    InspectAppMenu(String, Vec<WindowId>),
+    /// Tắt các tiến trình đang giữ cửa sổ của app này.
+    ForceKillApp(String, Vec<WindowId>),
+    /// Mở hộp thoại chọn file icon cho app này.
+    PickAppIcon(String),
     /// Mở app theo `AppEntry::id`. Đang chạy rồi thì mở thêm cửa sổ.
     Launch(String),
     /// Start của Windows, dùng khi `phim_win` tắt.
@@ -469,6 +536,8 @@ pub enum Effect {
     AppVerb(String, Verb),
     OpenRepo(String, RepoIn),
     OpenFile(String),
+    /// Mở trang cài đặt hoặc công cụ Windows theo chỉ mục trong bảng hằng [`crate::windows_pages::PAGES`].
+    OpenWindowsPage(usize),
     /// Mở địa chỉ web bằng trình duyệt mặc định.
     OpenUrl(String),
     /// Đổi những gì cần đọc cho nơi đang mở.
@@ -484,6 +553,7 @@ pub enum Effect {
     WallRandom(MonitorId, WallTab),
     WallUndo(MonitorId),
     Hook(Tool, bool),
+    GitHubLogin,
     /// Đọc trang này của Control Center, `None` là thôi.
     WatchControl(Option<ControlPage>),
     Set(Set),
@@ -505,8 +575,12 @@ pub enum Effect {
     SetVolume(u8),
     NextKeyboard,
     TrayClick(TrayId, TrayClick, Rect),
+    /// Tắt hẳn ứng dụng sở hữu biểu tượng khay: gửi đóng cửa sổ trước, 2 giây sau còn chạy thì tắt tiến trình.
+    KillTray(TrayId),
     Media(MediaKey),
-    /// Chép mã đăng nhập: không vào lịch sử clipboard. Trả lời bằng [`Event::Copied`].
+    /// Đọc mật khẩu của mạng Wi-Fi đang nối. Trả lời bằng [`Event::WifiKey`].
+    WifiKey,
+    /// Chép mã đăng nhập hoặc mật khẩu: không vào lịch sử clipboard. Trả lời bằng [`Event::Copied`].
     CopyText(String),
     /// Chép như bình thường, ví dụ kết quả phép tính.
     Copy(String),

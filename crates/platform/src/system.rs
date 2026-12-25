@@ -53,6 +53,7 @@ pub fn run(what: Sys) -> Result<()> {
         Sys::SettingsQuiet => "ms-settings:notifications",
         Sys::SettingsNight => "ms-settings:nightlight",
         Sys::SettingsSound => "ms-settings:sound",
+        Sys::SettingsPower => "ms-settings:powersleep",
         Sys::Terminal | Sys::TerminalAdmin => {
             let admin = what == Sys::TerminalAdmin;
             return match launch("wt.exe", admin) {

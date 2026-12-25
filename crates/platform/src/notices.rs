@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pilune_core::data::{Bitmap, Notice, Pic};
+use pilune_core::data::{
+    Bitmap, Notice, PHONE_LINK_DEDUP_SECS, Pic, dedup_phone_link_notices, normalize_notice_text,
+};
 use pilune_core::msg::{Emit, Event};
 use windows::ApplicationModel::AppInfo;
 use windows::Foundation::Size;
@@ -889,11 +891,19 @@ fn split_toast_texts(lines: Vec<String>) -> (String, String) {
     (title, body)
 }
 
+struct RecentToast {
+    phone_link: bool,
+    title: String,
+    body: String,
+    at: i64,
+}
+
 #[derive(Default)]
 struct NoticeTracker {
     initialized: bool,
     seen: HashSet<u32>,
     last_list: Vec<Notice>,
+    recent: Vec<RecentToast>,
 }
 
 impl NoticeTracker {
@@ -909,6 +919,30 @@ impl NoticeTracker {
         self.seen.extend(ids);
     }
 
+    fn matches_recent(&mut self, n: &Notice) -> bool {
+        let pl = n.is_phone_link();
+        let title = normalize_notice_text(&n.title);
+        let body = normalize_notice_text(&n.body);
+        if title.is_empty() && body.is_empty() {
+            return false;
+        }
+        if let Some(r) = self.recent.iter_mut().find(|r| {
+            (pl || r.phone_link)
+                && n.at.abs_diff(r.at) <= PHONE_LINK_DEDUP_SECS as u64
+                && r.title == title
+                && r.body == body
+        }) {
+            r.phone_link &= pl;
+            return true;
+        }
+        self.recent.retain(|r| n.at.abs_diff(r.at) <= PHONE_LINK_DEDUP_SECS as u64);
+        if self.recent.len() >= 64 {
+            self.recent.remove(0);
+        }
+        self.recent.push(RecentToast { phone_link: pl, title, body, at: n.at });
+        false
+    }
+
     fn update(&mut self, mut raw: Vec<Notice>) -> (Vec<Notice>, Option<Vec<Notice>>) {
         raw.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
 
@@ -917,24 +951,46 @@ impl NoticeTracker {
             for n in &raw {
                 self.seen.insert(n.id);
             }
-            raw.truncate(MAX_NOTICES);
-            self.last_list = raw.clone();
-            return (Vec::new(), Some(raw));
+            let mut deduped = dedup_phone_link_notices(raw);
+            for n in &deduped {
+                let title = normalize_notice_text(&n.title);
+                let body = normalize_notice_text(&n.body);
+                if !title.is_empty() || !body.is_empty() {
+                    self.recent.push(RecentToast {
+                        phone_link: n.is_phone_link(),
+                        title,
+                        body,
+                        at: n.at,
+                    });
+                }
+            }
+            deduped.truncate(MAX_NOTICES);
+            self.last_list = deduped.clone();
+            return (Vec::new(), Some(deduped));
         }
 
-        let mut toasts = Vec::new();
+        let mut new_raw = Vec::new();
         for n in &raw {
             if self.seen.insert(n.id) {
-                toasts.push(n.clone());
+                new_raw.push(n.clone());
             }
         }
+        // Khử trùng Phone Link ngay trong cùng đợt tin mới, ưu tiên bản của app trên máy.
+        let mut toasts_batch = dedup_phone_link_notices(new_raw);
         // Gửi thông báo mới theo thứ tự cũ đến mới để cái mới nhất lên đầu khi app chèn vào.
-        toasts.reverse();
+        toasts_batch.reverse();
+        let mut toasts = Vec::with_capacity(toasts_batch.len());
+        for n in toasts_batch {
+            if !self.matches_recent(&n) {
+                toasts.push(n);
+            }
+        }
 
-        raw.truncate(MAX_NOTICES);
-        let updated = if raw != self.last_list {
-            self.last_list = raw.clone();
-            Some(raw)
+        let mut deduped = dedup_phone_link_notices(raw);
+        deduped.truncate(MAX_NOTICES);
+        let updated = if deduped != self.last_list {
+            self.last_list = deduped.clone();
+            Some(deduped)
         } else {
             None
         };
@@ -1081,5 +1137,71 @@ mod tests {
         assert!(host_matches("ShellExperienceHost.exe", || Some(1), 1));
         assert!(!host_matches("ShellExperienceHost.exe", || Some(2), 1));
         assert!(!host_matches("RuntimeBroker.exe", || Some(1), 1));
+    }
+
+    #[test]
+    fn notice_tracker_dedups_phone_link_and_keeps_desktop_app() {
+        let mut tracker = NoticeTracker::default();
+        let _ = tracker.update(vec![]);
+
+        let pl = |id, at, title: &str, body: &str| Notice {
+            id,
+            app_id: "Microsoft.YourPhone_8wekyb3d8bbwe!App".into(),
+            app: "Phone Link".into(),
+            icon: None,
+            title: title.into(),
+            body: body.into(),
+            at,
+        };
+        let zalo = |id, at, title: &str, body: &str| Notice {
+            id,
+            app_id: "Zalo".into(),
+            app: "Zalo".into(),
+            icon: None,
+            title: title.into(),
+            body: body.into(),
+            at,
+        };
+
+        // Cùng đợt tới: chỉ báo 1 toast và giữ bản Zalo trong danh sách.
+        let (toasts, list) = tracker.update(vec![
+            pl(10, 1002, "Minh", "Họp  lúc 3h"),
+            zalo(11, 1000, "Minh ", "Họp lúc 3h"),
+        ]);
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].id, 11);
+        let list = list.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, 11);
+
+        // Phone Link tới trước ở đợt 2, app trên máy tới sau ở đợt 3: chỉ báo 1 toast, danh sách đổi sang app trên máy.
+        let (toasts2, list2) = tracker.update(vec![
+            zalo(11, 1000, "Minh ", "Họp lúc 3h"),
+            pl(12, 2000, "Lan", "Chào bạn"),
+        ]);
+        assert_eq!(toasts2.len(), 1);
+        assert_eq!(toasts2[0].id, 12);
+        assert_eq!(list2.unwrap().len(), 2);
+
+        let (toasts3, list3) = tracker.update(vec![
+            zalo(11, 1000, "Minh ", "Họp lúc 3h"),
+            pl(12, 2000, "Lan", "Chào bạn"),
+            zalo(13, 2005, "Lan", "Chào   bạn"),
+        ]);
+        assert!(toasts3.is_empty(), "không báo toast lần hai khi trùng Phone Link trong 10 phút");
+        let list3 = list3.unwrap();
+        assert_eq!(list3.len(), 2);
+        assert!(list3.iter().any(|n| n.id == 13 && n.app == "Zalo"));
+        assert!(!list3.iter().any(|n| n.id == 12));
+
+        // Hai tin giống nhau từ cùng app thường (không có Phone Link): vẫn báo đủ hai.
+        let (toasts4, list4) = tracker.update(vec![
+            zalo(11, 1000, "Minh ", "Họp lúc 3h"),
+            zalo(13, 2005, "Lan", "Chào   bạn"),
+            zalo(14, 3000, "Bình", "OK"),
+            zalo(15, 3005, "Bình", "OK"),
+        ]);
+        assert_eq!(toasts4.len(), 2);
+        assert_eq!(list4.unwrap().iter().filter(|n| n.title == "Bình").count(), 2);
     }
 }

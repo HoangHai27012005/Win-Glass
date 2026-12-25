@@ -7,7 +7,7 @@ use pilune_core::msg::Action;
 use pilune_core::settings::{self, Do, LEFT_END, RIGHT_END, Settings, Side, Slot, Tab};
 use pilune_core::widget::time::city_now;
 use pilune_core::widget::{ALL, Glyph, Group, Plugin, PluginField, PluginState, WidgetId, find, zones};
-use pilune_ui::node::{Align, Fill, Key, Kind, Len, Live, Motion, Node, TextStyle, col, icon, row, stack, text};
+use pilune_ui::node::{Align, Fill, Key, Kind, Len, Live, Motion, Node, TextStyle, col, icon, pic, row, stack, text};
 
 use super::cards::{blank, switch, title};
 use super::{Cluster, Cx, ellipsis, small_button, tool_badge, tool_logo};
@@ -742,6 +742,24 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
 fn pill(cx: &Cx, s: &Settings) -> Vec<N> {
     let c = &cx.app.config;
     let open = |name, v: OpenBy, key| (name, c.pill.mo_bang == v, choose("pill", "mo_bang", key));
+    let secs = c.pill.giay_tin.clamp(3, 15);
+    let step = |label: &str, name: &str, enabled: bool, next: u8| {
+        let mut btn = row([text(label, 15.0, 600).color(if enabled { WHITE } else { MUTED })])
+            .size(30.0, 30.0)
+            .center()
+            .bg(WHITE.alpha(if enabled { 0.12 } else { 0.05 }))
+            .radius(8.0);
+        if enabled {
+            btn = btn.hover(WHITE.alpha(0.18)).button(name, put("pill", "giay_tin", Value::Int(i64::from(next))));
+        }
+        btn
+    };
+    let duration = row([
+        step("−", "Giảm thời gian hiện tin", secs > 3, secs.saturating_sub(1)),
+        row([text(format!("{secs} giây"), 13.5, 600)]).w(Len::Px(56.0)).center(),
+        step("+", "Tăng thời gian hiện tin", secs < 15, (secs + 1).min(15)),
+    ])
+    .gap(4.0);
     vec![
         group(
             "",
@@ -750,6 +768,15 @@ fn pill(cx: &Cx, s: &Settings) -> Vec<N> {
                     "Mở bảng chính khi",
                     "",
                     segments(cx, "Mở bảng", &[open("Trỏ chuột", OpenBy::ReChuot, "re_chuot"), open("Bấm", OpenBy::Bam, "bam")]),
+                ),
+                setting("Thời gian hiện tin trên pill", "Từ 3 tới 15 giây", duration),
+                toggle(
+                    cx,
+                    "Báo tải file trên pill",
+                    "Hiện tiến độ khi trình duyệt đang tải và lúc tải xong",
+                    c.pill.tai_file,
+                    "pill",
+                    "tai_file",
                 ),
                 toggle(
                     cx,
@@ -893,32 +920,46 @@ fn plugin(cx: &Cx, s: &Settings, p: &Plugin) -> Vec<N> {
 fn apps(cx: &Cx, s: &Settings) -> Vec<N> {
     let c = &cx.app.config;
     let zoom = |name, v: Magnify, key| (name, c.dock.phong_to == v, choose("dock", "phong_to", key));
-    vec![
-        group(
-            "Hàng app trên thanh",
-            vec![
-                setting(
-                    "Icon phóng to theo chuột",
-                    "",
-                    segments(
-                        cx,
-                        "Phóng to",
-                        &[zoom("Lớn", Magnify::Lon, "lon"), zoom("Vừa", Magnify::Vua, "vua"), zoom("Tắt", Magnify::Tat, "tat")],
-                    ),
+    let app_row = |id: &str, action_label: &str, action: Action| {
+        let img = match cx.app.app_icon(id) {
+            Some(p) => pic(p, 20.0, 20.0),
+            None => blank(Len::Px(20.0), 20.0),
+        };
+        line(vec![img, words(&cx.app.app_display_name(id), ""), button(action_label, action)]).h(Len::Px(46.0))
+    };
+    let mut out = vec![group(
+        "Hàng app trên thanh",
+        vec![
+            setting(
+                "Icon phóng to theo chuột",
+                "",
+                segments(
+                    cx,
+                    "Phóng to",
+                    &[zoom("Lớn", Magnify::Lon, "lon"), zoom("Vừa", Magnify::Vua, "vua"), zoom("Tắt", Magnify::Tat, "tat")],
                 ),
-                toggle(cx, "Xem trước cửa sổ", "Dừng chuột trên app đang mở", c.dock.xem_truoc, "dock", "xem_truoc"),
-            ],
-        ),
-        group("Thời gian code", {
-            let mut rows = vec![toggle(cx, "Đếm thời gian code", "Chỉ lưu tên app và số phút", c.thoi_gian_code.bat, "thoi_gian_code", "bat")];
-            rows.extend(plain_list(cx, s, &c.thoi_gian_code.app, "thoi_gian_code", "app", "Tính thêm app", "Tên app, ví dụ Figma"));
-            rows
-        }),
-        group(
-            "Cổng dev hiện thêm",
-            plain_list(cx, s, &c.cong_dev.them, "cong_dev", "them", "Thêm chương trình", "Tên file exe, ví dụ caddy.exe"),
-        ),
-    ]
+            ),
+            toggle(cx, "Xem trước cửa sổ", "Dừng chuột trên app đang mở", c.dock.xem_truoc, "dock", "xem_truoc"),
+        ],
+    )];
+    if !c.ung_dung.an.is_empty() {
+        let rows = c.ung_dung.an.iter().map(|id| app_row(id, "Hiện lại", Action::AppHide(id.clone(), false))).collect();
+        out.push(group("App đang ẩn", rows));
+    }
+    if !c.ung_dung.icon.is_empty() {
+        let rows = c.ung_dung.icon.keys().map(|id| app_row(id, "Về icon gốc", Action::AppResetIcon(id.clone()))).collect();
+        out.push(group("App đã đổi icon", rows));
+    }
+    out.push(group("Thời gian code", {
+        let mut rows = vec![toggle(cx, "Đếm thời gian code", "Chỉ lưu tên app và số phút", c.thoi_gian_code.bat, "thoi_gian_code", "bat")];
+        rows.extend(plain_list(cx, s, &c.thoi_gian_code.app, "thoi_gian_code", "app", "Tính thêm app", "Tên app, ví dụ Figma"));
+        rows
+    }));
+    out.push(group(
+        "Cổng dev hiện thêm",
+        plain_list(cx, s, &c.cong_dev.them, "cong_dev", "them", "Thêm chương trình", "Tên file exe, ví dụ caddy.exe"),
+    ));
+    out
 }
 
 // ---- Start ----
@@ -930,17 +971,57 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
         ("DuckDuckGo", "https://duckduckgo.com/?q={}"),
     ];
     let c = &cx.app.config.start;
+    let k = &cx.app.config.phim;
     let web = WEB.map(|(name, url)| (name, c.web == url, choose("start", "web", url)));
+    let hidden_rows: Vec<N> = if c.an.is_empty() {
+        vec![line(vec![text("Chưa ẩn app nào. Bấm phải vào app trong Start rồi chọn Ẩn khỏi Start.", 13.0, 500).color(MUTED)]).h(Len::Px(40.0))]
+    } else {
+        c.an.iter()
+            .map(|id| {
+                let known = cx.app.start.apps.iter().find(|a| a.id == *id);
+                let name = known.map_or_else(
+                    || {
+                        std::path::Path::new(id)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(id)
+                            .to_string()
+                    },
+                    |a| a.name.clone(),
+                );
+                let sub = if known.is_some() { "" } else { "Đã gỡ khỏi máy" };
+                setting(&name, sub, button("Hiện lại", Action::StartHide(id.clone(), false)))
+            })
+            .collect()
+    };
     vec![
         group(
-            "",
+            "Phím",
             vec![
                 toggle(cx, "Phím Win mở Start của Pilune", "Tắt thì Start của Windows mở như cũ", c.phim_win, "start", "phim_win"),
                 toggle(cx, "Alt+Tab của Pilune", "Có hình cửa sổ và gõ tên để lọc", c.alt_tab, "start", "alt_tab"),
+                toggle(cx, "Win+A mở Control Center", "Tắt thì mở bảng cài đặt nhanh của Windows", k.win_a, "phim", "win_a"),
+                toggle(cx, "Win+B mở khay hệ thống", "Đi giữa các biểu tượng khay bằng phím mũi tên", k.win_b, "phim", "win_b"),
+                toggle(cx, "Phím âm lượng hiện trên pill", "Tắt thì Windows hiện ô âm lượng như cũ", k.am_luong, "phim", "am_luong"),
+            ],
+        ),
+        group(
+            "Start",
+            vec![
+                toggle(
+                    cx,
+                    "Chỉ hiện app đã ghim",
+                    "Bỏ dự án và file gần đây ở trang chính Start",
+                    c.chi_ghim,
+                    "start",
+                    "chi_ghim",
+                ),
                 setting("Tìm trên web bằng", "", segments(cx, "Tìm web", &web)),
                 editable(cx, s, "Trang tìm khác", &c.web, "Địa chỉ có {} thay cho từ khoá", Slot::Text("start".into(), "web".into())),
             ],
         ),
+        group("App đã ẩn", hidden_rows),
         group(
             "Thư mục dự án",
             plain_list(cx, s, &c.du_an, "start", "du_an", "Thêm thư mục", "Đường dẫn thư mục chứa các repo"),

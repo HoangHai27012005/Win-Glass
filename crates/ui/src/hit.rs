@@ -590,4 +590,31 @@ mod tests {
         let up_back = next_arrow(&h, Some(down_right), Dir::Up).unwrap();
         assert_eq!(activate(&h, up_back), Some("b"));
     }
+
+    #[test]
+    fn holding_picks_nested_app_sort_over_enclosing_cluster_sort() {
+        use pilune_core::msg::Sorted;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum A {
+            Cluster(u64, Sorted),
+            App(u64, Sorted),
+        }
+        let ink = Ink::new().unwrap();
+        let logo = Node::new(Kind::Space).size(31.0, 34.0);
+        let app1 = Node::new(Kind::Space).size(31.0, 34.0).sort_in(1, 11, Some(A::App));
+        let island = row([logo, app1]).pad(6.0, 0.0, 6.0, 0.0).sort(99, Some(A::Cluster));
+        let laid = layout(&ink, &island, 200.0, 40.0);
+        let h = build(&island, &laid, (0.0, 0.0), &HashMap::new());
+        let movable = |t: &Target<A>| t.sort.as_ref().is_some_and(|s| s.make.is_some());
+
+        // Phần lề trống và logo Windows trả về nhóm cụm (0, id 99).
+        let at_pad = holding(&h, 3.0, 17.0, movable).unwrap().sort.as_ref().unwrap();
+        assert_eq!((at_pad.group, at_pad.id), (0, 99));
+        let at_logo = holding(&h, 20.0, 17.0, movable).unwrap().sort.as_ref().unwrap();
+        assert_eq!((at_logo.group, at_logo.id), (0, 99));
+
+        // Icon app trả về nhóm app (1, id 11).
+        let at_app = holding(&h, 50.0, 17.0, movable).unwrap().sort.as_ref().unwrap();
+        assert_eq!((at_app.group, at_app.id), (1, 11));
+    }
 }

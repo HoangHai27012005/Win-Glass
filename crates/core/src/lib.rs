@@ -27,3 +27,5 @@ pub mod start;
 pub mod switch;
 pub mod when;
 pub mod widget;
+pub mod wifi;
+pub mod windows_pages;

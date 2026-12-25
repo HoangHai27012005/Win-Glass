@@ -26,6 +26,7 @@ pub struct Config {
     pub t3code: T3Config,
     pub ung_dung: AppsConfig,
     pub start: StartConfig,
+    pub phim: KeysConfig,
     pub khay: TrayConfig,
     pub don_ram: CleanConfig,
     pub github: Switch,
@@ -279,6 +280,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_giay_tin() -> u8 {
+    6
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PillConfig {
@@ -287,13 +292,33 @@ pub struct PillConfig {
     /// Hiện thẻ Hôm nay ở cuối bảng chính.
     #[serde(default = "default_true")]
     pub hom_nay: bool,
+    /// Thời gian một tin nằm trên pill (giây), 3 tới 15.
+    #[serde(default = "default_giay_tin")]
+    pub giay_tin: u8,
+    /// Báo trên pill khi trình duyệt đang tải file và lúc tải xong.
+    #[serde(default = "default_true")]
+    pub tai_file: bool,
     /// AppUserModelID hoặc tên app không được hiện thông báo trên pill.
     pub bo_qua_app: Vec<String>,
 }
 
 impl Default for PillConfig {
     fn default() -> Self {
-        Self { dang: Shape::default(), mo_bang: OpenBy::default(), hom_nay: true, bo_qua_app: Vec::new() }
+        Self {
+            dang: Shape::default(),
+            mo_bang: OpenBy::default(),
+            hom_nay: true,
+            giay_tin: default_giay_tin(),
+            tai_file: true,
+            bo_qua_app: Vec::new(),
+        }
+    }
+}
+
+impl PillConfig {
+    /// Thời gian một tin nằm trên pill theo mili giây (luôn kẹp trong 3 tới 15 giây).
+    pub fn notice_ms(&self) -> crate::data::Ms {
+        crate::data::Ms::from(self.giay_tin.clamp(3, 15)) * 1_000
     }
 }
 
@@ -328,6 +353,12 @@ pub struct T3Config {
 pub struct AppsConfig {
     /// `None` là chưa chạy lần nào: chép từ taskbar của Windows.
     pub ghim: Option<Vec<String>>,
+    /// Thứ tự các app trên thanh, gồm cả app chưa ghim.
+    pub thu_tu: Vec<String>,
+    /// App ẩn khỏi thanh (vẫn có trong Start và Alt+Tab).
+    pub an: Vec<String>,
+    /// Icon riêng theo `id = "tên file"` trong `%LOCALAPPDATA%\Pilune\icon\`.
+    pub icon: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -335,6 +366,10 @@ pub struct AppsConfig {
 pub struct StartConfig {
     /// `None` là chưa chạy lần nào: chép từ Start của Windows.
     pub ghim: Option<Vec<String>>,
+    /// App ẩn khỏi danh sách "Tất cả" và tìm kiếm trong Start.
+    pub an: Vec<String>,
+    /// Trang chính của Start chỉ hiện app đã ghim, bỏ dự án và file gần đây.
+    pub chi_ghim: bool,
     /// Thư mục chứa các dự án. Trống thì tự tìm từ lịch sử của VS Code và T3 Code.
     pub du_an: Vec<String>,
     /// Pilune nhận phím Win. Tắt thì Start của Windows mở như cũ.
@@ -348,11 +383,31 @@ impl Default for StartConfig {
     fn default() -> Self {
         Self {
             ghim: None,
+            an: vec![],
+            chi_ghim: false,
             du_an: vec![],
             phim_win: true,
             alt_tab: true,
             web: "https://www.google.com/search?q={}".into(),
         }
+    }
+}
+
+/// Phím tắt bổ sung của Pilune.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeysConfig {
+    /// `Win+A` mở hoặc đóng Control Center.
+    pub win_a: bool,
+    /// `Win+B` mở bảng biểu tượng khay và đi bằng phím mũi tên.
+    pub win_b: bool,
+    /// Pilune nhận phím âm lượng và hiện mức trên pill thay cho ô của Windows.
+    pub am_luong: bool,
+}
+
+impl Default for KeysConfig {
+    fn default() -> Self {
+        Self { win_a: true, win_b: true, am_luong: true }
     }
 }
 
@@ -392,7 +447,11 @@ impl CleanConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     PinnedApps(Vec<String>),
+    AppOrder(Vec<String>),
+    HiddenApps(Vec<String>),
+    AppIcon(String, Option<String>),
     StartPins(Vec<String>),
+    StartHidden(Vec<String>),
     Tray { pinned: Vec<String>, order: Vec<String> },
     CleanZones(Vec<u8>),
     AutoClean(bool),
@@ -405,6 +464,7 @@ pub enum Edit {
 pub enum Value {
     Bool(bool),
     Text(String),
+    Int(i64),
     Number(f64),
     List(Vec<String>),
 }
@@ -452,6 +512,10 @@ dang = \"noi\"
 mo_bang = \"re_chuot\"
 # Hiện thẻ Hôm nay ở cuối bảng chính.
 hom_nay = true
+# Thời gian một tin nằm trên pill (giây), từ 3 tới 15.
+giay_tin = 6
+# Báo trên pill khi trình duyệt đang tải file và lúc tải xong.
+tai_file = true
 # AppUserModelID hoặc tên app không hiện thông báo trên pill.
 bo_qua_app = []
 
@@ -463,10 +527,21 @@ enabled = false
 # Danh sách app ghim trên thanh (AppUserModelID hoặc đường dẫn exe viết thường).
 # Bỏ ghi khoá này ở lần chạy đầu để Pilune tự chép từ taskbar của Windows.
 # ghim = []
+# Thứ tự các app trên thanh, gồm cả app chưa ghim.
+thu_tu = []
+# App ẩn khỏi thanh (vẫn có trong Start và Alt+Tab).
+an = []
+
+[ung_dung.icon]
+# Icon riêng theo từng app (tên file trong %LOCALAPPDATA%\\Pilune\\icon\\).
 
 [start]
 # App ghim trong Start. Bỏ ghi ở lần chạy đầu để lấy từ Start của Windows.
 # ghim = []
+# App ẩn khỏi danh sách và tìm kiếm trong Start.
+an = []
+# Bật để trang chính của Start chỉ hiện app đã ghim, bỏ dự án và file gần đây.
+chi_ghim = false
 # Thư mục chứa các dự án. Để trống thì Pilune tự tìm từ lịch sử của VS Code và T3 Code.
 du_an = []
 # Phím Win mở Start của Pilune. Tắt thì mở Start của Windows.
@@ -475,6 +550,14 @@ phim_win = true
 alt_tab = true
 # Địa chỉ tìm trên web, {} là từ khoá.
 web = \"https://www.google.com/search?q={}\"
+
+[phim]
+# Win+A mở hoặc đóng Control Center.
+win_a = true
+# Win+B mở bảng biểu tượng khay để đi bằng phím mũi tên.
+win_b = true
+# Phím âm lượng do Pilune nhận và hiện mức trên pill thay cho ô của Windows.
+am_luong = true
 
 [khay]
 # Khoá của các icon khay luôn hiện trên thanh. Bỏ ghi ở lần chạy đầu để lấy từ Windows.
@@ -532,6 +615,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
     })?;
     let mut keys = std::collections::HashSet::new();
     cfg.thu.hop.retain(|entry| keys.insert(crate::widget::mail::entry_key(entry)));
+    cfg.pill.giay_tin = cfg.pill.giay_tin.clamp(3, 15);
     Ok(cfg)
 }
 
@@ -551,9 +635,36 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
             let t = table_mut(&mut doc, "ung_dung")?;
             set_value(t, "ghim", str_array(apps));
         }
+        Edit::AppOrder(order) => {
+            let t = table_mut(&mut doc, "ung_dung")?;
+            set_value(t, "thu_tu", str_array(order));
+        }
+        Edit::HiddenApps(hidden) => {
+            let t = table_mut(&mut doc, "ung_dung")?;
+            set_value(t, "an", str_array(hidden));
+        }
+        Edit::AppIcon(id, file) => {
+            let t = table_mut(&mut doc, "ung_dung")?;
+            match file {
+                Some(file) => {
+                    let item = t.entry("icon").or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+                    let icons = as_table(item).ok_or_else(|| "mục [ung_dung.icon] không phải bảng".to_string())?;
+                    set_value(icons, id, file.as_str().into());
+                }
+                None => {
+                    if let Some(icons) = t.get_mut("icon").and_then(as_table) {
+                        icons.remove(id);
+                    }
+                }
+            }
+        }
         Edit::StartPins(apps) => {
             let t = table_mut(&mut doc, "start")?;
             set_value(t, "ghim", str_array(apps));
+        }
+        Edit::StartHidden(apps) => {
+            let t = table_mut(&mut doc, "start")?;
+            set_value(t, "an", str_array(apps));
         }
         Edit::Tray { pinned, order } => {
             let t = table_mut(&mut doc, "khay")?;
@@ -582,6 +693,7 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
             let value = match value {
                 Value::Bool(v) => (*v).into(),
                 Value::Text(v) => v.as_str().into(),
+                Value::Int(v) => (*v).into(),
                 Value::Number(v) => (*v).into(),
                 Value::List(v) => str_array(v),
             };
@@ -669,5 +781,80 @@ mod tests {
         assert!(parse("").unwrap().pill.hom_nay);
         assert!(parse(DEFAULT).unwrap().pill.hom_nay);
         assert!(!parse("[pill]\nhom_nay = false\n").unwrap().pill.hom_nay);
+    }
+
+    #[test]
+    fn phim_defaults_true_and_keeps_old_config_working() {
+        let def = Config::default();
+        assert!((def.phim.win_a, def.phim.win_b, def.phim.am_luong) == (true, true, true));
+        let empty = parse("").unwrap();
+        assert_eq!(empty.phim, def.phim);
+        let from_default = parse(DEFAULT).unwrap();
+        assert_eq!(from_default.phim, def.phim);
+        assert!(DEFAULT.contains("[phim]"));
+        let partial = parse("[phim]\nwin_a = false\nam_luong = false\n").unwrap();
+        assert!(!partial.phim.win_a && partial.phim.win_b && !partial.phim.am_luong);
+    }
+
+    #[test]
+    fn start_hidden_and_pinned_only_parse_and_round_trip() {
+        // Cấu hình cũ không có `an` và `chi_ghim` vẫn đọc bình thường.
+        let old = parse("[start]\nphim_win = true\n").unwrap();
+        assert!(old.start.an.is_empty());
+        assert!(!old.start.chi_ghim);
+        assert!(!parse(DEFAULT).unwrap().start.chi_ghim);
+
+        let edited = edit(DEFAULT, &Edit::StartHidden(vec!["discord".into()])).unwrap();
+        assert_eq!(parse(&edited).unwrap().start.an, vec!["discord"]);
+        let pinned = parse("[start]\nchi_ghim = true\nan = [\"a\", \"b\"]\n").unwrap();
+        assert!(pinned.start.chi_ghim);
+        assert_eq!(pinned.start.an, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn app_order_hidden_and_custom_icons_roundtrip_and_keep_old_configs_valid() {
+        let old = "[ung_dung]\nghim = [\"code\"]\n";
+        let parsed = parse(old).unwrap();
+        assert_eq!(parsed.ung_dung.ghim, Some(vec!["code".into()]));
+        assert!(parsed.ung_dung.thu_tu.is_empty());
+        assert!(parsed.ung_dung.an.is_empty());
+        assert!(parsed.ung_dung.icon.is_empty());
+
+        let s1 = edit(DEFAULT, &Edit::AppOrder(vec!["discord".into(), "code".into()])).unwrap();
+        let s2 = edit(&s1, &Edit::HiddenApps(vec!["spotify".into()])).unwrap();
+        let id = r"%LOCALAPPDATA%\programs\code\code.exe";
+        let s3 = edit(&s2, &Edit::AppIcon(id.into(), Some("abcd1234.png".into()))).unwrap();
+        let cfg = parse(&s3).unwrap();
+        assert_eq!(cfg.ung_dung.thu_tu, ["discord", "code"]);
+        assert_eq!(cfg.ung_dung.an, ["spotify"]);
+        assert_eq!(cfg.ung_dung.icon.get(id).map(String::as_str), Some("abcd1234.png"));
+
+        let s4 = edit(&s3, &Edit::AppIcon(id.into(), None)).unwrap();
+        assert!(parse(&s4).unwrap().ung_dung.icon.is_empty());
+    }
+
+    #[test]
+    fn pill_giay_tin_defaults_6_clamps_3_to_15_and_edits_as_integer() {
+        assert_eq!(Config::default().pill.giay_tin, 6);
+        assert_eq!(parse("").unwrap().pill.giay_tin, 6);
+        assert_eq!(parse(DEFAULT).unwrap().pill.giay_tin, 6);
+        assert!(DEFAULT.contains("giay_tin = 6"));
+        assert_eq!(parse("[pill]\ngiay_tin = 1\n").unwrap().pill.giay_tin, 3);
+        assert_eq!(parse("[pill]\ngiay_tin = 3\n").unwrap().pill.giay_tin, 3);
+        assert_eq!(parse("[pill]\ngiay_tin = 15\n").unwrap().pill.giay_tin, 15);
+        assert_eq!(parse("[pill]\ngiay_tin = 99\n").unwrap().pill.giay_tin, 15);
+
+        let edited = edit(DEFAULT, &Edit::Put("pill".into(), "giay_tin".into(), Value::Int(11))).unwrap();
+        assert!(edited.contains("giay_tin = 11"), "{edited}");
+        assert_eq!(parse(&edited).unwrap().pill.giay_tin, 11);
+    }
+
+    #[test]
+    fn pill_tai_file_defaults_true_and_can_be_disabled() {
+        assert!(Config::default().pill.tai_file);
+        assert!(parse("").unwrap().pill.tai_file);
+        assert!(parse(DEFAULT).unwrap().pill.tai_file);
+        assert!(DEFAULT.contains("tai_file = true"));
+        assert!(!parse("[pill]\ntai_file = false\n").unwrap().pill.tai_file);
     }
 }

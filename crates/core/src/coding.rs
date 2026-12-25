@@ -49,6 +49,8 @@ const CODE_APPS: [&str; 27] = [
 pub struct Coding {
     pub project: Option<Project>,
     pub github: Option<GitHub>,
+    /// Số commit mỗi ngày của người dùng trong các dự án trên máy, cũ nhất trước, phần tử cuối là hôm nay.
+    pub commits: Vec<u32>,
     pub ports: Vec<Port>,
     pub containers: Option<Vec<Container>>,
     pub sites: Vec<Site>,
@@ -69,6 +71,17 @@ pub(crate) struct Private {
     ci: Option<HashMap<String, Ci>>,
     /// App viết code đang dùng, và mốc đã tính tới.
     code: Option<(String, Ms)>,
+}
+
+impl Coding {
+    /// Số đóng góp mỗi ngày, phần tử cuối là hôm nay. GitHub bỏ qua kho riêng, nhánh phụ, và tính chậm tới một ngày,
+    /// nên lấy số lớn hơn giữa GitHub và commit đếm được trên máy.
+    pub fn days(&self) -> Vec<u32> {
+        let hub = self.github.as_ref().map_or(&[][..], |g| &g.days);
+        let n = hub.len().max(self.commits.len());
+        let at = |v: &[u32], back: usize| v.len().checked_sub(back).map_or(0, |i| v[i]);
+        (1..=n).rev().map(|back| at(hub, back).max(at(&self.commits, back))).collect()
+    }
 }
 
 /// Những gì cần đọc cho nơi đang mở và cho các cụm trên thanh.
@@ -192,6 +205,7 @@ impl App {
         let c = &mut self.coding;
         match ev {
             Event::Project(p) => c.project = p,
+            Event::Commits(days) => c.commits = days,
             Event::GitHub(github) => {
                 if let Some(g) = github.as_ref().filter(|g| g.state == GitHubState::Ok) {
                     let ci = g.mine.iter().map(|p| (p.url.clone(), p.ci)).collect();
@@ -284,6 +298,10 @@ impl App {
                 }
                 fx.push(Effect::Hook(tool, on));
             }
+            Action::GitHubLogin => {
+                self.set_open(None, fx);
+                fx.push(Effect::GitHubLogin);
+            }
             _ => {}
         }
     }
@@ -330,6 +348,17 @@ mod tests {
 
     fn site(url: &str, down: Option<Unix>) -> Site {
         Site { name: url.into(), url: url.into(), host: url.into(), history: vec![], down }
+    }
+
+    #[test]
+    fn todays_count_uses_local_commits_when_github_lags() {
+        let mut app = app();
+        assert!(app.coding.days().is_empty());
+        app.on(1, Msg::Event(Event::Commits(vec![0, 40])));
+        assert_eq!(app.coding.days(), [0, 40]);
+        let hub = GitHub { state: GitHubState::Ok, read_at: 0, reviews: vec![], mine: vec![], days: vec![3, 7, 9, 0] };
+        app.on(2, Msg::Event(Event::GitHub(Some(hub))));
+        assert_eq!(app.coding.days(), [3, 7, 9, 40]);
     }
 
     #[test]

@@ -64,10 +64,12 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
     // Pill bung ra tới đâu thì các cụm hai bên dạt ra tới đó.
     let pill_w = match open_place(cx) {
         Some(Place::Panel(_)) => view::PANEL_W,
-        Some(Place::Start) => view::START_W,
+        Some(Place::Start) => view::start_width(cx),
         _ => layout(cx.ink, &view::pill(cx), screen_w, 100.0).rect.w,
     };
-    let cx = &Cx { pointer: view::dock_pointer(cx, screen_w, pill_w), ..*cx };
+    let cap = view::apps_limit(cx, screen_w, pill_w);
+    let sized = Cx { apps_cap: Some(cap), ..*cx };
+    let cx = &Cx { pointer: view::dock_pointer(&sized, screen_w, pill_w), ..sized };
     let mut places = view::bar(cx, screen_w, pill_w);
     let mut zones = vec![];
     let carried = cx.app.sorting.as_ref().filter(|s| s.bar == Some(cx.monitor));
@@ -162,7 +164,12 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
 
 /// Pill đã giãn ra thành bảng chính hoặc Start.
 fn grown(cx: &Cx, mut content: Node<Action>, screen_w: f32, y: f32) -> Frame<Action> {
-    let size = layout(cx.ink, &content, view::START_W, f32::INFINITY).rect;
+    let max_w = if matches!(open_place(cx), Some(Place::Start)) {
+        view::start_width(cx)
+    } else {
+        view::START_W
+    };
+    let size = layout(cx.ink, &content, max_w, f32::INFINITY).rect;
     let (_, _) = lift(&mut content);
     let r = view::PANEL_RAD;
     let (fill, radius) = if cx.notch() {
@@ -228,6 +235,7 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
                 Menu::Pill => "",
                 Menu::Windows => "windows",
                 Menu::Cluster(id) => id,
+                Menu::Tray(_) => "tray",
             };
             ("menu", view::menu(cx, m).key(Key::at("menu", kind), Motion::Slide), false)
         }

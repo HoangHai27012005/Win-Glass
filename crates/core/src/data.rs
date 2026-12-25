@@ -162,8 +162,12 @@ pub struct TrayIcon {
     pub id: TrayId,
     /// Giữ nguyên qua các lần chạy, để nhớ ghim và thứ tự: `tên-exe:uid` hoặc GUID.
     pub key: String,
+    /// Tên ứng dụng sở hữu icon, dùng cho menu `Shift` + chuột phải.
+    pub app: String,
     pub tip: String,
     pub icon: Option<Pic>,
+    /// Có hiện dòng "Tắt hẳn" hay không (`false` với tiến trình trong thư mục Windows).
+    pub can_kill: bool,
 }
 
 impl TrayIcon {
@@ -433,6 +437,9 @@ pub struct Cleaned {
 
 // ---- Thông báo ----
 
+/// Thời gian gộp thông báo trùng từ Phone Link (10 phút).
+pub const PHONE_LINK_DEDUP_SECS: Unix = 10 * 60;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     pub id: u32,
@@ -442,6 +449,60 @@ pub struct Notice {
     pub title: String,
     pub body: String,
     pub at: Unix,
+}
+
+/// Có phải thông báo phát ra từ Phone Link (Liên kết Điện thoại) của Windows hay không.
+pub fn is_phone_link(app_id: &str, app: &str) -> bool {
+    let id = app_id.to_lowercase();
+    let name = app.trim().to_lowercase();
+    id.contains("microsoft.yourphone")
+        || id.contains("phonelink")
+        || name == "phone link"
+        || name == "your phone"
+        || name == "liên kết điện thoại"
+}
+
+/// Bỏ khoảng trắng thừa (nhiều dấu cách, xuống dòng, đầu cuối) để so nội dung thông báo.
+pub fn normalize_notice_text(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Notice {
+    pub fn is_phone_link(&self) -> bool {
+        is_phone_link(&self.app_id, &self.app)
+    }
+
+    /// Hai tin bị coi là trùng qua Phone Link: tiêu đề và nội dung trùng sau khi bỏ khoảng trắng thừa,
+    /// trong vòng 10 phút, và ít nhất một bên là Phone Link.
+    pub fn phone_link_duplicate(&self, other: &Notice) -> bool {
+        if !self.is_phone_link() && !other.is_phone_link() {
+            return false;
+        }
+        if self.at.abs_diff(other.at) > PHONE_LINK_DEDUP_SECS as u64 {
+            return false;
+        }
+        let t1 = normalize_notice_text(&self.title);
+        let b1 = normalize_notice_text(&self.body);
+        if t1.is_empty() && b1.is_empty() {
+            return false;
+        }
+        t1 == normalize_notice_text(&other.title) && b1 == normalize_notice_text(&other.body)
+    }
+}
+
+/// Khử các tin trùng qua Phone Link trong danh sách, luôn ưu tiên giữ bản của app trên máy.
+pub fn dedup_phone_link_notices(list: Vec<Notice>) -> Vec<Notice> {
+    let mut kept: Vec<Notice> = Vec::with_capacity(list.len());
+    for notice in list {
+        if let Some(existing) = kept.iter_mut().find(|k| k.phone_link_duplicate(&notice)) {
+            if existing.is_phone_link() && !notice.is_phone_link() {
+                *existing = notice;
+            }
+        } else {
+            kept.push(notice);
+        }
+    }
+    kept
 }
 
 // ---- Start ----
@@ -492,6 +553,16 @@ pub struct FileHit {
 
 // ---- Control Center ----
 
+/// Mật khẩu. `Debug` không in nội dung, để không lọt vào nhật ký hay lời báo lỗi.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
 /// `None` là máy không có loại sóng này.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Radios {
@@ -513,6 +584,35 @@ pub struct Wifi {
     pub up: u64,
     /// Mạng khác quanh đây, sóng mạnh đứng trước.
     pub others: Vec<WifiNet>,
+    /// Chỉ đọc khi trang Wi-Fi mở.
+    pub about: Option<WifiAbout>,
+}
+
+/// Chi tiết của mạng đang nối. Trống, 0 hoặc `None` là Windows không cho biết, giao diện ẩn dòng đó.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WifiAbout {
+    /// WPA2, WPA3…
+    pub security: &'static str,
+    /// Wi-Fi 6, Wi-Fi 7…
+    pub standard: &'static str,
+    /// Tần số giữa của kênh, tính bằng MHz.
+    pub mhz: Option<u32>,
+    /// Tốc độ nối với bộ phát, Mb/s.
+    pub rx: u32,
+    pub tx: u32,
+    /// Phần trăm.
+    pub quality: u8,
+    pub dbm: Option<i32>,
+    /// Địa chỉ MAC của bộ phát và của máy này.
+    pub bssid: String,
+    pub mac: String,
+    /// Số bit của phần mạng trong địa chỉ IPv4.
+    pub prefix: Option<u8>,
+    pub ipv6: Option<String>,
+    pub gateway: Option<String>,
+    pub dns: Vec<String>,
+    /// Mạng có mật khẩu và Windows đang lưu nó.
+    pub saved: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -523,6 +623,8 @@ pub struct WifiNet {
     pub locked: bool,
     /// Windows đã lưu mật khẩu.
     pub known: bool,
+    /// Đăng nhập bằng tài khoản hoặc kiểu khoá quá cũ, phải qua Cài đặt của Windows.
+    pub account: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -630,6 +732,15 @@ pub struct Power {
     pub night: Option<bool>,
 }
 
+/// Một kế hoạch nguồn của Windows (`PowerEnumerate`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerPlan {
+    /// GUID chuẩn 36 ký tự viết thường.
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+}
+
 // ---- Việc của người dùng, lưu trong state.json ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -710,7 +821,7 @@ pub struct GitHub {
     pub reviews: Vec<Pull>,
     /// PR đang mở của người dùng, mới nhất trước.
     pub mine: Vec<Pull>,
-    /// Số đóng góp từng ngày, cũ nhất trước, phần tử cuối là hôm nay. Ít nhất 26 tuần.
+    /// Số đóng góp từng ngày theo GitHub, cũ nhất trước, phần tử cuối là hôm nay. Để hiện thì dùng `Coding::days`.
     pub days: Vec<u32>,
 }
 
@@ -857,6 +968,24 @@ pub struct Headset {
     pub kind: DeviceKind,
     /// Phần trăm pin. `None` là thiết bị không báo.
     pub battery: Option<u8>,
+}
+
+/// Một file đang được trình duyệt tải về trong thư mục Tải về.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveDownload {
+    /// Tên file đã bỏ đuôi tạm (`.crdownload`, `.part`).
+    pub name: String,
+    /// Dung lượng đã tải (byte).
+    pub bytes: u64,
+    /// Tốc độ tải hiện tại (byte/giây).
+    pub speed: u64,
+}
+
+/// Một file vừa tải xong trong thư mục Tải về.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadDone {
+    pub name: String,
+    pub path: String,
 }
 
 /// Thời gian code trong một ngày. Chỉ có tên app và số giây.

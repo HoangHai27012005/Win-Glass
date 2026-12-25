@@ -361,9 +361,10 @@ fn draw_kind<A>(
             }
         }
         Kind::Text(s, style) => draw_text_in(rt, s, *style, ir, n.justify, n.align, color),
-        Kind::Input { hint, style, live, .. } => {
+        Kind::Input { hint, style, live, secret, .. } => {
+            let dots = live.as_ref().filter(|_| *secret).map(|l| "•".repeat(l.value.chars().count()));
             let (s, color) = match live {
-                Some(l) if !l.value.is_empty() => (&l.value, color),
+                Some(l) if !l.value.is_empty() => (dots.as_ref().unwrap_or(&l.value), color),
                 Some(_) => (hint, MUTED),
                 None => (hint, color),
             };

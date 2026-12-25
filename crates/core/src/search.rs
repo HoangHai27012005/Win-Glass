@@ -3,6 +3,7 @@
 use crate::data::{Clock, FileHit, Installed, Repo, Unix, Use};
 use crate::when::{self, When};
 use crate::widget::{self, Plugin, PluginState, WidgetId};
+use crate::windows_pages;
 
 /// Một dòng kết quả.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +18,8 @@ pub enum Found {
     Repo(String),
     File(FileHit),
     Setting(Setting),
+    /// Chỉ mục vào bảng hằng [`crate::windows_pages::PAGES`].
+    WindowsPage(usize),
     /// Tiện ích có sẵn hoặc plugin đã điền đủ. Mở được dù không nằm trên thanh.
     Widget(WidgetId),
     /// Kết quả đã viết kiểu Việt Nam, và phép tính đã gõ.
@@ -48,6 +51,7 @@ pub struct Source<'a> {
     pub apps: &'a [Installed],
     pub repos: &'a [Repo],
     pub pinned: &'a [String],
+    pub hidden: &'a [String],
     pub uses: &'a [Use],
     pub plugins: &'a [Plugin],
     pub now: Unix,
@@ -56,6 +60,8 @@ pub struct Source<'a> {
 
 /// Số dòng kết quả, không tính dòng tìm trên web.
 const ROWS: usize = 6;
+/// Nhiều nhất bốn trang cài đặt hoặc công cụ Windows trong một lần tìm.
+const MAX_WIN_PAGES: usize = 4;
 const DAY: Unix = 86_400;
 const KEPT_USES: usize = 200;
 
@@ -205,7 +211,7 @@ pub(crate) fn matches(name: &str, words: &str, q: &str) -> f32 {
 
 /// Dùng càng nhiều, càng gần đây thì càng cao, tối đa 20.
 /// Tên của một app hay dự án trong lịch sử mở, không lộ đường dẫn.
-pub(crate) fn trace(id: &str) -> String {
+pub fn trace(id: &str) -> String {
     let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
     format!("{hash:016x}")
 }
@@ -240,6 +246,9 @@ pub fn find(query: &str, src: &Source) -> Vec<Found> {
         }
     };
     for a in src.apps {
+        if src.hidden.iter().any(|h| h == &a.id) {
+            continue;
+        }
         let pinned = if src.pinned.contains(&a.id) { 20.0 } else { 0.0 };
         let extra = 6.0 + pinned + habit(src.uses, &a.id, src.now);
         add(&a.name, &a.name, &bare(&a.exe), extra, &|| Found::App(a.id.clone()));
@@ -256,11 +265,38 @@ pub fn find(query: &str, src: &Source) -> Vec<Found> {
     for p in src.plugins.iter().filter(|p| p.state != PluginState::NeedsSetup) {
         add(&p.name, &p.name, "", 1.0, &|| Found::Widget(p.id));
     }
+    for (idx, page) in windows_pages::PAGES.iter().enumerate() {
+        let vi = bare(page.vi);
+        let en = bare(page.en);
+        let best_vi = ways.iter().map(|q| matches(&vi, page.keywords, q)).fold(0.0, f32::max);
+        let best_en = ways.iter().map(|q| matches(&en, page.keywords, q)).fold(0.0, f32::max);
+        let (best, len) = if best_vi >= best_en {
+            (best_vi, vi.chars().count())
+        } else {
+            (best_en, en.chars().count())
+        };
+        // Windows đặt sẵn vài công cụ trong Start (Services, Registry Editor…): app đó đã khớp thì không hiện hai lần.
+        let twin = |h: &(f32, &str, Found)| matches!(h.2, Found::App(_)) && bare(h.1) == en;
+        if best > 0.0 && !hits.iter().any(twin) {
+            hits.push((best + 1.5 - len as f32 / 50.0, page.vi, Found::WindowsPage(idx)));
+        }
+    }
     hits.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
 
     let mut out = commands(query, &ways, &src.clock);
-    out.extend(hits.into_iter().map(|h| h.2));
-    out.truncate(ROWS);
+    let mut win_pages = 0usize;
+    for (_, _, item) in hits {
+        if out.len() >= ROWS {
+            break;
+        }
+        if matches!(item, Found::WindowsPage(_)) {
+            if win_pages >= MAX_WIN_PAGES {
+                continue;
+            }
+            win_pages += 1;
+        }
+        out.push(item);
+    }
     out.push(Found::Web(query.into()));
     out
 }
@@ -506,7 +542,7 @@ mod tests {
     }
 
     fn search(q: &str, uses: &[Use], now: Unix) -> Vec<Found> {
-        find(q, &Source { apps: &apps(), repos: &[], pinned: &[], uses, plugins: &[], now, clock: test_clock() })
+        find(q, &Source { apps: &apps(), repos: &[], pinned: &[], hidden: &[], uses, plugins: &[], now, clock: test_clock() })
     }
 
     fn first(q: &str) -> String {
@@ -635,7 +671,7 @@ mod tests {
             .collect();
         let start = std::time::Instant::now();
         for _ in 0..50 {
-            find("ứng dụng số 7", &Source { apps: &apps, repos: &repos, pinned: &[], uses: &[], plugins: &[], now: NOW, clock: test_clock() });
+            find("ứng dụng số 7", &Source { apps: &apps, repos: &repos, pinned: &[], hidden: &[], uses: &[], plugins: &[], now: NOW, clock: test_clock() });
         }
         // Bản debug chậm hơn bản chạy thật khoảng 20 lần.
         let limit = if cfg!(debug_assertions) { 5_000 } else { 250 };
@@ -664,5 +700,60 @@ mod tests {
         assert!(!matches!(find1("word 2016"), Found::Event(_)));
         assert!(!matches!(find1("hẹn giờ 10"), Found::Event(_)));
         assert!(!matches!(find1("localhost:3000"), Found::Event(_)));
+    }
+
+    #[test]
+    fn windows_pages_and_tools_match_vi_en_telex_and_cap_at_four() {
+        let page_ids = |q: &str| -> Vec<&'static str> {
+            search(q, &[], NOW)
+                .into_iter()
+                .filter_map(|f| match f {
+                    Found::WindowsPage(i) => windows_pages::get(i).map(|p| p.id),
+                    _ => None,
+                })
+                .collect()
+        };
+        for q in ["màn hình", "man hinh", "display"] {
+            assert!(page_ids(q).contains(&"win:display"), "{q}: {:?}", page_ids(q));
+        }
+        assert_eq!(page_ids("display").first().copied(), Some("win:display"));
+        for q in ["dịch vụ", "dich vu", "services", "sẻvices"] {
+            assert_eq!(page_ids(q).first().copied(), Some("win:services"), "{q}: {:?}", page_ids(q));
+        }
+        // Công cụ đã có trong Start thì chỉ hiện app đó; tìm bằng tên tiếng Việt vẫn ra.
+        let with_services = |q: &str| {
+            let apps = [apps(), vec![app("Services")]].concat();
+            find(q, &Source { apps: &apps, repos: &[], pinned: &[], hidden: &[], uses: &[], plugins: &[], now: NOW, clock: test_clock() })
+        };
+        let is_tool = |f: &Found| matches!(f, Found::WindowsPage(i) if windows_pages::get(*i).is_some_and(|p| p.id == "win:services"));
+        assert_eq!(with_services("services")[0], Found::App("services".into()));
+        assert!(!with_services("services").iter().any(is_tool));
+        assert!(with_services("dịch vụ").iter().any(is_tool));
+
+        // Tối đa bốn dòng trang cài đặt/công cụ Windows.
+        assert!(page_ids("windows").len() <= 4);
+
+        // App và dự án đứng trên trang cài đặt Windows khi điểm ngang nhau.
+        let mut apps = apps();
+        apps.push(app("Display"));
+        let repos = vec![Repo {
+            path: r"e:\services".into(),
+            name: "Services".into(),
+            branch: "main".into(),
+            dirty: 0,
+            ahead: 0,
+            used: 0,
+        }];
+        let src = Source { apps: &apps, repos: &repos, pinned: &[], hidden: &[], uses: &[], plugins: &[], now: NOW, clock: test_clock() };
+        assert_eq!(find("display", &src)[0], Found::App("display".into()));
+        assert_eq!(find("services", &src)[0], Found::Repo(r"e:\services".into()));
+    }
+
+    #[test]
+    fn hidden_apps_are_excluded_from_search() {
+        let hidden = vec!["discord".to_string()];
+        let src = Source { apps: &apps(), repos: &[], pinned: &[], hidden: &hidden, uses: &[], plugins: &[], now: NOW, clock: test_clock() };
+        let res = find("discord", &src);
+        assert!(!res.contains(&Found::App("discord".into())), "app ẩn không được xuất hiện khi tìm: {res:?}");
     }
 }

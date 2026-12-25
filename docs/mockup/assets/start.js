@@ -29,16 +29,29 @@ const homeS=()=>`<div class="sb"><div class="sh">Đã ghim<button class="mo" dat
   <div class="sh">Mở gần đây</div><div class="g2">${FILE.map((r,i)=>`<button class="fl" data-fl="${i}" data-nav>${f(r.ic)}<span><b class="el">${r.n}</b><p class="el">${r.s}, ${r.w}</p></span></button>`).join('')}</div></div>`;
 const allS=()=>{const G={};for(const a of[...APPS].sort((x,y)=>x.n.localeCompare(y.n,'vi'))){const c=/^đ/i.test(a.n)?'Đ':bare(a.n)[0].toUpperCase();(G[c]??=[]).push(a)}
   return`<div class="sb"><div class="bk" style="margin:0 0 6px"><button data-st="home" aria-label="Quay lại">${f('chevron-left')}</button><b>Tất cả ứng dụng</b><span class="g r" style="font-size:13px;font-weight:500">${APPS.length} app</span></div><div class="alw"><div class="all">${Object.entries(G).map(([c,L])=>`<section data-l="${c}"><h5>${c}</h5>${L.map(a=>`<button class="ar" data-ap="${a.id}" data-nav>${aic(a)}<span class="el">${a.n}</span></button>`).join('')}</section>`).join('')}</div><div class="lt">${Object.keys(G).map(c=>`<button data-lt="${c}">${c}</button>`).join('')}</div></div></div>`};
+const kbdE=p=>`<span class="kbd">${p?p:''}${f('arrow-enter-left')}</span>`;
+const detS=r=>{if(!r)return'';const ic=r.t=='app'?`<span class="det-ic">${aic(r)}</span>`:`<span class="det-ic bx">${r.t=='repo'?k('branch'):f(r.ic)}</span>`;
+  const kind={app:'Ứng dụng',repo:'Dự án',file:'File',set:'Cài đặt Pilune',calc:'Phép tính',timer:'Hẹn giờ',focus:'Tập trung',web:'Tìm trên web'}[r.t]||'';
+  const info=r.t=='repo'?[r.s,r.w+' trước']:r.t=='file'?[r.s,r.w+' trước']:r.t=='calc'?[r.s]:r.t=='timer'||r.t=='focus'?[r.s]:r.t=='web'?[r.s]:[];
+  const on=r.t=='app'&&PIN.includes(r.id);
+  const acts=r.t=='app'?[['open','Mở',''],['key','Quyền quản trị','Ctrl ⇧'],['folder-open','Vị trí file'],['pin'+(on?'-off':''),on?'Bỏ ghim Start':'Ghim vào Start'],['pin','Ghim lên thanh'],['dismiss','Ẩn khỏi Start'],['delete','Gỡ cài đặt']]
+    :r.t=='repo'?[['open','Mở trong T3 Code',''],['code','Mở bằng VS Code','Ctrl'],['window-console','Mở Terminal','⇧']]
+    :r.t=='file'?[['open','Mở',''],['folder-open','Mở thư mục chứa']]
+    :r.t=='calc'?[['copy','Chép','']]
+    :r.t=='timer'||r.t=='focus'?[['play','Bắt đầu','']]
+    :[['open','Mở','']];
+  return`<div class="det ${r.t=='calc'?'cal':''}"><div class="det-hd">${ic}<b>${r.n}</b><span class="dk el">${kind}</span>${info.map(x=>`<span class="di el">${x}</span>`).join('')}</div><div class="det-dv"></div><div class="det-ac">${acts.map((a,i)=>`<button class="${i?'':'pri'}" data-da="${i}">${f(a[0])}<span class="el">${a[1]}</span>${a[2]!=null?kbdE(a[2]):''}</button>`).join('')}</div></div>`};
 let found=[];
-const resS=q=>{found=find(q);return`<div class="sb"><div class="ress">${found.map((r,i)=>`<div class="res ${i?'':'on'} ${r.t=='calc'?'cal':''}" data-res="${i}"><span class="lg xl dk">${r.t=='app'?aic(r):r.t=='repo'?k('branch'):f(r.ic)}</span><div><b class="el">${r.n}</b><p class="el">${r.t=='app'?'Ứng dụng':r.t=='repo'?'Dự án, '+r.s:r.t=='set'?'Cài đặt':r.t=='file'?r.s+', '+r.w+' trước':r.s}</p></div><span class="r">${ACT[r.t]}</span></div>`).join('')}</div><div class="hint">${`<span class="kbd">↑↓</span>chọn<span class="kbd">Enter</span>mở`}${found[0]?.t=='repo'?'<span class="kbd">Ctrl+Enter</span>mở bằng VS Code':''}</div></div>`};
+const resS=q=>{found=find(q);return`<div class="sb"><div class="split"><div class="ress">${found.map((r,i)=>`<div class="res ${i?'':'on'} ${r.t=='calc'?'cal':''}" data-res="${i}"><span class="lg xl dk">${r.t=='app'?aic(r):r.t=='repo'?k('branch'):f(r.ic)}</span><div><b class="el">${r.n}</b><p class="el">${r.t=='app'?'Ứng dụng':r.t=='repo'?'Dự án, '+r.s:r.t=='set'?'Cài đặt':r.t=='file'?r.s+', '+r.w+' trước':r.s}</p></div></div>`).join('')}</div>${detS(found[0])}</div><div class="hint"><span class="kbd">↑↓</span>chọn</div></div>`};
 const footS=()=>`<div class="sft"><span class="av">H</span><b>Hào</b><span class="r"></span><button data-st="set" aria-label="Cài đặt">${f('settings')}</button><button aria-label="Khóa">${f('lock-closed')}</button><button aria-label="Ngủ">${f('sleep')}</button><button data-ask="Khởi động lại?" aria-label="Khởi động lại">${f('arrow-clockwise')}</button><button data-ask="Tắt máy?" aria-label="Tắt máy">${f('power')}</button></div>`;
 const startV=()=>`<div class="find"><label class="q">${f('search')}<input type="text" placeholder="Tìm app, dự án, file, hoặc gõ lệnh" spellcheck="false" autocomplete="off" aria-label="Tìm kiếm"><span class="kbd">esc</span></label><div class="sbs">${homeS()}</div>${footS()}</div>`;
 
 /* ---- hành vi ---- */
 let sv='home';
 const sEl=()=>pill.dataset.s=='search'?pill.querySelector('.v:not(.out) .find'):null;
-const sGo=(to,dir)=>{const e=sEl();if(!e)return;const box=e.querySelector('.sbs'),q=e.querySelector('input').value,h0=box.offsetHeight,v=e.parentNode,H=v.offsetHeight,typing=to=='res'&&sv=='res';sv=to;e.classList.toggle('typing',to=='res');
-  const foot=e.querySelector('.sft').offsetHeight,html=to=='res'?resS(q):to=='all'?allS():homeS();
+const sGo=(to,dir)=>{const e=sEl();if(!e)return;const box=e.querySelector('.sbs'),q=e.querySelector('input').value,typing=to=='res'&&sv=='res';sv=to;e.classList.toggle('typing',to=='res');
+  const w=to=='res'?760:646;pill.style.width=w+'px';room(w);
+  const html=to=='res'?resS(q):to=='all'?allS():homeS();
   if(typing){box.querySelectorAll('.sb.out').forEach(x=>x.remove());clearTimeout(box._t);box.innerHTML=html;box.style.height='';arm(box)}else swap(box,'.sb',html,dir||'x');
   const n=box.lastElementChild.offsetHeight,fin=e.querySelector('.q').offsetHeight+n+(to=='res'?0:58)+14;pill.classList.toggle('shrink',fin<pill.offsetHeight);pill.style.height=fin+'px'};
 const sRun=(it,alt)=>{if(!it)return;const bg=()=>go({state:st.bg,card:null});if(it.t=='app'){bg();return dockApp(it.ic)}if(it.t=='repo'){bg();return dockApp(alt?'i-'+(typeof alt=='string'?alt:'app-vscode'):'i-app-t3')}if(it.t=='file'){bg();return dockApp('i-app-vscode')}if(it.t=='web'){bg();return dockApp('i-app-edge')}
@@ -55,12 +68,12 @@ const startKey=e=>{const F=sEl();if(!F||menuEl)return 0;const i=F.querySelector(
   if(e.key=='Escape'&&i.value){i.value='';sGo('home');return 1}if(e.key=='Escape'&&sv=='all'){sGo('home','b');return 1}
   if(e.key=='Enter'){e.preventDefault();if(sv=='res')sRun(found[F.querySelector('.res.on')?.dataset.res],e.ctrlKey);else if(hot)hot.click();return 1}
   const D={ArrowDown:[0,1],ArrowUp:[0,-1],ArrowRight:[1,0],ArrowLeft:[-1,0]}[e.key];if(!D||sv!='res'&&!hot&&!D[1])return 0;e.preventDefault();
-  if(sv=='res'){if(!D[1])return 0;const a=[...F.querySelectorAll('.res')],k=a.findIndex(x=>x.matches('.on'));a[k].classList.remove('on');a[(k+D[1]+a.length)%a.length].classList.add('on');ind(F.querySelector('.ress'));return 1}
+  if(sv=='res'){if(!D[1])return 0;const a=[...F.querySelectorAll('.res')],k=a.findIndex(x=>x.matches('.on')),nk=(k+D[1]+a.length)%a.length;a[k].classList.remove('on');a[nk].classList.add('on');ind(F.querySelector('.ress'));F.querySelector('.det')?.replaceWith(Object.assign(document.createElement('div'),{innerHTML:detS(found[nk])}).firstChild);return 1}
   const N=[...F.querySelectorAll('.sb:not(.out) [data-nav]')],c=x=>{const r=x.getBoundingClientRect();return[r.x+r.width/2,r.y+r.height/2]};let best=null,bd=1e9;
   if(!hot)best=N[0];else{const[hx,hy]=c(hot);for(const n of N){const[x,y]=c(n),dx=x-hx,dy=y-hy,along=dx*D[0]+dy*D[1],off=Math.abs(dx*D[1])+Math.abs(dy*D[0]);if(along>4&&(!D[0]||off<12)&&along+off*2<bd){bd=along+off*2;best=n}}if(!best&&D[1]<0){hot.classList.remove('hot');return 1}}
   if(best){hot?.classList.remove('hot');best.classList.add('hot');best.scrollIntoView({block:'nearest'})}return 1};
 document.addEventListener('input',e=>{if(e.target.matches?.('.find input'))sGo(e.target.value.trim()?'res':'home')});
-document.addEventListener('pointermove',e=>{const r=e.target.closest?.('#pill .res');if(r&&!r.matches('.on')){r.parentNode.querySelector('.on')?.classList.remove('on');r.classList.add('on');ind(r.parentNode)}sEl()?.querySelector('.hot')?.classList.remove('hot')});
+document.addEventListener('pointermove',e=>{const r=e.target.closest?.('#pill .res');if(r&&!r.matches('.on')){r.parentNode.querySelector('.on')?.classList.remove('on');r.classList.add('on');ind(r.parentNode);sEl()?.querySelector('.det')?.replaceWith(Object.assign(document.createElement('div'),{innerHTML:detS(found[+r.dataset.res])}).firstChild)}sEl()?.querySelector('.hot')?.classList.remove('hot')});
 document.addEventListener('contextmenu',e=>{const d=e.target.closest('#desk');if(!d)return;const a=e.target.closest('[data-ap]'),w=e.target.closest('[data-app=windows11]');if(a||w){e.preventDefault();const[x,y]=at(e);a?appMenu(+a.dataset.ap,x,y):pmenu([['Terminal','window-console',()=>dockApp('i-app-terminal')],['Terminal quyền quản trị','key',()=>dockApp('i-app-terminal')],0,['Trình quản lý tác vụ','data-usage',()=>go({card:'pc',view:'cpu'})],['Cài đặt','settings',()=>dockApp('k-settings')],['File Explorer','folder',()=>dockApp('t-folder')],0,['Quản lý ổ đĩa','hard-drive',()=>{}],['Quản lý thiết bị','plug-connected',()=>{}]],x,42)}});
 /* Kéo app ghim để đổi chỗ. */
 let sd=null;

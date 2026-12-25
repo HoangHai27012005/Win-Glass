@@ -1,6 +1,6 @@
 //! Các thẻ mở ra từ thanh, và menu chuột phải.
 
-use pilune_core::color::{BLACK, Color, MUTED, TILE, TILE2, WARN, WHITE};
+use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, TILE2, WARN, WHITE};
 use pilune_core::data::{
     Amount, AppEntry, Cleaned, Clock, Detail, Gpu, Quota, QuotaKind, QuotaSource, QuotaState, QuotaWindow, Rect,
     Tokens, Tool, TopApp, TrayClick, TrayIcon, Unix, Zone,
@@ -714,8 +714,20 @@ fn who(tool: Tool, plan: Option<&str>, right: Option<String>) -> Node<Action> {
 fn single(cx: &Cx, q: &Quota) -> Node<Action> {
     let plan = q.plan.as_deref();
     let trouble = trouble(cx, q);
+    let now = cx.app.unix();
     let (Some(week), Some(five)) = (window(q, false), window(q, true)) else {
         let mut kids = vec![who(q.tool, plan, trouble.or_else(|| Some(brief(q))))];
+        if q.state != QuotaState::NotSignedIn
+            && let Some(week) = window(q, false)
+            && let Some((rhythm, warn)) = week_rhythm(now, week)
+        {
+            kids.push(
+                ellipsis(rhythm, 13.0, 500)
+                    .color(if warn { WARN } else { MUTED })
+                    .pad(3.0, 4.0, 0.0, 0.0)
+                    .opacity(dim(q)),
+            );
+        }
         kids.extend(claude_gpt(q));
         return col(kids);
     };
@@ -746,7 +758,6 @@ fn single(cx: &Cx, q: &Quota) -> Node<Action> {
     ])
     .size(76.0, 76.0);
 
-    let now = cx.app.unix();
     let line = |dot: Color, label: String, (right, warn): (String, bool), color: Color| {
         row([
             blank(Len::Px(7.0), 7.0).bg(dot).radius(3.5),
@@ -767,6 +778,14 @@ fn single(cx: &Cx, q: &Quota) -> Node<Action> {
         who(q.tool, plan, trouble),
         row([rings, lines]).gap(17.0).pad(3.0, 12.0, 0.0, 0.0).opacity(dim(q)),
     ];
+    if let Some((rhythm, warn)) = week_rhythm(now, week) {
+        kids.push(
+            ellipsis(rhythm, 13.0, 500)
+                .color(if warn { WARN } else { MUTED })
+                .pad(3.0, 8.0, 0.0, 0.0)
+                .opacity(dim(q)),
+        );
+    }
     kids.extend(claude_gpt(q).map(|line| line.pad(3.0, 6.0, 0.0, 0.0).h(Len::Px(26.0))));
     col(kids)
 }
@@ -813,6 +832,45 @@ fn week_pace(cx: &Cx, w: &QuotaWindow) -> (String, bool) {
     } else {
         (format!("đủ dùng tới {day}"), false)
     }
+}
+
+/// Khoảng thời gian còn lại tới lúc hết hạn mức tuần, có cả ngày và giờ (ví dụ `"1 ngày 4 giờ"`).
+fn fmt_pace_left(secs: i64) -> String {
+    if secs <= 0 {
+        return "0 phút".into();
+    }
+    const DAY: i64 = 86_400;
+    const HOUR: i64 = 3_600;
+    if secs >= DAY {
+        let total_hours = (secs + HOUR / 2) / HOUR;
+        let days = total_hours / 24;
+        let hours = total_hours % 24;
+        if hours == 0 {
+            format!("{days} ngày")
+        } else {
+            format!("{days} ngày {hours} giờ")
+        }
+    } else {
+        fmt::until(0, secs)
+    }
+}
+
+/// Nhịp dùng hạn mức tuần: còn bao nhiêu % mỗi ngày, hoặc sẽ hết sau bao lâu nếu giữ nhịp hiện tại.
+fn week_rhythm(now: Unix, w: &QuotaWindow) -> Option<(String, bool)> {
+    let at = w.resets_at?;
+    let remaining = at.saturating_sub(now);
+    if w.used >= 100 || remaining <= 0 {
+        return None;
+    }
+    if projected(now, w, WEEK).is_some_and(|p| p > 100.0) {
+        let passed = WEEK - remaining.clamp(0, WEEK);
+        let left_secs = passed * i64::from(100 - w.used) / i64::from(w.used.max(1));
+        return Some((format!("hết sau {} nếu giữ nhịp này", fmt_pace_left(left_secs)), true));
+    }
+    let left = 100 - w.used.min(100);
+    let days = (remaining as f64 / 86_400.0).max(1.0);
+    let per_day = (f64::from(left) / days).round() as u32;
+    Some((format!("còn khoảng {per_day}% mỗi ngày tới lúc đó"), false))
 }
 
 /// Các khoảng của một tài khoản trên một dòng, ví dụ "5 giờ 82%, tuần 50%".
@@ -892,19 +950,37 @@ fn tray(cx: &Cx) -> Node<Action> {
                 row([text("Kéo biểu tượng vào đây để ẩn", 12.0, 500).color(MUTED)]).center().pad(0.0, 5.0, 0.0, 0.0),
             ],
         )
+        .on_nav(|k| Some(Action::TrayNav(k)))
         .accept(0, |id, _| Action::TrayDrop { id, pinned: false, before: None });
     }
     let rows = hidden.chunks(5).map(|line| row(line.iter().map(tray_cell).collect::<Vec<_>>()).gap(3.0));
     let grid = col(rows.collect::<Vec<_>>()).gap(3.0).align(Align::Start);
+    let picked = cx.app.tray_picked.filter(|&i| i < hidden.len());
+    let board = match picked {
+        Some(i) => {
+            let mark = blank(Len::Px(40.0), 40.0)
+                .bg(WHITE.alpha(0.16))
+                .radius(11.0)
+                .key(Key::of("tray-picked"), Motion::Stretch);
+            let at = row([mark]).pad((i % 5) as f32 * 43.0, (i / 5) as f32 * 43.0, 0.0, 0.0);
+            stack([at, grid])
+        }
+        None => grid,
+    };
+    let footer = match picked.and_then(|i| hidden.get(i)).filter(|t| !t.tip.is_empty()) {
+        Some(t) => ellipsis(&t.tip, 12.0, 500).color(MUTED).max_w(212.0),
+        None => text("Kéo lên thanh để luôn hiện", 12.0, 500).color(MUTED),
+    };
     sheet(
         cx,
         236.0,
         [12.0, 12.0, 12.0, 11.0],
         vec![
-            grid,
-            row([text("Kéo lên thanh để luôn hiện", 12.0, 500).color(MUTED)]).center().pad(0.0, 9.0, 0.0, 0.0),
+            board,
+            row([footer]).center().pad(0.0, 9.0, 0.0, 0.0),
         ],
     )
+    .on_nav(|k| Some(Action::TrayNav(k)))
     // Thả icon của thanh vào chỗ trống trong thẻ thì icon thôi hiện trên thanh.
     .accept(0, |id, _| Action::TrayDrop { id, pinned: false, before: None })
 }
@@ -1053,25 +1129,93 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             .button(name, action)
     };
     let rule = || row([blank(Len::Fill(1.0), 1.0).bg(WHITE.alpha(0.1))]).pad(8.0, 5.0, 8.0, 5.0);
-    let kids = match m {
+    let (kids, fixed_w) = match m {
         Menu::App(id) => {
-            let windows = cx.app.apps.iter().find(|a| a.id == *id).map_or(0, |a| a.windows.len());
+            let entry = cx.app.apps.iter().find(|a| a.id == *id);
+            let windows = entry.map_or(0, |a| a.windows.len());
             let pinned = cx.app.config.ung_dung.ghim.iter().flatten().any(|p| p == id);
-            let open = if windows == 0 { "Mở" } else { "Cửa sổ mới" };
+            let has_custom = cx.app.config.ung_dung.icon.contains_key(id);
+            let head_icon = match cx.app.app_icon(id) {
+                Some(p) => pic(p, 20.0, 20.0),
+                None => blank(Len::Px(20.0), 20.0),
+            };
             let mut kids = vec![
-                item(open, Some("f-add"), Action::AppNew(id.clone())),
-                if pinned {
-                    item("Bỏ ghim khỏi thanh", Some("f-pin-off"), Action::AppPin(id.clone(), false))
-                } else {
-                    item("Ghim vào thanh", Some("f-pin"), Action::AppPin(id.clone(), true))
-                },
+                row([head_icon, ellipsis(cx.app.app_display_name(id), 14.0, 600).grow()])
+                    .h(Len::Px(34.0))
+                    .gap(10.0)
+                    .pad(10.0, 0.0, 10.0, 0.0),
+                rule(),
             ];
+            if let Some(entry) = entry
+                && !entry.windows.is_empty()
+            {
+                for w in entry.windows.iter().take(8) {
+                    let title = if w.title.trim().is_empty() { &entry.name } else { &w.title };
+                    let hung = cx.app.menu_hung.contains(&w.id);
+                    let row_node = if hung {
+                        row([
+                            icon("f-warning", 15.0).color(WARN),
+                            col([
+                                ellipsis(title, 13.5, 500),
+                                text("Không trả lời", 11.5, 600).color(WARN),
+                            ])
+                            .gap(1.0)
+                            .grow(),
+                        ])
+                        .h(Len::Px(42.0))
+                    } else {
+                        row([
+                            icon("f-window", 15.0).color(if w.active { WHITE } else { MUTED }),
+                            ellipsis(title, 13.5, if w.active { 600 } else { 500 }).grow(),
+                        ])
+                        .h(Len::Px(32.0))
+                    };
+                    kids.push(
+                        row_node
+                            .gap(10.0)
+                            .pad(10.0, 0.0, 10.0, 0.0)
+                            .radius(10.0)
+                            .hover(WHITE.alpha(0.1))
+                            .key(Key::at("menu-win", w.id), Motion::Slide)
+                            .button(title, Action::WindowClick(w.id)),
+                    );
+                }
+                kids.push(rule());
+            }
+            let open = if windows == 0 { "Mở" } else { "Cửa sổ mới" };
+            kids.push(item(open, Some("f-add"), Action::AppNew(id.clone())));
+            kids.push(if pinned {
+                item("Bỏ ghim khỏi thanh", Some("f-pin-off"), Action::AppPin(id.clone(), false))
+            } else {
+                item("Ghim vào thanh", Some("f-pin"), Action::AppPin(id.clone(), true))
+            });
+            kids.push(item("Ẩn khỏi thanh", Some("f-eye"), Action::AppHide(id.clone(), true)));
+            kids.push(item("Đổi icon", Some("f-image"), Action::AppPickIcon(id.clone())));
+            if has_custom {
+                kids.push(item("Về icon gốc", Some("f-arrow-clockwise"), Action::AppResetIcon(id.clone())));
+            }
             if windows > 0 {
                 let close = if windows == 1 { "Đóng cửa sổ" } else { "Đóng tất cả cửa sổ" };
                 kids.push(rule());
                 kids.push(item(close, Some("f-dismiss"), Action::AppClose(id.clone())));
+                if !cx.app.menu_no_kill && !pilune_core::app::is_protected_app_id(id) {
+                    let confirming = cx.app.app_kill_confirm.as_deref() == Some(id.as_str());
+                    let label = if confirming { "Bấm lần nữa để tắt" } else { "Buộc tắt" };
+                    let mut kill = row([icon("f-error-circle", 16.0).color(BAD), text(label, 14.0, 600).color(BAD)])
+                        .h(Len::Px(34.0))
+                        .gap(10.0)
+                        .pad(10.0, 0.0, 10.0, 0.0)
+                        .radius(10.0)
+                        .hover(BAD.alpha(0.14))
+                        .key(Key::of("menu-kill"), Motion::Slide)
+                        .button(label, Action::AppKill(id.clone()));
+                    if confirming {
+                        kill = kill.bg(BAD.alpha(0.18));
+                    }
+                    kids.push(kill);
+                }
             }
-            kids
+            (kids, Some(272.0))
         }
         Menu::StartApp(id) => {
             let in_start = cx.app.start.pinned.contains(id);
@@ -1079,29 +1223,36 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             let pin = |on: bool| Some(if on { "f-pin-off" } else { "f-pin" });
             let start = if in_start { "Bỏ ghim khỏi Start" } else { "Ghim vào Start" };
             let bar = if on_bar { "Bỏ ghim khỏi thanh" } else { "Ghim vào thanh" };
-            vec![
-                item("Mở", Some("f-open"), Action::AppOpen(id.clone())),
-                item("Mở bằng quyền quản trị", None, Action::AppVerb(id.clone(), Verb::Admin)),
-                rule(),
-                item(start, pin(in_start), Action::StartPin(id.clone(), !in_start)),
-                item(bar, pin(on_bar), Action::AppPin(id.clone(), !on_bar)),
-                rule(),
-                item("Mở vị trí file", Some("f-folder-open"), Action::AppVerb(id.clone(), Verb::Location)),
-                item("Gỡ cài đặt", None, Action::AppVerb(id.clone(), Verb::Uninstall)),
-            ]
+            (
+                vec![
+                    item("Mở", Some("f-open"), Action::AppOpen(id.clone())),
+                    item("Mở bằng quyền quản trị", Some("f-shield-checkmark"), Action::AppVerb(id.clone(), Verb::Admin)),
+                    rule(),
+                    item(start, pin(in_start), Action::StartPin(id.clone(), !in_start)),
+                    item(bar, pin(on_bar), Action::AppPin(id.clone(), !on_bar)),
+                    rule(),
+                    item("Mở vị trí file", Some("f-folder-open"), Action::AppVerb(id.clone(), Verb::Location)),
+                    item("Ẩn khỏi Start", Some("f-dismiss"), Action::StartHide(id.clone(), true)),
+                    item("Gỡ cài đặt", Some("f-delete"), Action::AppVerb(id.clone(), Verb::Uninstall)),
+                ],
+                None,
+            )
         }
         Menu::Windows => {
             let go = |name: &str, image, what: Sys| item(name, image, Action::Sys(what));
-            vec![
-                go("Terminal", Some("f-window-console"), Sys::Terminal),
-                go("Terminal (quyền quản trị)", None, Sys::TerminalAdmin),
-                rule(),
-                go("File Explorer", Some("f-folder"), Sys::Explorer),
-                go("Cài đặt", Some("f-settings"), Sys::Settings),
-                go("Trình quản lý tác vụ", Some("f-pulse"), Sys::TaskManager),
-                go("Quản lý ổ đĩa", Some("f-hard-drive"), Sys::Disks),
-                go("Quản lý thiết bị", None, Sys::Devices),
-            ]
+            (
+                vec![
+                    go("Terminal", Some("f-window-console"), Sys::Terminal),
+                    go("Terminal (quyền quản trị)", Some("f-shield-checkmark"), Sys::TerminalAdmin),
+                    rule(),
+                    go("File Explorer", Some("f-folder"), Sys::Explorer),
+                    go("Cài đặt", Some("f-settings"), Sys::Settings),
+                    go("Trình quản lý tác vụ", Some("f-pulse"), Sys::TaskManager),
+                    go("Quản lý ổ đĩa", Some("f-hard-drive"), Sys::Disks),
+                    go("Quản lý thiết bị", Some("f-developer-board"), Sys::Devices),
+                ],
+                None,
+            )
         }
         Menu::Cluster(id) => {
             let set = |what| Action::Settings(what);
@@ -1128,22 +1279,69 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 kids.push(item("Cài đặt plugin này", Some("f-settings"), set(settings::Do::Plugin(Some(id)))));
             }
             kids.push(item("Thêm tiện ích", Some("f-add"), set(settings::Do::Open(settings::Tab::Bar))));
-            kids
+            (kids, None)
         }
         Menu::Pill => {
             let auto = cx.app.autostart;
-            vec![
-                item("Cài đặt Pilune", Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
-                item(
-                    if cx.app.taskbar_shown { "Ẩn taskbar Windows" } else { "Hiện taskbar Windows" },
-                    Some("f-desktop"),
-                    Action::ShowTaskbar,
-                ),
-                item("Chạy cùng Windows", auto.then_some("f-checkmark"), Action::Autostart(!auto)),
-                rule(),
-                item("Thoát Pilune", Some("f-power"), Action::Quit),
-            ]
+            (
+                vec![
+                    item("Cài đặt Pilune", Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
+                    item(
+                        if cx.app.taskbar_shown { "Ẩn taskbar Windows" } else { "Hiện taskbar Windows" },
+                        Some("f-desktop"),
+                        Action::ShowTaskbar,
+                    ),
+                    item("Chạy cùng Windows", auto.then_some("f-checkmark"), Action::Autostart(!auto)),
+                    rule(),
+                    item("Thoát Pilune", Some("f-power"), Action::Quit),
+                ],
+                None,
+            )
+        }
+        Menu::Tray(id) => {
+            let found = cx.app.tray_pinned.iter().chain(&cx.app.tray_hidden).find(|t| t.id == *id);
+            let Some(t) = found else {
+                return col([row([text("Không còn biểu tượng", 13.0, 500).color(MUTED)]).pad(10.0, 6.0, 10.0, 6.0)])
+                    .pad(6.0, 6.0, 6.0, 6.0)
+                    .bg(Color::rgb(0x26262a))
+                    .radius(16.0);
+            };
+            let name = if !t.app.is_empty() {
+                t.app.as_str()
+            } else if !t.tip.is_empty() {
+                t.tip.as_str()
+            } else {
+                "Ứng dụng"
+            };
+            let mut kids = vec![
+                row([ellipsis(name, 13.0, 600).color(MUTED).max_w(220.0)])
+                    .h(Len::Px(26.0))
+                    .pad(10.0, 0.0, 10.0, 0.0),
+            ];
+            if t.can_kill {
+                let sure = cx.app.tray_kill_confirm == Some(*id);
+                let label = if sure { "Bấm lần nữa để tắt".to_string() } else { format!("Tắt hẳn {name}") };
+                let mut btn = row([
+                    icon("f-dismiss", 16.0).color(BAD),
+                    ellipsis(&label, 14.0, 600).color(BAD).max_w(220.0),
+                ])
+                .h(Len::Px(34.0))
+                .gap(10.0)
+                .pad(10.0, 0.0, 10.0, 0.0)
+                .radius(10.0)
+                .hover(BAD.alpha(0.14))
+                .button(label, Action::TrayKill(*id));
+                if sure {
+                    btn = btn.bg(BAD.alpha(0.18));
+                }
+                kids.push(btn);
+            }
+            (kids, None)
         }
     };
-    col(kids).pad(6.0, 6.0, 6.0, 6.0).bg(Color::rgb(0x26262a)).radius(16.0)
+    let box_node = col(kids).pad(6.0, 6.0, 6.0, 6.0).bg(Color::rgb(0x26262a)).radius(16.0);
+    match fixed_w {
+        Some(w) => box_node.w(Len::Px(w)),
+        None => box_node,
+    }
 }

@@ -1,13 +1,14 @@
-//! Start: ô tìm, app ghim, dự án, file gần đây, tất cả ứng dụng và kết quả tìm.
+//! Start: ô tìm, app ghim, dự án, file gần đây, tất cả ứng dụng, kết quả tìm và khung chi tiết.
 
 use pilune_core::color::{BLACK, Color, MUTED, TILE, WARN, WHITE};
 use pilune_core::data::{FileHit, FileKind, Installed, Pic, Repo};
 use pilune_core::fmt;
-use pilune_core::msg::{Action, RepoIn, Sys};
-use pilune_core::search::{Found, SETTINGS, Setting};
+use pilune_core::msg::{Action, RepoIn, Sys, Verb};
+use pilune_core::search::{self, Found, SETTINGS, Setting};
 use pilune_core::settings;
 use pilune_core::start::{Cell, View, cells, home_counts, is_new, letter};
 use pilune_core::widget::{self, Glyph};
+use pilune_core::windows_pages::{self, Kind as WinKind};
 use pilune_ui::layout;
 use pilune_ui::node::{
     Align, Gesture, Key, Kind, Len, Live, Motion, Node, TextStyle, col, icon, pic, row, space, stack, text,
@@ -16,21 +17,34 @@ use pilune_ui::node::{
 use super::{Cx, ellipsis};
 
 pub const START_W: f32 = 646.0;
+/// Bề rộng khi đang tìm để chia hai cột: danh sách kết quả bên trái và khung chi tiết bên phải.
+pub const START_SEARCH_W: f32 = 760.0;
 const PAD: f32 = 20.0;
 const INNER: f32 = START_W - 2.0 * PAD;
 /// Lưới app ghim rộng hơn phần còn lại 8 px mỗi bên, để icon thẳng lề với chữ.
 const GRID: f32 = INNER + 16.0;
-/// Dòng kết quả thò ra ngoài lề từng này mỗi bên, để nền của dòng đang chọn ôm lấy icon thẳng lề.
+/// Dòng kết quả thò ra ngoài lề trái từng này, để nền của dòng đang chọn ôm lấy icon thẳng lề.
 const OUT: f32 = 9.0;
+const DETAIL_W: f32 = 232.0;
+const SPLIT_GAP: f32 = 14.0;
+const SEARCH_LIST_W: f32 = START_SEARCH_W - (PAD - OUT) - PAD - DETAIL_W - SPLIT_GAP;
+const DETAIL_PAD_X: f32 = 12.0;
+const DETAIL_INNER: f32 = DETAIL_W - 2.0 * DETAIL_PAD_X;
 const COLUMN: f32 = (INNER - 8.0) / 2.0;
 const LIST_W: f32 = 578.0;
 const LIST_H: f32 = 452.0;
 const HOT: Color = WHITE.alpha(0.11);
 const CHIP: Color = WHITE.alpha(0.12);
 
-/// Nội dung Start, rộng [`START_W`]. Trang nào đang hiện thì đọc trong `cx.app.start`.
+/// Bề rộng hiện tại của Start: giữ nguyên [`START_W`] ở trang chính và Tất cả, nới sang [`START_SEARCH_W`] khi tìm.
+pub fn start_width(cx: &Cx) -> f32 {
+    if cx.app.start.found.is_empty() { START_W } else { START_SEARCH_W }
+}
+
+/// Nội dung Start. Trang nào đang hiện thì đọc trong `cx.app.start`.
 pub fn start(cx: &Cx) -> Node<Action> {
     let s = &cx.app.start;
+    let w = start_width(cx);
     let motion = if s.view == View::All { Motion::PageForward } else { Motion::PageBack };
     let (name, body, foot) = if !s.found.is_empty() {
         ("start/found", found(cx), 14.0)
@@ -39,15 +53,15 @@ pub fn start(cx: &Cx) -> Node<Action> {
     } else {
         ("start/home", home(cx), 0.0)
     };
-    // Đang gõ thì danh sách đổi liên tục: mờ chéo, không trượt.
+    // Đang gõ thì danh sách đổi liên tục: mờ chéo, không trượt ngang.
     let motion = if foot > 0.0 { Motion::Slide } else { motion };
-    let mut kids = vec![search_box(cx), col([body]).w(Len::Px(START_W)).key(Key::of(name), motion)];
+    let mut kids = vec![search_box(cx), col([body]).w(Len::Px(w)).key(Key::of(name), motion)];
     if foot > 0.0 {
         kids.push(blank(1.0, foot));
     } else {
         kids.push(footer(cx));
     }
-    let page = col(kids).w(Len::Px(START_W));
+    let page = col(kids).w(Len::Px(w));
     // Menu của một app nằm ở cửa sổ khác, nên bấm vào chỗ trống của Start phải tự đóng nó.
     if s.menu.is_none() {
         return page;
@@ -81,6 +95,15 @@ fn search_box(cx: &Cx) -> Node<Action> {
 
 fn kbd(s: &str) -> Node<Action> {
     row([text(s, 12.0, 600).color(MUTED)]).h(Len::Px(23.0)).pad(8.0, 0.0, 8.0, 0.0).bg(CHIP).radius(7.0)
+}
+
+fn kbd_enter(prefix: Option<&str>) -> Node<Action> {
+    let mut kids = Vec::with_capacity(2);
+    if let Some(p) = prefix {
+        kids.push(text(p, 11.0, 600).color(MUTED));
+    }
+    kids.push(icon("f-arrow-enter-left", 11.0).color(MUTED));
+    row(kids).gap(3.0).h(Len::Px(20.0)).pad(6.0, 0.0, 6.0, 0.0).bg(CHIP).radius(6.0)
 }
 
 fn app_icon(cx: &Cx, id: &str, size: f32) -> Node<Action> {
@@ -267,11 +290,12 @@ fn every_app(cx: &Cx) -> Node<Action> {
         .bg(CHIP)
         .hover(WHITE.alpha(0.18))
         .button("Quay lại", Action::Back);
-    let count = text(format!("{} app", s.apps.len()), 13.0, 500).color(MUTED);
+    let visible: Vec<&Installed> = s.visible_apps().collect();
+    let count = text(format!("{} app", visible.len()), 13.0, 500).color(MUTED);
     let head = row([back, text("Tất cả ứng dụng", 16.0, 600), space(), count]).h(Len::Px(28.0)).gap(10.0);
 
     let mut groups: Vec<(char, Vec<(usize, &Installed)>)> = Vec::new();
-    for (i, app) in s.apps.iter().enumerate() {
+    for (i, &app) in visible.iter().enumerate() {
         let l = letter(&app.name);
         match groups.last_mut() {
             Some(g) if g.0 == l => g.1.push((i, app)),
@@ -304,7 +328,7 @@ fn every_app(cx: &Cx) -> Node<Action> {
         .size(LIST_W, h)
         .key(Key::of("start-all-scroll"), Motion::Slide)
         .scroll();
-    let target = match (s.letter, s.picked.and_then(|i| s.apps.get(i))) {
+    let target = match (s.letter, s.picked.and_then(|i| visible.get(i))) {
         (Some(l), _) => Some(Key::at("start-letter", l)),
         (_, Some(app)) => Some(Key::at("start-row", &app.id)),
         _ => None,
@@ -344,90 +368,107 @@ fn listed(cx: &Cx, i: usize, app: &Installed) -> Node<Action> {
     }
 }
 
-// ---- Kết quả tìm ----
+// ---- Kết quả tìm và khung chi tiết ----
 
 fn found(cx: &Cx) -> Node<Action> {
     let s = &cx.app.start;
-    let picked = s.picked.unwrap_or(0);
-    let w = INNER + 2.0 * OUT;
-    let mark = blank(w, 58.0).bg(WHITE.alpha(0.1)).radius(15.0).key(Key::of("start-picked"), Motion::Stretch);
-    let rows = s.found.iter().enumerate().map(|(i, f)| result(cx, i, f, i == picked, w));
+    let picked = s.picked.unwrap_or(0).min(s.found.len().saturating_sub(1));
+    let mark = blank(SEARCH_LIST_W, 58.0)
+        .bg(WHITE.alpha(0.1))
+        .radius(15.0)
+        .key(Key::of("start-picked"), Motion::Stretch);
+    let rows: Vec<Node<Action>> = s.found.iter().enumerate().map(|(i, f)| result(cx, i, f, SEARCH_LIST_W)).collect();
+    // Danh sách có lớp riêng và không phụ thuộc `picked`, nên đổi dòng chọn chỉ vẽ lại khung chi tiết.
+    let list_rows = col(rows).w(Len::Px(SEARCH_LIST_W)).key(Key::of("start-list"), Motion::Slide);
     let mark = row([mark]).pad(0.0, picked as f32 * 58.0, 0.0, 0.0);
-    let list = stack([mark, col(rows.collect::<Vec<_>>())]).w(Len::Px(w));
+    let list = stack([mark, list_rows]).w(Len::Px(SEARCH_LIST_W));
+
+    let detail = s
+        .found
+        .get(picked)
+        .map_or_else(|| blank(DETAIL_W, 1.0), |f| detail_pane(cx, picked, f))
+        .key(Key::of("start-detail"), Motion::Slide);
+    let split = row([list, detail])
+        .gap(SPLIT_GAP)
+        .align(Align::Start)
+        .pad(PAD - OUT, 0.0, PAD, 0.0);
+
     let word = |s: &str| text(s, 14.0, 500).color(MUTED);
-    let mut hint = vec![kbd("↑↓"), word("chọn"), kbd("Enter"), word("mở")];
-    if cx.app.config.t3code.enabled && matches!(s.found.get(picked), Some(Found::Repo(_))) {
-        hint.extend([kbd("Ctrl+Enter"), word("mở bằng VS Code")]);
-    }
-    let hint = row(hint).gap(7.0).h(Len::Px(28.0)).pad(2.0, 0.0, 2.0, 0.0);
-    col([row([list]).pad(PAD - OUT, 0.0, 0.0, 0.0), inset(9.0, hint)])
+    let hint = row([kbd("↑↓"), word("chọn")])
+        .gap(7.0)
+        .h(Len::Px(28.0))
+        .pad(2.0, 0.0, 2.0, 0.0)
+        .key(Key::of("start-hint"), Motion::Slide);
+    col([split, inset(9.0, hint)])
 }
 
-struct Line<'a> {
+struct Line {
     image: Node<Action>,
     name: String,
     sub: String,
-    act: &'a str,
 }
 
-fn result(cx: &Cx, i: usize, f: &Found, on: bool, w: f32) -> Node<Action> {
+fn setting_icon(s: Setting) -> &'static str {
+    match s {
+        Setting::Wifi => "f-wifi-1",
+        Setting::Bluetooth => "f-bluetooth",
+        Setting::Display => "f-desktop",
+        Setting::Sound => "f-speaker-2",
+        Setting::CleanRam => "f-broom",
+        Setting::Layouts => "f-layout-column-two-split-right",
+        Setting::Pilune => "f-settings",
+    }
+}
+
+fn result(cx: &Cx, i: usize, f: &Found, w: f32) -> Node<Action> {
     let plain = |name: &'static str| icon(name, 25.0);
-    let line = |image, name: &str, sub: &str, act| Line { image, name: name.into(), sub: sub.into(), act };
-    let t3 = cx.app.config.t3code.enabled;
+    let line = |image, name: &str, sub: &str| Line { image, name: name.into(), sub: sub.into() };
     let l = match f {
-        Found::Event(w) => line(
-            icon("k-calendar", 25.0),
-            &w.title,
-            &pilune_core::when::summary(w, &cx.app.clock),
-            "Thêm",
-        ),
-        Found::Todo(text) => line(plain("f-checkmark-circle"), text, "Việc cần làm", "Thêm"),
-        Found::App(id) => line(app_icon(cx, id, 26.0), app_name(cx, id), "Ứng dụng", "Mở"),
+        Found::Event(w) => line(icon("k-calendar", 25.0), &w.title, &pilune_core::when::summary(w, &cx.app.clock)),
+        Found::Todo(text) => line(plain("f-checkmark-circle"), text, "Việc cần làm"),
+        Found::App(id) => {
+            let kind = if id.starts_with("steam:") { "Trò chơi Steam" } else { "Ứng dụng" };
+            line(app_icon(cx, id, 26.0), app_name(cx, id), kind)
+        }
         Found::Repo(path) => {
             let repo = cx.app.start.repos.iter().find(|r| r.path == *path);
             let sub = repo.map_or("Dự án".to_string(), |r| format!("Dự án, {}", repo_state(r)));
-            let act = if t3 { "Mở trong T3 Code" } else { "Mở bằng VS Code" };
-            line(icon("k-branch", 26.0), repo.map_or(path, |r| &r.name), &sub, act)
+            line(icon("k-branch", 26.0), repo.map_or(path, |r| &r.name), &sub)
         }
-        Found::File(f) => line(plain(file_icon(f.kind)), &f.name, &file_state(cx, f), "Mở file"),
+        Found::File(f) => line(plain(file_icon(f.kind)), &f.name, &file_state(cx, f)),
         Found::Setting(s) => {
-            let image = match s {
-                Setting::Wifi => "f-wifi-1",
-                Setting::Bluetooth => "f-bluetooth",
-                Setting::Display => "f-desktop",
-                Setting::Sound => "f-speaker-2",
-                Setting::CleanRam => "f-broom",
-                Setting::Layouts => "f-layout-column-two-split-right",
-                Setting::Pilune => "f-settings",
-            };
             let name = SETTINGS.iter().find(|x| x.0 == *s).map_or("", |x| x.1);
-            line(plain(image), name, "Cài đặt", "Mở")
+            line(plain(setting_icon(*s)), name, "Trong Pilune")
+        }
+        Found::WindowsPage(idx) => {
+            let page = windows_pages::get(*idx);
+            let image = page
+                .and_then(|p| cx.app.start.icons.get(p.icon_key()))
+                .map_or_else(|| blank(26.0, 26.0), |p| pic(p, 26.0, 26.0));
+            line(image, page.map_or("", |p| p.vi), page.map_or("", |p| p.en))
         }
         Found::Widget(id) => {
             let image = match cx.app.widgets.plugins.iter().find(|p| p.id == *id) {
                 Some(p) => p.icon.as_ref().map_or(blank(0.0, 0.0), |g| super::widget::glyph(cx, g, 25.0)),
                 None => super::widget::glyph(cx, &Glyph::Icon(widget::find(id).map_or("", |i| i.icon)), 25.0),
             };
-            line(image, cx.app.cluster_name(id), "Tiện ích", "Mở")
+            line(image, cx.app.cluster_name(id), "Tiện ích")
         }
-        Found::Calc { value, input } => line(plain("f-calculator"), value, input, "Chép"),
-        Found::Timer(n) => line(plain("f-timer"), &format!("Hẹn giờ {n} phút"), "Bắt đầu ngay", "Bắt đầu"),
-        Found::Focus(n) => line(plain("f-weather-moon"), &format!("Tập trung {n} phút"), "Bắt đầu ngay", "Bắt đầu"),
-        Found::Port(n) => line(plain("f-globe"), &format!("localhost:{n}"), "Mở trong trình duyệt", "Mở"),
-        Found::Web(q) => line(plain("f-globe"), &format!("Tìm “{q}” trên web"), &web_name(&cx.app.config.start.web), "Mở"),
+        Found::Calc { value, input } => line(plain("f-calculator"), value, input),
+        Found::Timer(n) => line(plain("f-timer"), &format!("Hẹn giờ {n} phút"), "Bắt đầu ngay"),
+        Found::Focus(n) => line(plain("f-weather-moon"), &format!("Tập trung {n} phút"), "Bắt đầu ngay"),
+        Found::Port(n) => line(plain("f-globe"), &format!("localhost:{n}"), "Mở trong trình duyệt"),
+        Found::Web(q) => line(plain("f-globe"), &format!("Tìm “{q}” trên web"), &web_name(&cx.app.config.start.web)),
     };
     let title = if matches!(f, Found::Calc { .. }) {
         ellipsis(&l.name, 20.0, 600).color(cx.theme().accent)
     } else {
         ellipsis(&l.name, 16.0, 600)
     };
-    let mut kids = vec![
+    let kids = vec![
         row([l.image]).size(38.0, 38.0).center().bg(CHIP).radius(11.0),
         col([title, ellipsis(&l.sub, 13.0, 500).color(MUTED)]).grow(),
     ];
-    if on {
-        kids.push(text(l.act, 13.0, 600).color(MUTED));
-    }
     let n = row(kids)
         .size(w, 58.0)
         .gap(14.0)
@@ -441,6 +482,264 @@ fn result(cx: &Cx, i: usize, f: &Found, on: bool, w: f32) -> Node<Action> {
             .on(Gesture::Right, Action::StartMenu(Some(id.clone()))),
         _ => n,
     }
+}
+
+struct DetailAction {
+    icon: &'static str,
+    label: &'static str,
+    /// `None`: không có phím tắt; `Some(None)`: `↵`; `Some(Some("Ctrl"))`: `Ctrl ↵`.
+    key: Option<Option<&'static str>>,
+    action: Action,
+}
+
+fn detail_icon_box(inner: Node<Action>) -> Node<Action> {
+    row([inner]).size(56.0, 56.0).center().bg(CHIP).radius(15.0)
+}
+
+fn last_used_label(cx: &Cx, id: &str) -> Option<String> {
+    let key = search::trace(id);
+    let u = cx.app.saved.uses.iter().find(|u| u.id == key)?;
+    Some(format!("Dùng {}", fmt::ago(u.last, cx.app.unix())))
+}
+
+fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
+    let run_now = Action::StartRun(picked);
+    let mut infos: Vec<String> = Vec::new();
+    let mut actions: Vec<DetailAction> = Vec::new();
+    let mut accent_title = false;
+
+    let (hero, name, kind_label): (Node<Action>, String, &'static str) = match f {
+        Found::App(id) => {
+            let is_steam = id.starts_with("steam:");
+            let in_start = cx.app.start.pinned.contains(id);
+            let on_bar = cx.app.config.ung_dung.ghim.iter().flatten().any(|p| p == id);
+            if let Some(used) = last_used_label(cx, id) {
+                infos.push(used);
+            } else if cx.app.start.apps.iter().find(|a| a.id == *id).is_some_and(|a| is_new(a, cx.app.unix())) {
+                infos.push("Mới cài".into());
+            }
+            actions.push(DetailAction {
+                icon: if is_steam { "f-play" } else { "f-open" },
+                label: "Mở",
+                key: Some(None),
+                action: Action::AppOpen(id.clone()),
+            });
+            if !is_steam {
+                actions.push(DetailAction {
+                    icon: "f-key",
+                    label: "Quyền quản trị",
+                    key: Some(Some("Ctrl ⇧")),
+                    action: Action::AppVerb(id.clone(), Verb::Admin),
+                });
+            }
+            actions.push(DetailAction {
+                icon: "f-folder-open",
+                label: "Vị trí file",
+                key: None,
+                action: Action::AppVerb(id.clone(), Verb::Location),
+            });
+            actions.push(DetailAction {
+                icon: if in_start { "f-pin-off" } else { "f-pin" },
+                label: if in_start { "Bỏ ghim Start" } else { "Ghim vào Start" },
+                key: None,
+                action: Action::StartPin(id.clone(), !in_start),
+            });
+            actions.push(DetailAction {
+                icon: if on_bar { "f-pin-off" } else { "f-pin" },
+                label: if on_bar { "Bỏ ghim thanh" } else { "Ghim lên thanh" },
+                key: None,
+                action: Action::AppPin(id.clone(), !on_bar),
+            });
+            actions.push(DetailAction {
+                icon: "f-dismiss",
+                label: "Ẩn khỏi Start",
+                key: None,
+                action: Action::StartHide(id.clone(), true),
+            });
+            actions.push(DetailAction {
+                icon: "f-delete",
+                label: "Gỡ cài đặt",
+                key: None,
+                action: Action::AppVerb(id.clone(), Verb::Uninstall),
+            });
+            (
+                app_icon(cx, id, 56.0),
+                app_name(cx, id).to_string(),
+                if is_steam { "Trò chơi Steam" } else { "Ứng dụng" },
+            )
+        }
+        Found::Repo(path) => {
+            let repo = cx.app.start.repos.iter().find(|r| r.path == *path);
+            let title = repo.map_or(path.as_str(), |r| r.name.as_str()).to_string();
+            if let Some(r) = repo {
+                infos.push(repo_state(r));
+                if r.used > 0 {
+                    infos.push(fmt::ago(r.used, cx.app.unix()));
+                }
+            }
+            if cx.app.config.t3code.enabled {
+                actions.push(DetailAction {
+                    icon: "f-open",
+                    label: "Mở trong T3 Code",
+                    key: Some(None),
+                    action: Action::RepoOpen(path.clone(), RepoIn::Default),
+                });
+                actions.push(DetailAction {
+                    icon: "f-code",
+                    label: "Mở bằng VS Code",
+                    key: Some(Some("Ctrl")),
+                    action: Action::RepoOpen(path.clone(), RepoIn::Code),
+                });
+            } else {
+                actions.push(DetailAction {
+                    icon: "f-code",
+                    label: "Mở bằng VS Code",
+                    key: Some(None),
+                    action: Action::RepoOpen(path.clone(), RepoIn::Default),
+                });
+            }
+            actions.push(DetailAction {
+                icon: "f-window-console",
+                label: "Mở Terminal",
+                key: Some(Some("⇧")),
+                action: Action::RepoOpen(path.clone(), RepoIn::Terminal),
+            });
+            (detail_icon_box(icon("k-branch", 32.0)), title, "Dự án")
+        }
+        Found::File(f) => {
+            if !f.folder.is_empty() {
+                infos.push(f.folder.clone());
+            }
+            if let Some(at) = f.used {
+                infos.push(fmt::ago(at, cx.app.unix()));
+            }
+            actions.push(DetailAction {
+                icon: "f-open",
+                label: "Mở",
+                key: Some(None),
+                action: Action::FileOpen(f.path.clone()),
+            });
+            actions.push(DetailAction {
+                icon: "f-folder-open",
+                label: "Mở thư mục chứa",
+                key: None,
+                action: Action::FileReveal(f.path.clone()),
+            });
+            let kind = if f.kind == FileKind::Folder { "Thư mục" } else { "File" };
+            (detail_icon_box(icon(file_icon(f.kind), 30.0)), f.name.clone(), kind)
+        }
+        Found::WindowsPage(idx) => {
+            let page = windows_pages::get(*idx);
+            let image = page
+                .and_then(|p| cx.app.start.icons.get(p.icon_key()))
+                .map_or_else(|| blank(56.0, 56.0), |p| pic(p, 56.0, 56.0));
+            if let Some(p) = page {
+                infos.push(p.en.to_string());
+            }
+            actions.push(DetailAction { icon: "f-open", label: "Mở", key: Some(None), action: run_now });
+            let kind = match page.map(|p| p.kind) {
+                Some(WinKind::Tool) => "Công cụ Windows",
+                _ => "Cài đặt Windows",
+            };
+            (image, page.map_or("", |p| p.vi).to_string(), kind)
+        }
+        Found::Setting(s) => {
+            let name = SETTINGS.iter().find(|x| x.0 == *s).map_or("", |x| x.1);
+            actions.push(DetailAction { icon: "f-open", label: "Mở", key: Some(None), action: run_now });
+            (detail_icon_box(icon(setting_icon(*s), 30.0)), name.to_string(), "Cài đặt Pilune")
+        }
+        Found::Widget(id) => {
+            let image = match cx.app.widgets.plugins.iter().find(|p| p.id == *id) {
+                Some(p) => p.icon.as_ref().map_or(blank(32.0, 32.0), |g| super::widget::glyph(cx, g, 32.0)),
+                None => super::widget::glyph(cx, &Glyph::Icon(widget::find(id).map_or("", |i| i.icon)), 32.0),
+            };
+            actions.push(DetailAction { icon: "f-open", label: "Mở", key: Some(None), action: run_now });
+            (detail_icon_box(image), cx.app.cluster_name(id).to_string(), "Tiện ích")
+        }
+        Found::Calc { value, input } => {
+            accent_title = true;
+            infos.push(input.clone());
+            actions.push(DetailAction { icon: "f-copy", label: "Chép", key: Some(None), action: run_now });
+            (detail_icon_box(icon("f-calculator", 30.0)), value.clone(), "Phép tính")
+        }
+        Found::Timer(n) => {
+            infos.push("Bắt đầu ngay".into());
+            actions.push(DetailAction { icon: "f-play", label: "Bắt đầu", key: Some(None), action: run_now });
+            (detail_icon_box(icon("f-timer", 30.0)), format!("Hẹn giờ {n} phút"), "Hẹn giờ")
+        }
+        Found::Focus(n) => {
+            infos.push("Bắt đầu ngay".into());
+            actions.push(DetailAction { icon: "f-play", label: "Bắt đầu", key: Some(None), action: run_now });
+            (detail_icon_box(icon("f-weather-moon", 30.0)), format!("Tập trung {n} phút"), "Tập trung")
+        }
+        Found::Port(n) => {
+            infos.push("Mở trong trình duyệt".into());
+            actions.push(DetailAction { icon: "f-open", label: "Mở", key: Some(None), action: run_now });
+            (detail_icon_box(icon("f-globe", 30.0)), format!("localhost:{n}"), "Cổng nội bộ")
+        }
+        Found::Event(w) => {
+            infos.push(pilune_core::when::summary(w, &cx.app.clock));
+            actions.push(DetailAction { icon: "f-add", label: "Thêm", key: Some(None), action: run_now });
+            (detail_icon_box(icon("k-calendar", 32.0)), w.title.clone(), "Sự kiện lịch")
+        }
+        Found::Todo(t) => {
+            actions.push(DetailAction { icon: "f-add", label: "Thêm", key: Some(None), action: run_now });
+            (detail_icon_box(icon("f-checkmark-circle", 30.0)), t.clone(), "Việc cần làm")
+        }
+        Found::Web(q) => {
+            infos.push(web_name(&cx.app.config.start.web));
+            actions.push(DetailAction { icon: "f-open", label: "Mở", key: Some(None), action: run_now });
+            (detail_icon_box(icon("f-globe", 30.0)), format!("Tìm “{q}” trên web"), "Tìm trên web")
+        }
+    };
+
+    let title_style = TextStyle { lines: 2, ..TextStyle::new(if accent_title { 20.0 } else { 15.0 }, 600) };
+    let mut title_node = Node::new(Kind::Text(super::single_line(&name), title_style))
+        .max_w(DETAIL_INNER)
+        .justify(Align::Center);
+    if accent_title {
+        title_node = title_node.color(cx.theme().accent);
+    }
+
+    let mut head_kids = vec![hero, below(10.0, title_node), below(2.0, ellipsis(kind_label, 13.0, 500).color(MUTED))];
+    for (idx, info) in infos.into_iter().take(2).enumerate() {
+        head_kids.push(below(
+            if idx == 0 { 4.0 } else { 2.0 },
+            ellipsis(&info, 12.0, 500).color(MUTED).max_w(DETAIL_INNER),
+        ));
+    }
+    let header = col(head_kids).align(Align::Center).w(Len::Px(DETAIL_INNER));
+
+    let divider = row([blank(DETAIL_INNER, 1.0).bg(WHITE.alpha(0.08))]).pad(0.0, 12.0, 0.0, 8.0);
+
+    let act_rows: Vec<Node<Action>> = actions
+        .into_iter()
+        .enumerate()
+        .map(|(i, act)| {
+            let primary = i == 0;
+            let mut kids = vec![
+                icon(act.icon, 14.0).color(if primary { WHITE } else { MUTED }),
+                ellipsis(act.label, 13.0, if primary { 600 } else { 500 }).grow(),
+            ];
+            if let Some(prefix) = act.key {
+                kids.push(kbd_enter(prefix));
+            }
+            let r = row(kids)
+                .size(DETAIL_INNER, 32.0)
+                .gap(8.0)
+                .pad(8.0, 0.0, 8.0, 0.0)
+                .radius(9.0)
+                .hover(if primary { WHITE.alpha(0.15) } else { HOT })
+                .button(act.label, act.action);
+            if primary { r.bg(WHITE.alpha(0.09)) } else { r }
+        })
+        .collect();
+
+    col([header, divider, col(act_rows).gap(2.0).w(Len::Px(DETAIL_INNER))])
+        .w(Len::Px(DETAIL_W))
+        .pad(DETAIL_PAD_X, 16.0, DETAIL_PAD_X, 10.0)
+        .bg(TILE)
+        .radius(15.0)
 }
 
 /// Tên trang tìm kiếm, lấy từ địa chỉ trong cấu hình.

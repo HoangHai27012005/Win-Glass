@@ -9,16 +9,17 @@ use std::sync::{Arc, Mutex};
 
 use pilune_core::app::{App, Open, Pill};
 use pilune_core::config::{Config, Edit};
-use pilune_core::data::{MonitorId, Rect, TrayId};
-use pilune_core::msg::{Action, Card, Effect, Emit, Event, Menu, Msg, Place, Why};
+use pilune_core::data::{MonitorId, Rect, TrayClick, TrayId};
+use pilune_core::msg::{Action, Card, Effect, Emit, Event, Hot, Menu, Msg, Place, Why};
 use pilune_core::{layout, settings, widget};
 use pilune_platform::agents::T3;
 use pilune_platform::apps::{self, Apps};
 use pilune_platform::arrange::Arrange;
 use pilune_platform::catalog::{self, Catalog};
 use pilune_platform::clips::Clips;
-use pilune_platform::control::ControlCenter;
+use pilune_platform::control::{self, ControlCenter};
 use pilune_platform::dev::Dev;
+use pilune_platform::downloads::Downloads;
 use pilune_platform::files::Files;
 use pilune_platform::find::Finder;
 use pilune_platform::github::GitHubSource;
@@ -43,13 +44,14 @@ use pilune_platform::wallpaper::Wallpaper;
 use pilune_platform::walls::WallLibrary;
 use pilune_platform::widgets::{Ctx, Widgets};
 use pilune_platform::worker::{self, PollHandle, Worker};
-use pilune_platform::{autostart, clean, desktop, idle, secrets, system};
+use pilune_platform::{autostart, clean, desktop, icons, idle, secrets, system};
 use pilune_ui::node::Key;
 use pilune_ui::win::FileDrop;
 use pilune_ui::{Frame, Input, RectF, Ui, Win};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow, HWND_TOP, HWND_TOPMOST, KillTimer, PostMessageW,
     PostQuitMessage, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer,
@@ -166,6 +168,8 @@ struct Sources {
     hooks: Hooks,
     shelf: Shelf,
     lyrics: LyricsSource,
+    /// `None` khi người dùng tắt báo tải file trên pill.
+    downloads: Option<Downloads>,
     _idle: PollHandle,
     hidden: Option<Hidden>,
 }
@@ -196,6 +200,8 @@ struct Shell {
     picking: Option<(Picker, Win<Action>)>,
     /// Cửa sổ đang giữ quyền gõ, và cửa sổ của app khác để trả lại khi đóng.
     typing: Option<Role>,
+    /// Mạng Wi-Fi đang có ô mật khẩu.
+    asking: Option<String>,
     focus_back: HWND,
     placed: Vec<(TrayId, Rect)>,
     wave: [f32; 4],
@@ -256,7 +262,10 @@ fn start(opt: Options) -> windows::core::Result<()> {
     };
     let log = |what: &str, e: String| files.log(what, &e);
     let tray = opt.take_over.then(|| Tray::start(emit.clone()).map_err(|e| log("khay", e)).ok()).flatten();
-    let keys = opt.take_over.then(|| hot_keys(&queue, &config).map_err(|e| log("phim", e.to_string())).ok()).flatten();
+    let keys = opt
+        .take_over
+        .then(|| hot_keys(&queue, &config, hidden.is_some()).map_err(|e| log("phim", e.to_string())).ok())
+        .flatten();
     let t3 = config.t3code.enabled.then(|| T3::start(&worker, emit.clone())).flatten();
     let src = Sources {
         keys,
@@ -295,10 +304,20 @@ fn start(opt: Options) -> windows::core::Result<()> {
         hooks: Hooks::start(&worker, !config.t3code.enabled, emit.clone()),
         shelf: Shelf::start(&worker, files.local().join("ke.json"), emit.clone()),
         lyrics: LyricsSource::start(emit.clone()),
+        downloads: config.pill.tai_file.then(|| Downloads::start(emit.clone())),
         _idle: idle::watch(&worker, emit.clone()),
         hidden,
     };
     src.apps.pinned(config.ung_dung.ghim.as_deref().unwrap_or_default());
+    if !config.ung_dung.icon.is_empty() {
+        let icon_dir = files.local().join("icon");
+        let entries = config.ung_dung.icon.clone();
+        let emit_icons = emit.clone();
+        worker.run(move || {
+            let loaded = icons::load_custom_icons(&icon_dir, &entries, 48);
+            emit_icons(Event::CustomIcons(loaded));
+        });
+    }
     src.quotas.refresh(Why::Idle);
 
     let pop = {
@@ -324,6 +343,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         });
         app.settings_up = true;
     }
+    src.repos.count_commits(app.config.github.bat);
     let mut shell = Shell {
         app,
         src,
@@ -345,6 +365,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         settings_frames: Vec::new(),
         picking: None,
         typing: None,
+        asking: None,
         focus_back: HWND::default(),
         placed: Vec::new(),
         wave: [0.0; 4],
@@ -403,15 +424,34 @@ fn first_run(files: &Files, config: &mut Config, write: bool) {
     }
 }
 
-fn hot_keys(queue: &Arc<Queue>, config: &Config) -> std::io::Result<Keys> {
+fn keys_want(config: &Config, hidden: bool) -> Want {
+    Want {
+        win: config.start.phim_win,
+        tab: config.start.alt_tab,
+        win_a: config.phim.win_a,
+        win_b: config.phim.win_b,
+        volume: config.phim.am_luong,
+        numbers: hidden,
+    }
+}
+
+fn hot_keys(queue: &Arc<Queue>, config: &Config, hidden: bool) -> std::io::Result<Keys> {
     let queue = queue.clone();
-    let want = Want { win: config.start.phim_win, tab: config.start.alt_tab };
+    let want = keys_want(config, hidden);
     // Màn hình thật được điền lúc lấy khỏi hàng đợi.
     Keys::start(want, move |key| queue.push(Item::Msg(Msg::Do(0, Action::Hot(key)))))
 }
 
 fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
     match input {
+        Input::Do(Action::TrayClick(id, TrayClick::Right, _))
+            if {
+                // SAFETY: Đọc trạng thái phím Shift ngay trong callback WM_RBUTTONUP (cả trên thanh không giữ bàn phím).
+                unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0 }
+            } =>
+        {
+            Item::Msg(Msg::Do(monitor, Action::Open(Place::Menu(Menu::Tray(id)))))
+        }
         Input::Do(a) => Item::Msg(Msg::Do(monitor, a)),
         Input::Escape if role == Role::Settings => Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Escape))),
         Input::Close => Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Close))),
@@ -497,6 +537,7 @@ impl Shell {
         match &msg {
             Msg::Event(Event::ReducedMotion(on)) => self.ui.reduced_motion(*on),
             Msg::Event(Event::Away(on)) => self.worker.pause(*on),
+            Msg::Do(_, Action::Hot(Hot::Win)) => self.app.settings_front = self.settings_in_front(),
             _ => {}
         }
         let old = matches!(msg, Msg::Event(Event::Config(_))).then(|| self.app.config.clone());
@@ -516,17 +557,38 @@ impl Shell {
         if self.app.config.thanh.man_phu { at } else { 0 }
     }
 
+    /// Cửa sổ Cài đặt của Pilune có đang ở trước hay không.
+    fn settings_in_front(&self) -> bool {
+        // SAFETY: Chỉ đọc cửa sổ đang ở trước để so với cửa sổ Cài đặt của chính Pilune.
+        self.settings
+            .as_ref()
+            .is_some_and(|w| w.is_visible() && unsafe { GetForegroundWindow() } == w.hwnd())
+    }
+
     fn config_changed(&mut self, old: &Config) {
         let c = &self.app.config;
-        if (c.start.phim_win, c.start.alt_tab) != (old.start.phim_win, old.start.alt_tab) && self.src.keys.take().is_some() {
-            self.src.keys = hot_keys(&self.queue, c).map_err(|e| self.files.log("phim", &e.to_string())).ok();
+        let hidden = self.src.hidden.is_some();
+        if keys_want(c, hidden) != keys_want(old, hidden) && self.opt.take_over {
+            self.src.keys = None;
+            self.src.keys = hot_keys(&self.queue, c, hidden).map_err(|e| self.files.log("phim", &e.to_string())).ok();
         }
         if c.start.du_an != old.start.du_an {
             self.src.repos = Repos::start(&self.worker, c.start.du_an.clone(), self.emit.clone());
+            self.src.repos.count_commits(c.github.bat);
         }
         self.src.apps.pinned(c.ung_dung.ghim.as_deref().unwrap_or_default());
+        if c.ung_dung.icon != old.ung_dung.icon {
+            let icon_dir = self.files.local().join("icon");
+            let entries = c.ung_dung.icon.clone();
+            let emit = self.emit.clone();
+            self.worker.run(move || {
+                let loaded = icons::load_custom_icons(&icon_dir, &entries, 48);
+                emit(Event::CustomIcons(loaded));
+            });
+        }
         if c.github != old.github {
             self.src.github = GitHubSource::start(&self.worker, c.github.bat, self.emit.clone());
+            self.src.repos.count_commits(c.github.bat);
         }
         if c.cong_dev != old.cong_dev {
             self.src.dev = Dev::start(&self.worker, c.cong_dev.them.clone(), self.emit.clone());
@@ -537,6 +599,12 @@ impl Shell {
         if c.kho_tam != old.kho_tam {
             self.src.clips = c.kho_tam.bat.then(|| Clips::start(self.emit.clone()));
             (self.emit)(Event::Clips(vec![]));
+        }
+        if c.pill.tai_file != old.pill.tai_file {
+            self.src.downloads = c.pill.tai_file.then(|| Downloads::start(self.emit.clone()));
+            if !c.pill.tai_file {
+                (self.emit)(Event::Downloads(vec![]));
+            }
         }
         if c.hinh_nen != old.hinh_nen {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
@@ -655,6 +723,7 @@ impl Shell {
         self.render_switch();
         self.render_settings();
         self.move_typing();
+        self.focus_password();
         self.place_tray();
         self.set_wave();
     }
@@ -689,6 +758,10 @@ impl Shell {
             Place::Menu(Menu::StartApp(id)) => m.pill.rect_of(Key::at("start-app", id)),
             Place::Menu(Menu::Windows) => key(Key::of("app-start")),
             Place::Menu(Menu::Cluster(id)) => cluster(Cluster::of(id)),
+            Place::Menu(Menu::Tray(id)) => {
+                let in_card = (self.pop_on == Some(i)).then(|| self.pop.rect_of(tray_key(*id))).flatten();
+                in_card.or_else(|| key(tray_key(*id))).or_else(|| key(ARROW)).or_else(|| cluster(Cluster::Status))
+            }
             Place::Menu(Menu::Pill) | Place::Panel(_) | Place::Start => None,
         };
         found.unwrap_or(m.pill_rect)
@@ -838,6 +911,18 @@ impl Shell {
         }
     }
 
+    /// Ô mật khẩu vừa hiện trong thẻ đang mở thì gõ được ngay, khỏi bấm thêm lần nữa.
+    fn focus_password(&mut self) {
+        let joining = self.app.control.wifi_ui.joining.as_ref().filter(|j| j.ask);
+        let now = joining.map(|j| j.name.clone());
+        if now != self.asking {
+            if now.is_some() {
+                self.pop.focus();
+            }
+            self.asking = now;
+        }
+    }
+
     fn move_typing(&mut self) {
         if self.check.as_ref().is_some_and(|c| !c.hovering()) {
             return;
@@ -967,6 +1052,8 @@ impl Shell {
                     | Effect::ShelfRemove(_)
                     | Effect::ShelfClear
                     | Effect::FetchLyrics(_)
+                    | Effect::ForceKillApp(..)
+                    | Effect::PickAppIcon(_)
             )
         {
             return;
@@ -977,8 +1064,44 @@ impl Shell {
             }
             Effect::Activate(w) => apps::activate(w),
             Effect::Minimize(w) => apps::minimize(w),
-            Effect::CloseWindow(w) => apps::close(w),
-            Effect::Launch(id) => self.aside("mo-app", move || apps::launch(&id)),
+            Effect::CloseWindow(w) => {
+                if let Some(pid) = apps::close(w) {
+                    let admin_task = self.app.config.don_ram.khong_hoi_quyen;
+                    self.worker.slow(move || {
+                        let _ = clean::close_window(w, pid, admin_task);
+                    });
+                }
+            }
+            Effect::InspectAppMenu(app_id, windows) => {
+                let emit = self.emit.clone();
+                self.worker.run(move || {
+                    let (hung, can_kill) = apps::inspect_menu(&windows);
+                    emit(Event::AppMenuStatus { app_id, hung, can_kill });
+                });
+            }
+            Effect::ForceKillApp(_, windows) => self.worker.slow(move || apps::force_kill(&windows)),
+            Effect::PickAppIcon(app_id) => {
+                let icon_dir = self.files.local().join("icon");
+                let emit = self.emit.clone();
+                let log = self.files.logger();
+                worker::aside(move || {
+                    let Some(path) = icons::pick_icon_file() else { return };
+                    match icons::import_custom_icon(&path, &icon_dir) {
+                        Ok((file, pic)) => emit(Event::AppIconPicked(app_id, file, pic)),
+                        Err(e) => {
+                            log("doi-icon", &e.to_string());
+                            emit(Event::Say("Không đọc được icon từ file đã chọn".into()));
+                        }
+                    }
+                });
+            }
+            Effect::Launch(id) => self.aside("mo-app", move || {
+                if let Some(appid) = pilune_platform::steam::app_id(&id) {
+                    pilune_platform::steam::launch(appid)
+                } else {
+                    apps::launch(&id)
+                }
+            }),
             Effect::OpenStart => status::open_start(),
             Effect::NextKeyboard => status::next_keyboard(),
             Effect::LoadStart => {
@@ -986,8 +1109,22 @@ impl Shell {
                 self.src.finder.recent(self.app.start.repos.clone());
             }
             Effect::LoadIcons(ids) => {
-                let scale = self.monitors.iter().map(|m| m.screen.info.scale).fold(1.0, f32::max);
-                self.src.catalog.icons(ids, (34.0 * scale).round() as u32);
+                let mut custom = Vec::new();
+                let mut rest = Vec::new();
+                for id in ids {
+                    if let Some(pic) = self.app.custom_icons.get(&id) {
+                        custom.push((id, pic.clone()));
+                    } else {
+                        rest.push(id);
+                    }
+                }
+                if !custom.is_empty() {
+                    (self.emit)(Event::Icons(custom));
+                }
+                if !rest.is_empty() {
+                    let scale = self.monitors.iter().map(|m| m.screen.info.scale).fold(1.0, f32::max);
+                    self.src.catalog.icons(rest, (56.0 * scale).round() as u32);
+                }
             }
             Effect::FindFiles(seq, query) => self.src.finder.find(seq, query, self.app.start.repos.clone()),
             Effect::AppVerb(id, verb) => self.aside("app", move || catalog::verb(&id, verb)),
@@ -999,6 +1136,7 @@ impl Shell {
                 desktop::open_file(path.as_ref());
                 Ok::<_, std::io::Error>(())
             }),
+            Effect::OpenWindowsPage(idx) => self.aside("windows", move || catalog::open_windows_page(idx)),
             Effect::OpenUrl(url) => self.aside("web", move || system::open_url(&url)),
             Effect::Look(look) => {
                 self.src.repos.look(look.project, look.changes);
@@ -1028,6 +1166,7 @@ impl Shell {
             Effect::WallRandom(monitor, tab) => self.src.walls.random(monitor, tab),
             Effect::WallUndo(monitor) => self.src.walls.undo(monitor),
             Effect::Hook(tool, on) => self.src.hooks.set(tool, on),
+            Effect::GitHubLogin => self.src.github.login(),
             Effect::WatchControl(page) => self.src.control.watch(page),
             Effect::Set(set) => self.src.control.set(set),
             Effect::Widgets(on, open) => {
@@ -1078,7 +1217,17 @@ impl Shell {
             Effect::SetVolume(v) => status::set_volume(v),
             Effect::TrayClick(id, click, at) => {
                 if let Some(tray) = &self.src.tray {
+                    let at = if at.w == 0 && at.h == 0 {
+                        self.tray_rect(self.pop_on.unwrap_or(0), id)
+                    } else {
+                        at
+                    };
                     tray.click(id, click, at);
+                }
+            }
+            Effect::KillTray(id) => {
+                if let Some(tray) = &self.src.tray {
+                    tray.kill(id);
                 }
             }
             Effect::Media(key) => self.src.media.press(key),
@@ -1088,6 +1237,10 @@ impl Shell {
                 if let Err(e) = copied {
                     self.files.log("clipboard", &e.to_string());
                 }
+            }
+            Effect::WifiKey => {
+                let emit = self.emit.clone();
+                worker::aside(move || emit(Event::WifiKey(control::wifi::key())));
             }
             Effect::Copy(text) => self.try_to("clipboard", desktop::copy(self.host, &text)),
             Effect::OpenAgent(thread) => {
@@ -1157,6 +1310,13 @@ impl Shell {
             }
         }
         self.app.taskbar_shown = self.src.hidden.is_none();
+        if self.opt.take_over {
+            let hidden = self.src.hidden.is_some();
+            self.src.keys = None;
+            self.src.keys = hot_keys(&self.queue, &self.app.config, hidden)
+                .map_err(|e| self.files.log("phim", &e.to_string()))
+                .ok();
+        }
     }
 
     fn timer(&self, id: usize, after: Option<u32>) {

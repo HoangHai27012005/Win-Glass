@@ -168,7 +168,7 @@ impl Shared {
 pub struct Catalog {
     shared: Arc<Shared>,
     watch_hwnd: HWND,
-    notify_id: u32,
+    notify_ids: Vec<u32>,
 }
 
 impl Catalog {
@@ -194,13 +194,13 @@ impl Catalog {
             }),
         });
 
-        let (watch_hwnd, notify_id) = register_apps_watcher(&shared);
+        let (watch_hwnd, notify_ids) = register_apps_watcher(&shared);
         shared.schedule_scan(false);
 
         Self {
             shared,
             watch_hwnd,
-            notify_id,
+            notify_ids,
         }
     }
 
@@ -219,12 +219,13 @@ impl Catalog {
 impl Drop for Catalog {
     fn drop(&mut self) {
         self.shared.alive.store(false, Ordering::Release);
-        if self.notify_id != 0 {
-            // SAFETY: notify_id là mã đăng ký hợp lệ từ SHChangeNotifyRegister.
-            unsafe {
-                let _ = SHChangeNotifyDeregister(self.notify_id);
+        for notify_id in self.notify_ids.drain(..) {
+            if notify_id != 0 {
+                // SAFETY: `notify_id` là mã đăng ký hợp lệ từ `SHChangeNotifyRegister`.
+                unsafe {
+                    let _ = SHChangeNotifyDeregister(notify_id);
+                }
             }
-            self.notify_id = 0;
         }
         let hwnd = self.watch_hwnd;
         self.watch_hwnd = HWND::default();
@@ -272,6 +273,16 @@ pub fn verb(id: &str, verb: Verb) -> Result<()> {
         return Err(E_INVALIDARG.into());
     }
     let _com = ComGuard::init();
+    if let Some(appid) = crate::steam::app_id(id) {
+        return match verb {
+            Verb::Admin => crate::steam::launch(appid).map_err(|_| E_INVALIDARG.into()),
+            Verb::Location => match location_target(id) {
+                Some(path) => open_and_select(&path),
+                None => shell_exec_file(w!("open"), "explorer.exe", None, Some("shell:AppsFolder")),
+            },
+            Verb::Uninstall => shell_exec_file(w!("open"), "ms-settings:appsfeatures", None, None),
+        };
+    }
     match verb {
         Verb::Admin => run_as_admin(id),
         Verb::Location => match location_target(id) {
@@ -282,13 +293,20 @@ pub fn verb(id: &str, verb: Verb) -> Result<()> {
     }
 }
 
-// ---- Theo dõi thay đổi trên shell:AppsFolder ----
+/// Mở trang cài đặt hoặc công cụ Windows từ bảng hằng [`pilune_core::windows_pages::PAGES`].
+pub fn open_windows_page(idx: usize) -> Result<()> {
+    let page = pilune_core::windows_pages::get(idx).ok_or(E_INVALIDARG)?;
+    let _com = ComGuard::init();
+    shell_exec_file(w!("open"), page.target, None, page.args)
+}
 
-fn register_apps_watcher(shared: &Arc<Shared>) -> (HWND, u32) {
+// ---- Theo dõi thay đổi trên shell:AppsFolder và thư mục steamapps ----
+
+fn register_apps_watcher(shared: &Arc<Shared>) -> (HWND, Vec<u32>) {
     let _com = ComGuard::init();
     let hwnd = create_watch_window();
     if hwnd.0.is_null() {
-        return (HWND::default(), 0);
+        return (HWND::default(), Vec::new());
     }
 
     // SAFETY: Lấy PIDL của FOLDERID_AppsFolder, OwnedPidl giải phóng sau khi SHChangeNotifyRegister sao chép xong.
@@ -307,7 +325,7 @@ fn register_apps_watcher(shared: &Arc<Shared>) -> (HWND, u32) {
                     unsafe {
                         let _ = DestroyWindow(hwnd);
                     }
-                    return (HWND::default(), 0);
+                    return (HWND::default(), Vec::new());
                 }
             }
         }
@@ -335,14 +353,40 @@ fn register_apps_watcher(shared: &Arc<Shared>) -> (HWND, u32) {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
-        return (HWND::default(), 0);
+        return (HWND::default(), Vec::new());
+    }
+
+    let mut regs = vec![reg];
+    // Theo dõi thêm các thư mục `steamapps` nếu máy có cài Steam; không có Steam thì không đăng ký gì.
+    if let Some(steam_root) = crate::steam::steam_path() {
+        for dir in crate::steam::library_steamapps_dirs(&steam_root) {
+            let wide = encode_wide_nul(&dir.to_string_lossy());
+            let mut raw: *mut ITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: `wide` kết thúc bằng NUL; PIDL do `OwnedPidl` giải phóng sau khi `SHChangeNotifyRegister` sao chép.
+            if unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut raw, 0, None) }.is_ok()
+                && !raw.is_null()
+            {
+                let dir_pidl = OwnedPidl(raw);
+                let dir_entry = SHChangeNotifyEntry {
+                    pidl: dir_pidl.0,
+                    fRecursive: BOOL(0),
+                };
+                // SAFETY: `hwnd` thuộc luồng hiện tại; `dir_entry` và `dir_pidl` sống suốt lời gọi.
+                let dir_reg = unsafe {
+                    SHChangeNotifyRegister(hwnd, sources, events, WM_APPS_CHANGED, 1, &dir_entry)
+                };
+                if dir_reg != 0 {
+                    regs.push(dir_reg);
+                }
+            }
+        }
     }
 
     WATCH_BY_HWND.with(|slot| {
         slot.borrow_mut()
             .push((hwnd.0 as isize, Arc::downgrade(shared)));
     });
-    (hwnd, reg)
+    (hwnd, regs)
 }
 
 fn create_watch_window() -> HWND {
@@ -538,6 +582,42 @@ fn scan_apps_detailed() -> Vec<ScannedApp> {
             }
             index_by_id.insert(scanned.installed.id.clone(), out.len());
             out.push(scanned);
+        }
+    }
+
+    if let Some(steam_root) = crate::steam::steam_path() {
+        let existing: Vec<(String, Option<String>)> = out
+            .iter()
+            .map(|s| {
+                let target = s
+                    .target_path
+                    .clone()
+                    .or_else(|| looks_like_fs_path(&s.installed.id).then(|| s.installed.id.clone()));
+                (s.installed.name.clone(), target)
+            })
+            .collect();
+        for game in crate::steam::scan_games(&steam_root) {
+            if crate::steam::is_duplicate_of_start_app(&game, &existing) {
+                continue;
+            }
+            let id = format!("{}{}", crate::steam::PREFIX, game.appid);
+            if index_by_id.contains_key(&id) {
+                continue;
+            }
+            let stamp = crate::steam::icon_stamp(&steam_root, &game);
+            let target_path = game.install_dir.map(|p| p.to_string_lossy().into_owned());
+            index_by_id.insert(id.clone(), out.len());
+            out.push(ScannedApp {
+                installed: Installed {
+                    id: id.clone(),
+                    name: game.name,
+                    exe: String::new(),
+                    since: None,
+                },
+                raw_aumid: id,
+                target_path,
+                stamp,
+            });
         }
     }
 
@@ -1210,6 +1290,10 @@ fn refresh_icon_caches(
         let mut com_ready = false;
 
         for item in cached {
+            if item.id.starts_with("win:") {
+                updated.push(item);
+                continue;
+            }
             let Some((raw_aumid, cur_stamp)) = info.get(&item.id) else {
                 // App đã gỡ khỏi máy: bỏ khỏi file icon.
                 needs_write = true;
@@ -1256,6 +1340,17 @@ fn extract_app_icon(id: &str, raw_aumid: Option<&str>, px: u32) -> Option<Pic> {
     if id.is_empty() || px == 0 || px > MAX_ICON_SIDE {
         return None;
     }
+    if id == pilune_core::windows_pages::SETTINGS_ICON_KEY {
+        return extract_windows_settings_icon(px);
+    }
+    if let Some(page) = pilune_core::windows_pages::by_id(id) {
+        let src = page.icon_source?;
+        let path = resolve_system_tool_path(src)?;
+        return shell_item_icon_exact(&path, px);
+    }
+    if let Some(appid) = crate::steam::app_id(id) {
+        return crate::steam::steam_path().and_then(|root| crate::steam::load_icon(&root, appid, px));
+    }
     if let Some(raw) = raw_aumid
         && let Some(pic) = shell_item_icon_exact(&format!("shell:AppsFolder\\{raw}"), px)
     {
@@ -1279,6 +1374,22 @@ fn extract_app_icon(id: &str, raw_aumid: Option<&str>, px: u32) -> Option<Pic> {
     } else {
         shell_item_icon_exact(&format!("shell:AppsFolder\\{id}"), px)
     }
+}
+
+fn extract_windows_settings_icon(px: u32) -> Option<Pic> {
+    const SETTINGS_AUMID: &str =
+        "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+    shell_item_icon_exact(&format!("shell:AppsFolder\\{SETTINGS_AUMID}"), px)
+}
+
+fn resolve_system_tool_path(file: &str) -> Option<String> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    for candidate in [Path::new(&root).join("System32").join(file), Path::new(&root).join(file)] {
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
 }
 
 fn shell_item_icon_exact(parsing_name: &str, px: u32) -> Option<Pic> {
@@ -1510,6 +1621,9 @@ fn location_target(id: &str) -> Option<PathBuf> {
     let id = id.trim();
     if id.is_empty() {
         return None;
+    }
+    if let Some(appid) = crate::steam::app_id(id) {
+        return crate::steam::steam_path().and_then(|root| crate::steam::install_dir_for(&root, appid));
     }
     if looks_like_path(id) {
         let p = PathBuf::from(id);
@@ -2028,6 +2142,25 @@ mod tests {
     fn verb_rejects_empty_id() {
         assert!(verb("", Verb::Admin).is_err());
         assert!(verb("   ", Verb::Location).is_err());
+        assert!(open_windows_page(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn extracts_real_icons_for_windows_settings_and_tools() {
+        let _com = ComGuard::init();
+        let px = 56u32;
+        let settings_pic = extract_app_icon(pilune_core::windows_pages::SETTINGS_ICON_KEY, None, px)
+            .expect("phải lấy được icon thật của app Cài đặt Windows");
+        assert_eq!((settings_pic.0.w, settings_pic.0.h), (px, px));
+        assert!(settings_pic.0.px.as_chunks::<4>().0.iter().any(|c| c[3] != 0));
+
+        // Kiểm tra icon thật cho đủ ba dạng công cụ: .exe, .msc và .cpl.
+        for id in ["win:control-panel", "win:regedit", "win:services", "win:disk-management", "win:net-connections"] {
+            let pic = extract_app_icon(id, None, px)
+                .unwrap_or_else(|| panic!("phải lấy được icon thật cho {id}"));
+            assert_eq!((pic.0.w, pic.0.h), (px, px), "{id}");
+            assert!(pic.0.px.as_chunks::<4>().0.iter().any(|c| c[3] != 0), "{id} không được rỗng");
+        }
     }
 
     #[test]

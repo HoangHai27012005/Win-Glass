@@ -31,6 +31,10 @@ impl Tray {
     pub fn place(&self, rects: Vec<(TrayId, Rect)>) {
         self.0.place(rects);
     }
+
+    pub fn kill(&self, id: TrayId) {
+        self.0.kill(id);
+    }
 }
 
 /// Danh sách khoá icon Windows đang cho luôn hiện, kèm UniKey, EVKey, OpenKey nếu có.
@@ -55,15 +59,21 @@ mod tests {
     };
 
     use super::ARROW;
-    use super::click::click_messages;
+    use super::click::{can_kill_process, click_messages, is_in_windows_dir, should_force_terminate};
     use super::host::{
-        RegIconEntry, collect_default_pins, decode_png_to_bitmap, fit_to_slot, hicon_to_bitmap,
+        RegIconEntry, ResumeFix, ResumeProbe, collect_default_pins, decide_resume_fix,
+        decode_png_to_bitmap, fit_to_slot, hicon_to_bitmap,
     };
     use super::parse::{
         GUID_NETWORK, GUID_POWER, GUID_VOLUME, IconKey, IconMsg, Op, RectPart, format_guid,
         pack_rect_part, parse_guid, parse_icon, parse_rect_query,
     };
-    use super::store::{FallbackEntry, Store};
+    use super::store::{FallbackEntry, ProcMeta, Store};
+
+    fn meta(exe: &str) -> ProcMeta {
+        let app = exe.strip_suffix(".exe").unwrap_or(exe).to_string();
+        ProcMeta { exe: Some(exe.to_ascii_lowercase()), app, pid: 1234, start: Some(99), can_kill: true }
+    }
 
     fn sample() -> Vec<u8> {
         let mut b = vec![0u8; 964];
@@ -181,7 +191,7 @@ mod tests {
     fn guid_modify_preserves_callback_target() {
         let mut s = Store::default();
         let icon = || IconMsg { key: IconKey::Guid(7), ..parse_icon(&sample()).unwrap() };
-        let exe = |_: isize| Some("app.exe".to_string());
+        let exe = |_: isize| meta("app.exe");
         s.apply(icon(), None, exe);
         s.apply(IconMsg { op: Op::Modify, hwnd: 0, uid: 0, callback: None, ..icon() }, None, exe);
         assert!(!s.drop_dead(|h| h == 55, |_| true));
@@ -194,7 +204,7 @@ mod tests {
     fn lifecycle() {
         let mut s = Store::default();
         let msg = |op| IconMsg { op, ..parse_icon(&sample()).unwrap() };
-        let exe = |_: isize| Some("unikeynt.exe".to_string());
+        let exe = |_: isize| meta("unikeynt.exe");
         assert!(!s.apply(IconMsg { callback: None, ..msg(Op::Modify) }, None, exe));
         assert!(s.apply(msg(Op::Add), None, exe));
         s.apply(msg(Op::Add), None, exe);
@@ -237,7 +247,7 @@ mod tests {
     #[test]
     fn key_persists_when_hwnd_changes() {
         let mut s = Store::default();
-        let exe = |_: isize| Some("UniKeyNT.exe".to_string());
+        let exe = |_: isize| meta("UniKeyNT.exe");
         let m1 = IconMsg {
             key: IconKey::Window { hwnd: 100, uid: 1 },
             hwnd: 100,
@@ -277,7 +287,7 @@ mod tests {
     #[test]
     fn same_exe_different_uid_have_distinct_keys() {
         let mut s = Store::default();
-        let exe = |_: isize| Some("Monitor.exe".to_string());
+        let exe = |_: isize| meta("Monitor.exe");
         for uid in [1u32, 2] {
             let m = IconMsg {
                 key: IconKey::Window { hwnd: 55, uid },
@@ -297,7 +307,7 @@ mod tests {
     #[test]
     fn windows_system_icons_are_ignored() {
         let mut s = Store::default();
-        let exe = |_: isize| Some("explorer.exe".to_string());
+        let exe = |_: isize| meta("explorer.exe");
         for g in [GUID_VOLUME, GUID_NETWORK, GUID_POWER] {
             let m = IconMsg { key: IconKey::Guid(g), ..parse_icon(&sample()).unwrap() };
             assert!(!s.apply(m, None, exe));
@@ -315,7 +325,7 @@ mod tests {
     #[test]
     fn rect_query_returns_placed_or_arrow() {
         let mut s = Store::default();
-        let exe = |_: isize| Some("app.exe".to_string());
+        let exe = |_: isize| meta("app.exe");
         let visible_key = IconKey::Window { hwnd: 55, uid: 1 };
         let hidden_key = IconKey::Guid(0x11223344_5566_7788_99aa_bbccddeeff00);
         s.apply(IconMsg { key: visible_key.clone(), hwnd: 55, uid: 1, ..parse_icon(&sample()).unwrap() }, None, exe);
@@ -356,7 +366,7 @@ mod tests {
     #[test]
     fn same_bitmap_reuses_pic() {
         let mut s = Store::default();
-        let exe = |_: isize| Some("clock.exe".to_string());
+        let exe = |_: isize| meta("clock.exe");
         let bmp1 = solid_bmp(20, 20, [10, 20, 30, 255]);
         assert!(s.apply(parse_icon(&sample()).unwrap(), Some(bmp1), exe));
         let pic1 = s.snapshot()[0].icon.clone().unwrap();
@@ -439,12 +449,15 @@ mod tests {
     #[test]
     fn update_for_an_icon_missed_at_startup_is_not_lost() {
         let mut s = Store::default();
-        let exe = |_: isize| Some("AdminApp.exe".to_string());
+        let exe = |_: isize| meta("AdminApp.exe");
         s.apply_fallback(vec![FallbackEntry {
             key: "adminapp.exe:1".into(),
             exe: "adminapp.exe".into(),
+            app: "AdminApp".into(),
             path: r"C:\Apps\adminapp.exe".into(),
             pid: 4242,
+            start: Some(50),
+            can_kill: true,
             tip: "RAM 60%".into(),
             pic: None,
         }]);
@@ -476,16 +489,22 @@ mod tests {
             FallbackEntry {
                 key: "adminapp.exe:1".into(),
                 exe: "adminapp.exe".into(),
+                app: "Admin App".into(),
                 path: r"C:\Apps\adminapp.exe".into(),
                 pid: 4242,
+                start: Some(50),
+                can_kill: true,
                 tip: "Admin App".into(),
                 pic: Some(pic.clone()),
             },
             FallbackEntry {
                 key: "other.exe:1".into(),
                 exe: "other.exe".into(),
+                app: "Other".into(),
                 path: r"C:\Apps\other.exe".into(),
                 pid: 9999,
+                start: Some(60),
+                can_kill: true,
                 tip: "Other".into(),
                 pic: None,
             },
@@ -494,7 +513,7 @@ mod tests {
         assert_eq!(s.snapshot()[0].tip, "Admin App");
 
         // Khi app gửi icon thật tới, bản lưu bị thay thế gọn, không trùng lặp.
-        let exe = |_: isize| Some("AdminApp.exe".to_string());
+        let exe = |_: isize| meta("AdminApp.exe");
         let live = IconMsg {
             op: Op::Add,
             key: IconKey::Window { hwnd: 77, uid: 1 },
@@ -653,5 +672,73 @@ mod tests {
         assert_eq!(&decoded.px[0..4], &[0, 0, 0, 0]);
         let center = ((9 * 20 + 9) * 4) as usize;
         assert_eq!(&decoded.px[center..center + 4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn tray_kill_rules_block_windows_dir_self_and_mismatched_pid_or_start() {
+        let win = r"C:\Windows";
+        assert!(is_in_windows_dir(r"C:\Windows\System32\SecurityHealthSystray.exe", win));
+        assert!(is_in_windows_dir(r"c:\windows\explorer.exe", win));
+        assert!(is_in_windows_dir(r"\\?\C:\Windows\SysWOW64\foo.exe", win));
+        assert!(!is_in_windows_dir(r"C:\WindowsExtra\app.exe", win));
+        assert!(!is_in_windows_dir(r"C:\Program Files\Discord\Discord.exe", win));
+
+        assert!(can_kill_process(4242, 100, Some(r"C:\Apps\Discord.exe"), win, Some(500)));
+        assert!(!can_kill_process(4242, 100, Some(r"C:\Windows\System32\app.exe"), win, Some(500)));
+        assert!(!can_kill_process(100, 100, Some(r"C:\Apps\pilune.exe"), win, Some(500)));
+        assert!(!can_kill_process(0, 100, Some(r"C:\Apps\Discord.exe"), win, Some(500)));
+        assert!(!can_kill_process(4242, 100, None, win, Some(500)));
+        assert!(!can_kill_process(4242, 100, Some(r"C:\Apps\Discord.exe"), win, None));
+
+        // Kiểm tra lại PID, giờ khởi động và trạng thái còn chạy ngay trước khi tắt tiến trình.
+        assert!(should_force_terminate(false, 4242, 4242, Some(500), 500, false));
+        assert!(!should_force_terminate(true, 4242, 4242, Some(500), 500, false));
+        assert!(!should_force_terminate(false, 9999, 4242, Some(500), 500, false));
+        assert!(!should_force_terminate(false, 4242, 4242, Some(501), 500, false));
+        assert!(!should_force_terminate(false, 4242, 4242, None, 500, false));
+        assert!(!should_force_terminate(false, 4242, 4242, Some(500), 500, true));
+    }
+
+    #[test]
+    fn resume_recovery_fixes_only_the_detected_failure() {
+        let ok = ResumeProbe {
+            on_top: true,
+            slipped: false,
+            saved_target: Some((10, 100)),
+            current_target: Some((10, 100)),
+            taskband_ok: true,
+            has_dead_icons: false,
+        };
+        assert_eq!(decide_resume_fix(ok), ResumeFix::default());
+
+        // Chỉ tụt xuống dưới khay thật -> đưa lên lại và hỏi lại icon bị lỡ.
+        assert_eq!(
+            decide_resume_fix(ResumeProbe { on_top: false, ..ok }),
+            ResumeFix { bring_front: true, retarget: false, ask_readd: true, drop_dead: false }
+        );
+
+        // Explorer khởi động lại lúc ngủ -> nối lại, đưa lên trên và hỏi lại icon.
+        assert_eq!(
+            decide_resume_fix(ResumeProbe { current_target: Some((20, 200)), taskband_ok: false, ..ok }),
+            ResumeFix { bring_front: true, retarget: true, ask_readd: true, drop_dead: false }
+        );
+
+        // Chỉ có icon tiến trình đã chết -> chỉ dọn icon chết, không động tới z-order hay TaskbarCreated.
+        assert_eq!(
+            decide_resume_fix(ResumeProbe { has_dead_icons: true, ..ok }),
+            ResumeFix { bring_front: false, retarget: false, ask_readd: false, drop_dead: true }
+        );
+
+        // Explorer chưa kịp lên lại -> chỉ cập nhật target về rỗng, chưa quảng bá TaskbarCreated.
+        assert_eq!(
+            decide_resume_fix(ResumeProbe { current_target: None, taskband_ok: false, ..ok }),
+            ResumeFix { bring_front: false, retarget: true, ask_readd: false, drop_dead: false }
+        );
+
+        // Tụt xuống ngay lúc vừa dậy rồi TIMER_CHECK kịp đẩy lên lại -> vẫn hỏi lại icon bị lỡ, không cần bring_front nữa.
+        assert_eq!(
+            decide_resume_fix(ResumeProbe { slipped: true, ..ok }),
+            ResumeFix { bring_front: false, retarget: false, ask_readd: true, drop_dead: false }
+        );
     }
 }

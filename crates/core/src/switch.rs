@@ -56,7 +56,14 @@ impl App {
                 fx.extend(s.windows.get(s.picked).map(|w| Effect::Activate(*w)));
                 self.switch = None;
             }
-            Hot::Jump(_) | Hot::Win | Hot::Number(_) => {}
+            Hot::Jump(_)
+            | Hot::Win
+            | Hot::Number(_)
+            | Hot::Control
+            | Hot::Tray
+            | Hot::VolumeUp
+            | Hot::VolumeDown
+            | Hot::VolumeMute => {}
         }
     }
 

@@ -96,12 +96,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::SHLoadIndirectString;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow,
-    EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetWindowThreadProcessId, KillTimer,
-    PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-    PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW, SPI_GETCLIENTAREAANIMATION,
-    SPI_SETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCoalescableTimer, SetTimer,
-    SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-    WM_INPUTLANGCHANGE, WM_INPUTLANGCHANGEREQUEST, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
+    EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow,
+    GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, KillTimer, PBT_APMPOWERSTATUSCHANGE,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PostMessageW,
+    RegisterClassW, SPI_GETCLIENTAREAANIMATION, SPI_SETDESKWALLPAPER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCoalescableTimer, SetTimer, SystemParametersInfoW,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_INPUTLANGCHANGE,
+    WM_INPUTLANGCHANGEREQUEST, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
@@ -124,9 +125,16 @@ const WM_APP_AUDIO_REBIND: u32 = WM_APP + 1;
 const WM_APP_DROP_STATUS: u32 = WM_APP + 2;
 const WM_APP_DROP_WALLPAPER: u32 = WM_APP + 3;
 const WM_APP_WALLPAPER: u32 = WM_APP + 4;
+const WM_APP_DROP_RESUME: u32 = WM_APP + 5;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 static REGISTER_CLASS: Once = Once::new();
+/// Cờ đọc không khoá cho hook bàn phím biết máy có loa mặc định hay không.
+static HAS_AUDIO_OUTPUT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn has_audio_output() -> bool {
+    HAS_AUDIO_OUTPUT.load(Ordering::Relaxed)
+}
 
 /// Khởi tạo COM STA trên luồng hiện tại và tự `CoUninitialize` đúng quy tắc khi rơi khỏi phạm vi.
 pub(crate) struct ComGuard(bool);
@@ -208,6 +216,7 @@ struct HostInner {
     hwnd: HWND,
     status_slots: Vec<Rc<RefCell<StatusUi>>>,
     wallpaper_slots: Vec<(u64, Rc<dyn Fn()>)>,
+    resume_slots: Vec<(u64, Rc<dyn Fn()>)>,
     fg_hook: Option<HWINEVENTHOOK>,
     peak: Option<PeakCache>,
 }
@@ -226,6 +235,7 @@ fn ensure_host_hwnd() -> Option<HWND> {
             hwnd,
             status_slots: Vec::new(),
             wallpaper_slots: Vec::new(),
+            resume_slots: Vec::new(),
             fg_hook: None,
             peak: None,
         });
@@ -288,7 +298,7 @@ fn maybe_destroy_host() {
     let to_destroy = HOST.with(|cell| {
         let mut borrow = cell.borrow_mut();
         let inner = borrow.as_mut()?;
-        if inner.status_slots.is_empty() && inner.wallpaper_slots.is_empty() {
+        if inner.status_slots.is_empty() && inner.wallpaper_slots.is_empty() && inner.resume_slots.is_empty() {
             inner.peak = None;
             if let Some(hook) = inner.fg_hook.take() {
                 // SAFETY: Gỡ WinEventHook do chính luồng này cài.
@@ -474,6 +484,55 @@ impl Drop for WallpaperHook {
     }
 }
 
+/// Đính một bộ nghe máy ngủ dậy (`PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`) vào cửa sổ ẩn dùng chung.
+pub(crate) struct ResumeHook {
+    token: u64,
+    ui_tid: u32,
+    hwnd: isize,
+}
+
+pub(crate) fn register_resume_hook(on_resume: impl Fn() + 'static) -> Option<ResumeHook> {
+    let hwnd = ensure_host_hwnd()?;
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let cb: Rc<dyn Fn()> = Rc::new(on_resume);
+    HOST.with(|cell| {
+        if let Some(inner) = cell.borrow_mut().as_mut() {
+            inner.resume_slots.push((token, cb));
+        }
+    });
+    // SAFETY: Đọc mã luồng hiện tại.
+    let ui_tid = unsafe { GetCurrentThreadId() };
+    Some(ResumeHook { token, ui_tid, hwnd: hwnd.0 as isize })
+}
+
+fn remove_resume_slot(token: u64) {
+    HOST.with(|cell| {
+        if let Some(inner) = cell.borrow_mut().as_mut() {
+            inner.resume_slots.retain(|(t, _)| *t != token);
+        }
+    });
+    maybe_destroy_host();
+}
+
+impl Drop for ResumeHook {
+    fn drop(&mut self) {
+        // SAFETY: Kiểm tra có đang ở cùng luồng giao diện tạo cửa sổ ẩn không.
+        if unsafe { GetCurrentThreadId() } == self.ui_tid {
+            remove_resume_slot(self.token);
+        } else if self.hwnd != 0 {
+            // SAFETY: Báo luồng giao diện gỡ slot và huỷ cửa sổ nếu trống.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(self.hwnd as *mut c_void)),
+                    WM_APP_DROP_RESUME,
+                    WPARAM(self.token as usize),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
 fn remove_status_slot(token: u64) {
     let (removed, kill_clock_hwnd) = HOST.with(|cell| {
         let mut borrow = cell.borrow_mut();
@@ -600,6 +659,15 @@ unsafe extern "system" fn host_wnd_proc(
                             emit(Event::Battery(bat));
                         }
                     }
+                    let resume_cbs = HOST.with(|c| {
+                        c.borrow()
+                            .as_ref()
+                            .map(|h| h.resume_slots.iter().map(|(_, f)| f.clone()).collect::<Vec<_>>())
+                            .unwrap_or_default()
+                    });
+                    for cb in resume_cbs {
+                        cb();
+                    }
                 }
                 PBT_APMPOWERSTATUSCHANGE => {
                     for slot in slots {
@@ -721,6 +789,10 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_APP_DROP_WALLPAPER => {
             remove_wallpaper_slot(wparam.0 as u64);
+            return LRESULT(0);
+        }
+        WM_APP_DROP_RESUME => {
+            remove_resume_slot(wparam.0 as u64);
             return LRESULT(0);
         }
         _ => {}
@@ -882,6 +954,7 @@ impl StatusUi {
                 vol
             })
             .unwrap_or(Volume { level: 0, muted: true });
+        HAS_AUDIO_OUTPUT.store(audio.endpoint.is_some(), Ordering::Release);
 
         let mut last = audio.last_volume.lock().unwrap();
         if *last == Some(vol) {
@@ -913,6 +986,7 @@ impl StatusUi {
             }
         }
         if let Some(mut audio) = self.audio.take() {
+            HAS_AUDIO_OUTPUT.store(false, Ordering::Release);
             if let Some(ep) = audio.endpoint.take() {
                 // SAFETY: Gỡ callback âm lượng trước khi thả IAudioEndpointVolume.
                 unsafe {
@@ -1156,6 +1230,7 @@ fn setup_audio(
         Some((ep, v)) => (Some(ep), v),
         None => (None, Volume { level: 0, muted: true }),
     };
+    HAS_AUDIO_OUTPUT.store(endpoint.is_some(), Ordering::Release);
     *last_volume.lock().unwrap() = Some(vol);
     Some((
         AudioBinding { enumerator, notif_client, endpoint, vol_callback, last_volume },
@@ -1934,6 +2009,38 @@ struct LiveProc {
     exe_lower: String,
     full_path_lower: Option<String>,
     pfn_lower: Option<String>,
+    has_window: bool,
+}
+
+fn pids_with_visible_windows() -> HashSet<u32> {
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` trỏ tới `HashSet<u32>` trên stack suốt lời gọi đồng bộ `EnumWindows`.
+        let set = unsafe { &mut *(lparam.0 as *mut HashSet<u32>) };
+        // SAFETY: Chỉ đọc trạng thái hiển thị và chủ sở hữu của `hwnd` từ `EnumWindows`.
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+                return BOOL(1);
+            }
+            if GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.0.is_null()) {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0 {
+                set.insert(pid);
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut set = HashSet::new();
+    // SAFETY: `collect` khớp chữ ký `WNDENUMPROC` và `set` sống suốt lời gọi `EnumWindows`.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut set) as isize)) };
+    set
 }
 
 fn read_privacy() -> (Privacy, HashSet<u32>) {
@@ -1942,7 +2049,8 @@ fn read_privacy() -> (Privacy, HashSet<u32>) {
     if mic_raw.is_empty() && cam_raw.is_empty() {
         return (Privacy::default(), HashSet::new());
     }
-    let procs = snapshot_live_processes();
+    let visible_pids = pids_with_visible_windows();
+    let procs = snapshot_live_processes(&visible_pids);
     let mut active_pids = HashSet::new();
     let mic = resolve_privacy_names(&mic_raw, &procs, &mut active_pids);
     let camera = resolve_privacy_names(&cam_raw, &procs, &mut active_pids);
@@ -2026,7 +2134,7 @@ fn enum_subkeys(hkey: HKEY) -> Vec<String> {
     names
 }
 
-fn snapshot_live_processes() -> Vec<LiveProc> {
+fn snapshot_live_processes(visible_pids: &HashSet<u32>) -> Vec<LiveProc> {
     let mut out = Vec::new();
     // SAFETY: Chụp danh sách tiến trình đang chạy (chỉ gọi khi registry báo có app đang dùng mic/camera).
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
@@ -2072,7 +2180,8 @@ fn snapshot_live_processes() -> Vec<LiveProc> {
                     }
                     let _ = CloseHandle(hp);
                 }
-                out.push(LiveProc { pid, exe_lower, full_path_lower, pfn_lower });
+                let has_window = visible_pids.contains(&pid);
+                out.push(LiveProc { pid, exe_lower, full_path_lower, pfn_lower, has_window });
                 if Process32NextW(snap, &mut pe).is_err() {
                     break;
                 }
@@ -2083,10 +2192,191 @@ fn snapshot_live_processes() -> Vec<LiveProc> {
     out
 }
 
+const WINDOWS_SYSTEM_EXES: &[&str] = &[
+    "svchost.exe",
+    "systemsettings.exe",
+    "systemsettingsbroker.exe",
+    "audiodg.exe",
+    "runtimebroker.exe",
+    "backgroundtaskhost.exe",
+    "taskhostw.exe",
+    "dllhost.exe",
+    "sihost.exe",
+    "ctfmon.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "textinputhost.exe",
+    "lockapp.exe",
+    "applicationframehost.exe",
+    "speechruntime.exe",
+    "consent.exe",
+    "csrss.exe",
+    "dwm.exe",
+    "lsass.exe",
+    "services.exe",
+    "winlogon.exe",
+    "conhost.exe",
+];
+
+const HARDWARE_VENDORS: &[&str] = &[
+    "realtek",
+    "nahimic",
+    "a-volute",
+    "dolby",
+    "dts",
+    "waves",
+    "maxxaudio",
+    "conexant",
+    "synaptics",
+    "creative",
+    "fortemedia",
+    "intelligo",
+    "icepower",
+    "cirrus",
+    "dirac",
+    "thx",
+    "senary",
+    "c-media",
+    "harman",
+    "bang & olufsen",
+    "sonicstudio",
+    "sonicradar",
+    "asus",
+    "msi",
+    "lenovo",
+    "dell",
+    "hp",
+    "hewlett-packard",
+    "acer",
+    "gigabyte",
+    "intel",
+    "amd",
+    "qualcomm",
+    "mediatek",
+    "steelseries",
+    "elan",
+    "via",
+];
+
+fn program_files_subpath(path_norm: &str) -> Option<&str> {
+    for marker in [r"\program files\", r"\program files (x86)\"] {
+        if let Some(pos) = path_norm.find(marker) {
+            return Some(&path_norm[pos + marker.len()..]);
+        }
+    }
+    None
+}
+
+fn is_hardware_audio_program_files(path_norm: &str, exe_lower: &str) -> bool {
+    let Some(rest) = program_files_subpath(path_norm) else {
+        return false;
+    };
+    let top_folder = rest.split('\\').next().unwrap_or("");
+    HARDWARE_VENDORS.iter().any(|v| top_folder.contains(v) || exe_lower.contains(v))
+}
+
+fn is_ignored_nonpackaged(
+    path_lower: &str,
+    exe_lower: &str,
+    pid: u32,
+    own_pid: u32,
+    has_window: bool,
+) -> bool {
+    if pid == own_pid || exe_lower == "pilune.exe" {
+        return true;
+    }
+    if WINDOWS_SYSTEM_EXES.contains(&exe_lower) {
+        return true;
+    }
+    let path_norm = path_lower.replace('/', "\\");
+    if path_norm.contains(r"\windows\systemapps\")
+        || path_norm.contains(r"\windows\immersivecontrolpanel\")
+        || path_norm.contains(r"\windows\servicing\")
+    {
+        return true;
+    }
+    if !has_window
+        && (path_norm.contains(r"\windows\system32\driverstore\")
+            || is_hardware_audio_program_files(&path_norm, exe_lower))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_ignored_packaged(pfn_lower: &str, has_window: bool) -> bool {
+    const SYS_PREFIXES: &[&str] = &[
+        "microsoft.windows.",
+        "microsoftwindows.client.",
+        "windows.immersivecontrolpanel",
+        "microsoft.lockapp_",
+        "microsoft.creddialoghost_",
+        "microsoft.bioenrollment_",
+        "microsoft.aad.",
+        "microsoft.ecapp_",
+        "microsoft.win32webviewhost_",
+    ];
+    if SYS_PREFIXES.iter().any(|p| pfn_lower.starts_with(p)) {
+        return true;
+    }
+    if !has_window {
+        const AUDIO_PFN_PREFIXES: &[&str] = &[
+            "realtek",
+            "a-volute",
+            "nahimic",
+            "dolby",
+            "wavesaudio",
+            "dtsinc",
+            "conexant",
+            "synaptics",
+            "fortemedia",
+            "intelligo",
+            "icepower",
+            "dirac",
+        ];
+        if AUDIO_PFN_PREFIXES.iter().any(|p| pfn_lower.starts_with(p)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn clean_display_name(raw: Option<String>) -> Option<String> {
+    let name = raw?.trim().to_string();
+    if name.is_empty()
+        || name.starts_with('@')
+        || name.starts_with("ms-resource:")
+        || name.eq_ignore_ascii_case("Host Process for Windows Services")
+    {
+        return None;
+    }
+    Some(name)
+}
+
 fn resolve_privacy_names(
     entries: &[RawPrivacyEntry],
     procs: &[LiveProc],
     active_pids: &mut HashSet<u32>,
+) -> Vec<String> {
+    resolve_privacy_names_with(
+        entries,
+        procs,
+        std::process::id(),
+        active_pids,
+        read_file_version_description,
+        read_package_display_name,
+    )
+}
+
+fn resolve_privacy_names_with(
+    entries: &[RawPrivacyEntry],
+    procs: &[LiveProc],
+    own_pid: u32,
+    active_pids: &mut HashSet<u32>,
+    exe_name: impl Fn(&str) -> Option<String>,
+    pkg_name: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
     let mut names = Vec::new();
     for entry in entries {
@@ -2098,36 +2388,53 @@ fn resolve_privacy_names(
                     .next()
                     .unwrap_or(&path_lower);
                 let mut watch_pid: Option<u32> = None;
+                let mut has_window = false;
+                let mut is_own = false;
                 for p in procs {
                     let exact = p.full_path_lower.as_deref() == Some(path_lower.as_str());
                     let fallback_exe = p.full_path_lower.is_none() && p.exe_lower == exe_lower;
                     if exact || fallback_exe {
-                        // Chỉ theo dõi 1 tiến trình đại diện (PID nhỏ nhất) cho mỗi app nhiều tiến trình.
                         watch_pid = Some(watch_pid.map_or(p.pid, |cur| cur.min(p.pid)));
+                        has_window |= p.has_window;
+                        is_own |= p.pid == own_pid;
                     }
                 }
-                if let Some(pid) = watch_pid {
-                    active_pids.insert(pid);
-                    let name = resolve_exe_display_name(path);
-                    if !name.is_empty() && !names.contains(&name) {
-                        names.push(name);
-                    }
+                let Some(pid) = watch_pid else {
+                    continue;
+                };
+                if is_own || is_ignored_nonpackaged(&path_lower, exe_lower, pid, own_pid, has_window) {
+                    continue;
+                }
+                let Some(name) = clean_display_name(exe_name(path)) else {
+                    continue;
+                };
+                active_pids.insert(pid);
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
             RawPrivacyEntry::Packaged(pfn) => {
                 let pfn_lower = pfn.to_lowercase();
                 let mut watch_pid: Option<u32> = None;
+                let mut has_window = false;
                 for p in procs {
                     if p.pfn_lower.as_deref() == Some(pfn_lower.as_str()) {
                         watch_pid = Some(watch_pid.map_or(p.pid, |cur| cur.min(p.pid)));
+                        has_window |= p.has_window;
                     }
                 }
-                if let Some(pid) = watch_pid {
-                    active_pids.insert(pid);
-                    let name = resolve_package_display_name(pfn);
-                    if !name.is_empty() && !names.contains(&name) {
-                        names.push(name);
-                    }
+                let Some(pid) = watch_pid else {
+                    continue;
+                };
+                if is_ignored_packaged(&pfn_lower, has_window) {
+                    continue;
+                }
+                let Some(name) = clean_display_name(pkg_name(pfn)) else {
+                    continue;
+                };
+                active_pids.insert(pid);
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
         }
@@ -2136,7 +2443,7 @@ fn resolve_privacy_names(
     names
 }
 
-fn resolve_exe_display_name(path: &str) -> String {
+pub(crate) fn resolve_exe_display_name(path: &str) -> String {
     if let Some(desc) = read_file_version_description(path) {
         return desc;
     }
@@ -2216,7 +2523,7 @@ fn read_file_version_description(path: &str) -> Option<String> {
     None
 }
 
-fn resolve_package_display_name(pfn: &str) -> String {
+fn read_package_display_name(pfn: &str) -> Option<String> {
     let fam_path = format!(
         r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Families\{pfn}"
     );
@@ -2239,15 +2546,15 @@ fn resolve_package_display_name(pfn: &str) -> String {
             if let Some(raw) = read_reg_string(HKEY_CURRENT_USER, &pkg_path, "DisplayName") {
                 if raw.starts_with('@') {
                     if let Some(resolved) = resource_string(&raw) {
-                        return resolved;
+                        return Some(resolved);
                     }
                 } else if !raw.trim().is_empty() {
-                    return raw.trim().to_string();
+                    return Some(raw.trim().to_string());
                 }
             }
         }
     }
-    fallback_name_from_package(pfn)
+    None
 }
 
 fn read_reg_u32(root: HKEY, subkey: &str, value: &str) -> Option<u32> {
@@ -2582,14 +2889,14 @@ impl Drop for Status {
 /// Mức mới nhất đang chờ đặt. Kéo thanh thì mức tới dồn dập mà mở loa mất vài mili giây, nên một luồng riêng
 /// giữ loa mở suốt lúc kéo và bỏ qua các mức đã cũ. Hết kéo thì luồng tự hết.
 struct Latest {
-    /// Mức đang chờ, và luồng còn chạy hay không.
-    state: Mutex<(Option<u8>, bool)>,
+    /// Mức âm lượng, trạng thái tắt tiếng đang chờ, và luồng còn chạy hay không.
+    state: Mutex<(Option<u8>, Option<bool>, bool)>,
     wake: Condvar,
 }
 
 impl Latest {
     const fn new() -> Self {
-        Self { state: Mutex::new((None, false)), wake: Condvar::new() }
+        Self { state: Mutex::new((None, None, false)), wake: Condvar::new() }
     }
 
     /// Trả về `true` nếu chưa có luồng nào chạy [`Latest::run`], bên gọi phải mở một luồng.
@@ -2597,35 +2904,73 @@ impl Latest {
         let mut st = self.state.lock().unwrap();
         st.0 = Some(level);
         self.wake.notify_one();
-        !std::mem::replace(&mut st.1, true)
+        !std::mem::replace(&mut st.2, true)
     }
 
-    fn run(&self, idle: Duration, mut apply: impl FnMut(u8)) {
+    fn put_mute(&self, muted: bool) -> bool {
+        let mut st = self.state.lock().unwrap();
+        st.1 = Some(muted);
+        self.wake.notify_one();
+        !std::mem::replace(&mut st.2, true)
+    }
+
+    fn run_both(&self, idle: Duration, mut apply: impl FnMut(Option<u8>, Option<bool>)) {
         loop {
             let st = self.state.lock().unwrap();
-            let (mut st, _) = self.wake.wait_timeout_while(st, idle, |st| st.0.is_none()).unwrap();
-            let Some(level) = st.0.take() else {
-                st.1 = false;
+            let (mut st, _) =
+                self.wake.wait_timeout_while(st, idle, |st| st.0.is_none() && st.1.is_none()).unwrap();
+            let (level, muted) = (st.0.take(), st.1.take());
+            if level.is_none() && muted.is_none() {
+                st.2 = false;
                 return;
-            };
+            }
             drop(st);
-            apply(level);
+            apply(level, muted);
         }
     }
+
+    #[cfg(test)]
+    fn run(&self, idle: Duration, mut apply: impl FnMut(u8)) {
+        self.run_both(idle, |level, _| {
+            if let Some(v) = level {
+                apply(v);
+            }
+        });
+    }
+}
+
+static VOLUME_QUEUE: Latest = Latest::new();
+
+fn start_volume_worker() {
+    crate::worker::aside(|| {
+        let speaker = default_speaker();
+        VOLUME_QUEUE.run_both(Duration::from_secs(1), |level, muted| {
+            if let Some(ep) = &speaker {
+                if let Some(v) = level {
+                    apply_volume(ep, v);
+                }
+                if let Some(m) = muted {
+                    // SAFETY: `ep` còn sống trên luồng này, PILUNE_VOLUME_CTX là hằng.
+                    unsafe {
+                        let _ = ep.SetMute(m, &PILUNE_VOLUME_CTX);
+                    }
+                }
+            }
+        });
+    });
 }
 
 /// Đặt âm lượng loa mặc định (0 tới 100) với ngữ cảnh riêng để không dội `Event::Volume`. Trả về ngay.
 pub fn set_volume(level: u8) {
-    static WANTED: Latest = Latest::new();
-    if WANTED.put(level.min(100)) {
-        crate::worker::aside(|| {
-            let speaker = default_speaker();
-            WANTED.run(Duration::from_secs(1), |level| {
-                if let Some(ep) = &speaker {
-                    apply_volume(ep, level);
-                }
-            });
-        });
+    if VOLUME_QUEUE.put(level.min(100)) {
+        start_volume_worker();
+    }
+}
+
+/// Bật hoặc tắt tiếng loa mặc định với ngữ cảnh riêng để không dội `Event::Volume`. Trả về ngay.
+pub fn set_mute(muted: bool) {
+    if VOLUME_QUEUE.put_mute(muted) {
+        start_volume_worker();
     }
 }
 
@@ -2901,6 +3246,7 @@ pub(crate) fn fallback_name_from_exe(path: &str) -> String {
     stem.trim().to_string()
 }
 
+#[cfg(test)]
 pub(crate) fn fallback_name_from_package(pfn: &str) -> String {
     let base = pfn.rsplit_once('_').map_or(pfn, |(head, _)| head);
     base.rsplit('.').next().unwrap_or(base).trim().to_string()
@@ -3041,6 +3387,81 @@ mod tests {
         assert_eq!(fallback_name_from_exe(r"C:\Tools\obs64.EXE"), "obs64");
         assert_eq!(fallback_name_from_package("Microsoft.Windows.VoiceRecorder_8wekyb3d8bbwe"), "VoiceRecorder");
         assert_eq!(fallback_name_from_package("MSTeams_8wekyb3d8bbwe"), "MSTeams");
+    }
+
+    #[test]
+    fn privacy_filters_system_audio_services_pilune_and_unnamed_apps() {
+        let mk_proc = |pid, exe: &str, full: Option<&str>, pfn: Option<&str>, has_window| LiveProc {
+            pid,
+            exe_lower: exe.to_lowercase(),
+            full_path_lower: full.map(|s| s.to_lowercase()),
+            pfn_lower: pfn.map(|s| s.to_lowercase()),
+            has_window,
+        };
+
+        let procs = vec![
+            mk_proc(100, "svchost.exe", Some(r"C:\Windows\System32\svchost.exe"), None, false),
+            mk_proc(101, "SearchHost.exe", Some(r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe"), Some("MicrosoftWindows.Client.CBS_cw5n1h2txyewy"), false),
+            mk_proc(102, "SystemSettings.exe", Some(r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe"), Some("windows.immersivecontrolpanel_cw5n1h2txyewy"), true),
+            mk_proc(103, "RtkAudUService64.exe", Some(r"C:\Program Files\Realtek\Audio\HDA\RtkAudUService64.exe"), None, false),
+            mk_proc(104, "NahimicSvc64.exe", Some(r"C:\Program Files\A-Volute\Nahimic\NahimicSvc64.exe"), None, false),
+            mk_proc(105, "DAX3API.exe", Some(r"C:\Program Files\Dolby\Dolby DAX3\DAX3API.exe"), None, false),
+            mk_proc(106, "pilune.exe", Some(r"C:\Apps\Pilune\pilune.exe"), None, true),
+            mk_proc(107, "mystery.exe", Some(r"C:\Tools\mystery.exe"), None, false),
+            mk_proc(108, "Discord.exe", Some(r"C:\Users\u\AppData\Local\Discord\Discord.exe"), None, false),
+            mk_proc(109, "Discord.exe", Some(r"C:\Users\u\AppData\Local\Discord\Discord.exe"), None, true),
+            mk_proc(110, "SoundRec.exe", Some(r"C:\Program Files\WindowsApps\Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe\SoundRec.exe"), Some("Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe"), true),
+            mk_proc(111, "RtkAudioConsole.exe", Some(r"C:\Program Files\Realtek\Audio\HDA\RtkAudioConsole.exe"), None, true),
+        ];
+
+        let entries = vec![
+            RawPrivacyEntry::NonPackaged(r"C:\Windows\System32\svchost.exe".into()),
+            RawPrivacyEntry::Packaged("Microsoft.Windows.Search_cw5n1h2txyewy".into()),
+            RawPrivacyEntry::Packaged("MicrosoftWindows.Client.CBS_cw5n1h2txyewy".into()),
+            RawPrivacyEntry::Packaged("windows.immersivecontrolpanel_cw5n1h2txyewy".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Program Files\Realtek\Audio\HDA\RtkAudUService64.exe".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Program Files\A-Volute\Nahimic\NahimicSvc64.exe".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Program Files\Dolby\Dolby DAX3\DAX3API.exe".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Apps\Pilune\pilune.exe".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Tools\mystery.exe".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Users\u\AppData\Local\Discord\Discord.exe".into()),
+            RawPrivacyEntry::Packaged("Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Program Files\Realtek\Audio\HDA\RtkAudioConsole.exe".into()),
+        ];
+
+        let exe_name = |path: &str| match path {
+            p if p.contains("Discord.exe") => Some("Discord".into()),
+            p if p.contains("RtkAudUService64.exe") => Some("Realtek Audio Universal Service".into()),
+            p if p.contains("NahimicSvc64.exe") => Some("Nahimic Service".into()),
+            p if p.contains("DAX3API.exe") => Some("Dolby DAX API".into()),
+            p if p.contains("pilune.exe") => Some("Pilune".into()),
+            p if p.contains("RtkAudioConsole.exe") => Some("Realtek Audio Console".into()),
+            _ => None,
+        };
+        let pkg_name = |pfn: &str| match pfn {
+            "Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe" => Some("Sound Recorder".into()),
+            "windows.immersivecontrolpanel_cw5n1h2txyewy" => Some("Settings".into()),
+            "MicrosoftWindows.Client.CBS_cw5n1h2txyewy" => Some("Windows Feature Experience Pack".into()),
+            _ => None,
+        };
+
+        let mut pids = HashSet::new();
+        let names = resolve_privacy_names_with(&entries, &procs, 999, &mut pids, exe_name, pkg_name);
+        assert_eq!(names, ["Discord", "Realtek Audio Console", "Sound Recorder"]);
+
+        // Chỉ có dịch vụ nền / Windows -> danh sách rỗng (không hiện dấu micro).
+        let bg_only = vec![
+            RawPrivacyEntry::NonPackaged(r"C:\Windows\System32\svchost.exe".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Program Files\Realtek\Audio\HDA\RtkAudUService64.exe".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Program Files\A-Volute\Nahimic\NahimicSvc64.exe".into()),
+            RawPrivacyEntry::Packaged("MicrosoftWindows.Client.CBS_cw5n1h2txyewy".into()),
+            RawPrivacyEntry::NonPackaged(r"C:\Apps\Pilune\pilune.exe".into()),
+        ];
+        let mut bg_pids = HashSet::new();
+        let empty = resolve_privacy_names_with(&bg_only, &procs, 999, &mut bg_pids, exe_name, pkg_name);
+        assert!(empty.is_empty());
+        assert!(bg_pids.is_empty());
     }
 
     #[test]

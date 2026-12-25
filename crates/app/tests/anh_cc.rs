@@ -3,18 +3,20 @@
 use pilune::view::{self, Cx};
 use pilune_core::app::App;
 use pilune_core::control::Awake;
-use pilune_core::data::{AppSound, Net, Radios};
+use pilune_core::data::{AppSound, Net, Radios, Secret};
 use pilune_core::msg::{Action, ControlPage, Set, Sys};
 use pilune_core::sample;
+use pilune_core::wifi::{Joining, KeyView};
 use pilune_ui::node::{Kind, Node};
-use pilune_ui::{Diff, Ink, Laid, RectF, compare_with, layout, paint, sample_pic};
+use pilune_ui::{Diff, Ink, Laid, RectF, compare_with, layout, paint, sample_pic, save_png};
 
-const PAGES: [ControlPage; 6] = [
+const PAGES: [ControlPage; 7] = [
     ControlPage::Main,
     ControlPage::Wifi,
     ControlPage::Bluetooth,
     ControlPage::Sound,
     ControlPage::Display,
+    ControlPage::Power,
     ControlPage::Awake,
 ];
 
@@ -137,6 +139,7 @@ fn long_device_names_are_cut() {
         s.outputs.iter_mut().for_each(|o| o.name.clone_from(&long));
         s.apps.iter_mut().for_each(|a| a.name.clone_from(&long));
         s.mic.as_mut().unwrap().name.clone_from(&long);
+        c.plans.iter_mut().for_each(|p| p.name.clone_from(&long));
         let (node, laid) = view(&ink, &app, page);
         assert_eq!(laid.rect.w, 380.0, "{page:?}");
         for (n, r) in all(&node, &laid) {
@@ -160,7 +163,11 @@ fn many_apps_and_screens_scroll_on_a_small_screen() {
         let (node, laid) = view(&ink, &app, page);
         assert!(laid.rect.h <= 706.0 - 52.0 - 14.0 + 0.5, "{page:?} cao {}", laid.rect.h);
         let scrolls = all(&node, &laid).iter().any(|(n, _)| n.scroll);
-        assert_eq!(scrolls, !matches!(page, ControlPage::Wifi | ControlPage::Bluetooth | ControlPage::Awake), "{page:?}");
+        assert_eq!(
+            scrolls,
+            !matches!(page, ControlPage::Wifi | ControlPage::Bluetooth | ControlPage::Power | ControlPage::Awake),
+            "{page:?}"
+        );
     }
 }
 
@@ -199,4 +206,73 @@ fn awake_choices_and_power_confirm() {
     assert!(!text(&app, ControlPage::Main).contains("Tắt máy?"));
     app.control.confirm = Some(Sys::ShutDown);
     assert!(text(&app, ControlPage::Main).contains("Tắt máy?"));
+}
+
+#[test]
+fn power_page_shows_plans_only_when_multiple_and_saves_preview() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink, ControlPage::Power);
+    let (node, laid) = view(&ink, &app, ControlPage::Power);
+    let text = words(&node, &laid);
+    for must in ["Nguồn điện", "Chế độ", "Tiết kiệm", "Cân bằng", "Hiệu suất", "Kế hoạch nguồn", "Hiệu suất cao", "Thêm cài đặt nguồn"] {
+        assert!(text.contains(must), "thiếu `{must}`: {text}");
+    }
+    if let Ok(dir) = std::env::var("RA") {
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        save_png(&paint(&ink, &node, &laid, 1.0), &dir.join("cc-nguon.png")).unwrap();
+        let (main_node, main_laid) = view(&ink, &app, ControlPage::Main);
+        save_png(&paint(&ink, &main_node, &main_laid, 1.0), &dir.join("cc-chinh-moi.png")).unwrap();
+    }
+
+    // Máy chỉ có một kế hoạch -> ẩn phần "Kế hoạch nguồn".
+    app.control.plans.truncate(1);
+    let (node1, laid1) = view(&ink, &app, ControlPage::Power);
+    let text1 = words(&node1, &laid1);
+    assert!(!text1.contains("Kế hoạch nguồn"), "một kế hoạch thì phải ẩn phần thứ hai: {text1}");
+    assert!(text1.contains("Thêm cài đặt nguồn"));
+    if let Ok(dir) = std::env::var("RA") {
+        save_png(&paint(&ink, &node1, &laid1, 1.0), &std::path::Path::new(&dir).join("cc-nguon-1.png")).unwrap();
+    }
+}
+
+/// Các trạng thái của trang Wi-Fi mockup không có: mở chi tiết, gõ mật khẩu, đang nối, mạng mở không vào được.
+#[test]
+fn wifi_details_and_password() {
+    let ink = Ink::new().unwrap();
+    let run = |name: &str, change: &dyn Fn(&mut App)| {
+        let mut app = app(&ink, ControlPage::Wifi);
+        change(&mut app);
+        let (node, laid) = view(&ink, &app, ControlPage::Wifi);
+        assert_eq!(laid.rect.w, 380.0);
+        if let Ok(dir) = std::env::var("RA") {
+            save_png(&paint(&ink, &node, &laid, 1.5), &std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+        }
+        words(&node, &laid)
+    };
+    let more = run("wifi-chi-tiet", &|a| {
+        a.control.wifi_ui.more = true;
+        a.control.wifi_ui.key = KeyView::Shown(Secret("nha-minh-2024".into()));
+    });
+    for want in ["nha-minh-2024", "WPA2", "Wi-Fi 6", "5 GHz, kênh 44", "86%, -52 dBm", "255.255.255.0", "1.1.1.1, 8.8.8.8"] {
+        assert!(more.contains(want), "thiếu '{want}': {more}");
+    }
+    let join = |busy, error| Joining {
+        name: "Nhà 2.4G".into(),
+        ask: true,
+        key: Secret("matkhau123".into()),
+        busy,
+        error,
+        ..Joining::default()
+    };
+    run("wifi-go", &|a| a.control.wifi_ui.joining = Some(Joining { key: Secret::default(), ..join(false, None) }));
+    run("wifi-dang-noi", &|a| a.control.wifi_ui.joining = Some(join(true, None)));
+    let wrong = run("wifi-sai", &|a| a.control.wifi_ui.joining = Some(join(false, Some("Sai mật khẩu, gõ lại"))));
+    assert!(wrong.contains("Sai mật khẩu") && !wrong.contains("matkhau123"));
+    // Windows không cho biết gì thì ẩn dòng, không để ô trống.
+    let bare = run("wifi-thieu", &|a| {
+        a.control.wifi_ui.more = true;
+        a.control.wifi.as_mut().unwrap().about = Some(Default::default());
+    });
+    assert!(!bare.contains("Mật khẩu") && !bare.contains("Băng tần") && !bare.contains("IPv6"), "{bare}");
 }

@@ -390,7 +390,24 @@ fn chart(cx: &Cx, c: &Chart) -> Node<Action> {
         let inside = W - 20.0;
         let gap = if n > 14.0 { 3.0 } else { 6.0 };
         let w = ((inside - gap * (n - 1.0)) / n).max(2.0);
-        row(c.points.iter().map(|v| bar(accent, w, H - 16.0, *v)).collect::<Vec<_>>()).gap(gap).pad(10.0, 8.0, 10.0, 8.0)
+        let cols: Vec<Node<Action>> = c
+            .points
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let color = match c.picked {
+                    Some(p) if p != i => accent.alpha(0.32),
+                    _ => accent,
+                };
+                let mut col_node = bar(color, w, H - 16.0, *v);
+                if let Some(action) = c.actions.as_ref().and_then(|list| list.get(i)) {
+                    let label = c.labels.get(i).cloned().unwrap_or_else(|| format!("Cột {}", i + 1));
+                    col_node = col_node.radius(6.0).hover(HOVER).button(label, action.clone());
+                }
+                col_node
+            })
+            .collect();
+        row(cols).gap(gap).pad(10.0, 8.0, 10.0, 8.0)
     } else {
         shape(
             Shape::Line { points: c.points.clone(), width: 2.0, color: accent, area: Some(accent.alpha(0.2)) },
@@ -405,7 +422,8 @@ fn chart(cx: &Cx, c: &Chart) -> Node<Action> {
         let each = c.labels.len() == c.points.len();
         let mut cells = vec![];
         for (i, s) in c.labels.iter().enumerate() {
-            let label = text(s, 12.0, 500);
+            let picked = each && c.picked == Some(i);
+            let label = text(s, 12.0, if picked { 600 } else { 500 }).color(if picked { WHITE } else { MUTED });
             if each {
                 cells.push(row([label]).justify(Align::Center).grow());
             } else {
@@ -413,7 +431,7 @@ fn chart(cx: &Cx, c: &Chart) -> Node<Action> {
                 cells.push(label);
             }
         }
-        out.push(row(cells).color(MUTED).pad(if c.bars { 10.0 } else { 0.0 }, 5.0, if c.bars { 10.0 } else { 0.0 }, 0.0));
+        out.push(row(cells).pad(if c.bars { 10.0 } else { 0.0 }, 5.0, if c.bars { 10.0 } else { 0.0 }, 0.0));
     }
     col(out).w(Len::Px(W))
 }
