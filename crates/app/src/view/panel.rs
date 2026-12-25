@@ -38,6 +38,7 @@ pub fn panel(cx: &Cx, page: Page) -> Node<Action> {
         Page::Project => coding::project(cx, max_h),
         Page::Ports => coding::ports(cx, max_h),
         Page::Sites => coding::sites(cx, max_h),
+        Page::Sweep => sweep(cx,max_h),
         Page::Clips => coding::clips(cx, max_h),
         Page::Code => coding::code(cx, max_h),
         Page::Hooks => coding::hooks(cx, max_h),
@@ -74,6 +75,7 @@ fn page_slug(page: Page) -> &'static str {
         Page::Project => "project",
         Page::Ports => "ports",
         Page::Sites => "sites",
+        Page::Sweep => "sweep",
         Page::Clips => "clips",
         Page::Code => "code",
         Page::Hooks => "hooks",
@@ -89,33 +91,36 @@ pub(super) fn panel_layers(cx: &Cx, scale: f32) -> Vec<Node<Action>> {
     let mut layers = Vec::with_capacity(3);
     let base = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Fill(1.0));
     layers.push(if notch {
-        base.bg(BLACK)
+        base.bg(theme.surface.notch)
     } else {
-        base.fill(Fill::Down(vec![(0.0, theme.top), (210.0 * scale, BLACK)]))
+        base.fill(Fill::Down(vec![(0.0, theme.top), (210.0 * scale, theme.surface.bottom)]))
     });
 
-    if let Some(bg) = &theme.backdrop {
+    if theme.surface.panel_backdrop
+        && let Some(bg) = &theme.backdrop
+    {
         layers.push(
             Node::new(Kind::Space)
                 .w(Len::Fill(1.0))
                 .h(Len::Fill(1.0))
                 .fill(Fill::Pic(bg.clone())),
         );
+        let scrim_col = if theme.surface.rich_scrim { theme.deep } else { BLACK };
         let scrim = if notch {
             // Phía dính mép phải đen hẳn để liền với viền máy.
             let (top, bottom) = if cx.below() { (0.62, 1.0) } else { (1.0, 0.94) };
             Fill::Fade(vec![
-                (0.0, BLACK.alpha(top)),
-                (0.24, BLACK.alpha(0.25)),
-                (0.55, BLACK.alpha(0.20)),
-                (1.0, BLACK.alpha(bottom)),
+                (0.0, scrim_col.alpha(top)),
+                (0.24, scrim_col.alpha(0.25)),
+                (0.55, scrim_col.alpha(0.20)),
+                (1.0, scrim_col.alpha(bottom)),
             ])
         } else {
             Fill::Fade(vec![
-                (0.0, BLACK.alpha(0.62)),
-                (0.22, BLACK.alpha(0.18)),
-                (0.55, BLACK.alpha(0.20)),
-                (1.0, BLACK.alpha(0.94)),
+                (0.0, scrim_col.alpha(0.62)),
+                (0.22, scrim_col.alpha(0.18)),
+                (0.55, scrim_col.alpha(0.20)),
+                (1.0, scrim_col.alpha(0.94)),
             ])
         };
         layers.push(
@@ -142,8 +147,8 @@ pub(super) fn panel_shell(
     layers.push(content);
     let rounded = stack(layers).w(Len::Px(w)).max_h(max_h).radius(rad);
     if cx.notch() {
-        // Nền đen vuông phía dính mép, hai góc còn lại bo theo bán kính bảng.
-        let cap = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Px(rad)).bg(BLACK);
+        // Nền vuông phía dính mép, hai góc còn lại bo theo bán kính bảng.
+        let cap = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Px(rad)).bg(cx.theme().surface.notch);
         let edge = if cx.below() { Align::End } else { Align::Start };
         let cap = row([cap]).w(Len::Fill(1.0)).h(Len::Fill(1.0)).align(edge);
         stack([cap, rounded]).w(Len::Px(w)).max_h(max_h)
@@ -1732,4 +1737,251 @@ fn context(cx: &Cx, a: &Agent) -> Option<Node<Action>> {
         .h(Len::Px(28.0))
         .tip(tip),
     )
+}
+
+/// Icon của một chỗ dọn. App nào có icon thật thì không tới đây.
+fn sweep_icon(name: &str, group: usize) -> &'static str {
+    match name {
+        "File tạm của bạn" | "File tạm Windows" => "k-document-text",
+        "Ảnh thu nhỏ" => "k-image",
+        "Cache shader" => "k-gpu",
+        "Báo lỗi app" => "k-receipt",
+        "Thùng rác" => "f-delete",
+        "npm" | "Log npm" => "i-npm",
+        "pip" | "uv" => "i-python",
+        "Cargo" => "m-rust",
+        "Docker" => "i-docker",
+        "VS Code" => "i-app-vscode",
+        "Cursor" => "i-cursor",
+        "Edge" => "i-app-edge",
+        "Discord" => "i-app-discord",
+        "Spotify" => "i-app-spotify",
+        _ => ["f-window", "f-window", "f-code", "f-globe", "f-folder"][group.min(4)],
+    }
+}
+
+fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
+    use super::{icon_button, small_button};
+    use pilune_core::{fmt::bytes, sweep::Do};
+    let s = &cx.app.sweep;
+    let c = &cx.app.config.don_may;
+    let act = Action::Sweep;
+    let accent = cx.theme().accent;
+    let check = |yes| {
+        if yes {
+            row([icon("f-checkmark", 13.).color(BLACK)])
+                .size(17., 17.)
+                .center()
+                .radius(5.)
+                .bg(accent)
+        } else {
+            space().size(17., 17.).radius(5.).bg(WHITE.alpha(0.15))
+        }
+    };
+    let head = sub_header_with(
+        "Dọn máy",
+        Some(if s.busy {
+            small_button("Dừng", act(Do::Stop))
+        } else {
+            small_button("Quét lại", act(Do::Scan))
+        }),
+    );
+    let selected = || s.rows.iter().filter(|r| r.checked(c));
+    let total = selected().map(|r| r.bytes).sum::<u64>();
+    let mut list = vec![];
+    for d in &cx.app.widgets.machine.drives {
+        let take = selected().filter_map(|r| r.drives.get(&d.letter)).sum::<u64>();
+        if d.system || take > 0 {
+            let scale = 402. / d.total.max(1) as f32;
+            let used = d.total.saturating_sub(d.free);
+            let bar = row([
+                space()
+                    .size(used.saturating_sub(take) as f32 * scale, 7.)
+                    .bg(WHITE.alpha(0.52)),
+                space().size(take.min(used) as f32 * scale, 7.).bg(accent),
+            ])
+            .grow()
+            .bg(WHITE.alpha(0.11))
+            .radius(3.5);
+            list.push(
+                col([
+                    bar,
+                    text(
+                        format!(
+                            "Ổ {} còn {} · chọn dọn {}",
+                            d.letter.trim_end_matches(':'),
+                            bytes(d.free),
+                            bytes(take)
+                        ),
+                        13.,
+                        500,
+                    )
+                    .color(MUTED),
+                ])
+                .gap(7.)
+                .pad(0., 3., 0., 8.),
+            )
+        }
+    }
+    if let Some((freed, kept)) = s.result {
+        list.push(text(format!("Đã dọn {}", bytes(freed)), 16., 600).color(accent));
+        if kept > 0 {
+            list.push(
+                text(
+                    format!("Giữ lại {} do đang dùng hoặc đã thay đổi", bytes(kept)),
+                    13.,
+                    400,
+                )
+                .color(MUTED),
+            )
+        }
+    } else if s.rows.is_empty() {
+        list.push(empty_state(if s.busy {
+            "Đang quét…"
+        } else if s.halted {
+            "Đã dừng quét"
+        } else {
+            "Không có gì để dọn"
+        }))
+    }
+    if s.error {
+        list.push(text("Không quét được phần quản trị", 13., 500).color(BAD))
+    }
+    for (g, title) in [
+        "Windows",
+        "Windows · Quản trị",
+        "Lập trình",
+        "Trình duyệt và ứng dụng",
+        "Dự án lâu không đụng",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rows: Vec<_> = s.rows.iter().filter(|r| r.group == g).collect();
+        if rows.is_empty() {
+            if g == 1 && !s.busy {
+                list.push(
+                    row([
+                        text("Phần cần quyền quản trị", 13.5, 500).grow(),
+                        small_button("Quét", act(Do::Admin)),
+                    ])
+                    .align(Align::Center)
+                    .pad(0., 8., 0., 8.),
+                )
+            }
+            continue;
+        }
+        list.push(
+            row([check(rows.iter().all(|r| r.checked(c))), text(title, 14., 600)])
+                .gap(10.)
+                .align(Align::Center)
+                .h(Len::Px(36.))
+                .button(title, act(Do::Group(g))),
+        );
+        for r in rows {
+            let mut parts = vec![
+                check(r.checked(c)),
+                cx.app.start.apps.iter()
+                    .find(|a| matches!(g,2|3) && a.name.eq_ignore_ascii_case(&r.name))
+                    .and_then(|a| cx.app.start.icons.get(&a.id).or_else(||cx.app.apps.iter().find(|x|x.id==a.id)?.icon.as_ref()))
+                    .map_or_else(|| icon(sweep_icon(&r.name, g), 18.).color(MUTED), |p| pic(p, 18., 18.)),
+                col([
+                    ellipsis(&r.name, 14., 500).grow(),
+                    ellipsis(&r.note, 12., 400).grow().color(MUTED).tip(&r.note),
+                ])
+                .grow()
+                .gap(2.),
+            ];
+            parts.push(if r.pending {
+                text("đang quét", 12., 400).color(MUTED)
+            } else {
+                text(bytes(r.bytes), 13., 500)
+            });
+            let mut cells = vec![
+                row(parts)
+                    .align(Align::Center)
+                    .gap(10.)
+                    .grow()
+                    .h(Len::Px(46.))
+                    .radius(8.)
+                    .hover(WHITE.alpha(0.07))
+                    .button(&r.name, act(Do::Toggle(r.id.clone()))),
+            ];
+            let expanded = s.details == r.id;
+            // Hàng không có chi tiết vẫn chừa chỗ để cột dung lượng thẳng nhau.
+            cells.push(if r.top.is_empty() {
+                space().size(28., 28.)
+            } else {
+                row([icon(if expanded { "f-chevron-up" } else { "f-chevron-down" }, 13.).color(MUTED)])
+                    .size(28., 28.)
+                    .center()
+                    .radius(8.)
+                    .hover(WHITE.alpha(0.1))
+                    .button("Chi tiết", act(Do::Details(r.id.clone())))
+            });
+            list.push(
+                row(cells)
+                    .align(Align::Center)
+                    .key(Key::at("sweep", &r.id), Motion::Slide),
+            );
+            if expanded {
+                for (n, p) in &r.top {
+                    // Đuôi đường dẫn mới là phần phân biệt được, đường dẫn đủ nằm trong chú thích.
+                    let mut tail: Vec<_> = p.rsplitn(4, '\\').take(3).collect();
+                    tail.reverse();
+                    list.push(
+                        row([
+                            ellipsis(tail.join(" › "), 12., 400).color(MUTED).grow().tip(p),
+                            text(bytes(*n), 12., 500).color(MUTED),
+                            icon_button("f-folder-open", 14., "Mở thư mục", Action::FileOpen(p.clone())),
+                        ])
+                        .align(Align::Center)
+                        .gap(8.)
+                        .pad(55., 2., 0., 2.),
+                    )
+                }
+            }
+        }
+    }
+    let body = col(list)
+        .gap(2.)
+        .pad(18., 0., 18., 10.)
+        .max_h((max_h - 126.).max(40.))
+        .scroll()
+        .key(Key::at("panel-scroll", "sweep"), Motion::Slide);
+    let footer = if s.cleaning {
+        col([
+            text(format!("Đang dọn {}", s.progress), 14., 500),
+            row([space().size(4.02 * s.fraction as f32, 5.).bg(accent)])
+                .grow()
+                .bg(TILE),
+        ])
+        .gap(7.)
+    } else {
+        let label = if s.busy {
+            format!("Đang quét, đã thấy {}", bytes(s.rows.iter().map(|r| r.bytes).sum::<u64>()))
+        } else if s.until.is_some() {
+            format!("Bấm lần nữa để xoá hẳn {}", bytes(total))
+        } else {
+            format!("Dọn {}", bytes(total))
+        };
+        let b = row([text(&label, 14., 600).color(if total > 0 && !s.busy { BLACK } else { MUTED })])
+            .grow()
+            .h(Len::Px(38.))
+            .center()
+            .radius(12.);
+        if total > 0 && !s.busy {
+            b.bg(accent).button(label, act(Do::Clean))
+        } else {
+            b.bg(TILE)
+        }
+    };
+    let mut kids = vec![head, body];
+    // Không còn gì để dọn thì không bày một nút chết "Dọn 0 B".
+    kids.push(if s.rows.is_empty() && !s.busy {
+        space().h(Len::Px(8.))
+    } else {
+        col([footer]).pad(18., 8., 18., 16.)
+    });
+    col(kids).w(Len::Px(PANEL_W))
 }

@@ -1,6 +1,6 @@
 //! Alt+Tab.
 
-use pilune_core::color::{BLACK, Color, MUTED, WHITE};
+use pilune_core::color::{MUTED, WHITE};
 use pilune_core::data::{AppEntry, AppWindow, WindowId};
 use pilune_core::msg::Action;
 use pilune_core::switch::Switch;
@@ -43,7 +43,7 @@ pub fn switch(cx: &Cx, max_w: f32) -> Node<Action> {
             .windows
             .iter()
             .enumerate()
-            .filter_map(|(i, id)| Some(cell(find(cx, *id)?, i == s.picked, shot_w, shot_h)))
+            .filter_map(|(i, id)| Some(cell(cx, find(cx, *id)?, i == s.picked, shot_w, shot_h)))
             .collect();
         let grid = col(cells.chunks(cols).map(|line| row(line.to_vec()).gap(GAP)).collect::<Vec<_>>())
             .gap(GAP)
@@ -71,7 +71,7 @@ pub fn switch(cx: &Cx, max_w: f32) -> Node<Action> {
     col([body, hint(s).pad(6.0, 12.0, 6.0, 0.0)])
         .w(Len::Px(grid_w.max(MIN_W.min(room)) + 2.0 * PAD))
         .pad(PAD, PAD, PAD, 14.0)
-        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, cx.theme().surface.bottom)]))
         .radius(28.0)
 }
 
@@ -84,12 +84,12 @@ fn cell_key(id: WindowId) -> Key {
 }
 
 /// Hình đang chạy của một cửa sổ. Cửa sổ thu nhỏ hoặc không cho lấy ảnh thì hiện icon của app.
-pub(super) fn shot(app: &AppEntry, window: &AppWindow, w: f32, h: f32, dim: f32) -> Node<Action> {
+pub(super) fn shot(cx: &Cx, app: &AppEntry, window: &AppWindow, w: f32, h: f32, dim: f32) -> Node<Action> {
     let image = match &app.icon {
         Some(p) => pic(p, 58.0, 58.0),
         None => Node::new(Kind::Space).size(58.0, 58.0),
     };
-    let back = Node::new(Kind::Space).size(w, h).bg(Color::rgb(0x111111)).radius(12.0);
+    let back = Node::new(Kind::Space).size(w, h).bg(cx.theme().surface.shot).radius(12.0);
     let icon = row([image]).center().size(w, h);
     // Cửa sổ thu nhỏ thì Windows không còn hình để cho xem.
     let shot = if window.minimized {
@@ -101,12 +101,12 @@ pub(super) fn shot(app: &AppEntry, window: &AppWindow, w: f32, h: f32, dim: f32)
     shot.size(w, h)
 }
 
-fn cell((app, window): (&AppEntry, &AppWindow), on: bool, w: f32, h: f32) -> Node<Action> {
+fn cell(cx: &Cx, (app, window): (&AppEntry, &AppWindow), on: bool, w: f32, h: f32) -> Node<Action> {
     let image = |size: f32| match &app.icon {
         Some(p) => pic(p, size, size),
         None => Node::new(Kind::Space).size(size, size),
     };
-    let shot = shot(app, window, w, h, if on { 1.0 } else { 0.5 });
+    let shot = shot(cx, app, window, w, h, if on { 1.0 } else { 0.5 });
     let name = if window.title.trim().is_empty() { &app.name } else { &window.title };
     let sub = if window.minimized { format!("{}, thu nhỏ", app.name) } else { app.name.clone() };
     let caption = row([

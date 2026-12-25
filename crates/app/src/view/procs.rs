@@ -132,12 +132,22 @@ fn search_bar(cx: &Cx) -> Node<Action> {
                 .button("Xoá ô tìm", Action::Procs(Do::ClearQuery)),
         );
     }
-    row(items)
+    let bar = row(items)
         .h(Len::Px(36.0))
         .gap(8.0)
         .pad(10.0, 0.0, 4.0, 0.0)
         .bg(if p.dragging { cx.theme().accent.alpha(0.18) } else { TILE2 })
         .radius(11.0)
+        .grow();
+    let expand_btn = row([icon("f-open", 15.0).color(WHITE)])
+        .size(36.0, 36.0)
+        .center()
+        .bg(TILE2)
+        .hover(WHITE.alpha(0.12))
+        .radius(11.0)
+        .button("Mở rộng", Action::TaskMgr(pilune_core::taskmgr::Do::OpenFromCard))
+        .tip("Mở cửa sổ Trình quản lý tác vụ");
+    row([bar, expand_btn]).gap(6.0)
 }
 
 fn sort_bar(cx: &Cx) -> Node<Action> {

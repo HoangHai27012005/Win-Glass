@@ -159,6 +159,7 @@ fn look(open: Option<&Open>, ports: bool, preview: bool) -> Look {
     let none = Look { ports, containers: ports, ..Look::default() };
     match open.map(|o| &o.place) {
         Some(Place::Panel(Page::Home)) => Look { project: true, ports: true, containers: true, ..none },
+        Some(Place::Panel(Page::Sweep)) => Look { project: true, ..none },
         Some(Place::Panel(Page::Project) | Place::Card(Card::Project)) => Look { project: true, changes: true, ..none },
         Some(Place::Panel(Page::Ports)) => Look { ports: true, containers: true, ..none },
         Some(Place::Panel(Page::Quota) | Place::Card(Card::Quota)) => Look { tokens: true, ..none },

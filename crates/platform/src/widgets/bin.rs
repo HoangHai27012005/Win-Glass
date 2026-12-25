@@ -47,18 +47,22 @@ pub(super) fn open() {
 
 pub(super) fn empty(worker: &Worker, emit: Emit) {
     worker.slow(move || {
-        let _com = crate::icons::ComGuard::init();
-        // SAFETY: Người dùng đã bấm xác nhận hai lần trong 3 giây; `PCWSTR::null()` dọn thùng rác của mọi ổ.
-        unsafe {
-            let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
-        }
+        clear();
         if let Some(info) = read_bin() {
             emit(Event::Widget(WidgetData::Machine(Data::Bin(info))));
         }
     });
 }
 
-fn read_bin() -> Option<BinInfo> {
+pub(crate) fn clear() {
+    let _com = crate::icons::ComGuard::init();
+    // SAFETY: Người dùng đã bấm xác nhận hai lần trong 3 giây; `PCWSTR::null()` dọn thùng rác của mọi ổ.
+    unsafe {
+        let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
+    }
+}
+
+pub(crate) fn read_bin() -> Option<BinInfo> {
     let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
     // SAFETY: `cbSize` khớp cấu trúc `SHQUERYRBINFO`; `PCWSTR::null()` hỏi tổng mọi ổ.
     unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) }.ok()?;

@@ -109,7 +109,7 @@ use windows::core::{AgileReference, BOOL, GUID, HRESULT, HSTRING, Interface, PCW
 use crate::hit::{self, Dir, HitTree};
 use crate::layer::{self, LAYER_PAD_PX, LayerSet, start_scalar_fade, to_ui_color};
 use crate::layout::{Laid, RectF, layout};
-use crate::node::{Follow, Align, Fill, Gesture, INK, Key, Kind, Live, Motion, Node, TextStyle};
+use crate::node::{Follow, Align, Fill, Gesture, INK, Key, Kick, Kind, Live, Motion, Node, TextStyle};
 use crate::paint::{Ink, draw_layer_to_target, draw_pic_cover, draw_rrect_mask, draw_text_in, solid_brush};
 use crate::painter::WarpPainter;
 use crate::spring::{Spring, TrackedSpring, TrackedSpring2};
@@ -295,8 +295,10 @@ pub fn glass_block() -> Option<GlassBlock> {
     (ok.is_ok() && val == 0).then_some(GlassBlock::Transparency)
 }
 
-/// Độ mờ Gaussian Blur cho lớp kính mờ (DIP).
+/// Độ mờ Gaussian Blur mặc định cho lớp kính mờ (DIP).
 const GLASS_BLUR_AMOUNT: f32 = 18.0;
+/// Thời lượng chuyển màu nền khi đổi chủ đề (200–250 ms).
+const THEME_FADE_MS: u64 = 220;
 
 /// Hiệu ứng Gaussian Blur của Direct2D bọc trong `IGraphicsEffect` / `IGraphicsEffectD2D1Interop`
 /// để `Windows.UI.Composition` làm mờ trực tiếp `HostBackdropBrush`.
@@ -382,12 +384,12 @@ struct GlassBrush {
 }
 
 impl GlassBrush {
-    fn create(comp: &Compositor) -> windows::core::Result<Self> {
+    fn create(comp: &Compositor, blur_amount: f32) -> windows::core::Result<Self> {
         let src_param = CompositionEffectSourceParameter::Create(h!("source"))?;
         let source: IGraphicsEffectSource = src_param.cast()?;
         let effect: IGraphicsEffect = GaussianBlurEffect {
             name: Mutex::new(HSTRING::from("PiluneGlassBlur")),
-            blur_amount: GLASS_BLUR_AMOUNT,
+            blur_amount: blur_amount.clamp(1.0, 48.0),
             source: AgileReference::new(&source)?,
         }
         .into();
@@ -413,6 +415,8 @@ pub struct Ui {
     reduced_motion: Cell<bool>,
     ui_scale: Cell<f32>,
     glass: RefCell<Option<GlassBrush>>,
+    glass_blur: Cell<f32>,
+    glass_gen: Cell<u32>,
     glass_failed: Cell<bool>,
     trim_hwnd: HWND,
     trim_armed: Rc<Cell<bool>>,
@@ -467,6 +471,8 @@ impl Ui {
             reduced_motion: Cell::new(false),
             ui_scale: Cell::new(1.0),
             glass: RefCell::new(None),
+            glass_blur: Cell::new(GLASS_BLUR_AMOUNT),
+            glass_gen: Cell::new(0),
             glass_failed: Cell::new(false),
             trim_hwnd,
             trim_armed,
@@ -511,6 +517,22 @@ impl Ui {
         self.reduced_motion.get()
     }
 
+    /// Đổi độ mờ Gaussian Blur của kính mờ (DIP). Chỉ dựng lại cọ khi số thực sự đổi.
+    pub fn set_glass_blur(&self, sigma: f32) -> bool {
+        let sigma = if sigma.is_finite() { sigma.clamp(1.0, 48.0) } else { GLASS_BLUR_AMOUNT };
+        if (self.glass_blur.get() - sigma).abs() < 0.25 {
+            return false;
+        }
+        self.glass_blur.set(sigma);
+        self.glass_gen.set(self.glass_gen.get().wrapping_add(1));
+        self.release_glass();
+        true
+    }
+
+    pub(crate) fn glass_gen(&self) -> u32 {
+        self.glass_gen.get()
+    }
+
     /// Lấy (hoặc tạo một lần) cọ nền kính mờ cho toàn tiến trình. Lỗi trên hệ thống không hỗ trợ thì trả `None`.
     pub(crate) fn glass_brush(&self) -> Option<CompositionBrush> {
         if self.glass_failed.get() {
@@ -520,7 +542,7 @@ impl Ui {
         if let Some(g) = slot.as_ref() {
             return Some(g.brush.clone());
         }
-        match GlassBrush::create(&self.compositor) {
+        match GlassBrush::create(&self.compositor, self.glass_blur.get()) {
             Ok(g) => {
                 let brush = g.brush.clone();
                 *slot = Some(g);
@@ -708,6 +730,30 @@ impl BgSurface {
     }
 }
 
+/// Nền cũ đang chờ lớp nền mới mờ chồng lên (220 ms) để chuyển màu chủ đề êm, không nháy.
+struct FadingBg {
+    visual: SpriteVisual,
+    brush: CompositionBrush,
+    surface: Option<BgSurface>,
+    expires_at: Instant,
+}
+
+impl FadingBg {
+    fn close(self, shell: &ContainerVisual) {
+        let _ = self.visual.StopAnimation(h!("Size"));
+        let _ = self.visual.StopAnimation(h!("Opacity"));
+        let _ = self.visual.SetBrush(None::<&CompositionBrush>);
+        if let Ok(kids) = shell.Children() {
+            let _ = kids.Remove(&self.visual);
+        }
+        let _ = self.visual.Close();
+        let _ = self.brush.Close();
+        if let Some(s) = self.surface {
+            s.close();
+        }
+    }
+}
+
 struct FrameVisual<A> {
     id: Key,
     frame: Frame<A>,
@@ -725,7 +771,9 @@ struct FrameVisual<A> {
     bg_visual: SpriteVisual,
     bg_brush: CompositionBrush,
     bg_surface: Option<BgSurface>,
+    fading_bgs: Vec<FadingBg>,
     glass_visual: Option<SpriteVisual>,
+    glass_gen: u32,
     view: LayerSet,
     fading_views: Vec<FadingView>,
     pos_track: TrackedSpring2,
@@ -792,6 +840,17 @@ fn attach_top_center_expr(
     expr.SetScalarParameter(h!("vw"), view_w_px)?;
     view_root.StartAnimation(h!("Offset"), &expr)?;
     Ok(())
+}
+
+/// Nền không cho nhìn xuyên qua. Chỉ nền loại này mới mờ chồng được: hai lớp trong suốt chồng nhau sẽ sậm lên
+/// rồi nhạt lại, thấy rõ nhất lúc kéo thanh chỉnh kính mờ.
+fn is_opaque(fill: &Fill) -> bool {
+    match fill {
+        Fill::Color(c) => c.a >= 1.0,
+        Fill::Down(stops) | Fill::Fade(stops) => stops.iter().all(|s| s.1.a >= 1.0),
+        Fill::Pic(_) => true,
+        Fill::Glass(_) => false,
+    }
 }
 
 fn opaque_fill(fill: &Fill) -> Fill {
@@ -1162,7 +1221,9 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             bg_visual,
             bg_brush,
             bg_surface,
+            fading_bgs: Vec::new(),
             glass_visual,
+            glass_gen: ui.glass_gen(),
             view,
             fading_views: Vec::new(),
             pos_track,
@@ -1226,29 +1287,65 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             Spring::Open
         };
 
-        // 1. Nền khung và lớp kính mờ phía dưới: chỉ đổi khi `fill` hoặc `scale` đổi, không vẽ lại khi đổi cỡ.
-        if next.fill != old_fill || scale_changed {
+        // 1. Nền khung và lớp kính mờ phía dưới: chỉ đổi khi `fill`, `scale` hoặc độ mờ kính đổi.
+        let glass_blur_changed = matches!(next.fill, Fill::Glass(_)) && self.glass_gen != ui.glass_gen();
+        if next.fill != old_fill || scale_changed || glass_blur_changed {
             let want_glass = matches!(next.fill, Fill::Glass(_));
-            if want_glass && self.glass_visual.is_none() {
+            if want_glass && (self.glass_visual.is_none() || glass_blur_changed) {
+                if let Some(old_gv) = self.glass_visual.take() {
+                    remove_glass_visual(&self.shell, old_gv);
+                }
                 self.glass_visual =
                     attach_glass_visual(ui, &self.shell_outer, &self.shell, Vector2 { x: tw, y: th })?;
+                self.glass_gen = ui.glass_gen();
             } else if !want_glass
                 && let Some(gv) = self.glass_visual.take()
             {
                 remove_glass_visual(&self.shell, gv);
             }
-            let effective_fill = if want_glass && self.glass_visual.is_none() {
-                opaque_fill(&next.fill)
-            } else {
-                next.fill.clone()
-            };
-            let (brush, surf) = build_fill_brush(ui, &effective_fill, scale)?;
-            self.bg_visual.SetBrush(&brush)?;
-            let old_brush = std::mem::replace(&mut self.bg_brush, brush);
-            let _ = old_brush.Close();
-            if let Some(old_bg) = std::mem::replace(&mut self.bg_surface, surf) {
-                old_bg.close();
-                discarded = true;
+            if next.fill != old_fill || scale_changed {
+                let effective_fill = if want_glass && self.glass_visual.is_none() {
+                    opaque_fill(&next.fill)
+                } else {
+                    next.fill.clone()
+                };
+                let (brush, surf) = build_fill_brush(ui, &effective_fill, scale)?;
+                if !reduced && !scale_changed && is_opaque(&next.fill) && is_opaque(&old_fill) {
+                    // Phủ lớp nền mới mờ dần 0 -> 1 trong 220 ms trên nền cũ để đổi chủ đề mượt không nháy.
+                    let new_vis = comp.CreateSpriteVisual()?;
+                    new_vis.SetSize(Vector2 { x: tw, y: th })?;
+                    new_vis.SetBrush(&brush)?;
+                    new_vis.SetOpacity(0.0)?;
+                    let size_expr = comp.CreateExpressionAnimationWithExpression(h!("outer.Size"))?;
+                    size_expr.SetReferenceParameter(h!("outer"), &self.shell_outer)?;
+                    new_vis.StartAnimation(h!("Size"), &size_expr)?;
+                    self.shell.Children()?.InsertAbove(&new_vis, &self.bg_visual)?;
+                    let nv: Visual = new_vis.cast()?;
+                    start_scalar_fade(comp, &nv, h!("Opacity"), Some(0.0), 1.0, THEME_FADE_MS, 0);
+
+                    let old_vis = std::mem::replace(&mut self.bg_visual, new_vis);
+                    let old_brush = std::mem::replace(&mut self.bg_brush, brush);
+                    let old_surf = std::mem::replace(&mut self.bg_surface, surf);
+                    self.fading_bgs.push(FadingBg {
+                        visual: old_vis,
+                        brush: old_brush,
+                        surface: old_surf,
+                        expires_at: now + Duration::from_millis(THEME_FADE_MS + 16),
+                    });
+                } else {
+                    for fb in self.fading_bgs.drain(..) {
+                        fb.close(&self.shell);
+                        discarded = true;
+                    }
+                    self.bg_visual.SetBrush(&brush)?;
+                    self.bg_visual.SetOpacity(1.0)?;
+                    let old_brush = std::mem::replace(&mut self.bg_brush, brush);
+                    let _ = old_brush.Close();
+                    if let Some(old_bg) = std::mem::replace(&mut self.bg_surface, surf) {
+                        old_bg.close();
+                        discarded = true;
+                    }
+                }
             }
         }
 
@@ -1681,6 +1778,16 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             }
         }
         self.fading_views = keep;
+        let mut keep_bgs = Vec::new();
+        for fb in self.fading_bgs.drain(..) {
+            if now >= fb.expires_at {
+                fb.close(&self.shell);
+                discarded = true;
+            } else {
+                keep_bgs.push(fb);
+            }
+        }
+        self.fading_bgs = keep_bgs;
         discarded
     }
 
@@ -1693,6 +1800,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             && self.press_track.is_settled(now, 0.002, 0.02)
             && self.opacity_until.is_none_or(|t| now >= t)
             && self.fading_views.is_empty()
+            && self.fading_bgs.is_empty()
             && self.view.is_settled(now)
     }
 
@@ -1721,6 +1829,9 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         consider(self.exiting_until);
         for fv in &self.fading_views {
             consider(Some(fv.expires_at));
+        }
+        for fb in &self.fading_bgs {
+            consider(Some(fb.expires_at));
         }
         consider(self.view.next_deadline(now));
         best
@@ -1780,6 +1891,9 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
 
         for fv in self.fading_views.drain(..) {
             fv.set.close(&self.shell);
+        }
+        for fb in self.fading_bgs.drain(..) {
+            fb.close(&self.shell);
         }
         self.view.close(&self.shell);
         if let Some(gv) = self.glass_visual.take() {
@@ -3215,6 +3329,19 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
         let mut st = self.inner.state.borrow_mut();
         self.inner.autofocus_input(&mut st);
+    }
+
+    /// Hích lớp của nút mang khoá này: nó nảy lên rồi tự về chỗ, không phải vẽ lại.
+    pub fn kick(&self, key: Key, how: Kick) {
+        if self.inner.ui.is_reduced_motion() {
+            return;
+        }
+        let mut st = self.inner.state.borrow_mut();
+        let now = Instant::now();
+        let comp = self.inner.ui.compositor();
+        if st.frames.iter_mut().any(|f| f.view.kick(comp, key, how, now)) {
+            self.inner.arm_settle_timer(&st, now);
+        }
     }
 
     /// Chỗ đích của nút hoặc khung, tính từ `origin` (không phải vị trí đang trượt qua).
@@ -7538,6 +7665,38 @@ mod tests {
         // Nhấn xuống thì icon trong ô lún theo, không mất cỡ đang phóng.
         win.inner.handle_lbutton_down(20, 10);
         assert!((zoom().0 - 1.6 * 0.96).abs() < 1e-3);
+    }
+
+    /// Icon đón cửa sổ phồng lên rồi về đúng cỡ, icon của app đang mở nhảy lên rồi về đúng chỗ, không vẽ lại gì.
+    #[test]
+    fn a_kicked_icon_moves_and_comes_back_without_repainting() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let icon = Key::of("icon");
+        win.set(vec![Frame {
+            id: Key::of("dock"),
+            rect: RectF { x: 10.0, y: 0.0, w: 80.0, h: 54.0 },
+            radius: [0.0; 4],
+            fill: Fill::Color(BLACK),
+            shadow: Shadow::None,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: row([Node::new(Kind::Space).size(31.0, 34.0).bg(OK).key(icon, Motion::Slide).zoom(1.2, 3.0)]),
+            enter: None,
+            leave: None,
+        }]);
+        let paper = || win.inner.state.borrow().frames[0].view.layer_zoom(icon).unwrap();
+        let up = |now| win.inner.state.borrow().frames[0].view.layer_velocity(icon, now).unwrap().y;
+        let before = paper();
+        win.kick(icon, Kick::Swell);
+        win.kick(icon, Kick::Hop { down: false });
+        assert!(up(Instant::now()) < -50.0, "thanh ở dưới thì nhảy lên");
+        assert_eq!(paper(), before, "cỡ đích và hình vẽ giữ nguyên");
+        let settled = |ms| win.inner.state.borrow().frames[0].view.layer_settled(icon, Instant::now() + Duration::from_millis(ms));
+        assert_eq!((settled(0), settled(1_500)), (Some(false), Some(true)));
+        win.kick(Key::of("không có"), Kick::Swell);
     }
 
     /// Thẻ mở ngay dưới thanh: bóng của thẻ phủ lên thanh nhưng chuột ở đó vẫn là của thanh.

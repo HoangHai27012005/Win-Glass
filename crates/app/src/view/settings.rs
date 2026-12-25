@@ -1,13 +1,14 @@
 //! Cửa sổ Cài đặt. Cột trái là các trang, bên phải là từng nhóm dòng. Mọi công tắc ghi thẳng vào file cấu hình.
 
-use pilune_core::color::{BLACK, Color, MUTED, TILE, WARN, WHITE};
+use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WARN, WHITE, mix_color};
 use pilune_core::config::{
     Edge, FontWeight, FullscreenBar, Magnify, MotionFeel, MotionSpeed, OpenBy, Shape as BarShape, SnapTool, UiSize,
     Value, WeekStart,
 };
 use pilune_core::data::{GlassBlock, Tool};
+use pilune_core::look::{self, CATALOG_FILTERS, CATALOG_PREFIX, CUSTOM_PREFIX, Corners, Material, PRESETS, WALLPAPER_ID};
 use pilune_core::msg::{Action, Sys};
-use pilune_core::settings::{self, Do, LEFT_END, RIGHT_END, Settings, Side, Slot, Tab};
+use pilune_core::settings::{self, Do, LEFT_END, RIGHT_END, Settings, Side, Slot, Tab, ThemeColorSlot};
 use pilune_core::widget::time::city_now;
 use pilune_core::widget::{ALL, Group, Plugin, PluginField, PluginState, WidgetId, find, zones};
 use pilune_ui::node::{
@@ -64,11 +65,14 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
             None if s.tab == Tab::Pill => {
                 if s.pill_behavior { "Pill/behavior".into() } else { "Pill/tiles".into() }
             }
+            None if s.tab == Tab::Look && s.catalog_open => "Look/catalog".into(),
             None => format!("{:?}", s.tab),
         }
     };
     let main: Vec<N> = if !searching && s.tab == Tab::Pill && !s.pill_behavior {
         vec![pill_editor(cx, s, win_h - HEAD_H).key(Key::at("settings-page", page), motion)]
+    } else if !searching && s.tab == Tab::Look && s.catalog_open {
+        vec![theme_catalog_page(cx, s, win_h - HEAD_H).key(Key::at("settings-page", page), motion)]
     } else {
         // Mô hình của thanh đứng yên ở trên, nên thêm bớt gì trong kho bên dưới cũng thấy ngay.
         let (model, model_h) = match s.tab {
@@ -101,7 +105,7 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
     row([side(cx, s, win_h), col(page).w(Len::Px(win_w - SIDE_W)).h(Len::Px(win_h))])
         .align(Align::Start)
         .size(win_w, win_h)
-        .fill(Fill::Down(vec![(0.0, theme.top), (300.0, Color::rgb(0x0a0a0a))]))
+        .fill(Fill::Down(vec![(0.0, theme.top), (300.0, theme.surface.window_bottom)]))
 }
 
 fn tab_icon(t: Tab) -> &'static str {
@@ -192,6 +196,9 @@ fn head(cx: &Cx, s: &Settings) -> N {
     let mut kids = vec![];
     let name = if !s.find.trim().is_empty() {
         "Tìm cài đặt".to_string()
+    } else if s.tab == Tab::Look && s.catalog_open {
+        kids.push(round("f-chevron-left", "Quay lại", act(Do::CatalogOpen(false))));
+        "Kho chủ đề".to_string()
     } else {
         match s.plugin {
             Some(id) => {
@@ -292,6 +299,14 @@ fn build_index(cx: &Cx) -> Vec<SettingHit> {
         let probe = Settings { tab, pill_behavior: tab == Tab::Pill, ..Settings::default() };
         let nodes = body(cx, &probe);
         collect_rows(tab, &nodes, "", &mut out);
+        if tab == Tab::Look && !out.iter().any(|h| h.tab == Tab::Look && h.name == "Kính mờ") {
+            out.push(SettingHit {
+                tab: Tab::Look,
+                name: "Kính mờ".into(),
+                sub: "Làm mờ nền phía sau thanh, pill, bảng, thẻ và Start".into(),
+                group: "Chất liệu nền".into(),
+            });
+        }
     }
     out
 }
@@ -345,8 +360,9 @@ fn search_results(cx: &Cx, query: &str) -> Vec<N> {
 
 /// Tô sáng dòng cài đặt vừa nhảy tới từ kết quả tìm và gắn khoá để khung cuộn tự cuộn tới nó.
 fn apply_highlight(nodes: &mut [N], target: &str, accent: Color) -> bool {
+    let alias = if target == "Kính mờ" { Some("Chất liệu nền") } else { None };
     for n in nodes {
-        if row_title(n).is_some_and(|(name, _)| name == target) {
+        if row_title(n).is_some_and(|(name, _)| name == target || alias == Some(name)) {
             n.fill = Some(Fill::Color(accent.alpha(0.24)));
             n.radius = n.radius.max(12.0);
             n.key = Some(Key::of("settings-highlight"));
@@ -1039,7 +1055,332 @@ fn glass_help(why: GlassBlock) -> N {
     line(vec![words, right]).h(Len::Px(54.0))
 }
 
-fn look(cx: &Cx, s: &Settings) -> Vec<N> {
+fn fmt_count(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        let rem = s.len() - i;
+        if i > 0 && rem.is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Chiều cao thẻ trong Kho chủ đề: đủ cho hình xem trước, tên và tác giả.
+const CATALOG_CARD_H: f32 = 104.0;
+
+/// Một thẻ xem trước chủ đề dạng thanh Pilune thu nhỏ: chỉ vài `Node` tô màu, không ảnh, không cửa sổ phụ.
+#[allow(clippy::too_many_arguments)]
+fn theme_card(
+    cx: &Cx,
+    id: String,
+    name: &str,
+    author: Option<&str>,
+    top: Color,
+    deep: Color,
+    accent: Color,
+    is_wallpaper: bool,
+    active: bool,
+    card_w: f32,
+) -> N {
+    let (top, deep, accent) = if is_wallpaper {
+        (top, deep, accent)
+    } else {
+        let (t, _) = look::clamp_bg(top);
+        let (d, _) = look::clamp_bg(deep);
+        (t, d, look::clamp_accent(accent, t, d))
+    };
+    let preview_w = (card_w - 14.0).max(80.0);
+    let preview_h = 52.0;
+    let canvas_fill = if is_wallpaper {
+        match &cx.theme().backdrop {
+            Some(p) => Fill::Pic(p.clone()),
+            None => Fill::Down(vec![(0.0, mix_color(top, WHITE, 0.08)), (preview_h, deep)]),
+        }
+    } else {
+        Fill::Down(vec![
+            (0.0, mix_color(deep, Color::rgb(0x3a3f4b), 0.34)),
+            (preview_h, mix_color(deep, Color::rgb(0x1f222a), 0.28)),
+        ])
+    };
+    let dot = |sz: f32, col: Color| blank(Len::Px(sz), sz).bg(col).radius(sz * 0.5);
+    let island_fill = Fill::Fade(vec![(0.0, top), (1.0, deep)]);
+    let left_island = row([dot(4.5, WHITE.alpha(0.85)), dot(4.5, WHITE.alpha(0.5))])
+        .gap(3.5)
+        .h(Len::Px(12.0))
+        .pad(5.0, 0.0, 5.0, 0.0)
+        .center()
+        .fill(island_fill.clone())
+        .radius(6.0);
+    let mini_pill = row([
+        dot(5.0, accent),
+        blank(Len::Px(22.0), 2.5).bg(WHITE.alpha(0.82)).radius(1.25),
+    ])
+    .gap(4.0)
+    .size(48.0, 12.0)
+    .center()
+    .fill(Fill::Down(vec![(0.0, top), (12.0, deep)]))
+    .radius(6.0);
+    let right_island = row([dot(4.5, WHITE.alpha(0.7)), dot(4.5, WHITE.alpha(0.85))])
+        .gap(3.5)
+        .h(Len::Px(12.0))
+        .pad(5.0, 0.0, 5.0, 0.0)
+        .center()
+        .fill(island_fill)
+        .radius(6.0);
+    let bar_strip = row([left_island, mini_pill, right_island]).gap(4.0).justify(Align::Center).w(Len::Px(preview_w));
+    let mini_card = row([
+        blank(Len::Px(24.0), 6.0).bg(WHITE.alpha(0.14)).radius(3.0),
+        space(),
+        blank(Len::Px(18.0), 4.0).bg(accent).radius(2.0),
+    ])
+    .size(preview_w - 22.0, 16.0)
+    .pad(6.0, 0.0, 6.0, 0.0)
+    .fill(Fill::Down(vec![(0.0, top), (16.0, deep)]))
+    .radius(6.0);
+    let preview = stack([
+        blank(Len::Px(preview_w), preview_h).fill(canvas_fill).radius(9.0),
+        col([bar_strip, row([mini_card]).justify(Align::Center).w(Len::Px(preview_w))])
+            .gap(6.0)
+            .pad(0.0, 8.0, 0.0, 0.0)
+            .w(Len::Px(preview_w)),
+    ])
+    .size(preview_w, preview_h)
+    .radius(9.0);
+
+    let mut label_kids = vec![ellipsis(name, 12.5, 600).color(if active { WHITE } else { WHITE.alpha(0.88) })];
+    if let Some(a) = author {
+        label_kids.push(ellipsis(a, 11.0, 500).color(MUTED));
+    }
+    let card_h = if author.is_some() { CATALOG_CARD_H } else { 88.0 };
+    let body = col([preview, col(label_kids).gap(1.0).pad(2.0, 0.0, 2.0, 0.0)])
+        .gap(5.0)
+        .size(card_w, card_h)
+        .pad(7.0, 7.0, 7.0, 5.0)
+        .bg(if active { accent.alpha(0.14) } else { WHITE.alpha(0.05) })
+        .radius(12.0);
+    let card = if active {
+        let ring = shape(
+            Shape::Edge { width: 1.75, value: 1.0, color: accent },
+            Len::Px(card_w),
+            Len::Px(card_h),
+        )
+        .radius(12.0);
+        stack([body, ring]).size(card_w, card_h).radius(12.0)
+    } else {
+        body
+    };
+    card.hover(HOVER).button(format!("Chủ đề {name}"), act(Do::PickTheme(id)))
+}
+
+/// Thanh kéo gọn 0–100 cho ba thông số của Kính mờ.
+fn glass_slider(name: &str, value: u8, slot: u64, accent: Color) -> N {
+    const TRACK_W: f32 = 188.0;
+    let clamped = value.min(100);
+    let at = 10.0 + (TRACK_W - 20.0) * f32::from(clamped) / 100.0;
+    let bar = stack([
+        row([blank(Len::Px(TRACK_W), 6.0).bg(WHITE.alpha(0.18)).radius(3.0)]).pad(0.0, 11.0, 0.0, 0.0),
+        row([blank(Len::Px(at), 6.0).bg(accent).radius(3.0)]).pad(0.0, 11.0, 0.0, 0.0),
+        row([blank(Len::Px(16.0), 16.0).bg(WHITE).radius(8.0)]).pad(at - 8.0, 6.0, 0.0, 0.0),
+    ])
+    .size(TRACK_W, 28.0)
+    .drag(slot, 10.0, |slot, f| {
+        let v = (f * 100.0).round().clamp(0.0, 100.0) as u8;
+        match slot {
+            0 => act(Do::SetGlass { blur: Some(v), opacity: None, tint: None }),
+            1 => act(Do::SetGlass { blur: None, opacity: Some(v), tint: None }),
+            _ => act(Do::SetGlass { blur: None, opacity: None, tint: Some(v) }),
+        }
+    });
+    let mut bar = bar;
+    bar.label = Some(name.into());
+    let num = row([text(format!("{clamped}%"), 12.5, 600).color(MUTED)]).w(Len::Px(38.0)).justify(Align::End);
+    row([bar, num]).gap(6.0).align(Align::Center)
+}
+
+/// Nhóm "Chủ đề" ở đầu trang Giao diện: lưới 4 cột 16 bộ có sẵn + nút Hoàn tác 10 giây + nút mở Kho chủ đề.
+fn theme_presets_group(cx: &Cx) -> N {
+    let cur = cx.app.config.giao_dien.chu_de.as_str();
+    let cur = if cur.is_empty() { WALLPAPER_ID } else { cur };
+    let live = cx.theme();
+    let raw = cx.app.raw_theme(cx.monitor).unwrap_or(live);
+    const INNER_PAD: f32 = 12.0;
+    const CARD_GAP: f32 = 8.0;
+    let card_w = ((W - 2.0 * INNER_PAD - 3.0 * CARD_GAP) / 4.0).floor();
+
+    let cards: Vec<N> = PRESETS
+        .iter()
+        .map(|p| {
+            let is_wall = p.id == WALLPAPER_ID;
+            let (top, deep, accent) = if is_wall {
+                (raw.top, raw.deep, raw.accent)
+            } else {
+                (
+                    p.top.unwrap_or(raw.top),
+                    p.deep.unwrap_or(raw.deep),
+                    p.accent.unwrap_or(raw.accent),
+                )
+            };
+            theme_card(cx, p.id.into(), p.name, None, top, deep, accent, is_wall, cur == p.id, card_w)
+        })
+        .collect();
+    let grid_rows: Vec<N> = cards.chunks(4).map(|r| row(r.to_vec()).gap(CARD_GAP)).collect();
+    let grid = col(grid_rows).gap(CARD_GAP).pad(INNER_PAD, 8.0, INNER_PAD, 8.0);
+
+    let active_in_catalog = cur.strip_prefix(CATALOG_PREFIX).and_then(look::find_catalog);
+    let total_str = fmt_count(look::catalog_count());
+    let catalog_sub = match &active_in_catalog {
+        Some(e) => format!("Đang dùng: {} ({})", e.name, e.author),
+        None => "Catppuccin, Nord, Dracula, Tokyo Night và nhiều bộ khác, có sẵn trong máy".into(),
+    };
+    let more = format!("Xem thêm {total_str} chủ đề");
+    let open_catalog = row([
+        words(&more, &catalog_sub),
+        icon("f-chevron-right", 14.0).color(MUTED),
+    ])
+    .gap(10.0)
+    .h(Len::Px(54.0))
+    .pad(15.0, 0.0, 15.0, 0.0)
+    .w(Len::Px(W))
+    .radius(12.0)
+    .hover(HOVER)
+    .button(more.as_str(), act(Do::CatalogOpen(true)));
+
+    let mut head_kids = vec![title("Chủ đề").grow()];
+    if cx.app.theme_undo.is_some() {
+        head_kids.push(
+            row([icon("f-arrow-clockwise", 13.0), text("Hoàn tác", 12.5, 600)])
+                .gap(6.0)
+                .h(Len::Px(28.0))
+                .pad(11.0, 0.0, 11.0, 0.0)
+                .center()
+                .bg(cx.theme().accent.alpha(0.24))
+                .hover(cx.theme().accent.alpha(0.34))
+                .radius(9.0)
+                .button("Hoàn tác chủ đề", act(Do::UndoTheme)),
+        );
+    }
+    let header = row(head_kids).align(Align::Center).pad(4.0, 0.0, 0.0, 8.0).w(Len::Px(W));
+    let boxed = col([grid, open_catalog]).pad(0.0, 4.0, 0.0, 6.0).bg(TILE).radius(15.0).w(Len::Px(W));
+    col([header, boxed]).pad(0.0, 0.0, 0.0, 20.0)
+}
+
+/// Nhóm "Chất liệu nền" (độc lập với chủ đề).
+fn material_group(cx: &Cx, s: &Settings) -> N {
+    let mat = cx.app.material();
+    let g = &cx.app.config.giao_dien;
+    let accent = cx.theme().accent;
+
+    let trigger = row([
+        text(mat.name(), 13.0, 600),
+        icon(if s.material_menu { "f-chevron-up" } else { "f-chevron-down" }, 13.0).color(MUTED),
+    ])
+    .gap(8.0)
+    .h(Len::Px(32.0))
+    .pad(12.0, 0.0, 10.0, 0.0)
+    .center()
+    .bg(CHIP)
+    .hover(CHIP_HOVER)
+    .radius(10.0)
+    .button(format!("Chất liệu nền: {}", mat.name()), act(Do::ToggleMaterialMenu));
+
+    let mut rows = vec![line(vec![
+        row([icon("f-layer", 18.0).color(MUTED)]).size(24.0, 24.0).center(),
+        words("Chất liệu nền", mat.about()),
+        trigger,
+    ])
+    .h(Len::Px(56.0))];
+
+    if s.material_menu {
+        let items: Vec<N> = Material::VISIBLE
+            .into_iter()
+            .map(|m| {
+                let on = mat == m;
+                let mut kids = vec![
+                    col([
+                        ellipsis(m.name(), 13.5, 600).color(if on { WHITE } else { WHITE.alpha(0.9) }),
+                        ellipsis(m.about(), 12.0, 500).color(MUTED),
+                    ])
+                    .grow(),
+                ];
+                if on {
+                    kids.push(icon("f-checkmark", 15.0).color(accent));
+                }
+                row(kids)
+                    .gap(10.0)
+                    .h(Len::Px(46.0))
+                    .pad(12.0, 0.0, 12.0, 0.0)
+                    .radius(10.0)
+                    .bg(if on { WHITE.alpha(0.10) } else { WHITE.alpha(0.0) })
+                    .hover(HOVER)
+                    .button(format!("Chọn chất liệu {}", m.name()), act(Do::SetMaterial(m)))
+            })
+            .collect();
+        rows.push(
+            col(items)
+                .gap(2.0)
+                .pad(12.0, 4.0, 12.0, 8.0)
+                .w(Len::Px(W)),
+        );
+    }
+
+    if matches!(mat, Material::KinhMo | Material::KinhLong) {
+        rows.extend(cx.app.glass_block.map(glass_help));
+        rows.push(
+            line(vec![
+                row([icon("f-sparkle", 16.0).color(accent)]).size(22.0, 22.0).center(),
+                words("Tuỳ chỉnh kính mờ", "Thay đổi hiển thị ngay trên thanh, bảng, thẻ và Start"),
+                button("Về mặc định", act(Do::ResetGlass)),
+            ])
+            .h(Len::Px(52.0)),
+        );
+        rows.push(setting("Độ mờ", "Mức làm mờ hình phía sau lớp kính", glass_slider("Độ mờ", g.kinh_mo, 0, accent)));
+        rows.push(setting(
+            "Độ phủ màu",
+            "Độ đậm lớp nền tối giúp chữ trắng luôn đọc rõ",
+            glass_slider("Độ phủ màu", g.kinh_phu, 1, accent),
+        ));
+        rows.push(setting(
+            "Độ đậm màu",
+            "Độ rực sắc màu chủ đề pha lên lớp kính",
+            glass_slider("Độ đậm màu", g.kinh_dam, 2, accent),
+        ));
+    }
+    group("Chất liệu nền", rows)
+}
+
+/// Dòng chỉnh một màu (nền trên / nền dưới): ô màu thật, mã hex, nút Sửa và nút lấy màu trên màn hình.
+fn bg_color_row(cx: &Cx, s: &Settings, name: &str, key: &str, raw_hex: &str, live: Color, slot_kind: ThemeColorSlot) -> N {
+    let slot = Slot::Text("giao_dien".into(), key.into());
+    if s.editing.as_ref() == Some(&slot) {
+        return typing(cx, s, "Ví dụ #1a202c (để trống là theo chủ đề)", false);
+    }
+    let shown = if raw_hex.trim().is_empty() {
+        format!("{} (theo chủ đề)", look::hex_string(live))
+    } else {
+        raw_hex.trim().to_lowercase()
+    };
+    let swatch = stack([
+        blank(Len::Px(26.0), 26.0).bg(live).radius(7.0),
+        shape(Shape::Edge { width: 1.0, value: 1.0, color: WHITE.alpha(0.24) }, Len::Px(26.0), Len::Px(26.0)).radius(7.0),
+    ])
+    .size(26.0, 26.0);
+    let drop = row([icon("f-eyedropper", 14.0)])
+        .size(30.0, 28.0)
+        .center()
+        .bg(CHIP)
+        .hover(CHIP_HOVER)
+        .radius(9.0)
+        .button(format!("Lấy {name} trên màn hình"), act(Do::PickThemeColor(slot_kind)))
+        .tip("Lấy màu trên màn hình");
+    let right = row([swatch, button("Sửa", act(Do::Edit(Some(slot)))), drop]).gap(8.0);
+    setting(name, &shown, right)
+}
+
+/// Nhóm "Chỉnh thêm": màu nhấn, màu nền trên và dưới, bo góc, viền mảnh.
+fn tweak_group(cx: &Cx, s: &Settings) -> N {
     const COLORS: [(&str, &str); 7] = [
         ("Xanh dương", "#8ab4ff"),
         ("Xanh ngọc", "#5fd3c4"),
@@ -1049,6 +1390,306 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
         ("Hồng", "#f191b2"),
         ("Tím", "#b9a0f5"),
     ];
+    let c = &cx.app.config;
+    let g = &c.giao_dien;
+    let theme = cx.theme();
+    let now = c.mau.nhan.to_lowercase();
+    let dot = |name: &str, fill: Fill, on: bool, value: &str| {
+        let inside = Node::new(Kind::Space).size(22.0, 22.0).fill(fill).radius(11.0);
+        let ring = row([inside]).size(30.0, 30.0).center().radius(15.0);
+        let ring = if on { ring.bg(WHITE.alpha(0.55)) } else { ring.hover(CHIP) };
+        ring.button(name, choose("mau", "nhan", value))
+    };
+    let own = [theme.accent, theme.accent_light];
+    let mut dots = vec![dot("Theo chủ đề", Fill::Down(vec![(0.0, own[1]), (22.0, own[0])]), now.is_empty(), "")];
+    dots.extend(COLORS.map(|(name, hex)| {
+        let col = pilune_core::color::hex(hex).unwrap_or(WHITE);
+        dot(name, Fill::Color(col), now == hex, hex)
+    }));
+    dots.push(
+        row([icon("f-eyedropper", 14.0)])
+            .size(30.0, 30.0)
+            .center()
+            .bg(CHIP)
+            .hover(CHIP_HOVER)
+            .radius(15.0)
+            .button("Lấy màu nhấn trên màn hình", act(Do::PickThemeColor(ThemeColorSlot::Accent)))
+            .tip("Lấy màu nhấn trên màn hình"),
+    );
+    let accent_name = if now.is_empty() {
+        "Theo chủ đề".to_string()
+    } else {
+        COLORS.iter().find(|x| x.1 == now).map_or(now.clone(), |x| x.0.to_string())
+    };
+    let corner = |c: Corners| (c.name(), g.bo_goc == c, act(Do::SetCorners(c)));
+
+    let mut rows = vec![
+        setting("Màu nhấn", &accent_name, row(dots).gap(3.0)),
+        editable(cx, s, "Mã màu nhấn riêng", &c.mau.nhan, "Ví dụ #ff8800", Slot::Text("mau".into(), "nhan".into())),
+        bg_color_row(cx, s, "Màu nền trên", "nen_tren", &g.nen_tren, theme.top, ThemeColorSlot::Top),
+        bg_color_row(cx, s, "Màu nền dưới", "nen_duoi", &g.nen_duoi, theme.deep, ThemeColorSlot::Deep),
+    ];
+    if !g.nen_tren.trim().is_empty() || !g.nen_duoi.trim().is_empty() {
+        rows.push(setting("Màu nền đã chỉnh riêng", "Trả nền trên và dưới về đúng màu của chủ đề", button("Đặt lại nền", act(Do::ResetThemeColors))));
+    }
+    if theme.surface.darkened {
+        rows.push(
+            line(vec![
+                icon("f-info", 15.0).color(WARN),
+                ellipsis("Đã làm tối bớt để đọc được chữ", 13.0, 600).color(WARN),
+            ])
+            .h(Len::Px(34.0)),
+        );
+    }
+    rows.push(setting(
+        "Bo góc",
+        "Đổi độ cong khung; hình tròn và viên thuốc luôn giữ tròn",
+        segments(cx, "Bo góc", &[corner(Corners::VuongVan), corner(Corners::Vua), corner(Corners::Tron)]),
+    ));
+    rows.push(setting(
+        "Viền mảnh",
+        "Kẻ viền 1 px quanh thanh, pill, bảng, thẻ và menu",
+        onoff(cx, "Viền mảnh", g.vien_manh, act(Do::SetThinBorder(!g.vien_manh))),
+    ));
+    group("Chỉnh thêm", rows)
+}
+
+/// Nhóm "Chủ đề của tôi": lưu, áp dụng, đổi tên, nhân bản và xoá (bấm hai lần).
+fn my_themes_group(cx: &Cx, s: &Settings) -> N {
+    let cur = cx.app.config.giao_dien.chu_de.as_str();
+    let accent = cx.theme().accent;
+    let mut rows = vec![];
+    if s.editing == Some(Slot::ThemeSaveName) {
+        rows.push(typing_with(cx, s, "Tên chủ đề của bạn", false, "Lưu"));
+    } else {
+        rows.push(setting(
+            "Lưu chủ đề hiện tại",
+            "Giữ lại bộ màu đang dùng để chọn lại sau",
+            button("Lưu thành chủ đề", act(Do::Edit(Some(Slot::ThemeSaveName)))),
+        ));
+    }
+    for t in &cx.app.custom_themes {
+        if s.editing == Some(Slot::ThemeRename(t.id.clone())) {
+            rows.push(typing_with(cx, s, "Tên mới cho chủ đề", false, "Đổi tên"));
+            continue;
+        }
+        let full_id = format!("{CUSTOM_PREFIX}{}", t.id);
+        let active = cur == full_id;
+        let top = t.top.unwrap_or(cx.theme().top);
+        let deep = t.deep.unwrap_or(cx.theme().deep);
+        let ac = t.accent.unwrap_or(accent);
+        let swatches = row([
+            blank(Len::Px(14.0), 14.0).bg(deep).radius(4.0),
+            blank(Len::Px(14.0), 14.0).bg(top).radius(4.0),
+            blank(Len::Px(14.0), 14.0).bg(ac).radius(7.0),
+        ])
+        .gap(3.0)
+        .pad(4.0, 4.0, 4.0, 4.0)
+        .bg(BLACK.alpha(0.32))
+        .radius(7.0);
+        let confirm_del = s.delete_theme_confirm.as_ref().is_some_and(|(id, _)| id == &t.id);
+        let del_btn = if confirm_del {
+            row([text("Bấm nữa để xoá", 12.5, 600).color(BAD)])
+                .h(Len::Px(28.0))
+                .pad(10.0, 0.0, 10.0, 0.0)
+                .center()
+                .bg(BAD.alpha(0.20))
+                .hover(BAD.alpha(0.28))
+                .radius(9.0)
+                .button(format!("Xác nhận xoá {}", t.name), act(Do::DeleteTheme(t.id.clone())))
+        } else {
+            button("Xoá", act(Do::DeleteTheme(t.id.clone())))
+        };
+        let sub = if active { "Đang dùng" } else { t.corners.name() };
+        let apply = row([swatches, words(&t.name, sub)])
+            .gap(10.0)
+            .grow()
+            .h(Len::Px(42.0))
+            .pad(6.0, 0.0, 6.0, 0.0)
+            .radius(10.0)
+            .bg(if active { accent.alpha(0.16) } else { WHITE.alpha(0.0) })
+            .hover(HOVER)
+            .button(format!("Dùng chủ đề {}", t.name), act(Do::PickTheme(full_id)));
+        rows.push(
+            line(vec![
+                apply,
+                button("Đổi tên", act(Do::Edit(Some(Slot::ThemeRename(t.id.clone()))))),
+                button("Nhân bản", act(Do::DuplicateTheme(t.id.clone()))),
+                del_btn,
+            ])
+            .gap(6.0)
+            .h(Len::Px(54.0)),
+        );
+    }
+    group("Chủ đề của tôi", rows)
+}
+
+/// Nhóm "Chia sẻ": chép mã `pilune-1:…` hoặc dán mã của người khác.
+fn share_group(cx: &Cx, s: &Settings) -> N {
+    let mut rows = vec![setting(
+        "Chia sẻ chủ đề",
+        "Mã ngắn pilune-1:… chỉ chứa màu và số",
+        row([
+            button("Chép mã", act(Do::CopyThemeCode)),
+            button("Dán mã", act(Do::PasteThemeCode)),
+            button("Nhập mã", act(Do::Edit(Some(Slot::ThemePasteCode)))),
+        ])
+        .gap(6.0),
+    )];
+    if s.editing == Some(Slot::ThemePasteCode) {
+        rows.push(typing_with(cx, s, "Dán mã pilune-1:… rồi bấm Áp dụng", false, "Áp dụng"));
+    }
+    if let Some((msg, is_err)) = &s.share_note {
+        let style = TextStyle { lines: 3, line: 1.35, ..TextStyle::new(12.5, 600) };
+        rows.push(
+            line(vec![
+                Node::new(Kind::Text(msg.clone(), style)).color(if *is_err { WARN } else { MUTED }).grow(),
+            ])
+            .h(Len::Px(36.0)),
+        );
+    }
+    group("Chia sẻ", rows)
+}
+
+/// Trang "Kho chủ đề" ảo hoá: chỉ dựng các hàng đang thấy trong khung nhìn, cuộn mượt qua 1.300+ bộ.
+fn theme_catalog_page(cx: &Cx, s: &Settings, avail_h: f32) -> N {
+    const CARD_H: f32 = CATALOG_CARD_H;
+    const ROW_GAP: f32 = 8.0;
+    const SCROLLBAR_W: f32 = 10.0;
+    const GRID_GAP: f32 = 8.0;
+
+    let accent = cx.theme().accent;
+    let total = s.catalog.as_ref().map_or(0, Vec::len);
+    let shown = s.catalog_hits.len();
+    let cur = cx.app.config.giao_dien.chu_de.as_str();
+
+    let search_input = Node::new(Kind::Input {
+        hint: "Tìm theo tên chủ đề hoặc tác giả…".into(),
+        style: TextStyle::new(14.0, 500),
+        make: |t| act(Do::CatalogQuery(t)),
+        live: Some(Live {
+            value: s.catalog_query.clone(),
+            turn: s.turn,
+            typed: |t| act(Do::CatalogQuery(t)),
+            nav: |_| None,
+        }),
+        secret: false,
+    })
+    .grow()
+    .key(Key::of("catalog-search"), Motion::Slide);
+    let mut search_kids = vec![icon("f-search", 15.0).color(MUTED), search_input];
+    if !s.catalog_query.is_empty() {
+        search_kids.push(
+            row([icon("f-dismiss", 12.0).color(MUTED)])
+                .size(28.0, 28.0)
+                .center()
+                .radius(8.0)
+                .hover(HOVER)
+                .button("Xoá tìm kiếm", act(Do::CatalogQuery(String::new()))),
+        );
+    }
+    let search_box = row(search_kids)
+        .gap(8.0)
+        .h(Len::Px(36.0))
+        .pad(11.0, 0.0, 5.0, 0.0)
+        .bg(BLACK.alpha(0.35))
+        .radius(10.0)
+        .grow();
+    let count_lbl = text(format!("{}/{}", fmt_count(shown), fmt_count(total)), 12.5, 600).color(MUTED);
+    let top_row = row([search_box, count_lbl]).gap(10.0).h(Len::Px(38.0)).w(Len::Px(W));
+
+    // Hàng lọc nhanh chia 2 hàng gọn gàng để không tràn bề rộng W.
+    let filter_chip = |label: &str, q: &str| {
+        let on = s.catalog_query.eq_ignore_ascii_case(q) || (q.is_empty() && s.catalog_query.trim().is_empty());
+        row([text(label, 12.0, 600).color(if on { WHITE } else { MUTED })])
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .center()
+            .radius(14.0)
+            .bg(if on { accent.alpha(0.28) } else { WHITE.alpha(0.08) })
+            .hover(HOVER)
+            .button(format!("Lọc {label}"), act(Do::CatalogQuery(q.into())))
+    };
+    let mut r1 = vec![filter_chip("Tất cả", "")];
+    r1.extend(CATALOG_FILTERS[..6].iter().map(|&f| filter_chip(f, f)));
+    let r2: Vec<N> = CATALOG_FILTERS[6..].iter().map(|&f| filter_chip(f, f)).collect();
+    let filters = col([row(r1).gap(5.0), row(r2).gap(5.0)]).gap(5.0).w(Len::Px(W));
+
+    let grid_h = (avail_h - 38.0 - 66.0 - 24.0).max(200.0);
+    let vis_rows = ((grid_h + ROW_GAP) / (CARD_H + ROW_GAP)).floor().max(2.0) as usize;
+    let total_rows = shown.div_ceil(3);
+    let start_row = s.catalog_scroll.min(total_rows.saturating_sub(vis_rows));
+    let end_row = (start_row + vis_rows).min(total_rows);
+    let grid_w = W - SCROLLBAR_W - 8.0;
+    let card_w = ((grid_w - 2.0 * GRID_GAP) / 3.0).floor();
+
+    let grid_body = if let Some(list) = &s.catalog {
+        if shown == 0 {
+            row([text("Không tìm thấy chủ đề nào khớp.", 13.5, 500).color(MUTED)])
+                .size(grid_w, grid_h)
+                .center()
+        } else {
+            let mut rows_ui = Vec::with_capacity(end_row - start_row);
+            for r in start_row..end_row {
+                let mut cells = Vec::with_capacity(3);
+                for c in 0..3 {
+                    let pos = r * 3 + c;
+                    if let Some(&idx) = s.catalog_hits.get(pos)
+                        && let Some(e) = list.get(idx)
+                    {
+                        let full_id = format!("{CATALOG_PREFIX}{}", e.id);
+                        cells.push(theme_card(
+                            cx,
+                            full_id.clone(),
+                            &e.name,
+                            Some(&e.author),
+                            e.top,
+                            e.deep,
+                            e.accent,
+                            false,
+                            cur == full_id,
+                            card_w,
+                        ));
+                    }
+                }
+                rows_ui.push(row(cells).gap(GRID_GAP).align(Align::Start));
+            }
+            col(rows_ui).gap(ROW_GAP).size(grid_w, grid_h)
+        }
+    } else {
+        row([text("Đang tải kho chủ đề…", 13.5, 500).color(MUTED)]).size(grid_w, grid_h).center()
+    };
+
+    // Thanh cuộn ảo bên phải: kéo hoặc bấm để nhảy nhanh qua 400+ hàng.
+    let thumb_h = if total_rows <= vis_rows {
+        grid_h
+    } else {
+        ((vis_rows as f32 / total_rows as f32) * grid_h).clamp(28.0, grid_h)
+    };
+    let max_scroll = total_rows.saturating_sub(vis_rows);
+    let thumb_y = if max_scroll == 0 {
+        0.0
+    } else {
+        (start_row as f32 / max_scroll as f32) * (grid_h - thumb_h)
+    };
+    let scrollbar = stack([
+        blank(Len::Px(6.0), grid_h).bg(WHITE.alpha(0.08)).radius(3.0),
+        col([blank(Len::Px(6.0), thumb_h).bg(WHITE.alpha(0.32)).radius(3.0)]).pad(0.0, thumb_y, 0.0, 0.0),
+    ])
+    .size(SCROLLBAR_W, grid_h)
+    .align(Align::Center);
+    let body_row = row([grid_body, scrollbar])
+        .gap(8.0)
+        .size(W, grid_h)
+        .wheel(|delta| act(Do::CatalogScroll(delta * 2)));
+
+    col([top_row, filters, body_row])
+        .gap(10.0)
+        .pad(PAD, 4.0, PAD, 14.0)
+        .size(SIZE.0 - SIDE_W, avail_h)
+}
+
+fn look(cx: &Cx, s: &Settings) -> Vec<N> {
     let c = &cx.app.config;
     let g = &c.giao_dien;
     let edge = |name, e: Edge, key| (name, c.thanh.vi_tri == e, choose("thanh", "vi_tri", key));
@@ -1102,27 +1743,14 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
         .hover(WHITE.alpha(0.06))
         .radius(12.0)
         .button("Xem thử chuyển động", act(Do::PreviewMotion));
-    let now = c.mau.nhan.to_lowercase();
-    let dot = |name: &str, fill: Fill, on: bool, value: &str| {
-        let inside = Node::new(Kind::Space).size(22.0, 22.0).fill(fill).radius(11.0);
-        let ring = row([inside]).size(30.0, 30.0).center().radius(15.0);
-        let ring = if on { ring.bg(WHITE.alpha(0.55)) } else { ring.hover(CHIP) };
-        ring.button(name, choose("mau", "nhan", value))
-    };
-    let own = [cx.theme().accent, cx.theme().accent_light];
-    let mut dots = vec![dot("Theo hình nền", Fill::Down(vec![(0.0, own[1]), (22.0, own[0])]), now.is_empty(), "")];
-    dots.extend(COLORS.map(|(name, hex)| {
-        let c = pilune_core::color::hex(hex).unwrap_or(WHITE);
-        dot(name, Fill::Color(c), now == hex, hex)
-    }));
-    let name = if now.is_empty() {
-        "Theo hình nền".to_string()
-    } else {
-        COLORS.iter().find(|x| x.1 == now).map_or(now.clone(), |x| x.0.to_string())
-    };
     vec![
+        theme_presets_group(cx),
+        material_group(cx, s),
+        tweak_group(cx, s),
+        my_themes_group(cx, s),
+        share_group(cx, s),
         group(
-            "",
+            "Thanh và pill",
             vec![
                 shapes(cx),
                 setting(
@@ -1216,20 +1844,6 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
                 ),
             ],
         ),
-        group("Màu", {
-            let mut rows = vec![toggle(
-                cx,
-                "Kính mờ",
-                "Làm mờ nền phía sau các khung trên thanh, pill, bảng, thẻ và Start",
-                g.kinh,
-                "giao_dien",
-                "kinh",
-            )];
-            rows.extend(cx.app.glass_block.filter(|_| g.kinh).map(glass_help));
-            rows.push(setting("Màu nhấn", &name, row(dots).gap(4.0)));
-            rows.push(editable(cx, s, "Mã màu riêng", &c.mau.nhan, "Ví dụ #ff8800", Slot::Text("mau".into(), "nhan".into())));
-            rows
-        }),
         group(
             "Hình nền",
             vec![editable(
@@ -1964,6 +2578,15 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
                 key_row(cx, &["Win", "A"], "Control Center", "Thay bảng cài đặt nhanh của Windows", k.win_a, "phim", "win_a"),
                 key_row(cx, &["Win", "B"], "Khay hệ thống", "Đi giữa các biểu tượng bằng mũi tên", k.win_b, "phim", "win_b"),
                 key_row(cx, &["Win", "X"], "Menu nhanh", "Công cụ hệ thống và nút nguồn", k.win_x, "phim", "win_x"),
+                key_row(
+                    cx,
+                    &["Ctrl", "Shift", "Esc"],
+                    "Trình quản lý tác vụ",
+                    "Tắt thì mở Task Manager của Windows",
+                    k.ctrl_shift_esc,
+                    "phim",
+                    "ctrl_shift_esc",
+                ),
                 key_row(cx, &["Alt", "Tab"], "Chuyển cửa sổ", "Có hình cửa sổ, gõ tên để lọc", c.alt_tab, "start", "alt_tab"),
                 line(vec![
                     words("App trên thanh", "Thêm Shift thì mở cửa sổ mới"),
@@ -2311,9 +2934,24 @@ fn memory(cx: &Cx, s: &Settings) -> Vec<N> {
     let zones = super::cards::ZONES.map(|(z, name, about)| {
         setting(name, about, onoff(cx, name, c.vung.contains(&(z as u8)), Action::ZoneToggle(z)))
     });
+    let sweep = &cx.app.config.don_may;
+    let days = [("30", 30), ("60", 60), ("90", 90)].map(|(label, n)| {
+        (label, sweep.ngay_du_an == n, put("don_may", "ngay_du_an", Value::Int(n.into())))
+    });
     vec![
         group(
-            "",
+            "Dọn máy",
+            vec![
+                setting("Quét file rác", "Cache, file tạm, thư mục build cũ", button("Mở Dọn máy", pilune_core::sweep::open())),
+                setting("Dự án coi là lâu không đụng", "Số ngày không có thay đổi nào trong git", segments(cx, "Ngày", &days)),
+            ],
+        ),
+        group(
+            "Không dọn các thư mục này",
+            plain_list(cx, s, &sweep.bo_qua, "don_may", "bo_qua", "Thêm thư mục", "Đường dẫn đầy đủ"),
+        ),
+        group(
+            "Dọn RAM",
             vec![
                 setting("Tự dọn khi RAM vượt 90%", "Luôn bỏ qua hai vùng dễ làm khựng máy", onoff(cx, "Tự dọn", c.tu_don, Action::AutoClean(!c.tu_don))),
                 toggle(
@@ -2394,6 +3032,26 @@ fn privacy(cx: &Cx) -> Vec<N> {
         note("Pilune không có thống kê sử dụng và không gửi gì về cho người làm ra nó. Dưới đây là mọi nơi đang được hỏi, theo đúng những gì bạn đang bật."),
         blank(Len::Px(1.0), 14.0),
         group("Đang gửi ra mạng", rows.iter().map(|(a, b)| line(vec![words(a, b)]).h(Len::Px(52.0))).collect()),
+        group(
+            "Lịch sử tác vụ",
+            vec![
+                setting(
+                    "Ghi lịch sử tác vụ",
+                    "Chỉ lưu tên app và số liệu CPU, RAM, ổ đĩa, GPU mỗi phút trên máy này (tối đa 30 ngày)",
+                    onoff(
+                        cx,
+                        "Ghi lịch sử tác vụ",
+                        c.tac_vu.lich_su,
+                        put("tac_vu", "lich_su", Value::Bool(!c.tac_vu.lich_su)),
+                    ),
+                ),
+                setting(
+                    "Xoá lịch sử tác vụ",
+                    "Xoá toàn bộ dữ liệu lịch sử đã ghi trên máy này",
+                    button("Xoá lịch sử", Action::TaskMgr(pilune_core::taskmgr::Do::ClearHistory)),
+                ),
+            ],
+        ),
         note(pilune_core::widget::mail::READ_ONLY_NOTE),
         note("Thông báo, mã đăng nhập, kho tạm, tiêu đề thư và những gì gõ vào Đồ nghề chỉ nằm trong RAM. Khoá API, địa chỉ lịch và mật khẩu ứng dụng thư nằm trong Credential Manager của Windows."),
     ]

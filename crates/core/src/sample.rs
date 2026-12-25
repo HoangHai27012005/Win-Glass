@@ -102,6 +102,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
             layouts: vec![],
             widgets: Default::default(),
             notices_read: 0,
+            taskmgr_pos: None,
         },
     );
     app.now = 0;
@@ -117,6 +118,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         backdrop: Some(pic("backdrop")),
         strip: crate::color::strip(&pic("backdrop").0),
         thumb: None,
+        surface: crate::color::Surface::WALLPAPER_DEFAULT,
     }];
     app.fullscreen = vec![false];
     app.reduced_motion = false;

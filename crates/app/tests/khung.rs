@@ -299,6 +299,20 @@ fn a_bar_at_the_bottom_mirrors_the_one_on_top() {
     }
 }
 
+/// Alt+Tab là thói quen của mắt: thanh ở đâu thì nó vẫn ở một chỗ, giữa mép trên màn hình.
+#[test]
+fn alt_tab_stays_on_top_wherever_the_bar_is() {
+    let ink = Ink::new().unwrap();
+    let mut app = sample::switch(&|name| sample_pic(&ink, name));
+    let mut at = |edge| {
+        app.config.thanh.vi_tri = edge;
+        frames::switch(&Cx::new(&app, 0, &ink), W).rect
+    };
+    let (top, bottom) = (at(Edge::Tren), at(Edge::Duoi));
+    assert_eq!(top.y, 10.0);
+    assert_eq!(top, bottom);
+}
+
 /// Notch ở dưới là hình lật lại: dính đáy màn hình, bo hai góc trên, vai cong ở hai bên chân.
 #[test]
 fn the_notch_grows_out_of_the_edge_the_bar_is_on() {

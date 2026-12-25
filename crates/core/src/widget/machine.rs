@@ -219,6 +219,16 @@ pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
         "mang" => Some(traffic_face(app)),
         "ping" => Some(ping_face(app)),
+        "don_may" => {
+            let chip = app.widgets.machine.drives.iter().find(|d| d.system).map_or_else(
+                || Bit::Text("…".into(), Tone::Muted),
+                |d| Bit::Text(
+                    format!("{} còn {}", d.letter.trim_end_matches(':'), fmt::bytes(d.free)),
+                    if d.free < d.total / 10 { Tone::Warn } else { Tone::Plain },
+                ),
+            );
+            Some(Face { chip: vec![chip], card: vec![] })
+        }
         "o_dia" => Some(disks_face(app)),
         "thung_rac" => Some(bin_face(app)),
         "pin" => Some(battery_face(app)),
@@ -683,6 +693,7 @@ fn disks_face(app: &App) -> Face {
         ]));
     }
 
+    card.push(Block::Buttons(vec![Button::new("Dọn máy",crate::sweep::open())]));
     Face { chip, card }
 }
 

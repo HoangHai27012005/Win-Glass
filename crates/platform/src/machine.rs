@@ -135,7 +135,7 @@ impl Engines {
             Some(this)
         }
     }
-    fn sample(&mut self, now: u64) -> Option<u8> {
+    pub(crate) fn sample(&mut self, now: u64) -> Option<u8> {
         let mut bytes = 0;
         loop {
             // SAFETY: Bộ đệm u64 căn hàng đủ cho mọi header của PerfLib.
@@ -214,7 +214,7 @@ impl Engines {
     }
 }
 
-struct Adapter {
+pub(crate) struct Adapter {
     handle: u32,
     luid: LUID,
     name: String,
@@ -233,7 +233,7 @@ impl Drop for Adapter {
     }
 }
 impl Adapter {
-    fn enumerate() -> Vec<Self> {
+    pub(crate) fn enumerate() -> Vec<Self> {
         let mut list = D3DKMT_ENUMADAPTERS2::default();
         // SAFETY: Hỏi số lượng trước, giữ nguyên vùng nhớ khi Windows điền danh sách.
         unsafe {
@@ -315,7 +315,7 @@ impl Adapter {
         unsafe { D3DKMTQueryAdapterInfo(&mut q).ok().ok()? }
         Some(data)
     }
-    fn sample(&mut self, now: u64) -> Option<u8> {
+    pub(crate) fn sample(&mut self, now: u64) -> Option<u8> {
         self.busy = None;
         for i in 0..self.nodes.len() {
             let Some(result) = self.stats(D3DKMT_QUERYSTATISTICS_NODE, i as u32) else {
@@ -334,7 +334,7 @@ impl Adapter {
         }
         self.busy
     }
-    fn detail(&self, screens: &[crate::screens::Screen]) -> Gpu {
+    pub(crate) fn detail(&self, screens: &[crate::screens::Screen]) -> Gpu {
         let monitors = screens
             .iter()
             .enumerate()

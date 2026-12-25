@@ -287,12 +287,12 @@ fn render_size_weight_and_look_tab_snapshots() {
         let mut page = None;
         walk(&f.content, &layout(&ink, &f.content, f.rect.w, f.rect.h), &mut |n, _| {
             if n.key.is_some_and(|k| k == Key::at("settings-page", "Look")) {
-                page = Some(n.clone().h(Len::Px(1300.0)));
+                page = Some(n.clone().h(Len::Px(2600.0)));
             }
         });
         let page = page.expect("trang Giao diện");
-        let page = frames::loupe(RectF { x: 0.0, y: 0.0, w: 660.0, h: 1300.0 }, page);
-        compose_frames(&ink, &[page], 660.0, 1300.0, 1.0, BLACK)
+        let page = frames::loupe(RectF { x: 0.0, y: 0.0, w: 660.0, h: 2600.0 }, page);
+        compose_frames(&ink, &[page], 660.0, 2600.0, 1.0, BLACK)
     };
     let bmp_rest = whole(&f_rest);
     save_if_ra("trang-giao-dien", &bmp_rest);

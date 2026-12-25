@@ -123,30 +123,33 @@ const _: () = {
     );
 };
 
-struct RawSampleRow {
-    pid: u32,
-    ppid: u32,
-    start: u64,
-    started_unix: Unix,
-    exe: String,
-    cpu_ticks: u64,
-    ram: u64,
-    threads: u32,
+pub(crate) struct RawSampleRow {
+    pub(crate) pid: u32,
+    pub(crate) ppid: u32,
+    pub(crate) start: u64,
+    pub(crate) started_unix: Unix,
+    pub(crate) exe: String,
+    pub(crate) cpu_ticks: u64,
+    pub(crate) ram: u64,
+    pub(crate) threads: u32,
+    pub(crate) handles: u32,
+    pub(crate) disk_read: u64,
+    pub(crate) disk_write: u64,
 }
 
-fn filetime_to_unix(ft: u64) -> Unix {
+pub(crate) fn filetime_to_unix(ft: u64) -> Unix {
     let secs = ft / 10_000_000;
     secs.saturating_sub(FILETIME_UNIX_EPOCH_SECS) as Unix
 }
 
-fn logical_cpus() -> u64 {
+pub(crate) fn logical_cpus() -> u64 {
     let mut info = SYSTEM_INFO::default();
     // SAFETY: `info` là struct hợp lệ trên stack.
     unsafe { GetSystemInfo(&mut info) };
     u64::from(info.dwNumberOfProcessors.max(1))
 }
 
-fn windows_dir() -> String {
+pub(crate) fn windows_dir() -> String {
     let mut buf = [0u16; 512];
     // SAFETY: Đọc thư mục Windows trực tiếp từ hệ điều hành vào bộ đệm cục bộ.
     let n = unsafe { GetWindowsDirectoryW(Some(&mut buf)) } as usize;
@@ -157,7 +160,7 @@ fn windows_dir() -> String {
     }
 }
 
-fn is_in_windows_dir(path: &str, win_dir: &str) -> bool {
+pub(crate) fn is_in_windows_dir(path: &str, win_dir: &str) -> bool {
     let norm = |s: &str| {
         s.strip_prefix(r"\\?\")
             .unwrap_or(s)
@@ -173,7 +176,7 @@ fn is_in_windows_dir(path: &str, win_dir: &str) -> bool {
     p == win || p.strip_prefix(&win).is_some_and(|rest| rest.starts_with('\\'))
 }
 
-fn query_system_processes(buf: &mut Vec<u64>) -> Result<Vec<RawSampleRow>, String> {
+pub(crate) fn query_system_processes(buf: &mut Vec<u64>) -> Result<Vec<RawSampleRow>, String> {
     if buf.len() < 65_536 {
         buf.resize(65_536, 0);
     }
@@ -256,6 +259,9 @@ fn query_system_processes(buf: &mut Vec<u64>) -> Result<Vec<RawSampleRow>, Strin
                 cpu_ticks,
                 ram,
                 threads: entry.number_of_threads,
+                handles: entry.handle_count,
+                disk_read: entry.io_counters[3].max(0) as u64,
+                disk_write: entry.io_counters[4].max(0) as u64,
             });
 
             if entry.next_entry_offset == 0 {
@@ -274,7 +280,7 @@ fn query_system_processes(buf: &mut Vec<u64>) -> Result<Vec<RawSampleRow>, Strin
 
 // ---- GPU theo tiến trình bằng PerfLib (không nạp PDH, trả sạch tài nguyên khi đóng tab) ----
 
-struct GpuByPid {
+pub(crate) struct GpuByPid {
     query: usize,
     buf: Vec<u64>,
     prev: HashMap<u32, u64>,
@@ -292,7 +298,7 @@ impl Drop for GpuByPid {
 }
 
 impl GpuByPid {
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         #[repr(C)]
         struct Request {
             counter: PERF_COUNTER_IDENTIFIER,
@@ -330,7 +336,11 @@ impl GpuByPid {
         }
     }
 
-    fn sample(&mut self, now: Instant) -> HashMap<u32, f32> {
+    pub(crate) fn sample(&mut self, now: Instant) -> HashMap<u32, f32> {
+        self.sample_with_total(now).0
+    }
+
+    pub(crate) fn sample_with_total(&mut self, now: Instant) -> (HashMap<u32, f32>, Option<u8>) {
         let mut bytes = 0u32;
         loop {
             // SAFETY: Bộ đệm `u64` căn hàng 8 byte đủ cho các header của PerfLib.
@@ -347,13 +357,13 @@ impl GpuByPid {
                 || code == ERROR_INSUFFICIENT_BUFFER.0
             {
                 if bytes as usize <= self.buf.len() * 8 {
-                    return HashMap::new();
+                    return (HashMap::new(), None);
                 }
                 self.buf.resize((bytes as usize).div_ceil(8), 0);
                 continue;
             }
             if code != 0 {
-                return HashMap::new();
+                return (HashMap::new(), None);
             }
             break;
         }
@@ -364,29 +374,30 @@ impl GpuByPid {
             .unwrap_or(0);
 
         let Some(payload) = self.buf.get(..bytes as usize / 8) else {
-            return HashMap::new();
+            return (HashMap::new(), None);
         };
         let Some(mut words) = payload.get(size_of::<PERF_DATA_HEADER>() / 8..) else {
-            return HashMap::new();
+            return (HashMap::new(), None);
         };
         if words.first().copied() != Some((PERF_MULTIPLE_INSTANCES.0 as u64) << 32) {
-            return HashMap::new();
+            return (HashMap::new(), None);
         }
         let Some(&count_word) = words.get(2) else {
-            return HashMap::new();
+            return (HashMap::new(), None);
         };
         let count = count_word >> 32;
         if count > words.len() as u64 / 3 {
-            return HashMap::new();
+            return (HashMap::new(), None);
         }
         let Some(rest) = words.get(3..) else {
-            return HashMap::new();
+            return (HashMap::new(), None);
         };
         words = rest;
 
         self.next.clear();
         self.next.reserve(count as usize);
         let mut by_pid_engine: HashMap<(u32, &[u16]), u64> = HashMap::new();
+        let mut by_engine: HashMap<&[u16], u64> = HashMap::new();
 
         for _ in 0..count {
             let Some(&header) = words.first() else {
@@ -419,7 +430,10 @@ impl GpuByPid {
                     && let Some(sep) = after_pid.iter().position(|&c| c == 95)
                     && let Some(pid) = parse_u16_digits(&after_pid[..sep])
                 {
-                    *by_pid_engine.entry((pid, &after_pid[sep + 1..])).or_default() += value - old;
+                    let eng = &after_pid[sep + 1..];
+                    let delta = value - old;
+                    *by_pid_engine.entry((pid, eng)).or_default() += delta;
+                    *by_engine.entry(eng).or_default() += delta;
                 }
             }
             self.next.insert(id, value);
@@ -432,6 +446,7 @@ impl GpuByPid {
         std::mem::swap(&mut self.prev, &mut self.next);
 
         let mut out: HashMap<u32, f32> = HashMap::new();
+        let mut total_gpu: Option<u8> = None;
         if elapsed_100ns > 0 {
             for ((pid, _), delta) in by_pid_engine {
                 let pct = ((100.0 * delta as f64) / elapsed_100ns as f64).clamp(0.0, 100.0) as f32;
@@ -440,8 +455,10 @@ impl GpuByPid {
                     *entry = pct;
                 }
             }
+            let peak = by_engine.into_values().max().unwrap_or(0);
+            total_gpu = Some(((100.0 * peak as f64) / elapsed_100ns as f64).round().clamp(0.0, 100.0) as u8);
         }
-        out
+        (out, total_gpu)
     }
 }
 
@@ -532,12 +549,12 @@ fn visible_window_pids() -> HashSet<u32> {
 
 // ---- Đọc thông tin từng tiến trình (đường dẫn, FileDescription, icon thật, critical, eco) ----
 
-fn open_proc(rights: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS, pid: u32) -> Option<OwnedHandle> {
+pub(crate) fn open_proc(rights: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS, pid: u32) -> Option<OwnedHandle> {
     // SAFETY: Handle tiến trình thuộc quyền sở hữu duy nhất của `OwnedHandle`.
     unsafe { OpenProcess(rights, false, pid).ok().map(|h| OwnedHandle::from_raw_handle(h.0)) }
 }
 
-fn handle_start_time(h: HANDLE) -> Option<u64> {
+pub(crate) fn handle_start_time(h: HANDLE) -> Option<u64> {
     let (mut c, mut e, mut k, mut u) =
         (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
     // SAFETY: `h` còn sống và bốn `FILETIME` hợp lệ trên stack.
@@ -545,13 +562,13 @@ fn handle_start_time(h: HANDLE) -> Option<u64> {
     Some((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
 }
 
-fn handle_is_critical(h: HANDLE) -> bool {
+pub(crate) fn handle_is_critical(h: HANDLE) -> bool {
     let mut crit = BOOL(0);
     // SAFETY: `h` còn sống và `crit` hợp lệ trên stack.
     unsafe { IsProcessCritical(h, &mut crit).is_ok() && crit.as_bool() }
 }
 
-fn handle_is_eco(h: HANDLE) -> bool {
+pub(crate) fn handle_is_eco(h: HANDLE) -> bool {
     // `NtQueryInformationProcess(ProcessPowerThrottlingState = 77)` hỗ trợ đọc trạng thái EcoQoS trực tiếp trong 1 lời gọi.
     const PROCESS_POWER_THROTTLING_STATE_CLASS: i32 = 77;
     let mut nt_state = PROCESS_POWER_THROTTLING_STATE {
@@ -586,7 +603,7 @@ fn handle_is_eco(h: HANDLE) -> bool {
     }
 }
 
-fn handle_exe_path(h: HANDLE) -> Option<String> {
+pub(crate) fn handle_exe_path(h: HANDLE) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: `buf` đủ `len` phần tử UTF-16 cho `QueryFullProcessImageNameW`.
@@ -597,7 +614,7 @@ fn handle_exe_path(h: HANDLE) -> Option<String> {
     (len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
 
-fn handle_aumid(h: HANDLE) -> Option<String> {
+pub(crate) fn handle_aumid(h: HANDLE) -> Option<String> {
     let mut len = 0u32;
     // SAFETY: Hỏi độ dài AUMID trước rồi cấp phát đúng cỡ.
     unsafe {
@@ -620,7 +637,7 @@ fn handle_aumid(h: HANDLE) -> Option<String> {
 }
 
 /// Đọc đường dẫn ảnh của tiến trình không mở được bằng `OpenProcess` (như dịch vụ Windows).
-fn nt_image_path(pid: u32) -> Option<String> {
+pub(crate) fn nt_image_path(pid: u32) -> Option<String> {
     #[repr(C)]
     struct ProcImgId {
         pid: *mut c_void,
@@ -668,7 +685,7 @@ fn nt_image_path(pid: u32) -> Option<String> {
 }
 
 /// Đọc đúng trường `FileDescription` của file exe; trống thì trả `None` để rơi về tên file.
-fn read_file_description(path: &str) -> Option<String> {
+pub(crate) fn read_file_description(path: &str) -> Option<String> {
     if path.is_empty() {
         return None;
     }
@@ -803,7 +820,7 @@ impl EcoStore {
         Ok(())
     }
 
-    fn prune(&self, alive: &HashSet<(u32, u64)>) {
+    pub(crate) fn prune(&self, alive: &HashSet<(u32, u64)>) {
         self.saved.lock().unwrap().retain(|k, _| alive.contains(k));
     }
 }

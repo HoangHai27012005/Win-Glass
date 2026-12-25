@@ -197,16 +197,28 @@ pub(crate) fn frame(
         h: 1.,
         ..r
     };
+    let rad = crate::frames::scale_frame_radius(r, [16.; 4], theme.surface.corners.factor());
+    let content = if theme.surface.thin_border {
+        let border = shape(
+            Shape::Edge { width: 1.0, value: 1.0, color: WHITE.alpha(0.14) },
+            Len::Px(r.w),
+            Len::Px(r.h),
+        )
+        .radius(rad[0]);
+        stack([body, border]).size(r.w, r.h)
+    } else {
+        body
+    };
     Frame {
         id: Key::of("terminal"),
         rect: r,
-        radius: [16.; 4],
+        radius: rad,
         fill: Fill::Color(theme.deep),
         shadow: Shadow::Large,
         opacity: 1.,
         from: Some(from),
         into: Some(from),
-        content: body,
+        content,
         enter: None,
         leave: None,
     }

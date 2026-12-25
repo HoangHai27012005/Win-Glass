@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::data::Zone;
+use crate::look::{Corners, Material, WALLPAPER_ID};
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -32,6 +33,7 @@ pub struct Config {
     pub chup: SnapConfig,
     pub tro_chuyen: ChatConfig,
     pub khay: TrayConfig,
+    pub don_may: crate::sweep::Config,
     pub don_ram: CleanConfig,
     pub github: Switch,
     pub cong_dev: PortsConfig,
@@ -41,6 +43,7 @@ pub struct Config {
     pub thoi_gian_may: Switch,
     pub hinh_nen: WallsConfig,
     pub tai_xuong: DownloadsConfig,
+    pub tac_vu: TaskMgrConfig,
     /// Ô người dùng điền cho từng plugin, theo tên thư mục của nó. Khoá bí mật không nằm ở đây.
     pub plugin: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -84,15 +87,52 @@ pub enum FullscreenBar {
     ChamMep,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LookConfig {
     pub co: UiSize,
     pub chu: FontWeight,
     pub chuyen_dong: MotionFeel,
     pub toc_do: MotionSpeed,
-    /// Kính mờ nền phía sau các khung trên thanh, pill, bảng, thẻ, menu và Start.
+    /// Giữ tương thích với file cấu hình cũ (`kinh = true` tương đương `chat_lieu = "kinh_mo"`).
     pub kinh: bool,
+    /// Chủ đề đang dùng: `"hinh_nen"`, `"den_tuyen"`, tên bộ có sẵn, `"kho:<id>"` hoặc `"rieng:<id>"`.
+    pub chu_de: String,
+    /// Chất liệu nền độc lập với chủ đề: `"theo_hinh_nen"`, `"hinh_nen_dam"`, `"kinh_mo"`, `"mau_don"` (chừa `"kinh_long"`).
+    pub chat_lieu: Material,
+    /// Chỉnh thêm màu nền trên (`#RRGGBB`), trống là theo chủ đề.
+    pub nen_tren: String,
+    /// Chỉnh thêm màu nền dưới (`#RRGGBB`), trống là theo chủ đề.
+    pub nen_duoi: String,
+    /// Mức bo góc khung: `"vuong_van"`, `"vua"`, `"tron"`.
+    pub bo_goc: Corners,
+    /// Viền mảnh 1 px quanh các khung nổi.
+    pub vien_manh: bool,
+    /// Ba thanh kéo khi dùng Kính mờ (0–100): độ mờ, độ phủ màu, độ đậm màu.
+    pub kinh_mo: u8,
+    pub kinh_phu: u8,
+    pub kinh_dam: u8,
+}
+
+impl Default for LookConfig {
+    fn default() -> Self {
+        Self {
+            co: UiSize::default(),
+            chu: FontWeight::default(),
+            chuyen_dong: MotionFeel::default(),
+            toc_do: MotionSpeed::default(),
+            kinh: false,
+            chu_de: WALLPAPER_ID.into(),
+            chat_lieu: Material::TheoHinhNen,
+            nen_tren: String::new(),
+            nen_duoi: String::new(),
+            bo_goc: Corners::Vua,
+            vien_manh: false,
+            kinh_mo: 60,
+            kinh_phu: 65,
+            kinh_dam: 50,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -765,13 +805,24 @@ pub struct KeysConfig {
     pub win_s: bool,
     /// `Win+X` mở menu nhanh của nút Windows.
     pub win_x: bool,
+    /// `Ctrl+Shift+Esc` mở Trình quản lý tác vụ của Pilune thay cho của Windows.
+    pub ctrl_shift_esc: bool,
     /// Pilune nhận phím âm lượng và hiện mức trên pill thay cho ô của Windows.
     pub am_luong: bool,
 }
 
 impl Default for KeysConfig {
     fn default() -> Self {
-        Self { win_a: true, win_b: true, win_v: true, win_n: true, win_s: true, win_x: true, am_luong: true }
+        Self {
+            win_a: true,
+            win_b: true,
+            win_v: true,
+            win_n: true,
+            win_s: true,
+            win_x: true,
+            ctrl_shift_esc: true,
+            am_luong: true,
+        }
     }
 }
 
@@ -817,6 +868,19 @@ pub struct CleanConfig {
     pub khong_hoi_quyen: bool,
     /// Đặt chế độ tiết kiệm cho Start, Tìm kiếm và Widgets của Windows khi Pilune đang ẩn taskbar.
     pub windows_nam_im: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TaskMgrConfig {
+    /// Ghi lịch sử CPU, RAM, ổ đĩa, GPU mỗi phút vào `%LOCALAPPDATA%\Pilune`. Tắt là dừng ghi hẳn.
+    pub lich_su: bool,
+}
+
+impl Default for TaskMgrConfig {
+    fn default() -> Self {
+        Self { lich_su: true }
+    }
 }
 
 impl Default for CleanConfig {
@@ -921,6 +985,21 @@ trai = [\"hinh_nen\", \"du_an\", \"may_tinh\", \"han_muc\"]
 phai = [\"ung_dung\", \"github\"]
 
 [giao_dien]
+# Chủ đề giao diện: \"hinh_nen\" (mặc định), \"den_tuyen\", tên bộ có sẵn, \"kho:<id>\" hoặc \"rieng:<id>\".
+chu_de = \"hinh_nen\"
+# Chất liệu nền: \"theo_hinh_nen\", \"hinh_nen_dam\", \"kinh_mo\" hoặc \"mau_don\".
+chat_lieu = \"theo_hinh_nen\"
+# Chỉnh thêm màu nền trên và dưới (#RRGGBB), để trống là theo chủ đề.
+nen_tren = \"\"
+nen_duoi = \"\"
+# Bo góc khung: \"vuong_van\", \"vua\" hoặc \"tron\".
+bo_goc = \"vua\"
+# Viền mảnh 1 px quanh các khung nổi.
+vien_manh = false
+# Ba mức của Kính mờ (0–100): độ mờ, độ phủ màu và độ đậm màu.
+kinh_mo = 60
+kinh_phu = 65
+kinh_dam = 50
 # Cỡ giao diện: \"nho\" (0,9), \"vua\" (1), \"lon\" (1,12), \"rat_lon\" (1,25).
 co = \"vua\"
 # Độ đậm chữ: \"manh\", \"thuong\", \"dam\".
@@ -929,7 +1008,7 @@ chu = \"thuong\"
 chuyen_dong = \"nay\"
 # Tốc độ chuyển động: \"cham\", \"vua\", \"nhanh\".
 toc_do = \"vua\"
-# Bật kính mờ phía sau thanh, pill, bảng, thẻ, menu và Start.
+# Giữ để đọc file cấu hình cũ (kinh = true tương đương chat_lieu = \"kinh_mo\").
 kinh = false
 
 [may_tinh]
@@ -1046,6 +1125,8 @@ win_n = true
 win_s = true
 # Win+X mở menu nhanh của nút Windows.
 win_x = true
+# Ctrl+Shift+Esc mở Trình quản lý tác vụ của Pilune thay cho của Windows.
+ctrl_shift_esc = true
 # Phím âm lượng do Pilune nhận và hiện mức trên pill thay cho ô của Windows.
 am_luong = true
 
@@ -1074,6 +1155,12 @@ thu_muc = \"\"
 # ghim = []
 # Thứ tự các icon ẩn trong khay.
 thu_tu = []
+
+[don_may]
+# Số ngày dự án không hoạt động, thư mục loại trừ và các lựa chọn khác mặc định.
+ngay_du_an = 30
+bo_qua = []
+chon = []
 
 [don_ram]
 # Các vùng dọn RAM (1 tới 8). Vùng 4 và 5 tắt mặc định vì có thể làm máy khựng.
@@ -1122,6 +1209,10 @@ thu_muc = \"\"
 thu_muc = \"\"
 # Bật để giao cả liên kết thường cho hyperdownload khi chương trình đang chạy.
 qua_hyperdownload = false
+
+[tac_vu]
+# Ghi lịch sử CPU, RAM, ổ đĩa, GPU mỗi phút trong tối đa 30 ngày. Chỉ lưu tên app và số liệu trên máy này.
+lich_su = true
 ";
 
 /// Đọc cấu hình từ chuỗi TOML. Mọi lỗi đều kèm số dòng để báo trên pill.
@@ -1147,6 +1238,13 @@ pub fn parse(text: &str) -> Result<Config, String> {
         return Err("Kiểm tra vỏ, phím Win, phông, cỡ chữ (8–40), chiều cao (0.15–0.9) và cách mở terminal.".into());
     }
     cfg.pill.giay_tin = cfg.pill.giay_tin.clamp(3, 15);
+    cfg.giao_dien.kinh_mo = cfg.giao_dien.kinh_mo.min(100);
+    cfg.giao_dien.kinh_phu = cfg.giao_dien.kinh_phu.min(100);
+    cfg.giao_dien.kinh_dam = cfg.giao_dien.kinh_dam.min(100);
+    // File cấu hình cũ chỉ có `kinh = true` thì tự hiểu thành chất liệu Kính mờ.
+    if cfg.giao_dien.kinh && cfg.giao_dien.chat_lieu == Material::TheoHinhNen {
+        cfg.giao_dien.chat_lieu = Material::KinhMo;
+    }
     cfg.ung_dung.sanitize_groups();
     Ok(cfg)
 }
@@ -1638,7 +1736,15 @@ mod tests {
         assert_eq!(custom.giao_dien.toc_do, MotionSpeed::Nhanh);
         assert!(!def.giao_dien.kinh);
         assert!(custom.giao_dien.kinh);
+        assert_eq!(custom.giao_dien.chat_lieu, Material::KinhMo);
         assert!(DEFAULT.contains("kinh = false"));
+        assert!(DEFAULT.contains("chu_de = \"hinh_nen\""));
+
+        // Chất liệu Kính lỏng (chừa cho việc 27) đọc được mà không lỗi.
+        let liquid = parse("[giao_dien]\nchat_lieu = \"kinh_long\"\nbo_goc = \"vuong_van\"\nvien_manh = true\n").unwrap();
+        assert_eq!(liquid.giao_dien.chat_lieu, Material::KinhLong);
+        assert_eq!(liquid.giao_dien.bo_goc, Corners::VuongVan);
+        assert!(liquid.giao_dien.vien_manh);
     }
 
     #[test]

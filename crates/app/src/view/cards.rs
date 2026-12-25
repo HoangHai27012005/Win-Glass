@@ -56,7 +56,7 @@ fn sheet(cx: &Cx, w: f32, pad: [f32; 4], kids: Vec<Node<Action>>) -> Node<Action
     col([body])
         .w(Len::Px(w))
         .pad(pad[0], pad[1], pad[2], pad[3])
-        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, cx.theme().surface.bottom)]))
         .radius(22.0)
 }
 
@@ -1107,7 +1107,7 @@ const GROUP_APP_SORT_GROUP: u64 = 3;
 const GROUP_APP_AWAY_PX: f32 = 20.0;
 
 /// Các ô hình xem trước của mọi cửa sổ thuộc một app, xếp ngang.
-fn preview_cells(app: &AppEntry) -> Vec<Node<Action>> {
+fn preview_cells(cx: &Cx, app: &AppEntry) -> Vec<Node<Action>> {
     app.windows
         .iter()
         .map(|w| {
@@ -1129,7 +1129,7 @@ fn preview_cells(app: &AppEntry) -> Vec<Node<Action>> {
             .h(Len::Px(28.0))
             .gap(8.0)
             .pad(3.0, 0.0, 0.0, 0.0);
-            col([head, super::switch::shot(app, w, SHOT_W, SHOT_H, 1.0)])
+            col([head, super::switch::shot(cx, app, w, SHOT_W, SHOT_H, 1.0)])
                 .gap(5.0)
                 .w(Len::Px(SHOT_W + 2.0 * SHOT_PAD))
                 .pad(SHOT_PAD, 5.0, SHOT_PAD, SHOT_PAD)
@@ -1137,15 +1137,16 @@ fn preview_cells(app: &AppEntry) -> Vec<Node<Action>> {
                 .hover(HOVER)
                 .key(Key::at("window", w.id), Motion::Slide)
                 .button(name, Action::WindowClick(w.id))
+                .on(Gesture::Middle, Action::WindowClose(w.id))
         })
         .collect()
 }
 
 /// Hình xem trước của mọi cửa sổ thuộc một app, xếp ngang.
 fn previews(cx: &Cx, app: &AppEntry) -> Node<Action> {
-    row(preview_cells(app))
+    row(preview_cells(cx, app))
         .pad(6.0, 5.0, 6.0, 6.0)
-        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, cx.theme().surface.bottom)]))
         .radius(22.0)
 }
 
@@ -1226,13 +1227,13 @@ fn group_card(cx: &Cx, idx: usize) -> Node<Action> {
     let Some(app) = preview_app else {
         return strip
             .pad(7.0, 6.0, 7.0, 6.0)
-            .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+            .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, cx.theme().surface.bottom)]))
             .radius(18.0);
     };
 
     let screen = cx.app.monitors.get(cx.monitor).map_or(1920.0, |m| m.rect.w as f32 / m.scale);
     let preview_body = if app.windows.len() as f32 * (SHOT_W + 2.0 * SHOT_PAD) + 40.0 <= screen {
-        row(preview_cells(app))
+        row(preview_cells(cx, app))
     } else {
         col(window_rows(app)).w(Len::Px(284.0))
     };
@@ -1249,7 +1250,7 @@ fn group_card(cx: &Cx, idx: usize) -> Node<Action> {
     col(parts)
         .align(Align::Center)
         .pad(7.0, 6.0, 7.0, 6.0)
-        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, cx.theme().surface.bottom)]))
         .radius(22.0)
 }
 
@@ -1559,7 +1560,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             let Some(t) = found else {
                 return col([row([text("Không còn biểu tượng", 13.0, 500).color(MUTED)]).pad(10.0, 6.0, 10.0, 6.0)])
                     .pad(6.0, 6.0, 6.0, 6.0)
-                    .bg(Color::rgb(0x26262a))
+                    .bg(cx.theme().surface.menu)
                     .radius(16.0);
             };
             let name = if !t.app.is_empty() {
@@ -1595,7 +1596,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             (kids, None)
         }
     };
-    let box_node = col(kids).pad(6.0, 6.0, 6.0, 6.0).bg(Color::rgb(0x26262a)).radius(16.0);
+    let box_node = col(kids).pad(6.0, 6.0, 6.0, 6.0).bg(cx.theme().surface.menu).radius(16.0);
     match fixed_w {
         Some(w) => box_node.w(Len::Px(w)),
         None => box_node,

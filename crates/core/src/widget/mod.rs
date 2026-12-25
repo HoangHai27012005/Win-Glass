@@ -372,6 +372,7 @@ pub static ALL: &[Info] = &[
     info("mau_sac", "Lấy màu", Group::Code, "k-paint-brush", "Lấy màu ở bất kỳ đâu trên màn hình rồi chép mã"),
     info("mang", "Mạng", Group::Machine, "k-data-trending", "Tốc độ tải và địa chỉ IP").net("ipwho.is, khi bấm xem địa chỉ ngoài"),
     info("ping", "Độ trễ", Group::Machine, "k-heart", "Mạng phản hồi nhanh hay chậm").net("1.1.1.1"),
+    info("don_may", "Dọn máy", Group::Machine, "f-broom", "Quét file rác trên ổ đĩa").page(Page::Sweep),
     info("o_dia", "Ổ đĩa", Group::Machine, "f-hard-drive", "Còn trống bao nhiêu, đang đọc ghi thế nào"),
     info("thung_rac", "Thùng rác", Group::Machine, "f-delete", "Mở và dọn thùng rác"),
     info("pin", "Pin", Group::Machine, "f-battery-8", "Mức pin, công suất và độ chai"),
@@ -696,6 +697,7 @@ impl App {
         on.sort_unstable();
         on.dedup();
         let open = match self.open.as_ref().map(|o| &o.place) {
+            Some(Place::Panel(Page::Sweep)) => Some("don_may"),
             Some(Place::Card(Card::Widget(id))) if !self.away => Some(*id),
             // Mở bảng chính (thật hay giả lập) khi đã chọn nơi xem thời tiết: bật nguồn để đọc nếu số đã cũ.
             _ if self.tile_visible("thoi_tiet") && !self.config.thoi_tiet.noi.trim().is_empty() => {

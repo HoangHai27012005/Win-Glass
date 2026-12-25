@@ -233,6 +233,15 @@ pub struct Node<A> {
     pub tip: bool,
 }
 
+/// Cách hích một lớp, xem `Win::kick`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kick {
+    /// Phồng nhẹ rồi về cỡ cũ, như icon vừa đón cửa sổ thu về.
+    Swell,
+    /// Nhảy khỏi mép màn hình một nhịp, như icon của app đang mở. `down` khi thanh ở trên.
+    Hop { down: bool },
+}
+
 /// Hành động ứng với chỗ của chuột, xem [`Node::follow`].
 pub type Follow<A> = fn(Option<f32>) -> A;
 

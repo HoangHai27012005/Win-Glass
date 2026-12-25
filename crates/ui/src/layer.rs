@@ -19,7 +19,7 @@ use windows::UI::Composition::{
 use windows::core::{Interface, h};
 
 use crate::layout::{Laid, RectF};
-use crate::node::{Fill, INK, Icon, Key, Kind, Motion, Node, Shape, TextStyle};
+use crate::node::{Fill, INK, Icon, Key, Kick, Kind, Motion, Node, Shape, TextStyle};
 use crate::paint::{Ink, draw_layer_to_target, draw_text_in};
 use crate::painter::WarpPainter;
 use crate::spring::{Spring, TrackedSpring, TrackedSpring2};
@@ -1450,6 +1450,31 @@ impl LayerSet {
             live.press = scale_target;
             live.scale_to(comp, Spring::Press, reduced_motion, Instant::now());
         }
+    }
+
+    /// Hích lớp này một cái, không vẽ lại gì. Trả `false` khi không có lớp đó.
+    pub(crate) fn kick(&mut self, comp: &Compositor, key: Key, how: Kick, now: Instant) -> bool {
+        let scale = self.scale;
+        let Some(live) = self.layers.get_mut(&key) else { return false };
+        match how {
+            Kick::Swell => {
+                let v = live.press_track.kick(Spring::Slide, 6.5, now);
+                let to = live.press_track.target;
+                let y = live.zoom_y.unwrap_or(live.size_px.1 * 0.5);
+                let _ = live.holder.SetCenterPoint(Vector3 { x: live.size_px.0 * 0.5, y, z: 0.0 });
+                if let Ok(anim) = Spring::Slide.vector3(comp, Vector3 { x: to, y: to, z: 1.0 }, Some(Vector3 { x: v, y: v, z: 0.0 })) {
+                    let _ = live.holder.StartAnimation(h!("Scale"), &anim);
+                }
+            }
+            Kick::Hop { down } => {
+                let speed = 260.0 * scale * if down { 1.0 } else { -1.0 };
+                let v = live.pos_track.kick_y(Spring::Open, speed, now);
+                if let Ok(anim) = Spring::Open.scalar(comp, live.pos_track.target.y, Some(v)) {
+                    let _ = live.holder.StartAnimation(h!("Offset.Y"), &anim);
+                }
+            }
+        }
+        true
     }
 
     /// Dọn các lớp/mặt vẽ đã mờ xong; trả `true` nếu có mặt vẽ bị bỏ.

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::data::{Bitmap, Pic};
+use crate::look::{Corners, GlassTune, Look, Material, clamp_accent, clamp_bg};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
@@ -35,7 +36,58 @@ pub const WARN: Color = Color::rgb(0xffa22e);
 pub const BAD: Color = Color::rgb(0xff6259);
 pub const INFO: Color = Color::rgb(0x4aa8ff);
 
-/// Bộ màu của một màn hình, tính từ hình nền của chính màn hình đó.
+/// Các màu bề mặt dẫn xuất theo chủ đề và chất liệu.
+/// Với chủ đề mặc định `Theo hình nền`, mọi màu giữ đúng điểm ảnh trước khi thêm hệ thống chủ đề.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    /// Màu đáy chuyển sắc cho pill, bảng chính, thẻ, Control Center, Start và Alt+Tab.
+    pub bottom: Color,
+    /// Màu đáy chuyển sắc cho cửa sổ Cài đặt và Trình quản lý tác vụ.
+    pub window_bottom: Color,
+    /// Màu nền menu chuột phải, kính lúp lấy màu và thanh công cụ nổi.
+    pub menu: Color,
+    /// Màu nền ô xem trước cửa sổ thu nhỏ.
+    pub shot: Color,
+    /// Màu nền thân pill/bảng ở dáng Notch.
+    pub notch: Color,
+    /// Màu nền dải thanh ở dáng Notch khi không dùng ảnh hình nền.
+    pub notch_strip: Color,
+    /// Hiện ảnh `backdrop` làm mờ của hình nền trên bảng chính.
+    pub panel_backdrop: bool,
+    /// Lớp phủ trên `backdrop` pha sắc chủ đề đậm hơn (`Theo hình nền, đậm màu`).
+    pub rich_scrim: bool,
+    /// Chất liệu nền đang hiệu lực.
+    pub material: Material,
+    /// Ba thông số của chất liệu Kính mờ.
+    pub glass: GlassTune,
+    /// Mức bo góc khung.
+    pub corners: Corners,
+    /// Viền mảnh 1 px quanh thanh, pill, bảng, thẻ và menu.
+    pub thin_border: bool,
+    /// `true` khi màu nền người dùng chọn sáng quá và đã tự làm tối bớt để giữ tương phản chữ trắng.
+    pub darkened: bool,
+}
+
+impl Surface {
+    /// Giá trị đúng như bản gốc khi dùng chủ đề `Theo hình nền` mặc định.
+    pub const WALLPAPER_DEFAULT: Self = Self {
+        bottom: BLACK,
+        window_bottom: Color::rgb(0x0a0a0a),
+        menu: Color::rgb(0x26262a),
+        shot: Color::rgb(0x111111),
+        notch: BLACK,
+        notch_strip: BLACK.alpha(0.525),
+        panel_backdrop: true,
+        rich_scrim: false,
+        material: Material::TheoHinhNen,
+        glass: GlassTune { blur: 60, opacity: 65, tint: 50 },
+        corners: Corners::Vua,
+        thin_border: false,
+        darkened: false,
+    };
+}
+
+/// Bộ màu của một màn hình, tính từ hình nền của chính màn hình đó rồi đè chủ đề đang chọn lên.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     /// Màu nhấn (`--ac`).
@@ -51,6 +103,8 @@ pub struct Theme {
     pub strip: Option<[Pic; 2]>,
     /// Hình nền thu rất nhỏ, cho cụm ở góc trái. `None` khi chưa đọc xong.
     pub thumb: Option<Pic>,
+    /// Các màu bề mặt và tuỳ chỉnh của chủ đề hiện tại.
+    pub surface: Surface,
 }
 
 const FALLBACK_ACCENT: Color = Color::rgb(0x8ab4ff);
@@ -67,6 +121,7 @@ pub fn theme(bgra: &Bitmap, backdrop: Option<Pic>) -> Theme {
         backdrop: backdrop.clone(),
         strip: None,
         thumb: None,
+        surface: Surface::WALLPAPER_DEFAULT,
     };
 
     let Some(expected) = (bgra.w as usize).checked_mul(bgra.h as usize).and_then(|n| n.checked_mul(4)) else {
@@ -152,6 +207,7 @@ pub fn theme(bgra: &Bitmap, backdrop: Option<Pic>) -> Theme {
         backdrop,
         strip: None,
         thumb: None,
+        surface: Surface::WALLPAPER_DEFAULT,
     }
 }
 
@@ -215,6 +271,145 @@ impl Theme {
     pub fn with_accent(&self, accent: Color) -> Theme {
         Theme { accent, accent_light: mix_white(accent, 0.58), ..self.clone() }
     }
+
+    /// Đè chủ đề và chất liệu nền lên bộ màu gốc của màn hình này.
+    /// Chủ đề `Theo hình nền` mặc định trả về đúng bản gốc (sai lệch 0 điểm ảnh).
+    pub fn with(&self, look: &Look) -> Theme {
+        if look.is_plain_wallpaper() {
+            return Theme { surface: Surface::WALLPAPER_DEFAULT, ..self.clone() };
+        }
+        let mut out = self.clone();
+        let mat = look.material;
+
+        // 1. Tính cặp màu nền trên/dưới theo chủ đề và chất liệu.
+        let (raw_top, raw_deep) = if look.wallpaper_base {
+            let (base_top, base_deep) = (look.top.unwrap_or(self.top), look.deep.unwrap_or(self.deep));
+            match mat {
+                Material::HinhNenDam => (boost_chroma(base_top, 1.65, 0.025), boost_chroma(base_deep, 1.65, 0.015)),
+                _ => (base_top, base_deep),
+            }
+        } else if look.oled_pure {
+            let base = BLACK;
+            match mat {
+                Material::HinhNenDam => (mix_color(base, self.top, 0.22), mix_color(base, self.deep, 0.14)),
+                _ => (base, base),
+            }
+        } else {
+            let base_top = look.top.unwrap_or(self.top);
+            let base_deep = look.deep.unwrap_or(self.deep);
+            match mat {
+                // Pha nhẹ tông hình nền của từng màn hình nhưng vẫn giữ đúng sắc chủ đề.
+                Material::TheoHinhNen => (mix_color(base_top, self.top, 0.06), mix_color(base_deep, self.deep, 0.06)),
+                Material::HinhNenDam => (
+                    mix_color(base_top, boost_chroma(self.top, 1.4, 0.02), 0.24),
+                    mix_color(base_deep, boost_chroma(self.deep, 1.4, 0.01), 0.24),
+                ),
+                Material::MauDon | Material::KinhMo | Material::KinhLong => (base_top, base_deep),
+            }
+        };
+
+        // 2. Giữ nền đủ tối để chữ trắng >= 4,5:1 và chữ phụ >= 3:1.
+        let (top, d_top) = clamp_bg(raw_top);
+        let (deep, d_deep) = clamp_bg(raw_deep);
+        let darkened = d_top || d_deep;
+
+        // 3. Màu nhấn: `[mau] nhan` thắng màu nhấn của chủ đề; đảm bảo tương phản >= 3:1 trên nền tối.
+        let chosen_accent = look.accent_override.or(look.accent);
+        let accent = match chosen_accent {
+            Some(c) => clamp_accent(c, top, deep),
+            None => self.accent,
+        };
+        let accent_light = mix_white(accent, 0.58);
+
+        // 4. Màu bề mặt dẫn xuất.
+        let use_wallpaper_photo = look.wallpaper_base && matches!(mat, Material::TheoHinhNen | Material::HinhNenDam);
+        let surface = if look.wallpaper_base && mat == Material::TheoHinhNen {
+            Surface {
+                corners: look.corners,
+                thin_border: look.thin_border,
+                glass: look.glass,
+                material: mat,
+                darkened,
+                ..Surface::WALLPAPER_DEFAULT
+            }
+        } else if look.oled_pure && mat != Material::HinhNenDam {
+            Surface {
+                bottom: BLACK,
+                window_bottom: BLACK,
+                menu: Color::rgb(0x141417),
+                shot: Color::rgb(0x09090b),
+                notch: BLACK,
+                notch_strip: BLACK,
+                panel_backdrop: false,
+                rich_scrim: false,
+                material: mat,
+                glass: look.glass,
+                corners: look.corners,
+                thin_border: look.thin_border,
+                darkened,
+            }
+        } else {
+            let menu = clamp_bg(lift_surface(top, 0.055)).0;
+            let bottom = if look.wallpaper_base && mat == Material::HinhNenDam {
+                mix_color(deep, BLACK, 0.35)
+            } else {
+                deep
+            };
+            let window_bottom = if look.wallpaper_base && mat == Material::KinhMo {
+                Color::rgb(0x0a0a0a)
+            } else {
+                mix_color(deep, BLACK, 0.18)
+            };
+            Surface {
+                bottom,
+                window_bottom,
+                menu,
+                shot: mix_color(deep, BLACK, 0.25),
+                notch: if look.wallpaper_base { BLACK } else { mix_color(deep, BLACK, 0.35) },
+                notch_strip: if mat == Material::MauDon { deep } else { deep.alpha(0.92) },
+                panel_backdrop: use_wallpaper_photo,
+                rich_scrim: look.wallpaper_base && mat == Material::HinhNenDam,
+                material: mat,
+                glass: look.glass,
+                corners: look.corners,
+                thin_border: look.thin_border,
+                darkened,
+            }
+        };
+
+        out.top = top;
+        out.deep = deep;
+        out.accent = accent;
+        out.accent_light = accent_light;
+        if !use_wallpaper_photo {
+            out.strip = None;
+        }
+        out.surface = surface;
+        out
+    }
+}
+
+/// Trộn tuyến tính hai màu đặc: `w = 0` giữ `a`, `w = 1` thành `b`.
+pub fn mix_color(a: Color, b: Color, w: f32) -> Color {
+    let w = w.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| (f32::from(x) * (1.0 - w) + f32::from(y) * w).round().clamp(0.0, 255.0) as u8;
+    Color { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1.0 }
+}
+
+/// Điều chỉnh độ bão hoà cho kính mờ hoặc chất liệu đậm màu.
+pub fn adjust_chroma(c: Color, factor: f32) -> Color {
+    let (h, s, l) = rgb_to_hsl(c.r, c.g, c.b);
+    hsl_to_color(h, (s * factor).clamp(0.0, 0.92), l).alpha(c.a)
+}
+
+fn boost_chroma(c: Color, sat_mul: f32, light_add: f32) -> Color {
+    let (h, s, l) = rgb_to_hsl(c.r, c.g, c.b);
+    hsl_to_color(h, (s * sat_mul).clamp(0.0, 0.85), (l + light_add).clamp(0.0, 0.4))
+}
+
+fn lift_surface(c: Color, delta_l: f32) -> Color {
+    let (h, s, l) = rgb_to_hsl(c.r, c.g, c.b);
+    hsl_to_color(h, s, (l + delta_l).clamp(0.0, 0.45))
 }
 
 fn mix_white(c: Color, weight: f32) -> Color {
@@ -222,7 +417,7 @@ fn mix_white(c: Color, weight: f32) -> Color {
     Color { r: mix(c.r), g: mix(c.g), b: mix(c.b), a: 1.0 }
 }
 
-fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+pub(crate) fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
     let mx = r.max(g).max(b);
     let mn = r.min(g).min(b);
@@ -242,7 +437,7 @@ fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     ((h * 60.0).rem_euclid(360.0), s, l)
 }
 
-fn hsl_to_color(h: f32, s: f32, l: f32) -> Color {
+pub(crate) fn hsl_to_color(h: f32, s: f32, l: f32) -> Color {
     let h = h.rem_euclid(360.0);
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
@@ -285,5 +480,41 @@ mod tests {
         let px = [[200u8, 0, 0, 255].repeat(64 * 18), [0, 0, 200, 255].repeat(64 * 18)].concat();
         let [top, bottom] = strip(&Bitmap { w: 64, h: 36, px }).unwrap();
         assert!(top.0.px[0] > top.0.px[2] && bottom.0.px[2] > bottom.0.px[0]);
+    }
+
+    #[test]
+    fn theme_with_look_preserves_wallpaper_default_and_handles_two_monitors() {
+        let px_blue = [210u8, 80, 20, 255].repeat(32 * 18);
+        let px_warm = [20u8, 100, 210, 255].repeat(32 * 18);
+        let t0 = theme(&Bitmap { w: 32, h: 18, px: px_blue }, None);
+        let t1 = theme(&Bitmap { w: 32, h: 18, px: px_warm }, None);
+        assert_ne!(t0.top, t1.top);
+        assert_ne!(t0.accent, t1.accent);
+
+        // Chủ đề Theo hình nền mặc định giữ nguyên 100% màu gốc trên từng màn hình.
+        let def = Look::default();
+        assert_eq!(t0.with(&def), t0);
+        assert_eq!(t1.with(&def), t1);
+
+        // Đen tuyền: nền #000000 cho màn OLED.
+        let mut cfg = crate::config::Config::default();
+        cfg.giao_dien.chu_de = crate::look::OLED_ID.into();
+        let oled = t0.with(&Look::resolve(&cfg, &[]));
+        assert_eq!((oled.top, oled.deep, oled.surface.bottom), (BLACK, BLACK, BLACK));
+        assert!(!oled.surface.panel_backdrop);
+
+        // `[mau] nhan` thắng màu nhấn của chủ đề.
+        cfg.giao_dien.chu_de = "deep-tide".into();
+        cfg.mau.nhan = "#ffaa33".into();
+        let override_ac = t0.with(&Look::resolve(&cfg, &[]));
+        assert_eq!(override_ac.accent, Color::rgb(0xffaa33));
+        assert!(!override_ac.surface.darkened);
+
+        // Màu sáng chói tự hạ độ sáng, bật cờ `darkened` và vẫn đảm bảo màu nhấn tương phản >= 3:1.
+        cfg.giao_dien.nen_tren = "#ffffff".into();
+        let custom = t0.with(&Look::resolve(&cfg, &[]));
+        assert!(custom.surface.darkened);
+        assert!(crate::look::bg_contrast_ok(custom.top));
+        assert!(crate::look::contrast_ratio(custom.accent, custom.top) >= 3.0);
     }
 }

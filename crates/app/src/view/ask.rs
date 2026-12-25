@@ -256,7 +256,7 @@ pub fn panel(cx: &Cx) -> N {
     .radius(22.)
     .fill(Fill::Down(vec![
         (0., theme.top),
-        (210., pilune_core::color::BLACK),
+        (210., theme.surface.bottom),
     ]))
 }
 

@@ -388,7 +388,14 @@ impl Plugins {
                 }
                 self.shared.1.notify_one();
             }
-            Ask::Minimize | Ask::KeyPage | Ask::UseKey | Ask::ExportConfig | Ask::ImportConfig => {}
+            Ask::Minimize
+            | Ask::KeyPage
+            | Ask::UseKey
+            | Ask::ExportConfig
+            | Ask::ImportConfig
+            | Ask::SaveThemes(_)
+            | Ask::PickColor(_)
+            | Ask::PasteThemeCode => {}
         }
     }
 }

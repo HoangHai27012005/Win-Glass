@@ -14,10 +14,14 @@ const LABEL_H: f32 = 30.0;
 
 /// `area` là vùng ảnh BGRA vuông quanh con trỏ.
 pub fn loupe(area: &[u8], color: Color) -> Node<Action> {
+    loupe_on(area, color, Color::rgb(0x1c1c1f))
+}
+
+/// Kính lúp dùng màu nền theo chủ đề đang chọn.
+pub fn loupe_on(area: &[u8], color: Color, dark: Color) -> Node<Action> {
     let side = (area.len() / 4).isqrt();
     let size = (side * CELL) as f32;
     let hex = format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b);
-    let dark = Color::rgb(0x1c1c1f);
     let glass = row([pic(&enlarge(area, side), size, size)]).center().size(size + 8.0, size + 8.0).bg(dark).radius(size);
     let dot = row([]).size(14.0, 14.0).bg(color).radius(7.0);
     let label = row([dot, text(hex, 14.0, 600).color(WHITE)])

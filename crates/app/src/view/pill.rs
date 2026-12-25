@@ -39,11 +39,12 @@ pub fn pill(cx: &Cx) -> Node<Action> {
     if !cx.notch() {
         return body;
     }
-    // Nền đen bo hai góc phía trong màn hình 13 px: lớp dưới bo bốn góc, lớp trên phủ vuông phía dính mép.
+    // Nền bo hai góc phía trong màn hình 13 px: lớp dưới bo bốn góc, lớp trên phủ vuông phía dính mép.
     let edge = if cx.below() { Align::End } else { Align::Start };
-    let black = |h: Len| Node::new(Kind::Space).w(Len::Fill(1.0)).h(h).bg(BLACK);
-    let cap = row([black(Len::Px(NOTCH_RADIUS))]).w(Len::Fill(1.0)).h(Len::Fill(1.0)).align(edge);
-    let body = stack([black(Len::Fill(1.0)).radius(NOTCH_RADIUS), cap, body]);
+    let notch_bg = cx.theme().surface.notch;
+    let base = |h: Len| Node::new(Kind::Space).w(Len::Fill(1.0)).h(h).bg(notch_bg);
+    let cap = row([base(Len::Px(NOTCH_RADIUS))]).w(Len::Fill(1.0)).h(Len::Fill(1.0)).align(edge);
+    let body = stack([base(Len::Fill(1.0)).radius(NOTCH_RADIUS), cap, body]);
     let (left, right) = shoulders(cx);
     let h = if matches!(cx.app.pill, Pill::DropFile) { DROP_PILL_H } else { PILL_H };
     row([left, body, right]).align(edge).h(Len::Px(h))
@@ -53,7 +54,7 @@ pub fn pill(cx: &Cx) -> Node<Action> {
 pub fn pill_body(cx: &Cx) -> Node<Action> {
     if let Some(id) = cx.app.terminal_alert {
         return row([text("●", 12., 600).color(WARN), text("Terminal đang chờ", 13., 550).color(WHITE)])
-            .center().gap(8.).size(174., PILL_H).bg(BLACK).radius(17.)
+            .center().gap(8.).size(174., PILL_H).bg(cx.theme().surface.notch).radius(17.)
             .button("Mở tab đang chờ", Action::Term(pilune_core::term::Cmd::Select(id)));
     }
     let notch = cx.notch();
@@ -123,8 +124,8 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
         body = body.w(Len::Px(w));
     }
     if !notch {
-        let top = cx.theme().top;
-        body = body.fill(Fill::Down(vec![(0.0, top), (210.0, BLACK)])).radius(pill_h * 0.5);
+        let theme = cx.theme();
+        body = body.fill(Fill::Down(vec![(0.0, theme.top), (210.0, theme.surface.bottom)])).radius(pill_h * 0.5);
     }
     body.button("Viên thuốc", Action::PillClick).on(Gesture::Right, Action::Open(Place::Menu(Menu::Pill)))
 }

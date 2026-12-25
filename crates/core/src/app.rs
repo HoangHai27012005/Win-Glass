@@ -260,6 +260,10 @@ pub struct App {
     pub saved: Saved,
     pub monitors: Vec<MonitorInfo>,
     pub themes: Vec<Theme>,
+    /// Chủ đề riêng đọc từ `%APPDATA%\Pilune\chu-de.toml`.
+    pub custom_themes: Vec<crate::look::CustomTheme>,
+    /// Nút Hoàn tác chủ đề hiện trong 10 giây sau khi đổi chủ đề.
+    pub theme_undo: Option<crate::settings::ThemeUndo>,
     pub fullscreen: Vec<bool>,
     pub reduced_motion: bool,
     /// Thứ đang ngăn Windows hiện kính mờ.
@@ -322,6 +326,8 @@ pub struct App {
     pub switch: Option<Switch>,
     pub control: Control,
     pub coding: Coding,
+    pub sweep: crate::sweep::State,
+    pub sort: crate::sort::State,
     pub widgets: Widgets,
     /// File đang nằm trên Kệ file.
     pub shelf: Vec<ShelfItem>,
@@ -338,6 +344,8 @@ pub struct App {
     pub lyrics: LyricsState,
     /// Cửa sổ Cài đặt đang mở.
     pub settings: Option<Settings>,
+    /// Cửa sổ Trình quản lý tác vụ đang mở.
+    pub taskmgr: Option<crate::taskmgr::TaskMgrState>,
     /// Cụm trên thanh đang được kéo đi.
     pub sorting: Option<crate::settings::Sorting>,
     /// Icon app đang được kéo đổi chỗ trên thanh.
@@ -368,6 +376,8 @@ pub struct App {
     pub app_kill_confirm: Option<String>,
     /// Vừa có lệnh mở cửa sổ Cài đặt: đưa nó lên trước dù nó đang nằm dưới app khác. `app` xoá khi đã làm.
     pub settings_up: bool,
+    /// Vừa có lệnh mở cửa sổ Trình quản lý tác vụ: đưa lên trước.
+    pub taskmgr_up: bool,
     pub(crate) state: State,
 }
 
@@ -411,6 +421,8 @@ pub(crate) struct State {
     raw_apps: Vec<AppEntry>,
     known_apps: HashMap<String, (String, Option<Pic>)>,
     app_cycle: Option<AppCycle>,
+    /// Cửa sổ vừa được bấm đưa lên trước (`true`) hay thu nhỏ, và lúc bấm.
+    toggled: Option<(WindowId, bool, Ms)>,
     pub(crate) dock: dock::Timers,
     raw_tray: Vec<TrayIcon>,
     tray_kill_until: Option<Ms>,
@@ -439,6 +451,8 @@ impl App {
             saved,
             monitors: Vec::new(),
             themes: Vec::new(),
+            custom_themes: Vec::new(),
+            theme_undo: None,
             fullscreen: Vec::new(),
             reduced_motion: false,
             glass_block: None,
@@ -485,6 +499,8 @@ impl App {
             switch: None,
             control: Control::default(),
             coding: Coding::default(),
+            sweep: Default::default(),
+            sort: Default::default(),
             widgets: Widgets::default(),
             shelf: Vec::new(),
             shelf_drag: false,
@@ -494,6 +510,7 @@ impl App {
             layout: Default::default(),
             lyrics: LyricsState::default(),
             settings: None,
+            taskmgr: None,
             sorting: None,
             app_sorting: None,
             group_sorting: None,
@@ -509,6 +526,7 @@ impl App {
             menu_no_kill: false,
             app_kill_confirm: None,
             settings_up: false,
+            taskmgr_up: false,
             state: State {
                 pill: PillBox::default(),
                 last_wake: None,
@@ -529,6 +547,7 @@ impl App {
                 raw_apps: Vec::new(),
                 known_apps: HashMap::new(),
                 app_cycle: None,
+                toggled: None,
                 dock: Default::default(),
                 raw_tray: Vec::new(),
                 tray_kill_until: None,
@@ -634,6 +653,8 @@ impl App {
 
         self.coding_after(now, &mut fx);
         self.watch_trees(&mut fx);
+        self.sweep_after(&mut fx);
+        self.sort_after();
         self.widgets_after(&mut fx);
         self.sync_lyrics(&mut fx);
         self.sync_pill(now);
@@ -653,9 +674,25 @@ impl App {
         matches!(self.saved.timer, Some(Timer { kind: TimerKind::Focus, .. }))
     }
 
+    /// Chủ đề và chất liệu nền đã ghép sẵn cho mọi màn hình.
+    pub fn look(&self) -> crate::look::Look {
+        crate::look::Look::resolve(&self.config, &self.custom_themes)
+    }
+
+    /// Chất liệu nền đang hiệu lực (file cấu hình cũ `kinh = true` đọc thành `KinhMo`).
+    pub fn material(&self) -> crate::look::Material {
+        let g = &self.config.giao_dien;
+        if g.chat_lieu == crate::look::Material::TheoHinhNen && g.kinh {
+            crate::look::Material::KinhMo
+        } else {
+            g.chat_lieu
+        }
+    }
+
     /// Đang bật kính mờ và môi trường Windows hỗ trợ.
     pub fn glass(&self) -> bool {
-        self.config.giao_dien.kinh && self.glass_block.is_none()
+        matches!(self.material(), crate::look::Material::KinhMo | crate::look::Material::KinhLong)
+            && self.glass_block.is_none()
     }
 
     fn any_fullscreen(&self) -> bool {
@@ -869,6 +906,9 @@ impl App {
         self.coding_tick(now, fx);
         self.widgets_tick(now, fx);
         self.procs.tick(now);
+        if let Some(tm) = &mut self.taskmgr {
+            tm.tick(now);
+        }
 
         if self.state.tray_kill_until.is_some_and(|at| now >= at) {
             self.tray_kill_confirm = None;
@@ -882,6 +922,12 @@ impl App {
                 s.highlight = None;
                 s.highlight_until = None;
             }
+            if s.delete_theme_confirm.as_ref().is_some_and(|(_, at)| now >= *at) {
+                s.delete_theme_confirm = None;
+            }
+        }
+        if self.theme_undo.as_ref().is_some_and(|u| now >= u.until) {
+            self.theme_undo = None;
         }
 
         // 4. Trạng thái "Đã dọn xong" sau 1,8 giây, xác nhận buộc tắt sau 3 giây, và hỏi cửa sổ treo mỗi giây.
@@ -968,8 +1014,11 @@ impl App {
             self.start_wake(),
             self.control_wake(),
             self.coding_wake(),
+            self.sweep.until,
+            self.sweep.expires,
             self.widgets_wake(now),
             self.procs.next_wake(),
+            self.taskmgr.as_ref().and_then(|tm| tm.next_wake()),
         ]
         .into_iter()
         .flatten()
@@ -996,6 +1045,12 @@ impl App {
         }
         if let Some(at) = self.settings.as_ref().and_then(|s| s.highlight_until) {
             consider(at);
+        }
+        if let Some((_, at)) = self.settings.as_ref().and_then(|s| s.delete_theme_confirm.as_ref()) {
+            consider(*at);
+        }
+        if let Some(u) = &self.theme_undo {
+            consider(u.until);
         }
         if !self.away
             && let Some(at) = self.state.app_menu_poll
@@ -1141,11 +1196,19 @@ impl App {
         self.tint();
     }
 
-    /// Màu của từng màn hình: theo hình nền, trừ khi người dùng chọn màu nhấn riêng.
-    fn tint(&mut self) {
-        let own = crate::color::hex(&self.config.mau.nhan);
+    /// Bảng màu gốc rút từ hình nền của màn hình (chưa đè chủ đề).
+    pub fn raw_theme(&self, mon: MonitorId) -> Option<&Theme> {
+        self.state.raw_themes.get(mon).or_else(|| self.themes.get(mon))
+    }
+
+    /// Màu của từng màn hình: lấy từ hình nền rồi đè chủ đề và chất liệu nền đang chọn.
+    pub(crate) fn tint(&mut self) {
+        if self.state.raw_themes.is_empty() && !self.themes.is_empty() {
+            self.state.raw_themes = self.themes.clone();
+        }
+        let look = self.look();
         for (now, raw) in self.themes.iter_mut().zip(&self.state.raw_themes) {
-            *now = own.map_or_else(|| raw.clone(), |c| raw.with_accent(c));
+            *now = raw.with(&look);
         }
     }
 
@@ -1165,6 +1228,16 @@ impl App {
             while self.themes.len() < count {
                 self.themes.push(default_theme());
             }
+        }
+        if !self.state.raw_themes.is_empty() {
+            if self.state.raw_themes.len() > count {
+                self.state.raw_themes.truncate(count);
+            } else {
+                while self.state.raw_themes.len() < count {
+                    self.state.raw_themes.push(default_theme());
+                }
+            }
+            self.tint();
         }
         if self.open.as_ref().is_some_and(|o| o.monitor >= count) {
             self.set_open(None, fx);
@@ -1249,6 +1322,8 @@ impl App {
                     until: now.saturating_add(crate::coding::CLIP_UNDO_MS),
                 });
             }
+            Event::Sweep(b) => self.sweep.merge(b),
+            Event::Sort(b) => self.sort_event(now, b),
             Event::Widget(data) => self.widget_event(now, data, fx),
             Event::Plugins(list) => self.widgets.plugins = list,
             Event::Shelf(list) => self.shelf = list,
@@ -1324,6 +1399,10 @@ impl App {
                     self.state.raw_themes.resize_with(mon + 1, default_theme);
                 }
                 self.state.raw_themes[mon] = theme;
+                self.tint();
+            }
+            Event::CustomThemes(list) => {
+                self.custom_themes = list;
                 self.tint();
             }
             Event::ReducedMotion(on) => {
@@ -1444,6 +1523,11 @@ impl App {
                     self.procs.on_data(now, data);
                 }
             }
+            Event::TaskMgr(data) => {
+                if let Some(tm) = &mut self.taskmgr {
+                    tm.on_data(now, data, fx);
+                }
+            }
             Event::CleanFailed => {
                 self.cleaning = CleanState::Idle;
                 self.state.pill.show_said(now, "Không dọn được RAM".into(), ERROR_MS);
@@ -1546,6 +1630,9 @@ impl App {
             Action::PillClick => {
                 self.state.hover_open = None;
                 self.state.hover_close = None;
+                if self.sort_pill_click(now, fx) {
+                    return;
+                }
                 let retry = matches!(&self.pill, Pill::Said(s) if s == COPY_FAILED) && self.state.pill.code().is_some();
                 if !self.panel_open() && (self.pill.is_news() || retry) {
                     // Mã còn trên pill tới khi chép xong, để bấm lại được nếu app khác đang giữ clipboard.
@@ -1668,11 +1755,7 @@ impl App {
                     }
                     [w] => {
                         self.set_open(None, fx);
-                        if w.active && !w.minimized {
-                            fx.push(Effect::Minimize(w.id));
-                        } else {
-                            fx.push(Effect::Activate(w.id));
-                        }
+                        self.toggle_window(w, fx);
                     }
                     _ => {
                         let place = Place::Card(Card::Windows(entry.id));
@@ -1855,11 +1938,7 @@ impl App {
                         }
                         [w] => {
                             self.state.app_cycle = None;
-                            if w.active && !w.minimized {
-                                fx.push(Effect::Minimize(w.id));
-                            } else {
-                                fx.push(Effect::Activate(w.id));
-                            }
+                            self.toggle_window(w, fx);
                         }
                         windows => {
                             let wid = self.cycle_app_window(&entry.id, windows);
@@ -1964,6 +2043,9 @@ impl App {
                 self.set_open(None, fx);
                 fx.push(Effect::Snap(crate::snap::Ask::Start));
             }
+            Action::Hot(Hot::TaskManager) => {
+                self.taskmgr_open(mon, None, fx);
+            }
             Action::StartButton
             | Action::Hot(Hot::Win | Hot::Search)
             | Action::StartType(_)
@@ -1997,6 +2079,8 @@ impl App {
             | Action::WallUndo
             | Action::Hook(..)
             | Action::GitHubLogin => self.coding_action(now, mon, action, fx),
+            Action::Sweep(d) => self.sweep_do(d, fx),
+            Action::Sort(d) => self.sort_do(d, fx),
             Action::Widget(what) => self.widget_do(now, what, fx),
             Action::Settings(what) => self.settings_do(mon, what, fx),
             Action::ShelfDrag(_)
@@ -2010,7 +2094,7 @@ impl App {
                 self.set_open(None, fx);
                 fx.push(Effect::Snap(crate::snap::Ask::Reopen(path)));
             }
-            Action::Set(_) | Action::Awake(_) | Action::Sys(_) => self.control_do(action, fx),
+            Action::Set(_) | Action::Awake(_) | Action::Sys(_) => self.control_do(mon, action, fx),
             Action::Wifi(what) => self.wifi_do(what, fx),
             Action::StatusClick => {
                 self.on_action(now, mon, Action::Toggle(Place::Card(Card::Control(ControlPage::Main))), fx);
@@ -2169,6 +2253,7 @@ impl App {
                     self.procs.on_do(now, &home, what, fx);
                 }
             }
+            Action::TaskMgr(what) => self.taskmgr_do(now, mon, what, fx),
             Action::OpenLicenses => fx.push(Effect::OpenLicenses),
             Action::OpenConfig => {
                 self.set_open(None, fx);
@@ -2210,6 +2295,9 @@ impl App {
             Some(Tab::Procs) => fx.push(Effect::Procs(crate::procs::Ask::Watch(!self.away))),
             Some(tab) => fx.push(Effect::WatchDetail((!self.away).then_some(tab))),
             None => {}
+        }
+        if self.taskmgr.is_some() {
+            self.taskmgr_watch_sync(fx);
         }
     }
 
@@ -2305,6 +2393,18 @@ impl App {
         if !fx.contains(&effect) {
             fx.push(effect);
         }
+    }
+
+    /// Đang ở trước thì thu nhỏ, không thì đưa lên trước. Bấm lại quá nhanh thì đảo lệnh vừa gửi, vì danh sách
+    /// cửa sổ lúc đó còn là của trước cú bấm.
+    fn toggle_window(&mut self, w: &AppWindow, fx: &mut Vec<Effect>) {
+        const SETTLE_MS: Ms = 1_000;
+        let front = match self.state.toggled {
+            Some((id, front, at)) if id == w.id && self.now < at + SETTLE_MS => front,
+            _ => w.active && !w.minimized,
+        };
+        self.state.toggled = Some((w.id, !front, self.now));
+        fx.push(if front { Effect::Minimize(w.id) } else { Effect::Activate(w.id) });
     }
 
     fn on_apps(&mut self, list: Vec<AppEntry>, fx: &mut Vec<Effect>) {
@@ -3346,6 +3446,7 @@ fn default_theme() -> Theme {
         backdrop: None,
         strip: None,
         thumb: None,
+        surface: crate::color::Surface::WALLPAPER_DEFAULT,
     }
 }
 
@@ -4493,6 +4594,25 @@ mod tests {
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Windows("multi".into())), held: true }));
         app.on(50, Msg::Do(0, Action::AppClick("multi".into())));
         assert_eq!(app.open, None);
+    }
+
+    /// Bấm dồn dập: danh sách cửa sổ chưa kịp cập nhật thì mỗi cú bấm vẫn phải đảo chiều, không bị nuốt.
+    #[test]
+    fn quick_clicks_always_toggle() {
+        let mut app = mk_app();
+        let list = |active| Msg::Event(Event::Apps(vec![mk_entry("a", vec![mk_win(1, active)]), mk_entry("b", vec![mk_win(2, false)])]));
+        app.on(0, list(true));
+        let click = |app: &mut App, at, id: &str| app.on(at, Msg::Do(0, Action::AppClick(id.into())));
+        assert_eq!(click(&mut app, 100, "a"), vec![Effect::Minimize(1)]);
+        assert_eq!(click(&mut app, 180, "a"), vec![Effect::Activate(1)]);
+        // Tin cũ tới muộn, lúc cửa sổ còn đang thu nhỏ, không được làm sai cú bấm sau.
+        app.on(200, list(false));
+        assert_eq!(click(&mut app, 260, "a"), vec![Effect::Minimize(1)]);
+        // Sang app khác thì tính lại từ đầu.
+        assert_eq!(click(&mut app, 320, "b"), vec![Effect::Activate(2)]);
+        // Đủ lâu thì tin theo danh sách thật.
+        app.on(900, list(true));
+        assert_eq!(click(&mut app, 2_000, "a"), vec![Effect::Minimize(1)]);
     }
 
     #[test]

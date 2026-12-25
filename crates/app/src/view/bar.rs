@@ -105,9 +105,10 @@ pub fn tray_key(id: TrayId) -> Key {
 
 /// Dải mờ cao 32 px phủ suốt mép màn hình khi thanh ở dáng Notch.
 pub fn notch_bar(cx: &Cx, screen_w: f32) -> Node<Action> {
-    let fill = match &cx.theme().strip {
+    let theme = cx.theme();
+    let fill = match &theme.strip {
         Some(p) => Fill::Pic(p[usize::from(cx.below())].clone()),
-        None => Fill::Color(BLACK.alpha(0.525)),
+        None => Fill::Color(theme.surface.notch_strip),
     };
     Node::new(Kind::Space).size(screen_w, NOTCH_H).fill(fill)
 }

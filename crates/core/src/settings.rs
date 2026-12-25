@@ -4,8 +4,10 @@
 //! nên sửa bằng tay hay bằng cửa sổ này đều cho cùng kết quả.
 
 use crate::app::{App, Open};
+use crate::color::Color;
 use crate::config::{Edit, Value};
 use crate::data::{MonitorId, Ms, Tool};
+use crate::look::{self, CATALOG_PREFIX, CUSTOM_PREFIX, CatalogEntry, Corners, CustomTheme, GlassTune, Material, WALLPAPER_ID};
 use crate::msg::{Effect, Menu, Place, Sorted};
 use crate::pill::FEEDBACK_MS;
 use crate::widget::{self, Group, Info, WidgetId, find_tile, intern, zones};
@@ -68,7 +70,7 @@ impl Tab {
             Tab::Start => "Start và phím",
             Tab::Ai => "AI và GitHub",
             Tab::Clock => "Lịch và thời tiết",
-            Tab::Memory => "Dọn RAM",
+            Tab::Memory => "Dọn dẹp",
             Tab::Privacy => "Riêng tư",
             Tab::About => "Giới thiệu",
         }
@@ -113,7 +115,55 @@ pub struct Settings {
     pub pill_behavior: bool,
     /// Ô vừa được thêm hoặc chọn từ pill thật, để pill giả lập cuộn tới đúng ô đó.
     pub pill_reveal: Option<(WidgetId, u32)>,
+    /// Kho chủ đề (chỉ nạp vào RAM khi mở, đóng là thả ngay).
+    pub catalog_open: bool,
+    pub catalog: Option<Vec<CatalogEntry>>,
+    pub catalog_hits: Vec<usize>,
+    pub catalog_query: String,
+    pub catalog_scroll: usize,
+    /// Danh sách chọn Chất liệu nền đang mở.
+    pub material_menu: bool,
+    /// Thông báo kết quả chép / dán mã chia sẻ chủ đề (`true` là lỗi).
+    pub share_note: Option<(String, bool)>,
+    /// Chủ đề riêng đang chờ bấm lần hai trong 4 giây để xoá.
+    pub delete_theme_confirm: Option<(String, Ms)>,
 }
+
+/// Ô màu đang chọn bằng kính lúp lấy màu trên màn hình.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeColorSlot {
+    Accent,
+    Top,
+    Deep,
+}
+
+/// Bản chụp chủ đề trước khi đổi để "Hoàn tác" trong 10 giây.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeSnapshot {
+    pub chu_de: String,
+    pub chat_lieu: Material,
+    pub kinh: bool,
+    pub nen_tren: String,
+    pub nen_duoi: String,
+    pub bo_goc: Corners,
+    pub vien_manh: bool,
+    pub kinh_mo: u8,
+    pub kinh_phu: u8,
+    pub kinh_dam: u8,
+    pub mau_nhan: String,
+}
+
+/// Trạng thái nút Hoàn tác chủ đề (tự biến mất sau 10 giây).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeUndo {
+    pub prev: ThemeSnapshot,
+    pub until: Ms,
+}
+
+/// Hạn nút Hoàn tác chủ đề: 10 giây.
+pub const THEME_UNDO_MS: Ms = 10_000;
+/// Hạn bấm lần hai để xoá chủ đề riêng: 4 giây.
+const THEME_DELETE_MS: Ms = 4_000;
 
 pub fn key_matches(hint: &str, text: &str) -> bool {
     let Some(prefix) = hint.strip_suffix('…').or_else(|| hint.strip_suffix("...")) else { return false };
@@ -149,6 +199,12 @@ pub enum Slot {
     MailPassword { entry: String, email: String },
     /// Khoá bí mật của plugin.
     Secret(WidgetId, String),
+    /// Lưu chủ đề hiện tại thành chủ đề riêng mới.
+    ThemeSaveName,
+    /// Đổi tên một chủ đề riêng theo `id`.
+    ThemeRename(String),
+    /// Gõ hoặc dán tay mã chia sẻ `pilune-1:…`.
+    ThemePasteCode,
 }
 
 /// Cụm đang được kéo đi, ngay trên thanh hoặc trong Cài đặt. Thứ tự trong `config` đổi theo từng bước kéo, thả ra mới ghi.
@@ -249,6 +305,46 @@ pub enum Do {
     ExportConfig,
     /// Nhập cấu hình từ file `.pilune`.
     ImportConfig,
+    /// Chọn một chủ đề có sẵn, trong kho (`kho:<id>`) hoặc riêng (`rieng:<id>`).
+    PickTheme(String),
+    /// Hoàn tác về chủ đề trước đó trong vòng 10 giây.
+    UndoTheme,
+    /// Mở/đóng danh sách chọn Chất liệu nền.
+    ToggleMaterialMenu,
+    /// Đổi chất liệu nền (độc lập với chủ đề).
+    SetMaterial(Material),
+    /// Chỉnh ba thanh kéo Kính mờ (`0..=100`).
+    SetGlass { blur: Option<u8>, opacity: Option<u8>, tint: Option<u8> },
+    /// Đặt ba thanh kéo Kính mờ về mặc định.
+    ResetGlass,
+    /// Đổi mức bo góc khung.
+    SetCorners(Corners),
+    /// Bật/tắt viền mảnh 1 px quanh khung nổi.
+    SetThinBorder(bool),
+    /// Mở công cụ lấy màu trên màn hình cho màu nhấn / nền trên / nền dưới.
+    PickThemeColor(ThemeColorSlot),
+    /// Nhận màu vừa chấm trên màn hình (`None` khi nhấn Esc).
+    ApplyPickedColor(ThemeColorSlot, Option<Color>),
+    /// Xoá chỉnh thêm màu nền trên/dưới để trở về màu gốc của chủ đề.
+    ResetThemeColors,
+    /// Mở hoặc đóng Kho chủ đề (đóng là thả RAM ngay).
+    CatalogOpen(bool),
+    /// Tìm theo tên hoặc tác giả trong Kho chủ đề.
+    CatalogQuery(String),
+    /// Cuộn danh sách ảo Kho chủ đề theo số nấc chuột (dương là lên).
+    CatalogScroll(i32),
+    /// Cuộn tới hàng chỉ định trong Kho chủ đề.
+    CatalogScrollTo(usize),
+    /// Nhân bản một chủ đề riêng.
+    DuplicateTheme(String),
+    /// Xoá một chủ đề riêng (bấm hai lần).
+    DeleteTheme(String),
+    /// Chép mã chia sẻ `pilune-1:…` vào clipboard.
+    CopyThemeCode,
+    /// Đọc mã chia sẻ từ clipboard rồi áp dụng.
+    PasteThemeCode,
+    /// Áp dụng chuỗi mã chia sẻ (từ clipboard hoặc ô nhập).
+    ApplyShareCode(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +367,12 @@ pub enum Ask {
     Minimize,
     ExportConfig,
     ImportConfig,
+    /// Ghi `%APPDATA%\Pilune\chu-de.toml` ở luồng nền.
+    SaveThemes(String),
+    /// Mở công cụ lấy màu màn hình sẵn có cho ô màu của chủ đề.
+    PickColor(ThemeColorSlot),
+    /// Đọc văn bản trên clipboard để dán mã chia sẻ chủ đề.
+    PasteThemeCode,
 }
 
 /// Mốc ở cuối bên trái (sát pill) và cuối bên phải, cho lúc bên đó không còn cụm nào.
@@ -337,7 +439,35 @@ impl App {
                     s.editing = None;
                 }
             }
-            Do::Put(section, key, value) => put(fx, &section, &key, value),
+            Do::Put(section, key, value) => {
+                // Cập nhật trực tiếp cấu hình màu/giao diện để người dùng và test thấy ngay không chờ đĩa.
+                if section == "mau"
+                    && key == "nhan"
+                    && let Value::Text(ref t) = value
+                {
+                    self.config.mau.nhan = t.clone();
+                    self.tint();
+                } else if section == "giao_dien" {
+                    match (key.as_str(), &value) {
+                        ("nen_tren", Value::Text(t)) => {
+                            self.config.giao_dien.nen_tren = t.clone();
+                            self.tint();
+                        }
+                        ("nen_duoi", Value::Text(t)) => {
+                            self.config.giao_dien.nen_duoi = t.clone();
+                            self.tint();
+                        }
+                        ("kinh", Value::Bool(b)) => {
+                            self.config.giao_dien.kinh = *b;
+                            self.config.giao_dien.chat_lieu =
+                                if *b { Material::KinhMo } else { Material::TheoHinhNen };
+                            self.tint();
+                        }
+                        _ => {}
+                    }
+                }
+                put(fx, &section, &key, value);
+            }
             Do::Remove(section, key, item) => {
                 let mut list = self.list(&section, &key);
                 list.retain(|x| *x != item);
@@ -448,6 +578,15 @@ impl App {
                     s.editing = None;
                     s.mail_err = None;
                 }
+                Some(s) if s.material_menu => s.material_menu = false,
+                Some(s) if s.catalog_open => {
+                    s.catalog_open = false;
+                    s.catalog = None;
+                    s.catalog_hits.clear();
+                    s.catalog_query.clear();
+                    s.catalog_scroll = 0;
+                    s.back = true;
+                }
                 Some(s) if !s.find.is_empty() => {
                     s.find.clear();
                     s.turn = s.turn.wrapping_add(1);
@@ -521,7 +660,297 @@ impl App {
             }
             Do::ExportConfig => fx.push(Effect::Settings(Ask::ExportConfig)),
             Do::ImportConfig => fx.push(Effect::Settings(Ask::ImportConfig)),
+            Do::PickTheme(id) => self.pick_theme(id, fx),
+            Do::UndoTheme => self.undo_theme(fx),
+            Do::ToggleMaterialMenu => {
+                if let Some(s) = &mut self.settings {
+                    s.material_menu = !s.material_menu;
+                }
+            }
+            Do::SetMaterial(mat) => {
+                if let Some(s) = &mut self.settings {
+                    s.material_menu = false;
+                }
+                let glass_on = matches!(mat, Material::KinhMo | Material::KinhLong);
+                self.config.giao_dien.chat_lieu = mat;
+                self.config.giao_dien.kinh = glass_on;
+                put(fx, "giao_dien", "chat_lieu", Value::Text(mat.key().into()));
+                put(fx, "giao_dien", "kinh", Value::Bool(glass_on));
+                self.tint();
+            }
+            Do::SetGlass { blur, opacity, tint } => {
+                if let Some(v) = blur {
+                    let v = v.min(100);
+                    self.config.giao_dien.kinh_mo = v;
+                    put(fx, "giao_dien", "kinh_mo", Value::Int(i64::from(v)));
+                }
+                if let Some(v) = opacity {
+                    let v = v.min(100);
+                    self.config.giao_dien.kinh_phu = v;
+                    put(fx, "giao_dien", "kinh_phu", Value::Int(i64::from(v)));
+                }
+                if let Some(v) = tint {
+                    let v = v.min(100);
+                    self.config.giao_dien.kinh_dam = v;
+                    put(fx, "giao_dien", "kinh_dam", Value::Int(i64::from(v)));
+                }
+                self.tint();
+            }
+            Do::ResetGlass => {
+                let d = GlassTune::default();
+                self.config.giao_dien.kinh_mo = d.blur;
+                self.config.giao_dien.kinh_phu = d.opacity;
+                self.config.giao_dien.kinh_dam = d.tint;
+                put(fx, "giao_dien", "kinh_mo", Value::Int(i64::from(d.blur)));
+                put(fx, "giao_dien", "kinh_phu", Value::Int(i64::from(d.opacity)));
+                put(fx, "giao_dien", "kinh_dam", Value::Int(i64::from(d.tint)));
+                self.tint();
+            }
+            Do::SetCorners(c) => {
+                self.config.giao_dien.bo_goc = c;
+                put(fx, "giao_dien", "bo_goc", Value::Text(c.key().into()));
+                self.tint();
+            }
+            Do::SetThinBorder(on) => {
+                self.config.giao_dien.vien_manh = on;
+                put(fx, "giao_dien", "vien_manh", Value::Bool(on));
+                self.tint();
+            }
+            Do::PickThemeColor(slot) => fx.push(Effect::Settings(Ask::PickColor(slot))),
+            Do::ApplyPickedColor(slot, color) => {
+                let Some(color) = color else { return };
+                let hex = look::hex_string(color);
+                match slot {
+                    ThemeColorSlot::Accent => {
+                        self.config.mau.nhan = hex.clone();
+                        put(fx, "mau", "nhan", Value::Text(hex));
+                    }
+                    ThemeColorSlot::Top => {
+                        self.config.giao_dien.nen_tren = hex.clone();
+                        put(fx, "giao_dien", "nen_tren", Value::Text(hex));
+                    }
+                    ThemeColorSlot::Deep => {
+                        self.config.giao_dien.nen_duoi = hex.clone();
+                        put(fx, "giao_dien", "nen_duoi", Value::Text(hex));
+                    }
+                }
+                self.tint();
+            }
+            Do::ResetThemeColors => {
+                self.config.giao_dien.nen_tren.clear();
+                self.config.giao_dien.nen_duoi.clear();
+                put(fx, "giao_dien", "nen_tren", Value::Text(String::new()));
+                put(fx, "giao_dien", "nen_duoi", Value::Text(String::new()));
+                self.tint();
+            }
+            Do::CatalogOpen(open) => {
+                if let Some(s) = &mut self.settings {
+                    s.back = !open && s.catalog_open;
+                    s.catalog_open = open;
+                    s.material_menu = false;
+                    s.catalog_scroll = 0;
+                    if open {
+                        let list = look::load_catalog();
+                        s.catalog_hits = (0..list.len()).collect();
+                        s.catalog = Some(list);
+                        s.catalog_query.clear();
+                        s.turn = s.turn.wrapping_add(1);
+                    } else {
+                        // Đóng kho là thả Vec để trả RAM ngay.
+                        s.catalog = None;
+                        s.catalog_hits.clear();
+                        s.catalog_query.clear();
+                    }
+                }
+            }
+            Do::CatalogQuery(q) => {
+                if let Some(s) = &mut self.settings {
+                    s.catalog_query = q;
+                    s.catalog_scroll = 0;
+                    if let Some(list) = &s.catalog {
+                        s.catalog_hits = list
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, e)| look::matches_catalog(e, &s.catalog_query))
+                            .map(|(i, _)| i)
+                            .collect();
+                    }
+                }
+            }
+            Do::CatalogScroll(delta) => {
+                if let Some(s) = &mut self.settings {
+                    let rows = s.catalog_hits.len().div_ceil(3);
+                    let max_top = rows.saturating_sub(4);
+                    let next = (s.catalog_scroll as isize - delta as isize).clamp(0, max_top as isize) as usize;
+                    s.catalog_scroll = next;
+                }
+            }
+            Do::CatalogScrollTo(row) => {
+                if let Some(s) = &mut self.settings {
+                    let rows = s.catalog_hits.len().div_ceil(3);
+                    let max_top = rows.saturating_sub(4);
+                    s.catalog_scroll = row.min(max_top);
+                }
+            }
+            Do::DuplicateTheme(id) => {
+                if let Some(orig) = self.custom_themes.iter().find(|t| t.id == id).cloned() {
+                    let name = format!("{} (bản sao)", orig.name);
+                    let new_id = look::unique_custom_id(&name, &self.custom_themes);
+                    self.custom_themes.push(CustomTheme { id: new_id, name, ..orig });
+                    fx.push(Effect::Settings(Ask::SaveThemes(look::format_custom_themes(&self.custom_themes))));
+                }
+            }
+            Do::DeleteTheme(id) => {
+                let confirmed = self
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.delete_theme_confirm.as_ref())
+                    .is_some_and(|(cur, until)| cur == &id && self.now < *until);
+                if !confirmed {
+                    if let Some(s) = &mut self.settings {
+                        s.delete_theme_confirm = Some((id, self.now.saturating_add(THEME_DELETE_MS)));
+                    }
+                    return;
+                }
+                if let Some(s) = &mut self.settings {
+                    s.delete_theme_confirm = None;
+                }
+                let before = self.custom_themes.len();
+                self.custom_themes.retain(|t| t.id != id);
+                if self.custom_themes.len() != before {
+                    if self.config.giao_dien.chu_de == format!("{CUSTOM_PREFIX}{id}") {
+                        self.config.giao_dien.chu_de = WALLPAPER_ID.into();
+                        put(fx, "giao_dien", "chu_de", Value::Text(WALLPAPER_ID.into()));
+                        self.tint();
+                    }
+                    fx.push(Effect::Settings(Ask::SaveThemes(look::format_custom_themes(&self.custom_themes))));
+                }
+            }
+            Do::CopyThemeCode => {
+                let code = look::encode_share(&self.look().to_share());
+                fx.push(Effect::Copy(code.clone()));
+                if let Some(s) = &mut self.settings {
+                    s.share_note = Some((format!("Đã chép mã: {code}"), false));
+                }
+            }
+            Do::PasteThemeCode => fx.push(Effect::Settings(Ask::PasteThemeCode)),
+            Do::ApplyShareCode(raw) => match look::decode_share(&raw) {
+                Ok(sh) => {
+                    self.snapshot_theme_undo();
+                    let g = &mut self.config.giao_dien;
+                    g.chu_de = WALLPAPER_ID.into();
+                    g.nen_tren = sh.top.map(look::hex_string).unwrap_or_default();
+                    g.nen_duoi = sh.deep.map(look::hex_string).unwrap_or_default();
+                    g.chat_lieu = sh.material;
+                    g.kinh = matches!(sh.material, Material::KinhMo | Material::KinhLong);
+                    g.bo_goc = sh.corners;
+                    g.vien_manh = sh.thin_border;
+                    g.kinh_mo = sh.glass.blur;
+                    g.kinh_phu = sh.glass.opacity;
+                    g.kinh_dam = sh.glass.tint;
+                    self.config.mau.nhan = sh.accent.map(look::hex_string).unwrap_or_default();
+                    self.flush_theme_config(fx);
+                    self.tint();
+                    if let Some(s) = &mut self.settings {
+                        s.share_note = Some(("Đã áp dụng chủ đề từ mã chia sẻ.".into(), false));
+                    }
+                }
+                Err(reason) => {
+                    if let Some(s) = &mut self.settings {
+                        s.share_note = Some((reason, true));
+                    }
+                }
+            },
         }
+    }
+
+    fn theme_snapshot(&self) -> ThemeSnapshot {
+        let g = &self.config.giao_dien;
+        ThemeSnapshot {
+            chu_de: g.chu_de.clone(),
+            chat_lieu: g.chat_lieu,
+            kinh: g.kinh,
+            nen_tren: g.nen_tren.clone(),
+            nen_duoi: g.nen_duoi.clone(),
+            bo_goc: g.bo_goc,
+            vien_manh: g.vien_manh,
+            kinh_mo: g.kinh_mo,
+            kinh_phu: g.kinh_phu,
+            kinh_dam: g.kinh_dam,
+            mau_nhan: self.config.mau.nhan.clone(),
+        }
+    }
+
+    fn snapshot_theme_undo(&mut self) {
+        self.theme_undo = Some(ThemeUndo {
+            prev: self.theme_snapshot(),
+            until: self.now.saturating_add(THEME_UNDO_MS),
+        });
+    }
+
+    fn flush_theme_config(&self, fx: &mut Vec<Effect>) {
+        let g = &self.config.giao_dien;
+        put(fx, "giao_dien", "chu_de", Value::Text(g.chu_de.clone()));
+        put(fx, "giao_dien", "chat_lieu", Value::Text(g.chat_lieu.key().into()));
+        put(fx, "giao_dien", "kinh", Value::Bool(g.kinh));
+        put(fx, "giao_dien", "nen_tren", Value::Text(g.nen_tren.clone()));
+        put(fx, "giao_dien", "nen_duoi", Value::Text(g.nen_duoi.clone()));
+        put(fx, "giao_dien", "bo_goc", Value::Text(g.bo_goc.key().into()));
+        put(fx, "giao_dien", "vien_manh", Value::Bool(g.vien_manh));
+        put(fx, "giao_dien", "kinh_mo", Value::Int(i64::from(g.kinh_mo)));
+        put(fx, "giao_dien", "kinh_phu", Value::Int(i64::from(g.kinh_phu)));
+        put(fx, "giao_dien", "kinh_dam", Value::Int(i64::from(g.kinh_dam)));
+        put(fx, "mau", "nhan", Value::Text(self.config.mau.nhan.clone()));
+    }
+
+    fn pick_theme(&mut self, id: String, fx: &mut Vec<Effect>) {
+        let valid = id == WALLPAPER_ID
+            || look::preset(&id).is_some()
+            || id.strip_prefix(CATALOG_PREFIX).and_then(look::find_catalog).is_some()
+            || id
+                .strip_prefix(CUSTOM_PREFIX)
+                .is_some_and(|rest| self.custom_themes.iter().any(|c| c.id == rest));
+        if !valid {
+            return;
+        }
+        self.snapshot_theme_undo();
+        if let Some(rest) = id.strip_prefix(CUSTOM_PREFIX)
+            && let Some(c) = self.custom_themes.iter().find(|t| t.id == rest).cloned()
+        {
+            self.config.giao_dien.bo_goc = c.corners;
+            self.config.giao_dien.vien_manh = c.thin_border;
+            put(fx, "giao_dien", "bo_goc", Value::Text(c.corners.key().into()));
+            put(fx, "giao_dien", "vien_manh", Value::Bool(c.thin_border));
+        }
+        self.config.giao_dien.chu_de = id.clone();
+        self.config.giao_dien.nen_tren.clear();
+        self.config.giao_dien.nen_duoi.clear();
+        put(fx, "giao_dien", "chu_de", Value::Text(id));
+        put(fx, "giao_dien", "nen_tren", Value::Text(String::new()));
+        put(fx, "giao_dien", "nen_duoi", Value::Text(String::new()));
+        self.tint();
+    }
+
+    fn undo_theme(&mut self, fx: &mut Vec<Effect>) {
+        let Some(undo) = self.theme_undo.take() else { return };
+        if self.now >= undo.until {
+            return;
+        }
+        let p = undo.prev;
+        let g = &mut self.config.giao_dien;
+        g.chu_de = p.chu_de;
+        g.chat_lieu = p.chat_lieu;
+        g.kinh = p.kinh;
+        g.nen_tren = p.nen_tren;
+        g.nen_duoi = p.nen_duoi;
+        g.bo_goc = p.bo_goc;
+        g.vien_manh = p.vien_manh;
+        g.kinh_mo = p.kinh_mo;
+        g.kinh_phu = p.kinh_phu;
+        g.kinh_dam = p.kinh_dam;
+        self.config.mau.nhan = p.mau_nhan;
+        self.flush_theme_config(fx);
+        self.tint();
     }
 
     pub(crate) fn trigger_motion_preview(&mut self, now: Ms) {
@@ -535,25 +964,44 @@ impl App {
 
     /// Chữ đang có của một ô. Khoá bí mật không bao giờ được đọc lại để hiện.
     fn text_of(&self, slot: &Slot) -> String {
-        let Slot::Text(section, key) = slot else { return String::new() };
-        let c = &self.config;
-        match (section.as_str(), key.as_str()) {
-            ("mau", "nhan") => c.mau.nhan.clone(),
-            ("start", "web") => c.start.web.clone(),
-            ("terminal", "phim") => c.terminal.phim.clone(),
-            ("terminal", "chu") => c.terminal.chu.clone(),
-            ("hinh_nen", "thu_muc") => c.hinh_nen.thu_muc.clone(),
-            ("tro_chuyen", "phim") => c.tro_chuyen.phim.clone(),
-            ("tro_chuyen", "model") => c.tro_chuyen.model.clone(),
-            ("tro_chuyen", "dia_chi") => c.tro_chuyen.dia_chi.clone(),
-            ("chup", "phim") => c.chup.phim.clone(),
-            ("chup", "thu_muc") => c.chup.thu_muc.clone(),
-            ("tai_xuong", "thu_muc") => c.tai_xuong.thu_muc.clone(),
-            _ => {
-                let id = section.strip_prefix("plugin.").unwrap_or_default();
-                let field = |p: &crate::widget::Plugin| p.fields.iter().find(|f| f.key == *key && !f.secret).map(|f| f.value.clone());
-                self.widgets.plugins.iter().find(|p| p.id == id).and_then(field).unwrap_or_default()
+        match slot {
+            Slot::ThemeSaveName => {
+                let n = self.custom_themes.len() + 1;
+                format!("Chủ đề của tôi {n}")
             }
+            Slot::ThemeRename(id) => self
+                .custom_themes
+                .iter()
+                .find(|t| &t.id == id)
+                .map(|t| t.name.clone())
+                .unwrap_or_default(),
+            Slot::ThemePasteCode => String::new(),
+            Slot::Text(section, key) => {
+                let c = &self.config;
+                match (section.as_str(), key.as_str()) {
+                    ("mau", "nhan") => c.mau.nhan.clone(),
+                    ("giao_dien", "nen_tren") => c.giao_dien.nen_tren.clone(),
+                    ("giao_dien", "nen_duoi") => c.giao_dien.nen_duoi.clone(),
+                    ("start", "web") => c.start.web.clone(),
+                    ("terminal", "phim") => c.terminal.phim.clone(),
+                    ("terminal", "chu") => c.terminal.chu.clone(),
+                    ("hinh_nen", "thu_muc") => c.hinh_nen.thu_muc.clone(),
+                    ("tro_chuyen", "phim") => c.tro_chuyen.phim.clone(),
+                    ("tro_chuyen", "model") => c.tro_chuyen.model.clone(),
+                    ("tro_chuyen", "dia_chi") => c.tro_chuyen.dia_chi.clone(),
+                    ("chup", "phim") => c.chup.phim.clone(),
+                    ("chup", "thu_muc") => c.chup.thu_muc.clone(),
+                    ("tai_xuong", "thu_muc") => c.tai_xuong.thu_muc.clone(),
+                    _ => {
+                        let id = section.strip_prefix("plugin.").unwrap_or_default();
+                        let field = |p: &crate::widget::Plugin| {
+                            p.fields.iter().find(|f| f.key == *key && !f.secret).map(|f| f.value.clone())
+                        };
+                        self.widgets.plugins.iter().find(|p| p.id == id).and_then(field).unwrap_or_default()
+                    }
+                }
+            }
+            _ => String::new(),
         }
     }
 
@@ -642,6 +1090,7 @@ impl App {
         match (section, key) {
             ("pill", "bo_qua_app") => c.pill.bo_qua_app.clone(),
             ("start", "du_an") => c.start.du_an.clone(),
+            ("don_may", "bo_qua") => c.don_may.bo_qua.clone(),
             ("don_ram", "loai_tru") => c.don_ram.loai_tru.clone(),
             ("cong_dev", "them") => c.cong_dev.them.clone(),
             ("thoi_gian_code", "app") => c.thoi_gian_code.app.clone(),
@@ -656,7 +1105,9 @@ impl App {
         // "Tên địa chỉ": địa chỉ là từ cuối cùng.
         let pair = || text.rsplit_once(char::is_whitespace).map(|(a, b)| (a.trim().to_string(), b.to_string()));
         match slot {
-            Slot::Text(section, key) => put(fx, &section, &key, Value::Text(text.into())),
+            Slot::Text(section, key) => {
+                self.settings_do(0, Do::Put(section, key, Value::Text(text.into())), fx);
+            }
             Slot::Append(section, key) => {
                 let mut list = self.list(&section, &key);
                 if text.is_empty() || list.iter().any(|x| x == text) {
@@ -777,6 +1228,47 @@ impl App {
                 if !text.is_empty() {
                     fx.push(Effect::Settings(Ask::Secret(id.into(), key, text.into())));
                 }
+            }
+            Slot::ThemeSaveName => {
+                let name = text.trim();
+                if name.is_empty() {
+                    return;
+                }
+                let look_now = self.look();
+                let id = look::unique_custom_id(name, &self.custom_themes);
+                let saved = CustomTheme {
+                    id: id.clone(),
+                    name: name.into(),
+                    top: look_now.top,
+                    deep: look_now.deep,
+                    accent: look_now.accent_override.or(look_now.accent),
+                    corners: look_now.corners,
+                    thin_border: look_now.thin_border,
+                };
+                self.snapshot_theme_undo();
+                self.custom_themes.push(saved);
+                let full_id = format!("{CUSTOM_PREFIX}{id}");
+                self.config.giao_dien.chu_de = full_id.clone();
+                self.config.giao_dien.nen_tren.clear();
+                self.config.giao_dien.nen_duoi.clear();
+                put(fx, "giao_dien", "chu_de", Value::Text(full_id));
+                put(fx, "giao_dien", "nen_tren", Value::Text(String::new()));
+                put(fx, "giao_dien", "nen_duoi", Value::Text(String::new()));
+                fx.push(Effect::Settings(Ask::SaveThemes(look::format_custom_themes(&self.custom_themes))));
+                self.tint();
+            }
+            Slot::ThemeRename(id) => {
+                let name = text.trim();
+                if name.is_empty() {
+                    return;
+                }
+                if let Some(t) = self.custom_themes.iter_mut().find(|t| t.id == id) {
+                    t.name = name.into();
+                    fx.push(Effect::Settings(Ask::SaveThemes(look::format_custom_themes(&self.custom_themes))));
+                }
+            }
+            Slot::ThemePasteCode => {
+                self.settings_do(0, Do::ApplyShareCode(text.into()), fx);
             }
         }
     }
@@ -1245,5 +1737,86 @@ mod tests {
         assert!(!s.pill_behavior);
         assert_eq!(s.picked, Some("viec"));
         assert_eq!(s.pill_reveal.map(|(id, _)| id), Some("viec"));
+    }
+
+    #[test]
+    fn theme_pick_undo_custom_crud_catalog_ram_and_share_code() {
+        let mut app = app();
+        app.themes = vec![
+            crate::color::theme(&crate::data::Bitmap { w: 4, h: 4, px: [210, 80, 20, 255].repeat(16) }, None),
+            crate::color::theme(&crate::data::Bitmap { w: 4, h: 4, px: [20, 100, 210, 255].repeat(16) }, None),
+        ];
+        run(&mut app, Do::Open(Tab::Look));
+
+        // 1. Chọn từng bộ có sẵn đều áp ngay cho mọi màn hình, rồi hoàn tác trong 10 giây.
+        let orig_t0 = app.themes[0].clone();
+        let fx = app.on(1_000, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
+        assert_eq!(app.config.giao_dien.chu_de, "deep-tide");
+        assert_eq!(app.themes[0].accent, Color::rgb(0x3dd6c6));
+        assert!(app.theme_undo.is_some());
+        assert!(fx.iter().any(|e| matches!(e, Effect::Wake(Some(t)) if *t <= 11_000)));
+
+        app.on(5_000, Msg::Do(0, Action::Settings(Do::UndoTheme)));
+        assert_eq!(app.config.giao_dien.chu_de, WALLPAPER_ID);
+        assert_eq!(app.themes[0], orig_t0);
+        assert!(app.theme_undo.is_none());
+
+        // Quá 10 giây nút hoàn tác tự tắt.
+        app.on(10_000, Msg::Do(0, Action::Settings(Do::PickTheme("vampire".into()))));
+        app.on(20_000, Msg::Event(crate::msg::Event::Wake));
+        assert!(app.theme_undo.is_none());
+
+        // 2. Lưu thành chủ đề riêng, đổi tên, nhân bản, xoá hai lần.
+        app.on(21_000, Msg::Do(0, Action::Settings(Do::Edit(Some(Slot::ThemeSaveName)))));
+        let fx = app.on(21_100, Msg::Do(0, Action::Settings(Do::Typed("Đêm riêng".into()))));
+        assert_eq!(app.custom_themes.len(), 1);
+        assert_eq!(app.custom_themes[0].name, "Đêm riêng");
+        assert!(fx.iter().any(|e| matches!(e, Effect::Settings(Ask::SaveThemes(_)))));
+        let cid = app.custom_themes[0].id.clone();
+
+        app.on(21_200, Msg::Do(0, Action::Settings(Do::Edit(Some(Slot::ThemeRename(cid.clone()))))));
+        app.on(21_300, Msg::Do(0, Action::Settings(Do::Typed("Đêm tím".into()))));
+        assert_eq!(app.custom_themes[0].name, "Đêm tím");
+
+        app.on(21_400, Msg::Do(0, Action::Settings(Do::DuplicateTheme(cid.clone()))));
+        assert_eq!(app.custom_themes.len(), 2);
+
+        // Xoá lần 1 chỉ hiện xác nhận, lần 2 mới xoá thật và trả về Theo hình nền.
+        app.on(21_500, Msg::Do(0, Action::Settings(Do::DeleteTheme(cid.clone()))));
+        assert_eq!(app.custom_themes.len(), 2);
+        app.on(22_000, Msg::Do(0, Action::Settings(Do::DeleteTheme(cid))));
+        assert_eq!(app.custom_themes.len(), 1);
+        assert_eq!(app.config.giao_dien.chu_de, WALLPAPER_ID);
+
+        // 3. Mở Kho chủ đề mới nạp RAM, lọc theo tên/tác giả, đóng kho trả RAM ngay.
+        assert!(app.settings.as_ref().unwrap().catalog.is_none());
+        app.on(23_000, Msg::Do(0, Action::Settings(Do::CatalogOpen(true))));
+        let loaded = app.settings.as_ref().unwrap().catalog.as_ref().unwrap().len();
+        assert!(loaded >= 1200 && loaded == look::catalog_count());
+        app.on(23_100, Msg::Do(0, Action::Settings(Do::CatalogQuery("Catppuccin".into()))));
+        assert!(!app.settings.as_ref().unwrap().catalog_hits.is_empty());
+        let first_idx = app.settings.as_ref().unwrap().catalog_hits[0];
+        let cat_id = app.settings.as_ref().unwrap().catalog.as_ref().unwrap()[first_idx].id.clone();
+        app.on(23_200, Msg::Do(0, Action::Settings(Do::PickTheme(format!("{CATALOG_PREFIX}{cat_id}")))));
+        assert_eq!(app.config.giao_dien.chu_de, format!("{CATALOG_PREFIX}{cat_id}"));
+        app.on(23_300, Msg::Do(0, Action::Settings(Do::CatalogOpen(false))));
+        assert!(app.settings.as_ref().unwrap().catalog.is_none());
+
+        // 4. Chia sẻ: chép mã, dán mã sai không đổi gì, dán mã đúng khôi phục đủ.
+        app.on(24_000, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::KinhMo))));
+        app.on(24_100, Msg::Do(0, Action::Settings(Do::SetGlass { blur: Some(75), opacity: Some(55), tint: Some(80) })));
+        let fx = app.on(24_200, Msg::Do(0, Action::Settings(Do::CopyThemeCode)));
+        let code = fx.iter().find_map(|e| if let Effect::Copy(c) = e { Some(c.clone()) } else { None }).unwrap();
+        assert!(code.starts_with(look::SHARE_PREFIX));
+
+        let before = app.config.giao_dien.clone();
+        app.on(24_300, Msg::Do(0, Action::Settings(Do::ApplyShareCode("pilune-9:bad".into()))));
+        assert_eq!(app.config.giao_dien, before);
+        assert!(app.settings.as_ref().unwrap().share_note.as_ref().unwrap().1);
+
+        app.on(24_400, Msg::Do(0, Action::Settings(Do::PickTheme("den_tuyen".into()))));
+        app.on(24_500, Msg::Do(0, Action::Settings(Do::ApplyShareCode(code))));
+        assert_eq!(app.config.giao_dien.chat_lieu, Material::KinhMo);
+        assert_eq!((app.config.giao_dien.kinh_mo, app.config.giao_dien.kinh_phu, app.config.giao_dien.kinh_dam), (75, 55, 80));
     }
 }

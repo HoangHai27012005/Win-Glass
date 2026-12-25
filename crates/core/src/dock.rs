@@ -8,8 +8,8 @@ use crate::msg::{Action, Card, Effect, Place};
 const OPEN_MS: Ms = 350;
 /// Đang xem app này mà lướt sang app khác thì đổi gần như ngay, chỉ đủ để không nháy khi lướt ngang nhiều icon.
 const SWITCH_MS: Ms = 70;
-/// Đủ để chuột đi từ icon xuống thẻ xem trước.
-const CLOSE_MS: Ms = 300;
+/// Đủ để chuột đi thong thả qua khe giữa icon và thẻ xem trước.
+const CLOSE_MS: Ms = 400;
 /// Đủ để icon co hết về cỡ thường.
 const SHRINK_MS: Ms = 500;
 
@@ -33,6 +33,10 @@ pub(crate) struct Timers {
     shrunk: Option<Ms>,
     group_preview_open: Option<(String, Ms)>,
     group_preview_close: Option<Ms>,
+    /// Chuột đang ở trên icon, đang ở trong thẻ. Hai cửa sổ khác nhau: Windows báo "đã vào" bên này trước rồi mới báo
+    /// "đã rời" bên kia, nên tin rời một bên không có nghĩa là chuột đã đi mất.
+    on_icon: bool,
+    on_card: bool,
 }
 
 impl App {
@@ -51,6 +55,13 @@ impl App {
     pub(crate) fn on_dock(&mut self, now: Ms, monitor: MonitorId, action: Action) {
         if self.sorting.is_some() || self.app_sorting.is_some() || self.group_sorting.is_some() {
             return;
+        }
+        match action {
+            Action::AppEnter(_) | Action::GroupEnter(_) => self.state.dock.on_icon = true,
+            Action::AppLeave => self.state.dock.on_icon = false,
+            Action::PreviewEnter => self.state.dock.on_card = true,
+            Action::PreviewLeave => self.state.dock.on_card = false,
+            _ => {}
         }
         let leaving = self.hovering_dock().then(|| now.saturating_add(CLOSE_MS));
         match action {
@@ -95,11 +106,16 @@ impl App {
             }
             Action::AppLeave => {
                 self.state.dock.open = None;
-                self.state.dock.close = leaving;
+                if !self.state.dock.on_card {
+                    self.state.dock.close = leaving;
+                }
             }
             Action::PreviewLeave => {
-                self.state.dock.open = None;
-                self.state.dock.close = leaving;
+                // Về lại icon thì thẻ còn mở, và lệnh đổi sang app khác vừa hẹn cũng còn nguyên.
+                if !self.state.dock.on_icon {
+                    self.state.dock.open = None;
+                    self.state.dock.close = leaving;
+                }
                 self.state.dock.group_preview_open = None;
                 if self.group_preview.is_some() {
                     self.state.dock.group_preview_close = Some(now.saturating_add(CLOSE_MS));
@@ -142,6 +158,8 @@ impl App {
 
     pub(crate) fn dock_tick(&mut self, now: Ms, fx: &mut Vec<Effect>) {
         if let Some((monitor, target, _)) = self.state.dock.open.take_if(|(.., at)| now >= *at) {
+            // Thẻ mở ra là vì chuột đang ở trên icon. Thẻ cũ có thể đã đóng mà không kịp báo chuột rời nó.
+            self.state.dock.on_card = false;
             match target {
                 DockTarget::App(id) => {
                     if self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
@@ -242,7 +260,7 @@ mod tests {
         assert_eq!(wake(&mut app, 1_070).as_deref(), Some("hai"));
         // App chưa mở thì không có gì để xem.
         enter(&mut app, 2_000, "tat");
-        assert_eq!(wake(&mut app, 2_300), None);
+        assert_eq!(wake(&mut app, 2_400), None);
         assert_eq!(wake(&mut app, 3_000), None);
     }
 
@@ -255,8 +273,42 @@ mod tests {
         app.on(600, Msg::Do(0, Action::PreviewEnter));
         assert!(wake(&mut app, 5_000).is_some());
         app.on(6_000, Msg::Do(0, Action::PreviewLeave));
-        assert!(wake(&mut app, 6_299).is_some());
-        assert_eq!(wake(&mut app, 6_300), None);
+        assert!(wake(&mut app, 6_399).is_some());
+        assert_eq!(wake(&mut app, 6_400), None);
+    }
+
+    /// Chuột đi nhanh thì tin "đã vào" tới trước tin "đã rời".
+    #[test]
+    fn a_late_goodbye_does_not_close_the_preview() {
+        let mut app = app();
+        enter(&mut app, 0, "hai");
+        assert!(wake(&mut app, 350).is_some());
+        app.on(400, Msg::Do(0, Action::PreviewEnter));
+        app.on(401, Msg::Do(0, Action::AppLeave));
+        assert!(wake(&mut app, 9_000).is_some(), "chuột đang ở trong thẻ");
+        // Về lại đúng icon đó.
+        app.on(9_100, Msg::Do(0, Action::AppEnter("hai".into())));
+        app.on(9_101, Msg::Do(0, Action::PreviewLeave));
+        assert!(wake(&mut app, 12_000).is_some(), "chuột đang ở trên icon");
+        // Từ thẻ sang icon khác thì đổi thẻ.
+        app.on(12_000, Msg::Do(0, Action::PreviewEnter));
+        app.on(12_001, Msg::Do(0, Action::AppLeave));
+        app.on(12_100, Msg::Do(0, Action::AppEnter("mot".into())));
+        app.on(12_101, Msg::Do(0, Action::PreviewLeave));
+        assert_eq!(wake(&mut app, 12_200).as_deref(), Some("mot"));
+        // Đi hẳn thì đóng.
+        app.on(13_000, Msg::Do(0, Action::AppLeave));
+        assert_eq!(wake(&mut app, 13_400), None);
+        // Thẻ đóng lúc chuột còn ở trong nó (bấm chọn cửa sổ): lần mở sau vẫn đóng được như thường.
+        enter(&mut app, 14_000, "hai");
+        assert!(wake(&mut app, 14_350).is_some());
+        app.on(14_400, Msg::Do(0, Action::PreviewEnter));
+        app.on(14_401, Msg::Do(0, Action::AppLeave));
+        app.on(14_500, Msg::Do(0, Action::WindowClick(2)));
+        enter(&mut app, 15_000, "mot");
+        assert!(wake(&mut app, 15_350).is_some());
+        app.on(15_400, Msg::Do(0, Action::AppLeave));
+        assert_eq!(wake(&mut app, 15_800), None);
     }
 
     #[test]
@@ -357,20 +409,20 @@ mod tests {
         app.on(2_360, Msg::Event(Event::Wake));
         assert_eq!(app.group_preview.as_deref(), Some("hai"));
 
-        // Di chuột sang hình xem trước rồi rời đi -> đóng xem trước sau 300 ms.
+        // Di chuột sang hình xem trước rồi rời đi -> đóng xem trước sau 400 ms.
         app.on(2_400, Msg::Do(0, Action::GroupAppLeave));
         app.on(2_500, Msg::Do(0, Action::GroupPreviewEnter));
         app.on(4_000, Msg::Event(Event::Wake));
         assert_eq!(app.group_preview.as_deref(), Some("hai"));
         app.on(4_100, Msg::Do(0, Action::GroupPreviewLeave));
-        app.on(4_400, Msg::Event(Event::Wake));
+        app.on(4_500, Msg::Event(Event::Wake));
         assert_eq!(app.group_preview, None);
 
-        // Rời khỏi hàng nhóm -> đóng hàng nhóm sau 300 ms.
+        // Rời khỏi hàng nhóm -> đóng hàng nhóm sau 400 ms.
         app.on(5_000, Msg::Do(0, Action::PreviewLeave));
-        app.on(5_299, Msg::Event(Event::Wake));
+        app.on(5_399, Msg::Event(Event::Wake));
         assert!(app.open.is_some());
-        app.on(5_300, Msg::Event(Event::Wake));
+        app.on(5_400, Msg::Event(Event::Wake));
         assert_eq!(app.open, None);
     }
 }

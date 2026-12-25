@@ -146,7 +146,7 @@ impl App {
         let Some(net) = self.control.wifi.iter().flat_map(|w| &w.others).find(|n| n.name == name) else { return };
         let ready = net.known || !net.locked;
         if !ready && net.account {
-            return self.control_do(crate::msg::Action::Sys(Sys::SettingsWifi), fx);
+            return self.control_do(0, crate::msg::Action::Sys(Sys::SettingsWifi), fx);
         }
         if ready {
             fx.push(Effect::Set(Set::WifiJoin(name.clone(), None)));

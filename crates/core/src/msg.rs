@@ -28,6 +28,8 @@ pub enum Event {
     Saved(Box<Saved>),
     Monitors(Vec<MonitorInfo>),
     Theme(MonitorId, Theme),
+    /// Danh sách chủ đề riêng đọc từ `%APPDATA%\Pilune\chu-de.toml`.
+    CustomThemes(Vec<crate::look::CustomTheme>),
     /// Windows tắt hiệu ứng động.
     ReducedMotion(bool),
     /// Khoá máy hoặc tắt màn hình.
@@ -60,6 +62,7 @@ pub enum Event {
     Sample(Sample),
     Detail(Detail),
     Procs(crate::procs::Data),
+    TaskMgr(crate::taskmgr::Data),
     Cleaned(Cleaned),
     CleanPartial(Cleaned),
     CleanFailed,
@@ -117,6 +120,8 @@ pub enum Event {
     WifiKey(Option<Secret>),
     /// Kết quả của [`Effect::CopyText`], kèm chính mã đã chép.
     Copied(String, bool),
+    Sweep(crate::sweep::Batch),
+    Sort(crate::sort::Batch),
     Widget(widget::Data),
     /// Mọi plugin tìm thấy, kể cả cái đang tắt.
     Plugins(Vec<widget::Plugin>),
@@ -162,6 +167,7 @@ pub enum Page {
     Project,
     Ports,
     Sites,
+    Sweep,
     Clips,
     Code,
     /// Chọn công cụ báo trạng thái agent, cho máy không dùng T3 Code.
@@ -275,6 +281,8 @@ pub enum Hot {
     Search,
     /// `Win+X`: menu nhanh của nút Windows.
     Quick,
+    /// `Ctrl+Shift+Esc`: mở hoặc thu nhỏ Trình quản lý tác vụ của Pilune.
+    TaskManager,
     /// `Win+Shift` + số, đếm từ 0: mở thêm cửa sổ của app đó.
     NewWindow(usize),
     /// Phím tăng, giảm, tắt âm lượng.
@@ -515,6 +523,8 @@ pub enum Action {
     Hook(Tool, bool),
     /// Mở cửa sổ đăng nhập của `gh`.
     GitHubLogin,
+    Sweep(crate::sweep::Do),
+    Sort(crate::sort::Do),
     Widget(widget::Do),
     Settings(settings::Do),
 
@@ -578,6 +588,7 @@ pub enum Action {
     AutoClean(bool),
     Clean,
     Procs(crate::procs::Do),
+    TaskMgr(crate::taskmgr::Do),
 
     OpenConfig,
     OpenLicenses,
@@ -660,6 +671,8 @@ pub enum Effect {
     Set(Set),
     /// Tiện ích đang nằm trên thanh, và tiện ích đang mở thẻ. Chỉ những cái này được đọc số liệu.
     Widgets(Vec<WidgetId>, Option<WidgetId>),
+    Sweep(crate::sweep::Ask),
+    Sort(crate::sort::Ask),
     Widget(widget::Ask),
     Settings(settings::Ask),
     ShelfAdd(Vec<String>),
@@ -700,6 +713,7 @@ pub enum Effect {
     /// Bắt đầu đọc chi tiết cho ô này, `None` là thôi.
     WatchDetail(Option<Tab>),
     Procs(crate::procs::Ask),
+    TaskMgr(crate::taskmgr::Ask),
     Clean(Vec<Zone>),
     /// Kêu một tiếng lúc hết giờ hẹn.
     Chime,

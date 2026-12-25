@@ -1,0 +1,368 @@
+//! Kiểm thử ảnh và hành vi chủ đề giao diện (Việc 25).
+//!
+//! - Đặt `MOC=<thư mục>` để so từng điểm ảnh (sai lệch 0) chủ đề `Theo hình nền` với ảnh mốc chụp trước khi sửa.
+//! - Đặt `RA=<thư mục>` để xuất bộ ảnh tất cả 16 chủ đề có sẵn, Kho chủ đề, chất liệu nền,
+//!   bo góc, viền mảnh và các trạng thái trang Cài đặt → Giao diện để soi bằng mắt.
+
+use std::path::Path;
+
+use pilune::frames;
+use pilune::view::{self, Cx};
+use pilune_core::app::{App, Open};
+use pilune_core::color::{BLACK, Color};
+use pilune_core::data::{Bitmap, MonitorInfo, Rect};
+use pilune_core::look::{
+    CATALOG_PREFIX, Corners, CustomTheme, Material, PRESETS, WALLPAPER_ID, find_catalog,
+};
+use pilune_core::msg::{Action, Card, ControlPage, Menu, Msg, Page, Place};
+use pilune_core::sample;
+use pilune_core::settings::{Do, Slot, Tab};
+use pilune_ui::node::{Fill, Key, Kind, Len, Node};
+use pilune_ui::{Frame, Ink, Laid, RectF, layout, load, paint, sample_pic, save_png};
+
+fn make_rich_sample(ink: &Ink) -> App {
+    let pic = |name: &str| sample_pic(ink, name);
+    let mut app = sample::app(&pic);
+    app.waiting = false;
+    let st = sample::start(&pic);
+    let cc = sample::control(&pic, ControlPage::Main);
+    app.start = st.start;
+    app.control = cc.control;
+    app
+}
+
+fn blit_over(dst: &mut Bitmap, src: &Bitmap, ox: i32, oy: i32) {
+    let pw = dst.w as i32;
+    let ph = dst.h as i32;
+    for sy in 0..src.h {
+        let dy = oy + sy as i32;
+        if dy < 0 || dy >= ph {
+            continue;
+        }
+        for sx in 0..src.w {
+            let dx = ox + sx as i32;
+            if dx < 0 || dx >= pw {
+                continue;
+            }
+            let si = ((sy * src.w + sx) * 4) as usize;
+            let di = ((dy as u32 * dst.w + dx as u32) * 4) as usize;
+            let sa = src.px[si + 3] as u32;
+            let inv = 255 - sa;
+            for c in 0..3 {
+                let v = src.px[si + c] as u32 + (dst.px[di + c] as u32 * inv + 127) / 255;
+                dst.px[di + c] = v.min(255) as u8;
+            }
+            dst.px[di + 3] = 255;
+        }
+    }
+}
+
+fn paint_frame(ink: &Ink, f: &Frame<Action>, scale: f32) -> Bitmap {
+    let mut node = f.content.clone();
+    if node.fill.is_none() && !frames::is_clear(&f.fill) {
+        node.fill = Some(f.fill.clone());
+    }
+    if node.radius == 0.0 {
+        node.radius = f.radius[0].max(f.radius[2]);
+    }
+    let laid = layout(ink, &node, f.rect.w, f.rect.h);
+    paint(ink, &node, &laid, scale)
+}
+
+fn render_parts(ink: &Ink, app: &mut App) -> (Bitmap, Bitmap, Bitmap, Bitmap, Bitmap, Bitmap, Bitmap) {
+    let sw = 1920.0_f32;
+    let bg_pic = sample_pic(ink, "backdrop");
+    let bg_node: Node<Action> = Node::new(Kind::Space).size(sw, 920.0).fill(Fill::Pic(bg_pic));
+    let bg_laid = layout(ink, &bg_node, sw, 920.0);
+    let mut sheet = paint(ink, &bg_node, &bg_laid, 1.0);
+
+    // 1. Thanh + pill
+    let mut bar_canvas = {
+        let n: Node<Action> = Node::new(Kind::Space).size(sw, 56.0).bg(Color::rgb(0x16161a));
+        let l = layout(ink, &n, sw, 56.0);
+        paint(ink, &n, &l, 1.0)
+    };
+    app.open = None;
+    {
+        let cx = Cx::new(app, 0, ink);
+        let (bar_frames, _) = frames::bar(&cx, sw);
+        let pill_frames = frames::pill(&cx, sw);
+        for f in bar_frames.iter().chain(&pill_frames) {
+            let bmp = paint_frame(ink, f, 1.0);
+            blit_over(&mut bar_canvas, &bmp, f.rect.x.round() as i32, f.rect.y.round() as i32);
+            blit_over(&mut sheet, &bmp, f.rect.x.round() as i32, f.rect.y.round() as i32);
+        }
+    }
+
+    // 2. Bảng chính (Home)
+    app.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
+    let panel_frame = frames::pill(&Cx::new(app, 0, ink), sw).remove(0);
+    let panel_bmp = paint_frame(ink, &panel_frame, 1.0);
+
+    // 3. Start
+    app.open = Some(Open { monitor: 0, place: Place::Start, held: true });
+    let start_frame = frames::pill(&Cx::new(app, 0, ink), sw).remove(0);
+    let start_bmp = paint_frame(ink, &start_frame, 1.0);
+
+    app.open = None;
+    let cx = Cx::new(app, 0, ink);
+
+    // 4. Control Center
+    let cc_frame = frames::pop(
+        &cx,
+        &Place::Card(Card::Control(ControlPage::Main)),
+        sw,
+        RectF { x: 1700.0, y: 10.0, w: 120.0, h: 34.0 },
+    )
+    .unwrap();
+    let cc_bmp = paint_frame(ink, &cc_frame, 1.0);
+
+    // 5. Một thẻ (Máy tính CPU)
+    let card_frame = frames::pop(
+        &cx,
+        &Place::Card(Card::Machine(pilune_core::msg::Tab::Cpu)),
+        sw,
+        RectF { x: 400.0, y: 10.0, w: 90.0, h: 34.0 },
+    )
+    .unwrap();
+    let card_bmp = paint_frame(ink, &card_frame, 1.0);
+
+    // 6. Menu chuột phải (Menu::Pill)
+    let menu_frame = frames::pop(
+        &cx,
+        &Place::Menu(Menu::Pill),
+        sw,
+        RectF { x: 900.0, y: 10.0, w: 160.0, h: 34.0 },
+    )
+    .unwrap();
+    let menu_bmp = paint_frame(ink, &menu_frame, 1.0);
+
+    // Đặt cả 5 thành phần gọn vào ảnh tổng hợp 1920x920 không chồng nhau.
+    blit_over(&mut sheet, &panel_bmp, 14, 66);
+    blit_over(&mut sheet, &start_bmp, 468, 66);
+    blit_over(&mut sheet, &cc_bmp, 1130, 66);
+    blit_over(&mut sheet, &card_bmp, 1526, 66);
+    blit_over(&mut sheet, &menu_bmp, 1526, 66 + card_bmp.h as i32 + 16);
+
+    (sheet, bar_canvas, panel_bmp, card_bmp, menu_bmp, start_bmp, cc_bmp)
+}
+
+fn save_ra(name: &str, bmp: &Bitmap) {
+    if let Ok(dir) = std::env::var("RA") {
+        let out = Path::new(&dir);
+        std::fs::create_dir_all(out).unwrap();
+        save_png(bmp, &out.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+fn walk<A>(n: &Node<A>, l: &Laid, f: &mut impl FnMut(&Node<A>, &Laid)) {
+    f(n, l);
+    if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+        k.iter().zip(&l.kids).for_each(|(c, l)| walk(c, l, f));
+    }
+}
+
+fn check_layout(ink: &Ink, f: &Frame<Action>, name: &str) {
+    let laid = layout(ink, &f.content, f.rect.w, f.rect.h);
+    walk(&f.content, &laid, &mut |n, l| {
+        assert!(
+            l.rect.x + l.rect.w <= laid.rect.w + 0.5,
+            "{name}: {:?} tràn ngang {:?}",
+            n.label,
+            l.rect
+        );
+        if !n.on.is_empty() && n.label.is_some() {
+            assert!(
+                l.rect.w >= 28.0 && l.rect.h >= 28.0,
+                "{name}: vùng bấm {:?} nhỏ hơn 28 px ({:.1}x{:.1})",
+                n.label,
+                l.rect.w,
+                l.rect.h
+            );
+        }
+        if let Kind::Text(s, _) = &n.kind {
+            assert!(!s.contains('—'), "{name}: không dùng gạch ngang dài trong chữ người dùng: {s}");
+        }
+    });
+}
+
+#[test]
+fn theo_hinh_nen_khop_moc_khong_sai_diem_anh() {
+    let ink = Ink::new().unwrap();
+    let mut app = make_rich_sample(&ink);
+    let (sheet, bar, panel, card, menu, start, cc) = render_parts(&ink, &mut app);
+    assert_eq!((sheet.w, sheet.h), (1920, 920));
+    save_ra("chu-de-hinh_nen", &sheet);
+
+    if let Ok(dir) = std::env::var("MOC") {
+        let moc_dir = Path::new(&dir);
+        for (name, got) in [
+            ("theo-hinh-nen", &sheet),
+            ("bar", &bar),
+            ("panel", &panel),
+            ("card", &card),
+            ("menu", &menu),
+            ("start", &start),
+            ("control", &cc),
+        ] {
+            let path = moc_dir.join(format!("{name}.png"));
+            if path.exists() {
+                let want = load(&path, (4096, 4096)).expect("đọc được ảnh mốc PNG");
+                assert_eq!((got.w, got.h), (want.0.w, want.0.h), "ảnh mốc {name} sai kích thước");
+                let diffs = got
+                    .px
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(want.0.px.as_chunks::<4>().0.iter())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(diffs, 0, "chủ đề Theo hình nền lệch {diffs} điểm ảnh so với mốc {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn tat_ca_16_chu_de_va_chat_lieu_dung_anh_dep_va_khac_nhau() {
+    let ink = Ink::new().unwrap();
+    let mut base_app = make_rich_sample(&ink);
+    let (base_sheet, ..) = render_parts(&ink, &mut base_app);
+
+    for p in &PRESETS {
+        if p.id == WALLPAPER_ID {
+            continue;
+        }
+        let mut app = make_rich_sample(&ink);
+        app.on(100, Msg::Do(0, Action::Settings(Do::PickTheme(p.id.into()))));
+        let (sheet, _, _, _, menu, _, _) = render_parts(&ink, &mut app);
+        assert_ne!(sheet.px, base_sheet.px, "chủ đề {} phải đổi hình rõ rệt", p.id);
+        // Menu không còn giữ màu cứng cũ #26262a.
+        assert_ne!(
+            app.themes[0].surface.menu,
+            Color::rgb(0x26262a),
+            "chủ đề {} không được giữ màu menu cũ",
+            p.id
+        );
+        let _ = menu;
+        save_ra(&format!("chu-de-{}", p.id), &sheet);
+    }
+
+    // Chủ đề từ Kho chủ đề (Catppuccin) + chất liệu Màu đơn, Kính mờ, Hình nền đậm, Bo góc & Viền mảnh.
+    if let Some(cat) = find_catalog("catppuccin-mocha").or_else(|| pilune_core::look::load_catalog().into_iter().find(|e| e.name.contains("Catppuccin"))) {
+        let mut app = make_rich_sample(&ink);
+        app.on(100, Msg::Do(0, Action::Settings(Do::PickTheme(format!("{CATALOG_PREFIX}{}", cat.id)))));
+        let (sheet, ..) = render_parts(&ink, &mut app);
+        save_ra("chu-de-kho-catppuccin", &sheet);
+    }
+
+    // Chất liệu: Theo hình nền đậm màu + Kính mờ + Bo góc vuông vắn + Viền mảnh.
+    let mut app_alt = make_rich_sample(&ink);
+    app_alt.on(100, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
+    app_alt.on(110, Msg::Do(0, Action::Settings(Do::SetCorners(Corners::VuongVan))));
+    app_alt.on(120, Msg::Do(0, Action::Settings(Do::SetThinBorder(true))));
+    let (sheet_sq, ..) = render_parts(&ink, &mut app_alt);
+    save_ra("bien-the-vuong-vien", &sheet_sq);
+
+    let mut app_glass = make_rich_sample(&ink);
+    app_glass.on(100, Msg::Do(0, Action::Settings(Do::PickTheme("vampire".into()))));
+    app_glass.on(110, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::KinhMo))));
+    app_glass.on(120, Msg::Do(0, Action::Settings(Do::SetCorners(Corners::Tron))));
+    let (sheet_gl, ..) = render_parts(&ink, &mut app_glass);
+    save_ra("bien-the-kinh-tron", &sheet_gl);
+}
+
+#[test]
+fn trang_cai_dat_giao_dien_va_kho_chu_de_khong_tran_va_du_thanh_phan() {
+    let ink = Ink::new().unwrap();
+    let mut app = make_rich_sample(&ink);
+    app.on(100, Msg::Do(0, Action::Settings(Do::Open(Tab::Look))));
+    app.on(110, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
+    // Mở dropdown chất liệu nền để chụp đủ danh sách 4 lựa chọn.
+    app.on(120, Msg::Do(0, Action::Settings(Do::ToggleMaterialMenu)));
+
+    let s1 = app.settings.clone().unwrap();
+    let f1 = frames::settings(&Cx::new(&app, 0, &ink), &s1);
+    check_layout(&ink, &f1, "cai-dat-chu-de");
+    save_ra("cai-dat-chu-de", &paint_frame(&ink, &f1, 1.0));
+
+    // Chụp riêng trang Giao diện đang mở dropdown Chất liệu nền (4 mục, chưa hiện Kính lỏng).
+    let mut drop_page = None;
+    let laid1 = layout(&ink, &f1.content, f1.rect.w, f1.rect.h);
+    walk(&f1.content, &laid1, &mut |n, _| {
+        if n.key.is_some_and(|k| k == Key::at("settings-page", "Look")) {
+            drop_page = Some(n.clone().h(Len::Px(1200.0)));
+        }
+    });
+    let dp = drop_page.expect("trang Giao diện dropdown").fill(f1.fill.clone());
+    let ldp = layout(&ink, &dp, 684.0, 1200.0);
+    save_ra("cai-dat-chat-lieu-dropdown", &paint(&ink, &dp, &ldp, 1.0));
+
+    // Chụp toàn bộ trang Giao diện ở chiều cao đủ dài để thấy Chỉnh thêm (có cảnh báo làm tối),
+    // Kính mờ (3 thanh kéo), Chủ đề của tôi (2 chủ đề + xác nhận xoá 2 lần) và Chia sẻ (dán mã sai).
+    app.on(130, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::KinhMo))));
+    app.on(140, Msg::Do(0, Action::Settings(Do::Put("giao_dien".into(), "nen_tren".into(), pilune_core::config::Value::Text("#f0f0f0".into())))));
+    app.custom_themes = vec![
+        CustomTheme {
+            id: "dem-xanh".into(),
+            name: "Đêm xanh của tôi".into(),
+            top: Some(Color::rgb(0x152633)),
+            deep: Some(Color::rgb(0x0e1a24)),
+            accent: Some(Color::rgb(0x3dd6c6)),
+            corners: Corners::Vua,
+            thin_border: true,
+        },
+        CustomTheme {
+            id: "ca-phe".into(),
+            name: "Cà phê tối".into(),
+            top: Some(Color::rgb(0x2b2521)),
+            deep: Some(Color::rgb(0x211c19)),
+            accent: Some(Color::rgb(0xe08a5a)),
+            corners: Corners::Tron,
+            thin_border: false,
+        },
+    ];
+    app.on(150, Msg::Do(0, Action::Settings(Do::DeleteTheme("ca-phe".into()))));
+    app.on(160, Msg::Do(0, Action::Settings(Do::ApplyShareCode("pilune-2:badcode".into()))));
+    let s2 = app.settings.clone().unwrap();
+    let f2 = frames::settings(&Cx::new(&app, 0, &ink), &s2);
+    check_layout(&ink, &f2, "cai-dat-chinh-them");
+
+    // Vẽ toàn bộ ruột trang Giao diện để soi Chỉnh thêm, Kính mờ, Chủ đề của tôi và Dán mã sai.
+    let mut full_page = None;
+    let laid2 = layout(&ink, &f2.content, f2.rect.w, f2.rect.h);
+    walk(&f2.content, &laid2, &mut |n, _| {
+        if n.key.is_some_and(|k| k == Key::at("settings-page", "Look")) {
+            full_page = Some(n.clone().h(Len::Px(1950.0)));
+        }
+    });
+    let page = full_page.expect("trang Giao diện").fill(f2.fill.clone());
+    let lp = layout(&ink, &page, 684.0, 1950.0);
+    save_ra("cai-dat-day-du", &paint(&ink, &page, &lp, 1.0));
+
+    // Kiểm tra Kho chủ đề: mở nạp RAM, lọc nhanh, cuộn ảo, đóng trả RAM.
+    app.on(170, Msg::Do(0, Action::Settings(Do::CatalogOpen(true))));
+    assert!(app.settings.as_ref().unwrap().catalog.is_some());
+    app.on(180, Msg::Do(0, Action::Settings(Do::CatalogQuery("Catppuccin".into()))));
+    let s_cat = app.settings.clone().unwrap();
+    let f_cat = frames::settings(&Cx::new(&app, 0, &ink), &s_cat);
+    check_layout(&ink, &f_cat, "cai-dat-kho-chu-de");
+    save_ra("cai-dat-kho-chu-de", &paint_frame(&ink, &f_cat, 1.0));
+
+    // Đóng kho -> trả RAM.
+    app.on(190, Msg::Do(0, Action::Settings(Do::CatalogOpen(false))));
+    assert!(app.settings.as_ref().unwrap().catalog.is_none());
+
+    // Hai màn hình có hình nền khác nhau -> hai theme khác nhau ở Theo hình nền, giống nhau ở Màu đơn.
+    let mut dual = make_rich_sample(&ink);
+    dual.monitors.push(MonitorInfo { rect: Rect { x: 1920, y: 0, w: 1920, h: 1080 }, scale: 1.0, hz: 60 });
+    dual.themes = vec![
+        pilune_core::color::theme(&Bitmap { w: 4, h: 4, px: [210, 80, 20, 255].repeat(16) }, None),
+        pilune_core::color::theme(&Bitmap { w: 4, h: 4, px: [20, 110, 210, 255].repeat(16) }, None),
+    ];
+    assert_ne!(dual.themes[0].top, dual.themes[1].top);
+    dual.on(200, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
+    dual.on(210, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::MauDon))));
+    assert_eq!(dual.themes[0].top, dual.themes[1].top);
+    let _ = (BLACK, Slot::ThemeSaveName, view::PANEL_W);
+}

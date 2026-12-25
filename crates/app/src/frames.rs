@@ -1,11 +1,11 @@
 //! Đặt thanh, pill, bảng, thẻ và menu vào màn hình. Hàm thuần: cùng trạng thái thì ra cùng danh sách khung.
 
-use pilune_core::color::{BLACK, Color};
+use pilune_core::color::{BLACK, Color, WHITE, adjust_chroma};
 use pilune_core::config::{Config, Shape};
 use pilune_core::msg::{Action, Card, Menu, Place};
 use pilune_core::settings;
-use pilune_ui::node::{Fill, Gesture, Key, Len, Motion, Node, row};
-use pilune_ui::{Frame, RectF, Shadow, layout};
+use pilune_ui::node::{Fill, Gesture, Key, Kind, Len, Motion, Node, Shape as UiShape, row, shape, stack};
+use pilune_ui::{Frame, Laid, RectF, Shadow, layout};
 
 use crate::view::{self, Cluster, Cx};
 
@@ -56,20 +56,77 @@ fn frame(id: Key, rect: RectF, content: Node<Action>) -> Frame<Action> {
     }
 }
 
-/// Khi bật kính mờ, đổi nền đặc thành `Fill::Glass` phủ màu tối của theme ở mức 0,62–0,68
-/// để chữ trắng luôn đạt tương phản >= 4,5 kể cả trên nền trắng hoàn toàn phía sau.
+/// Khi bật kính mờ, đổi nền đặc thành `Fill::Glass` phủ màu tối của theme theo ba thanh kéo kính mờ
+/// (mặc định 0,62–0,68 để chữ trắng luôn đạt tương phản >= 4,5 kể cả trên nền trắng hoàn toàn phía sau).
 pub fn glass_fill(cx: &Cx, fill: Fill) -> Fill {
     if !cx.glass() || is_clear(&fill) {
         return fill;
     }
     let t = cx.theme();
+    let tune = t.surface.glass;
+    let base_a = tune.wash_alpha();
+    let chroma = tune.chroma_scale();
+    let tone = |c: Color| {
+        if (chroma - 1.0).abs() < 0.01 { c } else { adjust_chroma(c, chroma) }
+    };
+    let top_c = tone(t.top);
+    let deep_c = tone(t.deep);
     let tint = match fill {
-        Fill::Down(_) => Fill::Down(vec![(0.0, t.top.alpha(0.68)), (210.0, t.deep.alpha(0.62))]),
-        Fill::Fade(_) => Fill::Fade(vec![(0.0, t.top.alpha(0.66)), (1.0, t.deep.alpha(0.62))]),
-        Fill::Color(_) | Fill::Pic(_) => Fill::Color(t.deep.alpha(0.62)),
+        Fill::Down(_) => Fill::Down(vec![
+            (0.0, top_c.alpha((base_a + 0.06).min(0.95))),
+            (210.0, deep_c.alpha(base_a)),
+        ]),
+        Fill::Fade(_) => Fill::Fade(vec![
+            (0.0, top_c.alpha((base_a + 0.04).min(0.95))),
+            (1.0, deep_c.alpha(base_a)),
+        ]),
+        Fill::Color(_) | Fill::Pic(_) => Fill::Color(deep_c.alpha(base_a)),
         Fill::Glass(_) => return fill,
     };
     Fill::Glass(Box::new(tint))
+}
+
+/// Nhân hệ số bo góc khung; hình tròn và viên thuốc (`r >= min(w, h) / 2`) luôn giữ tròn.
+pub fn scale_frame_radius(r: RectF, rad: [f32; 4], factor: f32) -> [f32; 4] {
+    if (factor - 1.0).abs() < 0.001 {
+        return rad;
+    }
+    let half = (r.w * 0.5).min(r.h * 0.5);
+    rad.map(|v| if v > 0.0 && v < half - 0.5 { (v * factor).min(half) } else { v })
+}
+
+fn scale_node_radii(n: &mut Node<Action>, l: &Laid, factor: f32) {
+    let half = (l.rect.w * 0.5).min(l.rect.h * 0.5);
+    if n.radius > 0.0 && n.radius < half - 0.5 {
+        n.radius = (n.radius * factor).min(half);
+    }
+    if let Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) = &mut n.kind {
+        for (c, cl) in kids.iter_mut().zip(&l.kids) {
+            scale_node_radii(c, cl, factor);
+        }
+    }
+}
+
+/// Áp hệ số bo góc chung và viền mảnh 1 px tại một điểm duy nhất khi dựng khung.
+fn decorate(cx: &Cx, mut f: Frame<Action>, allow_border: bool) -> Frame<Action> {
+    let s = cx.theme().surface;
+    let factor = s.corners.factor();
+    if (factor - 1.0).abs() >= 0.001 {
+        f.radius = scale_frame_radius(f.rect, f.radius, factor);
+        let laid = layout(cx.ink, &f.content, f.rect.w, f.rect.h);
+        scale_node_radii(&mut f.content, &laid, factor);
+    }
+    if allow_border && s.thin_border && !is_clear(&f.fill) {
+        let edge_r = f.radius[0].max(f.radius[2]);
+        let border = shape(
+            UiShape::Edge { width: 1.0, value: 1.0, color: WHITE.alpha(0.14) },
+            Len::Px(f.rect.w),
+            Len::Px(f.rect.h),
+        )
+        .radius(edge_r);
+        f.content = stack([f.content, border]).size(f.rect.w, f.rect.h);
+    }
+    f
 }
 
 /// Điểm trượt ra từ mép màn hình khi thanh tự ẩn, hoặc khi nó hiện đè lên app toàn màn hình (`cham_mep`).
@@ -181,15 +238,19 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         });
         let away = carried.is_some_and(|s| s.away && s.id == c.id());
         let slide = off_edge(cx, rect);
-        frames.push(Frame {
-            fill: glass_fill(cx, fill),
-            radius: [radius; 4],
-            shadow: if cx.notch() { Shadow::None } else { Shadow::Small },
-            opacity: if away { 0.5 } else { 1.0 },
-            from: slide,
-            into: slide,
-            ..frame(cluster_key(c), rect, content)
-        });
+        frames.push(decorate(
+            cx,
+            Frame {
+                fill: glass_fill(cx, fill),
+                radius: [radius; 4],
+                shadow: if cx.notch() { Shadow::None } else { Shadow::Small },
+                opacity: if away { 0.5 } else { 1.0 },
+                from: slide,
+                into: slide,
+                ..frame(cluster_key(c), rect, content)
+            },
+            !cx.notch(),
+        ));
         frames.extend(dock.map(|d| Frame { opacity: if away { 0.5 } else { 1.0 }, from: off_edge(cx, d.rect), into: off_edge(cx, d.rect), ..d }));
     }
     frames.extend(zones);
@@ -249,10 +310,11 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
             let slide = off_edge(cx, rect);
             (main.from, main.into) = (slide, slide);
             if notch {
-                (main.fill, main.radius) = (glass_fill(cx, Fill::Color(BLACK)), against_edge(cx, view::NOTCH_RADIUS));
+                (main.fill, main.radius) = (glass_fill(cx, Fill::Color(cx.theme().surface.notch)), against_edge(cx, view::NOTCH_RADIUS));
             } else {
                 (main.fill, main.radius, main.shadow) = (glass_fill(cx, fill), [radius; 4], Shadow::Small);
             }
+            let main = decorate(cx, main, !notch);
             let mut frames = vec![main];
             if notch && !cx.glass() {
                 let (left, right) = view::shoulders(cx);
@@ -280,16 +342,20 @@ fn grown(cx: &Cx, mut content: Node<Action>, screen_w: f32, y: f32) -> Frame<Act
     let (_, _) = lift(&mut content);
     let r = view::PANEL_RAD;
     let (fill, radius) = if cx.notch() {
-        (glass_fill(cx, Fill::Color(BLACK)), against_edge(cx, r))
+        (glass_fill(cx, Fill::Color(cx.theme().surface.notch)), against_edge(cx, r))
     } else {
-        (glass_fill(cx, Fill::Down(vec![(0.0, cx.theme().top), (210.0, BLACK)])), [r; 4])
+        (glass_fill(cx, Fill::Down(vec![(0.0, cx.theme().top), (210.0, cx.theme().surface.bottom)])), [r; 4])
     };
-    Frame {
-        fill,
-        radius,
-        shadow: Shadow::Large,
-        ..frame(Key::of("pill"), at_edge(cx, centered(screen_w, y, (size.w, size.h))), content)
-    }
+    decorate(
+        cx,
+        Frame {
+            fill,
+            radius,
+            shadow: Shadow::Large,
+            ..frame(Key::of("pill"), at_edge(cx, centered(screen_w, y, (size.w, size.h))), content)
+        },
+        !cx.notch(),
+    )
 }
 
 /// Cụm trên thanh mà thẻ này thuộc về.
@@ -374,29 +440,37 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
     };
     let rect = RectF { x, y, w: size.w, h: size.h };
     let in_start = matches!(place, Place::Menu(Menu::StartApp(_)));
-    Some(Frame {
-        enter: previewing.then_some(Action::PreviewEnter),
-        leave: previewing.then_some(Action::PreviewLeave),
-        fill: glass_fill(cx, fill),
-        radius: [radius; 4],
-        shadow: Shadow::Large,
-        from: grows.then_some(anchor),
-        into: grows.then_some(anchor),
-        ..frame(Key::of(id), if in_start { rect } else { at_edge(cx, rect) }, content)
-    })
+    Some(decorate(
+        cx,
+        Frame {
+            enter: previewing.then_some(Action::PreviewEnter),
+            leave: previewing.then_some(Action::PreviewLeave),
+            fill: glass_fill(cx, fill),
+            radius: [radius; 4],
+            shadow: Shadow::Large,
+            from: grows.then_some(anchor),
+            into: grows.then_some(anchor),
+            ..frame(Key::of(id), if in_start { rect } else { at_edge(cx, rect) }, content)
+        },
+        true,
+    ))
 }
 
-/// Khung Alt+Tab, giữa mép trên màn hình.
+/// Khung Alt+Tab, giữa mép trên màn hình, kể cả khi thanh ở dưới.
 pub fn switch(cx: &Cx, screen_w: f32) -> Frame<Action> {
     let mut content = view::switch(cx, screen_w - 2.0 * EDGE);
     let size = layout(cx.ink, &content, screen_w - 2.0 * EDGE, f32::INFINITY).rect;
     let (fill, radius) = lift(&mut content);
-    Frame {
-        fill: glass_fill(cx, fill),
-        radius: [radius; 4],
-        shadow: Shadow::Large,
-        ..frame(Key::of("switch"), at_edge(cx, centered(screen_w, 10.0, (size.w, size.h))), content)
-    }
+    decorate(
+        cx,
+        Frame {
+            fill: glass_fill(cx, fill),
+            radius: [radius; 4],
+            shadow: Shadow::Large,
+            ..frame(Key::of("switch"), centered(screen_w, 10.0, (size.w, size.h)), content)
+        },
+        true,
+    )
 }
 
 /// Khung duy nhất của cửa sổ Cài đặt. Bóng và góc bo do Windows lo.
@@ -404,7 +478,15 @@ pub fn settings(cx: &Cx, s: &pilune_core::settings::Settings) -> Frame<Action> {
     let mut content = view::settings::settings(cx, s);
     let (fill, _) = lift(&mut content);
     let (w, h) = view::settings::window_size(cx);
-    Frame { fill, ..frame(Key::of("settings"), RectF { x: 0.0, y: 0.0, w, h }, content) }
+    decorate(cx, Frame { fill, ..frame(Key::of("settings"), RectF { x: 0.0, y: 0.0, w, h }, content) }, false)
+}
+
+/// Khung duy nhất của cửa sổ Trình quản lý tác vụ. Bóng và góc bo do Windows lo.
+pub fn taskmgr(cx: &Cx, tm: &pilune_core::taskmgr::TaskMgrState) -> Frame<Action> {
+    let mut content = view::taskmgr::taskmgr(cx, tm);
+    let (fill, _) = lift(&mut content);
+    let (w, h) = view::taskmgr::window_size(cx);
+    decorate(cx, Frame { fill, ..frame(Key::of("taskmgr"), RectF { x: 0.0, y: 0.0, w, h }, content) }, false)
 }
 
 /// Kính lúp lúc lấy màu.

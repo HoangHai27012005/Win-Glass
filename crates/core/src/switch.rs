@@ -65,6 +65,7 @@ impl App {
             | Hot::Notices
             | Hot::Search
             | Hot::Quick
+            | Hot::TaskManager
             | Hot::NewWindow(_)
             | Hot::VolumeUp
             | Hot::VolumeDown

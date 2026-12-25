@@ -237,6 +237,14 @@ impl TrackedSpring {
         cur_v
     }
 
+    /// Hích một cái rồi để lò xo kéo về đích cũ. Trả vận tốc lúc bắt đầu.
+    pub fn kick(&mut self, spring: Spring, speed: f32, now: Instant) -> f32 {
+        self.retarget(spring, self.target, now);
+        self.v0 += speed;
+        self.settled_flag = false;
+        self.v0
+    }
+
     pub fn is_settled(&self, now: Instant, pos_eps: f32, vel_eps: f32) -> bool {
         if self.settled_flag {
             return true;
@@ -314,6 +322,14 @@ impl TrackedSpring2 {
             && cur_v.x.abs() < 1e-2
             && cur_v.y.abs() < 1e-2;
         cur_v
+    }
+
+    /// Như [`TrackedSpring::kick`], theo chiều dọc.
+    pub fn kick_y(&mut self, spring: Spring, speed: f32, now: Instant) -> f32 {
+        self.retarget(spring, self.target, now);
+        self.v0.y += speed;
+        self.settled_flag = false;
+        self.v0.y
     }
 
     pub fn is_settled(&self, now: Instant) -> bool {

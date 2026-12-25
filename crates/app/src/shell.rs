@@ -2,6 +2,7 @@
 //! [`App::on`], làm các [`Effect`] rồi dựng lại một lần.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -11,7 +12,7 @@ use pilune_core::app::{App, EdgePeek, Open, Pill};
 use pilune_core::config::{Config, Edit, FullscreenBar, MotionFeel, SnapTool};
 use pilune_core::data::{MonitorId, Ms, Rect, TrayClick, TrayId, WindowId};
 use pilune_core::msg::{Action, Card, Effect, Emit, Event, Hot, Menu, Msg, Place, Why};
-use pilune_core::{layout, procs, settings, snap as core_snap, widget};
+use pilune_core::{layout, procs, settings, snap as core_snap, taskmgr, widget};
 use pilune_platform::agents::T3;
 use pilune_platform::apps::{self, Apps};
 use pilune_platform::arrange::Arrange;
@@ -24,7 +25,8 @@ use pilune_platform::files::Files;
 use pilune_platform::find::Finder;
 use pilune_platform::github::GitHubSource;
 use pilune_platform::hooks::Hooks;
-use pilune_platform::keys::{Keys, Want};
+use pilune_platform::keys::{Keys, UiHealth, Want};
+use pilune_platform::landing::Landing;
 use pilune_platform::lyrics::LyricsSource;
 use pilune_platform::machine::Machine;
 use pilune_platform::media::MediaSource;
@@ -39,6 +41,7 @@ use pilune_platform::shelf::{self, Shelf};
 use pilune_platform::sites::Sites;
 use pilune_platform::status::{self, Status};
 use pilune_platform::taskbar::Hidden;
+use pilune_platform::taskmgr::{self as platform_taskmgr, TaskMgr};
 use pilune_platform::tokens::TokenCount;
 use pilune_platform::tray::{self, MenuWatch, Step, Tray};
 use pilune_platform::wallpaper::Wallpaper;
@@ -46,17 +49,24 @@ use pilune_platform::walls::WallLibrary;
 use pilune_platform::widgets::{Ctx, Widgets};
 use pilune_platform::worker::{self, PollHandle, Worker};
 use pilune_platform::{autostart, clean, desktop, icons, idle, secrets, system};
-use pilune_ui::node::Key;
+use pilune_ui::node::{Key, Kick};
 use pilune_ui::win::FileDrop;
 use pilune_ui::{Frame, Input, RectF, Ui, Win};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_F, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, AllowSetForegroundWindow, GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOP, HWND_TOPMOST,
-    KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetForegroundWindow, SetTimer, SetWindowPos, WM_APP, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow,
+    GetWindowRect, HWND_TOP, HWND_TOPMOST, IsIconic, KillTimer, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SIZE_MINIMIZED, SIZE_RESTORED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetTimer, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
     WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
@@ -75,6 +85,7 @@ pub struct Options {
 }
 
 const WM_QUEUE: u32 = WM_APP + 1;
+const WM_UI_PING: u32 = WM_APP + 2;
 const TIMER_WAKE: usize = 1;
 const TIMER_WAVE: usize = 2;
 const TIMER_POP: usize = 3;
@@ -82,6 +93,10 @@ const TIMER_CHECK: usize = 4;
 const TIMER_FS_EDGE: usize = 5;
 pub(crate) const TIMER_TERM: usize = 6;
 const TIMER_TRAY: usize = 7;
+const TIMER_HOP: usize = 8;
+const TIMER_TASKMGR_VIS: usize = 9;
+/// Chu kỳ kiểm tra cửa sổ Trình quản lý tác vụ có bị thu nhỏ hay che kín không (chỉ chạy khi cửa sổ đang mở).
+const TASKMGR_VIS_MS: u32 = 1_000;
 /// Nhịp xem menu của app khay còn mở không, chỉ chạy trong lúc nó mở.
 const TRAY_MENU_MS: u32 = 100;
 /// Thẻ khay mất quyền gõ trong chừng này sau cú bấm phải là do app mở menu.
@@ -98,6 +113,21 @@ enum Role {
     Pop(MonitorId),
     /// Cửa sổ Cài đặt: tự nhận phím như mọi cửa sổ thường, nên không nằm trong phần giành và trả quyền gõ.
     Settings,
+    /// Cửa sổ Trình quản lý tác vụ: cửa sổ độc lập, tự nhận phím và tự quản lý vòng đời.
+    TaskMgr,
+}
+
+#[derive(Default)]
+struct TaskMgrUi {
+    hwnd: HWND,
+    scale: f32,
+    scrollbar: Option<RectF>,
+    max_scroll: f32,
+    dragging_scroll: bool,
+    search_rect: Option<RectF>,
+    search_focused: bool,
+    on_processes: bool,
+    has_overlay: bool,
 }
 
 #[path = "term.rs"]
@@ -117,6 +147,7 @@ enum Item {
     FocusLost(Role),
     Activated(Role),
     WantKeys(Role),
+    TaskMgrFocusSearch,
     ScreensChanged,
     GlassCheck,
 }
@@ -172,10 +203,13 @@ struct Sources {
     _status: Status,
     wallpaper: Wallpaper,
     apps: Apps,
+    /// `None` khi chỉ kiểm tra.
+    landing: Option<Landing>,
     media: MediaSource,
     notices: Notices,
     machine: Machine,
     procs: Procs,
+    taskmgr: TaskMgr,
     quotas: Quotas,
     sessions: pilune_platform::tokens::SessionWatch,
     trees: pilune_platform::worktrees::Browser,
@@ -190,6 +224,8 @@ struct Sources {
     /// `None` khi người dùng tắt kho tạm.
     clips: Option<Clips>,
     walls: WallLibrary,
+    sweep: pilune_platform::sweep::Session,
+    sort: pilune_platform::sort::Session,
     widgets: Widgets,
     plugins: Plugins,
     tokens: TokenCount,
@@ -202,6 +238,20 @@ struct Sources {
     quiet: Option<QuietWindows>,
     hidden: Option<Hidden>,
 }
+
+/// Icon trên thanh đáp lại cửa sổ: phồng lên khi cửa sổ vừa bay về, nảy từng nhịp trong lúc app đang mở.
+struct Hop {
+    app: String,
+    at: Ms,
+    /// Số nhịp nảy còn lại. `None` là một lần phồng.
+    jumps: Option<u8>,
+    /// Số cửa sổ lúc bấm mở: có thêm cửa sổ là app đã lên, thôi nảy.
+    windows: usize,
+}
+
+/// Cửa sổ bay về tới icon mất chừng này kể từ lúc Pilune biết nó đang thu nhỏ.
+const LAND_MS: Ms = 130;
+const JUMP_MS: Ms = 620;
 
 struct Shell {
     term: term::Terminal,
@@ -228,8 +278,16 @@ struct Shell {
     /// Cửa sổ Cài đặt, chỉ tạo khi mở lần đầu rồi dùng lại.
     settings: Option<Win<Action>>,
     settings_frames: Vec<Frame<Action>>,
+    /// Cửa sổ Trình quản lý tác vụ: tạo khi mở, đóng là huỷ hẳn để trả toàn bộ bộ nhớ vẽ.
+    taskmgr: Option<Win<Action>>,
+    taskmgr_frames: Vec<Frame<Action>>,
+    taskmgr_ui: Rc<RefCell<TaskMgrUi>>,
+    taskmgr_vis_on: bool,
+    ui_health: UiHealth,
     /// Đang lấy màu: cửa sổ nhận chuột, và cửa sổ của kính lúp.
     picking: Option<(Picker, Win<Action>)>,
+    /// Nếu đang lấy màu cho trang Cài đặt → Giao diện thay vì tiện ích Lấy màu.
+    picking_for: Option<settings::ThemeColorSlot>,
     chat: Option<pilune_platform::ask::Run>,
     /// Lớp phủ chụp màn hình đang mở; thả ra là trả ngay bộ nhớ ảnh các màn hình.
     snapping: Option<SnapOverlay>,
@@ -250,6 +308,7 @@ struct Shell {
     wave_step: usize,
     wave_on: bool,
     fs_edge_on: bool,
+    hops: Vec<Hop>,
     opt: Options,
     check: Option<Check>,
 }
@@ -305,11 +364,12 @@ fn start(opt: Options) -> windows::core::Result<()> {
         }
         other => other.and_then(Result::ok),
     };
+    let ui_health = UiHealth::new(host.0 as isize, WM_UI_PING);
     let log = |what: &str, e: String| files.log(what, &e);
     let tray = opt.take_over.then(|| Tray::start(emit.clone()).map_err(|e| log("khay", e)).ok()).flatten();
     let keys = opt
         .take_over
-        .then(|| hot_keys(&queue, &config, hidden.is_some()).map_err(|e| log("phim", e.to_string())).ok())
+        .then(|| hot_keys(&queue, &config, hidden.is_some(), &ui_health).map_err(|e| log("phim", e.to_string())).ok())
         .flatten();
     let t3 = config.t3code.enabled.then(|| T3::start(&worker, emit.clone())).flatten();
     let src = Sources {
@@ -324,10 +384,12 @@ fn start(opt: Options) -> windows::core::Result<()> {
             emit.clone(),
         ),
         apps: Apps::start(&worker, emit.clone()),
+        landing: (!opt.check).then(Landing::start),
         media: MediaSource::start(emit.clone(), pilune_ui::load_cover),
         notices: Notices::start(&worker, emit.clone()),
         machine: Machine::start(&worker, emit.clone()),
         procs: Procs::start(&worker, emit.clone()),
+        taskmgr: TaskMgr::start(&worker, files.local().into(), config.tac_vu.lich_su, emit.clone()),
         quotas: Quotas::start(&worker, config.t3code.enabled, saved.quotas.clone(), emit.clone()),
         sessions: pilune_platform::tokens::SessionWatch::start(&worker, emit.clone()),
         trees: Default::default(),
@@ -341,6 +403,12 @@ fn start(opt: Options) -> windows::core::Result<()> {
         _sites: Sites::start(&worker, config.theo_doi.server.clone(), emit.clone()),
         clips: config.kho_tam.bat.then(|| Clips::start(files.local().into(), emit.clone())),
         walls: walls(&worker, &files, &config, &screens, &emit),
+        sweep: Default::default(),
+        sort: pilune_platform::sort::Session::start(
+            files.config_path().with_file_name("sap-xep.toml"),
+            files.local().join("sap-xep"),
+            emit.clone(),
+        ),
         widgets: Widgets::new(Ctx {
             worker: worker.clone(),
             emit: emit.clone(),
@@ -385,6 +453,10 @@ fn start(opt: Options) -> windows::core::Result<()> {
         Win::new(&ui, false, move |input| queue.push(item(input, Role::Pop(MonitorId::MAX), MonitorId::MAX)))?
     };
     let mut app = App::new(config, saved);
+    let themes_path = files.config_path().with_file_name("chu-de.toml");
+    if let Ok(text) = std::fs::read_to_string(&themes_path) {
+        app.custom_themes = pilune_core::look::parse_custom_themes(&text);
+    }
     app.name = desktop::display_name();
     app.home_dir = std::env::var("USERPROFILE").unwrap_or_default();
     app.taskbar_shown = src.hidden.is_none();
@@ -420,7 +492,13 @@ fn start(opt: Options) -> windows::core::Result<()> {
         switch_frames: Vec::new(),
         settings: None,
         settings_frames: Vec::new(),
+        taskmgr: None,
+        taskmgr_frames: Vec::new(),
+        taskmgr_ui: Rc::new(RefCell::new(TaskMgrUi::default())),
+        taskmgr_vis_on: false,
+        ui_health,
         picking: None,
+        picking_for: None,
         chat: None,
         snapping: None,
         pinned_snaps: Vec::new(),
@@ -435,6 +513,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         wave_step: 0,
         wave_on: false,
         fs_edge_on: false,
+        hops: Vec::new(),
         opt,
         check: opt.check.then(Check::new),
     };
@@ -453,11 +532,17 @@ fn start(opt: Options) -> windows::core::Result<()> {
     Ok(())
 }
 
-/// Áp độ đậm chữ, kiểu chuyển động và hệ số cỡ giao diện vào `Ui`.
+/// Áp độ đậm chữ, kiểu chuyển động, độ mờ kính mờ và hệ số cỡ giao diện vào `Ui`.
 fn apply_look_ui(ui: &Ui, c: &Config) {
     ui.set_ui_scale(c.giao_dien.co.factor());
     ui.set_weight_shift(c.giao_dien.chu.delta());
     ui.set_motion(c.giao_dien.chuyen_dong == MotionFeel::Em, c.giao_dien.toc_do.factor());
+    let tune = pilune_core::look::GlassTune {
+        blur: c.giao_dien.kinh_mo,
+        opacity: c.giao_dien.kinh_phu,
+        tint: c.giao_dien.kinh_dam,
+    };
+    ui.set_glass_blur(tune.blur_sigma());
 }
 
 /// Nhân cỡ giao diện vào tỉ lệ DPI của từng màn hình ở một chỗ duy nhất.
@@ -518,6 +603,7 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
         win_n: config.phim.win_n,
         win_s: config.phim.win_s,
         win_x: config.phim.win_x,
+        ctrl_shift_esc: config.phim.ctrl_shift_esc,
         volume: config.phim.am_luong,
         numbers: hidden,
         prtsc: pilune_snap && config.chup.phim_prtsc,
@@ -533,11 +619,13 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
     }
 }
 
-fn hot_keys(queue: &Arc<Queue>, config: &Config, hidden: bool) -> std::io::Result<Keys> {
+fn hot_keys(queue: &Arc<Queue>, config: &Config, hidden: bool, health: &UiHealth) -> std::io::Result<Keys> {
     let queue = queue.clone();
     let want = keys_want(config, hidden);
     // Màn hình thật được điền lúc lấy khỏi hàng đợi.
-    Keys::start(want, move |key| queue.push(Item::Msg(Msg::Do(0, Action::Hot(key)))))
+    Keys::start_with_health(want, Some(health.clone()), move |key| {
+        queue.push(Item::Msg(Msg::Do(0, Action::Hot(key))))
+    })
 }
 
 fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
@@ -550,7 +638,16 @@ fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
         {
             Item::Msg(Msg::Do(monitor, Action::Open(Place::Menu(Menu::Tray(id)))))
         }
+        Input::Do(Action::TaskMgr(taskmgr::Do::RowClick { key, .. })) if role == Role::TaskMgr => {
+            // SAFETY: Đọc trạng thái Ctrl và Shift ngay trong cú bấm chuột lên hàng tiến trình.
+            let (ctrl, shift) = unsafe {
+                (GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0, GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0)
+            };
+            Item::Msg(Msg::Do(monitor, Action::TaskMgr(taskmgr::Do::RowClick { key, ctrl, shift })))
+        }
         Input::Do(a) => Item::Msg(Msg::Do(monitor, a)),
+        Input::Escape if role == Role::TaskMgr => Item::Msg(Msg::Do(0, Action::TaskMgr(taskmgr::Do::Escape))),
+        Input::Close if role == Role::TaskMgr => Item::Msg(Msg::Do(0, Action::TaskMgr(taskmgr::Do::Close))),
         Input::Escape if role == Role::Settings => Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Escape))),
         Input::Close => Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Close))),
         Input::Escape => Item::Msg(Msg::Do(monitor, Action::Back)),
@@ -600,7 +697,14 @@ impl Shell {
                     Item::Pick(Pick::Move { x, y, area }) => self.loupe(x, y, &area),
                     Item::Pick(Pick::Done(color)) => {
                         self.picking = None;
-                        self.feed(Msg::Event(Event::Widget(widget::Data::Color(color))), &mut effects);
+                        if let Some(slot) = self.picking_for.take() {
+                            self.feed(
+                                Msg::Do(0, Action::Settings(settings::Do::ApplyPickedColor(slot, color))),
+                                &mut effects,
+                            );
+                        } else {
+                            self.feed(Msg::Event(Event::Widget(widget::Data::Color(color))), &mut effects);
+                        }
                     }
                     Item::Snap(out) => {
                         self.snapping = None;
@@ -655,6 +759,11 @@ impl Shell {
                         }
                     }
                     Item::WantKeys(_) => {}
+                    Item::TaskMgrFocusSearch => {
+                        if let Some(win) = &self.taskmgr {
+                            win.focus();
+                        }
+                    }
                     Item::ScreensChanged => {
                         self.sync_glass();
                         if let Ok(raw) = screens::screens() {
@@ -685,6 +794,13 @@ impl Shell {
             Msg::Do(m, Action::TrayClick(id, click, _)) => {
                 Msg::Do(m, Action::TrayClick(id, click, self.tray_rect(m, id)))
             }
+            Msg::Do(_, Action::Hot(Hot::TaskManager)) => {
+                let foreground = self.taskmgr.as_ref().is_some_and(|w| {
+                    // SAFETY: Chỉ hỏi trạng thái hiện hành của cửa sổ thuộc chính tiến trình.
+                    unsafe { GetForegroundWindow() == w.hwnd() && !IsIconic(w.hwnd()).as_bool() }
+                });
+                Msg::Do(self.under_cursor(), Action::TaskMgr(taskmgr::Do::ToggleHotkey { foreground }))
+            }
             Msg::Do(_, Action::Hot(key)) => Msg::Do(self.under_cursor(), Action::Hot(key)),
             msg => msg,
         };
@@ -711,7 +827,13 @@ impl Shell {
             _ => {}
         }
         let old = matches!(msg, Msg::Event(Event::Config(_))).then(|| self.app.config.clone());
+        let shown: Option<HashSet<WindowId>> = matches!(msg, Msg::Event(Event::Apps(_))).then(|| {
+            self.app.apps.iter().flat_map(|a| &a.windows).filter(|w| !w.minimized).map(|w| w.id).collect()
+        });
         effects.extend(self.app.on(now(), msg));
+        if let Some(shown) = shown {
+            self.catch_windows(&shown);
+        }
         let visible = matches!(
             self.app.open.as_ref().map(|o| &o.place),
             Some(Place::Panel(pilune_core::msg::Page::Agents))
@@ -784,12 +906,16 @@ impl Shell {
     fn config_changed(&mut self, old: &Config, effects: &mut Vec<Effect>) {
         if old.terminal != self.app.config.terminal || old.thanh.vi_tri != self.app.config.thanh.vi_tri { self.term_config_changed(); }
         let hidden = self.src.hidden.is_some();
-        if self.app.config.giao_dien != old.giao_dien {
+        if self.app.config.giao_dien != old.giao_dien || self.app.config.mau != old.mau {
             apply_look_ui(&self.ui, &self.app.config);
-            if self.app.config.giao_dien.kinh != old.giao_dien.kinh {
+            if self.app.config.giao_dien.kinh != old.giao_dien.kinh
+                || self.app.config.giao_dien.chat_lieu != old.giao_dien.chat_lieu
+            {
                 self.sync_glass();
             }
-            if self.app.config.giao_dien.chu != old.giao_dien.chu {
+            if self.app.config.giao_dien.chu != old.giao_dien.chu
+                || self.app.config.giao_dien.kinh_mo != old.giao_dien.kinh_mo
+            {
                 for m in &mut self.monitors {
                     m.bar_frames.clear();
                     m.pill_frames.clear();
@@ -797,15 +923,19 @@ impl Shell {
                 self.pop_frames.clear();
                 self.switch_frames.clear();
                 self.settings_frames.clear();
+                self.taskmgr_frames.clear();
             }
             if self.app.config.giao_dien.co != old.giao_dien.co {
                 self.apply_scale(effects);
             }
+            self.term_config_changed();
         }
         let c = &self.app.config;
         if keys_want(c, hidden) != keys_want(old, hidden) && self.opt.take_over {
             self.src.keys = None;
-            self.src.keys = hot_keys(&self.queue, c, hidden).map_err(|e| self.files.log("phim", &e.to_string())).ok();
+            self.src.keys = hot_keys(&self.queue, c, hidden, &self.ui_health)
+                .map_err(|e| self.files.log("phim", &e.to_string()))
+                .ok();
         }
         if c.start.du_an != old.start.du_an {
             self.src.repos = Repos::start(&self.worker, c.start.du_an.clone(), self.emit.clone());
@@ -846,6 +976,9 @@ impl Shell {
         if c.hinh_nen != old.hinh_nen {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
             self.src.walls = walls(&self.worker, &self.files, c, &screens, &self.emit);
+        }
+        if c.tac_vu.lich_su != old.tac_vu.lich_su {
+            self.src.taskmgr.set_history_enabled(c.tac_vu.lich_su);
         }
         let kept = |c: &Config| (c.thanh.vi_tri, c.thanh.man_phu, c.thanh.tu_an, c.pill.dang, c.pill.mep, c.pill.chua_cho);
         if kept(c) != kept(old)
@@ -949,6 +1082,7 @@ impl Shell {
         self.pop_frames.clear();
         self.switch_frames.clear();
         self.settings_frames.clear();
+        self.taskmgr_frames.clear();
         let infos = screens.iter().map(|s| s.info.clone()).collect();
         effects.extend(self.app.on(now(), Msg::Event(Event::Monitors(infos))));
         if let Some(hidden) = &mut self.src.hidden {
@@ -1069,10 +1203,12 @@ impl Shell {
         self.render_pop();
         self.render_switch();
         self.render_settings();
+        self.render_taskmgr();
         self.move_typing();
         self.focus_password();
         self.focus_clips();
         self.place_tray();
+        self.place_landing();
         self.set_wave();
     }
 
@@ -1237,6 +1373,136 @@ impl Shell {
         }
     }
 
+    fn render_taskmgr(&mut self) {
+        if self.app.taskmgr.is_none() {
+            // Đóng là bỏ hẳn cửa sổ và khung vẽ để trả toàn bộ bộ nhớ D2D/GPU về hệ điều hành.
+            self.taskmgr_frames.clear();
+            self.taskmgr_frames.shrink_to_fit();
+            self.taskmgr = None;
+            if self.taskmgr_vis_on {
+                self.taskmgr_vis_on = false;
+                self.timer(TIMER_TASKMGR_VIS, None);
+            }
+            return;
+        }
+        let mon_idx = self.app.taskmgr.as_ref().map_or(0, |tm| tm.monitor).min(self.monitors.len().saturating_sub(1));
+        if self.taskmgr.is_none() {
+            let queue = self.queue.clone();
+            match Win::window(&self.ui, "Trình quản lý tác vụ", move |x| queue.push(item(x, Role::TaskMgr, 0))) {
+                Ok(win) => {
+                    let q_raw = self.queue.clone();
+                    let ui_st = self.taskmgr_ui.clone();
+                    ui_st.borrow_mut().hwnd = win.hwnd();
+                    win.raw_input(move |msg, wp, lp| taskmgr_raw_input(&q_raw, &ui_st, msg, wp, lp));
+                    self.taskmgr = Some(win);
+                }
+                Err(e) => return self.files.log("tac-vu", &e.to_string()),
+            }
+        }
+        let Some(hwnd) = self.taskmgr.as_ref().map(Win::hwnd) else { return };
+        let cur_mon = self.monitor_of_hwnd(hwnd).unwrap_or(mon_idx);
+        let (win_w, win_h) = view::taskmgr::window_size(&self.cx(cur_mon));
+        if let Some(tm) = &mut self.app.taskmgr {
+            let vh = view::taskmgr::list_viewport_height_for(win_h, tm.page, tm.confirm_kill.is_some());
+            if (tm.viewport_h - vh).abs() > 0.5 {
+                tm.viewport_h = vh;
+            }
+        }
+
+        let Some(win) = &self.taskmgr else { return };
+        let opening = !win.is_visible();
+        let bringing = std::mem::take(&mut self.app.taskmgr_up);
+        let paused = self.app.taskmgr.as_ref().is_some_and(|tm| tm.paused);
+        if !self.taskmgr_vis_on {
+            self.taskmgr_vis_on = true;
+            self.timer(TIMER_TASKMGR_VIS, Some(TASKMGR_VIS_MS));
+        }
+
+        let scale = if opening {
+            let saved_pos = self.app.saved.taskmgr_pos.and_then(|(sx, sy)| {
+                self.monitors.iter().find(|m| {
+                    let r = m.screen.info.rect;
+                    let w_px = (win_w * m.screen.info.scale) as i32;
+                    let h_px = (win_h * m.screen.info.scale) as i32;
+                    let ix = (sx + w_px).min(r.x + r.w) - sx.max(r.x);
+                    let iy = (sy + h_px).min(r.y + r.h) - sy.max(r.y);
+                    ix >= 80 && iy >= 80
+                }).map(|m| (sx, sy, m.screen.info.scale))
+            });
+            let (ox, oy, sc) = if let Some((sx, sy, sc)) = saved_pos {
+                (sx, sy, sc)
+            } else {
+                let open_info = &self.monitors[mon_idx].screen.info;
+                let mid = |start: i32, room: i32, size: f32| start + (room - (size * open_info.scale) as i32) / 2;
+                (
+                    mid(open_info.rect.x, open_info.rect.w, win_w),
+                    mid(open_info.rect.y, open_info.rect.h, win_h),
+                    open_info.scale,
+                )
+            };
+            win.origin(ox, oy, sc);
+            sc
+        } else {
+            self.monitors[cur_mon].screen.info.scale
+        };
+
+        if paused && !opening && !bringing {
+            return;
+        }
+
+        let cx = self.cx(cur_mon);
+        let Some(tm) = &self.app.taskmgr else { return };
+        let sb = view::taskmgr::scrollbar_rect(&cx, tm);
+        let max_scroll = tm.page_virtual_window(tm.viewport_h).max_scroll;
+        let on_processes = tm.page == taskmgr::Page::Processes;
+        let has_overlay = tm.context_menu.is_some()
+            || tm.conn_menu.is_some()
+            || tm.startup_menu.is_some()
+            || tm.header_menu;
+        let frames = vec![frames::taskmgr(&cx, tm)];
+
+        let Some(win) = &self.taskmgr else { return };
+        if self.taskmgr_frames != frames {
+            self.taskmgr_frames.clone_from(&frames);
+            if opening {
+                win.set(frames);
+            } else {
+                win.rescale(scale, frames);
+            }
+        }
+        {
+            let mut st = self.taskmgr_ui.borrow_mut();
+            st.hwnd = win.hwnd();
+            st.scale = scale;
+            st.scrollbar = sb;
+            st.max_scroll = max_scroll;
+            st.search_rect = win.rect_of(Key::of("tm-search"));
+            st.on_processes = on_processes;
+            st.has_overlay = has_overlay;
+        }
+        if opening {
+            win.visible(true);
+        }
+        if bringing && !self.opt.check {
+            win.bring();
+        }
+    }
+
+    fn taskmgr_vis_tick(&mut self) {
+        let Some(win) = &self.taskmgr else {
+            self.taskmgr_vis_on = false;
+            self.timer(TIMER_TASKMGR_VIS, None);
+            return;
+        };
+        if !win.is_visible() {
+            return;
+        }
+        let paused = platform_taskmgr::is_minimized_or_occluded(win.hwnd());
+        if self.app.taskmgr.as_ref().is_some_and(|tm| tm.paused != paused) {
+            self.queue.push(Item::Msg(Msg::Do(0, Action::TaskMgr(taskmgr::Do::SetPaused(paused)))));
+        }
+    }
+
     // ---- Lấy màu ----
 
     fn pick_color(&mut self) {
@@ -1259,6 +1525,9 @@ impl Shell {
         }
         if let Some(s) = &self.settings {
             out.push(s.hwnd().0 as isize);
+        }
+        if let Some(t) = &self.taskmgr {
+            out.push(t.hwnd().0 as isize);
         }
         if let Some(s) = &self.snapping {
             out.push(s.hwnd().0 as isize);
@@ -1411,7 +1680,12 @@ impl Shell {
             let (size, away) = ((size * info.scale) as i32, (AWAY * info.scale) as i32);
             if at + away + size > start + room { at - away - size } else { at + away }
         };
-        let node = view::picker::loupe(area, picker::middle(area));
+        let surface = self
+            .app
+            .themes
+            .get(i.unwrap_or(0))
+            .map_or(pilune_core::color::Color::rgb(0x1c1c1f), |t| t.surface.menu);
+        let node = view::picker::loupe_on(area, picker::middle(area), surface);
         let size = pilune_ui::layout(self.ui.ink(), &node, 400.0, 400.0).rect;
         // Dời cả cửa sổ chứ không dời khung bên trong: khung trượt theo lò xo nên sẽ đuổi theo sau chuột.
         let (x, y) = (place(x, info.rect.x, info.rect.w, size.w), place(y, info.rect.y, info.rect.h, size.h));
@@ -1490,7 +1764,7 @@ impl Shell {
                 match role {
                     Role::Pop(_) => self.pop.focus(),
                     Role::Pill(i) => self.monitors[i].pill.focus(),
-                    Role::Settings => {}
+                    Role::Settings | Role::TaskMgr => {}
                 }
             }
             // Đang ở app khác rồi thì không giành lại.
@@ -1583,6 +1857,92 @@ impl Shell {
         }
     }
 
+    // ---- Cửa sổ bay về icon ----
+
+    /// Khoá của icon đang đại diện cho app này trên thanh của màn hình `i`.
+    fn icon_key(&self, i: MonitorId, id: &str) -> Option<Key> {
+        self.app.apps.iter().find(|a| a.id == id)?;
+        [Some(Key::at("app", id)), self.app.group_of(id).map(|g| Key::at("group", g)), Some(Key::of("app-more"))]
+            .into_iter()
+            .flatten()
+            .find(|k| self.monitors[i].bar.rect_of(*k).is_some())
+    }
+
+    /// Báo cho Windows ô icon của từng cửa sổ, để hiệu ứng thu nhỏ và mở lại bay đúng về đó.
+    fn place_landing(&self) {
+        const ICON: f32 = 22.0;
+        let Some(landing) = &self.src.landing else { return };
+        let mut spots = HashMap::new();
+        if self.src.hidden.is_some() {
+            for app in &self.app.apps {
+                for w in &app.windows {
+                    let Some(i) = [w.monitor, 0].into_iter().find(|&i| i < self.monitors.len() && self.bar_visible(i)) else {
+                        continue;
+                    };
+                    let m = &self.monitors[i];
+                    // Thanh đang tự ẩn thì không có icon, bay về giữa cụm ứng dụng ở mép màn hình.
+                    let spot = self.icon_key(i, &app.id).and_then(|k| m.bar.rect_of(k));
+                    let Some(r) = spot.or_else(|| m.clusters.iter().find(|p| p.0 == Cluster::Apps).map(|p| p.1)) else {
+                        continue;
+                    };
+                    let icon = RectF { x: r.x + (r.w - ICON) * 0.5, y: r.y + (r.h - ICON) * 0.5, w: ICON, h: ICON };
+                    spots.insert(w.id, self.to_screen(i, icon));
+                }
+            }
+        }
+        landing.set(spots);
+    }
+
+    /// Cửa sổ nào trong `shown` vừa thu nhỏ thì hẹn icon của nó phồng lên lúc cửa sổ bay tới nơi.
+    fn catch_windows(&mut self, shown: &HashSet<WindowId>) {
+        let landed = |a: &&pilune_core::data::AppEntry| a.windows.iter().any(|w| w.minimized && shown.contains(&w.id));
+        let at = now() + LAND_MS;
+        let new: Vec<Hop> =
+            self.app.apps.iter().filter(landed).map(|a| Hop { app: a.id.clone(), at, jumps: None, windows: 0 }).collect();
+        if !new.is_empty() {
+            // Bấm dồn dập thì mỗi icon chỉ chờ một lần phồng.
+            self.hops.retain(|h| h.jumps.is_some() || new.iter().all(|n| n.app != h.app));
+            self.hops.extend(new);
+            self.hop_tick();
+        }
+    }
+
+    /// Icon của app vừa bấm mở nảy cho tới khi có cửa sổ mới, để biết máy đã nhận lệnh.
+    fn jump_until_open(&mut self, id: &str) {
+        let windows = self.app.apps.iter().find(|a| a.id == id).map_or(0, |a| a.windows.len());
+        self.hops.retain(|h| h.app != id);
+        let jumps = Some(if windows == 0 { 10 } else { 3 });
+        self.hops.push(Hop { app: id.into(), at: now(), jumps, windows });
+        self.hop_tick();
+    }
+
+    fn hop_tick(&mut self) {
+        let now = now();
+        let mut hops = std::mem::take(&mut self.hops);
+        hops.retain(|h| {
+            let app = self.app.apps.iter().find(|a| a.id == h.app);
+            match h.jumps {
+                Some(_) => app.is_none_or(|a| a.windows.len() <= h.windows),
+                // Cửa sổ đã được phóng ra lại trước khi bay tới nơi: không có gì để đón.
+                None => app.is_some_and(|a| a.windows.iter().any(|w| w.minimized)),
+            }
+        });
+        for h in hops.iter_mut().filter(|h| h.at <= now) {
+            let how = if h.jumps.is_some() { Kick::Hop { down: !self.app.config.bar_below() } } else { Kick::Swell };
+            for i in (0..self.monitors.len()).filter(|&i| self.bar_visible(i)) {
+                if let Some(key) = self.icon_key(i, &h.app) {
+                    self.monitors[i].bar.kick(key, how);
+                }
+            }
+            h.jumps = Some(h.jumps.map_or(0, |n| n - 1));
+            h.at = now + JUMP_MS;
+        }
+        hops.retain(|h| h.jumps != Some(0));
+        let next = hops.iter().map(|h| h.at.saturating_sub(now)).min();
+        self.hops = hops;
+        self.timer(TIMER_HOP, next.map(|ms| ms.clamp(10, JUMP_MS) as u32));
+    }
+
     // ---- Sóng nhạc ----
 
     fn set_wave(&mut self) {
@@ -1639,6 +1999,13 @@ impl Shell {
                     | Effect::ForceKillApp(..)
                     | Effect::PickAppIcon(_)
                     | Effect::Procs(procs::Ask::Kill { .. } | procs::Ask::Eco { .. })
+                    | Effect::TaskMgr(
+                        taskmgr::Ask::Kill(_)
+                            | taskmgr::Ask::Eco { .. }
+                            | taskmgr::Ask::Priority { .. }
+                            | taskmgr::Ask::ToggleStartup { .. }
+                            | taskmgr::Ask::ClearHistory
+                    )
             )
         {
             return;
@@ -1680,13 +2047,16 @@ impl Shell {
                     }
                 });
             }
-            Effect::Launch(id) => self.aside("mo-app", move || {
-                if let Some(appid) = pilune_platform::steam::app_id(&id) {
-                    pilune_platform::steam::launch(appid)
-                } else {
-                    apps::launch(&id)
-                }
-            }),
+            Effect::Launch(id) => {
+                self.jump_until_open(&id);
+                self.aside("mo-app", move || {
+                    if let Some(appid) = pilune_platform::steam::app_id(&id) {
+                        pilune_platform::steam::launch(appid)
+                    } else {
+                        apps::launch(&id)
+                    }
+                });
+            }
             Effect::OpenStart => status::open_start(),
             Effect::NextKeyboard => status::next_keyboard(),
             Effect::LoadStart => {
@@ -1797,11 +2167,20 @@ impl Shell {
             Effect::GitHubLogin => self.src.github.login(),
             Effect::WatchControl(page) => self.src.control.watch(page),
             Effect::Set(set) => self.src.control.set(set),
+            Effect::Sweep(a) => self.src.sweep.ask(
+                a,
+                self.emit.clone(),
+                self.app.coding.project.as_ref().map(|p| p.repo.path.clone()),
+            ),
+            Effect::Sort(a) => self.src.sort.ask(a, self.emit.clone()),
             Effect::Widgets(on, open) => {
                 self.src.widgets.want(&on, open);
                 self.src.plugins.want(&on, open);
             }
-            Effect::Widget(widget::Ask::PickColor) => self.pick_color(),
+            Effect::Widget(widget::Ask::PickColor) => {
+                self.picking_for = None;
+                self.pick_color();
+            }
             Effect::Widget(what) => self.src.widgets.ask(what),
             Effect::Settings(settings::Ask::Secret(owner, entry, password)) if owner == "tro_chuyen" => {
                 self.aside("khoa", move || secrets::set(&owner, &entry, &password));
@@ -1859,6 +2238,23 @@ impl Shell {
                     queue.push(Item::ConfigIo { text, error });
                     Ok(())
                 });
+            }
+            Effect::Settings(settings::Ask::SaveThemes(toml)) => {
+                let path = self.files.config_path().with_file_name("chu-de.toml");
+                self.aside("chu-de", move || {
+                    let tmp = path.with_extension("toml.tmp");
+                    std::fs::write(&tmp, toml.as_bytes())?;
+                    std::fs::rename(&tmp, &path)
+                });
+            }
+            Effect::Settings(settings::Ask::PickColor(slot)) => {
+                self.picking_for = Some(slot);
+                self.pick_color();
+            }
+            Effect::Settings(settings::Ask::PasteThemeCode) => {
+                let hwnd = self.settings.as_ref().map_or(self.host, |w| w.hwnd());
+                let text = pilune_ui::win::clipboard_text(hwnd).unwrap_or_default();
+                self.queue.push(Item::Msg(Msg::Do(0, Action::Settings(settings::Do::ApplyShareCode(text)))));
             }
             Effect::Settings(what) => {
                 if let settings::Ask::Secret(owner, key, value) = &what
@@ -1979,6 +2375,36 @@ impl Shell {
                 procs::Ask::Eco { pid, start, on } => self.src.procs.eco(pid, start, on),
                 procs::Ask::FileLock { seq, path } => self.src.procs.file_lock(seq, path),
             },
+            Effect::TaskMgr(ask) => match ask {
+                taskmgr::Ask::Watch(mode) => self.src.taskmgr.watch(mode),
+                taskmgr::Ask::Inspect { seq, pid, start, path } => {
+                    self.src.taskmgr.inspect(seq, pid, start, path);
+                }
+                taskmgr::Ask::CopyCmdline { pid, start } => self.src.taskmgr.copy_cmdline(pid, start),
+                taskmgr::Ask::Kill(targets) => self.src.taskmgr.kill(targets),
+                taskmgr::Ask::Eco { pid, start, on } => self.src.taskmgr.eco(pid, start, on),
+                taskmgr::Ask::Priority { pid, start, priority } => {
+                    self.src.taskmgr.priority(pid, start, priority);
+                }
+                taskmgr::Ask::Minimize => {
+                    if let Some(win) = &self.taskmgr {
+                        win.minimize();
+                    }
+                }
+                taskmgr::Ask::FocusSearch => {
+                    if let Some(win) = &self.taskmgr {
+                        self.taskmgr_ui.borrow_mut().search_focused = true;
+                        win.focus();
+                    }
+                }
+                taskmgr::Ask::LoadHistory => self.src.taskmgr.load_history(),
+                taskmgr::Ask::ClearHistory => self.src.taskmgr.clear_history(),
+                taskmgr::Ask::ResolveHost(ip) => self.src.taskmgr.resolve_host(ip),
+                taskmgr::Ask::LoadStartup => self.src.taskmgr.load_startup(),
+                taskmgr::Ask::ToggleStartup { id, enable } => {
+                    self.src.taskmgr.toggle_startup(id, enable);
+                }
+            },
             Effect::Clean(zones) => {
                 let c = self.app.config.don_ram.clone();
                 let emit = self.emit.clone();
@@ -2045,7 +2471,7 @@ impl Shell {
         if self.opt.take_over {
             let hidden = self.src.hidden.is_some();
             self.src.keys = None;
-            self.src.keys = hot_keys(&self.queue, &self.app.config, hidden)
+            self.src.keys = hot_keys(&self.queue, &self.app.config, hidden, &self.ui_health)
                 .map_err(|e| self.files.log("phim", &e.to_string()))
                 .ok();
         }
@@ -2097,6 +2523,8 @@ impl Shell {
             TIMER_CHECK => self.check_step(),
             TIMER_FS_EDGE => self.fs_edge_tick(),
             TIMER_TRAY => self.tray_menu_tick(),
+            TIMER_HOP => self.hop_tick(),
+            TIMER_TASKMGR_VIS => self.taskmgr_vis_tick(),
             _ => {}
         }
     }
@@ -2159,17 +2587,25 @@ fn host_window() -> windows::core::Result<HWND> {
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_QUEUE | WM_TIMER | WM_SETTINGCHANGE | WM_POWERBROADCAST => {
+        WM_QUEUE | WM_TIMER | WM_UI_PING | WM_SETTINGCHANGE | WM_POWERBROADCAST => {
             SHELL.with(|shell| {
                 // Một lời gọi Windows bên trong có thể chạy vòng tin riêng. Tin còn trong hàng đợi, lượt đang chạy lấy tiếp.
                 if let Ok(mut shell) = shell.try_borrow_mut()
                     && let Some(shell) = shell.as_mut()
                 {
+                    shell.ui_health.pong();
                     if msg == WM_TIMER {
                         shell.on_timer(wp.0);
                     } else if msg == WM_SETTINGCHANGE || msg == WM_POWERBROADCAST {
+                        if msg == WM_POWERBROADCAST {
+                            if wp.0 == PBT_APMSUSPEND as usize {
+                                shell.src.taskmgr.on_suspend();
+                            } else if wp.0 == PBT_APMRESUMEAUTOMATIC as usize {
+                                shell.src.taskmgr.on_resume();
+                            }
+                        }
                         shell.queue.push(Item::GlassCheck);
-                    } else {
+                    } else if msg == WM_QUEUE {
                         shell.pump();
                     }
                 }
@@ -2178,6 +2614,182 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         // SAFETY: Tin khác giao lại cho Windows.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+/// Xử lý phím điều hướng, giữ Ctrl đóng băng danh sách, kéo thanh cuộn ảo và trạng thái thu nhỏ/dời cửa sổ
+/// cho Trình quản lý tác vụ mà không sửa `crates/ui`.
+fn taskmgr_raw_input(queue: &Arc<Queue>, ui: &Rc<RefCell<TaskMgrUi>>, msg: u32, wp: usize, lp: isize) -> bool {
+    let push = |what: taskmgr::Do| queue.push(Item::Msg(Msg::Do(0, Action::TaskMgr(what))));
+    match msg {
+        WM_SIZE => {
+            if wp == SIZE_MINIMIZED as usize {
+                push(taskmgr::Do::SetPaused(true));
+            } else if wp == SIZE_RESTORED as usize {
+                push(taskmgr::Do::SetPaused(false));
+            }
+            false
+        }
+        WM_EXITSIZEMOVE => {
+            let hwnd = ui.borrow().hwnd;
+            // SAFETY: `hwnd` là cửa sổ Trình quản lý tác vụ thuộc luồng hiện tại.
+            let iconic = unsafe { IsIconic(hwnd).as_bool() };
+            if !iconic {
+                let mut r = windows::Win32::Foundation::RECT::default();
+                // SAFETY: `r` là vùng ghi hợp lệ cho `GetWindowRect`.
+                if unsafe { GetWindowRect(hwnd, &mut r) }.is_ok() {
+                    push(taskmgr::Do::WindowMoved(r.left, r.top));
+                }
+            }
+            false
+        }
+        WM_ACTIVATE => {
+            if (wp & 0xffff) == WA_INACTIVE as usize {
+                ui.borrow_mut().dragging_scroll = false;
+                push(taskmgr::Do::SetFreeze(false));
+            }
+            false
+        }
+        WM_KEYUP => {
+            if wp == usize::from(VK_CONTROL.0) {
+                push(taskmgr::Do::SetFreeze(false));
+            }
+            false
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if wp == usize::from(VK_CONTROL.0) {
+                push(taskmgr::Do::SetFreeze(true));
+                return false;
+            }
+            if wp == usize::from(VK_ESCAPE.0) {
+                ui.borrow_mut().search_focused = false;
+                return false;
+            }
+            // SAFETY: Đọc trạng thái Ctrl và Shift ngay trong WM_KEYDOWN.
+            let (ctrl, shift) = unsafe {
+                (GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0, GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0)
+            };
+            if ctrl && wp == usize::from(VK_F.0) {
+                ui.borrow_mut().search_focused = true;
+                queue.push(Item::TaskMgrFocusSearch);
+                return true;
+            }
+            let (on_proc, has_overlay, search_focused, max_scroll) = {
+                let st = ui.borrow();
+                (st.on_processes, st.has_overlay, st.search_focused, st.max_scroll)
+            };
+            if !on_proc || has_overlay {
+                return false;
+            }
+            if wp == usize::from(VK_UP.0) {
+                push(taskmgr::Do::MoveCursor { delta: -1, shift });
+                return true;
+            }
+            if wp == usize::from(VK_DOWN.0) {
+                push(taskmgr::Do::MoveCursor { delta: 1, shift });
+                return true;
+            }
+            if wp == usize::from(VK_PRIOR.0) {
+                push(taskmgr::Do::ScrollSteps(4));
+                return true;
+            }
+            if wp == usize::from(VK_NEXT.0) {
+                push(taskmgr::Do::ScrollSteps(-4));
+                return true;
+            }
+            if search_focused {
+                if wp == usize::from(VK_RETURN.0) {
+                    ui.borrow_mut().search_focused = false;
+                    push(taskmgr::Do::ToggleDetail);
+                    return true;
+                }
+                return false;
+            }
+            match wp {
+                v if v == usize::from(VK_LEFT.0) => {
+                    push(taskmgr::Do::ExpandActive(false));
+                    true
+                }
+                v if v == usize::from(VK_RIGHT.0) => {
+                    push(taskmgr::Do::ExpandActive(true));
+                    true
+                }
+                v if v == usize::from(VK_HOME.0) => {
+                    push(taskmgr::Do::ScrollTo(0.0));
+                    true
+                }
+                v if v == usize::from(VK_END.0) => {
+                    push(taskmgr::Do::ScrollTo(max_scroll));
+                    true
+                }
+                v if v == usize::from(VK_RETURN.0) => {
+                    push(taskmgr::Do::ToggleDetail);
+                    true
+                }
+                v if v == usize::from(VK_DELETE.0) => {
+                    push(taskmgr::Do::KillSelected);
+                    true
+                }
+                _ => false,
+            }
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lp & 0xffff) as i16 as f32;
+            let y = ((lp >> 16) & 0xffff) as i16 as f32;
+            let mut st = ui.borrow_mut();
+            let scale = st.scale.max(0.5);
+            let (lx, ly) = (x / scale, y / scale);
+            let in_search = st.search_rect.is_some_and(|r| {
+                lx >= r.x - 24.0 && lx <= r.x + r.w + 32.0 && ly >= r.y - 6.0 && ly <= r.y + r.h + 6.0
+            });
+            st.search_focused = in_search;
+            if let Some(sb) = st.scrollbar
+                && st.max_scroll > 0.0
+                && lx >= sb.x - 4.0
+                && lx <= sb.x + sb.w + 4.0
+                && ly >= sb.y
+                && ly <= sb.y + sb.h
+            {
+                st.dragging_scroll = true;
+                let ratio = ((ly - sb.y) / sb.h.max(1.0)).clamp(0.0, 1.0);
+                let target = ratio * st.max_scroll;
+                let hwnd = st.hwnd;
+                drop(st);
+                // SAFETY: Giữ chuột trong lúc kéo thanh cuộn trên chính cửa sổ này.
+                unsafe { SetCapture(hwnd) };
+                push(taskmgr::Do::ScrollTo(target));
+                return true;
+            }
+            false
+        }
+        WM_MOUSEMOVE => {
+            let st = ui.borrow();
+            if !st.dragging_scroll {
+                return false;
+            }
+            let Some(sb) = st.scrollbar else { return false };
+            let y = ((lp >> 16) & 0xffff) as i16 as f32 / st.scale.max(0.5);
+            let ratio = ((y - sb.y) / sb.h.max(1.0)).clamp(0.0, 1.0);
+            let target = ratio * st.max_scroll;
+            drop(st);
+            push(taskmgr::Do::ScrollTo(target));
+            true
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            let mut st = ui.borrow_mut();
+            if !st.dragging_scroll {
+                return false;
+            }
+            st.dragging_scroll = false;
+            drop(st);
+            if msg == WM_LBUTTONUP {
+                // SAFETY: Nhả chuột sau khi kết thúc kéo thanh cuộn.
+                let _ = unsafe { ReleaseCapture() };
+                return true;
+            }
+            false
+        }
+        _ => false,
     }
 }
 

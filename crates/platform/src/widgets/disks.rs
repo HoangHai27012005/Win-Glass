@@ -86,7 +86,7 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
     Box::new(DisksSource { opened, _poll: poll })
 }
 
-fn system_drive() -> String {
+pub(crate) fn system_drive() -> String {
     let mut buf = [0u16; 260];
     // SAFETY: Bộ đệm UTF-16 đủ lớn cho đường dẫn Windows.
     let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;

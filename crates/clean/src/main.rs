@@ -479,6 +479,20 @@ fn main() -> ExitCode {
     let Some(strs) = raw.iter().map(|s| s.to_str()).collect::<Option<Vec<&str>>>() else {
         return ExitCode::FAILURE;
     };
+    if let ["--don-may", name, pid] = strs.as_slice() {
+        return if pilune_platform::sweep::admin::serve(name, pid).is_some() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if let ["--khoi-dong", name, pid] = strs.as_slice() {
+        return if pilune_platform::taskmgr::startup::serve_admin(name, pid).is_some() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if dispatch(&strs, |cmd| match cmd {
         Command::Zones(zones) => {
             for z in zones {
@@ -540,6 +554,8 @@ mod tests {
             vec!["--tat", "200", "abc"],
             vec!["--khac", "100", "200"],
             vec!["-dong", "100", "200"],
+            vec!["--tac-vu", "--don-may","abc","123"],
+            vec!["--tac-vu", "--khoi-dong","abc","123"],
             vec!["--tac-vu"],
             vec!["--tac-vu", "--tat", "200", "300"],
             vec!["--tac-vu", "--tac-vu", "2"],

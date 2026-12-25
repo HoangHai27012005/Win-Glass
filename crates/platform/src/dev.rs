@@ -301,7 +301,7 @@ fn read_remote_us(h: HANDLE, us: UNICODE_STRING) -> Option<String> {
     Some(String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string())
 }
 
-fn read_peb(h: HANDLE, command: bool) -> Option<(String, String)> {
+pub(crate) fn read_peb(h: HANDLE, command: bool) -> Option<(String, String)> {
     const { assert!(size_of::<ProcParams>() == size_of::<RTL_USER_PROCESS_PARAMETERS>()) };
     let (mut pbi, mut ret, mut peb) = (PROCESS_BASIC_INFORMATION::default(), 0u32, PEB::default());
     // SAFETY: Đọc địa chỉ PEB rồi đọc struct `PEB` và `ProcParams` (khớp `RTL_USER_PROCESS_PARAMETERS`) từ tiến trình đích.

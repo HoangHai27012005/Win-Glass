@@ -420,6 +420,7 @@ fn setting_icon(s: Setting) -> &'static str {
         Setting::CleanRam => "f-broom",
         Setting::Layouts => "f-layout-column-two-split-right",
         Setting::Screenshot => "f-screenshot",
+        Setting::TaskManager => "f-desktop-pulse",
         Setting::Pilune => "f-settings",
     }
 }

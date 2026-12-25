@@ -1041,6 +1041,8 @@ pub struct Saved {
     pub widgets: crate::widget::Kept,
     /// Thông báo đến từ mốc này trở về trước là đã đọc.
     pub notices_read: Unix,
+    /// Vị trí lần mở gần nhất của cửa sổ Trình quản lý tác vụ (pixel màn hình).
+    pub taskmgr_pos: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

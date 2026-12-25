@@ -45,6 +45,8 @@ pub enum Setting {
     Layouts,
     /// Mở công cụ chụp màn hình.
     Screenshot,
+    /// Mở cửa sổ Trình quản lý tác vụ của Pilune.
+    TaskManager,
     /// Mở file cấu hình.
     Pilune,
 }
@@ -69,7 +71,7 @@ const DAY: Unix = 86_400;
 const KEPT_USES: usize = 200;
 
 /// Trang cài đặt, tên hiện ra và các từ khác cũng tìm được.
-pub const SETTINGS: [(Setting, &str, &str); 8] = [
+pub const SETTINGS: [(Setting, &str, &str); 9] = [
     (Setting::Wifi, "Wi-Fi", "wifi mang internet"),
     (Setting::Bluetooth, "Bluetooth", "tai nghe"),
     (Setting::Display, "Màn hình", "do sang display hz"),
@@ -77,6 +79,7 @@ pub const SETTINGS: [(Setting, &str, &str); 8] = [
     (Setting::CleanRam, "Dọn RAM", "bo nho memory"),
     (Setting::Layouts, "Bố cục cửa sổ", "xep cua so layout chia man hinh"),
     (Setting::Screenshot, "Chụp màn hình", "chup man hinh screenshot snip chup anh"),
+    (Setting::TaskManager, "Trình quản lý tác vụ", "task manager tien trinh tac vu quan ly tac vu taskmgr"),
     (Setting::Pilune, "Cài đặt Pilune", "cau hinh config"),
 ];
 
@@ -281,7 +284,8 @@ pub fn find(query: &str, src: &Source) -> Vec<Found> {
         add(name, name, words, 3.0, &|| Found::Setting(*setting));
     }
     for i in widget::ALL.iter().filter(|i| i.id != "ung_dung") {
-        add(i.name, i.name, "", 2.0, &|| Found::Widget(i.id));
+        let aliases = if i.id == "don_may" { "don o dia file rac" } else { "" };
+        add(i.name, i.name, aliases, 2.0, &|| Found::Widget(i.id));
     }
     for p in src.plugins.iter().filter(|p| p.state != PluginState::NeedsSetup) {
         add(&p.name, &p.name, "", 1.0, &|| Found::Widget(p.id));
@@ -683,6 +687,9 @@ mod tests {
         assert_eq!(search("zzzz", &[], NOW), vec![Found::Web("zzzz".into())]);
         assert_eq!(find1("âm lượng"), Found::Setting(Setting::Sound));
         assert_eq!(find1("wifi"), Found::Setting(Setting::Wifi));
+        for q in ["dọn máy","don may","dọn ổ đĩa","don o dia","file rác","file rac"] {
+            assert_eq!(find1(q),Found::Widget("don_may"));
+        }
         assert_eq!(find1("doi don vi"), Found::Widget("doi_don_vi"));
         assert_eq!(find1("lịch"), Found::Widget("lich"));
     }

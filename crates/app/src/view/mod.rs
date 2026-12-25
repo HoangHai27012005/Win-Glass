@@ -16,6 +16,7 @@ pub mod settings;
 pub mod snap;
 pub mod start;
 pub mod switch;
+pub mod taskmgr;
 mod widget;
 
 use pilune_core::app::App;
@@ -62,6 +63,7 @@ static FALLBACK_THEME: Theme = Theme {
     backdrop: None,
     strip: None,
     thumb: None,
+    surface: pilune_core::color::Surface::WALLPAPER_DEFAULT,
 };
 
 impl<'a> Cx<'a> {

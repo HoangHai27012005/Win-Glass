@@ -8,7 +8,8 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, LazyLock, Mutex, Once};
+use std::time::{Duration, Instant};
 
 use pilune_core::data::{AppEntry, AppWindow, MonitorId, Pic, Rect, WindowId};
 use pilune_core::msg::{Emit, Event};
@@ -53,20 +54,21 @@ use windows::Win32::UI::Shell::{
     SLGP_RAWPATH, ShellExecuteExW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, CHILDID_SELF, CURSOR_SHOWING, CURSORINFO,
+    CHILDID_SELF, CURSOR_SHOWING, CURSORINFO,
     CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EnumChildWindows, EnumWindows, GA_ROOT,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EnumChildWindows, EnumWindows, FLASHW_STOP,
+    FLASHWINFO, FlashWindowEx, GA_ROOT,
     GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetClipCursor, GetCursorInfo,
     GetCursorPos, GetDesktopWindow, GetForegroundWindow, GetLastActivePopup, GetShellWindow,
     GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, HSHELL_HIGHBIT, HSHELL_LANGUAGE, HSHELL_REDRAW,
     HSHELL_WINDOWACTIVATED, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
     KillTimer, OBJID_WINDOW, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
-    RegisterWindowMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, SetTimer,
-    ShowWindow, ShowWindowAsync, SwitchToThisWindow, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT,
-    WM_APP, WM_CLOSE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_DISABLED, WS_DLGFRAME, WS_EX_APPWINDOW,
+    RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer,
+    WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT,
+    WM_APP, WM_CLOSE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     WS_THICKFRAME,
 };
@@ -676,7 +678,9 @@ impl Inner {
         if code == HSHELL_FLASH {
             // SAFETY: Kiểm tra cửa sổ đang ở trước để không bật cờ đòi chú ý cho cửa sổ đã active.
             let fg = unsafe { GetForegroundWindow().0 as isize };
-            if wid != fg && self.attention.insert(wid) {
+            if asked(wid) {
+                stop_flash(HWND(wid as *mut c_void));
+            } else if wid != fg && self.attention.insert(wid) {
                 self.schedule_refresh(RefreshKind::Fast);
             }
         } else if code == HSHELL_WINDOWACTIVATED as usize || code == HSHELL_RUDEAPPACTIVATED {
@@ -901,53 +905,40 @@ unsafe extern "system" fn win_event_proc(
 
 // ---- Thao tác cửa sổ và mở app ----
 
-/// Mở lại cửa sổ đang thu nhỏ và đưa lên trước, không dùng `AttachThreadInput`.
-pub fn activate(w: WindowId) {
-    let hwnd = HWND(w as *mut c_void);
-    // SAFETY: Chỉ thao tác trên HWND còn hợp lệ bằng các API có tài liệu của user32.
+/// Cửa sổ nháy trong chừng này sau cú bấm của người dùng là vì Windows từ chối nó lên trước, không phải đòi chú ý.
+const FLASH_OURS: Duration = Duration::from_millis(1_500);
+/// Lúc gần nhất người dùng bấm vào từng cửa sổ qua Pilune.
+static ASKED: LazyLock<Mutex<HashMap<WindowId, Instant>>> = LazyLock::new(Default::default);
+
+fn asked(w: WindowId) -> bool {
+    let all = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(&w).is_some_and(|at| at.elapsed() < FLASH_OURS)
+}
+
+fn ask(w: WindowId, show: bool) {
+    let mut all = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|_, at| at.elapsed() < FLASH_OURS);
+    all.insert(w, Instant::now());
+    drop(all);
+    crate::raise::ask(w, show);
+}
+
+/// Bị từ chối lên trước thì Windows nháy cửa sổ bảy lần rồi để nguyên dấu.
+pub(crate) fn stop_flash(hwnd: HWND) {
+    let info = FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd, dwFlags: FLASHW_STOP, ..Default::default() };
+    // SAFETY: Cấu trúc đủ cỡ, sống suốt lời gọi. Cửa sổ đã đóng thì Windows bỏ qua.
     unsafe {
-        if hwnd.0.is_null() || !IsWindow(Some(hwnd)).as_bool() {
-            return;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid != 0 {
-            let _ = AllowSetForegroundWindow(pid);
-        }
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-        }
-        let disabled = (GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_DISABLED.0) != 0;
-        let target = if disabled {
-            let popup = GetLastActivePopup(hwnd);
-            if !popup.0.is_null() && popup != hwnd && IsWindowVisible(popup).as_bool() {
-                popup
-            } else {
-                hwnd
-            }
-        } else {
-            hwnd
-        };
-        let mut target_pid = 0u32;
-        GetWindowThreadProcessId(target, Some(&mut target_pid));
-        if target_pid != 0 && target_pid != pid {
-            let _ = AllowSetForegroundWindow(target_pid);
-        }
-        let _ = BringWindowToTop(target);
-        if !SetForegroundWindow(target).as_bool() {
-            SwitchToThisWindow(target, true);
-        }
+        let _ = FlashWindowEx(&info);
     }
 }
 
+/// Mở lại cửa sổ đang thu nhỏ và đưa lên trước, xem [`crate::raise`].
+pub fn activate(w: WindowId) {
+    ask(w, true);
+}
+
 pub fn minimize(w: WindowId) {
-    let hwnd = HWND(w as *mut c_void);
-    // SAFETY: ShowWindowAsync không chặn luồng giao diện ngay cả khi app đích bị treo.
-    unsafe {
-        if !hwnd.0.is_null() && IsWindow(Some(hwnd)).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
-        }
-    }
+    ask(w, false);
 }
 
 /// Gửi `WM_CLOSE` tới cửa sổ. Nếu bị từ chối quyền (app đang chạy bằng quyền quản trị) thì trả về PID
@@ -2370,7 +2361,6 @@ pub(crate) fn take_cotask_pwstr(pwstr: PWSTR) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     use pilune_core::data::MonitorInfo;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -2773,7 +2763,7 @@ mod tests {
                     None,
                 )
                 .expect("tạo cửa sổ thử thất bại");
-                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(h, SW_SHOWNOACTIVATE);
                 h
             };
             Self(hwnd)
@@ -2979,6 +2969,14 @@ mod tests {
             .find(|w| w.id == main_win.0.0 as isize)
             .map(|w| w.attention);
         assert_eq!(attention_off, Some(false), "cờ đòi chú ý phải tắt khi cửa sổ lên trước");
+
+        // Vừa được Pilune thu nhỏ hay đưa lên trước mà nháy thì là do bấm nhanh, không phải app đòi chú ý.
+        minimize(main_win.0.0 as isize);
+        {
+            let weak = Rc::downgrade(&apps.inner);
+            apps.inner.borrow_mut().on_shell_hook(HSHELL_FLASH, main_win.0.0 as isize, &weak);
+        }
+        assert!(!apps.inner.borrow().attention.contains(&(main_win.0.0 as isize)));
 
         // Kiểm tra toàn màn hình sống trên vùng màn hình giả nằm ngoài màn hình thật (không nháy lên màn người dùng).
         let fs_rect = Rect {

@@ -6,17 +6,74 @@
 use std::{
     cell::RefCell,
     io,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
 };
 
 use pilune_core::msg::Hot;
 use pilune_core::snap::Shortcut;
 use windows::Win32::{
-    Foundation::{LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount64, Threading::GetCurrentThreadId},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+
+/// Ngưỡng trả lời của luồng giao diện (1 giây) trước khi hook nhường `Ctrl+Shift+Esc` cho Windows.
+const UI_ALIVE_MS: u64 = 1_000;
+/// Chỉ gửi ping kiểm tra luồng giao diện nếu lần trả lời gần nhất đã cũ hơn mốc này.
+const UI_PING_GAP_MS: u64 = 400;
+
+/// Nhịp sống của luồng giao diện để hook biết nó còn trả lời hay đã treo.
+#[derive(Clone, Debug)]
+pub struct UiHealth {
+    last_pong: Arc<AtomicU64>,
+    ping_hwnd: isize,
+    ping_msg: u32,
+}
+
+impl UiHealth {
+    pub fn new(ping_hwnd: isize, ping_msg: u32) -> Self {
+        Self {
+            last_pong: Arc::new(AtomicU64::new(now())),
+            ping_hwnd,
+            ping_msg,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_pong(last_pong: u64) -> Self {
+        Self {
+            last_pong: Arc::new(AtomicU64::new(last_pong)),
+            ping_hwnd: 0,
+            ping_msg: 0,
+        }
+    }
+
+    pub fn pong(&self) {
+        self.last_pong.store(now(), Ordering::Release);
+    }
+
+    pub fn alive_at(&self, at_ms: u64) -> bool {
+        at_ms.saturating_sub(self.last_pong.load(Ordering::Acquire)) <= UI_ALIVE_MS
+    }
+
+    fn maybe_ping(&self, at_ms: u64) {
+        if self.ping_hwnd == 0 || self.ping_msg == 0 {
+            return;
+        }
+        let last = self.last_pong.load(Ordering::Acquire);
+        if at_ms.saturating_sub(last) >= UI_PING_GAP_MS {
+            // SAFETY: `PostMessageW` không chặn hook; nếu cửa sổ đã đóng thì Windows bỏ qua.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(self.ping_hwnd as _)), self.ping_msg, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
 
 /// Phím chưa có chức năng. Bấm kèm Win hoặc Alt để Windows không mở Start hay thanh menu.
 const MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
@@ -44,6 +101,7 @@ pub struct Want {
     pub win_n: bool,
     pub win_s: bool,
     pub win_x: bool,
+    pub ctrl_shift_esc: bool,
     pub volume: bool,
     pub numbers: bool,
     pub prtsc: bool,
@@ -62,6 +120,7 @@ impl Want {
             || self.win_n
             || self.win_s
             || self.win_x
+            || self.ctrl_shift_esc
             || self.volume
             || self.numbers
             || self.prtsc
@@ -180,7 +239,7 @@ fn return_on_failure(hot: Hot) -> bool {
     matches!(
         hot,
         Hot::VolumeUp | Hot::VolumeDown | Hot::VolumeMute | Hot::Clips | Hot::Notices | Hot::Search
-            | Hot::Quick | Hot::Tray | Hot::Control | Hot::Number(_) | Hot::NewWindow(_)
+            | Hot::Quick | Hot::TaskManager | Hot::Tray | Hot::Control | Hot::Number(_) | Hot::NewWindow(_)
             | Hot::Terminal | Hot::Snap | Hot::Chat
     )
 }
@@ -200,7 +259,7 @@ impl Machine {
     }
 
     /// `full` cho biết app đang dùng có chiếm trọn màn hình không, `audio` cho biết máy có nơi phát tiếng không,
-    /// `char` đổi phím thành chữ. Chỉ gọi khi cần.
+    /// `ui_alive` cho biết luồng giao diện có trả lời trong 1 giây gần nhất không, `char` đổi phím thành chữ.
     #[allow(clippy::too_many_arguments)]
     fn on(
         &mut self,
@@ -210,6 +269,7 @@ impl Machine {
         mods: Mods,
         full: impl FnOnce() -> bool,
         audio: impl FnOnce() -> bool,
+        ui_alive: impl FnOnce() -> bool,
         char: impl FnOnce() -> Option<char>,
     ) -> Out {
         let last = &mut self.last[usize::from(vk.0 & 255)];
@@ -244,7 +304,7 @@ impl Machine {
             if down {
                 self.spoil();
             }
-            if is_modifier(vk) { PASS } else { self.plain(vk, down, repeat, mods, full, audio, char) }
+            if is_modifier(vk) { PASS } else { self.plain(vk, down, repeat, mods, full, audio, ui_alive, char) }
         };
         Out { commit: lost, ..out }
     }
@@ -259,6 +319,7 @@ impl Machine {
         mods: Mods,
         full: impl FnOnce() -> bool,
         audio: impl FnOnce() -> bool,
+        ui_alive: impl FnOnce() -> bool,
         char: impl FnOnce() -> Option<char>,
     ) -> Out {
         if !down {
@@ -287,7 +348,11 @@ impl Machine {
             }
         }
         // Lần nhấn mới. Còn dấu của lần trước nghĩa là tin nhả đã mất.
-        let out = if self.choosing { self.choose(vk, mods, char) } else { self.first(vk, mods, full, audio) };
+        let out = if self.choosing {
+            self.choose(vk, mods, char)
+        } else {
+            self.first(vk, mods, full, audio, ui_alive)
+        };
         self.eaten.set(vk, out.block);
         self.passed.set(vk, !out.block);
         out
@@ -300,7 +365,15 @@ impl Machine {
         mods: Mods,
         full: impl FnOnce() -> bool,
         audio: impl FnOnce() -> bool,
+        ui_alive: impl FnOnce() -> bool,
     ) -> Out {
+        if vk == VK_ESCAPE
+            && self.want.ctrl_shift_esc
+            && mods == (Mods { ctrl: true, shift: true, ..Mods::default() })
+        {
+            // An toàn trước hết: giao diện treo hoặc đang có app toàn màn hình thì trả cho Windows.
+            return if !full() && ui_alive() { block(Hot::TaskManager) } else { PASS };
+        }
         // Phím người dùng tự đặt thắng phím có sẵn.
         for (shortcut, hot) in [(self.want.snap, Hot::Snap), (self.want.chat, Hot::Chat)] {
             if let Some(sc) = shortcut
@@ -493,6 +566,8 @@ struct State {
     dead: bool,
     /// Chỉ gắn khi vừa nhấn Win, để biết có bấm chuột kèm hay không.
     mouse: Option<Hook>,
+    /// Kiểm tra luồng giao diện còn trả lời trong 1 giây gần nhất hay không (chỉ dùng cho `Ctrl+Shift+Esc`).
+    health: Option<UiHealth>,
 }
 thread_local! {static STATE: RefCell<Option<State>> = const { RefCell::new(None) };}
 
@@ -579,19 +654,29 @@ fn handle(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         if s.dead || k.flags.contains(LLKHF_INJECTED) {
             return PASS;
         }
+        let at = now();
+        if down
+            && s.machine.want.ctrl_shift_esc
+            && matches!(vk, VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_SHIFT | VK_LSHIFT | VK_RSHIFT)
+            && let Some(health) = &s.health
+        {
+            health.maybe_ping(at);
+        }
         let mods = Mods {
             win: pressed(VK_LWIN) || pressed(VK_RWIN),
             alt: k.flags.contains(LLKHF_ALTDOWN) || pressed(VK_MENU),
             shift: pressed(VK_SHIFT),
             ctrl: pressed(VK_CONTROL),
         };
+        let health = s.health.as_ref();
         let out = s.machine.on(
             vk,
             down,
-            now(),
+            at,
             mods,
             crate::apps::foreground_is_fullscreen,
             crate::status::has_audio_output,
+            || health.is_some_and(|h| h.alive_at(at)),
             || letter(k),
         );
         // Báo ngay, vì phím mới có thể bị trả lại ở dưới.
@@ -766,6 +851,14 @@ pub struct Keys {
 impl Keys {
     /// `on` chạy trên luồng riêng, không phải trong hook.
     pub fn start(want: Want, on: impl Fn(Hot) + Send + 'static) -> io::Result<Self> {
+        Self::start_with_health(want, None, on)
+    }
+
+    pub fn start_with_health(
+        want: Want,
+        health: Option<UiHealth>,
+        on: impl Fn(Hot) + Send + 'static,
+    ) -> io::Result<Self> {
         if !want.any() {
             return Ok(Self { id: 0, hook: None, dispatch: None });
         }
@@ -781,7 +874,15 @@ impl Keys {
                 GetCurrentThreadId()
             };
             let previous = last_input().unwrap_or_default();
-            STATE.set(Some(State { machine: Machine::new(want), seen: previous, tx, owed: None, dead: false, mouse: None }));
+            STATE.set(Some(State {
+                machine: Machine::new(want),
+                seen: previous,
+                tx,
+                owed: None,
+                dead: false,
+                mouse: None,
+                health,
+            }));
             let mut watchdog = match Hook::install(WH_KEYBOARD_LL, keyboard) {
                 Ok(hook) => Watchdog { hook, previous, mouse: cursor() },
                 Err(e) => {
@@ -857,6 +958,7 @@ mod tests {
         win_n: true,
         win_s: true,
         win_x: true,
+        ctrl_shift_esc: true,
         volume: true,
         numbers: true,
         prtsc: false,
@@ -903,12 +1005,12 @@ mod tests {
     #[test]
     fn full_queue_returns_shortcut() {
         let (tx, _rx) = mpsc::sync_channel(0);
-        let mut s = State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None };
+        let mut s = State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None, health: None };
         let mods = Mods { win: true, ..Mods::default() };
-        let out = s.machine.on(VK_V, true, 100, mods, || false, || true, || None);
+        let out = s.machine.on(VK_V, true, 100, mods, || false, || true, || true, || None);
         assert_eq!(out.hot, Some(Hot::Clips));
         assert!(!s.deliver(VK_V, out));
-        assert_eq!(s.machine.on(VK_V, false, 120, mods, || false, || true, || None), PASS);
+        assert_eq!(s.machine.on(VK_V, false, 120, mods, || false, || true, || true, || None), PASS);
     }
 
     const E: VIRTUAL_KEY = VIRTUAL_KEY(0x45);
@@ -921,17 +1023,19 @@ mod tests {
         ms: u64,
         full: bool,
         audio: bool,
+        ui_alive: bool,
     }
 
     impl Board {
         fn new(want: Want) -> Self {
-            Self { m: Machine::new(want), mods: Mods::default(), ms: 10_000, full: false, audio: true }
+            Self { m: Machine::new(want), mods: Mods::default(), ms: 10_000, full: false, audio: true, ui_alive: true }
         }
         fn key(&mut self, vk: VIRTUAL_KEY, down: bool) -> Out {
             self.ms += 20;
             let full = self.full;
             let audio = self.audio;
-            let out = self.m.on(vk, down, self.ms, self.mods, || full, || audio, || Some('e'));
+            let ui_alive = self.ui_alive;
+            let out = self.m.on(vk, down, self.ms, self.mods, || full, || audio, || ui_alive, || Some('e'));
             match vk {
                 VK_LWIN | VK_RWIN => self.mods.win = down,
                 VK_LMENU => self.mods.alt = down,
@@ -1141,7 +1245,7 @@ mod tests {
     #[test]
     fn a_full_channel_never_loses_the_end() {
         let (tx, rx) = mpsc::sync_channel(1);
-        let state = |tx| State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None };
+        let state = |tx| State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None, health: None };
         let mut s = state(tx);
         s.tell(Hot::Switch { back: false });
         s.tell(Hot::Switch { back: false });
@@ -1356,12 +1460,12 @@ mod tests {
 
         // Hàng chờ đầy -> trả phím âm lượng về Windows, kể cả tin nhả sau đó.
         let (tx, rx) = mpsc::sync_channel(1);
-        let mut s = State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None };
-        let out1 = s.machine.on(VK_VOLUME_UP, true, 100, Mods::default(), || false, || true, || None);
+        let mut s = State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None, health: None };
+        let out1 = s.machine.on(VK_VOLUME_UP, true, 100, Mods::default(), || false, || true, || true, || None);
         assert!(s.deliver(VK_VOLUME_UP, out1));
-        let out2 = s.machine.on(VK_VOLUME_UP, true, 120, Mods::default(), || false, || true, || None);
+        let out2 = s.machine.on(VK_VOLUME_UP, true, 120, Mods::default(), || false, || true, || true, || None);
         assert!(!s.deliver(VK_VOLUME_UP, out2), "hàng chờ đầy phải trả phím về Windows");
-        let up = s.machine.on(VK_VOLUME_UP, false, 140, Mods::default(), || false, || true, || None);
+        let up = s.machine.on(VK_VOLUME_UP, false, 140, Mods::default(), || false, || true, || true, || None);
         assert_eq!(up, PASS, "tin nhả sau khi trả về Windows cũng phải đi qua");
         assert_eq!(rx.try_recv(), Ok(Hot::VolumeUp));
         assert!(rx.try_recv().is_err());
@@ -1475,5 +1579,70 @@ mod tests {
         with_win.up(VK_LSHIFT);
         with_win.up(VK_LWIN);
         with_win.idle();
+    }
+
+    #[test]
+    fn ctrl_shift_esc_safety_hung_ui_full_queue_fullscreen_and_normal() {
+        // 1. Bình thường (giao diện trả lời trong 1 giây, không toàn màn hình): chặn và gửi Hot::TaskManager.
+        let mut b = Board::new(ALL);
+        b.down(VK_LCONTROL);
+        b.down(VK_LSHIFT);
+        assert_eq!(b.down(VK_ESCAPE), block(Hot::TaskManager));
+        assert_eq!(b.down(VK_ESCAPE), BLOCK, "giữ phím không lặp");
+        assert_eq!(b.up(VK_ESCAPE), BLOCK);
+        b.up(VK_LSHIFT);
+        b.up(VK_LCONTROL);
+        b.idle();
+
+        // 2. Luồng giao diện treo (> 1 giây chưa trả lời) -> trả phím cho Windows.
+        let mut hung = Board::new(ALL);
+        hung.ui_alive = false;
+        hung.down(VK_LCONTROL);
+        hung.down(VK_LSHIFT);
+        assert_eq!((hung.down(VK_ESCAPE), hung.up(VK_ESCAPE)), (PASS, PASS));
+        hung.up(VK_LSHIFT);
+        hung.up(VK_LCONTROL);
+        hung.idle();
+
+        // Kiểm tra ngưỡng 1 giây của UiHealth.
+        let h = UiHealth::with_pong(10_000);
+        assert!(h.alive_at(10_500));
+        assert!(h.alive_at(11_000));
+        assert!(!h.alive_at(11_001));
+
+        // 3. Đang có app toàn màn hình -> trả phím cho Windows để thoát game treo.
+        let mut fs = Board::new(ALL);
+        fs.full = true;
+        fs.down(VK_LCONTROL);
+        fs.down(VK_LSHIFT);
+        assert_eq!((fs.down(VK_ESCAPE), fs.up(VK_ESCAPE)), (PASS, PASS));
+        fs.up(VK_LSHIFT);
+        fs.up(VK_LCONTROL);
+        fs.idle();
+
+        // 4. Hàng đợi đầy -> trả phím cho Windows (kể cả tin nhả).
+        let (tx, _rx) = mpsc::sync_channel(0);
+        let mut s = State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None, health: None };
+        let mods = Mods { ctrl: true, shift: true, ..Mods::default() };
+        let out = s.machine.on(VK_ESCAPE, true, 100, mods, || false, || true, || true, || None);
+        assert_eq!(out.hot, Some(Hot::TaskManager));
+        assert!(!s.deliver(VK_ESCAPE, out), "hàng đợi đầy phải trả phím cho Windows");
+        assert_eq!(s.machine.on(VK_ESCAPE, false, 120, mods, || false, || true, || true, || None), PASS);
+
+        // 5. Tắt trong cấu hình -> trả phím cho Windows.
+        let mut off = Board::new(Want { ctrl_shift_esc: false, ..ALL });
+        off.down(VK_LCONTROL);
+        off.down(VK_LSHIFT);
+        assert_eq!((off.down(VK_ESCAPE), off.up(VK_ESCAPE)), (PASS, PASS));
+        off.up(VK_LSHIFT);
+        off.up(VK_LCONTROL);
+        off.idle();
+
+        // 6. Thêm Alt hoặc thiếu Shift -> trả phím cho Windows.
+        let mut alt = Board::new(ALL);
+        alt.down(VK_LCONTROL);
+        alt.down(VK_LSHIFT);
+        alt.down(VK_LMENU);
+        assert_eq!((alt.down(VK_ESCAPE), alt.up(VK_ESCAPE)), (PASS, PASS));
     }
 }

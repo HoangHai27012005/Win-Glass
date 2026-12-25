@@ -49,7 +49,7 @@ pub fn control(cx: &Cx, page: ControlPage) -> Node<Action> {
     col([body])
         .w(Len::Px(W))
         .pad(PAD, PAD, PAD, PAD)
-        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, BLACK)]))
+        .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, cx.theme().surface.bottom)]))
         .radius(30.0)
 }
 

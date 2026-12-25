@@ -3,8 +3,8 @@
 
 mod about;
 mod battery;
-mod bin;
-mod disks;
+pub(crate) mod bin;
+pub(crate) mod disks;
 mod ping;
 mod receiver;
 mod traffic;
@@ -52,7 +52,7 @@ struct Kind {
 static KINDS: &[Kind] = &[
     Kind { ids: &["mang"], start: traffic::start },
     Kind { ids: &["ping"], start: ping::start },
-    Kind { ids: &["o_dia"], start: disks::start },
+    Kind { ids: &["o_dia","don_may"], start: disks::start },
     Kind { ids: &["thung_rac"], start: bin::start },
     Kind { ids: &["pin"], start: battery::start_battery },
     Kind { ids: &["pin_thiet_bi"], start: receiver::start },

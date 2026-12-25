@@ -85,7 +85,7 @@ fn page(open: Option<&Open>) -> Option<ControlPage> {
 }
 
 impl App {
-    pub(crate) fn control_do(&mut self, action: Action, fx: &mut Vec<Effect>) {
+    pub(crate) fn control_do(&mut self, mon: MonitorId, action: Action, fx: &mut Vec<Effect>) {
         match action {
             Action::Set(set) => self.control_set(set, fx),
             Action::Awake(Awake::Agents) if self.agents.is_none() => {}
@@ -93,7 +93,7 @@ impl App {
                 self.control.awake = awake;
                 self.awake_check(fx);
             }
-            Action::Sys(what) => self.system(what, fx),
+            Action::Sys(what) => self.system(mon, what, fx),
             _ => {}
         }
     }
@@ -179,8 +179,8 @@ impl App {
                     p.active = p.id == *id;
                 }
             }
-            Set::Quiet(_) if c.power.quiet.is_none() => return self.system(Sys::SettingsQuiet, fx),
-            Set::Night(_) if c.power.night.is_none() => return self.system(Sys::SettingsNight, fx),
+            Set::Quiet(_) if c.power.quiet.is_none() => return self.system(0, Sys::SettingsQuiet, fx),
+            Set::Night(_) if c.power.night.is_none() => return self.system(0, Sys::SettingsNight, fx),
             Set::Quiet(on) => c.power.quiet = Some(*on),
             Set::Night(on) => c.power.night = Some(*on),
         }
@@ -192,7 +192,7 @@ impl App {
     }
 
     /// Khởi động lại và tắt máy phải bấm hai lần trong 3 giây.
-    fn system(&mut self, what: Sys, fx: &mut Vec<Effect>) {
+    fn system(&mut self, mon: MonitorId, what: Sys, fx: &mut Vec<Effect>) {
         if matches!(what, Sys::Restart | Sys::ShutDown) {
             let in_start = matches!(self.open, Some(Open { place: Place::Start, .. }));
             let slot = if in_start { &mut self.start.confirm } else { &mut self.control.confirm };
@@ -203,7 +203,9 @@ impl App {
         }
         self.drop_confirm();
         self.set_open(None, fx);
-        if what == Sys::Screenshot && self.config.chup.dung == crate::config::SnapTool::Pilune {
+        if what == Sys::TaskManager {
+            self.taskmgr_open(mon, None, fx);
+        } else if what == Sys::Screenshot && self.config.chup.dung == crate::config::SnapTool::Pilune {
             fx.push(Effect::Snap(crate::snap::Ask::Start));
         } else {
             fx.push(Effect::Sys(what));

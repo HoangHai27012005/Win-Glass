@@ -228,13 +228,13 @@ fn trim(skip: &[String]) -> Result<bool> {
     }
 }
 
-fn helper() -> io::Result<PathBuf> {
+pub(crate) fn helper() -> io::Result<PathBuf> {
     Ok(std::env::current_exe()?.with_file_name("pilune-clean.exe"))
 }
 fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain([0]).collect()
 }
-fn elevate(path: &Path, args: &str) -> Result<()> {
+pub(crate) fn launch(path: &Path, args: &str) -> Result<HANDLE> {
     let exe = wide(path);
     let params = wide(Path::new(args));
     let mut info = SHELLEXECUTEINFOW {
@@ -249,10 +249,17 @@ fn elevate(path: &Path, args: &str) -> Result<()> {
     // SAFETY: Chuỗi tồn tại suốt ShellExecuteExW; chỉ chờ tiến trình vừa tạo.
     unsafe {
         ShellExecuteExW(&mut info)?;
+        Ok(info.hProcess)
+    }
+}
+fn elevate(path: &Path, args: &str) -> Result<()> {
+    let process = launch(path, args)?;
+    // SAFETY: Tiến trình vừa tạo, đóng handle sau khi chờ.
+    unsafe {
         let mut code = 1;
-        let wait = WaitForSingleObject(info.hProcess, INFINITE);
-        let result = GetExitCodeProcess(info.hProcess, &mut code);
-        CloseHandle(info.hProcess)?;
+        let wait = WaitForSingleObject(process, INFINITE);
+        let result = GetExitCodeProcess(process, &mut code);
+        CloseHandle(process)?;
         result?;
         if wait != WAIT_OBJECT_0 || code != 0 {
             return Err(E_FAIL.into());
