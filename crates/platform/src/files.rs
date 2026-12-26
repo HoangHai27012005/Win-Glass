@@ -8,17 +8,18 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::{
-    ffi::OsStringExt,
+    ffi::{OsStrExt, OsStringExt},
     fs::OpenOptionsExt,
     io::{AsRawHandle, FromRawHandle, OwnedHandle},
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::{
     Win32::{
-        Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Storage::FileSystem::*,
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
@@ -32,8 +33,129 @@ use windows::{
             IFileSaveDialog, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
         },
     },
-    core::{GUID, w},
+    core::{GUID, PCWSTR, w},
 };
+
+static UNIQUE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_stamp() -> (u128, u32, u64) {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    (ms, std::process::id(), UNIQUE_SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+fn wide_nul(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+/// Khoá ghi độc quyền cho một file kho dữ liệu (dùng chung giữa nhiều luồng và nhiều phiên Windows cùng hồ sơ).
+pub(crate) struct FileLock(#[allow(dead_code)] File);
+
+pub(crate) fn lock_store(path: &Path) -> io::Result<FileLock> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let lock_path = path.with_added_extension("lock");
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
+    let mut ov = OVERLAPPED::default();
+    // SAFETY: `file` đang mở hợp lệ suốt lời gọi khoá; `ov` nằm trên stack tới khi `LockFileEx` trả về.
+    unsafe {
+        LockFileEx(
+            HANDLE(file.as_raw_handle()),
+            LOCKFILE_EXCLUSIVE_LOCK,
+            None,
+            u32::MAX,
+            u32::MAX,
+            &mut ov,
+        )
+        .map_err(|e| io::Error::other(format!("LockFileEx: {e}")))?;
+    }
+    Ok(FileLock(file))
+}
+
+/// Tạo mới file tạm độc quyền trong cùng thư mục, ghi đủ, `sync_all` rồi đổi tên nguyên tử sang `path`.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, None)
+}
+
+/// Khoá theo file đích và ghi nguyên tử an toàn (dùng cho các file cấu hình phụ như `chu-de.toml`).
+pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _lock = lock_store(path)?;
+    write_atomic(path, bytes)
+}
+
+/// Di chuyển file hỏng sang tên sao lưu không ghi đè bất kỳ bản `.hong` nào đã có trước đó.
+pub(crate) fn quarantine_unique(path: &Path) -> io::Result<PathBuf> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("du-lieu");
+    let ext = path.extension().and_then(|s| s.to_str());
+    let src_w = wide_nul(path);
+    for attempt in 0..128 {
+        let name = if attempt == 0 {
+            match ext {
+                Some(e) => format!("{stem}.hong.{e}"),
+                None => format!("{stem}.hong"),
+            }
+        } else {
+            let (ms, pid, seq) = unique_stamp();
+            match ext {
+                Some(e) => format!("{stem}.hong-{ms}-{pid}-{seq}.{e}"),
+                None => format!("{stem}.hong-{ms}-{pid}-{seq}"),
+            }
+        };
+        let dst = dir.join(name);
+        let dst_w = wide_nul(&dst);
+        // SAFETY: Hai chuỗi UTF-16 kết thúc NUL sống hết lời gọi; cờ 0 cấm ghi đè file đích có sẵn.
+        match unsafe { MoveFileExW(PCWSTR(src_w.as_ptr()), PCWSTR(dst_w.as_ptr()), MOVE_FILE_FLAGS(0)) } {
+            Ok(()) => return Ok(dst),
+            Err(e)
+                if e.code() == ERROR_ALREADY_EXISTS.to_hresult()
+                    || e.code() == ERROR_FILE_EXISTS.to_hresult() =>
+            {
+                continue;
+            }
+            Err(e) => return Err(io::Error::other(format!("MoveFileExW: {e}"))),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "Không tạo được tên sao lưu file hỏng duy nhất"))
+}
+
+fn create_unique_backup(dir: &Path, stem: &str, ext: &str, try_base_first: bool) -> io::Result<(PathBuf, File)> {
+    let start = usize::from(!try_base_first);
+    for attempt in start..129 {
+        let name = if attempt == 0 {
+            format!("{stem}.{ext}")
+        } else {
+            let (ms, pid, seq) = unique_stamp();
+            format!("{stem}-{ms}-{pid}-{seq}.{ext}")
+        };
+        let candidate = dir.join(name);
+        match File::create_new(&candidate) {
+            Ok(f) => return Ok((candidate, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "Không tạo được tên file sao lưu duy nhất"))
+}
+
+fn file_identity(path: &Path) -> Option<(u32, u32, u32)> {
+    let f = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+        .open(path)
+        .ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: Handle còn mở hợp lệ và `info` đúng kích thước cấu trúc đầu ra.
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
+    Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+}
+
+fn same_file_id(a: &Path, b: &Path) -> bool {
+    matches!((file_identity(a), file_identity(b)), (Some(x), Some(y)) if x == y)
+}
 
 fn folder(id: &GUID) -> PathBuf {
     // SAFETY: Shell cấp chuỗi kết thúc NUL, sao chép trước khi giải phóng.
@@ -113,6 +235,9 @@ pub struct Files {
     stop: Arc<OwnedHandle>,
     watcher: Option<JoinHandle<()>>,
     writer: Option<JoinHandle<()>>,
+    config_writer: Option<JoinHandle<()>>,
+    edits: Arc<Mutex<Vec<Edit>>>,
+    wake_edit: Option<mpsc::SyncSender<()>>,
     tx: Option<mpsc::Sender<Saved>>,
 }
 
@@ -143,26 +268,42 @@ impl Files {
             emit,
         });
         let state = data.local.join("state.json");
-        let mut saved: Saved = match fs::read(&state) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-                if let Err(e) = fs::rename(&state, state.with_extension("hong.json")) {
-                    data.log("state", &e.to_string());
-                }
-                Saved::default()
-            }),
-            Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    data.log("state", &e.to_string());
-                }
-                Saved::default()
-            }
-        };
+        let loaded = read_json::<Saved>(&state);
+        let state_writable = loaded.is_ok();
+        let mut saved = loaded.unwrap_or_default();
         // Bản thử đầu tiên từng ghi đường dẫn thay cho mã băm.
         saved.uses.retain(|u| u.id.len() == 16 && u.id.bytes().all(|b| b.is_ascii_hexdigit()));
         let (tx, rx) = mpsc::channel();
         let out = data.clone();
         let initial = saved.clone();
-        let writer = thread::spawn(move || write_state(out, state, initial, rx));
+        let writer = thread::spawn(move || {
+            write_state(out, state, initial, state_writable, rx)
+        });
+        let edits = Arc::new(Mutex::new(Vec::<Edit>::new()));
+        let queue = edits.clone();
+        let (wake_edit, requests) = mpsc::sync_channel(1);
+        let output = data.clone();
+        let config_writer = thread::spawn(move || {
+            while requests.recv().is_ok() {
+                // Chỉ báo bản mới khi đã ghi hết hàng chờ: báo giữa chừng thì bản cũ hơn đè mất thứ người dùng vừa đổi.
+                let mut changed = false;
+                loop {
+                    let batch = std::mem::take(&mut *queue.lock().unwrap());
+                    if batch.is_empty() {
+                        break;
+                    }
+                    for edit in batch {
+                        match output.edit(|_| edit.clone()) {
+                            Some(new) => changed |= new,
+                            None => (output.emit)(Event::Say("Không lưu được cấu hình".into())),
+                        }
+                    }
+                }
+                if changed {
+                    output.tell();
+                }
+            }
+        });
         let stop = Arc::new(signal().expect("Không tạo được tín hiệu dừng"));
         let end = stop.clone();
         let input = data.clone();
@@ -183,6 +324,9 @@ impl Files {
                 stop,
                 watcher: Some(watcher),
                 writer: Some(writer),
+                config_writer: Some(config_writer),
+                edits,
+                wake_edit: Some(wake_edit),
                 tx: Some(tx),
             },
             config,
@@ -216,12 +360,28 @@ impl Files {
     }
 
     pub fn edit(&self, e: &Edit) {
-        self.data.edit(|_| e.clone());
+        let mut queue = self.edits.lock().unwrap();
+        // Mỗi lệnh chỉ sửa một phần cấu hình. Giữ lệnh mới nhất cho từng khoá.
+        queue.retain(|prev| match (prev, e) {
+            (Edit::Put(a, b, _), Edit::Put(c, d, _)) => (a, b) != (c, d),
+            (Edit::AppIcon(a, _), Edit::AppIcon(b, _)) => a != b,
+            _ => std::mem::discriminant(prev) != std::mem::discriminant(e),
+        });
+        queue.push(e.clone());
+        let _ = self.wake_edit.as_ref().unwrap().try_send(());
     }
 
     pub(crate) fn editor(&self) -> impl FnOnce(&dyn Fn(&Config) -> Edit) -> bool + Send + 'static {
         let data = self.data.clone();
-        move |make_edit| data.edit(make_edit)
+        move |make_edit| match data.edit(make_edit) {
+            Some(changed) => {
+                if changed {
+                    data.tell();
+                }
+                true
+            }
+            None => false,
+        }
     }
 
     /// Xuất cấu hình hiện tại ra file `.pilune` tại `dest`, bỏ thông tin riêng của máy.
@@ -300,17 +460,31 @@ pub fn pick_import_file() -> Option<PathBuf> {
 }
 
 impl Shared {
-    fn edit(&self, make_edit: impl FnOnce(&Config) -> Edit) -> bool {
+    /// Báo cho app cấu hình đang dùng.
+    fn tell(&self) {
+        let current = self.current.lock().unwrap().clone();
+        (self.emit)(Event::Config(Box::new(current)));
+    }
+
+    /// Ghi một thay đổi. `None` là không ghi được, `Some(true)` là cấu hình đang dùng đã khác.
+    fn edit(&self, make_edit: impl FnOnce(&Config) -> Edit) -> Option<bool> {
         let mut current = self.current.lock().unwrap();
         let path = &self.path;
+        let _lock = match lock_store(path) {
+            Ok(l) => l,
+            Err(err) => {
+                self.log("config", &err.to_string());
+                return None;
+            }
+        };
         let Ok(src) = fs::read_to_string(path) else {
-            return false;
+            return None;
         };
         // edit giữ cả khoá lạ, nên phải kiểm tra ngữ nghĩa trước khi ghi.
         if src.trim().is_empty() {
-            return false;
+            return None;
         }
-        let Ok(old) = parse(&src) else { return false };
+        let Ok(old) = parse(&src) else { return None };
         let edit = make_edit(&old);
         let e = &edit;
         let pins = match e {
@@ -326,36 +500,31 @@ impl Shared {
             Ok(text) => text,
             Err(why) => {
                 self.log("config", &why);
-                return false;
+                return None;
             }
         };
         let Ok(new) = parse(&text) else {
-            return false;
+            return None;
         };
         if text != src
             && let Err(err) = replace(path, text.as_bytes(), Some(&src))
         {
             self.log("config", &err.to_string());
-            return false;
+            return None;
         }
         // Nếu người dùng vừa sửa mục khác, để luồng theo dõi gửi cả bản mới.
-        if old == *current {
-            let changed = matches!(e, Edit::Put(..) | Edit::Sites(_)) && new != *current;
-            *current = new.clone();
-            drop(current);
-            // Các sửa đổi khác thì `App` đã tự áp dụng trước khi ghi, còn cửa sổ Cài đặt chờ bản mới quay lại.
-            if changed {
-                (self.emit)(Event::Config(Box::new(new)));
-            }
+        let changed = old == *current && new != *current;
+        if changed {
+            *current = new;
         }
-        true
+        Some(changed)
     }
 
     fn export_to(&self, dest: &Path) -> Result<config::ExportReport, String> {
         let _guard = self.current.lock().unwrap();
         let src = fs::read_to_string(&self.path).map_err(|e| format!("Không đọc được file cấu hình: {e}"))?;
         let report = config::export_portable(&src)?;
-        fs::write(dest, report.toml.as_bytes()).map_err(|e| format!("Không ghi được file xuất: {e}"))?;
+        write_atomic(dest, report.toml.as_bytes()).map_err(|e| format!("Không ghi được file xuất: {e}"))?;
         Ok(report)
     }
 
@@ -366,14 +535,31 @@ impl Shared {
         }
         let cfg = parse(&text)?;
         let mut current = self.current.lock().unwrap();
-        let backup = self.path.with_file_name("config.truoc-khi-nhap.toml");
+        let _lock = lock_store(&self.path)
+            .map_err(|e| format!("Không khoá được file cấu hình trước khi nhập: {e}"))?;
         if self.path.exists() {
-            fs::copy(&self.path, &backup)
-                .map_err(|e| format!("Không sao lưu được bản cũ thành config.truoc-khi-nhap.toml: {e}"))?;
+            let old_bytes = fs::read(&self.path)
+                .map_err(|e| format!("Không đọc được bản cấu hình cũ để sao lưu: {e}"))?;
+            let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+            let default_backup = dir.join("config.truoc-khi-nhap.toml");
+            let try_default = !same_file_id(src, &default_backup);
+            let (backup_path, mut backup_file) =
+                create_unique_backup(dir, "config.truoc-khi-nhap", "toml", try_default)
+                    .map_err(|e| format!("Không tạo được file sao lưu bản cũ: {e}"))?;
+            let backup_res = (|| -> io::Result<()> {
+                backup_file.write_all(&old_bytes)?;
+                backup_file.sync_all()
+            })();
+            if let Err(e) = backup_res {
+                drop(backup_file);
+                let _ = fs::remove_file(&backup_path);
+                return Err(format!("Không ghi được bản sao lưu cấu hình cũ: {e}"));
+            }
         }
         replace(&self.path, text.as_bytes(), None)
             .map_err(|e| format!("Không ghi được file cấu hình mới: {e}"))?;
         *current = cfg.clone();
+        drop(_lock);
         drop(current);
         (self.emit)(Event::Config(Box::new(cfg.clone())));
         Ok(cfg)
@@ -383,11 +569,12 @@ impl Shared {
 impl Drop for Files {
     fn drop(&mut self) {
         drop(self.tx.take());
+        drop(self.wake_edit.take());
         // SAFETY: tín hiệu còn sống đến khi luồng theo dõi kết thúc.
         unsafe {
             let _ = SetEvent(HANDLE(self.stop.as_raw_handle()));
         }
-        for handle in [self.watcher.take(), self.writer.take()]
+        for handle in [self.watcher.take(), self.writer.take(), self.config_writer.take()]
             .into_iter()
             .flatten()
         {
@@ -443,8 +630,25 @@ impl Shared {
 }
 
 fn replace(path: &Path, bytes: &[u8], expected: Option<&str>) -> io::Result<()> {
-    let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
-    let mut file = File::create_new(&tmp)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut created = None;
+    for _ in 0..64 {
+        let seq = UNIQUE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_added_extension(format!("{}.{}.tmp", std::process::id(), seq));
+        match File::create_new(&candidate) {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let Some((tmp, mut file)) = created else {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Không tạo được file tạm duy nhất"));
+    };
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -462,24 +666,110 @@ fn replace(path: &Path, bytes: &[u8], expected: Option<&str>) -> io::Result<()> 
     result
 }
 
-fn write_state(data: Arc<Shared>, path: PathBuf, mut last: Saved, rx: mpsc::Receiver<Saved>) {
-    while let Ok(mut pending) = rx.recv() {
-        let end = Instant::now() + Duration::from_millis(250);
-        while let Some(left) = end.checked_duration_since(Instant::now())
-            && let Ok(s) = rx.recv_timeout(left)
-        {
-            pending = s;
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    match fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(value) => Ok(value),
+            Err(_) => {
+                quarantine_unique(path)?;
+                Ok(T::default())
+            }
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn separate_store(path: &Path, emit: &Emit) -> io::Result<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("json");
+    let (new, _) = create_unique_backup(path.parent().unwrap_or(Path::new(".")), &format!("{stem}.moi"), ext, false)?;
+    emit(Event::Say(format!("Không đọc được {stem}, ghi riêng vào {}", new.file_name().unwrap_or_default().to_string_lossy())));
+    Ok(new)
+}
+
+fn write_state(
+    data: Arc<Shared>,
+    mut path: PathBuf,
+    mut last: Saved,
+    mut writable: bool,
+    rx: mpsc::Receiver<Saved>,
+) {
+    let mut recovered = None;
+    let mut unsaved: Option<Saved> = None;
+    let mut notified_error = false;
+    let mut flush_one = |mut pending: Saved, last: &mut Saved, unsaved: &mut Option<Saved>, notified_error: &mut bool| {
+        if pending == *last && unsaved.is_none() && writable {
+            return;
         }
-        if pending == last {
+        let before = pending.clone();
+        let attempt = (|| -> io::Result<()> {
+            if !writable {
+                match read_json::<Saved>(&path) {
+                    Ok(old) => {
+                        (data.emit)(Event::Recovered(Box::new(old.clone())));
+                        recovered = Some(old);
+                    }
+                    Err(_) => path = separate_store(&path, &data.emit)?,
+                }
+                writable = true;
+            }
+            if pending.recovered {
+                recovered = None;
+            } else if let Some(old) = &recovered {
+                pending.recover(old.clone());
+            }
+            write_atomic(&path, &serde_json::to_vec(&pending).map_err(io::Error::other)?)
+        })();
+        match attempt {
+            Ok(()) => {
+                *last = pending;
+                *unsaved = None;
+                *notified_error = false;
+            }
+            Err(e) => {
+                data.log("state", &e.to_string());
+                *unsaved = Some(before);
+                if !*notified_error {
+                    *notified_error = true;
+                    (data.emit)(Event::Say("Không lưu được trạng thái, sẽ thử lại".into()));
+                }
+            }
+        }
+    };
+
+    loop {
+        let next = if unsaved.is_some() {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(s) => Some(s),
+                Err(mpsc::RecvTimeoutError::Timeout) => unsaved.clone(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(s) => Some(s),
+                Err(_) => break,
+            }
+        };
+        let Some(mut pending) = next else {
             continue;
+        };
+        let end = Instant::now() + Duration::from_millis(250);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(s) => pending = s,
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    flush_one(pending, &mut last, &mut unsaved, &mut notified_error);
+                    return;
+                }
+            }
         }
-        match serde_json::to_vec(&pending)
-            .map_err(io::Error::other)
-            .and_then(|bytes| replace(&path, &bytes, None))
-        {
-            Ok(()) => last = pending,
-            Err(e) => data.log("state", &e.to_string()),
-        }
+        flush_one(pending, &mut last, &mut unsaved, &mut notified_error);
+    }
+
+    if let Some(pending) = unsaved.take() {
+        flush_one(pending, &mut last, &mut unsaved, &mut notified_error);
     }
 }
 
@@ -645,7 +935,7 @@ mod tests {
         fs::write(&tmp, "# giữ\n[pill]\ndang='notch'").unwrap();
         fs::rename(tmp, p).unwrap();
         assert!(matches!(next(&rx),Event::Config(c) if c.pill.dang==config::Shape::Notch));
-        f.edit(&Edit::AutoClean(true));
+        f.data.edit(|_| Edit::AutoClean(true));
         let text = fs::read_to_string(p).unwrap();
         assert!(text.contains("# giữ") && config::parse(&text).unwrap().don_ram.tu_don);
         quiet(&rx);
@@ -656,13 +946,13 @@ mod tests {
         let (f, _, _, rx) = dir.open();
         let home = std::env::var("LOCALAPPDATA").unwrap().to_lowercase();
         let ids = vec![format!("{home}\\programs\\a\\a.exe"), "c:\\tools\\b.exe".into(), "Some.App_id!App".into()];
-        f.edit(&Edit::PinnedApps(ids.clone()));
+        f.data.edit(|_| Edit::PinnedApps(ids.clone()));
         let text = fs::read_to_string(f.config_path()).unwrap();
         assert!(!text.to_lowercase().contains(&home) && text.contains("%LOCALAPPDATA%"), "{text}");
         assert_eq!(parse(&text).unwrap().ung_dung.ghim, Some(ids.clone()));
-        f.edit(&Edit::AppOrder(ids.clone()));
-        f.edit(&Edit::HiddenApps(vec![ids[0].clone()]));
-        f.edit(&Edit::AppIcon(ids[0].clone(), Some("abc.png".into())));
+        f.data.edit(|_| Edit::AppOrder(ids.clone()));
+        f.data.edit(|_| Edit::HiddenApps(vec![ids[0].clone()]));
+        f.data.edit(|_| Edit::AppIcon(ids[0].clone(), Some("abc.png".into())));
         let text = fs::read_to_string(f.config_path()).unwrap();
         assert!(!text.to_lowercase().contains(&home), "{text}");
         let cfg = parse(&text).unwrap();
@@ -689,10 +979,10 @@ mod tests {
                 .unwrap()
                 .contains(&error)
         );
-        f.edit(&Edit::AutoClean(true));
+        f.data.edit(|_| Edit::AutoClean(true));
         assert_eq!(fs::read_to_string(p).unwrap(), bad);
         fs::remove_file(p).unwrap();
-        f.edit(&Edit::AutoClean(true));
+        f.data.edit(|_| Edit::AutoClean(true));
         quiet(&rx);
         assert!(!p.exists());
         fs::write(p, good).unwrap();
@@ -730,12 +1020,33 @@ mod tests {
         drop(f);
         assert_eq!(dir.open().2, Saved::default());
     }
+    /// Đổi liền nhiều thứ thì bản cấu hình gửi về sau cùng phải có đủ cả, không phải bản ghi dở ở giữa.
+    #[test]
+    fn quick_edits_end_with_a_config_that_has_all_of_them() {
+        let dir = Temp::new();
+        let (f, _, _, rx) = dir.open();
+        for i in 0..20 {
+            f.edit(&Edit::Put("start".into(), "alt_tre".into(), config::Value::Int(i)));
+            f.edit(&Edit::AutoClean(i % 2 == 0));
+        }
+        f.edit(&Edit::AutoClean(true));
+        let mut last = None;
+        while let Ok(e) = rx.recv_timeout(Duration::from_millis(1_500)) {
+            if let Event::Config(c) = e {
+                last = Some(*c);
+            }
+        }
+        let last = last.expect("phải báo cấu hình mới");
+        assert_eq!((last.start.alt_tre, last.don_ram.tu_don), (19, true));
+        assert_eq!(last, parse(&fs::read_to_string(f.config_path()).unwrap()).unwrap());
+    }
+
     #[test]
     fn edit_during_external_change_keeps_external_settings() {
         let dir = Temp::new();
         let (f, _, _, rx) = dir.open();
         fs::write(f.config_path(), "[t3code]\nenabled=true").unwrap();
-        f.edit(&Edit::AutoClean(true));
+        f.data.edit(|_| Edit::AutoClean(true));
         assert!(matches!(next(&rx),Event::Config(c) if c.t3code.enabled && c.don_ram.tu_don));
         quiet(&rx);
     }
@@ -747,7 +1058,7 @@ mod tests {
         fs::write(path, "[t3code]\nenabled=true").unwrap();
         assert!(matches!(next(&rx), Event::Config(_)));
         fs::write(path, "").unwrap();
-        f.edit(&Edit::AutoClean(true));
+        f.data.edit(|_| Edit::AutoClean(true));
         assert_eq!(fs::metadata(path).unwrap().len(), 0);
         quiet(&rx);
     }
@@ -832,5 +1143,115 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
         assert_eq!(fs::read_to_string(&backup_path).unwrap(), original, "phải giữ đúng bản cũ");
         assert_eq!(fs::read_to_string(f.config_path()).unwrap(), incoming);
         assert!(matches!(next(&rx), Event::Config(c) if c.giao_dien.co == config::UiSize::RatLon && c.giao_dien.kinh));
+    }
+
+    #[test]
+    fn locked_state_at_open_is_not_overwritten() {
+        let dir = Temp::new();
+        let p = dir.0.join("state.json");
+        let original = Saved {
+            todos: vec![Todo { id: 1, text: "quan trong".into(), done: false }],
+            ..Saved::default()
+        };
+        fs::write(&p, serde_json::to_vec(&original).unwrap()).unwrap();
+        let lock = OpenOptions::new().read(true).write(true).share_mode(0).open(&p).unwrap();
+        let (f, _, loaded, _) = dir.open();
+        assert_eq!(loaded, Saved::default());
+        drop(lock);
+        let mut replacement = Saved::default();
+        replacement.todos.push(Todo { id: 2, text: "moi".into(), done: false });
+        f.save(&replacement);
+        drop(f);
+        let on_disk: Saved = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+        assert_eq!(on_disk.todos, [original.todos, replacement.todos].concat());
+    }
+
+    #[test]
+    fn locked_state_uses_one_separate_file() {
+        let dir = Temp::new();
+        let p = dir.0.join("state.json");
+        fs::write(&p, b"old").unwrap();
+        let lock = OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        let (f, _, mut saved, rx) = dir.open();
+        saved.todos.push(Todo { id: 1, text: "mới".into(), done: false });
+        f.save(&saved);
+        drop(f);
+        drop(lock);
+        assert_eq!(fs::read(p).unwrap(), b"old");
+        let alt = fs::read_dir(&dir.0).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("state.moi-")).unwrap();
+        assert_eq!(read_json::<Saved>(&alt.path()).unwrap(), saved);
+        assert_eq!(rx.try_iter().filter(|e| matches!(e, Event::Say(_))).count(), 1);
+    }
+
+    #[test]
+    fn corrupt_state_quarantine_keeps_prior_backup() {
+        let dir = Temp::new();
+        let p = dir.0.join("state.json");
+        let prior = dir.0.join("state.hong.json");
+        fs::write(&prior, b"old-backup").unwrap();
+        fs::write(&p, b"{broken").unwrap();
+        let (_f, _, _, _) = dir.open();
+        assert_eq!(fs::read(&prior).unwrap(), b"old-backup");
+        let has_new_backup = fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with("state.hong-") && n.ends_with(".json") && fs::read(e.path()).ok().as_deref() == Some(b"{broken")
+            });
+        assert!(has_new_backup, "bản hỏng mới phải được cách ly dưới tên duy nhất");
+    }
+
+    #[test]
+    fn state_write_retries_after_temporary_lock() {
+        let dir = Temp::new();
+        let p = dir.0.join("state.json");
+        let (f, _, mut s, _) = dir.open();
+        fs::write(&p, serde_json::to_vec(&s).unwrap()).unwrap();
+        // Giữ mở không chia sẻ xoá để lượt rename đầu thất bại.
+        let lock = OpenOptions::new().read(true).share_mode(1).open(&p).unwrap();
+        s.todos.push(Todo { id: 9, text: "khong mat".into(), done: false });
+        f.save(&s);
+        thread::sleep(Duration::from_millis(450));
+        drop(lock);
+        drop(f);
+        let on_disk: Saved = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+        assert_eq!(on_disk.todos.len(), 1);
+        assert_eq!(on_disk.todos[0].text, "khong mat");
+    }
+
+    #[test]
+    fn import_from_backup_does_not_overwrite_source_or_prior_backup() {
+        let dir = Temp::new();
+        let (f, _, _, _) = dir.open();
+        let backup = f.config_path().with_file_name("config.truoc-khi-nhap.toml");
+        let wanted = "[giao_dien]\nco = \"nho\"\n";
+        fs::write(&backup, wanted).unwrap();
+        fs::write(f.config_path(), "[giao_dien]\nco = \"lon\"\n").unwrap();
+        let cfg = f.import_from(&backup).expect("nhập từ bản sao phải đạt");
+        assert_eq!(cfg.giao_dien.co, config::UiSize::Nho);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), wanted, "không được ghi đè chính file nguồn đang nhập");
+        let has_unique_backup = fs::read_dir(f.config_path().parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with("config.truoc-khi-nhap-") && n.ends_with(".toml")
+            });
+        assert!(has_unique_backup, "bản cũ phải được lưu dưới tên sao lưu duy nhất");
+    }
+
+    #[test]
+    fn config_queue_keeps_last_edit_per_key() {
+        let dir = Temp::new();
+        let (f, _, _, _) = dir.open();
+        let guard = f.data.current.lock().unwrap();
+        f.edit(&Edit::AutoClean(false));
+        f.edit(&Edit::AutoClean(true));
+        f.edit(&Edit::Put("t3code".into(), "enabled".into(), config::Value::Bool(true)));
+        drop(guard);
+        drop(f);
+        let cfg = parse(&fs::read_to_string(dir.0.join("roam/config.toml")).unwrap()).unwrap();
+        assert!(cfg.don_ram.tu_don && cfg.t3code.enabled);
     }
 }

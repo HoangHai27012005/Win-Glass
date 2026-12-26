@@ -553,6 +553,7 @@ fn detail(tab: Tab, v: &Value, cards: &[Adapter], known: &mut Known) -> Detail {
             n,
             bytes,
         );
+        trim_known(known, list.iter().map(|app| app.name.to_lowercase()));
         for app in &mut list {
             let found = known.entry(app.name.to_lowercase()).or_insert_with(|| {
                 let pid = names.iter().find(|(_, name)| *name == app.name)?.0;
@@ -795,6 +796,21 @@ pub fn probe() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn trim_known(known: &mut Known, top: impl Iterator<Item = String>) {
+    if known.len() > 64 {
+        let top: Vec<_> = top.collect();
+        known.retain(|name, _| top.contains(name));
+    }
+}
+
+#[test]
+fn perf_known() {
+    let mut known: Known = (0..250).map(|i| (i.to_string(), None)).collect();
+    trim_known(&mut known, ["1".into(), "8".into()].into_iter());
+    assert_eq!(known.len(), 2);
+    assert!(known.contains_key("1") && known.contains_key("8"));
 }
 
 #[cfg(test)]

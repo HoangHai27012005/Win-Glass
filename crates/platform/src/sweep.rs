@@ -25,7 +25,7 @@ enum Kind {
     Files,
     Project(PathBuf, u32),
     Handler(&'static str),
-    Bin,
+    Bin(Option<Vec<Vec<u8>>>),
     Docker,
 }
 #[derive(Clone)]
@@ -70,8 +70,41 @@ fn docker(delete: bool, c: &Cancel) -> Option<u64> {
     };
     Some((s[..i].parse::<f64>().ok()? * scale) as u64)
 }
+/// Quyết định dọn Thùng rác: so khớp cả dung lượng lẫn danh sách mục lúc quét, khác thì dừng hẳn.
+fn clean_bin_with<R, C>(
+    expected: Option<&[Vec<u8>]>,
+    scanned_bytes: u64,
+    mut read_bytes: R,
+    clean: C,
+) -> (u64, u64, bool)
+where
+    R: FnMut() -> Option<u64>,
+    C: FnOnce(&[Vec<u8>]) -> crate::widgets::bin::BinCleanOutcome,
+{
+    use crate::widgets::bin::BinCleanOutcome;
+    let Some(before) = read_bytes() else {
+        return (0, scanned_bytes, true);
+    };
+    if before != scanned_bytes {
+        return (0, before.max(scanned_bytes), true);
+    }
+    let Some(items) = expected else {
+        return (0, scanned_bytes, true);
+    };
+    if items.is_empty() {
+        return (0, 0, false);
+    }
+    match clean(items) {
+        BinCleanOutcome::Changed => (0, scanned_bytes, true),
+        BinCleanOutcome::Failed => (0, scanned_bytes, false),
+        BinCleanOutcome::Cleaned => {
+            let after = read_bytes().unwrap_or(before);
+            (before.saturating_sub(after), 0, false)
+        }
+    }
+}
 impl Job {
-    fn run(&mut self, delete: bool, current: Option<&str>, c: &Cancel) -> Row {
+    fn run(&mut self, delete: bool, current: Option<&str>, c: &Cancel) -> (Row, bool) {
         let mut r = Row {
             pending: false,
             bytes: 0,
@@ -81,19 +114,28 @@ impl Job {
             top: vec![],
             ..self.row.clone()
         };
+        let mut bin_changed = false;
         if stopped(c) {
-            return r;
+            return (r, false);
         }
-        let amount = match &self.kind {
+        let amount = match &mut self.kind {
             Kind::Handler(n) => volume::run(n, delete, c),
-            Kind::Bin => {
+            Kind::Bin(snapshot) => {
                 let size = || crate::widgets::bin::read_bin().map(|b| b.bytes);
-                let before = size().unwrap_or(0);
                 if !delete {
+                    let before = size().unwrap_or(0);
+                    *snapshot = crate::widgets::bin::snapshot_bin();
                     before
-                } else if before == self.row.bytes && !stopped(c) {
-                    crate::widgets::bin::clear();
-                    before.saturating_sub(size().unwrap_or(before))
+                } else if !stopped(c) {
+                    let (freed, kept, changed) = clean_bin_with(
+                        snapshot.as_deref(),
+                        self.row.bytes,
+                        size,
+                        crate::widgets::bin::clean_bin_matching,
+                    );
+                    r.kept += kept;
+                    bin_changed = changed;
+                    freed
                 } else {
                     0
                 }
@@ -115,9 +157,23 @@ impl Job {
                 .insert(crate::widgets::disks::system_drive(), amount);
             r.bytes = amount
         }
+        let live_procs = if delete && self.roots.iter().any(|rt| rt.guard_exe.is_some()) {
+            Some(crate::clean::processes().ok())
+        } else {
+            None
+        };
         self.roots.retain(|root| {
             if stopped(c) {
                 return false;
+            }
+            if delete
+                && let Some(exe) = root.guard_exe
+                && catalog::process_running_conservative(
+                    live_procs.as_ref().and_then(|p| p.as_deref()),
+                    exe,
+                )
+            {
+                return true;
             }
             if let Kind::Project(p, days) = &self.kind
                 && delete
@@ -136,7 +192,7 @@ impl Job {
             r.bytes > before
         });
         self.row = r.clone();
-        r
+        (r, bin_changed)
     }
 }
 #[derive(Default)]
@@ -211,7 +267,7 @@ impl Session {
                                     let Some(j) = queue.lock().unwrap().next() else {
                                         break;
                                     };
-                                    let _ = out.send(j.run(false, None, &cancel));
+                                    let _ = out.send(j.run(false, None, &cancel).0);
                                 }
                             });
                         }
@@ -262,9 +318,10 @@ impl Session {
                         b.progress = j.row.name.clone();
                         flush(&mut b, &mut last, i == 0);
                         let size = j.row.bytes;
-                        let r = j.run(true, project.as_deref(), &c);
+                        let (r, bin_changed) = j.run(true, project.as_deref(), &c);
                         b.freed += r.bytes;
-                        b.kept += size.saturating_sub(r.bytes).max(r.kept)
+                        b.kept += size.saturating_sub(r.bytes).max(r.kept);
+                        b.bin_changed |= bin_changed;
                     }
                     if let Some(mut link) = admin
                         && ids.iter().any(|x| x.starts_with("admin"))

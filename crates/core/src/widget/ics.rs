@@ -159,8 +159,7 @@ impl IcsTime {
             DtTz::Floating => tz_to_unix(None, dt)
                 .unwrap_or_else(|| self.day_num() * 86_400 + i64::from(h) * 3_600 + i64::from(m) * 60 + i64::from(s)),
             DtTz::Tzid(tz) => {
-                let win = iana_to_windows(tz);
-                tz_to_unix(win, dt)
+                tz_to_unix(Some(tz), dt)
                     .or_else(|| tz_to_unix(None, dt))
                     .unwrap_or_else(|| self.day_num() * 86_400 + i64::from(h) * 3_600 + i64::from(m) * 60 + i64::from(s))
             }
@@ -189,7 +188,17 @@ struct RRule {
     byday: Vec<(Option<i8>, u8)>,
     bymonthday: Vec<i8>,
     bymonth: Vec<u8>,
+    bysetpos: Vec<i16>,
     wkst: u8,
+}
+
+enum PeriodEnd {
+    Time(IcsTime),
+    Duration(i64, i64),
+}
+
+fn duration_days(raw: &str) -> i64 {
+    parse_duration(raw.split_once('T').map_or(raw, |(date, _)| date)).unwrap_or(0).max(0) / 86400
 }
 
 #[derive(Default)]
@@ -201,6 +210,8 @@ struct RawEvent {
     dtstart: Option<IcsTime>,
     dtend: Option<IcsTime>,
     duration_secs: Option<i64>,
+    calendar_days: i64,
+    rdates: Vec<(IcsTime, Option<PeriodEnd>)>,
     rrule: Option<RRule>,
     exdates: Vec<IcsTime>,
     recurrence_id: Option<IcsTime>,
@@ -239,6 +250,19 @@ pub fn parse_and_expand(
     let win_start = today_day - WINDOW_BEFORE_DAYS;
     let win_end = today_day + WINDOW_AFTER_DAYS;
 
+    let zones = zone_transitions(text, win_end + 2);
+    let resolve = |name: Option<&str>, dt: LocalDateTime| {
+        if let Some(zone) = name.and_then(|id| zones.get(id)) {
+            let local = day_number(dt.year, dt.month, dt.day) * 86400
+                + i64::from(dt.hour)*3600 + i64::from(dt.minute)*60 + i64::from(dt.second);
+            let offset = zone.range(..=local).next_back().map(|(_, &(_, to))| to)
+                .or_else(|| zone.first_key_value().map(|(_, &(from, _))| from));
+            if let Some(offset) = offset { return Some(local - offset); }
+        }
+        tz_to_unix(name.and_then(iana_to_windows), dt)
+    };
+    let tz_to_unix = &resolve;
+
     // Thu thập các RECURRENCE-ID theo UID để loại phiên bản tương ứng khỏi sự kiện gốc (kể cả khi bản ghi đè bị CANCELLED).
     let mut overrides: HashMap<&str, Vec<IcsTime>> = HashMap::new();
     for ev in &raw_events {
@@ -276,7 +300,7 @@ pub fn parse_and_expand(
             (0, secs)
         };
 
-        let emit_one = |occ: &IcsTime, out: &mut Vec<CalendarEvent>| {
+        let emit_one = |occ: &IcsTime, period: Option<&PeriodEnd>, out: &mut Vec<CalendarEvent>| {
             if start.all_day {
                 let s_day = occ.day_num();
                 let e_day = s_day + all_day_span;
@@ -300,7 +324,18 @@ pub fn parse_and_expand(
                 });
             } else {
                 let s_unix = occ.to_unix(tz_to_unix);
-                let e_unix = s_unix.saturating_add(dur_secs);
+                let finish = |days: i64, secs: i64| {
+                    if days == 0 { return s_unix.saturating_add(secs); }
+                    let (y,m,d) = date_of(occ.day_num() + days);
+                    occ.on_date(y,m,d).to_unix(tz_to_unix).saturating_add(secs - days * 86400)
+                };
+                let e_unix = match period {
+                    Some(PeriodEnd::Time(t)) => t.to_unix(tz_to_unix),
+                    Some(PeriodEnd::Duration(days, secs)) => finish(*days, *secs),
+                    None if ev.dtend.is_none() => finish(ev.calendar_days, dur_secs),
+                    None => s_unix.saturating_add(dur_secs),
+                };
+                if e_unix < s_unix { return; }
                 let (s_day, sh, sm) = unix_to_local(s_unix);
                 let (e_day, eh, em) = unix_to_local(e_unix);
                 if e_day < win_start || s_day > win_end {
@@ -321,11 +356,10 @@ pub fn parse_and_expand(
             }
         };
 
-        // Sự kiện ghi đè (`RECURRENCE-ID`) hoặc không có `RRULE` chỉ diễn ra một lần.
-        let Some(rrule) = ev.rrule.as_ref().filter(|_| ev.recurrence_id.is_none()) else {
-            emit_one(start, &mut out);
+        if ev.recurrence_id.is_some() {
+            emit_one(start, None, &mut out);
             continue;
-        };
+        }
 
         let mut excluded: HashSet<OccurKey> = ev
             .exdates
@@ -338,6 +372,16 @@ pub fn parse_and_expand(
             }
         }
 
+        // Hợp theo thời điểm. RDATE không tiêu hao COUNT và có thể có độ dài riêng.
+        for (occ, end) in &ev.rdates {
+            if excluded.insert(occur_key(occ, start.all_day, tz_to_unix)) {
+                emit_one(occ, end.as_ref(), &mut out);
+            }
+        }
+        if excluded.insert(occur_key(start, start.all_day, tz_to_unix)) {
+            emit_one(start, None, &mut out);
+        }
+        let Some(rrule) = &ev.rrule else { continue };
         let until_unix = rrule.until.as_ref().map(|u| {
             // UNTIL không ghi múi giờ thì tính theo múi giờ của chính sự kiện.
             let mut u = u.clone();
@@ -375,7 +419,7 @@ pub fn parse_and_expand(
             if excluded.contains(&occur_key(&occ, start.all_day, tz_to_unix)) {
                 continue;
             }
-            emit_one(&occ, &mut out);
+            emit_one(&occ, None, &mut out);
         }
     }
 
@@ -504,6 +548,74 @@ fn param<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
     params.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
 
+fn utc_offset(raw: &str) -> Option<i64> {
+    if !raw.is_ascii() || !matches!(raw.len(), 5 | 7) { return None; }
+    let sign = match raw.as_bytes()[0] { b'+' => 1, b'-' => -1, _ => return None };
+    let h = raw[1..3].parse::<u8>().ok()?;
+    let m = raw[3..5].parse::<u8>().ok()?;
+    let s = if raw.len() == 7 { raw[5..].parse::<u8>().ok()? } else { 0 };
+    if h > 23 || m > 59 || s > 59 { return None; }
+    Some(sign * (i64::from(h)*3600 + i64::from(m)*60 + i64::from(s)))
+}
+
+type Transitions = std::collections::BTreeMap<i64, (i64, i64)>;
+
+fn zone_transitions(text: &str, end: i64) -> HashMap<String, Transitions> {
+    let mut zones = HashMap::new();
+    if !text.to_ascii_uppercase().contains("BEGIN:VTIMEZONE") { return zones; }
+    let mut zone = None;
+    let mut start = None;
+    let mut rule: Option<RRule> = None;
+    let mut extra = Vec::new();
+    let (mut from, mut to) = (None, None);
+    let mut remaining = MAX_RRULE_STEPS;
+    for line in unfold(text) {
+        let Some(ContentLine { name, value, .. }) = split_content_line(&line) else { continue };
+        match name.as_str() {
+            "BEGIN" if value.eq_ignore_ascii_case("VTIMEZONE") => zone = Some(String::new()),
+            "END" if value.eq_ignore_ascii_case("VTIMEZONE") => zone = None,
+            _ if zone.is_none() => continue,
+            "TZID" => zone = Some(value.trim().to_owned()),
+            "BEGIN" => {
+                start = None;
+                rule = None;
+                extra.clear();
+                from = None;
+                to = None;
+            }
+            "DTSTART" => start = parse_dt(value, None, false),
+            "TZOFFSETFROM" => from = utc_offset(value),
+            "TZOFFSETTO" => to = utc_offset(value),
+            "RRULE" => rule = parse_rrule(value),
+            "RDATE" => extra.extend(value.split(',').filter_map(|v| parse_dt(v, None, false)).take(remaining.saturating_sub(extra.len()))),
+            "END" if value.eq_ignore_ascii_case("STANDARD") || value.eq_ignore_ascii_case("DAYLIGHT") => {
+                let (Some(id), Some(base), Some(offset)) = (&zone, &start, to) else { continue };
+                let before = from.unwrap_or(offset);
+                let transitions = zones.entry(id.clone()).or_insert_with(Transitions::new);
+                let local = |t: &IcsTime| t.to_unix(&|_, _| None);
+                let mut add = |t: &IcsTime| {
+                    if remaining > 0 {
+                        transitions.insert(local(t), (before, offset));
+                        remaining -= 1;
+                    }
+                };
+                add(base);
+                for t in &extra { add(t); }
+                if let Some(r) = &rule {
+                    let until = r.until.as_ref().map(|t| local(t) + if t.tz == DtTz::Utc { before } else { 0 });
+                    for (y,m,d) in expand_rrule(base, r, base.day_num(), end, until.map(|u| u.div_euclid(86400))) {
+                        let t = base.on_date(y,m,d);
+                        if until.is_none_or(|u| local(&t) <= u) { add(&t); }
+                    }
+                }
+                if remaining == 0 { break; }
+            }
+            _ => {}
+        }
+    }
+    zones
+}
+
 fn parse_raw_events(text: &str) -> Vec<RawEvent> {
     let mut out = Vec::new();
     let mut cur: Option<RawEvent> = None;
@@ -545,7 +657,26 @@ fn parse_raw_events(text: &str) -> Vec<RawEvent> {
                     "STATUS" => ev.cancelled = val.trim().eq_ignore_ascii_case("CANCELLED"),
                     "DTSTART" => ev.dtstart = parse_dt(val, tzid, force_date),
                     "DTEND" => ev.dtend = parse_dt(val, tzid, force_date),
-                    "DURATION" => ev.duration_secs = parse_duration(val),
+                    "DURATION" => {
+                        ev.duration_secs = parse_duration(val);
+                        ev.calendar_days = duration_days(val);
+                    }
+                    "RDATE" => {
+                        for item in val.split(',').take(MAX_RRULE_STEPS.saturating_sub(ev.rdates.len())) {
+                            let (date, end) = match item.split_once('/') {
+                                Some((date, finish)) => {
+                                    let end = parse_dt(finish, tzid, false).map(PeriodEnd::Time)
+                                        .or_else(|| parse_duration(finish).map(|secs| PeriodEnd::Duration(duration_days(finish), secs)));
+                                    if end.is_none() { continue; }
+                                    (date, end)
+                                }
+                                None => (item, None),
+                            };
+                            if let Some(t) = parse_dt(date, tzid, force_date) {
+                                ev.rdates.push((t, end));
+                            }
+                        }
+                    }
                     "RRULE" => ev.rrule = parse_rrule(val),
                     "RECURRENCE-ID" => ev.recurrence_id = parse_dt(val, tzid, force_date),
                     "EXDATE" => {
@@ -660,6 +791,7 @@ fn parse_rrule(raw: &str) -> Option<RRule> {
     let mut byday = Vec::new();
     let mut bymonthday = Vec::new();
     let mut bymonth = Vec::new();
+    let mut bysetpos = Vec::new();
     let mut wkst = 0u8;
 
     for part in raw.trim().split(';') {
@@ -713,6 +845,12 @@ fn parse_rrule(raw: &str) -> Option<RRule> {
                     }
                 }
             }
+            "BYSETPOS" => {
+                bysetpos = v.split(',').filter_map(|s| s.trim().parse::<i16>().ok())
+                    .filter(|p| *p != 0 && (-366..=366).contains(p)).collect();
+                bysetpos.sort_unstable();
+                bysetpos.dedup();
+            }
             "BYMONTH" => {
                 for item in v.split(',') {
                     if let Ok(m) = item.trim().parse::<u8>()
@@ -726,7 +864,7 @@ fn parse_rrule(raw: &str) -> Option<RRule> {
         }
     }
 
-    Some(RRule { freq: freq?, interval, count, until, byday, bymonthday, bymonth, wkst })
+    Some(RRule { freq: freq?, interval, count, until, byday, bymonthday, bymonth, bysetpos, wkst })
 }
 
 // ---- Trải RRULE ----
@@ -748,6 +886,20 @@ fn expand_rrule(
     let mut out = Vec::new();
     let mut steps = 0usize;
 
+    // Đánh số trên cả kỳ, kể cả phần đứng trước DTSTART hoặc sau UNTIL.
+    let add_period = |days: Vec<i64>, out: &mut Vec<_>| {
+        let len = days.len() as i16;
+        for (i, day) in days.into_iter().enumerate() {
+            let pos = i as i16;
+            if !rule.bysetpos.is_empty() && rule.bysetpos.binary_search(&(pos + 1)).is_err()
+                && rule.bysetpos.binary_search(&(pos - len)).is_err() {
+                continue;
+            }
+            if day >= start_dn && day <= stop_day && out.len() < max_out {
+                out.push(date_of(day));
+            }
+        }
+    };
     match rule.freq {
         Freq::Daily => {
             let step = i64::from(rule.interval);
@@ -761,7 +913,7 @@ fn expand_rrule(
                 steps += 1;
                 let (y, m, d) = date_of(cur);
                 if matches_filters(y, m, d, rule) {
-                    out.push((y, m, d));
+                    add_period(vec![cur], &mut out);
                 }
                 cur += step;
             }
@@ -786,21 +938,14 @@ fn expand_rrule(
                 for &wd in &wdays {
                     let off = i64::from((wd + 7 - rule.wkst) % 7);
                     let dn = week + off;
-                    if dn >= start_dn && dn <= stop_day {
-                        days_in_week.insert(dn);
-                    }
-                }
-                for dn in days_in_week {
                     let (y, m, d) = date_of(dn);
                     if (rule.bymonth.is_empty() || rule.bymonth.contains(&m))
                         && (rule.bymonthday.is_empty() || matches_monthday(y, m, d, &rule.bymonthday))
                     {
-                        out.push((y, m, d));
-                        if out.len() >= max_out {
-                            break;
-                        }
+                        days_in_week.insert(dn);
                     }
                 }
+                add_period(days_in_week.into_iter().collect(), &mut out);
                 week += week_step;
             }
         }
@@ -822,19 +967,8 @@ fn expand_rrule(
                     break;
                 }
                 if rule.bymonth.is_empty() || rule.bymonth.contains(&m) {
-                    for d in days_matching_in_month(y, m, start.day, &rule.byday, &rule.bymonthday) {
-                        let dn = day_number(y, m, d);
-                        if dn < start_dn {
-                            continue;
-                        }
-                        if dn > stop_day {
-                            return out;
-                        }
-                        out.push((y, m, d));
-                        if out.len() >= max_out {
-                            break;
-                        }
-                    }
+                    let days = days_matching_in_month(y, m, start.day, &rule.byday, &rule.bymonthday);
+                    add_period(days.into_iter().map(|d| day_number(y,m,d)).collect(), &mut out);
                 }
                 ym += step;
             }
@@ -849,7 +983,7 @@ fn expand_rrule(
                 }
             }
             let months: Vec<u8> = if rule.bymonth.is_empty() {
-                vec![start.month]
+                if rule.byday.is_empty() && rule.bymonthday.is_empty() { vec![start.month] } else { (1..=12).collect() }
             } else {
                 let mut ms = rule.bymonth.clone();
                 ms.sort_unstable();
@@ -861,24 +995,12 @@ fn expand_rrule(
                 if day_number(y, 1, 1) > stop_day {
                     break;
                 }
+                let mut days = Vec::new();
                 for &m in &months {
-                    for d in days_matching_in_month(y, m, start.day, &rule.byday, &rule.bymonthday) {
-                        let dn = day_number(y, m, d);
-                        if dn < start_dn {
-                            continue;
-                        }
-                        if dn > stop_day {
-                            return out;
-                        }
-                        out.push((y, m, d));
-                        if out.len() >= max_out {
-                            break;
-                        }
-                    }
-                    if out.len() >= max_out {
-                        break;
-                    }
+                    let matched = days_matching_in_month(y, m, start.day, &rule.byday, &rule.bymonthday);
+                    days.extend(matched.into_iter().map(|d| day_number(y,m,d)));
                 }
+                add_period(days, &mut out);
                 y = y.saturating_add(step);
             }
         }
@@ -961,6 +1083,35 @@ fn days_matching_in_month(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_by_period_before_cutoff() {
+        let events = parse_and_expand_fixed("BEGIN:VEVENT\nDTSTART:20261208T090000\nRRULE:FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2;COUNT=2\nEND:VEVENT", "", day_number(2026,12,8),420);
+        assert_eq!(events.iter().map(|e| e.start_day).collect::<Vec<_>>(), [day_number(2026,12,8), day_number(2027,1,12)]);
+        let events = parse_and_expand_fixed("BEGIN:VEVENT\nDTSTART:20260224T090000\nRRULE:FREQ=YEARLY;BYMONTH=1,2;BYDAY=TU;BYSETPOS=-1;COUNT=2\nEND:VEVENT", "", day_number(2026,2,24),420);
+        assert_eq!(events[1].start_day, day_number(2027,2,23));
+    }
+
+    #[test]
+    fn extra_dates_without_rule() {
+        let day = day_number(2026,12,21);
+        let events = parse_and_expand_fixed("BEGIN:VEVENT\nDTSTART:20261221T090000\nRDATE:20261222T090000,20261223T090000\nEXDATE:20261222T090000\nRDATE;VALUE=PERIOD:20261224T090000/PT45M\nEND:VEVENT", "", day,420);
+        assert_eq!(events.iter().map(|e| e.start_day).collect::<Vec<_>>(), [day, day+2, day+3]);
+        assert_eq!(events[2].end_hm,(9,45));
+    }
+
+    #[test]
+    fn embedded_zone_and_days_across_dst() {
+        let zone = "BEGIN:VTIMEZONE\nTZID:X-Test\nBEGIN:STANDARD\nDTSTART:20201025T030000\nTZOFFSETFROM:+0300\nTZOFFSETTO:+0200\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\nEND:STANDARD\nBEGIN:DAYLIGHT\nDTSTART:20200329T020000\nTZOFFSETFROM:+0200\nTZOFFSETTO:+0300\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\nEND:DAYLIGHT\nEND:VTIMEZONE";
+        for (duration, end) in [("P1D", (13,0)), ("PT24H",(14,0))] {
+            let text = format!("{zone}\nBEGIN:VEVENT\nDTSTART;TZID=X-Test:20260328T090000\nDURATION:{duration}\nRRULE:FREQ=DAILY;COUNT=2\nRDATE;TZID=X-Test:20261225T090000\nEND:VEVENT");
+            let events = parse_and_expand_fixed(&text,"",day_number(2026,3,28),420);
+            assert_eq!(events[0].start_hm,(14,0));
+            assert_eq!(events[0].end_hm,end);
+            assert_eq!(events[1].start_hm,(13,0));
+            assert_eq!(events[2].start_hm,(14,0));
+        }
+    }
 
     #[test]
     fn repeat_rules_survive_odd_letters_and_end_in_their_own_time_zone() {

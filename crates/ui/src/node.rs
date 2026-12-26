@@ -59,6 +59,7 @@ pub enum Gesture {
     Middle,
     Right,
     Double,
+    DragEnd,
     Enter,
     Leave,
 }
@@ -166,6 +167,8 @@ pub enum Kind<A> {
     /// Ảnh trực tiếp của một cửa sổ, phủ kín nút và cắt phần thừa. Windows vẽ ảnh đè lên mọi thứ trong cùng cửa sổ,
     /// nên không đặt gì lên trên nút này. Độ mờ lấy theo [`Node::opacity`], góc bo theo [`Node::radius`].
     Window(WindowId),
+    /// Mặt vẽ `CompositionSurfaceBrush` từ ngoài (ví dụ bìa album động), hỗ trợ bo góc, làm mờ GPU và mờ dần.
+    Surface(crate::surface::Surface),
     Space,
 }
 
@@ -179,6 +182,12 @@ pub struct Live<A> {
     pub typed: fn(String) -> A,
     /// Mũi tên lên xuống, Enter. Mũi tên trái phải chỉ gửi khi ô trống. Trả `None` thì ô tự xử lý như thường.
     pub nav: fn(Nav) -> Option<A>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wheel<A> {
+    Plain(fn(i32) -> A),
+    Named(String, fn(String, i32) -> A),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -210,7 +219,7 @@ pub struct Node<A> {
     pub press: f32,
     pub on: Vec<(Gesture, A)>,
     /// Lăn chuột, nhận số nấc.
-    pub wheel: Option<fn(i32) -> A>,
+    pub wheel: Option<Wheel<A>>,
     pub drag: Option<Drag<A>>,
     /// Kéo nút đi chỗ khác, thả ở đâu thì nút có cùng nhóm nhận: xem [`Drop`].
     pub carry: Option<u64>,
@@ -430,7 +439,11 @@ impl<A> Node<A> {
         self
     }
     pub fn wheel(mut self, f: fn(i32) -> A) -> Self {
-        self.wheel = Some(f);
+        self.wheel = Some(Wheel::Plain(f));
+        self
+    }
+    pub fn wheel_for(mut self, id: String, f: fn(String, i32) -> A) -> Self {
+        self.wheel = Some(Wheel::Named(id, f));
         self
     }
     pub fn reveal(mut self, key: Key, turn: u32, top: bool) -> Self {
@@ -557,6 +570,10 @@ impl<A> Node<A> {
                 Kind::Input { hint, style: scale_style(style, k), make, live, secret }
             }
             Kind::Window(win) => Kind::Window(win),
+            Kind::Surface(mut s) => {
+                s.blur *= k;
+                Kind::Surface(s)
+            }
             Kind::Space => Kind::Space,
         };
         Self {
@@ -643,6 +660,7 @@ impl<A> Node<A> {
             Kind::Pic(p) => (Kind::Pic(p), color),
             Kind::Shape(sh) => (Kind::Shape(sh), color),
             Kind::Window(win) => (Kind::Window(win), color),
+            Kind::Surface(s) => (Kind::Surface(s), color),
             Kind::Space => (Kind::Space, color),
         };
         Self {
@@ -735,6 +753,9 @@ pub fn icon<A>(name: &'static str, size: f32) -> Node<A> {
 }
 pub fn pic<A>(p: &Pic, w: f32, h: f32) -> Node<A> {
     Node::new(Kind::Pic(p.clone())).size(w, h)
+}
+pub fn surface<A>(s: crate::surface::Surface, w: f32, h: f32) -> Node<A> {
+    Node::new(Kind::Surface(s)).size(w, h)
 }
 pub fn shape<A>(s: Shape, w: Len, h: Len) -> Node<A> {
     Node::new(Kind::Shape(s)).w(w).h(h)

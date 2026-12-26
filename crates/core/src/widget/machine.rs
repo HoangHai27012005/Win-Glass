@@ -79,8 +79,9 @@ pub struct DiskActivity {
     pub busy: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BinInfo {
+    pub snapshot: std::sync::Arc<Vec<Vec<u8>>>,
     pub items: u64,
     pub bytes: u64,
 }
@@ -207,7 +208,7 @@ pub enum Do {
 pub enum Ask {
     PublicIp,
     OpenBin,
-    EmptyBin,
+    EmptyBin(std::sync::Arc<Vec<Vec<u8>>>),
     ShowDesktop,
     TouchKeyboard,
     OpenDownloads,
@@ -266,11 +267,11 @@ pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) 
             }
         }
         Data::Bin(info) => {
-            st.bin = Some(info);
-            st.bin_emptying = false;
-            if info.items == 0 {
+            if st.bin.as_ref() != Some(&info) {
                 st.bin_confirm_until = None;
             }
+            st.bin = Some(info);
+            st.bin_emptying = false;
         }
         Data::Battery(detail) => {
             st.battery = Some(detail);
@@ -302,13 +303,13 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
         }
         Do::EmptyBin => {
             let st = &mut app.widgets.machine;
-            if st.bin_emptying || st.bin.is_none_or(|b| b.items == 0) {
+            if st.bin_emptying || st.bin.as_ref().is_none_or(|b| b.items == 0) {
                 return;
             }
             if st.bin_confirm_until.is_some_and(|until| now < until) {
                 st.bin_confirm_until = None;
                 st.bin_emptying = true;
-                fx.push(Effect::Widget(super::Ask::Machine(Ask::EmptyBin)));
+                fx.push(Effect::Widget(super::Ask::Machine(Ask::EmptyBin(st.bin.as_ref().unwrap().snapshot.clone()))));
             } else {
                 st.bin_confirm_until = Some(now.saturating_add(CONFIRM_MS));
             }
@@ -709,7 +710,7 @@ fn used_ratio(free: u64, total: u64) -> f32 {
 
 fn bin_face(app: &App) -> Face {
     let st = &app.widgets.machine;
-    let Some(info) = st.bin else {
+    let Some(info) = &st.bin else {
         return Face {
             chip: vec![Bit::Text("…".into(), Tone::Muted)],
             card: vec![Block::Note("Đang kiểm tra thùng rác…".into())],
@@ -1130,7 +1131,7 @@ fn fmt_wh(mwh: u32) -> String {
     format!("{} Wh", fmt_decimal1(f64::from(mwh) / 1_000.0))
 }
 
-fn fmt_hm_mins(mins: u32) -> String {
+pub(crate) fn fmt_hm_mins(mins: u32) -> String {
     let h = mins / 60;
     let m = mins % 60;
     match (h, m) {
@@ -1371,14 +1372,14 @@ mod tests {
     fn bin_requires_two_presses_within_3_seconds() {
         let mut app = app_with_bar(&["thung_rac"]);
         app.on(0, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thung_rac")))));
-        app.on(100, Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { items: 23, bytes: 418 * MB_U })))));
+        app.on(100, Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { snapshot: std::sync::Arc::new(vec![vec![1]]), items: 23, bytes: 418 * MB_U })))));
 
         let f = face(&app, "thung_rac").unwrap();
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Number(s) if s == "23")));
 
         // Lần 1: chưa dọn, chỉ bật chờ xác nhận và hẹn wake 3 giây.
         let fx = app.on(1_000, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
-        assert!(!fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin))));
+        assert!(!fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin(Default::default())))));
         assert_eq!(app.widgets.machine.bin_confirm_until, Some(4_000));
         assert!(fx.contains(&Effect::Wake(Some(4_000))));
 
@@ -1396,13 +1397,13 @@ mod tests {
         app.on(6_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thung_rac")))));
         app.on(6_100, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
         let fx = app.on(7_500, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
-        assert!(fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin))));
+        assert!(fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin(std::sync::Arc::new(vec![vec![1]]))))));
         assert_eq!(app.widgets.machine.bin_confirm_until, None);
 
         // Thùng trống: không gửi Ask::EmptyBin.
-        app.on(8_000, Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { items: 0, bytes: 0 })))));
+        app.on(8_000, Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { snapshot: Default::default(), items: 0, bytes: 0 })))));
         let fx = app.on(8_100, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
-        assert!(!fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin))));
+        assert!(!fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin(Default::default())))));
     }
 
     #[test]

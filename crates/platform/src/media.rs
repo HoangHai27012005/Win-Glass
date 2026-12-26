@@ -166,6 +166,7 @@ struct CachedMeta {
     app_id: String,
     title: String,
     artist: String,
+    album: String,
 }
 
 struct Dirty {
@@ -446,11 +447,16 @@ fn flush(
                     .Artist()
                     .map(|s| s.to_string_lossy())
                     .unwrap_or_default();
+                let album = props
+                    .AlbumTitle()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default();
                 thumb = props.Thumbnail().ok();
                 *meta = Some(CachedMeta {
                     app_id,
                     title,
                     artist,
+                    album,
                 });
             }
             Err(_) => {
@@ -479,6 +485,7 @@ fn flush(
         app_id: m.app_id.clone(),
         title: m.title.clone(),
         artist: m.artist.clone(),
+        album: m.album.clone(),
         playing,
         raw_pos_ms,
         last_updated_ft,
@@ -614,6 +621,7 @@ struct RawMedia {
     app_id: String,
     title: String,
     artist: String,
+    album: String,
     playing: bool,
     raw_pos_ms: Ms,
     last_updated_ft: i64,
@@ -687,6 +695,7 @@ impl MediaState {
         let next = Media {
             title: r.title,
             artist: r.artist,
+            album: r.album,
             cover: self.cover.clone(),
             playing: r.playing,
             position,
@@ -700,6 +709,7 @@ impl MediaState {
         if let Some(prev) = &self.emitted {
             let same_meta = prev.title == next.title
                 && prev.artist == next.artist
+                && prev.album == next.album
                 && prev.cover == next.cover
                 && prev.playing == next.playing
                 && prev.length == next.length
@@ -781,6 +791,7 @@ mod tests {
             app_id: "ytm-rs".into(),
             title: title.into(),
             artist: "Nghệ sĩ".into(),
+            album: String::new(),
             playing: true,
             raw_pos_ms: pos_ms,
             last_updated_ft,

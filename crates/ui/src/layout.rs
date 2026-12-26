@@ -145,7 +145,7 @@ fn measure<A>(
             let d = radius * 2.0 + width;
             (d, d)
         }
-        Kind::Shape(_) | Kind::Space | Kind::Window(_) => (0.0, 0.0),
+        Kind::Shape(_) | Kind::Space | Kind::Window(_) | Kind::Surface(_) => (0.0, 0.0),
     };
 
     let out_w = known_w.unwrap_or_else(|| (cw + pad_x).min(cap_w).max(0.0));

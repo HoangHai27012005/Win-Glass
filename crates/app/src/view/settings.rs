@@ -2,17 +2,17 @@
 
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WARN, WHITE, mix_color};
 use pilune_core::config::{
-    Edge, FontWeight, FullscreenBar, Magnify, MotionFeel, MotionSpeed, OpenBy, Shape as BarShape, SnapTool, UiSize,
-    Value, WeekStart,
+    CoverQuality, Edge, FontWeight, FullscreenBar, Magnify, MotionFeel, MotionSpeed, OpenBy,
+    Shape as BarShape, SnapTool, UiSize, Value, WeekStart,
 };
-use pilune_core::data::{GlassBlock, Tool};
+use pilune_core::data::{GlassBlock, Rect, Tool};
 use pilune_core::look::{self, CATALOG_FILTERS, CATALOG_PREFIX, CUSTOM_PREFIX, Corners, Material, PRESETS, WALLPAPER_ID};
 use pilune_core::msg::{Action, Sys};
 use pilune_core::settings::{self, Do, LEFT_END, RIGHT_END, Settings, Side, Slot, Tab, ThemeColorSlot};
 use pilune_core::widget::time::city_now;
 use pilune_core::widget::{ALL, Group, Plugin, PluginField, PluginState, WidgetId, find, zones};
 use pilune_ui::node::{
-    Align, Fill, Key, Kind, Len, Live, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text,
+    Align, Fill, Gesture, Key, Kind, Len, Live, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text,
 };
 
 use super::cards::{blank, switch, title};
@@ -30,6 +30,26 @@ const W: f32 = SIZE.0 - SIDE_W - PAD * 2.0;
 pub fn window_size(cx: &Cx) -> (f32, f32) {
     let max_h = (cx.screen_h() - 56.0).max(400.0);
     (SIZE.0, SIZE.1.min(max_h))
+}
+
+/// Tỉ lệ riêng cho cửa sổ Cài đặt để toàn bộ khung (kể cả nút Đóng) nằm gọn trong vùng khả dụng.
+pub fn window_scale(room: Rect, base_scale: f32, size: (f32, f32)) -> f32 {
+    let base = if base_scale.is_finite() && base_scale > 0.0 { base_scale } else { 1.0 };
+    let max_w = (room.w as f32 - 16.0).max(1.0);
+    let max_h = (room.h as f32 - 16.0).max(1.0);
+    let fit_w = if size.0 > 0.0 { max_w / size.0 } else { base };
+    let fit_h = if size.1 > 0.0 { max_h / size.1 } else { base };
+    base.min(fit_w).min(fit_h).max(0.25)
+}
+
+/// Vị trí (pixel thật) và tỉ lệ riêng của cửa sổ Cài đặt đặt giữa vùng khả dụng.
+pub fn window_placement(room: Rect, base_scale: f32, size: (f32, f32)) -> (i32, i32, f32) {
+    let scale = window_scale(room, base_scale, size);
+    let w_px = (size.0 * scale).ceil() as i32;
+    let h_px = (size.1 * scale).ceil() as i32;
+    let x = room.x + (room.w - w_px).max(0) / 2;
+    let y = room.y + (room.h - h_px).max(0) / 2;
+    (x, y, scale)
 }
 const HOVER: Color = WHITE.alpha(0.07);
 const CHIP: Color = WHITE.alpha(0.12);
@@ -79,6 +99,20 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
             Tab::Bar if !searching => {
                 let (store, h) = store_head(s);
                 (Some(col([model(cx, s), store])), MODEL_H + h)
+            }
+            Tab::Apps if !searching => {
+                let demo = Cx { apps_cap: Some(8), preview_width: Some(W), pointer: None, ..*cx };
+                let apps = super::cluster(&demo, super::Cluster::Apps).inert();
+                (Some(row([apps]).center().size(win_w - SIDE_W, 66.)), 66.)
+            }
+            Tab::Clock if !searching => {
+                let date = ellipsis(cx.app.bar_date(), 13., 500).color(MUTED).max_w(160.);
+                let time = text(cx.app.bar_time(), 14., 600).color(WHITE);
+                let clock = if cx.app.config.dong_ho.hai_dong { col([time, date]).center() }
+                    else { row([date, time]).gap(8.).center() };
+                let sample = row([icon("f-wifi-1", 14.), clock]).gap(10.).center()
+                    .size(W, 52.).radius(16.).bg(cx.theme().surface.notch);
+                (Some(row([sample]).pad(PAD, 0., PAD, 10.)), 62.)
             }
             _ => (None, 0.0),
         };
@@ -736,14 +770,15 @@ fn model(cx: &Cx, s: &Settings) -> N {
         let on = s.picked == Some(id);
         let carried = cx.app.sorting.as_ref().is_some_and(|x| x.id == id);
         let hidden = missing.iter().any(|m| m.0 == id);
-        let mut kids = vec![cluster_icon(cx, id, 20.0)];
+        let icon_size = if id == "ung_dung" { cx.app.bar_icon().min(28.) } else { 20. };
+        let mut kids = vec![cluster_icon(cx, id, icon_size)];
         if cell >= 52.0 {
             kids.push(ellipsis(&name, 11.0, 500).color(if on { WHITE } else { MUTED }).max_w(cell - 6.0));
         }
         let n = col(kids)
             .gap(5.0)
             .center()
-            .size(cell - 4.0, if cell >= 52.0 { 54.0 } else { 36.0 })
+            .size(cell - 4.0, if cell >= 52.0 { 54.0 + (cx.app.bar_height() - 34.) * 0.5 } else { 36.0 })
             .radius(12.0)
             .hover(HOVER)
             .opacity(if carried { 0.3 } else if hidden { 0.45 } else { 1.0 })
@@ -756,7 +791,9 @@ fn model(cx: &Cx, s: &Settings) -> N {
         chip(id).sort(settings::code(id), Some(|id, step| act(Do::Sort { id, step, bar: false })))
     };
 
-    let pill = row([text("Pill", 12.0, 600).color(MUTED)]).size(PILL - 8.0, 30.0).center().radius(15.0).bg(BLACK.alpha(0.55));
+    let label = s.wheel_preview.filter(|_| cx.app.config.thanh.lan_chuot)
+        .map_or_else(|| "Pill".to_string(), |v| format!("{v}%"));
+    let pill = row([text(label, 12.0, 600).color(MUTED)]).size(PILL - 8.0, 30.0).center().radius(15.0).bg(BLACK.alpha(0.55));
     let status_in_corner = cx.app.side_of(settings::STATUS_ID).is_none();
     let time = format!("{:02}:{:02}", cx.app.clock.hour, cx.app.clock.minute);
     let corner_slot = if status_in_corner {
@@ -793,6 +830,9 @@ fn model(cx: &Cx, s: &Settings) -> N {
     kids.push(blank(Len::Fill(1.0), 1.0));
     kids.push(corner_slot);
     let strip = row(kids).gap(0.0).align(Align::Center).size(W, 74.0).pad(10.0, 0.0, 6.0, 0.0).radius(18.0).bg(TILE);
+    let strip = if cx.app.config.thanh.lan_chuot {
+        strip.wheel(|n| act(Do::PreviewWheel(n)))
+    } else { strip };
     col([strip, about_picked(cx, s, &missing)]).pad(PAD, 2.0, PAD, 0.0).w(Len::Px(SIZE.0 - SIDE_W)).h(Len::Px(MODEL_H))
 }
 
@@ -1035,6 +1075,11 @@ fn roomier(cx: &Cx) -> Side {
 fn glass_help(why: GlassBlock) -> N {
     let open = |page| button("Mở cài đặt Windows", Action::Sys(page));
     let (name, sub, right) = match why {
+        GlassBlock::Unsupported => (
+            "Windows này không hỗ trợ kính mờ.",
+            "Pilune đang dùng Theo hình nền.",
+            row([]),
+        ),
         GlassBlock::Transparency => (
             "Windows đang tắt hiệu ứng trong suốt",
             "Bật Transparency effects, kính mờ sẽ chạy ngay",
@@ -1175,17 +1220,102 @@ fn theme_card(
     card.hover(HOVER).button(format!("Chủ đề {name}"), act(Do::PickTheme(id)))
 }
 
-/// Thanh kéo gọn 0–100 cho ba thông số của Kính mờ.
-fn glass_slider(name: &str, value: u8, slot: u64, accent: Color) -> N {
+fn blank_icon(action: pilune_core::config::BlankAction) -> &'static str {
+    use pilune_core::config::BlankAction::*;
+    match action {
+        Khong => "f-subtract",
+        Desktop => "f-desktop",
+        TacVu => "f-desktop-pulse",
+        TatTieng => "f-speaker-mute",
+        Chup => "f-screenshot",
+        Start => "f-grid",
+        AnThanh => "f-eye-off",
+    }
+}
+
+fn push_blank_choice(
+    cx: &Cx,
+    s: &Settings,
+    name: &str,
+    middle: bool,
+    value: pilune_core::config::BlankAction,
+    rows: &mut Vec<N>,
+) {
+    use pilune_core::config::BlankAction;
+    let open = s.blank_menu == Some(middle);
+    let accent = cx.theme().accent;
+    let trigger = row([
+        icon(blank_icon(value), 14.0).color(if value == BlankAction::Khong { MUTED } else { WHITE }),
+        text(value.name(), 13.0, 600),
+        icon(if open { "f-chevron-up" } else { "f-chevron-down" }, 13.0).color(MUTED),
+    ])
+    .gap(8.0)
+    .h(Len::Px(32.0))
+    .pad(12.0, 0.0, 10.0, 0.0)
+    .center()
+    .bg(CHIP)
+    .hover(CHIP_HOVER)
+    .radius(10.0)
+    .button(format!("{name}: {}", value.name()), act(Do::ToggleBlankMenu(middle)));
+
+    rows.push(line(vec![words(name, ""), trigger]).h(Len::Px(46.0)));
+
+    if open {
+        let items: Vec<N> = BlankAction::ALL
+            .into_iter()
+            .map(|a| {
+                let on = value == a;
+                let mut kids = vec![
+                    row([icon(blank_icon(a), 15.0).color(if on { accent } else { MUTED })])
+                        .size(20.0, 20.0)
+                        .center(),
+                    ellipsis(a.name(), 13.5, 600).color(if on { WHITE } else { WHITE.alpha(0.9) }).grow(),
+                ];
+                if on {
+                    kids.push(icon("f-checkmark", 15.0).color(accent));
+                }
+                row(kids)
+                    .gap(10.0)
+                    .h(Len::Px(38.0))
+                    .pad(12.0, 0.0, 12.0, 0.0)
+                    .radius(10.0)
+                    .bg(if on { WHITE.alpha(0.10) } else { WHITE.alpha(0.0) })
+                    .hover(HOVER)
+                    .button(format!("{name}: {}", a.name()), act(Do::SetBlank(middle, a)))
+            })
+            .collect();
+        rows.push(col(items).gap(2.0).pad(12.0, 4.0, 12.0, 8.0).w(Len::Px(W)));
+    }
+}
+
+fn size_slider(cx: &Cx, height: bool, name: &str, min: u8, max: u8) -> N {
+    let value = cx.app.bar_size(height);
+    let fraction = f32::from(value - min) / f32::from(max - min);
+    let bar = track(fraction, cx.theme().accent)
+        .drag(u64::from(height), 10., |slot, f| {
+            let (min, range) = if slot == 1 { (30, 20.) } else { (16, 16.) };
+            act(Do::BarSize(slot == 1, min + (f * range).round() as u8))
+        })
+        .on(Gesture::DragEnd, act(Do::FinishSize))
+        .key(Key::at("bar-size", height), Motion::Slide);
+    let num = row([text(format!("{value} px"), 12.5, 600).color(MUTED)]).w(Len::Px(46.)).justify(Align::End);
+    setting(name, "", row([bar, num]).gap(6.).align(Align::Center))
+}
+
+fn track(fraction: f32, accent: Color) -> N {
     const TRACK_W: f32 = 188.0;
-    let clamped = value.min(100);
-    let at = 10.0 + (TRACK_W - 20.0) * f32::from(clamped) / 100.0;
-    let bar = stack([
+    let at = 10.0 + (TRACK_W - 20.0) * fraction;
+    stack([
         row([blank(Len::Px(TRACK_W), 6.0).bg(WHITE.alpha(0.18)).radius(3.0)]).pad(0.0, 11.0, 0.0, 0.0),
         row([blank(Len::Px(at), 6.0).bg(accent).radius(3.0)]).pad(0.0, 11.0, 0.0, 0.0),
         row([blank(Len::Px(16.0), 16.0).bg(WHITE).radius(8.0)]).pad(at - 8.0, 6.0, 0.0, 0.0),
     ])
     .size(TRACK_W, 28.0)
+}
+
+fn glass_slider(name: &str, value: u8, slot: u64, accent: Color) -> N {
+    let clamped = value.min(100);
+    let bar = track(f32::from(clamped) / 100., accent)
     .drag(slot, 10.0, |slot, f| {
         let v = (f * 100.0).round().clamp(0.0, 100.0) as u8;
         match slot {
@@ -1743,6 +1873,15 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
         .hover(WHITE.alpha(0.06))
         .radius(12.0)
         .button("Xem thử chuyển động", act(Do::PreviewMotion));
+    use pilune_core::config::AutoHide;
+    let bar = &c.thanh;
+    let hide_mode = |label, value, key| (label, bar.tu_an == value, choose("thanh", "tu_an", key));
+    let slide_speed = |label, v| (label, bar.truot == v, put("thanh", "truot", Value::Int(i64::from(v))));
+    let show_delay = |label, v| (label, bar.tre_hien == v, put("thanh", "tre_hien", Value::Int(v as i64)));
+    let status_icons = settings::STATUS_ICONS
+        .into_iter()
+        .map(|(id, name)| setting(name, "", onoff(cx, name, bar.shows(id), act(Do::StatusIcon(id)))))
+        .collect();
     vec![
         theme_presets_group(cx),
         material_group(cx, s),
@@ -1763,14 +1902,6 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
                     if cx.apart() { "Đứng riêng, lời bài hát có chỗ rộng hơn" } else { "Nằm giữa thanh" },
                     segments(cx, "Vị trí pill", &[pill_edge("Ở trên", false), pill_edge("Ở dưới", true)]),
                 ),
-                toggle(
-                    cx,
-                    "Tự ẩn thanh",
-                    "Trượt khỏi màn hình khi không dùng, chạm mép để hiện lại",
-                    c.thanh.tu_an,
-                    "thanh",
-                    "tu_an",
-                ),
                 toggle(cx, "Hiện trên màn hình phụ", "", c.thanh.man_phu, "thanh", "man_phu"),
                 setting(
                     "Khi app toàn màn hình",
@@ -1783,7 +1914,70 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
                 ),
             ],
         ),
+        group(
+            "Kích thước và tự ẩn",
+            vec![
+                size_slider(cx, true, "Chiều cao thanh", 30, 50),
+                size_slider(cx, false, "Cỡ icon ứng dụng", 16, 32),
+                setting(
+                    "Tự ẩn thanh",
+                    "Xét riêng từng màn hình",
+                    segments(
+                        cx,
+                        "Tự ẩn",
+                        &[
+                            hide_mode("Không", AutoHide::Khong, "khong"),
+                            hide_mode("Luôn", AutoHide::Luon, "luon"),
+                            hide_mode("Phóng to", AutoHide::PhongTo, "phong_to"),
+                            hide_mode("Chạm thanh", AutoHide::Cham, "cham"),
+                        ],
+                    ),
+                ),
+                setting(
+                    "Tốc độ trượt",
+                    "",
+                    segments(
+                        cx,
+                        "Trượt",
+                        &[
+                            slide_speed("Tức thì", 0),
+                            slide_speed("Nhanh", 60),
+                            slide_speed("Vừa", 100),
+                            slide_speed("Chậm", 150),
+                        ],
+                    ),
+                ),
+                setting(
+                    "Chờ trước khi hiện",
+                    "",
+                    segments(
+                        cx,
+                        "Chờ",
+                        &[
+                            show_delay("0 ms", 0),
+                            show_delay("100 ms", 100),
+                            show_delay("200 ms", 200),
+                            show_delay("500 ms", 500),
+                        ],
+                    ),
+                ),
+            ],
+        ),
+        {
+            let mut mouse_rows = vec![toggle(
+                cx,
+                "Lăn chuột chỉnh âm lượng",
+                "Trên app đang phát, chỉ chỉnh app đó. Ctrl chỉnh độ sáng, Shift đổi 1%.",
+                bar.lan_chuot,
+                "thanh",
+                "lan_chuot",
+            )];
+            push_blank_choice(cx, s, "Bấm đôi vào chỗ trống", false, bar.bam_doi, &mut mouse_rows);
+            push_blank_choice(cx, s, "Bấm giữa vào chỗ trống", true, bar.bam_giua, &mut mouse_rows);
+            group("Chuột trên thanh", mouse_rows)
+        },
         if hiding.is_empty() { row([]) } else { group(if cx.apart() { "Pill đứng riêng" } else { "Pill" }, hiding) },
+        group("Biểu tượng trạng thái", status_icons),
         group(
             "Chuyển động",
             vec![
@@ -2199,6 +2393,9 @@ fn pill(cx: &Cx, s: &Settings) -> Vec<N> {
         step("+", "Tăng thời gian hiện tin", secs < 15, (secs + 1).min(15)),
     ])
     .gap(4.0);
+    let quality = |label: &'static str, q: CoverQuality| {
+        (label, c.nhac.do_net == q, put("nhac", "do_net", Value::Text(q.key().into())))
+    };
     vec![
         group(
             "",
@@ -2209,7 +2406,6 @@ fn pill(cx: &Cx, s: &Settings) -> Vec<N> {
                     segments(cx, "Mở bảng", &[open("Trỏ chuột", OpenBy::ReChuot, "re_chuot"), open("Bấm", OpenBy::Bam, "bam")]),
                 ),
                 setting("Thời gian hiện tin trên pill", "Từ 3 tới 15 giây", duration),
-                toggle(cx, "Lời bài hát", "Chạy theo nhạc trên pill, tìm ở lrclib.net", c.nhac.loi, "nhac", "loi"),
                 toggle(
                     cx,
                     "Kho tạm",
@@ -2217,6 +2413,41 @@ fn pill(cx: &Cx, s: &Settings) -> Vec<N> {
                     c.kho_tam.bat,
                     "kho_tam",
                     "bat",
+                ),
+            ],
+        ),
+        group(
+            "Nhạc",
+            vec![
+                toggle(cx, "Lời bài hát", "Chạy theo nhạc trên pill, tìm ở lrclib.net", c.nhac.loi, "nhac", "loi"),
+                toggle(
+                    cx,
+                    "Bìa album động",
+                    "Hiện bìa chuyển động từ Apple Music trong ô Nhạc",
+                    c.nhac.bia_dong,
+                    "nhac",
+                    "bia_dong",
+                ),
+                toggle(
+                    cx,
+                    "Làm nền ô Nhạc",
+                    "Làm mờ bìa động thành nền ô Nhạc",
+                    c.nhac.nen_nhac,
+                    "nhac",
+                    "nen_nhac",
+                ),
+                setting(
+                    "Độ nét",
+                    "Cỡ bìa động tải từ Apple",
+                    segments(
+                        cx,
+                        "Độ nét",
+                        &[
+                            quality("Tiết kiệm 360", CoverQuality::TietKiem),
+                            quality("Vừa 486", CoverQuality::Vua),
+                            quality("Nét 768", CoverQuality::Net),
+                        ],
+                    ),
                 ),
             ],
         ),
@@ -2439,6 +2670,12 @@ fn apps(cx: &Cx, s: &Settings) -> Vec<N> {
                     &[zoom("Lớn", Magnify::Lon, "lon"), zoom("Vừa", Magnify::Vua, "vua"), zoom("Tắt", Magnify::Tat, "tat")],
                 ),
             ),
+            toggle(cx, "Tên cạnh icon app đang mở", "Tự ẩn tên khi thiếu chỗ", c.dock.hien_ten, "dock", "hien_ten"),
+            toggle(cx, "Không gộp cửa sổ", "Mỗi cửa sổ một icon", c.dock.tach_cua_so, "dock", "tach_cua_so"),
+            setting("Bấm giữa trên icon", "Đóng cửa sổ dùng gần nhất nếu có nhiều", segments(cx, "Bấm giữa", &[
+                ("Mở thêm", !c.dock.giua_dong, put("dock", "giua_dong", Value::Bool(false))),
+                ("Đóng", c.dock.giua_dong, put("dock", "giua_dong", Value::Bool(true))),
+            ])),
             toggle(cx, "Xem trước cửa sổ", "Dừng chuột trên app đang mở", c.dock.xem_truoc, "dock", "xem_truoc"),
         ],
     )];
@@ -2563,7 +2800,16 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
         group(
             "Phím tắt",
             vec![
+                note("Với game chạy quyền quản trị, Windows có thể xử lý phím tắt thay Pilune.").pad(16.0, 8.0, 16.0, 6.0),
                 key_row(cx, &["Win"], "Start", "Tắt thì mở Start của Windows", c.phim_win, "start", "phim_win"),
+                toggle(
+                    cx,
+                    "Tắt phím Win khi chơi game",
+                    "Chỉ chặn Win bấm riêng khi ứng dụng toàn màn hình",
+                    k.tat_win_khi_choi_game,
+                    "phim",
+                    "tat_win_khi_choi_game",
+                ),
                 key_row(cx, &["Win", "S"], "Tìm kiếm", "Mở Start để gõ ngay, Win+Q cũng vậy", k.win_s, "phim", "win_s"),
                 key_row(
                     cx,
@@ -2595,6 +2841,15 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
                 ])
                 .h(Len::Px(54.0)),
                 toggle(cx, "Phím âm lượng hiện trên pill", "Tắt thì Windows hiện ô âm lượng như cũ", k.am_luong, "phim", "am_luong"),
+                setting("Cửa sổ trong Alt+Tab", "", segments(cx, "Màn hình", &[
+                    ("Mọi màn hình", !c.alt_man_chuot, put("start", "alt_man_chuot", Value::Bool(false))),
+                    ("Màn hình có chuột", c.alt_man_chuot, put("start", "alt_man_chuot", Value::Bool(true))),
+                ])),
+                setting("Chờ trước khi hiện Alt+Tab", "Bấm nhanh vẫn đổi cửa sổ", segments(cx, "Trễ Alt+Tab", &[
+                    ("0 ms", c.alt_tre == 0, put("start", "alt_tre", Value::Int(0))),
+                    ("100 ms", c.alt_tre == 100, put("start", "alt_tre", Value::Int(100))),
+                    ("200 ms", c.alt_tre == 200, put("start", "alt_tre", Value::Int(200))),
+                ])),
             ],
         ),
         group(
@@ -2777,6 +3032,23 @@ fn ai(cx: &Cx, s: &Settings) -> Vec<N> {
 
 // ---- Lịch và thời tiết ----
 
+fn clock_options(cx: &Cx, s: &Settings) -> N {
+    use pilune_core::config::DateStyle;
+    let c = &cx.app.config.dong_ho;
+    let style = |name, value, key| (name, c.ngay == value, choose("dong_ho", "ngay", key));
+    group("Đồng hồ trên thanh", vec![
+        toggle(cx, "Dùng 12 giờ", "Hiện SA hoặc CH", c.muoi_hai, "dong_ho", "muoi_hai"),
+        toggle(cx, "Hiện giây", "", c.giay, "dong_ho", "giay"),
+        toggle(cx, "Hiện thứ", "", c.thu, "dong_ho", "thu"),
+        setting("Cách viết ngày", "", segments(cx, "Ngày", &[
+            style("26/12", DateStyle::So, "so"), style("26 thg 12", DateStyle::Chu, "chu"),
+            style("26/12/2026", DateStyle::Nam, "nam"),
+        ])),
+        toggle(cx, "Hai dòng", "Giờ ở trên, ngày ở dưới", c.hai_dong, "dong_ho", "hai_dong"),
+        editable(cx, s, "Mẫu ngày riêng", &c.mau, "%a %d/%m/%Y", Slot::Text("dong_ho".into(), "mau".into())),
+    ])
+}
+
 fn clock(cx: &Cx, s: &Settings) -> Vec<N> {
     let c = &cx.app.config;
     let calendars: Vec<_> = c
@@ -2809,6 +3081,7 @@ fn clock(cx: &Cx, s: &Settings) -> Vec<N> {
         );
     }
     vec![
+        clock_options(cx, s),
         group("Lịch", rows),
         note("Google Lịch: Cài đặt, chọn lịch, chép Địa chỉ bí mật ở định dạng iCal. Outlook: Cài đặt, Lịch dùng chung, Phát hành lịch, chép liên kết ICS."),
         blank(Len::Px(1.0), 20.0),
@@ -3001,6 +3274,11 @@ fn privacy(cx: &Cx) -> Vec<N> {
         "Do chính Claude Code, Codex, Antigravity hoặc T3 Code hỏi hãng của nó",
     );
     add(c.nhac.loi, "Lời bài hát", "lrclib.net: tên bài, ca sĩ và độ dài");
+    add(
+        c.nhac.bia_dong,
+        "Bìa album động",
+        "itunes.apple.com, music.apple.com: gửi tên ca sĩ, album và bài hát khi có album mới",
+    );
     add(!c.theo_doi.server.is_empty(), "Theo dõi server", "Các địa chỉ bạn thêm, mỗi phút một lần");
     add(!c.lich.nguon.is_empty(), "Lịch", "Địa chỉ của từng lịch, 15 phút một lần");
     let mut mail_hosts: Vec<String> = c
@@ -3032,6 +3310,14 @@ fn privacy(cx: &Cx) -> Vec<N> {
         note("Pilune không có thống kê sử dụng và không gửi gì về cho người làm ra nó. Dưới đây là mọi nơi đang được hỏi, theo đúng những gì bạn đang bật."),
         blank(Len::Px(1.0), 14.0),
         group("Đang gửi ra mạng", rows.iter().map(|(a, b)| line(vec![words(a, b)]).h(Len::Px(52.0))).collect()),
+        group(
+            "Dữ liệu lưu trên máy",
+            vec![setting(
+                "Bộ nhớ đệm bìa động",
+                "Lưu tối đa 200 MB tại máy này, nhớ album không có bìa động trong 30 ngày",
+                button("Xoá bộ nhớ đệm", act(Do::ClearArtworkCache)),
+            )],
+        ),
         group(
             "Lịch sử tác vụ",
             vec![

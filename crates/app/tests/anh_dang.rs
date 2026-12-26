@@ -287,12 +287,13 @@ fn render_size_weight_and_look_tab_snapshots() {
         let mut page = None;
         walk(&f.content, &layout(&ink, &f.content, f.rect.w, f.rect.h), &mut |n, _| {
             if n.key.is_some_and(|k| k == Key::at("settings-page", "Look")) {
-                page = Some(n.clone().h(Len::Px(2600.0)));
+                page = Some(n.clone().h(Len::Fit));
             }
         });
         let page = page.expect("trang Giao diện");
-        let page = frames::loupe(RectF { x: 0.0, y: 0.0, w: 660.0, h: 2600.0 }, page);
-        compose_frames(&ink, &[page], 660.0, 2600.0, 1.0, BLACK)
+        let h = layout(&ink, &page, 660.0, f32::INFINITY).rect.h.ceil();
+        let page = frames::loupe(RectF { x: 0.0, y: 0.0, w: 660.0, h }, page.h(Len::Px(h)));
+        compose_frames(&ink, &[page], 660.0, h, 1.0, BLACK)
     };
     let bmp_rest = whole(&f_rest);
     save_if_ra("trang-giao-dien", &bmp_rest);
@@ -311,6 +312,9 @@ fn render_size_weight_and_look_tab_snapshots() {
         (opens, whole(&f))
     };
     assert_eq!(help(true, None).0, None);
+    let (opens, page) = help(true, Some(GlassBlock::Unsupported));
+    assert_eq!(opens, None);
+    save_if_ra("kinh-khong-ho-tro", &page);
     assert_eq!(help(false, Some(GlassBlock::Transparency)).0, None);
     assert_eq!(help(true, Some(GlassBlock::Saver)).0, Some(Action::Sys(Sys::SettingsPower)));
     let (opens, page) = help(true, Some(GlassBlock::Transparency));
@@ -909,7 +913,7 @@ fn settings_find_searches_accentless_telex_jumps_and_renders_snapshot() {
     let s_plain = Settings { tab: Tab::Start, ..Settings::default() };
     let s_hi = Settings {
         tab: Tab::Start,
-        highlight: Some("Phím âm lượng hiện trên pill".into()),
+        highlight: Some("Tắt phím Win khi chơi game".into()),
         highlight_until: Some(1_200),
         ..Settings::default()
     };
@@ -1041,6 +1045,7 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
     let media = Media {
         title: "Đêm Mưa Thành Phố".into(),
         artist: "Minh Quân".into(),
+        album: String::new(),
         cover: Some(sample_pic(&ink, "k-image")),
         playing: true,
         position: 10_500,
@@ -1162,8 +1167,10 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
         found
     };
     app.config.pill.mep = PillEdge::TheoThanh;
-    assert!(says(&app, "Tự ẩn thanh") && !says(&app, "Luôn hiện khi đang phát nhạc"));
-    app.config.thanh.tu_an = true;
+    assert!(view::settings::search_index_hits(&Cx::new(&app, 0, &ink), "Tự ẩn thanh")
+        .contains(&(Tab::Look, "Tự ẩn thanh".into())));
+    assert!(!says(&app, "Luôn hiện khi đang phát nhạc"));
+    app.config.thanh.tu_an = pilune_core::config::AutoHide::Luon;
     assert!(says(&app, "Luôn hiện khi đang phát nhạc"));
     let cx = Cx::new(&app, 0, &ink);
     let look = frames::settings(&cx, &Settings { tab: Tab::Look, ..Settings::default() });

@@ -307,13 +307,13 @@ fn resolve_dir(configured: &str) -> PathBuf {
 }
 
 fn scan_saved_states(shared: &Arc<Shared>) {
-    let dir = {
+    let (dir, reg_path) = {
         let mut g = shared.inner.lock().unwrap();
         if g.scanned_dir.as_ref() == Some(&g.dir) {
             return;
         }
         g.scanned_dir = Some(g.dir.clone());
-        g.dir.clone()
+        (g.dir.clone(), g.engine_cfg.registry_file())
     };
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
@@ -326,16 +326,23 @@ fn scan_saved_states(shared: &Arc<Shared>) {
         if !name_str.ends_with(STATE_EXT) {
             continue;
         }
-        let Some(part_path) = state::part_path_from_state(&path) else {
-            continue;
-        };
-        if !part_path.is_file() {
-            continue;
+        let Some(part_path) = state::part_path_from_state(&path) else { continue };
+        if let Some(reg) = state::lookup_download(&reg_path, &path)
+            && part_path.to_string_lossy().eq_ignore_ascii_case(&reg.part_path)
+            && state::check_file_id_no_follow(&part_path, reg.part_id)
+            && let Ok(saved) = reg.progress(&path)
+        {
+            found.push((path, Some(part_path), saved));
+        } else if fs::symlink_metadata(&part_path).is_ok_and(|m| m.is_file())
+            && let Ok(mut saved) = state::load(&path)
+            && http::parse_url(&saved.url).is_ok()
+        {
+            // Cặp cũ chỉ cho phép tải mới sau khi bấm, không nhận quyền ghi hay xoá.
+            saved.file_name = format!("Tải lại từ đầu · {}", saved.file_name);
+            saved.segments.clear();
+            saved.resumable = false;
+            found.push((path, None, saved));
         }
-        let Ok(saved) = state::load(&path) else {
-            continue;
-        };
-        found.push((path, part_path, saved));
     }
     if found.is_empty() {
         return;
@@ -363,7 +370,7 @@ fn scan_saved_states(shared: &Arc<Shared>) {
                 speed: 0,
                 connections: 0,
                 resumable: saved.resumable,
-                part_path: Some(part_path),
+                part_path,
                 state_path: Some(state_path),
             },
             job: None,
@@ -578,7 +585,7 @@ fn resume_download(shared: &Arc<Shared>, id: &str) {
         }
         (
             entry.job.take(),
-            entry.snapshot.state_path.clone(),
+            entry.snapshot.part_path.as_ref().and(entry.snapshot.state_path.clone()),
             entry.snapshot.url.clone(),
             entry.dir.clone(),
             cfg,
@@ -589,8 +596,17 @@ fn resume_download(shared: &Arc<Shared>, id: &str) {
 
     let cb = make_job_callback(shared, id);
     let started = match state_path {
-        Some(st) if st.exists() => Job::resume(st, cfg.clone(), cb.clone())
-            .unwrap_or_else(|_| Job::start(url, dir, cfg, cb)),
+        Some(st) if st.exists() => match Job::resume(st, cfg.clone(), cb.clone()) {
+            Ok(j) => j,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                emit_notice(
+                    shared,
+                    "File tải dở đã bị thay thế hoặc không thuộc lượt tải này, không tiếp tục để tránh ghi đè.",
+                );
+                return;
+            }
+            Err(_) => Job::start(url, dir, cfg, cb),
+        },
         _ => Job::start(url, dir, cfg, cb),
     };
     let snap = started.snapshot();
@@ -621,24 +637,33 @@ fn cancel_download(shared: &Arc<Shared>, id: &str) {
         return;
     }
 
-    let removed = {
+    let (removed, reg_path) = {
         let mut g = shared.inner.lock().unwrap();
         let Some(pos) = g.local.iter().position(|e| e.id == id) else {
             return;
         };
         let entry = g.local.remove(pos);
+        let reg = g.engine_cfg.registry_file();
         g.publish(&shared.emit);
-        entry
+        (entry, reg)
     };
     if let Some(job) = removed.job {
+        // Luồng `Job` tự xoá đúng handle nó sở hữu trong `finish_cancel`; không chạy lượt xoá lần hai theo snapshot cũ.
         job.cancel();
         let _ = job.wait();
+        return;
     }
-    if let Some(part) = removed.snapshot.part_path {
-        let _ = fs::remove_file(part);
-    }
-    if let Some(st) = removed.snapshot.state_path {
-        let _ = fs::remove_file(st);
+    if removed.snapshot.part_path.is_some()
+        && let Some(st) = removed.snapshot.state_path
+        && let Some(reg) = state::lookup_download(&reg_path, &st)
+    {
+        if let Some(part) = removed.snapshot.part_path
+            && part.to_string_lossy().eq_ignore_ascii_case(&reg.part_path)
+        {
+            let _ = state::delete_verified_path(&part, reg.part_id);
+        }
+        let _ = state::delete_verified_path(&st, reg.state_id);
+        state::unregister_download(&reg_path, &st);
     }
 }
 
@@ -912,5 +937,83 @@ mod tests {
         drop(mgr);
         stop.store(true, Ordering::Relaxed);
         let _ = srv.join();
+    }
+
+    #[test]
+    fn legacy_restart_and_cancel_never_delete_unverified_files() {
+        let dir = TempDir::new();
+        let reg_path = dir.0.join("priv-reg.json");
+        let missing_rpc = dir.0.join("no-rpc.json");
+
+        // 1. Cặp .pilune-tai và .pilune-tai.json lạ đặt sẵn trong thư mục tải: không có trong kho riêng -> chỉ tải lại.
+        let fake_part = dir.0.join("forged.bin.pilune-tai");
+        let fake_st = state::state_path_for(&fake_part);
+        fs::write(&fake_part, b"victim-file").unwrap();
+        let fake_saved = state::SavedState {
+            version: state::STATE_VERSION,
+            url: "https://example.com/forged.bin".into(),
+            final_url: "https://example.com/forged.bin".into(),
+            file_name: "forged.bin".into(),
+            total: Some(11),
+            etag: Some("\"v1\"".into()),
+            last_modified: None,
+            resumable: true,
+            segments: vec![state::Segment { start: 0, end: 11, cursor: 5, crc32: None }],
+        };
+        state::save_atomic(&fake_st, &fake_saved).unwrap();
+
+        // 2. Cặp đã đăng ký hợp lệ, nhưng sau đó file .pilune-tai bị thay bằng tài liệu của người dùng -> Huỷ không được xoá.
+        let real_part = dir.0.join("real.bin.pilune-tai");
+        let real_st = state::state_path_for(&real_part);
+        let (pf, part_id) = state::open_part_no_follow(&real_part, true).unwrap();
+        drop(pf);
+        let st_id = state::save_atomic(&real_st, &fake_saved).unwrap();
+        state::register_download(
+            &reg_path,
+            state::RegisteredDownload {
+                part_path: real_part.to_string_lossy().into_owned(),
+                state_path: real_st.to_string_lossy().into_owned(),
+                part_id,
+                state_id: st_id,
+                checkpoint: None,
+            },
+        )
+        .unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let worker = Worker::start();
+        let mut cfg = Config::default();
+        cfg.tai_xuong.thu_muc = dir.0.to_string_lossy().into_owned();
+        let eng_cfg = EngineConfig { registry_path: Some(reg_path), ..EngineConfig::default() };
+
+        let mut mgr = Manager::new_with(worker, emit, &cfg, Some(missing_rpc), || None, eng_cfg);
+        mgr.want(true);
+        let snap_ev = wait_for(&rx, Duration::from_secs(3), |ev| {
+            matches!(ev, Event::Widget(Data::Downloads(DlData::Snapshot { items, .. })) if !items.is_empty())
+        })
+        .expect("phải hiện cả lượt cũ");
+        let id = match snap_ev {
+            Event::Widget(Data::Downloads(DlData::Snapshot { items, .. })) => {
+                assert_eq!(items.len(), 2);
+                assert!(items.iter().any(|i| i.name.starts_with("Tải lại từ đầu")));
+                items.iter().find(|i| !i.name.starts_with("Tải lại từ đầu")).unwrap().id.clone()
+            }
+            _ => unreachable!(),
+        };
+
+        // Thay thế real.bin.pilune-tai bằng tài liệu khác rồi bấm Huỷ.
+        let moved = dir.0.join("real-old.tmp");
+        fs::rename(&real_part, &moved).unwrap();
+        fs::write(&real_part, b"USER-DOCUMENT").unwrap();
+        mgr.ask(Ask::Cancel(id));
+        let _ = wait_for(&rx, Duration::from_secs(2), |ev| {
+            matches!(ev, Event::Widget(Data::Downloads(DlData::Snapshot { items, .. })) if items.len() == 1)
+        });
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(fs::read(&real_part).unwrap(), b"USER-DOCUMENT", "Thôi không được xoá tệp thay thế");
+        assert_eq!(fs::read(&fake_part).unwrap(), b"victim-file");
     }
 }

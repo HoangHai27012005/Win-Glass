@@ -44,7 +44,7 @@ pub(crate) const SHARE_ALL: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_
 pub(crate) const SHARE_PIN: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0;
 
 /// Đuôi của các file đang tải dở hoặc tệp tạm trình duyệt/trình tải xuống.
-pub(crate) const UNFINISHED_EXTS: [&str; 19] = [
+pub(crate) const UNFINISHED_EXTS: [&str; 21] = [
     ".part",
     ".partial",
     ".crdownload",
@@ -64,6 +64,8 @@ pub(crate) const UNFINISHED_EXTS: [&str; 19] = [
     ".tmp",
     ".dctmp",
     ".icloud",
+    ".pilune-tai",
+    ".pilune-tai.json",
 ];
 
 /// Khoá tài liệu và bản lưu tạm của trình soạn thảo.

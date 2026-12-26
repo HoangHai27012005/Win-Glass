@@ -339,8 +339,10 @@ fn an_auto_hiding_bar_leaves_a_thin_strip_and_takes_no_room() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     app.open = None;
-    let shown = frames::bar(&Cx::new(&app, 0, &ink), W).0.len();
-    app.config.thanh.tu_an = true;
+    // Dải sát mép thay cho vùng nhận chuột ở chỗ trống của thanh nổi.
+    let shown = frames::bar(&Cx::new(&app, 0, &ink), W).0.into_iter()
+        .filter(|f| f.id != pilune_ui::node::Key::of("bar-space")).count();
+    app.config.thanh.tu_an = pilune_core::config::AutoHide::Luon;
     for (shape, edge) in [(Shape::Noi, Edge::Tren), (Shape::Noi, Edge::Duoi), (Shape::Notch, Edge::Tren), (Shape::Notch, Edge::Duoi)] {
         app.config.pill.dang = shape;
         app.config.thanh.vi_tri = edge;
@@ -470,4 +472,128 @@ fn dock_zoom_with_app_groups_keeps_all_clusters_and_group_card_stays_on_screen()
     assert!(f.rect.x >= 14.0 && f.rect.x + f.rect.w <= W - 14.0);
     assert!(f.rect.y >= anchor.y + anchor.h);
     assert!(!frames::is_clear(&f.fill));
+}
+
+#[test]
+fn app_menu_with_many_windows_fits_screen_and_scrolls() {
+    use std::collections::HashMap;
+    use pilune_core::data::{AppWindow, Bitmap, MonitorInfo, Rect};
+    use pilune_ui::{hit, layout, paint, save_png};
+
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let target = app.apps.iter_mut().find(|a| a.id == "vscode").expect("có app vscode");
+    target.windows = (1..=8)
+        .map(|i| AppWindow {
+            id: 900 + i,
+            title: format!("Cửa sổ làm việc số {i} - Pilune"),
+            active: i == 1,
+            minimized: false,
+            monitor: 0,
+            attention: false,
+            used: (100 - i) as u64,
+        })
+        .collect();
+    app.menu_no_kill = false;
+
+    let cases = [
+        (1366, 768, 1.0_f32, Edge::Tren, "menu-app-1366x768-100-tren"),
+        (1366, 768, 1.5_f32, Edge::Tren, "menu-app-1366x768-150-tren"),
+        (1366, 768, 1.5_f32, Edge::Duoi, "menu-app-1366x768-150-duoi"),
+        (1366, 768, 2.0_f32, Edge::Tren, "menu-app-1366x768-200-tren"),
+        (1366, 768, 2.0_f32, Edge::Duoi, "menu-app-1366x768-200-duoi"),
+    ];
+
+    for (sw, sh, scale, edge, name) in cases {
+        app.config.thanh.vi_tri = edge;
+        app.monitors[0] = MonitorInfo { rect: Rect { x: 0, y: 0, w: sw, h: sh }, scale, hz: 60 };
+        let logical_w = sw as f32 / scale;
+        let logical_h = sh as f32 / scale;
+        let cx = Cx::new(&app, 0, &ink);
+        let (bar_frames, places) = frames::bar(&cx, logical_w);
+        let anchor = places
+            .iter()
+            .find(|p| p.0 == Cluster::Apps)
+            .map(|p| p.1)
+            .unwrap_or(RectF { x: 80.0, y: 8.0, w: 40.0, h: 36.0 });
+        let f = frames::pop(&cx, &Place::Menu(Menu::App("vscode".into())), logical_w, anchor).unwrap();
+
+        if let Ok(dir) = std::env::var("RA") {
+            let out_dir = std::path::Path::new(&dir);
+            std::fs::create_dir_all(out_dir).unwrap();
+            let mut canvas = Bitmap {
+                w: sw as u32,
+                h: sh as u32,
+                px: [0x1c, 0x1a, 0x18, 0xff].repeat((sw * sh) as usize),
+            };
+            let blit = |dst: &mut Bitmap, fr: &pilune_ui::Frame<Action>| {
+                let mut node = fr.content.clone();
+                if node.fill.is_none() && !frames::is_clear(&fr.fill) {
+                    node.fill = Some(fr.fill.clone());
+                }
+                if node.radius == 0.0 {
+                    node.radius = fr.radius[0].max(fr.radius[2]);
+                }
+                let laid = layout(&ink, &node, fr.rect.w, fr.rect.h);
+                let bmp = paint(&ink, &node, &laid, scale);
+                let ox = (fr.rect.x * scale).round() as i32;
+                let oy = (fr.rect.y * scale).round() as i32;
+                for sy in 0..bmp.h {
+                    let dy = oy + sy as i32;
+                    if dy < 0 || dy >= sh {
+                        continue;
+                    }
+                    for sx in 0..bmp.w {
+                        let dx = ox + sx as i32;
+                        if dx < 0 || dx >= sw {
+                            continue;
+                        }
+                        let si = ((sy * bmp.w + sx) * 4) as usize;
+                        let di = ((dy as u32 * dst.w + dx as u32) * 4) as usize;
+                        let sa = bmp.px[si + 3] as u32;
+                        let inv = 255 - sa;
+                        for c in 0..3 {
+                            let v = bmp.px[si + c] as u32 + (dst.px[di + c] as u32 * inv + 127) / 255;
+                            dst.px[di + c] = v.min(255) as u8;
+                        }
+                        dst.px[di + 3] = 255;
+                    }
+                }
+            };
+            for bf in &bar_frames {
+                blit(&mut canvas, bf);
+            }
+            blit(&mut canvas, &f);
+            save_png(&canvas, &out_dir.join(format!("{name}.png"))).unwrap();
+        }
+
+        assert!(
+            f.rect.y >= 13.5 && f.rect.y + f.rect.h <= logical_h - 13.5,
+            "{name}: menu tràn dọc ra ngoài màn hình: rect={:?} trong 0..{logical_h}",
+            f.rect
+        );
+        if scale >= 1.5 {
+            let laid = layout(&ink, &f.content, f.rect.w, f.rect.h);
+            let h0 = hit::build(&f.content, &laid, (f.rect.x, f.rect.y), &HashMap::new());
+            let scroll = h0
+                .targets
+                .iter()
+                .find_map(|t| t.scroll_key.filter(|_| t.scroll_max > 0.0).map(|k| (k, t.scroll_max)))
+                .unwrap_or_else(|| panic!("{name}: menu dài phải có vùng cuộn"));
+            let mut at_end = HashMap::new();
+            at_end.insert(scroll.0, scroll.1);
+            let h_end = hit::build(&f.content, &laid, (f.rect.x, f.rect.y), &at_end);
+            let close_all = h_end
+                .targets
+                .iter()
+                .find(|t| t.label.as_deref() == Some("Đóng tất cả cửa sổ"))
+                .unwrap_or_else(|| panic!("{name}: cuộn xuống cuối vẫn không bấm được Đóng tất cả cửa sổ"));
+            assert!(
+                close_all.rect.y >= f.rect.y && close_all.rect.y + close_all.rect.h <= f.rect.y + f.rect.h + 0.5,
+                "{name}: nút Đóng tất cả cửa sổ nằm ngoài khung sau khi cuộn: {:?} vs {:?}",
+                close_all.rect,
+                f.rect
+            );
+        }
+    }
 }

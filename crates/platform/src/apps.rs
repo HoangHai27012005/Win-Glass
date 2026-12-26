@@ -158,6 +158,7 @@ struct Inner {
     attention: HashSet<WindowId>,
     last_used: HashMap<WindowId, u64>,
     use_seq: u64,
+    steam_parents: HashMap<u32, Option<String>>,
     pid_cache: HashMap<u32, (Option<String>, Option<String>)>,
     hwnd_cache: HashMap<WindowId, (u32, WindowIdentity)>,
     meta: HashMap<String, MetaState>,
@@ -165,6 +166,8 @@ struct Inner {
     /// nên phải đối chiếu mới biết cửa sổ thuộc về app ghim nào.
     alias: HashMap<String, String>,
     last_apps: Option<Vec<AppEntry>>,
+    watch_bounds: bool,
+    last_bounds: Vec<(MonitorId, bool, Rect)>,
     last_fullscreen: Vec<bool>,
     fg_hwnd: WindowId,
     fg_hook: Option<HWINEVENTHOOK>,
@@ -177,6 +180,7 @@ struct Inner {
 pub struct Apps {
     inner: Rc<RefCell<Inner>>,
     _com: ComGuard,
+    _links: crate::worker::PollHandle,
 }
 
 impl Apps {
@@ -209,11 +213,14 @@ impl Apps {
             attention: HashSet::new(),
             last_used: HashMap::new(),
             use_seq: 0,
+            steam_parents: HashMap::new(),
             pid_cache: HashMap::new(),
             hwnd_cache: HashMap::new(),
             meta: HashMap::new(),
             alias: HashMap::new(),
             last_apps: None,
+            watch_bounds: false,
+            last_bounds: vec![],
             last_fullscreen: initial_fs,
             fg_hwnd: 0,
             fg_hook: None,
@@ -242,7 +249,28 @@ impl Apps {
             st.scan_and_emit();
         }
 
-        Self { inner, _com: com }
+        let host = helper_hwnd.0 as isize;
+        let alive = inner.borrow().alive.clone();
+        let mut previous = None;
+        let links = worker.every(5, move || {
+            ensure_worker_com();
+            let files = link_files();
+            let changed = previous.as_ref().is_some_and(|old| old != &files);
+            previous = Some(files);
+            if changed && host != 0 && alive.load(Ordering::Acquire) {
+                // SAFETY: Gửi tín hiệu không chứa con trỏ cho cửa sổ phụ của Pilune.
+                unsafe { let _ = PostMessageW(Some(HWND(host as *mut c_void)), WM_RESCAN_NOW, WPARAM(1), LPARAM(0)); }
+            }
+        });
+        Self { inner, _com: com, _links: links }
+    }
+
+    pub fn watch_bounds(&self, on: bool) {
+        let mut st = self.inner.borrow_mut();
+        if st.watch_bounds != on {
+            st.watch_bounds = on;
+            st.scan_and_emit();
+        }
     }
 
     pub fn screens(&self, s: &[Screen]) {
@@ -453,15 +481,11 @@ impl Inner {
 
     /// Cửa sổ của một exe nhận về đúng app đang ghim trỏ tới exe đó, trừ khi chính exe cũng được ghim.
     fn rebuild_alias(&mut self) {
-        self.alias = self
-            .pinned
-            .iter()
-            .filter_map(|id| match self.meta.get(id) {
-                Some(MetaState::Ready(entry)) => Some((entry.target.clone()?, id.clone())),
-                _ => None,
-            })
-            .filter(|(exe, _)| !self.pinned.contains(exe))
-            .collect();
+        self.alias = unique_aliases(self.pinned.iter().filter_map(|id| {
+            let MetaState::Ready(entry) = self.meta.get(id)? else { return None };
+            let target = entry.target.as_ref()?;
+            (!self.pinned.contains(target)).then_some((target.as_str(), id.as_str()))
+        }));
     }
 
     fn ensure_meta_batch(&mut self, items: Vec<(String, Option<String>, Option<HWND>)>) {
@@ -490,12 +514,16 @@ impl Inner {
 
         self.worker.run(move || {
             ensure_worker_com();
+            let links = shortcuts();
             let mut resolved = Vec::with_capacity(batch.len());
             for (id, exe, hwnd_raw) in batch {
                 let h = hwnd_raw.map(|v| HWND(v as *mut c_void));
-                let name = resolve_app_name(&id, exe.as_deref());
-                let icon = icons::icon_for_app(&id, exe.as_deref(), h, ICON_PX);
-                let target = link_target(&id);
+                let link = shortcut_for(&links, &id);
+                let name = link.and_then(|l| shell_item_display_name(&l.path))
+                    .unwrap_or_else(|| resolve_app_name(&id, exe.as_deref()));
+                let icon = link.and_then(|l| icons::plain_icon(&l.path, ICON_PX))
+                    .or_else(|| icons::icon_for_app(&id, exe.as_deref(), h, ICON_PX));
+                let target = link.and_then(|l| l.target.clone()).or_else(|| link_target(&id));
                 resolved.push((
                     id,
                     MetaEntry {
@@ -542,6 +570,7 @@ impl Inner {
         self.tracked_windows = live_set;
 
         let mut live_pids = HashSet::new();
+        let mut bounds = Vec::new();
         let mut raw_windows = Vec::with_capacity(hwnds.len());
         let mut meta_requests: Vec<(String, Option<String>, Option<HWND>)> = Vec::new();
 
@@ -550,8 +579,15 @@ impl Inner {
             let Some((pid, mut ident)) = self.identify_window(hwnd) else {
                 continue;
             };
-            if let Some(id) = self.alias.get(&ident.id) {
-                ident.id.clone_from(id);
+            if ident.exe.as_deref() == Some(ident.id.as_str()) {
+                let parent = if ident.id.ends_with(r"\steamwebhelper.exe")
+                    && self.alias.keys().any(|p| p.ends_with(r"\steam.exe"))
+                {
+                    self.steam_parents.entry(pid).or_insert_with(|| steam_parent(pid, &ident.id)).as_ref()
+                } else { None };
+                if let Some(id) = self.alias.get(parent.unwrap_or(&ident.id)) {
+                    ident.id.clone_from(id);
+                }
             }
             live_pids.insert(pid);
             let title = read_window_title(hwnd);
@@ -560,6 +596,11 @@ impl Inner {
             let active = !minimized && wid == fg_wid;
             let attention = !active && self.attention.contains(&wid);
             let monitor = monitor_index_for(hwnd, &self.screens);
+            if self.watch_bounds && !minimized && let Some(rect) = visible_bounds(hwnd) {
+                // SAFETY: IsZoomed chỉ đọc trạng thái HWND vừa liệt kê.
+                let max = unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd).as_bool() };
+                bounds.push((monitor, max, rect));
+            }
             let last_used = self.last_used.get(&wid).copied().unwrap_or(0);
 
             meta_requests.push((ident.id.clone(), ident.exe, Some(hwnd)));
@@ -575,9 +616,15 @@ impl Inner {
                 last_used,
             });
         }
+        self.steam_parents.retain(|pid, _| live_pids.contains(pid));
         self.pid_cache.retain(|pid, _| live_pids.contains(pid));
         self.ensure_meta_batch(meta_requests);
 
+        // Mã cửa sổ đã giải bí danh, mục ghim giữ cả đích của lối tắt.
+        let active = raw_windows.iter().map(|w| w.app_id.as_str())
+            .chain(self.pinned.iter().map(String::as_str))
+            .collect();
+        trim_meta(&mut self.meta, &active);
         let meta_snapshot: HashMap<String, AppMeta> = self
             .meta
             .iter()
@@ -593,6 +640,10 @@ impl Inner {
             })
             .collect();
 
+        if self.last_bounds != bounds {
+            self.last_bounds.clone_from(&bounds);
+            (self.emit)(Event::BarWindows(bounds));
+        }
         let next_apps = build_apps(&raw_windows, &mut self.open_order, &self.pinned, &meta_snapshot);
         if self.last_apps.as_ref() != Some(&next_apps) {
             self.last_apps = Some(next_apps.clone());
@@ -863,6 +914,12 @@ unsafe extern "system" fn helper_wnd_proc(
                 return LRESULT(0);
             }
             if msg == WM_RESCAN_NOW {
+                if wparam.0 == 1 {
+                    let ids = st.pinned.clone();
+                    for id in &ids { st.meta.remove(id); }
+                    st.rebuild_alias();
+                    st.ensure_meta_batch(ids.into_iter().map(|id| (id,None,None)).collect());
+                }
                 st.scan_and_emit();
                 return LRESULT(0);
             }
@@ -1182,6 +1239,12 @@ pub fn launch(id: &str) -> io::Result<()> {
     }
     let _com = ComGuard::init();
 
+    let links = if looks_like_path(id) { vec![] } else { shortcuts() };
+    let link = shortcut_for(&links, id);
+    if link.is_none() && links.iter().any(|l| l.aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id))) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "không xác định được hồ sơ"));
+    }
+    let id = link.map_or(id, |l| l.path.as_str());
     if looks_like_path(id) {
         let path = Path::new(id);
         if !path.exists() {
@@ -1250,6 +1313,7 @@ pub fn launch(id: &str) -> io::Result<()> {
 /// Đọc danh sách app đang ghim trên taskbar Windows, đúng thứ tự trong registry. Chỉ đọc.
 pub fn taskbar_pins() -> Vec<String> {
     let _com = ComGuard::init();
+    let links = shortcuts();
     let taskbar_dir = taskbar_pinned_dir();
     let taskbar_folder = taskbar_dir
         .as_deref()
@@ -1259,32 +1323,20 @@ pub fn taskbar_pins() -> Vec<String> {
     if let Some(blob) = read_taskband_favorites() {
         for pidl in parse_favorites_blob(&blob) {
             if let Some(id) = resolve_pidl_to_app_id(pidl, taskbar_folder.as_ref()) {
-                push_unique(&mut out, id);
+                let key = shortcut_for(&links, &id).map_or(id, |l| shortcut_key(&links, l));
+                push_unique(&mut out, key);
             }
         }
     }
 
-    // Dự phòng khi khoá Favorites chưa tồn tại hoặc không đọc được: đọc thư mục ghim của taskbar.
-    if out.is_empty()
-        && let Some(dir) = taskbar_dir
-        && let Ok(entries) = std::fs::read_dir(dir)
-    {
-        let mut paths: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|d| d.path()))
-            .filter(|p| {
-                p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
-            })
-            .collect();
-        paths.sort();
-        for p in paths {
-            if let Some(id) = resolve_lnk_to_app_id(&p) {
-                push_unique(&mut out, id);
+    // Implicit chứa cả hồ sơ chưa ghim, chỉ dùng để giải Favorites.
+    if out.is_empty() {
+        for link in &links {
+            if Path::new(&link.path).parent() == taskbar_dir.as_deref() {
+                push_unique(&mut out, shortcut_key(&links, link));
             }
         }
     }
-
     out
 }
 
@@ -1425,9 +1477,7 @@ fn resolve_shell_item_to_app_id(item: &IShellItem2) -> Option<String> {
         {
             let lower = path_str.to_lowercase();
             if lower.ends_with(".lnk") {
-                if let Some(id) = resolve_lnk_to_app_id(Path::new(&path_str)) {
-                    return Some(id);
-                }
+                return Some(path_str);
             } else if lower.ends_with(".exe") {
                 return Some(lower);
             }
@@ -1461,7 +1511,124 @@ pub(crate) fn strip_apps_folder_prefix(s: &str) -> Option<&str> {
     (head.eq_ignore_ascii_case(prefix) && !rest.is_empty()).then_some(rest)
 }
 
+fn valid_steam_parent(path: &str, parent: u64, child: u64, session: u32, child_session: u32) -> bool {
+    Path::new(path).file_name().is_some_and(|n| n.eq_ignore_ascii_case("steam.exe"))
+        && parent < child && session == child_session
+}
+
+fn steam_parent(pid: u32, path: &str) -> Option<String> {
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    if !Path::new(path).file_name()?.eq_ignore_ascii_case("steamwebhelper.exe") { return None; }
+    let rows = crate::procs::query_system_processes(&mut Vec::new()).ok()?;
+    let child = rows.iter().find(|r| r.pid == pid)?;
+    let mut ppid = child.ppid;
+    let mut newest = child.start;
+    let (current, started) = query_exe_and_start(pid)?;
+    if started != newest || !current.eq_ignore_ascii_case(path) { return None; }
+    let session = |pid| {
+        let mut id = 0;
+        // SAFETY: Tham số đầu ra trỏ đến biến u32 còn sống.
+        unsafe { ProcessIdToSessionId(pid, &mut id).ok()? };
+        Some(id)
+    };
+    let child_session = session(pid)?;
+    for _ in 0..5 {
+        let row = rows.iter().find(|r| r.pid == ppid)?;
+        let (exe, created) = query_exe_and_start(ppid)?;
+        let parent_session = session(ppid)?;
+        if created != row.start || created >= newest || parent_session != child_session { return None; }
+        if valid_steam_parent(&exe,created,newest,parent_session,child_session) {
+            return Some(exe.to_lowercase());
+        }
+        if !Path::new(&exe).file_name()?.eq_ignore_ascii_case("steamwebhelper.exe") { break; }
+        newest = created;
+        ppid = row.ppid;
+    }
+    None
+}
+
+fn unique_aliases<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> HashMap<String,String> {
+    let mut aliases = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    for (exe,id) in pairs {
+        if aliases.insert(exe.to_owned(),id.to_owned()).is_some() {
+            ambiguous.insert(exe);
+        }
+    }
+    aliases.retain(|exe,_| !ambiguous.contains(exe.as_str()));
+    aliases
+}
+
+#[derive(Clone)]
+struct Shortcut {
+    path: String,
+    aumid: Option<String>,
+    target: Option<String>,
+}
+
+fn shortcut_for<'a>(links: &'a [Shortcut], id: &str) -> Option<&'a Shortcut> {
+    if let Some(link) = links.iter().find(|l| l.path.eq_ignore_ascii_case(id)) {
+        return Some(link);
+    }
+    let mut found = links.iter().filter(|l| l.aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id)));
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+fn shortcut_key(links: &[Shortcut], link: &Shortcut) -> String {
+    link.aumid.as_ref().filter(|id| shortcut_for(links,id).is_some()).unwrap_or(&link.path).clone()
+}
+
+fn link_files() -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let mut files = Vec::new();
+    let Some(dir) = taskbar_pinned_dir() else { return files };
+    let mut pending = vec![(dir.with_file_name("ImplicitAppShortcuts"), true), (dir,false)];
+    while let Some((folder, descend)) = pending.pop() {
+        let safe = |m: &std::fs::Metadata| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0;
+        if !folder.symlink_metadata().is_ok_and(|m| safe(&m)) { continue; }
+        let Ok(entries) = std::fs::read_dir(folder) else { continue };
+        for e in entries.flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if !safe(&m) { continue; }
+            if m.is_dir() && descend {
+                pending.push((e.path(), false));
+            } else if m.is_file() && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                files.push((e.path(),m.modified().ok()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn shortcuts() -> Vec<Shortcut> {
+    // Chỉ giữ dữ liệu thuần, không chuyển đối tượng COM qua luồng.
+    type Cache = HashMap<PathBuf, (Option<std::time::SystemTime>, Shortcut)>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+    let mut links = Vec::new();
+    let files = link_files();
+    CACHE.lock().unwrap().retain(|path,_| files.binary_search_by(|(p,_)| p.cmp(path)).is_ok());
+    for (path,stamp) in files {
+        let cached = CACHE.lock().unwrap().get(&path).filter(|(t,_)| stamp.is_some() && *t == stamp)
+            .map(|(_,l)| l.clone());
+        if let Some(link) = cached {
+            links.push(link);
+        } else if let Some(link) = read_shortcut(&path) {
+            CACHE.lock().unwrap().insert(path,(stamp,link.clone()));
+            links.push(link);
+        }
+    }
+    links
+}
+
 pub(crate) fn resolve_lnk_to_app_id(path: &Path) -> Option<String> {
+    let link = read_shortcut(path)?;
+    link.aumid.or(link.target)
+}
+
+fn read_shortcut(path: &Path) -> Option<Shortcut> {
     let path_str = path.to_str()?;
     let wide = encode_wide_nul(path_str);
     // SAFETY: COM đã khởi tạo; mở file .lnk chỉ đọc bằng IPersistFile::Load(STGM_READ).
@@ -1470,12 +1637,9 @@ pub(crate) fn resolve_lnk_to_app_id(path: &Path) -> Option<String> {
         let pf: IPersistFile = link.cast().ok()?;
         pf.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
 
-        if let Ok(store) = link.cast::<IPropertyStore>()
-            && let Some(aumid) = prop_store_aumid(&store)
-        {
-            return Some(aumid);
-        }
-
+        let aumid = link.cast::<IPropertyStore>().ok().and_then(|store| prop_store_aumid(&store));
+        let mut shortcut = Shortcut { path: path_str.to_owned(), aumid, target: None };
+        // Shell mở trực tiếp .lnk và đọc icon từ chính file đó, không ghép lại dòng lệnh.
         let mut buf = [0u16; MAX_PATH as usize * 4];
         let mut find_data = WIN32_FIND_DATAW::default();
         for flags in [SLGP_RAWPATH.0 as u32, 0] {
@@ -1485,7 +1649,8 @@ pub(crate) fn resolve_lnk_to_app_id(path: &Path) -> Option<String> {
                 if !raw.is_empty() {
                     let expanded = expand_env_vars(&raw);
                     if !expanded.is_empty() {
-                        return Some(expanded.to_lowercase());
+                        shortcut.target = Some(expanded.to_lowercase());
+                        return Some(shortcut);
                     }
                 }
             }
@@ -1496,11 +1661,11 @@ pub(crate) fn resolve_lnk_to_app_id(path: &Path) -> Option<String> {
         {
             let pidl = OwnedPidl(raw_pidl);
             if let Ok(item) = SHCreateItemFromIDList::<IShellItem2>(pidl.0) {
-                return resolve_shell_item_to_app_id(&item);
+                shortcut.target = resolve_shell_item_to_app_id(&item);
             }
         }
+        Some(shortcut)
     }
-    None
 }
 
 pub(crate) fn expand_env_vars(raw: &str) -> String {
@@ -1807,6 +1972,18 @@ fn probe_window(hwnd: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> Opt
         return None;
     }
 
+    Some(WindowProbe {
+        rect: visible_bounds(hwnd)?,
+        style,
+        ex_style,
+        iconic: false,
+        cloaked: false,
+        is_shell: false,
+        is_own: false,
+    })
+}
+
+fn visible_bounds(hwnd: HWND) -> Option<Rect> {
     let mut rc = RECT::default();
     // SAFETY: Đọc DWMWA_EXTENDED_FRAME_BOUNDS, dự phòng GetWindowRect.
     let dwm_rect_ok = unsafe {
@@ -1827,20 +2004,7 @@ fn probe_window(hwnd: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> Opt
         return None;
     }
 
-    Some(WindowProbe {
-        rect: Rect {
-            x: rc.left,
-            y: rc.top,
-            w: rc.right - rc.left,
-            h: rc.bottom - rc.top,
-        },
-        style,
-        ex_style,
-        iconic: false,
-        cloaked: false,
-        is_shell: false,
-        is_own: false,
-    })
+    Some(Rect { x: rc.left, y: rc.top, w: rc.right - rc.left, h: rc.bottom - rc.top })
 }
 
 /// App đang dùng có chiếm trọn màn hình của nó không. Gọi được từ hook bàn phím.
@@ -2356,6 +2520,24 @@ pub(crate) fn take_cotask_pwstr(pwstr: PWSTR) -> Option<String> {
         out
     }?;
     (!s.is_empty()).then_some(s)
+}
+
+fn trim_meta(meta: &mut HashMap<String, MetaState>, active: &HashSet<&str>) {
+    meta.retain(|id, entry| matches!(entry, MetaState::Pending) || active.contains(id.as_str()));
+}
+
+#[test]
+fn perf_meta() {
+    let mut meta = HashMap::new();
+    for i in 0..500 {
+        meta.insert(i.to_string(), MetaState::Ready(MetaEntry {
+            name: String::new(), icon: None, tried_window_icon: false, target: None,
+        }));
+    }
+    meta.insert("pending".into(), MetaState::Pending);
+    trim_meta(&mut meta, &HashSet::from(["7", "9"]));
+    assert_eq!(meta.len(), 3);
+    assert!(meta.contains_key("pending") && meta.contains_key("7") && meta.contains_key("9"));
 }
 
 #[cfg(test)]
@@ -3112,5 +3294,34 @@ mod tests {
             "clip bằng vùng hai màn hình là chuột tự do"
         );
         assert!(!cursor_is_captured(true, None, mon));
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn profiles_keep_their_links() {
+        let link = |path: &str, id: &str| Shortcut {
+            path: path.into(), aumid: Some(id.into()), target: Some("browser.exe".into())
+        };
+        let links = vec![link("a.lnk", "profile.a"), link("b.lnk", "profile.b")];
+        assert_eq!(shortcut_for(&links,"profile.b").unwrap().path, "b.lnk");
+        assert!(shortcut_for(&links, "browser.exe").is_none());
+        let same = vec![link("a.lnk","browser"),link("b.lnk","browser")];
+        assert_eq!(shortcut_key(&same, &same[1]), "b.lnk");
+        assert!(shortcut_for(&same,"browser").is_none());
+        assert_eq!(shortcut_key(&links, &links[1]), "profile.b");
+    }
+
+    #[test]
+    fn no_ambiguous_alias_or_reused_parent() {
+        let aliases = unique_aliases([("browser","a"),("browser","b"),("steam","client")]);
+        assert!(!aliases.contains_key("browser"));
+        assert_eq!(aliases["steam"], "client");
+        assert!(valid_steam_parent("steam.exe", 1, 2, 3, 3));
+        assert!(!valid_steam_parent("steam.exe", 3, 2, 3, 3));
+        assert!(!valid_steam_parent("steam.exe", 1, 2, 3, 4));
     }
 }

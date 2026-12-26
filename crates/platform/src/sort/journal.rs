@@ -40,7 +40,14 @@ enum JournalLine {
     },
     Mkdir {
         path: String,
+        #[serde(default)]
+        file_id: Option<FileId>,
     },
+    Temp {
+        path: String,
+        file_id: FileId,
+    },
+    Prepared { rec: MoveRecord },
     Done {
         #[serde(rename = "move")]
         rec: MoveRecord,
@@ -58,6 +65,9 @@ enum JournalLine {
 pub(crate) struct ParsedRun {
     pub entry: HistoryEntry,
     pub planned: Vec<PlannedMove>,
+    pub created_dir_ids: Vec<(String, Option<FileId>)>,
+    pub temps: Vec<(String, FileId)>,
+    pub prepared: Vec<MoveRecord>,
     pub file_path: PathBuf,
 }
 
@@ -68,6 +78,7 @@ pub(crate) struct JournalStore {
 
 pub(crate) struct JournalWriter {
     file: File,
+    failed: bool,
 }
 
 pub(crate) fn flush_file(file: &mut File) -> io::Result<()> {
@@ -90,9 +101,8 @@ impl JournalWriter {
         fs::create_dir_all(to_extended(dir))?;
         let path = dir.join(format!("{id}.jsonl"));
         let mut file = OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .open(to_extended(&path))?;
         let line = JournalLine::Intent {
             id: id.to_string(),
@@ -104,20 +114,47 @@ impl JournalWriter {
         };
         write_line(&mut file, &line)?;
         flush_file(&mut file)?;
-        Ok(Self { file })
+        Ok(Self { file, failed: false })
     }
 
-    pub(crate) fn record_mkdir(&mut self, path: &str) -> io::Result<()> {
-        write_line(&mut self.file, &JournalLine::Mkdir { path: path.to_string() })?;
-        flush_file(&mut self.file)
+    pub(crate) fn append(path: &Path) -> io::Result<Self> {
+        let mut file = OpenOptions::new().append(true).open(to_extended(path))?;
+        file.write_all(b"\n")?;
+        Ok(Self { file, failed: false })
+    }
+
+    pub(crate) fn check(&self) -> io::Result<()> {
+        if self.failed { return Err(io::Error::other("Lỗi ghi sổ, dừng giao dịch")); }
+        Ok(())
+    }
+
+    fn record(&mut self, line: JournalLine) -> io::Result<()> {
+        self.check()?;
+        self.failed = true;
+        write_line(&mut self.file, &line)?;
+        flush_file(&mut self.file)?;
+        self.failed = false;
+        Ok(())
+    }
+
+    pub(crate) fn prepare(&mut self, rec: &MoveRecord) -> io::Result<()> {
+        self.record(JournalLine::Prepared { rec: rec.clone() })
+    }
+
+    pub(crate) fn record_mkdir_with_id(&mut self, path: &str, file_id: Option<FileId>) -> io::Result<()> {
+        self.record(JournalLine::Mkdir { path: path.to_string(), file_id })
+    }
+
+    pub(crate) fn record_temp(&mut self, path: &str, file_id: FileId) -> io::Result<()> {
+        self.record(JournalLine::Temp { path: path.to_string(), file_id })
     }
 
     pub(crate) fn record_done(&mut self, rec: &MoveRecord) -> io::Result<()> {
-        write_line(&mut self.file, &JournalLine::Done { rec: rec.clone() })?;
-        flush_file(&mut self.file)
+        self.record(JournalLine::Done { rec: rec.clone() })
     }
 
     pub(crate) fn record_skip(&mut self, skip: &Skipped) -> io::Result<()> {
+        self.check()?;
         write_line(
             &mut self.file,
             &JournalLine::Skip { name: skip.name.clone(), reason: skip.reason.clone() },
@@ -125,8 +162,7 @@ impl JournalWriter {
     }
 
     pub(crate) fn commit(&mut self, status: RunStatus) -> io::Result<()> {
-        write_line(&mut self.file, &JournalLine::Commit { status })?;
-        flush_file(&mut self.file)
+        self.record(JournalLine::Commit { status })
     }
 }
 
@@ -153,13 +189,20 @@ struct IntentMeta {
 pub(crate) fn parse_journal_reader<R: BufRead>(reader: R, file_path: PathBuf) -> Option<ParsedRun> {
     let mut intent: Option<IntentMeta> = None;
     let mut created_dirs = Vec::new();
+    let mut created_dir_ids: Vec<(String, Option<FileId>)> = Vec::new();
+    let mut temps: Vec<(String, FileId)> = Vec::new();
     let mut moves = Vec::new();
+    let mut prepared = Vec::new();
     let mut skipped = Vec::new();
     let mut status = RunStatus::Pending;
+    let mut saw_commit = false;
+    let mut had_corrupt_before_commit = false;
 
     for line in reader.lines() {
         let Ok(raw) = line else {
-            // Bỏ qua dòng hỏng (chẳng hạn mất điện làm hỏng UTF-8) để không làm hỏng app.
+            if intent.is_some() && !saw_commit {
+                had_corrupt_before_commit = true;
+            }
             continue;
         };
         let trimmed = raw.trim();
@@ -167,6 +210,9 @@ pub(crate) fn parse_journal_reader<R: BufRead>(reader: R, file_path: PathBuf) ->
             continue;
         }
         let Ok(parsed) = serde_json::from_str::<JournalLine>(trimmed) else {
+            if intent.is_some() && !saw_commit {
+                had_corrupt_before_commit = true;
+            }
             continue;
         };
         match parsed {
@@ -175,18 +221,35 @@ pub(crate) fn parse_journal_reader<R: BufRead>(reader: R, file_path: PathBuf) ->
                     intent = Some(IntentMeta { id, folder, at, auto, undo_of, planned });
                 }
             }
-            JournalLine::Mkdir { path } => {
+            JournalLine::Mkdir { path, file_id } => {
                 if !created_dirs.iter().any(|p: &String| p.eq_ignore_ascii_case(&path)) {
-                    created_dirs.push(path);
+                    created_dirs.push(path.clone());
+                    created_dir_ids.push((path, file_id));
                 }
             }
+            JournalLine::Temp { path, file_id } => {
+                temps.push((path, file_id));
+            }
+            JournalLine::Prepared { rec } => prepared.push(rec),
             JournalLine::Done { rec } => moves.push(rec),
             JournalLine::Skip { name, reason } => skipped.push(Skipped { name, reason }),
-            JournalLine::Commit { status: s } => status = s,
+            JournalLine::Commit { status: s } => {
+                saw_commit = true;
+                status = s;
+            }
         }
     }
 
     let meta = intent?;
+    // Nếu có dòng hỏng trước Commit trong một lần xếp có mục dự kiến, giữ Pending để không bỏ sót dòng `done` bị mất.
+    let corrupt_matters = had_corrupt_before_commit && !meta.planned.is_empty();
+    if corrupt_matters && status == RunStatus::Done {
+        status = RunStatus::Pending;
+        skipped.push(Skipped {
+            name: meta.id.clone(),
+            reason: "Sổ giao dịch có dòng hỏng trước khi chốt, cần đối soát thủ công".into(),
+        });
+    }
     Some(ParsedRun {
         entry: HistoryEntry {
             id: meta.id,
@@ -200,6 +263,9 @@ pub(crate) fn parse_journal_reader<R: BufRead>(reader: R, file_path: PathBuf) ->
             skipped,
         },
         planned: meta.planned,
+        created_dir_ids,
+        temps,
+        prepared,
         file_path,
     })
 }

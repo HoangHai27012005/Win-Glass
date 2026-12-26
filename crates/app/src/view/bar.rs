@@ -17,11 +17,9 @@ use super::{Cx, digits, key_const, library, speaker_icon, tool_logo, widget, wif
 
 const FLOAT_H: f32 = 34.0;
 const FLOAT_Y: f32 = 10.0;
-const NOTCH_H: f32 = 32.0;
 const CLUSTER_GAP: f32 = 6.0;
 /// Lề hai đầu của một cụm ở dáng Nổi.
 const PAD_X: f32 = 11.0;
-const APP_ICON_SZ: f32 = 22.0;
 const APP_SLOT_W: f32 = 31.0;
 const TRAY_ICON_MAX: f32 = 17.0;
 /// Cụm app giữ được chừng này ô trước khi nhường chỗ cho các cụm khác cùng bên.
@@ -110,12 +108,24 @@ pub fn notch_bar(cx: &Cx, screen_w: f32) -> Node<Action> {
         Some(p) => Fill::Pic(p[usize::from(cx.below())].clone()),
         None => Fill::Color(theme.surface.notch_strip),
     };
-    Node::new(Kind::Space).size(screen_w, NOTCH_H).fill(fill)
+    Node::new(Kind::Space).size(screen_w, bar_h(cx)).fill(fill).wheel(bar_wheel)
+}
+
+pub(crate) fn bar_wheel(steps: i32) -> Action {
+    wheel(None, steps)
+}
+
+fn wheel(id: Option<String>, steps: i32) -> Action {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+    // SAFETY: Đọc trạng thái phím trong luồng xử lý sự kiện chuột.
+    unsafe {
+        Action::BarWheel(id, steps, GetKeyState(i32::from(VK_CONTROL.0)) < 0, GetKeyState(i32::from(VK_SHIFT.0)) < 0)
+    }
 }
 
 /// Dựng cây giao diện của một cụm trên thanh. Cầm vào đâu cũng kéo được cả cụm; riêng hình nền đứng yên ở góc trái.
 pub fn cluster(cx: &Cx, c: Cluster) -> Node<Action> {
-    let n = body(cx, c);
+    let n = body(cx, c).wheel(bar_wheel);
     match c {
         Cluster::Walls => n.on(Gesture::Right, Action::Open(Place::Menu(Menu::Cluster(c.id())))),
         _ => movable(n, c.id()).on(Gesture::Right, Action::Open(Place::Menu(Menu::Cluster(c.id())))),
@@ -141,28 +151,35 @@ fn body(cx: &Cx, c: Cluster) -> Node<Action> {
 }
 
 /// Bề rộng cụm app lúc đứng yên với `visible` ô app trong tổng `total` app.
-fn apps_width(pad: f32, total: usize, visible: usize) -> f32 {
+fn apps_width(cx: &Cx, pad: f32, total: usize, visible: usize) -> f32 {
     let slots = 1 + visible + usize::from(visible < total);
-    2.0 * pad + slots as f32 * APP_SLOT_W
+    2.0 * pad + slots as f32 * slot_width(cx)
 }
 
 /// Số ô app tối đa vừa trong bề rộng `room` (chừa ô logo Windows và nút "…" nếu chưa hiện hết).
-fn fit_apps(pad: f32, total: usize, room: f32) -> usize {
-    if room + 0.01 >= apps_width(pad, total, total) {
+fn fit_apps(cx: &Cx, pad: f32, total: usize, room: f32) -> usize {
+    if room + 0.01 >= apps_width(cx, pad, total, total) {
         return total;
     }
-    let slots = ((room + 0.01 - 2.0 * pad) / APP_SLOT_W).floor().max(0.0) as usize;
+    let slots = ((room + 0.01 - 2.0 * pad) / slot_width(cx)).floor().max(0.0) as usize;
     slots.saturating_sub(2).min(total)
 }
 
 /// Tính số ô app được hiện trên thanh từ chỗ còn lại. Cụm app giữ được 12 ô (và mọi app ghim)
 /// thì mới xét tới cụm khác; thiếu chỗ thì app chưa ghim ngoài 12 ô vào nút "…" trước rồi mới ẩn cụm khác.
 pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
-    let apps_list = cx.app.bar_items();
+    app_space(cx, screen_w, pill_w).0
+}
+
+fn app_space(cx: &Cx, screen_w: f32, pill_w: f32) -> (usize, f32) {
+    let apps_list = cx.app.bar_slots();
     let total = apps_list.len();
-    if total == 0 {
-        return 0;
-    }
+    if total == 0 { return (0, 0.); }
+    let fit = |room: f32| {
+        let cap = fit_apps(cx, apps_pad(cx), total, room);
+        let leftover = room - apps_width(cx, apps_pad(cx), total, total);
+        (cap, leftover.max(0.))
+    };
     let notch = cx.notch();
     let bar_h = bar_h(cx);
     let edge = if notch { 8.0 } else { 14.0 };
@@ -173,7 +190,7 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
         let (left, right) = sides(&still);
         let (from, to) = span(&still, screen_w, &left, &right);
         let others = left.iter().chain(&right).filter(|&&c| c != Cluster::Apps);
-        let least = apps_width(pad, total, apps_kept(cx, &apps_list));
+        let least = apps_width(cx, pad, total, apps_kept(cx, &apps_list));
         let mut used = 0.0;
         for &c in others {
             let need = CLUSTER_GAP + measure_still(&still, c, screen_w, bar_h);
@@ -181,7 +198,7 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
                 used += need;
             }
         }
-        return fit_apps(pad, total, (to - from - used).max(0.0));
+        return fit((to - from - used).max(0.0));
     }
     let pill_span = pill_w.ceil();
     let pill_left = (screen_w - pill_span) * 0.5;
@@ -222,10 +239,10 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
         }
         ((side_room - before).max(0.0), after)
     } else {
-        return MIN_APP_SLOTS.min(total);
+        return (MIN_APP_SLOTS.min(total), 0.);
     };
 
-    let guaranteed_w = apps_width(pad, total, apps_kept(cx, &apps_list));
+    let guaranteed_w = apps_width(cx, pad, total, apps_kept(cx, &apps_list));
 
     let mut after_used = 0.0;
     for c in after {
@@ -236,7 +253,7 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
             break;
         }
     }
-    fit_apps(pad, total, (rem - after_used).max(0.0))
+    fit((rem - after_used).max(0.0))
 }
 
 /// Số ô không bao giờ phải nhường chỗ cho cụm khác: mọi app ghim và nhóm, ít nhất [`MIN_APP_SLOTS`].
@@ -266,7 +283,7 @@ fn span(cx: &Cx, screen_w: f32, left: &[Cluster], right: &[Cluster]) -> (f32, f3
 
 /// Thanh không có pill ở giữa: các cụm đứng liền nhau thành một hàng giữa màn hình, như Dock.
 fn joined(cx: &Cx, screen_w: f32) -> Vec<(Cluster, RectF)> {
-    let (y, h) = if cx.notch() { (0.0, NOTCH_H) } else { (FLOAT_Y, FLOAT_H) };
+    let (y, h) = if cx.notch() { (0.0, bar_h(cx)) } else { (FLOAT_Y, bar_h(cx)) };
     let edge = if cx.notch() { 8.0 } else { 14.0 };
     let place = |c, x, w| (c, RectF { x, y, w, h });
     let width = |c: Cluster| layout(cx.ink, &cluster(cx, c), screen_w, h).rect.w;
@@ -321,7 +338,7 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
     if let (Some(p), Some(apps)) = (cx.pointer, apps) {
         // Hàng app nở ra hai phía quanh chuột, các cụm cùng bên dạt theo.
         let most = zoom_most(cx);
-        let (before, after) = (push(p, most), push(apps.w - 2.0 * apps_pad(cx) - p, most));
+        let (before, after) = (push(cx, p, most), push(cx, apps.w - 2.0 * apps_pad(cx) - p, most));
         let moving = beside_apps(cx, screen_w, apps);
         for (c, r) in out.iter_mut().filter(|p| moving(p)) {
             r.x += if r.x > apps.x { after } else { -before };
@@ -371,7 +388,7 @@ fn still(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
     }
     let notch = cx.notch();
     let bar_y = if notch { 0.0 } else { FLOAT_Y };
-    let bar_h = if notch { NOTCH_H } else { FLOAT_H };
+    let bar_h = bar_h(cx);
     let edge = if notch { 8.0 } else { 14.0 };
     // Ở dáng Notch, khoảng cách từ thân pill tới cụm là 22 px; trừ 9 px vai cong còn 13 px.
     let pill_gap = if notch { 13.0 } else { 14.0 };
@@ -491,14 +508,14 @@ pub fn dock_pointer(cx: &Cx, screen_w: f32, pill_w: f32) -> Option<(f32, f32)> {
     }
     let dock = cx.app.dock.filter(|d| d.monitor == cx.monitor)?;
     let x = dock.x? as f32;
-    if cx.app.config.dock.phong_to == Magnify::Tat {
+    if cx.app.config.dock.phong_to == Magnify::Tat || cx.app.config.dock.hien_ten {
         return None;
     }
     let places = bar(&Cx { pointer: None, ..*cx }, screen_w, pill_w);
     let apps = places.iter().find(|p| p.0 == Cluster::Apps)?.1;
     // Ngược lại của `push`: mỗi phía nở nhiều nhất `most * REACH / 2`.
     let most = dock_room(cx, screen_w, pill_w, &places, apps) / (REACH * 0.5);
-    Some((x - apps.x - apps_pad(cx), 1.0 + (SQUEEZE + most * APP_SLOT_W) / APP_ICON_SZ))
+    Some((x - apps.x - apps_pad(cx), 1.0 + (SQUEEZE + most * slot_width(cx)) / cx.app.bar_icon()))
 }
 
 /// Icon ngay dưới chuột to gấp bấy nhiêu lần.
@@ -514,24 +531,25 @@ fn icon_zoom(away: f32, most: f32) -> f32 {
 }
 
 /// Điểm cách chuột `away` thì dạt thêm ra xa bấy nhiêu. Đây là tổng phần nở thêm từ chuột tới đó, nên các ô luôn khít nhau.
-fn push(away: f32, zoom: f32) -> f32 {
+fn push(cx: &Cx, away: f32, zoom: f32) -> f32 {
     use std::f32::consts::{PI, TAU};
     let t = away.clamp(-REACH, REACH);
-    let most = (APP_ICON_SZ * (zoom - 1.0) - SQUEEZE) / APP_SLOT_W;
+    let most = (cx.app.bar_icon() * (zoom - 1.0) - SQUEEZE) / slot_width(cx);
     most * (t * 0.5 + REACH / TAU * (PI * t / REACH).sin())
 }
 
 fn island(cx: &Cx, content: Node<Action>, pad_x_float: f32, pad_x_notch: f32) -> Node<Action> {
     let notch = cx.notch();
     if notch {
-        content.h(Len::Px(NOTCH_H)).pad(pad_x_notch, 0.0, pad_x_notch, 0.0)
+        content.h(Len::Px(bar_h(cx))).pad(pad_x_notch, 0.0, pad_x_notch, 0.0)
     } else {
         let theme = cx.theme();
+        let h = bar_h(cx);
         content
-            .h(Len::Px(FLOAT_H))
+            .h(Len::Px(h))
             .pad(pad_x_float, 0.0, pad_x_float, 0.0)
             .fill(Fill::Fade(vec![(0.0, theme.top), (1.0, theme.deep)]))
-            .radius(17.0)
+            .radius(h * 0.5)
     }
 }
 
@@ -544,8 +562,16 @@ fn indicator_pad(cx: &Cx) -> f32 {
     }
 }
 
+fn slot_width(cx: &Cx) -> f32 {
+    (cx.app.bar_icon() + 9.).max(28.)
+}
+
+pub(crate) fn dock_height(cx: &Cx) -> f32 {
+    (bar_h(cx) + (bar_h(cx) + cx.app.bar_icon()) * 0.5 * (ZOOM - 1.)).ceil().max(DOCK_H)
+}
+
 fn bar_h(cx: &Cx) -> f32 {
-    if cx.notch() { NOTCH_H } else { FLOAT_H }
+    cx.app.bar_height()
 }
 
 fn cluster_machine(cx: &Cx) -> Node<Action> {
@@ -612,7 +638,7 @@ fn cluster_quota(cx: &Cx) -> Node<Action> {
 
 /// Ô hiện trên thanh, và ô không đủ chỗ. Ưu tiên giữ app đã ghim và nhóm, cắt app chưa ghim ở cuối trước.
 fn split_items<'a>(cx: &Cx<'a>) -> (Vec<BarItem<'a>>, Vec<BarItem<'a>>) {
-    let all = cx.app.bar_items();
+    let all = cx.app.bar_slots();
     let cap = cx.apps_cap.unwrap_or_else(|| apps_limit(cx, cx.screen_w(), bar_pill_w(cx)));
     if all.len() <= cap {
         return (all, vec![]);
@@ -670,14 +696,14 @@ pub(super) fn group_icon(apps: &[&AppEntry], size: f32) -> Node<Action> {
     row([grid]).size(size, size).center().bg(WHITE.alpha(0.14)).radius(rad)
 }
 
-fn amber_tile(key: Key, h: f32) -> Node<Action> {
+fn amber_tile(cx: &Cx, key: Key, h: f32) -> Node<Action> {
     // 28×28 vừa gọn bên trong đường cong bo 17 px ở đầu/cuối cụm, kể cả trên nút "…".
     let tile = Node::new(Kind::Space)
         .size(28.0, (h - 6.0).max(24.0))
         .bg(WARN.alpha(0.24))
         .radius(8.0)
         .key(key, Motion::Slide);
-    row([tile]).size(APP_SLOT_W, h).center()
+    row([tile]).size(slot_width(cx), h).center()
 }
 
 /// Vòng sáng quanh icon đích khi đang kéo giữ đủ 400 ms để tạo hoặc thêm vào nhóm.
@@ -690,31 +716,40 @@ fn merge_ring(cx: &Cx, key: Key, h: f32) -> Node<Action> {
     .bg(cx.theme().accent.alpha(0.18))
     .radius(8.0)
     .key(key, Motion::Slide);
-    row([ring]).size(APP_SLOT_W, h).justify(Align::Center).align(Align::Start).pad(0.0, 2.5, 0.0, 0.0)
+    row([ring]).size(slot_width(cx), h).justify(Align::Center).align(Align::Start).pad(0.0, 2.5, 0.0, 0.0)
 }
 
 fn cluster_apps(cx: &Cx) -> Node<Action> {
     let h = bar_h(cx);
     let (visible, trimmed) = split_items(cx);
+    let named = visible.iter().filter(|a| a.running() && !matches!(a, BarItem::Group { .. })).count();
+    let label = if cx.app.config.dock.hien_ten && named > 0 && trimmed.is_empty() {
+        let free = app_space(cx, cx.screen_w(), bar_pill_w(cx)).1;
+        let room = cx.preview_width.map_or(free, |width| {
+            (width - apps_width(cx, apps_pad(cx), visible.len(), visible.len())).max(0.)
+        });
+        let extra = room / named as f32;
+        if extra >= 52. { (extra - 8.).min(160.).floor() } else { 0. }
+    } else { 0. };
     let most = zoom_most(cx);
-    let sorting = cx.app.sorting.is_some() || cx.app.app_sorting.is_some();
+    let sorting = label > 0. || cx.app.sorting.is_some() || cx.app.app_sorting.is_some();
     // Bề rộng ô thứ `i`, và độ phóng của icon trong ô.
     let size = |i: usize| {
         if sorting {
-            return (APP_SLOT_W, None);
+            return (slot_width(cx), None);
         }
-        let x = i as f32 * APP_SLOT_W;
+        let x = i as f32 * slot_width(cx);
         let zooming = cx.app.dock.is_some_and(|d| d.monitor == cx.monitor);
         match cx.pointer {
             Some(p) => (
-                APP_SLOT_W + push(x + APP_SLOT_W - p, most) - push(x - p, most),
-                Some(icon_zoom(x + APP_SLOT_W * 0.5 - p, most)),
+                slot_width(cx) + push(cx, x + slot_width(cx) - p, most) - push(cx, x - p, most),
+                Some(icon_zoom(x + slot_width(cx) * 0.5 - p, most)),
             ),
-            None => (APP_SLOT_W, zooming.then_some(1.0)),
+            None => (slot_width(cx), zooming.then_some(1.0)),
         }
     };
 
-    let start = dock_slot(None, row([icon("i-windows11", APP_ICON_SZ)]), Key::of("app-start"), vec![], h, size(0), cx.below())
+    let start = dock_slot(None, row([icon("i-windows11", cx.app.bar_icon())]), Key::of("app-start"), vec![], h, size(0), cx)
         .button("Start", Action::StartButton)
         .on(Gesture::Right, Action::Open(Place::Menu(Menu::Windows)));
 
@@ -723,14 +758,15 @@ fn cluster_apps(cx: &Cx) -> Node<Action> {
     for item in &visible {
         let slot_sz = size(kids.len());
         match item {
-            BarItem::App(entry) => kids.push(app_slot(cx, entry, h, slot_sz)),
+            BarItem::App(entry) => kids.push(app_slot(cx, entry, None, h, slot_sz, label)),
+            BarItem::Window(entry, win) => kids.push(app_slot(cx, entry, Some(win), h, slot_sz, label)),
             BarItem::Group { index, name, apps } => kids.push(group_slot(cx, *index, name, apps, h, slot_sz)),
         }
     }
     if !trimmed.is_empty() {
         let more_attn = trimmed.iter().any(BarItem::attention);
         let dots = row([icon("f-more-horizontal", 18.0).color(if more_attn { WARN } else { MUTED })]);
-        let more_bg = more_attn.then(|| amber_tile(Key::of("app-more-attn"), h));
+        let more_bg = more_attn.then(|| amber_tile(cx, Key::of("app-more-attn"), h));
         let mut more_under = vec![];
         if more_attn {
             let ind = Node::new(Kind::Space)
@@ -741,7 +777,7 @@ fn cluster_apps(cx: &Cx) -> Node<Action> {
             let bottom_pad = indicator_pad(cx);
             more_under.push(row([ind]).justify(Align::Center).align(Align::End).pad(0.0, 0.0, 0.0, bottom_pad));
         }
-        let more = dock_slot(more_bg, dots, Key::of("app-more"), more_under, h, size(kids.len()), cx.below())
+        let more = dock_slot(more_bg, dots, Key::of("app-more"), more_under, h, size(kids.len()), cx)
             .button("Ứng dụng khác", Action::Toggle(Place::Card(Card::Windows(String::new()))));
         kids.push(more);
     }
@@ -760,9 +796,10 @@ fn dock_slot(
     under: Vec<Node<Action>>,
     h: f32,
     (w, zoom): (f32, Option<f32>),
-    below: bool,
+    cx: &Cx,
 ) -> Node<Action> {
-    let mut image = image.size(APP_SLOT_W, h).center().key(key, Motion::Slide);
+    let below = cx.below();
+    let mut image = image.size(slot_width(cx), h).center().key(key, Motion::Slide);
     if let Some(z) = zoom {
         image = image.zoom(z, if below { h - ZOOM_Y } else { ZOOM_Y });
     }
@@ -770,13 +807,13 @@ fn dock_slot(
         // Thanh ở dưới thì icon nở lên trên, nền ô và vạch báo đứng yên ở đáy.
         let mut layers = Vec::with_capacity(under.len() + 2);
         if let Some(bg) = back {
-            layers.push(row([bg]).size(w, DOCK_H).justify(Align::Center).align(Align::End));
+            layers.push(row([bg]).size(w, dock_height(cx)).justify(Align::Center).align(Align::End));
         }
-        layers.push(row([image]).size(w, DOCK_H).justify(Align::Center).align(Align::End));
-        layers.extend(under.into_iter().map(|n| n.size(w, DOCK_H)));
-        return stack(layers).size(w, DOCK_H);
+        layers.push(row([image]).size(w, dock_height(cx)).justify(Align::Center).align(Align::End));
+        layers.extend(under.into_iter().map(|n| n.size(w, dock_height(cx))));
+        return stack(layers).size(w, dock_height(cx));
     }
-    let bottom = (h - APP_ICON_SZ) * 0.5 + APP_ICON_SZ;
+    let bottom = (h - cx.app.bar_icon()) * 0.5 + cx.app.bar_icon();
     let slot_h = h + (bottom - ZOOM_Y) * (zoom.unwrap_or(1.0) - 1.0);
     let mut layers = Vec::with_capacity(under.len() + 2);
     if let Some(bg) = back {
@@ -787,10 +824,14 @@ fn dock_slot(
     stack(layers).size(w, slot_h)
 }
 
-fn app_slot(cx: &Cx, entry: &AppEntry, h: f32, size: (f32, Option<f32>)) -> Node<Action> {
+fn app_slot(cx: &Cx, entry: &AppEntry, window: Option<&pilune_core::data::AppWindow>, h: f32, size: (f32, Option<f32>), label: f32) -> Node<Action> {
+    let slot_id = match window {
+        Some(w) if entry.windows.first() != Some(w) => format!("{}:{}", entry.id, w.id),
+        _ => entry.id.clone(),
+    };
     let running = !entry.windows.is_empty();
-    let active = entry.windows.iter().any(|w| w.active);
-    let attention = entry.windows.iter().any(|w| w.attention);
+    let active = window.map_or_else(|| entry.windows.iter().any(|w| w.active), |w| w.active);
+    let attention = window.map_or_else(|| entry.windows.iter().any(|w| w.attention), |w| w.attention);
     let carried = cx.app.app_sorting.as_ref().is_some_and(|s| s.id == entry.id && s.monitor == cx.monitor);
     let merging = cx
         .app
@@ -799,17 +840,17 @@ fn app_slot(cx: &Cx, entry: &AppEntry, h: f32, size: (f32, Option<f32>)) -> Node
         .is_some_and(|s| s.monitor == cx.monitor && s.merge_target.as_deref() == Some(entry.id.as_str()));
 
     let pic_node = match &entry.icon {
-        Some(p) => pic(p, APP_ICON_SZ, APP_ICON_SZ),
-        None => Node::new(Kind::Space).size(APP_ICON_SZ, APP_ICON_SZ),
+        Some(p) => pic(p, cx.app.bar_icon(), cx.app.bar_icon()),
+        None => Node::new(Kind::Space).size(cx.app.bar_icon(), cx.app.bar_icon()),
     };
-    let mut image = row([pic_node]).size(APP_SLOT_W, h).center();
+    let mut image = row([pic_node]).size(slot_width(cx), h).center();
     if carried {
         image = image.opacity(0.3);
     }
     let back = if merging {
-        Some(merge_ring(cx, Key::at("app-ring", &entry.id), h))
+        Some(merge_ring(cx, Key::at("app-ring", &slot_id), h))
     } else if attention {
-        let tile = amber_tile(Key::at("app-attn", &entry.id), h);
+        let tile = amber_tile(cx, Key::at("app-attn", &slot_id), h);
         Some(if carried { tile.opacity(0.3) } else { tile })
     } else {
         None
@@ -828,7 +869,7 @@ fn app_slot(cx: &Cx, entry: &AppEntry, h: f32, size: (f32, Option<f32>)) -> Node
             .size(iw, 2.5)
             .bg(col)
             .radius(1.25)
-            .key(Key::at("app-ind", &entry.id), Motion::Stretch);
+            .key(Key::at("app-ind", &slot_id), Motion::Stretch);
         if carried {
             ind = ind.opacity(0.3);
         }
@@ -836,9 +877,21 @@ fn app_slot(cx: &Cx, entry: &AppEntry, h: f32, size: (f32, Option<f32>)) -> Node
         under.push(row([ind]).justify(Align::Center).align(Align::End).pad(0.0, 0.0, 0.0, bottom_pad));
     }
 
-    let slot = dock_slot(back, image, Key::at("app", &entry.id), under, h, size, cx.below())
-        .button(&entry.name, Action::AppClick(entry.id.clone()))
-        .on(Gesture::Middle, Action::AppNew(entry.id.clone()))
+    let slot = dock_slot(back, image, Key::at("app", &slot_id), under, h, size, cx);
+    let slot = if label > 0. && running {
+        let title = super::ellipsis(&entry.name, 13., 500).color(WHITE).max_w(label);
+        let title = row([title]).h(Len::Px(h)).pad(0., 0., 8., 0.).align(Align::Center);
+        row([slot, title]).align(if cx.below() { Align::End } else { Align::Start })
+    } else { slot };
+    let click = window.map_or_else(|| Action::AppClick(entry.id.clone()), |w| Action::WindowClick(w.id));
+    let middle = match window {
+        Some(w) if cx.app.config.dock.giua_dong => Action::WindowClose(w.id),
+        _ => Action::AppMiddle(entry.id.clone()),
+    };
+    let slot = slot
+        .wheel_for(entry.id.clone(), |id, steps| wheel(Some(id), steps))
+        .button(&entry.name, click)
+        .on(Gesture::Middle, middle)
         .on(Gesture::Right, Action::Open(Place::Menu(Menu::App(entry.id.clone()))))
         .on(Gesture::Enter, Action::AppEnter(entry.id.clone()))
         .on(Gesture::Leave, Action::AppLeave)
@@ -860,14 +913,14 @@ fn group_slot(cx: &Cx, index: usize, name: &str, apps: &[&AppEntry], h: f32, siz
         .as_ref()
         .is_some_and(|s| s.monitor == cx.monitor && s.merge_target.as_deref() == Some(gkey.as_str()));
 
-    let mut image = row([group_icon(apps, APP_ICON_SZ)]).size(APP_SLOT_W, h).center();
+    let mut image = row([group_icon(apps, cx.app.bar_icon())]).size(slot_width(cx), h).center();
     if carried {
         image = image.opacity(0.3);
     }
     let back = if merging {
         Some(merge_ring(cx, Key::at("group-ring", index), h))
     } else if attention {
-        let tile = amber_tile(Key::at("group-attn", index), h);
+        let tile = amber_tile(cx, Key::at("group-attn", index), h);
         Some(if carried { tile.opacity(0.3) } else { tile })
     } else {
         None
@@ -895,7 +948,7 @@ fn group_slot(cx: &Cx, index: usize, name: &str, apps: &[&AppEntry], h: f32, siz
     }
 
     let label = if !name.is_empty() { name.to_string() } else { format!("Nhóm ({} app)", apps.len()) };
-    dock_slot(back, image, Key::at("group", index), under, h, size, cx.below())
+    dock_slot(back, image, Key::at("group", index), under, h, size, cx)
         .button(label, Action::GroupClick(index))
         .on(Gesture::Right, Action::Open(Place::Menu(Menu::Group(index))))
         .on(Gesture::Enter, Action::GroupEnter(index))
@@ -908,7 +961,29 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
     let notch = cx.notch();
     let has_pins = !cx.app.tray_pinned.is_empty();
     // Ghim hết icon vẫn còn mũi tên: thẻ của nó là nơi kéo icon về để ẩn lại.
-    let has_arrow = has_pins || !cx.app.tray_hidden.is_empty();
+    let bar = &cx.app.config.thanh;
+    let has_arrow = bar.shows("khay") && (has_pins || !cx.app.tray_hidden.is_empty());
+    let part = |node: Node<Action>, id| {
+        // Mở rộng vùng bấm vào khoảng trống hai bên, giữ nguyên vị trí nét vẽ.
+        let inset = match id {
+            "wifi" | "loa" => 5.5,
+            "go" => 2.,
+            "so_pin" => ((28. - layout(cx.ink, &node, 100., h).rect.w) / 2.).clamp(0., 6.),
+            _ => 0.,
+        };
+        let node = match id {
+            "wifi" | "loa" | "so_pin" | "pin" => stack([row([]).size(28., 28.), node]).center(),
+            "gio" | "ngay" if !cx.app.config.dong_ho.hai_dong => row([node]).h(Len::Px(28.)).center(),
+            _ => node,
+        };
+        let node = if node.on.iter().any(|(g, _)| *g == Gesture::Click) {
+            node
+        } else {
+            node.on(Gesture::Click, Action::StatusClick)
+        };
+        let node = node.on(Gesture::Right, Action::Open(Place::Menu(Menu::StatusIcon(id))));
+        if inset > 0. { row([node]).pad(-inset, 0., -inset, 0.) } else { node }
+    };
 
     let mut outer_kids = Vec::new();
 
@@ -916,7 +991,7 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
     // Khi cả hai cùng hiện, `pins` chồng 2 px mép phải `trb` để khớp `margin-right:-7 + gap:8 + margin-left:-3`.
     match (has_arrow, has_pins) {
         (true, true) => {
-            let arrow = tray_arrow(cx, h);
+            let arrow = part(tray_arrow(cx, h), "khay");
             let pins = row(cx.app.tray_pinned.iter().map(tray_pin_cell).collect::<Vec<_>>())
                 .gap(2.0)
                 .pad(26.0, 0.0, 0.0, 0.0);
@@ -928,7 +1003,7 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
             );
         }
         (true, false) => {
-            outer_kids.push(tray_arrow(cx, h));
+            outer_kids.push(part(tray_arrow(cx, h), "khay"));
         }
         (false, true) => {
             let pins = row(cx.app.tray_pinned.iter().map(tray_pin_cell).collect::<Vec<_>>()).gap(2.0);
@@ -949,30 +1024,43 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
         info_kids.push(icon("k-camera", 16.0).tip(tip));
     }
 
-    if let Some(kb) = &cx.app.keyboard {
-        info_kids.push(typing_badge(kb, kb == "VI").button("Đổi bàn phím", Action::NextKeyboard).tip("Đổi bàn phím"));
+    if bar.shows("go") && let Some(kb) = &cx.app.keyboard {
+        let badge = row([typing_badge(kb, kb == "VI")]).size(28., 28.).center()
+            .button("Đổi bàn phím", Action::NextKeyboard).tip("Đổi bàn phím");
+        info_kids.push(part(badge, "go"));
     }
-
-    info_kids.push(icon(wifi_icon(cx.app.net), 17.0).color(WHITE));
-    info_kids.push(icon(speaker_icon(cx.app.volume), 17.0).color(WHITE));
-
+    if bar.shows("wifi") { info_kids.push(part(icon(wifi_icon(cx.app.net), 17.).color(WHITE), "wifi")); }
+    if bar.shows("loa") { info_kids.push(part(icon(speaker_icon(cx.app.volume), 17.).color(WHITE), "loa")); }
     if let Some(bat) = cx.app.battery {
-        info_kids.push(digits("bar-bat", &bat.percent.min(100).to_string(), 14.5, 600, WHITE));
-        info_kids.push(battery_widget(bat));
+        if bar.shows("so_pin") {
+            info_kids.push(part(digits("bar-bat", &bat.percent.min(100).to_string(), 14.5, 600, WHITE), "so_pin"));
+        }
+        if bar.shows("pin") { info_kids.push(part(battery_widget(bat), "pin")); }
     }
 
     // Pill đang hiện ngày thì cụm trạng thái bỏ phần ngày để không lặp. Bảng chính đang mở cũng vậy,
     // nhờ thế còn chỗ cho các cụm dạt sang.
     let panel = cx.app.open.as_ref().is_some_and(|o| o.monitor == cx.monitor && matches!(o.place, Place::Panel(_)));
-    if !panel && !matches!(cx.app.pill, Pill::Date) {
-        let c = &cx.app.clock;
-        let date_str = format!("{} {}/{}", short_weekday(c.weekday), c.day, c.month);
-        let date_color = if notch { WHITE.alpha(0.82) } else { MUTED };
-        info_kids.push(text(date_str, 14.5, 500).color(date_color));
+    let cfg = &cx.app.config.dong_ho;
+    let show_date = bar.shows("ngay") && (cfg.hai_dong || !cfg.mau.is_empty()
+        || !bar.shows("gio") || (!panel && !matches!(cx.app.pill, Pill::Date)));
+    let color = if notch { WHITE.alpha(0.82) } else { MUTED };
+    let date = |size| super::ellipsis(cx.app.bar_date(), size, 500).color(color).max_w(160.);
+    let time = |size| {
+        let label = cx.app.bar_time();
+        if let Some((value, period)) = label.split_once(' ') {
+            row([digits("bar-time", value, size, 600, WHITE), text(format!(" {period}"), size, 600).color(WHITE)]).gap(2.)
+        } else {
+            digits("bar-time", &label, size, 600, WHITE)
+        }
+    };
+    if cfg.hai_dong && show_date && bar.shows("gio") {
+        info_kids.push(col([part(time(12.5), "gio"), part(date(11.), "ngay")]).center());
+    } else {
+        if show_date { info_kids.push(part(date(14.5), "ngay")); }
+        if bar.shows("gio") { info_kids.push(part(time(14.5), "gio")); }
     }
-
-    let time_str = format!("{:02}:{:02}", cx.app.clock.hour, cx.app.clock.minute);
-    info_kids.push(digits("bar-time", &time_str, 14.5, 600, WHITE));
+    if info_kids.is_empty() { info_kids.push(row([icon("f-settings", 17.)]).size(28., 28.).center()); }
 
     // Khoảng cách từ phần khay sang phần trạng thái theo CSS `.trb` (`-7`) và `.pins` (`-3`).
     let info_pad_l = match (has_arrow, has_pins) {
@@ -1001,14 +1089,13 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
         .h(Len::Px(h))
         .gap(0.0)
         .pad(pad_l, 0.0, 0.0, 0.0)
-        .wheel(Action::Scroll)
         // Icon kéo từ thẻ khay, thả đâu trên cụm này cũng được ghim. Thả trúng một icon thì đứng trước icon đó.
         .accept(0, |id, _| Action::TrayDrop { id, pinned: true, before: None });
     if !notch {
         let theme = cx.theme();
         root = root
             .fill(Fill::Fade(vec![(0.0, theme.top), (1.0, theme.deep)]))
-            .radius(17.0);
+            .radius(h * 0.5);
     }
     root
 }
@@ -1117,16 +1204,4 @@ fn build_battery_shell() -> Pic {
         }
     }
     Pic(Arc::new(Bitmap { w: W, h: H, px }))
-}
-
-fn short_weekday(w: u8) -> &'static str {
-    match w % 7 {
-        0 => "T2",
-        1 => "T3",
-        2 => "T4",
-        3 => "T5",
-        4 => "T6",
-        5 => "T7",
-        _ => "CN",
-    }
 }

@@ -69,7 +69,7 @@ fn sample_app(ink: &Ink) -> App {
     // 4. Thùng rác.
     app.on(
         213_000,
-        Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { items: 23, bytes: 418 * MB })))),
+        Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { snapshot: Default::default(), items: 23, bytes: 418 * MB })))),
     );
 
     // 5. Pin máy.

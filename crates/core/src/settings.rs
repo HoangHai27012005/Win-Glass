@@ -104,6 +104,8 @@ pub struct Settings {
     pub mail_err: Option<String>,
     /// Thời điểm viên thuốc xem thử chuyển động co lại về cỡ nghỉ.
     pub motion_pulse_until: Option<Ms>,
+    pub wheel_preview: Option<u8>,
+    pub bar_size: Option<(bool, u8)>,
     /// Chữ đang gõ trong ô "Tìm cài đặt" ở đầu cột trái.
     pub find: String,
     /// Dòng cài đặt vừa nhảy tới từ kết quả tìm, đang sáng lên một nhịp.
@@ -123,6 +125,8 @@ pub struct Settings {
     pub catalog_scroll: usize,
     /// Danh sách chọn Chất liệu nền đang mở.
     pub material_menu: bool,
+    /// Danh sách chọn việc khi bấm chỗ trống đang mở (`Some(false)` bấm đôi, `Some(true)` bấm giữa).
+    pub blank_menu: Option<bool>,
     /// Thông báo kết quả chép / dán mã chia sẻ chủ đề (`true` là lỗi).
     pub share_note: Option<(String, bool)>,
     /// Chủ đề riêng đang chờ bấm lần hai trong 4 giây để xoá.
@@ -297,6 +301,10 @@ pub enum Do {
     Forget(WidgetId, String),
     /// Chạy lại viên thuốc xem thử chuyển động trong trang Giao diện.
     PreviewMotion,
+    PreviewWheel(i32),
+    StatusIcon(&'static str),
+    BarSize(bool, u8),
+    FinishSize,
     /// Chữ đang gõ trong ô "Tìm cài đặt" ở cột trái.
     Find(String),
     /// Bấm một dòng trong kết quả tìm: nhảy tới đúng trang và làm sáng dòng đó một nhịp.
@@ -305,12 +313,18 @@ pub enum Do {
     ExportConfig,
     /// Nhập cấu hình từ file `.pilune`.
     ImportConfig,
+    /// Xoá toàn bộ bộ nhớ đệm bìa album động.
+    ClearArtworkCache,
     /// Chọn một chủ đề có sẵn, trong kho (`kho:<id>`) hoặc riêng (`rieng:<id>`).
     PickTheme(String),
     /// Hoàn tác về chủ đề trước đó trong vòng 10 giây.
     UndoTheme,
     /// Mở/đóng danh sách chọn Chất liệu nền.
     ToggleMaterialMenu,
+    /// Mở/đóng danh sách chọn việc khi bấm chỗ trống (`false` bấm đôi, `true` bấm giữa).
+    ToggleBlankMenu(bool),
+    /// Đổi việc khi bấm chỗ trống (`false` bấm đôi, `true` bấm giữa) và đóng danh sách.
+    SetBlank(bool, crate::config::BlankAction),
     /// Đổi chất liệu nền (độc lập với chủ đề).
     SetMaterial(Material),
     /// Chỉnh ba thanh kéo Kính mờ (`0..=100`).
@@ -367,6 +381,7 @@ pub enum Ask {
     Minimize,
     ExportConfig,
     ImportConfig,
+    ClearArtworkCache,
     /// Ghi `%APPDATA%\Pilune\chu-de.toml` ở luồng nền.
     SaveThemes(String),
     /// Mở công cụ lấy màu màn hình sẵn có cho ô màu của chủ đề.
@@ -380,6 +395,11 @@ pub const LEFT_END: u64 = 0;
 pub const RIGHT_END: u64 = 1;
 /// Tên của cụm trạng thái trong `[thanh]`. Không nằm trong `trai` hay `phai` thì nằm góc phải mặc định.
 pub const STATUS_ID: WidgetId = "trang_thai";
+
+pub const STATUS_ICONS: [(&str, &str); 8] = [
+    ("go", "Bộ gõ"), ("wifi", "Wi-Fi"), ("loa", "Loa"), ("pin", "Pin"),
+    ("so_pin", "Phần trăm pin"), ("ngay", "Ngày"), ("gio", "Giờ"), ("khay", "Mũi tên khay"),
+];
 
 /// Mã số của một cụm, dùng khi kéo đổi chỗ.
 pub fn code(id: &str) -> u64 {
@@ -399,6 +419,21 @@ impl App {
             return Some(Side::Left);
         }
         c.phai.iter().any(|x| x == id).then_some(Side::Right)
+    }
+
+    pub fn bar_size(&self, height: bool) -> u8 {
+        let bar = &self.config.thanh;
+        let saved = if height { bar.chieu_cao } else { bar.co_icon };
+        self.settings.as_ref().and_then(|s| s.bar_size)
+            .filter(|&(h, _)| h == height).map_or(saved, |(_, v)| v)
+    }
+
+    pub fn bar_height(&self) -> f32 {
+        f32::from(self.bar_size(true)) - if self.config.pill.dang == crate::config::Shape::Notch { 2. } else { 0. }
+    }
+
+    pub fn bar_icon(&self) -> f32 {
+        f32::from(self.bar_size(false)).min(self.bar_height() - 6.)
     }
 
     pub(crate) fn settings_do(&mut self, mon: MonitorId, what: Do, fx: &mut Vec<Effect>) {
@@ -504,6 +539,18 @@ impl App {
                 }
                 self.put_bar(fx);
             }
+            Do::StatusIcon(id) => {
+                let bar = &mut self.config.thanh;
+                if bar.shows(id) {
+                    bar.an_trang_thai.push(id.into());
+                } else {
+                    bar.an_trang_thai.retain(|v| v != id);
+                }
+                put(fx, "thanh", "an_trang_thai", Value::List(bar.an_trang_thai.clone()));
+                if matches!(self.open, Some(Open { place: Place::Menu(Menu::StatusIcon(_)), .. })) {
+                    self.set_open(None, fx);
+                }
+            }
             Do::Part(id, part) => {
                 let mut on: Vec<Part> = self.bar_parts(id).into_iter().filter(|p| p.1).map(|p| p.0).collect();
                 match on.iter().position(|p| *p == part) {
@@ -579,6 +626,7 @@ impl App {
                     s.mail_err = None;
                 }
                 Some(s) if s.material_menu => s.material_menu = false,
+                Some(s) if s.blank_menu.is_some() => s.blank_menu = None,
                 Some(s) if s.catalog_open => {
                     s.catalog_open = false;
                     s.catalog = None;
@@ -637,6 +685,22 @@ impl App {
             Do::PluginFolder => fx.push(Effect::Settings(Ask::Folder)),
             Do::PluginReload => fx.push(Effect::Settings(Ask::Reload)),
             Do::Forget(id, key) => fx.push(Effect::Settings(Ask::Secret(id.into(), key, String::new()))),
+            Do::BarSize(height, size) => {
+                if let Some(s) = &mut self.settings {
+                    s.bar_size = Some((height, size));
+                }
+            }
+            Do::FinishSize => {
+                if let Some((height, size)) = self.settings.as_mut().and_then(|s| s.bar_size.take()) {
+                    put(fx, "thanh", if height { "chieu_cao" } else { "co_icon" }, Value::Int(size.into()));
+                }
+            }
+            Do::PreviewWheel(steps) => {
+                if self.config.thanh.lan_chuot && let Some(s) = &mut self.settings {
+                    let v = i32::from(s.wheel_preview.unwrap_or(50));
+                    s.wheel_preview = Some(v.saturating_add(steps.saturating_mul(2)).clamp(0, 100) as u8);
+                }
+            }
             Do::PreviewMotion => self.trigger_motion_preview(self.now),
             Do::Find(text) => {
                 if let Some(s) = &mut self.settings {
@@ -653,6 +717,8 @@ impl App {
                     s.plugin = None;
                     s.editing = None;
                     s.mail_err = None;
+                    s.material_menu = false;
+                    s.blank_menu = None;
                     s.highlight = Some(row);
                     s.highlight_until = Some(self.now.saturating_add(1_200));
                     s.turn = s.turn.wrapping_add(1);
@@ -660,11 +726,39 @@ impl App {
             }
             Do::ExportConfig => fx.push(Effect::Settings(Ask::ExportConfig)),
             Do::ImportConfig => fx.push(Effect::Settings(Ask::ImportConfig)),
+            Do::ClearArtworkCache => {
+                self.artwork.clear();
+                fx.push(Effect::Settings(Ask::ClearArtworkCache));
+                self.state.pill.show_said(self.now, "Đã xoá bộ nhớ đệm bìa động".into(), FEEDBACK_MS);
+            }
             Do::PickTheme(id) => self.pick_theme(id, fx),
             Do::UndoTheme => self.undo_theme(fx),
             Do::ToggleMaterialMenu => {
                 if let Some(s) = &mut self.settings {
                     s.material_menu = !s.material_menu;
+                    if s.material_menu {
+                        s.blank_menu = None;
+                    }
+                }
+            }
+            Do::ToggleBlankMenu(middle) => {
+                if let Some(s) = &mut self.settings {
+                    s.blank_menu = if s.blank_menu == Some(middle) { None } else { Some(middle) };
+                    if s.blank_menu.is_some() {
+                        s.material_menu = false;
+                    }
+                }
+            }
+            Do::SetBlank(middle, action) => {
+                if let Some(s) = &mut self.settings {
+                    s.blank_menu = None;
+                }
+                if middle {
+                    self.config.thanh.bam_giua = action;
+                    put(fx, "thanh", "bam_giua", Value::Text(action.key().into()));
+                } else {
+                    self.config.thanh.bam_doi = action;
+                    put(fx, "thanh", "bam_doi", Value::Text(action.key().into()));
                 }
             }
             Do::SetMaterial(mat) => {
@@ -979,6 +1073,7 @@ impl App {
             Slot::Text(section, key) => {
                 let c = &self.config;
                 match (section.as_str(), key.as_str()) {
+                    ("dong_ho", "mau") => c.dong_ho.mau.clone(),
                     ("mau", "nhan") => c.mau.nhan.clone(),
                     ("giao_dien", "nen_tren") => c.giao_dien.nen_tren.clone(),
                     ("giao_dien", "nen_duoi") => c.giao_dien.nen_duoi.clone(),
@@ -1513,6 +1608,35 @@ mod tests {
     }
 
     #[test]
+    fn bar_status_can_hide_every_icon_and_restore_one() {
+        let mut app = app();
+        for (id, _) in STATUS_ICONS {
+            let fx = run(&mut app, Do::StatusIcon(id));
+            assert!(!app.config.thanh.shows(id));
+            assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(_))));
+        }
+        assert_eq!(app.config.thanh.an_trang_thai.len(), 8);
+        run(&mut app, Do::StatusIcon("gio"));
+        assert!(app.config.thanh.shows("gio"));
+        assert!(!app.config.thanh.shows("ngay"));
+    }
+
+    #[test]
+    fn bar_size_commits_only_on_release() {
+        let mut app = app();
+        let mut fx = vec![];
+        app.settings_do(0, Do::Open(Tab::Bar), &mut fx);
+        app.settings_do(0, Do::BarSize(true, 50), &mut fx);
+        assert_eq!(app.bar_height(), 50.);
+        assert_eq!(app.config.thanh.chieu_cao, 34);
+        assert!(!fx.iter().any(|f| matches!(f, Effect::EditConfig(_))));
+        app.settings_do(0, Do::FinishSize, &mut fx);
+        assert!(fx.contains(&Effect::EditConfig(Edit::Put("thanh".into(), "chieu_cao".into(), Value::Int(50)))));
+        app.settings_do(0, Do::BarSize(false, 16), &mut fx);
+        assert_eq!(app.bar_icon(), 16.);
+    }
+
+    #[test]
     fn hello_tab_appears_only_until_settings_window_closes() {
         let mut app = app();
         assert!(!Tab::ALL.contains(&Tab::Hello), "--check dùng Tab::ALL nên không mở Hello");
@@ -1818,5 +1942,33 @@ mod tests {
         app.on(24_500, Msg::Do(0, Action::Settings(Do::ApplyShareCode(code))));
         assert_eq!(app.config.giao_dien.chat_lieu, Material::KinhMo);
         assert_eq!((app.config.giao_dien.kinh_mo, app.config.giao_dien.kinh_phu, app.config.giao_dien.kinh_dam), (75, 55, 80));
+    }
+
+    #[test]
+    fn blank_action_dropdown_toggles_selects_and_escapes() {
+        use crate::config::BlankAction;
+        let mut app = app();
+        app.on(0, Msg::Do(0, Action::Settings(Do::Open(Tab::Look))));
+        assert_eq!(app.settings.as_ref().unwrap().blank_menu, None);
+
+        // Mở danh sách bấm đôi, chuyển sang bấm giữa thì tự đóng bấm đôi, Esc thì đóng hẳn.
+        app.on(10, Msg::Do(0, Action::Settings(Do::ToggleBlankMenu(false))));
+        assert_eq!(app.settings.as_ref().unwrap().blank_menu, Some(false));
+        app.on(20, Msg::Do(0, Action::Settings(Do::ToggleBlankMenu(true))));
+        assert_eq!(app.settings.as_ref().unwrap().blank_menu, Some(true));
+        app.on(30, Msg::Do(0, Action::Settings(Do::Escape)));
+        assert_eq!(app.settings.as_ref().unwrap().blank_menu, None);
+        assert!(app.settings.is_some());
+
+        // Chọn một việc thì cập nhật ngay cấu hình, ghi file và đóng danh sách.
+        app.on(40, Msg::Do(0, Action::Settings(Do::ToggleBlankMenu(false))));
+        let fx = app.on(50, Msg::Do(0, Action::Settings(Do::SetBlank(false, BlankAction::Desktop))));
+        assert_eq!(app.settings.as_ref().unwrap().blank_menu, None);
+        assert_eq!(app.config.thanh.bam_doi, BlankAction::Desktop);
+        assert!(fx.contains(&Effect::EditConfig(Edit::Put(
+            "thanh".into(),
+            "bam_doi".into(),
+            Value::Text("desktop".into()),
+        ))));
     }
 }

@@ -1,0 +1,952 @@
+//! Tải bìa album động thẳng từ Apple (`itunes.apple.com`, `music.apple.com`, `mvod.itunes.apple.com`),
+//! lưu đệm tối đa 200 MB tại `%LOCALAPPDATA%\Pilune\bia-dong`, và phát ngoài tiến trình qua `pilune.exe --bia-dong`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use pilune_core::artwork::{
+    self, ArtKey, extract_mp4_url_with, extract_square_video_url_with, is_allowed_apple_url,
+    is_valid_mp4, normalize, pick_album_result, pick_hls_variant_with, pick_song_result,
+    primary_artist,
+};
+use pilune_core::msg::{Emit, Event};
+use serde::{Deserialize, Serialize};
+use windows::Globalization::GeographicRegion;
+use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+pub use crate::art_worker::{ArtPlayer, WORKER_ARG, WorkerStats, run_worker};
+
+use crate::http::{self, percent_encode};
+use crate::worker;
+
+/// Giới hạn bộ nhớ đệm đĩa mặc định: 200 MB.
+pub const MAX_CACHE_BYTES: u64 = 200 * 1024 * 1024;
+/// Thời gian nhớ album không có bìa động: 30 ngày.
+pub const NEGATIVE_TTL_SECS: u64 = 30 * 86_400;
+/// Chờ bài hát đứng yên trước khi hỏi mạng.
+pub const DEBOUNCE: Duration = Duration::from_millis(1_500);
+/// Giới hạn tải: trang HTML 2 MB, JSON/m3u8 256 KB, clip MP4 12 MB.
+pub const PAGE_LIMIT: usize = 2 * 1024 * 1024;
+pub const PLAYLIST_LIMIT: usize = 256 * 1024;
+pub const CLIP_LIMIT: usize = 12 * 1024 * 1024;
+pub const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+
+const INDEX_FILE: &str = "index.json";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct CacheIndex {
+    /// Tên file `.mp4` -> mốc giây Unix lần dùng gần nhất.
+    #[serde(default)]
+    used: HashMap<String, u64>,
+    /// Khoá album không có bìa động -> mốc giây Unix lần kiểm tra.
+    #[serde(default)]
+    miss: HashMap<String, u64>,
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn fnv1a_hex(s: &str) -> String {
+    let h = s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |acc, b| {
+        (acc ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{h:016x}")
+}
+
+fn album_cache_id(key: &ArtKey) -> String {
+    let a = normalize(&key.artist);
+    let b = if key.album.trim().is_empty() {
+        normalize(&key.title)
+    } else {
+        normalize(&key.album)
+    };
+    fnv1a_hex(&format!("{a}|{b}"))
+}
+
+fn clip_file_name(key: &ArtKey) -> String {
+    format!("{}_{}.mp4", album_cache_id(key), key.quality.key())
+}
+
+fn read_index(dir: &Path) -> CacheIndex {
+    fs::read(dir.join(INDEX_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn write_index(dir: &Path, idx: &CacheIndex) {
+    let _ = fs::create_dir_all(dir);
+    let Ok(bytes) = serde_json::to_vec(idx) else {
+        return;
+    };
+    let tmp = dir.join(format!("index.{}.tmp", std::process::id()));
+    if fs::write(&tmp, &bytes).is_ok() {
+        let _ = fs::rename(&tmp, dir.join(INDEX_FILE));
+    }
+}
+
+fn looks_like_cached_mp4(path: &Path) -> bool {
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = f.metadata() else {
+        return false;
+    };
+    let len = meta.len() as usize;
+    if !(24..=CLIP_LIMIT).contains(&len) {
+        return false;
+    }
+    let mut head = [0u8; 64];
+    let n = f.read(&mut head).unwrap_or(0);
+    if n < 16 {
+        return false;
+    }
+    let ftyp_size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+    ftyp_size >= 16 && ftyp_size + 8 <= len && &head[4..8] == b"ftyp"
+}
+
+/// Kiểm tra kết nối hiện tại có đang tính tiền theo dung lượng (metered) hay không.
+pub fn is_metered_network() -> bool {
+    let _com = crate::icons::ComGuard::init();
+    let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else {
+        return false;
+    };
+    let Ok(cost) = profile.GetConnectionCost() else {
+        return false;
+    };
+    let metered = matches!(
+        cost.NetworkCostType(),
+        Ok(NetworkCostType::Fixed | NetworkCostType::Variable)
+    );
+    metered || cost.OverDataLimit().unwrap_or(false) || cost.Roaming().unwrap_or(false)
+}
+
+/// Kiểm tra Windows có đang bật chế độ tiết kiệm pin hay không.
+pub fn is_power_saver() -> bool {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `status` là struct cục bộ hợp lệ để `GetSystemPowerStatus` ghi vào.
+    unsafe { GetSystemPowerStatus(&mut status).is_ok() && status.SystemStatusFlag == 1 }
+}
+
+/// Mã quốc gia hai chữ cái theo vùng của Windows (ví dụ `"vn"`, `"us"`).
+fn windows_country() -> Option<String> {
+    let _com = crate::icons::ComGuard::init();
+    let code = GeographicRegion::new().ok()?.CodeTwoLetter().ok()?.to_string_lossy().to_ascii_lowercase();
+    (code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase())).then_some(code)
+}
+
+fn country_list(preferred: Option<&str>) -> Vec<String> {
+    let mut out = Vec::with_capacity(2);
+    if let Some(c) = preferred
+        && c.len() == 2
+        && c.bytes().all(|b| b.is_ascii_lowercase())
+    {
+        out.push(c.to_string());
+    }
+    if !out.iter().any(|c| c == "us") {
+        out.push("us".into());
+    }
+    out
+}
+
+/// Xoá các clip lâu không dùng nhất trong `dir` để tổng dung lượng không vượt `max_bytes`.
+pub fn prune_cache(dir: &Path, max_bytes: u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut idx = read_index(dir);
+    let now = now_unix();
+    idx.miss.retain(|_, &mut ts| now.saturating_sub(ts) < NEGATIVE_TTL_SECS);
+
+    let mut files: Vec<(String, PathBuf, u64, u64)> = Vec::new();
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
+            continue;
+        };
+        if !name.ends_with(".mp4") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let size = meta.len();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        let used_at = idx.used.get(&name).copied().unwrap_or(mtime);
+        total = total.saturating_add(size);
+        files.push((name, path, size, used_at));
+    }
+
+    // Xoá cũ nhất trước; nếu cùng giây thì giữ thứ tự theo tên để xác định.
+    files.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.0.cmp(&b.0)));
+    for (name, path, size, _) in &files {
+        if total <= max_bytes {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(*size);
+            idx.used.remove(name);
+        }
+    }
+    let existing: HashMap<String, ()> = files
+        .into_iter()
+        .filter(|(_, p, _, _)| p.exists())
+        .map(|(n, _, _, _)| (n, ()))
+        .collect();
+    idx.used.retain(|k, _| existing.contains_key(k));
+    write_index(dir, &idx);
+}
+
+/// Xoá toàn bộ clip và bộ nhớ tạm trong thư mục đệm bìa động.
+pub fn clear_cache(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.ends_with(".mp4") || name.ends_with(".tmp") || name == INDEX_FILE {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+struct ConfigNet {
+    itunes_base: String,
+    music_base: String,
+    allow_url: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    debounce: Duration,
+    max_cache_bytes: u64,
+    clip_limit: usize,
+    check_metered: bool,
+    country: Option<String>,
+}
+
+impl ConfigNet {
+    fn apple() -> Self {
+        Self {
+            itunes_base: "https://itunes.apple.com".into(),
+            music_base: "https://music.apple.com".into(),
+            allow_url: Arc::new(is_allowed_apple_url),
+            debounce: DEBOUNCE,
+            max_cache_bytes: MAX_CACHE_BYTES,
+            clip_limit: CLIP_LIMIT,
+            check_metered: true,
+            country: windows_country(),
+        }
+    }
+}
+
+/// Nguồn tìm và tải bìa album động ở luồng nền, hỗ trợ chờ 1,5 giây và huỷ giữa chừng khi đổi bài.
+pub struct ArtworkSource {
+    cache_dir: PathBuf,
+    emit: Emit,
+    seq: Arc<AtomicU64>,
+    wake: Arc<(Mutex<u64>, Condvar)>,
+    cache_lock: Arc<Mutex<()>>,
+    net: Arc<ConfigNet>,
+}
+
+impl ArtworkSource {
+    pub fn start(cache_dir: PathBuf, emit: Emit) -> Self {
+        Self::with_net(cache_dir, emit, ConfigNet::apple())
+    }
+
+    fn with_net(cache_dir: PathBuf, emit: Emit, net: ConfigNet) -> Self {
+        Self {
+            cache_dir,
+            emit,
+            seq: Arc::new(AtomicU64::new(0)),
+            wake: Arc::new((Mutex::new(0), Condvar::new())),
+            cache_lock: Arc::new(Mutex::new(())),
+            net: Arc::new(net),
+        }
+    }
+
+    /// Yêu cầu tải bìa động cho `key`, hoặc `None` để huỷ yêu cầu đang chờ.
+    pub fn fetch(&self, key: Option<ArtKey>) {
+        let ticket = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut g = self.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            *g = ticket;
+            self.wake.1.notify_all();
+        }
+        let Some(key) = key else {
+            return;
+        };
+
+        let seq = self.seq.clone();
+        let wake = self.wake.clone();
+        let cache_lock = self.cache_lock.clone();
+        let cache_dir = self.cache_dir.clone();
+        let emit = self.emit.clone();
+        let net = self.net.clone();
+
+        worker::aside(move || {
+            let cancelled = || seq.load(Ordering::SeqCst) != ticket;
+
+            // 1. Kiểm tra đệm đĩa ngay lập tức (không chờ 1,5 giây và không cần mạng).
+            if let Some(hit) = check_disk_cache(&cache_dir, &key, &cache_lock) {
+                if !cancelled() {
+                    emit(Event::Artwork(key, hit));
+                }
+                return;
+            }
+
+            // 2. Chờ bài hát đứng yên 1,5 giây trước khi gọi mạng.
+            if !net.debounce.is_zero() {
+                let mut g = wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                let deadline = std::time::Instant::now() + net.debounce;
+                while *g == ticket {
+                    let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                        break;
+                    };
+                    let (ng, res) = wake.1.wait_timeout(g, rem).unwrap_or_else(|e| e.into_inner());
+                    g = ng;
+                    if res.timed_out() {
+                        break;
+                    }
+                }
+            }
+            if cancelled() {
+                return;
+            }
+
+            // 3. Mạng tính tiền theo dung lượng thì không tải (và không ghi âm tính).
+            if net.check_metered && is_metered_network() {
+                return;
+            }
+
+            // 4. Hỏi Apple và lưu đệm nếu thành công.
+            match fetch_from_apple(&cache_dir, &key, &net, &cache_lock, cancelled) {
+                FetchOutcome::Found(path) if !cancelled() => {
+                    emit(Event::Artwork(key, Some(path)));
+                }
+                FetchOutcome::NotFound if !cancelled() => {
+                    emit(Event::Artwork(key, None));
+                }
+                _ => {}
+            }
+        });
+    }
+
+    pub fn clear_cache(&self) {
+        let dir = self.cache_dir.clone();
+        let lock = self.cache_lock.clone();
+        worker::aside(move || {
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            clear_cache(&dir);
+        });
+    }
+}
+
+enum FetchOutcome {
+    Found(String),
+    NotFound,
+    Transient,
+}
+
+/// Kiểm tra đệm đĩa: `Some(Some(path))` là có clip, `Some(None)` là album đã nhớ không có bìa động (<30 ngày),
+/// `None` là chưa có trong đệm.
+fn check_disk_cache(dir: &Path, key: &ArtKey, lock: &Mutex<()>) -> Option<Option<String>> {
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let file_name = clip_file_name(key);
+    let path = dir.join(&file_name);
+    if looks_like_cached_mp4(&path) {
+        let mut idx = read_index(dir);
+        idx.used.insert(file_name, now_unix());
+        write_index(dir, &idx);
+        return Some(Some(path.to_string_lossy().into_owned()));
+    }
+    let idx = read_index(dir);
+    let album_id = album_cache_id(key);
+    if let Some(&ts) = idx.miss.get(&album_id)
+        && now_unix().saturating_sub(ts) < NEGATIVE_TTL_SECS
+    {
+        return Some(None);
+    }
+    None
+}
+
+fn record_negative(dir: &Path, key: &ArtKey, lock: &Mutex<()>) {
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut idx = read_index(dir);
+    let now = now_unix();
+    idx.miss.retain(|_, &mut ts| now.saturating_sub(ts) < NEGATIVE_TTL_SECS);
+    idx.miss.insert(album_cache_id(key), now);
+    write_index(dir, &idx);
+}
+
+fn save_clip(dir: &Path, key: &ArtKey, bytes: &[u8], max_bytes: u64, lock: &Mutex<()>) -> Option<String> {
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    fs::create_dir_all(dir).ok()?;
+    let file_name = clip_file_name(key);
+    let dest = dir.join(&file_name);
+    let tmp = dir.join(format!("{file_name}.{}.tmp", std::process::id()));
+    if fs::write(&tmp, bytes).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    if fs::rename(&tmp, &dest).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    let mut idx = read_index(dir);
+    idx.miss.remove(&album_cache_id(key));
+    idx.used.insert(file_name, now_unix());
+    write_index(dir, &idx);
+    prune_cache(dir, max_bytes);
+    dest.exists().then(|| dest.to_string_lossy().into_owned())
+}
+
+fn fetch_from_apple(
+    cache_dir: &Path,
+    key: &ArtKey,
+    net: &ConfigNet,
+    cache_lock: &Mutex<()>,
+    cancelled: impl Fn() -> bool,
+) -> FetchOutcome {
+    let allow = net.allow_url.as_ref();
+    let get = |url: &str, limit: usize| {
+        http::get_allowed(
+            url,
+            &[("Accept", "*/*"), ("Accept-Language", "en-US,en;q=0.9")],
+            limit,
+            HTTP_TIMEOUT,
+            allow,
+        )
+    };
+
+    let countries = country_list(net.country.as_deref());
+    let prim_artist = primary_artist(&key.artist);
+    let itunes = net.itunes_base.trim_end_matches('/');
+    let music = net.music_base.trim_end_matches('/');
+    let mut saw_clean_200 = false;
+    let mut any_network_err = false;
+
+    for cc in &countries {
+        if cancelled() {
+            return FetchOutcome::Transient;
+        }
+        let mut collection_id = None;
+
+        // Bước 1a: tìm theo album nếu có tên album.
+        if !key.album.trim().is_empty() {
+            let term = format!("{prim_artist} {}", artwork::strip_trailing_groups(&key.album));
+            let url = format!(
+                "{itunes}/search?term={}&entity=album&country={cc}&limit=5",
+                percent_encode(&term)
+            );
+            match get(&url, PLAYLIST_LIMIT) {
+                Ok(r) if r.status == 200 => {
+                    saw_clean_200 = true;
+                    collection_id = pick_album_result(&r.body, &key.artist, &key.album);
+                }
+                Ok(_) => {}
+                Err(_) => any_network_err = true,
+            }
+        }
+
+        if cancelled() {
+            return FetchOutcome::Transient;
+        }
+
+        // Bước 1b: không có album khớp thì tìm theo bài hát (`entity=song`).
+        if collection_id.is_none() && !key.title.trim().is_empty() {
+            let term = format!("{prim_artist} {}", artwork::strip_trailing_groups(&key.title));
+            let url = format!(
+                "{itunes}/search?term={}&entity=song&country={cc}&limit=5",
+                percent_encode(&term)
+            );
+            match get(&url, PLAYLIST_LIMIT) {
+                Ok(r) if r.status == 200 => {
+                    saw_clean_200 = true;
+                    collection_id = pick_song_result(&r.body, &key.artist, &key.title, &key.album);
+                }
+                Ok(_) => {}
+                Err(_) => any_network_err = true,
+            }
+        }
+
+        let Some(cid) = collection_id else {
+            continue;
+        };
+        if cancelled() {
+            return FetchOutcome::Transient;
+        }
+
+        // Bước 2: lấy trang công khai Apple Music và đọc khối JSON `videoArtwork`.
+        let page_url = format!("{music}/{cc}/album/{cid}");
+        let page = match get(&page_url, PAGE_LIMIT) {
+            Ok(r) if r.status == 200 => r,
+            Ok(_) => continue,
+            Err(_) => {
+                any_network_err = true;
+                continue;
+            }
+        };
+        let html = String::from_utf8_lossy(&page.body);
+        let Some(master_url) = extract_square_video_url_with(&html, allow) else {
+            saw_clean_200 = true;
+            continue;
+        };
+        if cancelled() {
+            return FetchOutcome::Transient;
+        }
+
+        // Bước 3: lấy danh sách `.m3u8` tổng và chọn mức H.264 phù hợp.
+        let master = match get(&master_url, PLAYLIST_LIMIT) {
+            Ok(r) if r.status == 200 => r,
+            _ => {
+                any_network_err = true;
+                continue;
+            }
+        };
+        let master_text = String::from_utf8_lossy(&master.body);
+        let Some(variant_url) =
+            pick_hls_variant_with(&master_text, &master_url, key.quality.height(), allow)
+        else {
+            continue;
+        };
+        if cancelled() {
+            return FetchOutcome::Transient;
+        }
+
+        // Bước 4: lấy danh sách mức đã chọn và tải thẳng một file MP4 duy nhất.
+        let variant = match get(&variant_url, PLAYLIST_LIMIT) {
+            Ok(r) if r.status == 200 => r,
+            _ => {
+                any_network_err = true;
+                continue;
+            }
+        };
+        let variant_text = String::from_utf8_lossy(&variant.body);
+        let Some(mp4_url) = extract_mp4_url_with(&variant_text, &variant_url, allow) else {
+            continue;
+        };
+        if cancelled() {
+            return FetchOutcome::Transient;
+        }
+
+        let clip = match get(&mp4_url, net.clip_limit) {
+            Ok(r) if r.status == 200 => r,
+            _ => {
+                any_network_err = true;
+                continue;
+            }
+        };
+        if cancelled() || !is_valid_mp4(&clip.body) {
+            return FetchOutcome::Transient;
+        }
+        if let Some(saved) = save_clip(cache_dir, key, &clip.body, net.max_cache_bytes, cache_lock) {
+            return FetchOutcome::Found(saved);
+        }
+        return FetchOutcome::Transient;
+    }
+
+    if saw_clean_200 && !any_network_err {
+        record_negative(cache_dir, key, cache_lock);
+        FetchOutcome::NotFound
+    } else {
+        FetchOutcome::Transient
+    }
+}
+
+pub(crate) fn path_to_file_uri(path: &Path) -> String {
+    let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = abs.to_string_lossy();
+    let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
+    let mut out = String::from("file:///");
+    for b in clean.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Instant;
+
+    use pilune_core::config::CoverQuality;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "pilune-art-test-{}-{}-{n}",
+                tag,
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fake_mp4(extra_pad: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(28 + extra_pad);
+        out.extend_from_slice(&20u32.to_be_bytes());
+        out.extend_from_slice(b"ftypisom\0\0\x02\0isom");
+        let moov_len = (8 + extra_pad) as u32;
+        out.extend_from_slice(&moov_len.to_be_bytes());
+        out.extend_from_slice(b"moov");
+        out.resize(28 + extra_pad, 0x42);
+        out
+    }
+
+    fn mock_net(port: u16, debounce: Duration, clip_limit: usize) -> ConfigNet {
+        let base = format!("http://127.0.0.1:{port}");
+        let prefix = format!("{base}/");
+        ConfigNet {
+            itunes_base: base.clone(),
+            music_base: base,
+            allow_url: Arc::new(move |u| u.starts_with(&prefix)),
+            debounce,
+            max_cache_bytes: MAX_CACHE_BYTES,
+            clip_limit,
+            check_metered: false,
+            country: Some("us".into()),
+        }
+    }
+
+    #[test]
+    fn http_get_allowed_blocks_untrusted_host_and_external_redirect() {
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let other_port = other.local_addr().unwrap().port();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://localhost:{other_port}/evil.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let start = format!("http://127.0.0.1:{port}/ok");
+        let err = crate::http::get_allowed(
+            &start,
+            &[],
+            1024,
+            Duration::from_secs(3),
+            &|u| u.starts_with(&format!("http://127.0.0.1:{port}/")),
+        )
+        .err()
+        .expect("chuyển hướng sang tên miền ngoài phải bị chặn");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        let err2 = crate::http::get_allowed(
+            "https://artwork.m8tec.top/api",
+            &[],
+            1024,
+            Duration::from_secs(3),
+            &is_allowed_apple_url,
+        )
+        .err()
+        .expect("tên miền lạ phải bị chặn ngay trước khi kết nối");
+        assert_eq!(err2.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn cache_prunes_least_recently_used_and_clears_all() {
+        let dir = TempDir::new("lru");
+        let a = dir.0.join("aaa.mp4");
+        let b = dir.0.join("bbb.mp4");
+        let c = dir.0.join("ccc.mp4");
+        fs::write(&a, fake_mp4(60)).unwrap();
+        fs::write(&b, fake_mp4(60)).unwrap();
+        fs::write(&c, fake_mp4(60)).unwrap();
+        let mut idx = CacheIndex::default();
+        idx.used.insert("aaa.mp4".into(), 100);
+        idx.used.insert("bbb.mp4".into(), 300);
+        idx.used.insert("ccc.mp4".into(), 200);
+        write_index(&dir.0, &idx);
+
+        // Tổng 3 file = 3 * 88 = 264 byte. Cắt về 180 byte -> bỏ `aaa.mp4` (cũ nhất = 100).
+        prune_cache(&dir.0, 180);
+        assert!(!a.exists(), "file cũ nhất phải bị xoá");
+        assert!(b.exists() && c.exists(), "hai file dùng gần hơn phải còn");
+
+        clear_cache(&dir.0);
+        assert!(!b.exists() && !c.exists(), "clear_cache phải xoá sạch");
+        assert!(!dir.0.join(INDEX_FILE).exists());
+    }
+
+    #[test]
+    fn debounce_and_mid_download_track_switch_drops_stale_result() {
+        let dir = TempDir::new("switch");
+        let (tx, rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let hits = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hits_srv = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mp4_bytes = fake_mp4(64);
+        let mp4_srv = mp4_bytes.clone();
+        thread::spawn(move || {
+            for _ in 0..20 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                hits_srv.lock().unwrap().push(path.clone());
+
+                let (ctype, body): (&str, Vec<u8>) = if path.starts_with("/search?") && path.contains("Slow") {
+                    thread::sleep(Duration::from_millis(250));
+                    (
+                        "application/json",
+                        br#"{"results":[{"collectionId":1,"artistName":"Slow","collectionName":"SlowAlbum"}]}"#.to_vec(),
+                    )
+                } else if path.starts_with("/search?") && path.contains("Fast") {
+                    (
+                        "application/json",
+                        br#"{"results":[{"collectionId":2,"artistName":"Fast","collectionName":"FastAlbum"}]}"#.to_vec(),
+                    )
+                } else if path.starts_with("/us/album/2") {
+                    let html = format!(
+                        r#"<html><script type="application/json" id="serialized-server-data">{{"videoArtwork":{{"dictionary":{{"motionDetailSquare":{{"video":"http://127.0.0.1:{port}/master.m3u8"}}}}}}}}</script></html>"#
+                    );
+                    ("text/html", html.into_bytes())
+                } else if path == "/master.m3u8" {
+                    let m = format!(
+                        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS=\"avc1.64001f\",RESOLUTION=486x486\nhttp://127.0.0.1:{port}/var.m3u8\n"
+                    );
+                    ("application/vnd.apple.mpegurl", m.into_bytes())
+                } else if path == "/var.m3u8" {
+                    let v = "#EXTM3U\n#EXT-X-MAP:URI=\"clip.mp4\",BYTERANGE=\"20@0\"\n#EXT-X-BYTERANGE:72@20\nclip.mp4\n";
+                    ("application/vnd.apple.mpegurl", v.as_bytes().to_vec())
+                } else if path == "/clip.mp4" {
+                    ("video/mp4", mp4_srv.clone())
+                } else {
+                    ("text/plain", b"not found".to_vec())
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&body);
+            }
+        });
+
+        let src = ArtworkSource::with_net(
+            dir.0.clone(),
+            emit,
+            mock_net(port, Duration::from_millis(120), CLIP_LIMIT),
+        );
+        let k_skip = ArtKey {
+            artist: "Skipped".into(),
+            album: "SkippedAlbum".into(),
+            title: "T0".into(),
+            quality: CoverQuality::Vua,
+        };
+        let k_slow = ArtKey {
+            artist: "Slow".into(),
+            album: "SlowAlbum".into(),
+            title: "T1".into(),
+            quality: CoverQuality::Vua,
+        };
+        let k_fast = ArtKey {
+            artist: "Fast".into(),
+            album: "FastAlbum".into(),
+            title: "T2".into(),
+            quality: CoverQuality::Vua,
+        };
+        // Đổi bài liên tục trong cửa sổ chờ: `Skipped` không bao giờ chạm mạng.
+        src.fetch(Some(k_skip));
+        thread::sleep(Duration::from_millis(30));
+        src.fetch(Some(k_slow));
+        // Chờ `Slow` bắt đầu tải rồi đổi sang `Fast` giữa lúc tải.
+        thread::sleep(Duration::from_millis(180));
+        src.fetch(Some(k_fast.clone()));
+
+        let start = Instant::now();
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("phải nhận được kết quả cho bài cuối");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let Event::Artwork(got_key, got_path) = ev else { panic!("sai loại Event") };
+        assert_eq!(got_key, k_fast);
+        let saved = got_path.expect("phải lưu được file mp4");
+        assert!(Path::new(&saved).exists());
+        assert_eq!(fs::read(&saved).unwrap(), mp4_bytes);
+        // Không nhận nhầm kết quả trễ của bài `Slow`.
+        assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
+        let recorded = hits.lock().unwrap();
+        assert!(
+            !recorded.iter().any(|p| p.contains("Skipped")),
+            "bài bị lướt qua trong thời gian chờ không được gọi mạng: {recorded:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_clip_non_mp4_and_caches_negative_result() {
+        let dir = TempDir::new("limits");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let calls = Arc::new(AtomicU64::new(0));
+        let calls_srv = calls.clone();
+        thread::spawn(move || {
+            for _ in 0..20 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                calls_srv.fetch_add(1, Ordering::Relaxed);
+                let body: Vec<u8> = if path.starts_with("/search?") && path.contains("NoAnim") {
+                    br#"{"results":[{"collectionId":10,"artistName":"NoAnim","collectionName":"Plain"}]}"#.to_vec()
+                } else if path == "/us/album/10" {
+                    br#"<html><script type="application/json" id="serialized-server-data">{"data":[]}</script></html>"#.to_vec()
+                } else if path.starts_with("/search?") && path.contains("BadFile") {
+                    br#"{"results":[{"collectionId":11,"artistName":"BadFile","collectionName":"Fake"}]}"#.to_vec()
+                } else if path == "/us/album/11" {
+                    format!(
+                        r#"<html><script type="application/json" id="serialized-server-data">{{"videoArtwork":{{"dictionary":{{"motionDetailSquare":{{"video":"http://127.0.0.1:{port}/m.m3u8"}}}}}}}}</script></html>"#
+                    )
+                    .into_bytes()
+                } else if path == "/m.m3u8" {
+                    format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,CODECS=\"avc1.64001f\",RESOLUTION=486x486\nhttp://127.0.0.1:{port}/v.m3u8\n").into_bytes()
+                } else if path == "/v.m3u8" {
+                    b"#EXTM3U\n#EXT-X-MAP:URI=\"bad.mp4\",BYTERANGE=\"10@0\"\n#EXT-X-BYTERANGE:40@10\nbad.mp4\n".to_vec()
+                } else if path == "/bad.mp4" {
+                    b"<html>not a real mp4 clip at all!</html>".to_vec()
+                } else if path.starts_with("/search?") && path.contains("BigFile") {
+                    br#"{"results":[{"collectionId":12,"artistName":"BigFile","collectionName":"Huge"}]}"#.to_vec()
+                } else if path == "/us/album/12" {
+                    format!(
+                        r#"<html><script type="application/json" id="serialized-server-data">{{"videoArtwork":{{"dictionary":{{"motionDetailSquare":{{"video":"http://127.0.0.1:{port}/m2.m3u8"}}}}}}}}</script></html>"#
+                    )
+                    .into_bytes()
+                } else if path == "/m2.m3u8" {
+                    format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,CODECS=\"avc1.64001f\",RESOLUTION=486x486\nhttp://127.0.0.1:{port}/v2.m3u8\n").into_bytes()
+                } else if path == "/v2.m3u8" {
+                    b"#EXTM3U\n#EXT-X-MAP:URI=\"huge.mp4\",BYTERANGE=\"20@0\"\n#EXT-X-BYTERANGE:500@20\nhuge.mp4\n".to_vec()
+                } else if path == "/huge.mp4" {
+                    fake_mp4(500)
+                } else {
+                    Vec::new()
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&body);
+            }
+        });
+
+        let lock = Mutex::new(());
+        let net = mock_net(port, Duration::ZERO, 120);
+
+        // 1. Không phải MP4 -> bị từ chối, không lưu file.
+        let k_bad = ArtKey {
+            artist: "BadFile".into(),
+            album: "Fake".into(),
+            title: "T".into(),
+            quality: CoverQuality::Vua,
+        };
+        assert!(matches!(
+            fetch_from_apple(&dir.0, &k_bad, &net, &lock, || false),
+            FetchOutcome::Transient
+        ));
+
+        // 2. File vượt giới hạn clip_limit (120 byte) -> bị từ chối.
+        let k_big = ArtKey {
+            artist: "BigFile".into(),
+            album: "Huge".into(),
+            title: "T".into(),
+            quality: CoverQuality::Vua,
+        };
+        assert!(matches!(
+            fetch_from_apple(&dir.0, &k_big, &net, &lock, || false),
+            FetchOutcome::Transient
+        ));
+
+        // 3. Album không có bìa động -> ghi nhớ âm tính 30 ngày, lần sau không gọi mạng nữa.
+        let k_no = ArtKey {
+            artist: "NoAnim".into(),
+            album: "Plain".into(),
+            title: "T".into(),
+            quality: CoverQuality::Vua,
+        };
+        assert!(matches!(
+            fetch_from_apple(&dir.0, &k_no, &net, &lock, || false),
+            FetchOutcome::NotFound
+        ));
+        let before = calls.load(Ordering::Relaxed);
+        assert_eq!(check_disk_cache(&dir.0, &k_no, &lock), Some(None));
+        assert_eq!(calls.load(Ordering::Relaxed), before);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_apple_dawn_fm_downloads_valid_mp4() {
+        let dir = TempDir::new("live-apple");
+        let lock = Mutex::new(());
+        let mut net = ConfigNet::apple();
+        net.debounce = Duration::ZERO;
+        net.check_metered = false;
+        let key = ArtKey {
+            artist: "The Weeknd".into(),
+            album: "Dawn FM".into(),
+            title: "Sacrifice".into(),
+            quality: CoverQuality::Vua,
+        };
+        match fetch_from_apple(&dir.0, &key, &net, &lock, || false) {
+            FetchOutcome::Found(path) => {
+                let bytes = fs::read(&path).expect("đọc được file mp4 vừa tải");
+                assert!(bytes.len() > 100_000, "clip quá nhỏ: {} byte", bytes.len());
+                assert!(is_valid_mp4(&bytes), "clip tải từ Apple phải là MP4 hợp lệ");
+            }
+            FetchOutcome::NotFound => panic!("Dawn FM phải tìm được bìa động trên Apple Music"),
+            FetchOutcome::Transient => panic!("lỗi mạng hoặc phân tích khi tải Dawn FM"),
+        }
+    }
+}

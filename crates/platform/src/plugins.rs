@@ -393,6 +393,7 @@ impl Plugins {
             | Ask::UseKey
             | Ask::ExportConfig
             | Ask::ImportConfig
+            | Ask::ClearArtworkCache
             | Ask::SaveThemes(_)
             | Ask::PickColor(_)
             | Ask::PasteThemeCode => {}

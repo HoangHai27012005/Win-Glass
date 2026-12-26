@@ -312,6 +312,7 @@ pub struct HistoryRecorder {
     worker: Worker,
     inner: Arc<Mutex<Inner>>,
     emit: Emit,
+    watching: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl HistoryRecorder {
@@ -327,11 +328,16 @@ impl HistoryRecorder {
                 sampler: None,
             })),
             emit,
+            watching: Arc::default(),
         };
         if enabled {
             rec.set_enabled(true);
         }
         rec
+    }
+
+    pub fn watch(&self, on: bool) {
+        self.watching.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -349,6 +355,7 @@ impl HistoryRecorder {
         st.ensure_loaded();
         let inner = self.inner.clone();
         let emit = self.emit.clone();
+        let watching = self.watching.clone();
         // Dùng nhịp chung 2 giây × 30 = 60 giây của `worker.rs`, không tạo luồng riêng.
         let handle = self.worker.every(POLL_TICKS_PER_MINUTE, move || {
             let now_i = Instant::now();
@@ -368,7 +375,9 @@ impl HistoryRecorder {
             if guard.dirty >= FLUSH_EVERY_SAMPLES {
                 guard.flush_locked(ts);
             }
-            let snap = guard.store.clone();
+            let Some(snap) = watched_snapshot(&guard.store, watching.load(std::sync::atomic::Ordering::Relaxed)) else {
+                return;
+            };
             drop(guard);
             emit(Event::TaskMgr(Data::History(Box::new(snap))));
         });
@@ -477,6 +486,17 @@ pub fn save_file_atomic(path: &Path, store: &mut HistoryStore) -> std::io::Resul
     std::fs::write(&tmp, &bytes)?;
     std::fs::rename(&tmp, path)?;
     Ok(bytes.len())
+}
+
+fn watched_snapshot(store: &HistoryStore, watching: bool) -> Option<HistoryStore> {
+    watching.then(|| store.clone())
+}
+
+#[test]
+fn perf_history() {
+    let store = HistoryStore::new();
+    assert_eq!((0..5).filter_map(|_| watched_snapshot(&store, false)).count(), 0);
+    assert!(watched_snapshot(&store, true).is_some());
 }
 
 #[cfg(test)]

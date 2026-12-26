@@ -39,7 +39,7 @@ use windows::{
             DataExchange::*,
             LibraryLoader::GetModuleHandleW,
             Memory::*,
-            Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
+            Ole::{CF_BITMAP, CF_LOCALE, CF_DIB, CF_DIBV5, CF_HDROP, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT},
             Threading::{
                 GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
             },
@@ -612,31 +612,77 @@ fn dpapi_unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
 
 const PIN_ERROR: &str = "Không lưu được mục đã ghim";
 
-fn save_pins(path: &Path, store: &Store) -> std::io::Result<()> {
+enum PinLoad {
+    Ready { loaded: usize, disk: Option<Vec<u8>> },
+    Blocked,
+}
+
+fn save_pins(
+    path: &Path,
+    store: &Store,
+    writable: bool,
+    last_disk: &mut Option<Vec<u8>>,
+) -> std::io::Result<()> {
+    if !writable {
+        return Err(std::io::Error::other("Không đọc được kho ghim lúc mở, tạm khoá ghi"));
+    }
+    let _lock = crate::files::lock_store(path)?;
+    let disk_now = match fs::read(path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if disk_now != *last_disk {
+        return Err(std::io::Error::other("Kho ghim đã thay đổi ở phiên khác"));
+    }
     let pins = store.export_pins();
     if pins.is_empty() {
-        return match fs::remove_file(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        };
+        match fs::remove_file(path) {
+            Ok(()) => {
+                *last_disk = None;
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                *last_disk = None;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
     }
     let json = serde_json::to_vec(&pins).map_err(std::io::Error::other)?;
     let cipher = dpapi_protect(&json).ok_or_else(|| std::io::Error::other("Không mã hoá được danh sách ghim"))?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("bin.tmp");
-    fs::write(&tmp, cipher)?;
-    fs::rename(&tmp, path)
+    crate::files::write_atomic(path, &cipher)?;
+    *last_disk = Some(cipher);
+    Ok(())
 }
 
-fn load_pins(path: &Path, store: &mut Store) -> usize {
-    let Ok(cipher) = fs::read(path) else { return 0 };
-    let Some(plain) = dpapi_unprotect(&cipher) else { return 0 };
-    let Ok(pins) = serde_json::from_slice::<Vec<SavedPin>>(&plain) else { return 0 };
+fn load_pins(path: &Path, store: &mut Store) -> PinLoad {
+    let Ok(_lock) = crate::files::lock_store(path) else {
+        return PinLoad::Blocked;
+    };
+    let cipher = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return PinLoad::Ready { loaded: 0, disk: None };
+        }
+        Err(_) => return PinLoad::Blocked,
+    };
+    // DPAPI giải mã thất bại có thể do lỗi tạm thời hoặc sai ngữ cảnh: không xoá hay ghi đè kho cũ.
+    let Some(plain) = dpapi_unprotect(&cipher) else {
+        return PinLoad::Blocked;
+    };
+    let pins = match serde_json::from_slice::<Vec<SavedPin>>(&plain) {
+        Ok(p) => p,
+        Err(_) => {
+            return match crate::files::quarantine_unique(path) {
+                Ok(_) => PinLoad::Ready { loaded: 0, disk: None },
+                Err(_) => PinLoad::Blocked,
+            };
+        }
+    };
     let before = store.pinned.len();
     store.load_saved_pins(pins);
-    store.pinned.len().saturating_sub(before)
+    PinLoad::Ready { loaded: store.pinned.len().saturating_sub(before), disk: Some(cipher) }
 }
 
 // ---- Trả tiêu điểm và gửi Ctrl+V vào cửa sổ trước đó ----
@@ -788,6 +834,8 @@ struct Runner {
     pin_path: PathBuf,
     emit: Emit,
     store: Store,
+    pins_writable: bool,
+    last_pin_disk: Option<Vec<u8>>,
     last_seq: Option<u32>,
     fmts: Formats,
 }
@@ -819,9 +867,21 @@ fn run_thread(rx: mpsc::Receiver<Cmd>, pin_path: PathBuf, emit: Emit, ready: mps
         return;
     }
     let mut store = Store::default();
-    let loaded = load_pins(&pin_path, &mut store);
+    let (loaded, pins_writable, last_pin_disk) = match load_pins(&pin_path, &mut store) {
+        PinLoad::Ready { loaded, disk } => (loaded, true, disk),
+        PinLoad::Blocked => (0, false, None),
+    };
     let initial = (loaded > 0).then(|| (emit.clone(), store.clips()));
-    RUNNER.set(Some(Runner { rx, pin_path, emit, store, last_seq: None, fmts }));
+    RUNNER.set(Some(Runner {
+        rx,
+        pin_path,
+        emit,
+        store,
+        pins_writable,
+        last_pin_disk,
+        last_seq: None,
+        fmts,
+    }));
     let _ = ready.send(hwnd.0 as isize);
     if let Some((emit, clips)) = initial {
         emit(Event::Clips(clips));
@@ -943,7 +1003,26 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         }
                         Cmd::Pin(_) | Cmd::Drop(_) | Cmd::Undo => {
                             let dropping = matches!(cmd, Cmd::Drop(_) | Cmd::Undo);
-                            match r.store.edit_pin(cmd, |store| save_pins(&r.pin_path, store)) {
+                            if !r.pins_writable {
+                                match load_pins(&r.pin_path, &mut r.store) {
+                                    PinLoad::Ready { loaded, disk } => {
+                                        r.last_pin_disk = disk;
+                                        clips_dirty |= loaded > 0;
+                                        r.pins_writable = true;
+                                    }
+                                    PinLoad::Blocked => {
+                                        if let Ok(path) = crate::files::separate_store(&r.pin_path, &r.emit) {
+                                            r.pin_path = path;
+                                            r.last_pin_disk = Some(Vec::new());
+                                            r.pins_writable = true;
+                                        }
+                                    }
+                                }
+                            }
+                            let pin_path = &r.pin_path;
+                            let writable = r.pins_writable;
+                            let last_disk = &mut r.last_pin_disk;
+                            match r.store.edit_pin(cmd, |store| save_pins(pin_path, store, writable, last_disk)) {
                                 Ok(changed) => clips_dirty |= changed,
                                 Err(msg) => {
                                     // Giao diện đã bỏ dòng hoặc nút hoàn tác trước khi nhận kết quả.
@@ -1255,23 +1334,50 @@ pub fn terminal_paste(hwnd: HWND) -> Option<String> {
     }
 }
 
-/// Trả về số thứ tự clipboard của lần ghi này, hoặc 0 khi ghi xong đã có app khác chép đè.
-fn write_clipboard(hwnd: HWND, fmts: &Formats, payload: &Payload) -> Option<u32> {
-    let guard = open_clipboard(hwnd)?;
-    // SAFETY: Clipboard đang mở trên luồng này.
-    unsafe { EmptyClipboard() }.ok()?;
-    let written = match payload {
-        Payload::Text(s) => put_global(
-            u32::from(CF_UNICODETEXT.0),
-            &s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>(),
-        ),
+struct OwnedGlobal(Option<HGLOBAL>);
+
+impl Drop for OwnedGlobal {
+    fn drop(&mut self) {
+        if let Some(block) = self.0.take() {
+            // SAFETY: Khối `HGLOBAL` vẫn thuộc quyền sở hữu của ta vì chưa giao cho `SetClipboardData`.
+            unsafe {
+                let _ = GlobalFree(Some(block));
+            }
+        }
+    }
+}
+
+fn alloc_global(bytes: &[u8]) -> Option<OwnedGlobal> {
+    // SAFETY: Cấp khối `GMEM_MOVEABLE` đúng `bytes.len()`, sao chép và mở khoá; nếu lỗi thì `OwnedGlobal` tự giải phóng.
+    unsafe {
+        let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+        let owned = OwnedGlobal(Some(block));
+        let dst = GlobalLock(block).cast::<u8>();
+        if dst.is_null() {
+            return None;
+        }
+        dst.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        let _ = GlobalUnlock(block);
+        Some(owned)
+    }
+}
+
+fn prepare_clipboard_payload(fmts: &Formats, payload: &Payload) -> Option<(u32, OwnedGlobal)> {
+    match payload {
+        Payload::Text(s) => {
+            let bytes: Vec<u8> = s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            Some((u32::from(CF_UNICODETEXT.0), alloc_global(&bytes)?))
+        }
         Payload::Image { fmt, raw, .. } => {
             let id = match fmt {
                 ImageFmt::Png => fmts.png,
                 ImageFmt::DibV5 => u32::from(CF_DIBV5.0),
                 ImageFmt::Dib => u32::from(CF_DIB.0),
             };
-            id != 0 && put_global(id, raw)
+            if id == 0 {
+                return None;
+            }
+            Some((id, alloc_global(raw)?))
         }
         Payload::Files(paths) => {
             let hdr = DROPFILES {
@@ -1289,8 +1395,80 @@ fn write_clipboard(hwnd: HWND, fmts: &Formats, payload: &Payload) -> Option<u32>
                 bytes.extend(p.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
             }
             bytes.extend_from_slice(&0u16.to_le_bytes());
-            put_global(u32::from(CF_HDROP.0), &bytes)
+            Some((u32::from(CF_HDROP.0), alloc_global(&bytes)?))
         }
+    }
+}
+
+/// Chỉ sao lưu các định dạng HGLOBAL chuẩn/an toàn (tránh handle GDI hay render trễ) để khôi phục khi ghi thất bại.
+fn snapshot_safe_clipboard_formats() -> Option<Vec<(u32, OwnedGlobal)>> {
+    const MAX_BACKUP_BYTES: usize = 16 * 1024 * 1024;
+    let allowed = [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT, CF_LOCALE, CF_HDROP, CF_DIBV5, CF_DIB];
+    // SAFETY: Luồng gọi giữ clipboard mở trong suốt lúc chụp và phục hồi.
+    let count = usize::try_from(unsafe { CountClipboardFormats() }).ok()?;
+    let mut saved = Vec::new();
+    let mut used = 0usize;
+    let mut fmt = 0u32;
+    let mut bitmap = false;
+    for _ in 0..count {
+        // SAFETY: Liệt kê khi clipboard đang mở.
+        fmt = unsafe { EnumClipboardFormats(fmt) };
+        if fmt == u32::from(CF_BITMAP.0) {
+            bitmap = true;
+            continue;
+        }
+        // Định dạng đăng ký (kể cả RTF) dùng HGLOBAL. Không suy đoán các loại handle khác.
+        if fmt < 0xc000 && !allowed.iter().any(|f| u32::from(f.0) == fmt) {
+            return None;
+        }
+        // SAFETY: Chỉ đọc HGLOBAL của Windows trong lúc khoá, luôn mở khoá trước khi trả lỗi.
+        unsafe {
+            let global = HGLOBAL(GetClipboardData(fmt).ok()?.0);
+            let len = GlobalSize(global);
+            used = used.checked_add(len)?;
+            if len == 0 || used > MAX_BACKUP_BYTES { return None; }
+            let ptr = GlobalLock(global).cast::<u8>();
+            if ptr.is_null() { return None; }
+            let copy = alloc_global(std::slice::from_raw_parts(ptr, len));
+            let _ = GlobalUnlock(global);
+            saved.push((fmt, copy?));
+        }
+    }
+    if bitmap && !saved.iter().any(|(f, _)| *f == u32::from(CF_DIB.0) || *f == u32::from(CF_DIBV5.0)) {
+        return None;
+    }
+    Some(saved)
+}
+
+fn restore_clipboard_formats(saved: Vec<(u32, OwnedGlobal)>) {
+    for (fmt, mut block) in saved {
+        if let Some(raw) = block.0 {
+            // SAFETY: Chuyển quyền sở hữu khối đã chuẩn bị cho Windows khi ghi thành công.
+            if unsafe { SetClipboardData(fmt, Some(HANDLE(raw.0))) }.is_ok() {
+                block.0 = None;
+            }
+        }
+    }
+}
+
+fn write_clipboard_with<F>(hwnd: HWND, fmts: &Formats, payload: &Payload, set_data: F) -> Option<u32>
+where
+    F: FnOnce(u32, HGLOBAL) -> bool,
+{
+    // Chuẩn bị xong toàn bộ dữ liệu và khối nhớ trước khi đụng vào clipboard hiện tại.
+    let (format, mut block) = prepare_clipboard_payload(fmts, payload)?;
+    let guard = open_clipboard(hwnd)?;
+    let backup = snapshot_safe_clipboard_formats()?;
+    // SAFETY: Clipboard đang mở trên luồng này.
+    unsafe { EmptyClipboard() }.ok()?;
+    let raw = block.0?;
+    let written = if set_data(format, raw) {
+        block.0 = None;
+        true
+    } else {
+        drop(block);
+        restore_clipboard_formats(backup);
+        false
     };
     // Lúc đóng, Windows tự thêm các định dạng đi kèm và số thứ tự tăng theo, nên phải đóng rồi mới đọc.
     drop(guard);
@@ -1301,23 +1479,12 @@ fn write_clipboard(hwnd: HWND, fmts: &Formats, payload: &Payload) -> Option<u32>
     })
 }
 
-fn put_global(format: u32, bytes: &[u8]) -> bool {
-    // SAFETY: Cấp khối `GMEM_MOVEABLE` đủ `bytes.len()`, chuyển quyền sở hữu cho Windows khi `SetClipboardData` đạt.
-    unsafe {
-        let Ok(block) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else { return false };
-        let dst = GlobalLock(block).cast::<u8>();
-        if dst.is_null() {
-            let _ = GlobalFree(Some(block));
-            return false;
-        }
-        dst.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-        let _ = GlobalUnlock(block);
-        if SetClipboardData(format, Some(HANDLE(block.0))).is_err() {
-            let _ = GlobalFree(Some(block));
-            return false;
-        }
-        true
-    }
+/// Trả về số thứ tự clipboard của lần ghi này, hoặc 0 khi ghi xong đã có app khác chép đè.
+fn write_clipboard(hwnd: HWND, fmts: &Formats, payload: &Payload) -> Option<u32> {
+    write_clipboard_with(hwnd, fmts, payload, |format, raw| {
+        // SAFETY: Clipboard đang mở sau `EmptyClipboard`; `raw` là `HGLOBAL` hợp lệ của `GMEM_MOVEABLE`.
+        unsafe { SetClipboardData(format, Some(HANDLE(raw.0))) }.is_ok()
+    })
 }
 
 fn now_unix() -> Unix {
@@ -1450,7 +1617,8 @@ mod tests {
         }
         assert!(store.clips().is_empty());
         assert!(store.toggle_pin(1).is_err());
-        save_pins(&path, &store).unwrap();
+        let mut disk = None;
+        save_pins(&path, &store, true, &mut disk).unwrap();
         assert!(!path.exists(), "mục riêng tư không bao giờ được ghi ra đĩa");
 
         // Ngay cả khi có mục thường được ghim, nội dung riêng tư không xuất hiện trong file đĩa.
@@ -1458,9 +1626,9 @@ mod tests {
         let id = store.clips()[0].id;
         assert_eq!(store.toggle_pin(id), Ok(true));
         assert!(!store.ingest(Payload::Text(secret.into()), None, 12, true));
-        save_pins(&path, &store).unwrap();
+        save_pins(&path, &store, true, &mut disk).unwrap();
         let mut reloaded = Store::default();
-        assert_eq!(load_pins(&path, &mut reloaded), 1);
+        assert!(matches!(load_pins(&path, &mut reloaded), PinLoad::Ready { loaded: 1, .. }));
         assert!(!reloaded.clips().iter().any(|c| c.line.contains(secret)));
     }
 
@@ -1498,13 +1666,14 @@ mod tests {
         assert_eq!(after[2].line, "Mục mới sau cùng");
 
         // Lưu ra đĩa bằng DPAPI: file không chứa chữ trơn, mở lại chỉ giữ đúng 2 mục đã ghim.
-        save_pins(&path, &store).unwrap();
+        let mut disk_snap = None;
+        save_pins(&path, &store, true, &mut disk_snap).unwrap();
         let disk = fs::read(&path).unwrap();
         assert!(!disk.windows("Đoạn tiếng Việt".len()).any(|w| w == "Đoạn tiếng Việt".as_bytes()));
         assert!(!disk.windows("RAM".len()).any(|w| w == b"RAM"));
 
         let mut reopened = Store::default();
-        assert_eq!(load_pins(&path, &mut reopened), 2);
+        assert!(matches!(load_pins(&path, &mut reopened), PinLoad::Ready { loaded: 2, .. }));
         let list = reopened.clips();
         assert_eq!(list.len(), 2);
         assert!(list.iter().all(|c| c.pinned));
@@ -1530,25 +1699,27 @@ mod tests {
         let tmp = TempDir::new("corrupt");
         let path = tmp.0.join(PIN_FILE);
 
-        // File rác ngẫu nhiên.
+        // File rác ngẫu nhiên: chặn ghi, không xoá bản gốc.
         fs::write(&path, b"not-dpapi-garbage-1234567890").unwrap();
         let mut s = Store::default();
-        assert_eq!(load_pins(&path, &mut s), 0);
+        assert!(matches!(load_pins(&path, &mut s), PinLoad::Blocked));
         assert!(s.clips().is_empty());
+        assert!(path.exists());
 
-        // File rỗng.
+        // File rỗng: chặn ghi.
         fs::write(&path, b"").unwrap();
-        assert_eq!(load_pins(&path, &mut s), 0);
+        assert!(matches!(load_pins(&path, &mut s), PinLoad::Blocked));
 
-        // File DPAPI hợp lệ nhưng bên trong là JSON hỏng.
+        // File DPAPI hợp lệ nhưng bên trong là JSON hỏng: cách ly sang tên .hong rồi mới cho ghi mới.
         let bad_json = dpapi_protect(b"{json hong").unwrap();
         fs::write(&path, &bad_json).unwrap();
-        assert_eq!(load_pins(&path, &mut s), 0);
+        assert!(matches!(load_pins(&path, &mut s), PinLoad::Ready { loaded: 0, disk: None }));
         assert!(s.clips().is_empty());
+        assert!(!path.exists());
 
-        // File DPAPI bị cắt dở.
+        // File DPAPI bị cắt dở: chặn ghi.
         fs::write(&path, &bad_json[..bad_json.len() / 2]).unwrap();
-        assert_eq!(load_pins(&path, &mut s), 0);
+        assert!(matches!(load_pins(&path, &mut s), PinLoad::Blocked));
     }
 
     #[test]
@@ -1648,5 +1819,105 @@ mod tests {
             ClipBody::Image(p) => assert_eq!((p.0.w, p.0.h), (128, 64)),
             other => panic!("phải là Image: {other:?}"),
         }
+    }
+
+    #[test]
+    fn failed_clipboard_write_preserves_existing_clipboard() {
+        const CHILD: &str = "PILUNE_THU_CLIPBOARD_KEEP";
+        if std::env::var_os(CHILD).is_none() {
+            let name = "clips::tests::failed_clipboard_write_preserves_existing_clipboard";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--test-threads=1", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        // SAFETY: Tiến trình con dùng trạm và desktop riêng, không đụng clipboard đang dùng của người dùng.
+        unsafe {
+            let station = CreateWindowStationW(None, 0, 0x37f, None).unwrap();
+            SetProcessWindowStation(station).unwrap();
+            let desktop = CreateDesktopW(w!("PiluneKeep"), None, None, Default::default(), 0x1ff, None).unwrap();
+            SetThreadDesktop(desktop).unwrap();
+        }
+        let hwnd = create_clip_window().unwrap();
+        let fmts = terminal_formats();
+        assert!(write_clipboard(hwnd, &fmts, &Payload::Text("mat-khau-rieng".into())).is_some());
+        // Định dạng PNG = 0 khiến ghi thất bại: clipboard cũ tuyệt đối không được bị xoá rỗng.
+        let bad_fmts = Formats { png: 0, exclude: 0, ignore: 0, history: 0 };
+        let res = write_clipboard(
+            hwnd,
+            &bad_fmts,
+            &Payload::Image { fmt: ImageFmt::Png, w: 1, h: 1, raw: vec![1, 2, 3] },
+        );
+        assert!(res.is_none());
+        let kept = read_clipboard(hwnd, &fmts).map(|(p, _)| p);
+        assert_eq!(kept, Some(Payload::Text("mat-khau-rieng".into())));
+
+        // Ngay cả khi SetClipboardData lỗi sau EmptyClipboard, nội dung văn bản cũ vẫn được khôi phục.
+        let res2 = write_clipboard_with(hwnd, &fmts, &Payload::Text("moi".into()), |_, _| false);
+        assert!(res2.is_none());
+        let kept2 = read_clipboard(hwnd, &fmts).map(|(p, _)| p);
+        assert_eq!(kept2, Some(Payload::Text("mat-khau-rieng".into())));
+
+        // SAFETY: Chỉ dùng trạm riêng của tiến trình con, giao quyền khối nhớ khi ghi thành công.
+        let rtf = unsafe {
+            let _guard = open_clipboard(hwnd).unwrap();
+            let fmt = RegisterClipboardFormatW(w!("Rich Text Format"));
+            let mut old = alloc_global(b"{rtf}\0").unwrap();
+            EmptyClipboard().unwrap();
+            SetClipboardData(fmt, Some(HANDLE(old.0.unwrap().0))).unwrap();
+            old.0 = None;
+            fmt
+        };
+        assert!(write_clipboard_with(hwnd, &fmts, &Payload::Text("mới".into()), |_, _| false).is_none());
+        let _guard = open_clipboard(hwnd).unwrap();
+        // SAFETY: Clipboard riêng đang mở, chỉ kiểm tra định dạng.
+        assert!(unsafe { GetClipboardData(rtf) }.is_ok());
+    }
+
+    #[test]
+    fn undecryptable_pins_block_writes_without_overwriting() {
+        let dir = TempDir::new("bad-pins");
+        let path = dir.0.join("ghim.bin");
+        fs::write(&path, b"not-a-valid-dpapi-blob").unwrap();
+        let mut store = Store::default();
+        assert!(matches!(load_pins(&path, &mut store), PinLoad::Blocked));
+        assert!(store.push(Payload::Text("abc".into()), None, 1));
+        let id = store.clips()[0].id;
+        let mut last_disk = None;
+        let err = store.edit_pin(Cmd::Pin(id), |s| save_pins(&path, s, false, &mut last_disk));
+        assert!(err.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"not-a-valid-dpapi-blob");
+    }
+
+    #[test]
+    fn concurrent_pin_change_on_disk_is_not_clobbered() {
+        let dir = TempDir::new("race-pins");
+        let path = dir.0.join("ghim.bin");
+        let mut s1 = Store::default();
+        assert!(s1.push(Payload::Text("pin-1".into()), None, 1));
+        let id1 = s1.clips()[0].id;
+        let mut disk1 = None;
+        s1.edit_pin(Cmd::Pin(id1), |s| save_pins(&path, s, true, &mut disk1)).unwrap();
+
+        // Phiên khác đã sửa ghim.bin trên đĩa.
+        let mut s2 = Store::default();
+        let mut disk2 = match load_pins(&path, &mut s2) {
+            PinLoad::Ready { disk, .. } => disk,
+            PinLoad::Blocked => panic!("phải đọc được ghim hợp lệ"),
+        };
+        assert!(s2.push(Payload::Text("pin-2".into()), None, 2));
+        let id2 = s2.clips().iter().find(|c| c.line == "pin-2").unwrap().id;
+        s2.edit_pin(Cmd::Pin(id2), |s| save_pins(&path, s, true, &mut disk2)).unwrap();
+        let disk_after_s2 = fs::read(&path).unwrap();
+
+        // Phiên 1 cầm snapshot cũ không được ghi đè mất pin-2 của phiên 2.
+        assert!(s1.push(Payload::Text("pin-3".into()), None, 3));
+        let id3 = s1.clips().iter().find(|c| c.line == "pin-3").unwrap().id;
+        let res = s1.edit_pin(Cmd::Pin(id3), |s| save_pins(&path, s, true, &mut disk1));
+        assert!(res.is_err());
+        assert_eq!(fs::read(&path).unwrap(), disk_after_s2);
     }
 }

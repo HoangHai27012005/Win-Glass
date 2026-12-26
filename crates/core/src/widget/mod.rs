@@ -357,7 +357,7 @@ impl Info {
 
 /// Sáu cụm đầu có phần vẽ riêng, còn lại vẽ bằng [`Face`].
 pub static ALL: &[Info] = &[
-    info("hinh_nen", "Hình nền", Group::Work, "k-image", "Đổi hình nền từng màn hình").net("openaccess-api.clevelandart.org, wallhaven.cc"),
+    info("hinh_nen", "Hình nền", Group::Work, "k-image", "Đổi hình nền từng màn hình").net("openaccess-api.clevelandart.org, wallhaven.cc và máy chủ ảnh của hai trang này"),
     info("du_an", "Dự án", Group::Code, "k-branch", "Nhánh và file chưa commit của repo đang làm"),
     info("may_tinh", "Máy tính", Group::Machine, "k-cpu", "CPU, GPU, RAM đang chạy thế nào và nút dọn RAM"),
     info("han_muc", "Hạn mức AI", Group::Code, "k-bot-sparkle", "Claude, Codex và Antigravity còn bao nhiêu"),
@@ -389,7 +389,7 @@ pub static ALL: &[Info] = &[
     info("nghi", "Nghỉ mắt", Group::Time, "f-drink-coffee", "Nhắc đứng dậy sau một lúc ngồi máy"),
     info("tien_do", "Ngày, tháng, năm", Group::Time, "k-data-pie", "Hôm nay, tháng này và năm nay đã qua bao nhiêu"),
     info("thoi_tiet", "Thời tiết", Group::Weather, "k-w-partly-cloudy-day", "Bây giờ, từng giờ và bảy ngày tới")
-        .net("api.open-meteo.com"),
+        .net("api.open-meteo.com, geocoding-api.open-meteo.com khi tìm nơi"),
     info("khong_khi", "Không khí", Group::Weather, "k-w-wind", "Chỉ số AQI và từng chất").net("air-quality-api.open-meteo.com"),
     info("mat_troi", "Mặt trời", Group::Weather, "k-w-sunrise", "Giờ mọc, giờ lặn và tia UV").net("api.open-meteo.com"),
     info("mat_trang", "Mặt trăng", Group::Weather, "k-w-moon-waxing-crescent", "Trăng đêm nay và rằm sắp tới"),

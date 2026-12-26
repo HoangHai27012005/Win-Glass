@@ -9,13 +9,12 @@ pub(crate) mod watch;
 mod tests;
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pilune_core::msg::{Emit, Event};
-use pilune_core::sort::{Ask, Batch, SortConfig, format_toml, parse_toml};
+use pilune_core::sort::{Ask, Batch, BrokenRule, SortConfig, format_toml, parse_toml};
 
 use exec::{ExecOpts, ShellTrash, Trash, execute_plan, execute_recover, execute_undo};
 use journal::JournalStore;
@@ -26,6 +25,8 @@ pub struct Session {
     config_path: PathBuf,
     store: JournalStore,
     move_lock: Arc<Mutex<()>>,
+    save_lock: Arc<Mutex<()>>,
+    pending_save: Arc<Mutex<Option<SortConfig>>>,
     watcher: Option<WatchHandle>,
     trash: Arc<dyn Trash>,
     prot: Protected,
@@ -38,6 +39,8 @@ impl Session {
             config_path,
             store: JournalStore::new(journal_dir),
             move_lock: Arc::new(Mutex::new(())),
+            save_lock: Arc::new(Mutex::new(())),
+            pending_save: Arc::new(Mutex::new(None)),
             watcher: None,
             trash: Arc::new(ShellTrash),
             prot: Protected::system(),
@@ -66,9 +69,14 @@ impl Session {
             }
             Ask::SaveConfig(cfg) => {
                 self.sync_watcher(&cfg, emit.clone());
+                if self.pending_save.lock().unwrap().replace(cfg).is_some() {
+                    return;
+                }
                 let path = self.config_path.clone();
+                let save_lock = self.save_lock.clone();
+                let pending = self.pending_save.clone();
                 crate::worker::aside(move || {
-                    if let Err(e) = save_config(&path, &cfg) {
+                    if let Err(e) = flush_sort_config(&path, &save_lock, &pending) {
                         emit(Event::Sort(Batch::Error {
                             generation: 0,
                             message: format!("Không lưu được luật sắp xếp: {e}"),
@@ -185,13 +193,49 @@ impl Session {
     }
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = flush_sort_config(&self.config_path, &self.save_lock, &self.pending_save);
+    }
+}
+
+fn flush_sort_config(
+    path: &Path,
+    save_lock: &Mutex<()>,
+    pending: &Mutex<Option<SortConfig>>,
+) -> std::io::Result<()> {
+    let _guard = save_lock.lock().unwrap();
+    loop {
+        let Some(cfg) = pending.lock().unwrap().take() else { break };
+        save_config(path, &cfg)?;
+    }
+    Ok(())
+}
+
 fn load_config(path: &Path) -> SortConfig {
-    match fs::read_to_string(to_extended(path)) {
+    let ext = to_extended(path);
+    match fs::read_to_string(&ext) {
         Ok(text) if !text.trim().is_empty() => parse_toml(&text),
-        _ => SortConfig {
+        Ok(_) => SortConfig {
             ignore: Vec::new(),
             folders: default_folders(),
             broken: Vec::new(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => SortConfig {
+            ignore: Vec::new(),
+            folders: default_folders(),
+            broken: Vec::new(),
+        },
+        Err(e) => SortConfig {
+            ignore: Vec::new(),
+            folders: Vec::new(),
+            // Đánh dấu lỗi toàn cục để `save_config` không ghi đè file cấu hình đang tạm không đọc được.
+            broken: vec![BrokenRule {
+                folder: None,
+                line: 0,
+                reason: format!("Không đọc được sap-xep.toml: {e}"),
+                raw: String::new(),
+            }],
         },
     }
 }
@@ -201,22 +245,9 @@ fn save_config(path: &Path, cfg: &SortConfig) -> std::io::Result<()> {
     if cfg.broken.iter().any(|b| b.folder.is_none()) {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(to_extended(parent))?;
-    }
+    let _lock = crate::files::lock_store(path)?;
     let text = format_toml(cfg);
-    let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
-    let mut f = File::create_new(to_extended(&tmp))?;
-    let res = (|| {
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(to_extended(&tmp), to_extended(path))
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(to_extended(&tmp));
-    }
-    res
+    crate::files::write_atomic(path, text.as_bytes())
 }
 
 fn initial_watch_notices(cfg: &SortConfig) -> HashMap<String, String> {

@@ -69,8 +69,8 @@ enum Run { #[default] Idle, Active, Busy(Instant) }
 /// Mỗi màn hình (WMI riêng với từng màn rời) có hàng chờ và luồng theo nhu cầu riêng.
 #[derive(Default)]
 struct Slot {
-    id: u64, handle: isize, device: String, internal: Option<bool>,
-    light: Light, write: Option<u8>, read_at: Option<Instant>, last_done: Option<Instant>, run: Run,
+    id: u64, generation: u64, handle: isize, device: String, internal: Option<bool>,
+    delta: i32, light: Light, write: Option<u8>, read_at: Option<Instant>, last_done: Option<Instant>, run: Run,
 }
 
 pub struct Display { worker: Worker, shared: Arc<Shared>, theme_watch: Mutex<Option<ThemeWatch>> }
@@ -117,7 +117,7 @@ impl Drop for Display {
 impl Display {
     pub fn start(worker: &Worker, screens: &[Screen], emit: Emit) -> Self {
         let driver: BrightnessDriver =
-            Arc::new(|sc, internal, write, max| if internal { wmi(write) } else { ddc(sc, write, max) });
+            Arc::new(screen_brightness);
         Self::start_with(worker, screens, emit, driver, TIMING)
     }
 
@@ -140,7 +140,9 @@ impl Display {
                 .map(|sc| {
                     if let Some(i) = old.iter().position(|sl| sl.handle == sc.handle && sl.device == sc.device) {
                         let mut sl = old.swap_remove(i);
-                        (sl.internal, sl.write, sl.read_at) = (None, None, None);
+                        (sl.internal, sl.write, sl.read_at, sl.delta) = (None, None, None, 0);
+                        sl.generation = sl.generation.wrapping_add(1);
+                        sl.light = Light { hung: sl.light.hung, ..Default::default() };
                         sl
                     } else {
                         s.alloc_slot(sc)
@@ -178,6 +180,28 @@ impl Display {
         *self.theme_watch.lock().unwrap() =
             open.then(|| ThemeWatch::start(self.worker.clone(), self.shared.clone())).flatten();
         if open { refresh(&self.worker, &self.shared, None, false); }
+    }
+
+    pub fn wheel(&self, id: MonitorId, delta: i32) {
+        let shared = self.shared.clone();
+        let Some(sc) = shared.state.lock().unwrap().screens.get(id).cloned() else { return };
+        self.worker.run(move || {
+            let known = shared.state.lock().unwrap().slots.get(id).and_then(|sl| sl.internal);
+            let internal = known.unwrap_or_else(|| is_internal(&sc, &paths()));
+            let slot = {
+                let mut s = shared.state.lock().unwrap();
+                let Some(sl) = s.slots.get_mut(id) else { return };
+                if sl.handle != sc.handle || sl.device != sc.device || sl.light.hung { return; }
+                sl.internal = Some(internal);
+                sl.light.misses = 0;
+                sl.delta = sl.delta.saturating_add(delta);
+                shared.wake.notify_all();
+                if sl.run != Run::Idle { return; }
+                sl.run = Run::Active;
+                sl.id
+            };
+            shared.spawn_slot(slot, internal, id);
+        });
     }
 
     pub fn set(&self, set: Set) {
@@ -310,7 +334,7 @@ impl Shared {
     // Luồng chỉ sống khi màn đó còn việc; hết việc hoặc đóng thẻ thì thoát.
     fn slot_loop(self: &Arc<Self>, slot_id: u64) {
         loop {
-            let (screen, internal, write, mut max) = {
+            let (screen, internal, mut write, mut max, delta, generation) = {
                 let mut s = self.state.lock().unwrap();
                 loop {
                     let open = s.open;
@@ -322,7 +346,7 @@ impl Shared {
                     let gap = sl.last_done.map_or(Duration::ZERO, |at| {
                         self.timing.gap.saturating_sub(now.saturating_duration_since(at))
                     });
-                    let wait = if sl.write.is_some() {
+                    let wait = if sl.write.is_some() || sl.delta != 0 {
                         gap
                     } else if let Some(at) = sl.read_at {
                         at.saturating_duration_since(now).max(gap)
@@ -340,11 +364,21 @@ impl Shared {
                     };
                     let (write, max) = (sl.write.take(), sl.light.max);
                     (sl.read_at, sl.run) = (None, Run::Busy(now));
-                    break (s.screens[idx].clone(), internal, write, max);
+                    let (delta, generation) = (std::mem::take(&mut sl.delta), sl.generation);
+                    break (s.screens[idx].clone(), internal, write, max, delta, generation);
                 }
             };
 
-            let result = (self.driver)(&screen, internal, write, &mut max);
+            let result = if delta == 0 {
+                (self.driver)(&screen, internal, write, &mut max)
+            } else {
+                let base = write.or_else(|| (self.driver)(&screen, internal, None, &mut max));
+                write = base.map(|v| i32::from(v).saturating_add(delta).clamp(0, 100) as u8);
+                write.and_then(|v| (self.driver)(&screen, internal, Some(v), &mut max))
+            };
+            if delta != 0 && let Some(v) = result {
+                (self.emit)(Event::WheelResult(Ok(format!("Độ sáng {v}%"))));
+            }
 
             let ev = {
                 let mut s = self.state.lock().unwrap();
@@ -353,6 +387,12 @@ impl Shared {
                 let open = s.open;
                 let (failed_write, pending_write) = {
                     let sl = &mut s.slots[idx];
+                    if sl.generation != generation {
+                        sl.run = Run::Active;
+                        sl.light.hung = false;
+                        if open && sl.internal.is_some() { sl.read_at = Some(now); }
+                        continue;
+                    }
                     (sl.run, sl.last_done, sl.light.max) = (Run::Active, Some(now), max);
                     sl.light.record(result);
                     // Đọc lại sau khi ghi, và thử lại khi màn chưa trả lời (vừa bật, còn đang ngủ).
@@ -581,23 +621,99 @@ fn layout(paths: &[DISPLAYCONFIG_PATH_INFO], topology: Option<DISPLAYCONFIG_TOPO
     mode
 }
 
+fn matches_source(screen: &Screen, p: &DISPLAYCONFIG_PATH_INFO) -> bool {
+    let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+            size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+            adapterId: p.sourceInfo.adapterId,
+            id: p.sourceInfo.id,
+        },
+        ..Default::default()
+    };
+    // SAFETY: Header đứng đầu cấu trúc đúng loại và kích thước.
+    unsafe {
+        DisplayConfigGetDeviceInfo(&mut name.header) == 0
+            && name.viewGdiDeviceName.iter().copied().take_while(|c| *c != 0).eq(screen.device.encode_utf16())
+    }
+}
+
 fn is_internal(screen: &Screen, paths: &[DISPLAYCONFIG_PATH_INFO]) -> bool {
-    paths.iter().filter(|p| active(p) && embedded(p)).any(|p| {
-        let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                adapterId: p.sourceInfo.adapterId,
-                id: p.sourceInfo.id,
-            },
-            ..Default::default()
-        };
-        // SAFETY: Header đứng đầu cấu trúc đúng loại và kích thước.
-        unsafe {
-            DisplayConfigGetDeviceInfo(&mut name.header) == 0
-                && name.viewGdiDeviceName.iter().copied().take_while(|c| *c != 0).eq(screen.device.encode_utf16())
-        }
-    })
+    paths.iter().any(|p| active(p) && embedded(p) && matches_source(screen, p))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Target { low: u32, high: i32, id: u32 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColorMode { Sdr, Hdr, Unknown }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route { Wmi, Ddc, SdrWhite(Target), Unavailable }
+
+fn choose_route(internal: bool, wmi_available: bool, mode: ColorMode, target: Option<Target>) -> Route {
+    let Some(target) = target else { return Route::Unavailable };
+    match mode {
+        _ if internal && wmi_available => Route::Wmi,
+        ColorMode::Hdr => Route::SdrWhite(target),
+        ColorMode::Sdr if !internal => Route::Ddc,
+        _ => Route::Unavailable,
+    }
+}
+
+fn decode_color_mode(mode: u32) -> ColorMode {
+    match mode {
+        0 => ColorMode::Sdr,
+        2 => ColorMode::Hdr,
+        _ => ColorMode::Unknown,
+    }
+}
+
+fn active_mode(target: Target) -> ColorMode {
+    // SDK 26100, wingdi.h: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 chưa có trong windows 0.101.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Info2 {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        flags: u32,
+        encoding: u32,
+        bits_per_channel: u32,
+        active_mode: u32,
+    }
+    let mut info = Info2 {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(15),
+            size: size_of::<Info2>() as u32,
+            adapterId: windows::Win32::Foundation::LUID { LowPart: target.low, HighPart: target.high },
+            id: target.id,
+        },
+        ..Default::default()
+    };
+    // SAFETY: header là trường đầu của gói repr(C) đúng kích thước, sống đến khi hàm trả về.
+    if unsafe { DisplayConfigGetDeviceInfo(&mut info.header) } == 0 {
+        decode_color_mode(info.active_mode)
+    } else {
+        ColorMode::Unknown
+    }
+}
+
+fn screen_brightness(screen: &Screen, internal: bool, write: Option<u8>, max: &mut u32) -> Option<u8> {
+    // Tra lại cả khi ghi: HDR có thể vừa đổi, một nguồn GDI có thể đang chiếu ra hai màn.
+    let paths = query_config(QDC_ONLY_ACTIVE_PATHS, None)?;
+    let mut matches = paths.iter().filter(|p| active(p) && matches_source(screen, p));
+    let path = matches.next()?;
+    if matches.next().is_some() || embedded(path) != internal { return None; }
+    let t = &path.targetInfo;
+    let target = Target { low: t.adapterId.LowPart, high: t.adapterId.HighPart, id: t.id };
+    let mode = active_mode(target);
+    // Chỉ dùng WMI cho màn trong, không thử ghi sang đường khác nếu WMI lỗi.
+    let panel = if internal { wmi(write) } else { None };
+    match choose_route(internal, panel.is_some(), mode, Some(target)) {
+        Route::Wmi => panel,
+        Route::Ddc => ddc(screen, write, max),
+        // Chưa có API ghi SDR white. Không giả lập bằng DDC hay trả về mức vừa yêu cầu.
+        Route::SdrWhite(_) | Route::Unavailable => None,
+    }
 }
 
 fn set_layout(mode: Layout) {
@@ -786,6 +902,25 @@ mod tests {
     }
 
     #[test]
+    fn hdr_never_uses_ddc_and_follows_the_current_target() {
+        use ColorMode::*;
+        use Route::*;
+        let a = Target { low: 1, high: 0, id: 7 };
+        let b = Target { low: 2, high: 0, id: 7 };
+        assert_eq!(choose_route(true, true, Hdr, Some(a)), Wmi);
+        assert_eq!(choose_route(true, false, Hdr, Some(a)), SdrWhite(a));
+        assert_eq!(choose_route(false, false, Sdr, Some(a)), Ddc);
+        assert_eq!(choose_route(false, false, Hdr, Some(b)), SdrWhite(b));
+        assert_eq!(choose_route(false, false, Sdr, Some(b)), Ddc);
+        assert_eq!(choose_route(false, false, Unknown, Some(a)), Unavailable);
+        assert_eq!(choose_route(false, false, Hdr, None), Unavailable);
+        assert_eq!(choose_route(true, true, Hdr, None), Unavailable);
+        assert_eq!(decode_color_mode(0), Sdr);
+        assert_eq!(decode_color_mode(1), Unknown);
+        assert_eq!(decode_color_mode(2), Hdr);
+    }
+
+    #[test]
     fn rates_are_unique_sorted_and_rounded() {
         assert_eq!(rates([144, 59, 60, 24, 30, 120, 144]), [30, 60, 120, 144]);
         assert_eq!(rates([59]), [60]);
@@ -796,6 +931,17 @@ mod tests {
         assert_eq!([0, 25, 100].map(|p| raw(p, 80)), [0, 20, 80]);
         assert_eq!(percent(60, 80), Some(75));
         assert_eq!(percent(1, 0), None);
+    }
+
+    #[test]
+    fn wheel_works_with_card_closed() {
+        let (tx, rx) = mpsc::channel();
+        let driver = Arc::new(|_: &Screen, _: bool, write: Option<u8>, _: &mut u32| write.or(Some(49)));
+        let display = Display::start_with(&Worker::start(), &[fake_screen(1, "A")],
+            Arc::new(move |ev| { let _ = tx.send(ev); }), driver, TIMING);
+        display.shared.state.lock().unwrap().slots[0].internal = Some(true);
+        display.wheel(0, 2);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(Event::WheelResult(Ok(s))) if s == "Độ sáng 51%"));
     }
 
     #[test]

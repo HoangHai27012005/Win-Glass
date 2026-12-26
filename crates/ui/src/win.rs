@@ -267,8 +267,33 @@ fn ensure_window_classes() -> windows::core::Result<HINSTANCE> {
     Ok(hinstance)
 }
 
+fn glass_supported(build: u32, failed: bool) -> bool {
+    build >= 22000 && !failed
+}
+
+fn windows_build() -> u32 {
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
+    }
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: info đúng kích thước và còn hiệu lực đến khi RtlGetVersion trả về.
+    if unsafe { RtlGetVersion(&mut info) } == 0 { info.dwBuildNumber } else { 0 }
+}
+
 /// Thứ đang ngăn Windows hiện kính mờ, `None` là dùng được.
 pub fn glass_block() -> Option<GlassBlock> {
+    glass_block_for(false)
+}
+
+fn glass_block_for(failed: bool) -> Option<GlassBlock> {
+    if !glass_supported(windows_build(), failed) {
+        return Some(GlassBlock::Unsupported);
+    }
     // SAFETY: `GetSystemMetrics(SM_REMOTESESSION)` không cần con trỏ và an toàn mọi lúc.
     if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
         return Some(GlassBlock::Remote);
@@ -505,7 +530,7 @@ impl Ui {
         self.ui_scale.get()
     }
 
-    pub(crate) fn compositor(&self) -> &Compositor {
+    pub fn compositor(&self) -> &Compositor {
         &self.compositor
     }
 
@@ -534,6 +559,14 @@ impl Ui {
     }
 
     /// Lấy (hoặc tạo một lần) cọ nền kính mờ cho toàn tiến trình. Lỗi trên hệ thống không hỗ trợ thì trả `None`.
+    pub fn glass_failed(&self) -> bool {
+        self.glass_failed.get()
+    }
+
+    pub fn glass_block(&self) -> Option<GlassBlock> {
+        glass_block_for(self.glass_failed())
+    }
+
     pub(crate) fn glass_brush(&self) -> Option<CompositionBrush> {
         if self.glass_failed.get() {
             return None;
@@ -865,6 +898,18 @@ fn opaque_fill(fill: &Fill) -> Fill {
 
 fn attach_glass_visual(
     ui: &Ui,
+    outer: &ContainerVisual,
+    shell: &ContainerVisual,
+    size: Vector2,
+) -> Option<SpriteVisual> {
+    try_attach_glass_visual(ui, outer, shell, size).unwrap_or_else(|_| {
+        ui.glass_failed.set(true);
+        None
+    })
+}
+
+fn try_attach_glass_visual(
+    ui: &Ui,
     shell_outer: &ContainerVisual,
     shell: &ContainerVisual,
     size: Vector2,
@@ -1109,7 +1154,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         // Nền của khung: gắn biểu thức theo kích thước `shell_outer`, không vẽ lại khi đổi cỡ.
         let want_glass = matches!(frame.fill, Fill::Glass(_));
         let glass_visual = if want_glass {
-            attach_glass_visual(ui, &shell_outer, &shell, Vector2 { x: sw, y: sh })?
+            attach_glass_visual(ui, &shell_outer, &shell, Vector2 { x: sw, y: sh })
         } else {
             None
         };
@@ -1296,7 +1341,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
                     remove_glass_visual(&self.shell, old_gv);
                 }
                 self.glass_visual =
-                    attach_glass_visual(ui, &self.shell_outer, &self.shell, Vector2 { x: tw, y: th })?;
+                    attach_glass_visual(ui, &self.shell_outer, &self.shell, Vector2 { x: tw, y: th });
                 self.glass_gen = ui.glass_gen();
             } else if !want_glass
                 && let Some(gv) = self.glass_visual.take()
@@ -3210,6 +3255,18 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         self.inner.apply_frames(frames, false);
     }
 
+    /// Chỉ áp dụng nhịp trượt trong lượt dựng thanh này.
+    pub fn set_slide(&self, frames: Vec<Frame<A>>, percent: u16) {
+        let ui = &self.inner.ui;
+        let reduced = ui.is_reduced_motion();
+        let (smooth, scale) = crate::spring::tune();
+        ui.reduced_motion(reduced || percent == 0);
+        ui.set_motion(smooth, scale * f32::from(percent) / 100.);
+        self.set(frames);
+        ui.set_motion(smooth, scale);
+        ui.reduced_motion(reduced);
+    }
+
     /// Đổi tỉ lệ hiển thị và cập nhật khung trong một lượt, không nháy hay nhảy vị trí cửa sổ.
     pub fn rescale(&self, scale: f32, frames: Vec<Frame<A>>) {
         let s = if scale > 0.0 && scale.is_finite() { scale } else { 1.0 };
@@ -3392,26 +3449,29 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     fn sync_host_backdrop(&self, on: bool) {
-        if self.host_backdrop.replace(on) == on {
+        let on = on && !self.ui.glass_failed();
+        if self.host_backdrop.get() == on {
             return;
         }
         let val = BOOL(i32::from(on));
-        let margins = if on {
-            MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }
-        } else {
-            MARGINS::default()
-        };
-        // SAFETY: `self.hwnd` sống suốt vòng đời `WinInner`, `val` và `margins` là vùng đọc hợp lệ.
+        // SAFETY: HWND còn sống, val và margins hợp lệ suốt lời gọi DWM.
         unsafe {
+            let result = DwmSetWindowAttribute(
+                self.hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, (&raw const val).cast(), size_of::<BOOL>() as u32,
+            );
+            let enabled = on && result.is_ok();
+            self.host_backdrop.set(enabled);
+            if on && !enabled {
+                self.ui.glass_failed.set(true);
+            }
             if !self.framed {
+                let margins = if enabled {
+                    MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }
+                } else {
+                    MARGINS::default()
+                };
                 let _ = DwmExtendFrameIntoClientArea(self.hwnd, &margins);
             }
-            let _ = DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_USE_HOSTBACKDROPBRUSH,
-                (&raw const val).cast(),
-                size_of::<BOOL>() as u32,
-            );
         }
     }
 
@@ -4927,6 +4987,11 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     self.ui.schedule_trim();
                 }
 
+                if p.drag && let Some(t) = self.get_target(&st, p.target)
+                    && let Some(end) = t.gesture(Gesture::DragEnd)
+                {
+                    out.push(Input::Do(end.clone()));
+                }
                 if let Some((carry_id, _, _, true)) = p.carry {
                     // Thả kéo-thả: nút `accept` sâu nhất trong cửa sổ này, không có thì hỏi các cửa sổ khác.
                     match self.drop_at(&st, carry_id, lx, ly) {
@@ -5005,7 +5070,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             if !hit::rect_contains(f.frame.rect, lx, ly) {
                 return None;
             }
-            hit::at_wheel(&f.hit, lx, ly).map(|t| (f.id, t.wheel, t.scroll_key, t.scroll_max))
+            hit::at_wheel(&f.hit, lx, ly).map(|t| (f.id, t.wheel.clone(), t.scroll_key, t.scroll_max))
         });
 
         let Some((fid, wheel_fn, scroll_key, scroll_max)) = wheel_hit else {
@@ -5017,7 +5082,10 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             let steps = st.wheel_accum / 120;
             if steps != 0 {
                 st.wheel_accum -= steps * 120;
-                out.push(Input::Do(wf(steps)));
+                out.push(Input::Do(match wf {
+                    crate::node::Wheel::Plain(make) => make(steps),
+                    crate::node::Wheel::Named(id, make) => make(id, steps),
+                }));
             }
         } else if let Some(sk) = scroll_key
             && scroll_max > 0.0
@@ -6275,6 +6343,13 @@ mod tests {
     use crate::node::*;
     use pilune_core::color::{BLACK, OK, WARN};
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostQuitMessage, SendMessageW};
+
+    #[test]
+    fn glass_support_needs_windows_11_and_working_compositor() {
+        assert!(!glass_supported(19045, false));
+        assert!(glass_supported(22000, false));
+        assert!(!glass_supported(26100, true));
+    }
 
     #[test]
     fn run_exits_cleanly_on_quit() {

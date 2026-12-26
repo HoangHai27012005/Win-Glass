@@ -10,6 +10,7 @@ pub type Ms = u64;
 /// Vì sao Windows chưa cho hiện kính mờ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlassBlock {
+    Unsupported,
     /// "Transparency effects" trong Cài đặt của Windows đang tắt.
     Transparency,
     /// Đang bật tiết kiệm pin.
@@ -217,6 +218,7 @@ pub enum TrayClick {
 pub struct Media {
     pub title: String,
     pub artist: String,
+    pub album: String,
     pub cover: Option<Pic>,
     pub playing: bool,
     /// Vị trí tại thời điểm `at`. Đang phát thì vị trí hiện tại là `position + (now - at)`.
@@ -1029,6 +1031,8 @@ pub struct CodeDay {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
+    #[serde(skip)]
+    pub recovered: bool,
     pub timer: Option<Timer>,
     pub todos: Vec<Todo>,
     pub quotas: Vec<Quota>,
@@ -1043,6 +1047,32 @@ pub struct Saved {
     pub notices_read: Unix,
     /// Vị trí lần mở gần nhất của cửa sổ Trình quản lý tác vụ (pixel màn hình).
     pub taskmgr_pos: Option<(i32, i32)>,
+}
+
+impl Saved {
+    /// Áp thay đổi từ khi mở kho lỗi lên bản vừa đọc lại. Giữ ID đang dùng trên giao diện.
+    pub fn recover(&mut self, mut old: Self) {
+        if self.recovered { return; }
+        let mut used: std::collections::HashSet<_> = old.todos.iter().chain(&self.todos).map(|t| t.id).collect();
+        let mut next = used.iter().copied().max().unwrap_or_default();
+        for todo in &mut old.todos {
+            if self.todos.iter().any(|new| new.id == todo.id) {
+                loop {
+                    next = next.wrapping_add(1);
+                    if used.insert(next) { break; }
+                }
+                todo.id = next;
+            }
+        }
+        old.todos.append(&mut self.todos);
+        self.todos = old.todos;
+        let empty = Self::default();
+        macro_rules! restore {
+            ($($field:ident),*) => {$(if self.$field == empty.$field { self.$field = old.$field; })*};
+        }
+        restore!(timer, quotas, cleaned, uses, code, layouts, widgets, notices_read, taskmgr_pos);
+        self.recovered = true;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

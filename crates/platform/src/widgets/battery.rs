@@ -81,6 +81,15 @@ impl Drop for HandleGuard {
     }
 }
 
+pub fn charge_minutes() -> Option<u32> {
+    let b = read_battery()?;
+    if !b.charging || !b.plugged { return None; }
+    let rate = b.rate_mw.filter(|&r| r > 0)? as u64;
+    let left = b.full_mwh?.checked_sub(b.capacity_mwh?)?;
+    let minutes = (u64::from(left) * 60).div_ceil(rate);
+    (1..=1440).contains(&minutes).then_some(minutes as u32)
+}
+
 fn read_battery() -> Option<BatteryDetail> {
     let mut sps = SYSTEM_POWER_STATUS::default();
     // SAFETY: Bộ đệm đúng kiểu `SYSTEM_POWER_STATUS`.

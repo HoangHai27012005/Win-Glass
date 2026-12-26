@@ -569,6 +569,7 @@ mod tests {
         let media = Media {
             title: "Bài hát".into(),
             artist: "Ca sĩ".into(),
+            album: String::new(),
             cover: None,
             playing: true,
             position: 0,

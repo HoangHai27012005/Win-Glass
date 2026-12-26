@@ -77,6 +77,7 @@ pub struct Batch {
     pub freed: u64,
     pub kept: u64,
     pub error: bool,
+    pub bin_changed: bool,
 }
 #[derive(Default)]
 pub struct State {
@@ -94,6 +95,7 @@ pub struct State {
     /// Người dùng bấm Dừng lúc đang quét.
     pub halted: bool,
     pub error: bool,
+    pub bin_changed: bool,
     visible: bool,
     stale: bool,
     config: Config,
@@ -123,6 +125,7 @@ impl State {
         self.fraction = b.fraction;
         self.freed = b.freed;
         self.error |= b.error;
+        self.bin_changed |= b.bin_changed;
         if b.done {
             self.busy = false;
             if self.cleaning {
@@ -252,6 +255,7 @@ impl App {
                 s.busy = true;
                 s.cleaning = true;
                 s.freed = 0;
+                s.bin_changed = false;
                 s.generation += 1;
                 Ask::Clean(
                     s.generation,
@@ -339,8 +343,12 @@ fn sweep_lifetime() {
     app.sweep.merge(Batch {
         generation,
         freed: 7,
+        bin_changed: true,
         ..Default::default()
     });
+    assert!(app.sweep.bin_changed);
     app.sweep_do(Do::Stop, &mut fx);
     assert_eq!(app.sweep.result, Some((7, 0)));
+    app.sweep_do(Do::Scan, &mut fx);
+    assert!(!app.sweep.bin_changed);
 }

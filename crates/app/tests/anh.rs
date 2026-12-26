@@ -50,8 +50,9 @@ fn render_bar(ink: &Ink, app: &App, screen_w: f32) -> Bitmap {
     let pill_x = (screen_w - pill_laid.rect.w.ceil()) * 0.5;
     layers.push(row([pill_node]).pad(pill_x, 0.0, 0.0, 0.0));
 
-    let scene = stack(layers).size(screen_w, 34.0);
-    let laid = layout(ink, &scene, screen_w, 34.0);
+    let h = pill_laid.rect.h.max(app.bar_height());
+    let scene = stack(layers).size(screen_w, h);
+    let laid = layout(ink, &scene, screen_w, h);
     paint(ink, &scene, &laid, 1.0)
 }
 
@@ -104,6 +105,27 @@ fn collect_text<A>(n: &Node<A>) -> String {
     out
 }
 
+/// Dựng ảnh cửa sổ Cài đặt đã cuộn tới đúng nhóm chứa `anchor` (bỏ các nhóm phía trên trong cột cuộn).
+fn paint_settings_from(ink: &Ink, f: pilune_ui::Frame<Action>, anchor: &str) -> Bitmap {
+    fn trim(n: &mut Node<Action>, anchor: &str) -> bool {
+        if n.key == Some(Key::at("settings-page", "Look"))
+            && let Kind::Col(groups) = &mut n.kind
+            && let Some(pos) = groups.iter().position(|g| collect_text(g).contains(anchor))
+        {
+            groups.drain(..pos);
+            return true;
+        }
+        match &mut n.kind {
+            Kind::Row(ks) | Kind::Col(ks) | Kind::Stack(ks) => ks.iter_mut().any(|k| trim(k, anchor)),
+            _ => false,
+        }
+    }
+    let mut node = f.content.fill(f.fill);
+    trim(&mut node, anchor);
+    let laid = layout(ink, &node, 1200., 900.);
+    paint(ink, &node, &laid, 1.)
+}
+
 fn assert_all_hit_targets_at_least_28<A>(ink: &Ink, n: &Node<A>, max_w: f32, max_h: f32, ctx: &str) {
     let laid = layout(ink, n, max_w, max_h);
     let mut count = 0usize;
@@ -121,6 +143,570 @@ fn assert_all_hit_targets_at_least_28<A>(ink: &Ink, n: &Node<A>, max_w: f32, max
         }
     });
     assert!(count > 0, "{ctx}: phải có ít nhất một vùng bấm");
+}
+
+#[test]
+fn wheel_on_bar() {
+    use pilune_core::settings::{Settings, Tab};
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    let folder = std::env::var_os("PILUNE_BAR_IMAGES").map(std::path::PathBuf::from);
+    for (name, level) in [("min", 0), ("default", 50), ("max", 100)] {
+        app.pill = Pill::Said(format!("Nhạc {level}%"));
+        let cx = Cx::new(&app, 0, &ink);
+        let (frames, _) = pilune::frames::bar(&cx, 1920.);
+        assert!(frames.iter().any(|f| f.content.wheel.is_some()));
+        if let Some(dir) = &folder {
+            save_png(&render_bar(&ink, &app, 1920.), &dir.join(format!("01-{name}.png"))).unwrap();
+        }
+    }
+    if let Some(dir) = folder {
+        let s = Settings { tab: Tab::Bar, ..Settings::default() };
+        let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        let node = f.content.fill(f.fill);
+        let laid = layout(&ink, &node, 1200., 900.);
+        save_png(&paint(&ink, &node, &laid, 1.), &dir.join("01-cai-dat.png")).unwrap();
+    }
+}
+
+#[test]
+fn smart_bar_settings() {
+    use pilune_core::config::AutoHide;
+    use pilune_core::settings::{Settings, Tab};
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+
+    // Trang Thanh và tiện ích trở lại như trước: không còn phần chỉnh thanh chen vào Kho tiện ích.
+    let bar_page = pilune::frames::settings(&Cx::new(&app, 0, &ink), &Settings { tab: Tab::Bar, ..Settings::default() });
+    let bar_text = collect_text(&bar_page.content);
+    for moved in [
+        "Thao tác trên thanh",
+        "Kích thước và tự ẩn",
+        "Chuột trên thanh",
+        "Tự ẩn thanh",
+        "Chiều cao thanh",
+        "Bấm đôi vào chỗ trống",
+        "Biểu tượng trạng thái",
+    ] {
+        assert!(!bar_text.contains(moved), "trang Thanh không còn chứa `{moved}`");
+    }
+
+    // Tìm cài đặt dẫn đúng sang trang Giao diện cho mọi mục đã chuyển.
+    let cx = Cx::new(&app, 0, &ink);
+    for query in [
+        "Chiều cao thanh",
+        "Cỡ icon ứng dụng",
+        "Tự ẩn thanh",
+        "Tốc độ trượt",
+        "Chờ trước khi hiện",
+        "Lăn chuột chỉnh âm lượng",
+        "Bấm đôi vào chỗ trống",
+        "Bấm giữa vào chỗ trống",
+        "Bộ gõ",
+    ] {
+        let hits = view::settings::search_index_hits(&cx, query);
+        assert!(
+            hits.contains(&(Tab::Look, query.into())),
+            "tìm `{query}` phải dẫn sang Tab::Look, nhận: {hits:?}"
+        );
+    }
+
+    for (name, mode, speed, delay) in [
+        ("min", AutoHide::Cham, 0, 0),
+        ("default", AutoHide::Khong, 100, 200),
+        ("max", AutoHide::PhongTo, 150, 500),
+    ] {
+        app.config.thanh.tu_an = mode;
+        app.config.thanh.truot = speed;
+        app.config.thanh.tre_hien = delay;
+        let s = Settings { tab: Tab::Look, ..Settings::default() };
+        let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        let node = f.content.fill(f.fill);
+        let txt = collect_text(&node);
+        let pos_bar = txt.find("Thanh và pill").expect("phải có nhóm Thanh và pill");
+        let pos_size = txt.find("Kích thước và tự ẩn").expect("phải có nhóm Kích thước và tự ẩn");
+        let pos_mouse = txt.find("Chuột trên thanh").expect("phải có nhóm Chuột trên thanh");
+        let pos_motion = txt.find("Chuyển động").expect("phải có nhóm Chuyển động");
+        assert!(pos_bar < pos_size && pos_size < pos_mouse && pos_mouse < pos_motion, "sai thứ tự nhóm trên trang Giao diện");
+        assert!(txt.contains("Tự ẩn thanh") && txt.contains("Bấm đôi vào chỗ trống") && txt.contains("Lăn chuột chỉnh âm lượng"));
+        if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+            let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+            save_png(&paint_settings_from(&ink, f, "Kích thước và tự ẩn"), &std::path::PathBuf::from(dir).join(format!("02-{name}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn bar_size_matrix() {
+    use pilune_core::data::{MonitorInfo, Rect};
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    for (name, height, icon) in [("min", 30, 16), ("default", 34, 22), ("max", 50, 32)] {
+        app.config.thanh.chieu_cao = height;
+        app.config.thanh.co_icon = icon;
+        for shape in [Shape::Noi, Shape::Notch] {
+            app.config.pill.dang = shape;
+            for edge in [Edge::Tren, Edge::Duoi] {
+                app.config.thanh.vi_tri = edge;
+                for scale in [1., 1.25, 1.5, 2.] {
+                    app.monitors.clear();
+                    for mon in 0..2 {
+                        app.monitors.push(MonitorInfo {
+                            rect: Rect { x: 2560 * mon as i32, y: 0, w: 2560, h: 1440 }, scale, hz: 60,
+                        });
+                        let cx = Cx::new(&app, mon, &ink);
+                        let (_, places) = pilune::frames::bar(&cx, 2560. / scale);
+                        assert!(!places.is_empty());
+                        for (_, r) in places {
+                            assert!(r.x >= -0.1 && r.x + r.w <= 2560. / scale + 0.1);
+                            assert!(r.y >= -0.1 && r.y + r.h <= 1440. / scale + 0.1);
+                            assert_eq!(r.h, app.bar_height());
+                        }
+                    }
+                }
+            }
+        }
+        app.config.thanh.vi_tri = Edge::Tren;
+        app.config.pill.dang = Shape::Noi;
+        if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+            use pilune_core::settings::{Settings, Tab};
+            let dir = std::path::PathBuf::from(dir);
+            save_png(&render_bar(&ink, &app, 1280.), &dir.join(format!("03-{name}.png"))).unwrap();
+            let s = Settings { tab: Tab::Look, ..Settings::default() };
+            let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+            save_png(&paint_settings_from(&ink, f, "Kích thước và tự ẩn"), &dir.join(format!("03-{name}-trang.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "Đo chi phí dựng lại cụm trạng thái trong 1000 nhịp giả lập"]
+fn clock_cost() {
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    app.config.dong_ho.giay = true;
+    for i in 0..1000 {
+        app.now += 1000;
+        let node = view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status);
+        std::hint::black_box(layout(&ink, &node, 800., 60.));
+        std::hint::black_box(i);
+    }
+}
+
+#[test]
+fn bar_clock_samples() {
+    use pilune_core::settings::{Settings, Tab};
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    for (name, short, full) in [("min", true, false), ("default", false, false), ("max", false, true)] {
+        let clock = &mut app.config.dong_ho;
+        clock.thu = !short;
+        clock.hai_dong = full;
+        clock.muoi_hai = full;
+        clock.giay = full;
+        if full { clock.mau = "%a %d thg %m %Y".into(); }
+        let cx = Cx::new(&app, 0, &ink);
+        let cluster = view::cluster(&cx, Cluster::Status);
+        assert!(collect_text(&cluster).contains(&app.bar_time()));
+        if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+            let dir = std::path::PathBuf::from(dir);
+            let laid = layout(&ink, &cluster, 800., 60.);
+            save_png(&paint(&ink, &cluster, &laid, 1.), &dir.join(format!("04-{name}.png"))).unwrap();
+            let s = Settings { tab: Tab::Clock, ..Settings::default() };
+            let f = pilune::frames::settings(&cx, &s);
+            let node = f.content.fill(f.fill);
+            let laid = layout(&ink, &node, 1200., 900.);
+            save_png(&paint(&ink, &node, &laid, 1.), &dir.join(format!("04-{name}-trang.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn bar_status_visibility() {
+    use pilune_core::settings::STATUS_ICONS;
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    app.privacy = Default::default();
+    for (name, hidden) in [("min", 8), ("default", 0), ("partial", 4)] {
+        app.config.thanh.an_trang_thai = STATUS_ICONS.iter().take(hidden).map(|i| i.0.to_string()).collect();
+        let cx = Cx::new(&app, 0, &ink);
+        let node = view::cluster(&cx, Cluster::Status);
+        let mut opens = false;
+        walk_nodes(&node, &mut |n| { opens |= n.on.iter().any(|(_, a)| *a == Action::StatusClick); });
+        assert!(opens);
+        if hidden == 8 { assert!(has_icon(&node, "f-settings")); }
+        if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+            let dir = std::path::PathBuf::from(dir);
+            let laid = layout(&ink, &node, 800., 60.);
+            save_png(&paint(&ink, &node, &laid, 1.), &dir.join(format!("05-{name}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn bar_middle_settings() {
+    use pilune_core::settings::{Settings, Tab};
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    for (name, close) in [("default", false), ("close", true)] {
+        app.config.dock.giua_dong = close;
+        let s = Settings { tab: Tab::Apps, ..Settings::default() };
+        let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        let node = f.content.fill(f.fill);
+        assert!(collect_text(&node).contains("Bấm giữa trên icon"));
+        if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+            let laid = layout(&ink, &node, 1200., 900.);
+            save_png(&paint(&ink, &node, &laid, 1.), &std::path::PathBuf::from(dir).join(format!("06-{name}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn bar_labels_samples() {
+    use pilune_core::data::{MonitorInfo, Rect};
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    let mut open = app.apps.iter().find(|a| !a.windows.is_empty()).unwrap().clone();
+    open.name = "Trình soạn thảo".into();
+    let w = open.windows[0].clone();
+    open.windows = vec![w.clone(), AppWindow { id: w.id + 10, ..w }];
+    app.apps = vec![open];
+    for (name, width, label, separate) in [
+        ("min", 1040, true, true), ("default", 1920, false, false), ("max", 2560, true, true)
+    ] {
+        app.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: width, h: 1080 }, scale: 1., hz: 60 }];
+        app.config.dock.hien_ten = label;
+        app.config.dock.tach_cua_so = separate;
+        let cx = Cx::new(&app, 0, &ink);
+        let node = view::cluster(&cx, Cluster::Apps);
+        if width == 2560 { assert_eq!(collect_text(&node).matches("Trình soạn thảo").count(), 2); }
+        if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+            let laid = layout(&ink, &node, 1000., 100.);
+            save_png(&paint(&ink, &node, &laid, 1.), &std::path::PathBuf::from(dir).join(format!("07-{name}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn bar_switch_stays_at_top() {
+    let ink = Ink::new().unwrap();
+    let mut app = sample::switch(&|name| sample_pic(&ink, name));
+    for (name, count) in [("min", 1), ("default", 3), ("max", 5)] {
+        let mut state = sample::switch(&|name| sample_pic(&ink, name)).switch.unwrap();
+        state.windows.truncate(count);
+        state.picked = 0;
+        app.switch = Some(state);
+        for edge in [Edge::Tren, Edge::Duoi] {
+            app.config.thanh.vi_tri = edge;
+            let f = pilune::frames::switch(&Cx::new(&app, 0, &ink), 1920.);
+            assert_eq!(f.rect.y, 10.);
+            assert!((f.rect.x + f.rect.w / 2. - 960.).abs() <= 1.);
+            if edge == Edge::Duoi && let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+                let node = f.content.fill(f.fill);
+                let laid = layout(&ink, &node, 1920., 1080.);
+                save_png(&paint(&ink, &node, &laid, 1.), &std::path::PathBuf::from(dir).join(format!("08-{name}.png"))).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn bar_charge_samples() {
+    use pilune_core::color::{BAD, OK, WARN, WHITE};
+    use pilune_core::data::Battery;
+    let ink = Ink::new().unwrap();
+
+    let has_fill_color = |node: &Node<Action>, target: pilune_core::color::Color| -> bool {
+        let mut found = false;
+        walk_nodes(node, &mut |n| {
+            if matches!(n.fill, Some(Fill::Color(c)) if c == target) {
+                found = true;
+            }
+        });
+        found
+    };
+    let has_icon_color = |node: &Node<Action>, name: &str, target: pilune_core::color::Color| -> bool {
+        let mut found = false;
+        walk_nodes(node, &mut |n| {
+            if matches!(n.kind, Kind::Icon(Icon(s), _) if s == name) && n.color == Some(target) {
+                found = true;
+            }
+        });
+        found
+    };
+    let has_pic = |node: &Node<Action>| -> bool {
+        let mut found = false;
+        walk_nodes(node, &mut |n| {
+            if matches!(n.kind, Kind::Pic(_)) {
+                found = true;
+            }
+        });
+        found
+    };
+
+    // Kiểm tra đủ bốn kiểu thông báo pin: đang sạc (50%, 100%), rút sạc (50%), pin yếu 20% (WARN) và 10% (BAD).
+    for (name, start, percent, charging) in [
+        ("min", Battery { percent: 52, charging: false }, 10, false),
+        ("low20", Battery { percent: 52, charging: false }, 20, false),
+        ("unplug", Battery { percent: 52, charging: true }, 50, false),
+        ("default", Battery { percent: 52, charging: false }, 50, true),
+        ("max", Battery { percent: 52, charging: false }, 100, true),
+    ] {
+        let mut app = sample_app(&ink);
+        app.battery = Some(start);
+        let fx = app.on(1, Msg::Event(Event::Battery(Some(Battery { percent, charging }))));
+        if charging {
+            assert!(fx.contains(&pilune_core::msg::Effect::ChargeTime(1)));
+            app.on(2, Msg::Event(Event::ChargeTime(1, Some(75))));
+        }
+        assert!(matches!(&app.pill, Pill::Said(label) if label.contains(&format!("{percent}%"))));
+        let node = view::pill(&Cx::new(&app, 0, &ink));
+        assert!(!has_icon(&node, "f-checkmark-circle"), "{name}: báo pin không được dùng dấu tích");
+        assert!(has_pic(&node), "{name}: báo pin phải có khung icon pin");
+        match name {
+            "default" | "max" => assert!(has_icon_color(&node, "f-flash", OK), "{name}: đang sạc phải có tia sét màu OK"),
+            "unplug" => {
+                assert!(!has_icon(&node, "f-flash"), "rút sạc không có tia sét");
+                assert!(has_fill_color(&node, WHITE), "rút sạc phải có vạch pin trắng");
+            }
+            "low20" => assert!(has_fill_color(&node, WARN), "còn 20% pin phải dùng màu cảnh báo WARN"),
+            "min" => assert!(has_fill_color(&node, BAD), "còn 10% pin phải dùng màu đỏ BAD"),
+            _ => unreachable!(),
+        }
+        let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") else { continue };
+        let dir = std::path::PathBuf::from(dir);
+        save_png(&render_pill(&ink, &app).1, &dir.join(format!("10-{name}.png"))).unwrap();
+        if !matches!(name, "min" | "default" | "max") {
+            continue;
+        }
+        let (height, icon) = match percent { 10 => (30, 16), 100 => (50, 32), _ => (34, 22) };
+        app.config.thanh.chieu_cao = height;
+        app.config.thanh.co_icon = icon;
+        for shape in [Shape::Noi, Shape::Notch] {
+            app.config.pill.dang = shape;
+            for edge in [Edge::Tren, Edge::Duoi] {
+                app.config.thanh.vi_tri = edge;
+                let cx = Cx::new(&app, 0, &ink);
+                let (mut frames, _) = pilune::frames::bar(&cx, 1920.);
+                frames.extend(pilune::frames::pill(&cx, 1920.));
+                let top = if cx.below() { cx.screen_h() - 90. } else { 0. };
+                let scene = stack(frames.into_iter().map(|f| {
+                    let r = f.rect;
+                    let mut n = f.content.fill(f.fill.clone()).size(r.w, r.h);
+                    let rad = f.radius[0].max(f.radius[2]);
+                    if rad > 0.0 && f.radius[0] != f.radius[2] {
+                        // Dáng Notch chỉ bo hai góc phía trong màn hình, giữ vuông phía dính mép.
+                        let edge_align = if cx.below() {
+                            pilune_ui::node::Align::End
+                        } else {
+                            pilune_ui::node::Align::Start
+                        };
+                        let bg = |h: pilune_ui::node::Len| {
+                            Node::new(Kind::Space).w(pilune_ui::node::Len::Fill(1.0)).h(h).fill(f.fill.clone())
+                        };
+                        let cap = row([bg(pilune_ui::node::Len::Px(rad))])
+                            .w(pilune_ui::node::Len::Fill(1.0))
+                            .h(pilune_ui::node::Len::Fill(1.0))
+                            .align(edge_align);
+                        n = stack([bg(pilune_ui::node::Len::Fill(1.0)).radius(rad), cap, n.fill(Fill::Color(pilune_core::color::BLACK.alpha(0.0)))])
+                            .size(r.w, r.h);
+                    } else if n.radius == 0.0 {
+                        n = n.radius(rad);
+                    }
+                    row([n]).pad(r.x, r.y - top, 0., 0.)
+                }).collect::<Vec<_>>()).size(1920., 90.);
+                let laid = layout(&ink, &scene, 1920., 90.);
+                save_png(&paint(&ink, &scene, &laid, 1.), &dir.join(format!("thanh-{name}-{shape:?}-{edge:?}.png"))).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn bar_blank_samples() {
+    use pilune_core::config::BlankAction::*;
+    use pilune_core::settings::{Settings, Tab};
+    use pilune_ui::node::Gesture;
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    for (name, double, middle) in [
+        ("default", Khong, Khong), ("desktop", Desktop, TacVu), ("hide", Chup, AnThanh),
+    ] {
+        app.config.thanh.bam_doi = double;
+        app.config.thanh.bam_giua = middle;
+        for shape in [Shape::Noi, Shape::Notch] {
+            app.config.pill.dang = shape;
+            let cx = Cx::new(&app, 0, &ink);
+            let (frames, _) = pilune::frames::bar(&cx, 1920.);
+            assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Double, Action::BlankBar(false)))), double != Khong);
+            assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Middle, Action::BlankBar(true)))), middle != Khong);
+        }
+        let s = Settings { tab: Tab::Look, blank_menu: (name == "desktop").then_some(false), ..Settings::default() };
+        let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        let node = f.content.fill(f.fill);
+        let txt = collect_text(&node);
+        assert!(!txt.contains('‹') && !txt.contains('›'), "không còn nút ‹ › ở chọn việc chỗ trống");
+        if name == "desktop" {
+            for label in [
+                "Không làm gì", "Hiện desktop", "Trình quản lý tác vụ",
+                "Tắt tiếng", "Chụp màn hình", "Mở Start", "Ẩn thanh",
+            ] {
+                assert!(txt.contains(label), "thiếu mục `{label}` trong danh sách thả xuống");
+            }
+            for ic in [
+                "f-subtract", "f-desktop", "f-desktop-pulse",
+                "f-speaker-mute", "f-screenshot", "f-grid", "f-eye-off",
+                "f-chevron-up", "f-chevron-down", "f-checkmark",
+            ] {
+                assert!(has_icon(&node, ic), "thiếu icon `{ic}` trong danh sách thả xuống");
+            }
+        }
+        if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+            let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+            save_png(&paint_settings_from(&ink, f, "Chuột trên thanh"), &std::path::PathBuf::from(dir).join(format!("09-{name}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn pill_follows_bar_height_across_states_and_shapes() {
+    use pilune_core::data::Media;
+    use pilune_core::lyrics::{parse_lrc, track_key};
+
+    let ink = Ink::new().unwrap();
+    let base_media = Media {
+        title: "Đêm Mưa".into(),
+        artist: "Minh Quân".into(),
+        album: String::new(),
+        cover: Some(sample_pic(&ink, "k-image")),
+        playing: true,
+        position: 5_000,
+        at: 1_000,
+        length: 210_000,
+        can_prev: true,
+        can_next: true,
+        can_seek: true,
+    };
+    let lrc_key = track_key(&base_media).unwrap();
+    let lrc = parse_lrc("[00:10.00] Mưa rơi nhẹ trên phố nhỏ\n[00:22.00]");
+
+    for height in [30u8, 34, 50] {
+        let want_h = f32::from(height);
+        for shape in [Shape::Noi, Shape::Notch] {
+            for edge in [Edge::Tren, Edge::Duoi] {
+                for state in ["date", "media", "lyric", "said", "notice", "timer"] {
+                    let mut app = sample_app(&ink);
+                    app.config.thanh.chieu_cao = height;
+                    app.config.pill.dang = shape;
+                    app.config.thanh.vi_tri = edge;
+                    match state {
+                        "date" => app.pill = Pill::Date,
+                        "media" => app.pill = Pill::Media(base_media.clone()),
+                        "lyric" => {
+                            app.media = Some(base_media.clone());
+                            app.pill = Pill::Media(base_media.clone());
+                            app.lyrics.insert(lrc_key.clone(), Some(lrc.clone()));
+                            app.now = 6_500;
+                        }
+                        "said" => app.pill = Pill::Said("Cắm sạc 50%".into()),
+                        "notice" => {
+                            let notice = app.notices[0].clone();
+                            app.pill = Pill::Notice(notice);
+                        }
+                        "timer" => {
+                            app.pill = Pill::Timer(Timer {
+                                kind: TimerKind::Timer,
+                                ends_at: sample::NOW + 48,
+                                total: 60,
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                    let cx = Cx::new(&app, 0, &ink);
+                    let pill_node = view::pill(&cx);
+                    let pill_laid = layout(&ink, &pill_node, 800.0, 100.0);
+                    assert_eq!(
+                        pill_laid.rect.h, want_h,
+                        "view::pill sai chiều cao: h={height} {shape:?} {edge:?} {state}"
+                    );
+                    let (_, places) = pilune::frames::bar(&cx, 1920.0);
+                    let pf = &pilune::frames::pill(&cx, 1920.0)[0];
+                    assert_eq!(
+                        pf.rect.h, want_h,
+                        "frames::pill sai chiều cao: h={height} {shape:?} {edge:?} {state}"
+                    );
+                    if shape == Shape::Noi {
+                        for (c, r) in &places {
+                            assert_eq!(
+                                (pf.rect.y, pf.rect.h),
+                                (r.y, r.h),
+                                "dáng Nổi pill lệch hàng với cụm {c:?}: h={height} {edge:?} {state}"
+                            );
+                        }
+                    } else if edge == Edge::Tren {
+                        assert_eq!(pf.rect.y, 0.0);
+                    } else {
+                        assert_eq!(pf.rect.y + pf.rect.h, 1080.0);
+                    }
+                    // Cỡ chữ chính trong pill giữ nguyên 14.5 ở mọi chiều cao thanh.
+                    let mut saw_14_5 = false;
+                    walk_nodes(&pill_node, &mut |n| {
+                        if let Kind::Text(_, st) = &n.kind
+                            && (st.size - 14.5).abs() < 0.01
+                        {
+                            saw_14_5 = true;
+                        }
+                    });
+                    assert!(saw_14_5, "cỡ chữ 14.5 phải giữ nguyên ở h={height} {state}");
+                }
+            }
+        }
+    }
+
+    if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+        let dir = std::path::PathBuf::from(dir);
+        for height in [30u8, 50] {
+            for shape in [Shape::Noi, Shape::Notch] {
+                let mut rows = Vec::new();
+                for state in ["date", "media", "lyric", "said", "timer"] {
+                    let mut app = sample_app(&ink);
+                    app.config.thanh.chieu_cao = height;
+                    app.config.pill.dang = shape;
+                    match state {
+                        "date" => app.pill = Pill::Date,
+                        "media" => app.pill = Pill::Media(base_media.clone()),
+                        "lyric" => {
+                            app.media = Some(base_media.clone());
+                            app.pill = Pill::Media(base_media.clone());
+                            app.lyrics.insert(lrc_key.clone(), Some(lrc.clone()));
+                            app.now = 6_500;
+                        }
+                        "said" => app.pill = Pill::Said("Cắm sạc 50% · đầy sau khoảng 1 giờ 15 phút".into()),
+                        "timer" => {
+                            app.pill = Pill::Timer(Timer {
+                                kind: TimerKind::Timer,
+                                ends_at: sample::NOW + 48,
+                                total: 60,
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                    let cx = Cx::new(&app, 0, &ink);
+                    rows.push(view::pill(&cx));
+                }
+                let sheet = pilune_ui::node::col(rows)
+                    .gap(10.0)
+                    .pad(16.0, 16.0, 16.0, 16.0)
+                    .bg(pilune_core::color::Color::rgb(0x283240));
+                let laid = layout(&ink, &sheet, 800.0, 600.0);
+                save_png(
+                    &paint(&ink, &sheet, &laid, 1.0),
+                    &dir.join(format!("pill-trang-thai-{height}-{shape:?}.png")),
+                )
+                .unwrap();
+            }
+        }
+    }
 }
 
 #[test]
@@ -921,5 +1507,101 @@ fn notch_at_the_bottom_edge() {
         let s = Settings { tab: Tab::Look, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         save(name, &f.content.fill(f.fill), view::settings::SIZE.0, view::settings::SIZE.1);
+    }
+}
+
+#[test]
+fn disabled_menu_items_show_dimmed_icon_and_text() {
+    use pilune_core::color::{MUTED, WHITE};
+    use pilune_core::msg::Menu;
+    use pilune_core::widget::intern;
+
+    let ink = Ink::new().unwrap();
+    let count = |n: &Node<Action>, f: &dyn Fn(&Node<Action>) -> bool| {
+        let mut c = 0;
+        walk_nodes(n, &mut |x| c += usize::from(f(x)));
+        c
+    };
+    let find_item = |root: &Node<Action>, label: &str| -> Option<Node<Action>> {
+        let mut found = None;
+        walk_nodes(root, &mut |n| {
+            if n.label.as_deref() == Some(label) && !n.on.is_empty() {
+                found = Some(n.clone());
+            }
+        });
+        found
+    };
+    let icon_and_text = |btn: &Node<Action>| -> (Option<(&'static str, pilune_core::color::Color)>, Option<pilune_core::color::Color>) {
+        let mut ic = None;
+        let mut tx = None;
+        walk_nodes(btn, &mut |n| match &n.kind {
+            Kind::Icon(Icon(name), _) => ic = Some((*name, n.color.unwrap_or(WHITE))),
+            Kind::Text(_, _) => tx = Some(n.color.unwrap_or(WHITE)),
+            _ => {}
+        });
+        (ic, tx)
+    };
+
+    // 1. Menu::Pill khi tắt Chạy cùng Windows: vẫn có icon và mờ cùng mức với chữ.
+    let mut app_off = sample_app(&ink);
+    app_off.autostart = false;
+    let pill_off = view::menu(&Cx::new(&app_off, 0, &ink), &Menu::Pill);
+    assert_eq!(
+        count(&pill_off, &|x| matches!(x.kind, Kind::Icon(..))),
+        count(&pill_off, &|x| !x.on.is_empty()),
+        "Menu::Pill khi tắt Chạy cùng Windows vẫn phải đủ icon cho mọi mục"
+    );
+    let auto_off = find_item(&pill_off, "Chạy cùng Windows").expect("có mục Chạy cùng Windows");
+    let (ic_off, tx_off) = icon_and_text(&auto_off);
+    let (ic_name, ic_col) = ic_off.expect("mục Chạy cùng Windows đang tắt phải có icon");
+    let tx_col = tx_off.expect("có chữ");
+    assert_ne!(ic_name, "f-checkmark", "mục đang tắt không được hiện dấu tích bật");
+    assert!(ic_col.a < MUTED.a && tx_col.a < MUTED.a, "mục đang tắt phải mờ hơn chữ thường: icon={ic_col:?}, text={tx_col:?}");
+    assert_eq!(ic_col, tx_col, "icon của mục đang tắt phải mờ như chữ");
+
+    // Khi bật Chạy cùng Windows: giữ nguyên dấu tích MUTED và chữ trắng.
+    let mut app_on = sample_app(&ink);
+    app_on.autostart = true;
+    let pill_on = view::menu(&Cx::new(&app_on, 0, &ink), &Menu::Pill);
+    let auto_on = find_item(&pill_on, "Chạy cùng Windows").expect("có mục Chạy cùng Windows");
+    let (ic_on, tx_on) = icon_and_text(&auto_on);
+    assert_eq!(ic_on, Some(("f-checkmark", MUTED)));
+    assert_eq!(tx_on, Some(WHITE));
+
+    // 2. Menu::Cluster("may_tinh") khi chỉ bật CPU, tắt RAM và GPU.
+    let mut app_pc = sample_app(&ink);
+    app_pc.config.may_tinh.hien = vec!["cpu".into()];
+    let pc_menu = view::menu(&Cx::new(&app_pc, 0, &ink), &Menu::Cluster(intern("may_tinh")));
+    assert_eq!(
+        count(&pc_menu, &|x| matches!(x.kind, Kind::Icon(..))),
+        count(&pc_menu, &|x| !x.on.is_empty()),
+        "Menu::Cluster khi có mục tắt vẫn phải đủ icon cho mọi mục"
+    );
+    let cpu_btn = find_item(&pc_menu, "CPU").expect("có mục CPU");
+    assert_eq!(icon_and_text(&cpu_btn), (Some(("f-checkmark", MUTED)), Some(WHITE)));
+    for off_label in ["RAM", "GPU"] {
+        let btn = find_item(&pc_menu, off_label).unwrap_or_else(|| panic!("có mục {off_label}"));
+        let (ic, tx) = icon_and_text(&btn);
+        let (name, col) = ic.unwrap_or_else(|| panic!("{off_label} đang tắt phải có icon"));
+        let tcol = tx.expect("có chữ");
+        assert_ne!(name, "f-checkmark", "{off_label} đang tắt không được hiện dấu tích");
+        assert!(col.a < MUTED.a && tcol.a < MUTED.a, "{off_label} đang tắt phải mờ");
+        assert_eq!(col, tcol, "{off_label}: icon phải mờ như chữ");
+    }
+
+    if let Ok(dir) = std::env::var("RA") {
+        let out_dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(out_dir).unwrap();
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let pct = (scale * 100.0).round() as u32;
+            for (name, node) in [
+                (format!("menu-pill-tat-{pct}"), &pill_off),
+                (format!("menu-pill-bat-{pct}"), &pill_on),
+                (format!("menu-may-tinh-tat-{pct}"), &pc_menu),
+            ] {
+                let laid = layout(&ink, node, 440.0, 1000.0);
+                save_png(&paint(&ink, node, &laid, scale), &out_dir.join(format!("{name}.png"))).unwrap();
+            }
+        }
     }
 }

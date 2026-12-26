@@ -449,6 +449,10 @@ pub fn icon_of(id: &str, px: u32) -> Option<Pic> {
 
 /// Thứ tự lấy icon thật cho app: AppUserModelID qua `shell:AppsFolder`, rồi icon exe, rồi icon cửa sổ.
 pub(crate) fn icon_for_app(id: &str, exe: Option<&str>, hwnd: Option<HWND>, px: u32) -> Option<Pic> {
+    app_image(id, exe, hwnd, px).map(|pic| fit_app_icon(pic, px))
+}
+
+fn app_image(id: &str, exe: Option<&str>, hwnd: Option<HWND>, px: u32) -> Option<Pic> {
     if let Some(pic) = icon_of(id, px) {
         return Some(pic);
     }
@@ -768,6 +772,24 @@ pub fn load_custom_icons(
         }
     }
     out
+}
+
+fn fit_app_icon(pic: Pic, px: u32) -> Pic {
+    // Chừa gấp đôi cỡ yêu cầu cho màn DPI cao, không phóng ảnh nhỏ.
+    let side = px.saturating_mul(2).max(1);
+    if pic.0.w.max(pic.0.h) > side {
+        pic.0.shrunk(side)
+    } else {
+        pic
+    }
+}
+
+#[test]
+fn perf_icon() {
+    let big = Pic(Arc::new(Bitmap { w: 256, h: 256, px: vec![255; 256 * 256 * 4] }));
+    let small = fit_app_icon(big, 48);
+    assert_eq!(small.0.px.len(), 96 * 96 * 4);
+    assert!(Arc::ptr_eq(&small.0, &fit_app_icon(small.clone(), 48).0));
 }
 
 #[cfg(test)]

@@ -359,6 +359,7 @@ mod tests {
         app.media = Some(Media {
             title: "Bài mẫu".into(),
             artist: "Ca sĩ".into(),
+            album: String::new(),
             cover: None,
             playing: true,
             can_prev: true,

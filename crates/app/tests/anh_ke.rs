@@ -204,6 +204,7 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
     let media = Media {
         title: "Đêm Mưa Thành Phố".into(),
         artist: "Minh Quân".into(),
+        album: String::new(),
         cover,
         playing: true,
         position: 5_000,

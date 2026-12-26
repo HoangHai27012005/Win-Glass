@@ -28,7 +28,7 @@ pub fn switch(cx: &Cx, max_w: f32) -> Node<Action> {
     let Some(s) = &cx.app.switch else {
         return col([]);
     };
-    let count = s.windows.len();
+    let count = s.windows.len() + usize::from(s.has_desktop());
     let (shot_w, shot_h) = if count > LARGE_MAX { (170.0, 104.0) } else { (244.0, 150.0) };
     let (cell_w, cell_h) = (shot_w + 2.0 * INSET, shot_h + 62.75);
     let room = max_w - 2.0 * PAD;
@@ -39,12 +39,26 @@ pub fn switch(cx: &Cx, max_w: f32) -> Node<Action> {
     let body = if count == 0 {
         row([text("Không có cửa sổ nào khớp", 14.0, 500).color(MUTED)]).center().h(Len::Px(120.0))
     } else {
-        let cells: Vec<_> = s
+        let mut cells: Vec<_> = s
             .windows
             .iter()
             .enumerate()
             .filter_map(|(i, id)| Some(cell(cx, find(cx, *id)?, i == s.picked, shot_w, shot_h)))
             .collect();
+        if s.has_desktop() {
+            let on = s.picked == 1;
+            let desktop = col([
+                row([icon("f-desktop", 58.0)]).center().size(shot_w, shot_h).bg(cx.theme().surface.shot).radius(12.0),
+                row([text("Màn hình nền", 14.0, 600)]).center().h(Len::Px(CAPTION_H)),
+            ])
+            .gap(9.0)
+            .size(cell_w, cell_h)
+            .pad(INSET, INSET, INSET, 0.0)
+            .opacity(if on { 1.0 } else { 0.5 })
+            .key(Key::of("switch-desktop"), Motion::Slide)
+            .button("Màn hình nền", Action::SwitchDesktop);
+            cells.push(desktop);
+        }
         let grid = col(cells.chunks(cols).map(|line| row(line.to_vec()).gap(GAP)).collect::<Vec<_>>())
             .gap(GAP)
             .align(Align::Start);
@@ -63,7 +77,7 @@ pub fn switch(cx: &Cx, max_w: f32) -> Node<Action> {
                 .max_h(rows as f32 * (cell_h + GAP) - GAP)
                 .key(Key::of("switch-scroll"), Motion::Slide)
                 .scroll()
-                .reveal(cell_key(s.windows[s.picked]), s.picked as u32, false);
+                .reveal(s.windows.get(s.picked).copied().map_or(Key::of("switch-desktop"), cell_key), s.picked as u32, false);
         }
         row([grid]).justify(Align::Center)
     };

@@ -544,11 +544,12 @@ pub fn covered<A: Clone>(node: &Node<A>, laid: &Laid) -> Vec<String> {
             Kind::Text(s, _) => (format!("chữ '{s}'"), !s.is_empty()),
             Kind::Icon(i, _) => (format!("icon {}", i.0), true),
             Kind::Pic(_) => ("hình".into(), true),
+            Kind::Surface(_) => ("mặt vẽ".into(), true),
             Kind::Shape(_) => ("hình vẽ".into(), true),
             Kind::Input { .. } => ("ô gõ".into(), true),
             _ => ("nền".into(), filled),
         };
-        let own = n.key.is_some() || matches!(n.kind, Kind::Input { .. });
+        let own = n.key.is_some() || matches!(n.kind, Kind::Input { .. } | Kind::Surface(_));
         let mut owner = owner;
         if own {
             owner = layers.len();

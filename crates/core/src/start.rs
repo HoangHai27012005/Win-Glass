@@ -30,6 +30,7 @@ pub enum View {
 /// Trạng thái của Start. Có chữ trong ô tìm thì hiện `found`, không thì hiện `view`.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
+    pub decimal_point: bool,
     pub view: View,
     pub query: String,
     /// Tăng mỗi lần Pilune tự đổi `query`, để ô tìm biết phải thay chữ đang có trong ô.
@@ -331,7 +332,7 @@ impl App {
             now: self.unix(),
             clock: self.clock,
         };
-        let mut found = search::find(&self.start.query, &src);
+        let mut found = search::find_with_decimal(&self.start.query, &src, if self.start.decimal_point { '.' } else { ',' });
         if !found.is_empty() {
             search::add_files(&mut found, self.start.files.clone());
         }

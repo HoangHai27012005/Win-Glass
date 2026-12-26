@@ -5,7 +5,7 @@
 mod pages;
 
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, TILE2, WARN, WHITE};
-use pilune_core::data::Unix;
+use pilune_core::data::{Rect, Unix};
 use pilune_core::fmt;
 use pilune_core::msg::Action;
 use pilune_core::procs::shorten_home;
@@ -48,6 +48,52 @@ pub fn window_size(cx: &Cx) -> (f32, f32) {
     let max_w = (cx.screen_w() - 32.0).max(760.0);
     let max_h = (cx.screen_h() - 56.0).max(460.0);
     (SIZE.0.min(max_w), SIZE.1.min(max_h))
+}
+
+/// Khôi phục góc trên trái và tỉ lệ của Trình quản lý tác vụ trong vùng làm việc còn lại,
+/// bảo đảm dải tiêu đề và nút Đóng luôn nhìn thấy được sau khi rút màn hình.
+pub fn restore_pos(
+    saved: Option<(i32, i32)>,
+    monitors: &[(Rect, f32)],
+    fallback_idx: usize,
+    size: (f32, f32),
+) -> (i32, i32, f32) {
+    let idx = fallback_idx.min(monitors.len().saturating_sub(1));
+    let (fb_work, fb_scale) =
+        monitors.get(idx).copied().unwrap_or((Rect { x: 0, y: 0, w: 1920, h: 1080 }, 1.0));
+    let center = |work: Rect, sc: f32| {
+        let w_px = (size.0 * sc).ceil() as i32;
+        let h_px = (size.1 * sc).ceil() as i32;
+        (work.x + (work.w - w_px).max(0) / 2, work.y + (work.h - h_px).max(0) / 2, sc)
+    };
+    let Some((sx, sy)) = saved else {
+        return center(fb_work, fb_scale);
+    };
+    let best = monitors
+        .iter()
+        .filter_map(|&(work, sc)| {
+            let w_px = (size.0 * sc).ceil() as i32;
+            let h_px = (size.1 * sc).ceil() as i32;
+            let ix = (sx + w_px).min(work.x + work.w) - sx.max(work.x);
+            let iy = (sy + h_px).min(work.y + work.h) - sy.max(work.y);
+            (ix >= 80 && iy >= 80).then_some((i64::from(ix) * i64::from(iy), work, sc, w_px, h_px))
+        })
+        .max_by_key(|(area, ..)| *area);
+    let Some((_, work, sc, w_px, h_px)) = best else {
+        return center(fb_work, fb_scale);
+    };
+    let in_any = |px: i32, py: i32| {
+        monitors.iter().any(|(r, _)| (r.x..r.x + r.w).contains(&px) && (r.y..r.y + r.h).contains(&py))
+    };
+    let head_px = ((HEAD_H * sc).ceil() as i32).max(1);
+    let right_x = sx + w_px - 1;
+    let head_bot = sy + head_px - 1;
+    if in_any(sx, sy) && in_any(sx, head_bot) && in_any(right_x, sy) && in_any(right_x, head_bot) {
+        return (sx, sy, sc);
+    }
+    let ox = sx.clamp(work.x, (work.x + work.w - w_px).max(work.x));
+    let oy = sy.clamp(work.y, (work.y + work.h - h_px).max(work.y));
+    (ox, oy, sc)
 }
 
 /// Vùng thanh cuộn của bảng đang hiển thị (toạ độ logic trong cửa sổ) để kéo thả trực tiếp từ `raw_input`.

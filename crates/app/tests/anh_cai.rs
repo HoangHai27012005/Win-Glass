@@ -203,8 +203,124 @@ fn hello_settings_tab_renders_with_all_first_run_items() {
         "Menu nhanh",
         "Control Center",
         "Khay hệ thống",
+        "Với game chạy quyền quản trị, Windows có thể xử lý phím tắt thay Pilune.",
+        "Tắt phím Win khi chơi game",
         "Phím âm lượng hiện trên pill",
     ] {
         assert!(start_texts.iter().any(|t| t == must), "thiếu `{must}` trong trang Start: {start_texts:?}");
+    }
+}
+
+#[test]
+fn fullscreen_single_window() {
+    use pilune_core::msg::{Action, Hot, Msg};
+    let ink = Ink::new().unwrap();
+    let mut app = sample::app(&|name| sample_pic(&ink, name));
+    app.apps.retain(|a| !a.windows.is_empty());
+    app.apps.truncate(1);
+    app.apps[0].windows.truncate(1);
+    app.apps[0].windows[0].active = true;
+    app.switch = None;
+    app.on(app.now + 1, Msg::Do(0, Action::Hot(Hot::Switch { back: false })));
+    let f = pilune::frames::switch(&Cx::new(&app, 0, &ink), 1280.0);
+    let node = f.content.fill(f.fill);
+    let laid = look("alt-tab", &ink, &node, true);
+    let mut texts = vec![];
+    collect_texts(&node, &laid, &mut texts);
+    assert!(texts.iter().any(|t| t == "Màn hình nền"));
+}
+
+#[test]
+fn settings_window_fits_high_dpi_and_small_screens() {
+    use pilune_core::data::{Bitmap, MonitorInfo, Rect};
+    use pilune_ui::RectF;
+
+    let ink = Ink::new().unwrap();
+    let mut app = sample::app(&|name| sample_pic(&ink, name));
+    let s = Settings { tab: Tab::Look, hello: false, ..Settings::default() };
+
+    let cases = [
+        (1366, 768, 1.0_f32, "cai-dat-1366x768-100"),
+        (1366, 768, 1.5_f32, "cai-dat-1366x768-150"),
+        (1366, 768, 2.0_f32, "cai-dat-1366x768-200"),
+        (1280, 720, 1.5_f32, "cai-dat-1280x720-150"),
+        (1920, 1080, 1.0_f32, "cai-dat-1920x1080-100"),
+        (1920, 1080, 1.5_f32, "cai-dat-1920x1080-150"),
+        (1920, 1080, 2.0_f32, "cai-dat-1920x1080-200"),
+    ];
+
+    for (sw, sh, dpi_scale, name) in cases {
+        let room = Rect { x: 0, y: 0, w: sw, h: sh };
+        app.monitors[0] = MonitorInfo { rect: room, scale: dpi_scale, hz: 60 };
+        let cx = Cx::new(&app, 0, &ink);
+        let f = pilune::frames::settings(&cx, &s);
+        let (ox, oy, win_scale) = view::settings::window_placement(room, dpi_scale, (f.rect.w, f.rect.h));
+        let pw = (f.rect.w * win_scale).ceil() as i32;
+        let ph = (f.rect.h * win_scale).ceil() as i32;
+
+        let node = f.content.fill(f.fill);
+        let laid = layout(&ink, &node, f.rect.w, f.rect.h);
+        if let Ok(dir) = std::env::var("RA") {
+            let out_dir = std::path::Path::new(&dir);
+            std::fs::create_dir_all(out_dir).unwrap();
+            let win_bmp = paint(&ink, &node, &laid, win_scale);
+            let mut canvas = Bitmap {
+                w: sw as u32,
+                h: sh as u32,
+                px: [0x1c, 0x1a, 0x18, 0xff].repeat((sw * sh) as usize),
+            };
+            for sy in 0..win_bmp.h {
+                let dy = oy + sy as i32;
+                if dy < 0 || dy >= sh {
+                    continue;
+                }
+                for sx in 0..win_bmp.w {
+                    let dx = ox + sx as i32;
+                    if dx < 0 || dx >= sw {
+                        continue;
+                    }
+                    let si = ((sy * win_bmp.w + sx) * 4) as usize;
+                    let di = ((dy as u32 * canvas.w + dx as u32) * 4) as usize;
+                    let sa = win_bmp.px[si + 3] as u32;
+                    let inv = 255 - sa;
+                    for c in 0..3 {
+                        let v = win_bmp.px[si + c] as u32 + (canvas.px[di + c] as u32 * inv + 127) / 255;
+                        canvas.px[di + c] = v.min(255) as u8;
+                    }
+                    canvas.px[di + 3] = 255;
+                }
+            }
+            save_png(&canvas, &out_dir.join(format!("{name}.png"))).unwrap();
+        }
+
+        assert!(
+            ox >= room.x && oy >= room.y && ox + pw <= room.x + room.w && oy + ph <= room.y + room.h,
+            "{name}: cửa sổ tràn màn hình: origin=({ox},{oy}) size=({pw}x{ph}) scale={win_scale} room={room:?}"
+        );
+
+        let mut close_rect: Option<RectF> = None;
+        walk(&node, &laid, &mut |n, l| {
+            if n.label.as_deref() == Some("Đóng") {
+                close_rect = Some(l.rect);
+            }
+        });
+        let btn = close_rect.unwrap_or_else(|| panic!("{name}: không thấy nút Đóng"));
+        let bx0 = ox + (btn.x * win_scale).floor() as i32;
+        let by0 = oy + (btn.y * win_scale).floor() as i32;
+        let bx1 = ox + ((btn.x + btn.w) * win_scale).ceil() as i32;
+        let by1 = oy + ((btn.y + btn.h) * win_scale).ceil() as i32;
+        assert!(
+            bx0 >= room.x && by0 >= room.y && bx1 <= room.x + room.w && by1 <= room.y + room.h,
+            "{name}: nút Đóng nằm ngoài màn hình: ({bx0},{by0})..({bx1},{by1}) trong {room:?}"
+        );
+        // Toạ độ chuột tâm nút Đóng đổi ngược về logic theo cùng tỉ lệ phải rơi đúng vào nút.
+        let mx = (bx0 + bx1) / 2;
+        let my = (by0 + by1) / 2;
+        let lx = (mx - ox) as f32 / win_scale;
+        let ly = (my - oy) as f32 / win_scale;
+        assert!(
+            lx >= btn.x && lx <= btn.x + btn.w && ly >= btn.y && ly <= btn.y + btn.h,
+            "{name}: chuột ({mx},{my}) -> ({lx},{ly}) trượt nút Đóng {btn:?}"
+        );
     }
 }

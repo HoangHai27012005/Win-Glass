@@ -40,6 +40,10 @@ impl ControlCenter {
         self.power.watch(page);
     }
 
+    pub fn wheel_light(&self, mon: usize, delta: i32) {
+        self.display.wheel(mon, delta);
+    }
+
     pub fn set(&self, set: Set) {
         match set {
             Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_) | Set::WifiJoin(..) | Set::WifiLeave | Set::BtConnect(..) => {

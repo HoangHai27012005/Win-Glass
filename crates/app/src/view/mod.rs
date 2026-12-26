@@ -27,6 +27,7 @@ use pilune_core::msg::Action;
 use pilune_ui::Ink;
 use pilune_ui::node::{Key, Kind, Len, Motion, Node, icon, pic, row, text};
 
+pub(crate) use bar::{bar_wheel, dock_height};
 pub use bar::{ARROW, Cluster, DOCK_H, apps_limit, bar, cluster, dock_pointer, lyric_room, movable, notch_bar, tray_key};
 pub use cards::{card, menu, quotas};
 pub use control::control;
@@ -51,8 +52,11 @@ pub struct Cx<'a> {
     pub lyric_room: f32,
     /// Số ô app tối đa trên thanh cho bề rộng hiện tại; `None` thì tự tính từ bề rộng màn hình.
     pub apps_cap: Option<usize>,
+    pub preview_width: Option<f32>,
     /// Phần đang vẽ nằm ở mép dưới màn hình. Mặc định là mép của thanh, xem [`Cx::for_pill`].
     pub below: bool,
+    /// Mặt vẽ bìa album động đang sẵn sàng cho bảng chính (`None` trên pill thu gọn và pill giả lập).
+    pub art: Option<&'a pilune_ui::Surface>,
 }
 
 static FALLBACK_THEME: Theme = Theme {
@@ -68,7 +72,7 @@ static FALLBACK_THEME: Theme = Theme {
 
 impl<'a> Cx<'a> {
     pub fn new(app: &'a App, monitor: MonitorId, ink: &'a Ink) -> Self {
-        Self { app, monitor, ink, wave: [1.0; 4], pointer: None, zoom: f32::INFINITY, lyric_room: LYRIC_W, apps_cap: None, below: app.config.bar_below() }
+        Self { app, monitor, ink, wave: [1.0; 4], pointer: None, zoom: f32::INFINITY, lyric_room: LYRIC_W, apps_cap: None, preview_width: None, below: app.config.bar_below(), art: None }
     }
 
     /// Dáng Notch: thanh dính liền mép màn hình, ở dưới thì là hình lật lại của ở trên.

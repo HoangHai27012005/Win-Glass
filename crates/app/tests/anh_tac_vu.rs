@@ -1370,3 +1370,76 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
         assert!(p_texts.iter().any(|x| x == want), "Cài đặt -> Riêng tư thiếu `{want}`");
     }
 }
+
+#[test]
+fn taskmgr_restored_pos_keeps_title_bar_visible_after_monitor_unplug() {
+    use pilune_core::data::{Bitmap, MonitorInfo, Rect};
+
+    let primary = Rect { x: 0, y: 48, w: 1920, h: 1032 };
+    let top = Rect { x: 0, y: -1080, w: 1920, h: 1080 };
+    let size = view::taskmgr::SIZE;
+
+    // 1. Khi còn đủ hai màn xếp dọc, cửa sổ đặt vắt qua hai màn ở (200, -400) được giữ nguyên.
+    let kept = view::taskmgr::restore_pos(Some((200, -400)), &[(primary, 1.0), (top, 1.0)], 0, size);
+    assert_eq!(kept, (200, -400, 1.0));
+
+    // 2. Sau khi rút màn trên, chỉ còn màn chính ở dưới: tiêu đề và nút Đóng phải nằm trong vùng làm việc.
+    let (ox, oy, sc) = view::taskmgr::restore_pos(Some((200, -400)), &[(primary, 1.0)], 0, size);
+    assert_eq!(sc, 1.0);
+    let w_px = (size.0 * sc).ceil() as i32;
+    let head_px = 54;
+    assert!(
+        oy >= primary.y && oy + head_px <= primary.y + primary.h,
+        "mất thanh tiêu đề sau khi rút màn trên: origin=({ox},{oy}) work={primary:?}"
+    );
+    assert!(
+        ox >= primary.x && ox + w_px <= primary.x + primary.w,
+        "cửa sổ lệch ngang khỏi màn chính: origin=({ox},{oy}) w={w_px} work={primary:?}"
+    );
+
+    // 3. Rút màn phải khi cửa sổ vắt sang phải -> kéo nút Đóng vào lại trong màn chính.
+    let (rx, ry, _) = view::taskmgr::restore_pos(Some((1500, 120)), &[(primary, 1.0)], 0, size);
+    assert!(
+        rx >= primary.x && rx + w_px <= primary.x + primary.w && ry >= primary.y,
+        "rút màn phải làm mất nút Đóng: origin=({rx},{ry}) w={w_px} work={primary:?}"
+    );
+
+    // 4. Rút màn trên khi cửa sổ nằm trọn trên màn trên -> căn giữa màn chính.
+    let (cx0, cy0, _) = view::taskmgr::restore_pos(Some((200, -900)), &[(primary, 1.0)], 0, size);
+    assert_eq!((cx0, cy0), (470, 48 + (1032 - 660) / 2));
+
+    // Dựng ảnh đặt Trình quản lý tác vụ tại vị trí khôi phục trên màn 1920x1080 để soi bằng mắt.
+    if let Ok(dir) = std::env::var("RA") {
+        let ink = Ink::new().unwrap();
+        let mut app = setup_taskmgr_app(&ink);
+        app.monitors[0] = MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1.0, hz: 60 };
+        let n = render_tm(&ink, &app);
+        let laid = layout(&ink, &n, size.0, size.1);
+        let bmp = paint(&ink, &n, &laid, sc);
+        let mut canvas = Bitmap { w: 1920, h: 1080, px: [0x1c, 0x1a, 0x18, 0xff].repeat(1920 * 1080) };
+        for sy in 0..bmp.h {
+            let dy = oy + sy as i32;
+            if !(0..1080).contains(&dy) {
+                continue;
+            }
+            for sx in 0..bmp.w {
+                let dx = ox + sx as i32;
+                if !(0..1920).contains(&dx) {
+                    continue;
+                }
+                let si = ((sy * bmp.w + sx) * 4) as usize;
+                let di = ((dy as u32 * canvas.w + dx as u32) * 4) as usize;
+                let sa = bmp.px[si + 3] as u32;
+                let inv = 255 - sa;
+                for c in 0..3 {
+                    let v = bmp.px[si + c] as u32 + (canvas.px[di + c] as u32 * inv + 127) / 255;
+                    canvas.px[di + c] = v.min(255) as u8;
+                }
+                canvas.px[di + 3] = 255;
+            }
+        }
+        let out_dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(out_dir).unwrap();
+        save_png(&canvas, &out_dir.join("tac-vu-khoi-phuc-rut-man.png")).unwrap();
+    }
+}

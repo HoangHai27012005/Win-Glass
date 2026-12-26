@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use pilune::shell::{self, Options};
-use pilune_platform::{hooks, install, machine, taskbar};
+use pilune_platform::{artwork, hooks, install, machine, taskbar};
 
 fn needs_guard(keep_taskbar: bool, guarded: bool) -> bool {
     !keep_taskbar && !guarded
@@ -15,6 +15,10 @@ fn main() -> ExitCode {
     // Tiến trình đo của thẻ Máy tính: phải rẽ trước khi dựng bất cứ thứ gì.
     if has("--probe") {
         return machine::probe();
+    }
+    // Tiến trình phụ giải mã bìa album động bằng IMFMediaEngine: phải rẽ sớm để không nạp giao diện.
+    if has(artwork::WORKER_ARG) {
+        return artwork::run_worker();
     }
     if has(taskbar::KEEP_ARG) {
         taskbar::keep_places();

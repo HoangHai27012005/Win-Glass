@@ -1,8 +1,10 @@
 //! Động cơ tải file nhiều kết nối: tự tăng kết nối 4..=16, chia việc lại, ghi thẳng vào `.pilune-tai`,
 //! lưu trạng thái mỗi 2 giây và tải lại từ đầu khi file trên máy chủ thay đổi.
 
-use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::fs::{self, File};
+#[cfg(test)]
+use std::fs::OpenOptions;
+use std::io::{self, Write};
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -10,11 +12,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::name::{self, choose, rename_unique, safe_child_path, write_motw};
+
+
+use super::name::{self, choose, rename_handle_unique, safe_child_path_with_budget, write_motw};
 use super::net::{self, Probe};
 use super::state::{
-    self, PART_EXT, STATE_VERSION, SavedState, Segment, ensure_disk_space, initial_segments,
-    part_path_from_state, save_atomic, state_path_for, steal_from,
+    self, FileId, PART_EXT, RegisteredDownload, STATE_VERSION, SavedState, Segment, crc32_update,
+    default_registry_path, delete_by_handle, delete_verified_path, ensure_disk_space,
+    initial_segments, lookup_download, open_part_no_follow, open_verified_part,
+    part_path_from_state, register_download, state_path_for,
+    steal_from, unregister_download, validate_segments,
 };
 
 const MAX_RETRIES: usize = 6;
@@ -53,6 +60,7 @@ pub struct EngineConfig {
     pub save_interval: Duration,
     pub scale_interval: Duration,
     pub free_space_override: Option<u64>,
+    pub registry_path: Option<PathBuf>,
 }
 
 impl Default for EngineConfig {
@@ -64,7 +72,14 @@ impl Default for EngineConfig {
             save_interval: Duration::from_secs(2),
             scale_interval: Duration::from_millis(600),
             free_space_override: None,
+            registry_path: None,
         }
+    }
+}
+
+impl EngineConfig {
+    pub(crate) fn registry_file(&self) -> PathBuf {
+        self.registry_path.clone().unwrap_or_else(default_registry_path)
     }
 }
 
@@ -93,6 +108,9 @@ struct Inner {
     last_modified: Option<String>,
     part_path: Option<PathBuf>,
     state_path: Option<PathBuf>,
+    part_file: Option<Arc<File>>,
+    part_id: Option<FileId>,
+    state_id: Option<FileId>,
     segments: Vec<Segment>,
     assigned: Vec<bool>,
     restart_requested: bool,
@@ -120,28 +138,51 @@ impl Shared {
         (self.on_update)(self.snapshot());
     }
 
-    fn build_saved(&self) -> Option<(PathBuf, SavedState)> {
-        let g = self.state.lock().unwrap();
-        let st_path = g.state_path.clone()?;
-        Some((
-            st_path,
-            SavedState {
-                version: STATE_VERSION,
-                url: self.url.clone(),
-                final_url: g.final_url.clone(),
-                file_name: g.name.clone(),
-                total: g.total,
-                etag: g.etag.clone(),
-                last_modified: g.last_modified.clone(),
-                resumable: g.resumable,
-                segments: g.segments.clone(),
-            },
-        ))
-    }
-
     fn save_state_now(&self) {
-        if let Some((path, saved)) = self.build_saved() {
-            let _ = save_atomic(&path, &saved);
+        let (part_file, part_path, part_id, expected_st_id, built) = {
+            let g = self.state.lock().unwrap();
+            let built = g.state_path.clone().map(|st_path| {
+                (
+                    st_path,
+                    SavedState {
+                        version: STATE_VERSION,
+                        url: self.url.clone(),
+                        final_url: g.final_url.clone(),
+                        file_name: g.name.clone(),
+                        total: g.total,
+                        etag: g.etag.clone(),
+                        last_modified: g.last_modified.clone(),
+                        resumable: g.resumable,
+                        segments: g.segments.clone(),
+                    },
+                )
+            });
+            (
+                g.part_file.clone(),
+                g.part_path.clone(),
+                g.part_id,
+                g.state_id,
+                built,
+            )
+        };
+        let Some((path, saved)) = built else {
+            return;
+        };
+        // Đồng bộ dữ liệu `.pilune-tai` xuống đĩa trước khi ghi mốc tiến độ `.pilune-tai.json`.
+        if let Some(pf) = &part_file
+            && pf.sync_all().is_err()
+        {
+            return;
+        }
+        // Không thay JSON theo tên. ID hai tệp cố định, chỉ kho riêng quyết định tiến độ.
+        if let (Some(pp), Some(pid), Some(sid)) = (part_path, part_id, expected_st_id)
+            && state::check_file_id_no_follow(&path, sid)
+        {
+            let _ = register_download(&self.cfg.registry_file(), RegisteredDownload {
+                part_path: pp.to_string_lossy().into_owned(),
+                state_path: path.to_string_lossy().into_owned(),
+                part_id: pid, state_id: sid, checkpoint: Some(saved),
+            });
         }
     }
 
@@ -197,6 +238,9 @@ impl Job {
                 last_modified: None,
                 part_path: None,
                 state_path: None,
+                part_file: None,
+                part_id: None,
+                state_id: None,
                 segments: Vec::new(),
                 assigned: Vec::new(),
                 restart_requested: false,
@@ -217,9 +261,22 @@ impl Job {
         cfg: EngineConfig,
         on_update: Arc<dyn Fn(Snapshot) + Send + Sync>,
     ) -> io::Result<Self> {
-        let saved = state::load(&state_path)?;
+        let reg = lookup_download(&cfg.registry_file(), &state_path).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Lượt tải không có trong kho xác thực của Pilune",
+            )
+        })?;
+        let saved = reg.progress(&state_path)?;
         let part_path = part_path_from_state(&state_path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "đường dẫn trạng thái sai"))?;
+        if !part_path.to_string_lossy().eq_ignore_ascii_case(&reg.part_path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Đường dẫn file dở không khớp kho xác thực",
+            ));
+        }
+        let part_file = Arc::new(open_verified_part(&part_path, reg.part_id)?);
         let dir = state_path
             .parent()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "thiếu thư mục đích"))?
@@ -247,6 +304,9 @@ impl Job {
                 last_modified: saved.last_modified.clone(),
                 part_path: Some(part_path),
                 state_path: Some(state_path),
+                part_file: Some(part_file),
+                part_id: Some(reg.part_id),
+                state_id: Some(reg.state_id),
                 segments: saved.segments.clone(),
                 assigned: vec![false; seg_count],
                 restart_requested: false,
@@ -280,6 +340,10 @@ impl Job {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+        if self.shared.cancel_req.load(Ordering::Acquire)
+            && matches!(self.shared.snapshot().phase, Phase::Paused | Phase::Failed(_)) {
+            finish_cancel(&self.shared);
+        }
         self.shared.snapshot()
     }
 
@@ -298,22 +362,72 @@ impl Drop for Job {
     }
 }
 
-fn allocate_part_path(dir: &Path, safe_name: &str) -> io::Result<(PathBuf, PathBuf)> {
-    let base = safe_child_path(dir, safe_name)?;
-    let (stem, ext) = name::split_ext(base.file_name().and_then(|s| s.to_str()).unwrap_or("tai-xuong"));
+fn allocate_part_path(
+    dir: &Path,
+    safe_name: &str,
+    reg_path: &Path,
+    url: &str,
+) -> io::Result<(PathBuf, PathBuf, Arc<File>, FileId, FileId)> {
+    const MAX_PART_UTF16: usize = 200;
     for n in 0..10_000u32 {
-        let part_name = if n == 0 {
-            format!("{stem}{ext}{PART_EXT}")
-        } else {
-            format!("{stem} ({n}){ext}{PART_EXT}")
-        };
-        let part = safe_child_path(dir, &part_name)?;
+        let part_name = name::numbered_name(safe_name, n, PART_EXT);
+        let part = safe_child_path_with_budget(dir, &part_name, MAX_PART_UTF16)?;
         let st = state_path_for(&part);
-        if !part.exists() && !st.exists() {
-            return Ok((part, st));
+
+        let (part_file, part_id) = match open_part_no_follow(&part, true) {
+            Ok(v) => v,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+
+        let (mut st_file, state_id) = match open_part_no_follow(&st, true) {
+            Ok(pair) => pair,
+            Err(e) => {
+                let _ = delete_by_handle(&part_file);
+                if e.kind() == io::ErrorKind::AlreadyExists { continue; }
+                return Err(e);
+            }
+        };
+        let initial = SavedState {
+            version: STATE_VERSION, url: url.into(), final_url: url.into(), file_name: part_name.trim_end_matches(PART_EXT).into(),
+            total: None, etag: None, last_modified: None, resumable: false, segments: vec![],
+        };
+        let result = (|| -> io::Result<()> {
+            st_file.write_all(&serde_json::to_vec(&initial)?)?;
+            st_file.sync_all()?;
+            register_download(reg_path, RegisteredDownload {
+                part_path: part.to_string_lossy().into_owned(),
+                state_path: st.to_string_lossy().into_owned(),
+                part_id, state_id, checkpoint: Some(initial),
+            })
+        })();
+        if let Err(e) = result {
+            let _ = delete_by_handle(&st_file);
+            let _ = delete_by_handle(&part_file);
+            return Err(e);
         }
+        return Ok((part, st, Arc::new(part_file), part_id, state_id));
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "không tạo được file tạm"))
+}
+
+fn is_strong_etag(etag: &str) -> bool {
+    let t = etag.trim();
+    t.len() >= 2 && t.starts_with('"') && t.ends_with('"')
+}
+
+/// Chỉ nối các đoạn khi có cùng ETag mạnh và kích thước.
+fn can_resume_validators(
+    old_etag: Option<&str>,
+    old_lm: Option<&str>,
+    old_total: Option<u64>,
+    new_etag: Option<&str>,
+    new_lm: Option<&str>,
+    new_total: Option<u64>,
+) -> bool {
+    old_total.is_some() && old_total == new_total
+        && old_etag.is_some_and(is_strong_etag) && old_etag == new_etag
+        && !matches!((old_lm, new_lm), (Some(a), Some(b)) if a != b)
 }
 
 fn validator_changed(
@@ -324,22 +438,50 @@ fn validator_changed(
     new_lm: Option<&str>,
     new_total: Option<u64>,
 ) -> bool {
-    if let (Some(a), Some(b)) = (old_etag, new_etag)
-        && a != b
-    {
-        return true;
+    !can_resume_validators(old_etag, old_lm, old_total, new_etag, new_lm, new_total)
+}
+
+/// Kiểm tra độ dài, độ phủ không chồng lấn và dấu kiểm CRC32 từng đoạn đã ghi trên chính handle `.pilune-tai`.
+fn verify_part_integrity(part_file: &File, prev: &SavedState, shared: &Shared) -> bool {
+    let Some(total) = prev.total else {
+        return false;
+    };
+    if total == 0 || validate_segments(&prev.segments, prev.total).is_err() {
+        return false;
     }
-    if let (Some(a), Some(b)) = (old_lm, new_lm)
-        && a != b
-    {
-        return true;
+    let Ok(meta) = part_file.metadata() else {
+        return false;
+    };
+    if meta.len() != total {
+        return false;
     }
-    if let (Some(a), Some(b)) = (old_total, new_total)
-        && a != b
-    {
-        return true;
+    let mut buf = vec![0u8; READ_BUF_LEN];
+    for seg in &prev.segments {
+        if seg.cursor == seg.start {
+            continue;
+        }
+        let Some(expected_crc) = seg.crc32 else {
+            return false;
+        };
+        let mut crc = 0u32;
+        let mut pos = seg.start;
+        while pos < seg.cursor {
+            if shared.stopped() { return false; }
+            let want = (seg.cursor - pos).min(buf.len() as u64) as usize;
+            let Ok(n) = part_file.seek_read(&mut buf[..want], pos) else {
+                return false;
+            };
+            if n == 0 {
+                return false;
+            }
+            crc = crc32_update(crc, &buf[..n]);
+            pos += n as u64;
+        }
+        if crc != expected_crc {
+            return false;
+        }
     }
-    false
+    true
 }
 
 fn run_job(shared: &Arc<Shared>, mut resumed: Option<SavedState>) {
@@ -360,7 +502,7 @@ fn run_job(shared: &Arc<Shared>, mut resumed: Option<SavedState>) {
             return;
         }
 
-        let (probe, open_200) = match net::probe_stream(&shared.url, &shared.abort_workers) {
+        let (mut probe, open_200) = match net::probe_stream(&shared.url, &shared.abort_workers) {
             Ok(p) => p,
             Err(_) if shared.cancel_req.load(Ordering::Acquire) => {
                 finish_cancel(shared);
@@ -376,19 +518,18 @@ fn run_job(shared: &Arc<Shared>, mut resumed: Option<SavedState>) {
             }
         };
 
+        if restarts > 0 || !probe.etag.as_deref().is_some_and(is_strong_etag) {
+            probe.resumable = false;
+        }
         let can_continue = resumed.take().filter(|prev| {
-            let part_ok = shared
-                .state
-                .lock()
-                .unwrap()
-                .part_path
-                .as_ref()
-                .is_some_and(|p| p.exists());
-            part_ok
-                && prev.resumable
+            let part_file = shared.state.lock().unwrap().part_file.clone();
+            let Some(pf) = part_file else {
+                return false;
+            };
+            prev.resumable
                 && probe.resumable
                 && !prev.segments.is_empty()
-                && !validator_changed(
+                && can_resume_validators(
                     prev.etag.as_deref(),
                     prev.last_modified.as_deref(),
                     prev.total,
@@ -396,8 +537,10 @@ fn run_job(shared: &Arc<Shared>, mut resumed: Option<SavedState>) {
                     probe.last_modified.as_deref(),
                     probe.total,
                 )
+                && verify_part_integrity(&pf, prev, shared)
         });
 
+        if shared.stopped() { continue; }
         let fresh_setup = can_continue.is_none();
         if fresh_setup
             && let Some(total) = probe.total
@@ -407,8 +550,8 @@ fn run_job(shared: &Arc<Shared>, mut resumed: Option<SavedState>) {
             return;
         }
 
-        let (part_path, _state_path) = match prepare_state(shared, &probe, can_continue) {
-            Ok(paths) => paths,
+        let part_file = match prepare_state(shared, &probe, can_continue) {
+            Ok(pf) => pf,
             Err(e) => {
                 fail(shared, &e.to_string());
                 return;
@@ -417,7 +560,7 @@ fn run_job(shared: &Arc<Shared>, mut resumed: Option<SavedState>) {
 
         // File 0 byte: hoàn tất ngay.
         if probe.total == Some(0) {
-            finalize_done(shared, &part_path);
+            finalize_done(shared);
             return;
         }
 
@@ -433,14 +576,14 @@ fn run_job(shared: &Arc<Shared>, mut resumed: Option<SavedState>) {
 
         let outcome = if probe.resumable && probe.total.is_some() {
             drop(open_200);
-            run_ranged(shared, &part_path)
+            run_ranged(shared, &part_file)
         } else {
-            run_single(shared, &part_path, open_200)
+            run_single(shared, &part_file, open_200)
         };
 
         match outcome {
             RunOutcome::Done => {
-                finalize_done(shared, &part_path);
+                finalize_done(shared);
                 return;
             }
             RunOutcome::Paused => {
@@ -472,17 +615,21 @@ fn prepare_state(
     shared: &Shared,
     probe: &Probe,
     resumed: Option<SavedState>,
-) -> io::Result<(PathBuf, PathBuf)> {
+) -> io::Result<Arc<File>> {
     let mut g = shared.state.lock().unwrap();
-    let (part_path, state_path) = match (&g.part_path, &g.state_path) {
-        (Some(p), Some(s)) => (p.clone(), s.clone()),
-        _ => {
+    let part_file = match g.part_file.clone() {
+        Some(pf) => pf,
+        None => {
             let safe_name = choose(probe.content_disposition.as_deref(), &probe.final_url);
             g.name = safe_name.clone();
-            let (p, s) = allocate_part_path(&shared.dir, &safe_name)?;
-            g.part_path = Some(p.clone());
-            g.state_path = Some(s.clone());
-            (p, s)
+            let (p, s, pf, pid, sid) =
+                allocate_part_path(&shared.dir, &safe_name, &shared.cfg.registry_file(), &shared.url)?;
+            g.part_path = Some(p);
+            g.state_path = Some(s);
+            g.part_file = Some(pf.clone());
+            g.part_id = Some(pid);
+            g.state_id = Some(sid);
+            pf
         }
     };
 
@@ -498,19 +645,14 @@ fn prepare_state(
         g.assigned = vec![false; g.segments.len()];
         shared.done_bytes.store(done, Ordering::Release);
     } else {
-        // Bắt đầu mới (hoặc tải lại từ đầu khi file máy chủ đổi): cắt sạch file tạm.
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&part_path)?;
+        // Bắt đầu mới (hoặc tải lại từ đầu khi file máy chủ đổi): cắt sạch chính handle đã giữ, không mở lại theo tên.
+        part_file.set_len(0)?;
         if let Some(total) = probe.total
             && probe.resumable
             && total > 0
         {
-            file.set_len(total)?;
+            part_file.set_len(total)?;
         }
-        drop(file);
 
         g.segments = match (probe.resumable, probe.total) {
             (true, Some(total)) if total > 0 => {
@@ -521,7 +663,7 @@ fn prepare_state(
         g.assigned = vec![false; g.segments.len()];
         shared.done_bytes.store(0, Ordering::Release);
     }
-    Ok((part_path, state_path))
+    Ok(part_file)
 }
 
 enum RunOutcome {
@@ -532,7 +674,7 @@ enum RunOutcome {
     Failed(String),
 }
 
-fn run_ranged(shared: &Arc<Shared>, part_path: &Path) -> RunOutcome {
+fn run_ranged(shared: &Arc<Shared>, part_file: &Arc<File>) -> RunOutcome {
     let initial = {
         let g = shared.state.lock().unwrap();
         let open_segs = g.segments.iter().filter(|s| s.remaining() > 0).count();
@@ -541,7 +683,7 @@ fn run_ranged(shared: &Arc<Shared>, part_path: &Path) -> RunOutcome {
 
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
     for _ in 0..initial {
-        workers.push(spawn_worker(shared, part_path));
+        workers.push(spawn_worker(shared, part_file));
     }
 
     let mut last_save = Instant::now();
@@ -617,7 +759,7 @@ fn run_ranged(shared: &Arc<Shared>, part_path: &Path) -> RunOutcome {
                 };
                 if has_work {
                     baseline_speed = Some(speed);
-                    workers.push(spawn_worker(shared, part_path));
+                    workers.push(spawn_worker(shared, part_file));
                     last_scale = now;
                 } else {
                     scaling_active = false;
@@ -651,22 +793,30 @@ fn run_ranged(shared: &Arc<Shared>, part_path: &Path) -> RunOutcome {
     }
     let total = g.total.unwrap_or(0);
     let done = shared.done_bytes.load(Ordering::Relaxed);
-    if g.segments.iter().all(|s| s.remaining() == 0) && done == total {
+    let actual_len = part_file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+    if validate_segments(&g.segments, g.total).is_ok()
+        && g.segments.iter().all(|s| s.remaining() == 0)
+        && done == total
+        && actual_len == total
+    {
+        if let Err(e) = part_file.sync_all() {
+            return RunOutcome::Failed(format!("Không đồng bộ được dữ liệu ra ổ đĩa: {e}"));
+        }
         RunOutcome::Done
     } else {
         RunOutcome::Failed("Chưa tải đủ dữ liệu".into())
     }
 }
 
-fn spawn_worker(shared: &Arc<Shared>, part_path: &Path) -> JoinHandle<()> {
+fn spawn_worker(shared: &Arc<Shared>, part_file: &Arc<File>) -> JoinHandle<()> {
     let s = shared.clone();
-    let p = part_path.to_path_buf();
+    let f = part_file.clone();
     let now_active = s.active_conns.fetch_add(1, Ordering::AcqRel) + 1;
     s.peak_conns.fetch_max(now_active, Ordering::Relaxed);
     thread::Builder::new()
         .name("pilune-tai-luong".into())
         .spawn(move || {
-            worker_loop(&s, &p);
+            worker_loop(&s, &f);
             s.active_conns.fetch_sub(1, Ordering::AcqRel);
         })
         .expect("không tạo được luồng tải")
@@ -697,11 +847,7 @@ fn release_segment(shared: &Shared, idx: usize) {
     }
 }
 
-fn worker_loop(shared: &Shared, part_path: &Path) {
-    let Ok(file) = OpenOptions::new().write(true).open(part_path) else {
-        set_worker_error(shared, "Không mở được file tạm để ghi");
-        return;
-    };
+fn worker_loop(shared: &Shared, file: &File) {
     let mut buf = vec![0u8; READ_BUF_LEN];
 
     while !shared.abort_workers.load(Ordering::Acquire) {
@@ -812,14 +958,16 @@ fn worker_loop(shared: &Shared, part_path: &Path) {
                         if write_len == 0 {
                             break;
                         }
-                        if let Err(e) = write_all_at(&file, &buf[..write_len], cur_pos) {
+                        if let Err(e) = write_all_at(file, &buf[..write_len], cur_pos) {
                             release_segment(shared, seg_idx);
                             set_worker_error(shared, &e.to_string());
                             return;
                         }
                         {
                             let mut g = shared.state.lock().unwrap();
-                            g.segments[seg_idx].cursor = cur_pos + write_len as u64;
+                            let seg = &mut g.segments[seg_idx];
+                            seg.crc32 = Some(crc32_update(seg.crc32.unwrap_or(0), &buf[..write_len]));
+                            seg.cursor = cur_pos + write_len as u64;
                         }
                         shared.done_bytes.fetch_add(write_len as u64, Ordering::Relaxed);
                         progressed = true;
@@ -871,15 +1019,15 @@ fn write_all_at(file: &File, mut data: &[u8], mut offset: u64) -> io::Result<()>
     Ok(())
 }
 
-fn run_single(shared: &Arc<Shared>, part_path: &Path, existing: Option<net::StreamResp>) -> RunOutcome {
+fn run_single(shared: &Arc<Shared>, part_file: &Arc<File>, existing: Option<net::StreamResp>) -> RunOutcome {
     shared.active_conns.store(1, Ordering::Release);
     shared.peak_conns.fetch_max(1, Ordering::Relaxed);
-    let result = run_single_inner(shared, part_path, existing);
+    let result = run_single_inner(shared, part_file, existing);
     shared.active_conns.store(0, Ordering::Release);
     result
 }
 
-fn run_single_inner(shared: &Arc<Shared>, part_path: &Path, existing: Option<net::StreamResp>) -> RunOutcome {
+fn run_single_inner(shared: &Arc<Shared>, file: &File, existing: Option<net::StreamResp>) -> RunOutcome {
     let url = shared.state.lock().unwrap().final_url.clone();
     let mut resp = match existing {
         Some(r) => r,
@@ -901,10 +1049,9 @@ fn run_single_inner(shared: &Arc<Shared>, part_path: &Path, existing: Option<net
         shared.state.lock().unwrap().total = Some(total);
     }
 
-    let file = match OpenOptions::new().create(true).write(true).truncate(true).open(part_path) {
-        Ok(f) => f,
-        Err(e) => return RunOutcome::Failed(e.to_string()),
-    };
+    if let Err(e) = file.set_len(0) {
+        return RunOutcome::Failed(e.to_string());
+    }
 
     let mut buf = vec![0u8; READ_BUF_LEN];
     let mut offset = 0u64;
@@ -921,7 +1068,7 @@ fn run_single_inner(shared: &Arc<Shared>, part_path: &Path, existing: Option<net
                 {
                     return RunOutcome::Failed("Máy chủ gửi thừa dữ liệu so với Content-Length".into());
                 }
-                if let Err(e) = write_all_at(&file, &buf[..n], offset) {
+                if let Err(e) = write_all_at(file, &buf[..n], offset) {
                     return RunOutcome::Failed(e.to_string());
                 }
                 offset += n as u64;
@@ -945,12 +1092,14 @@ fn run_single_inner(shared: &Arc<Shared>, part_path: &Path, existing: Option<net
             Err(e) => return RunOutcome::Failed(e.to_string()),
         }
     }
-    drop(file);
 
     if let Some(exp) = expected
         && offset != exp
     {
         return RunOutcome::Failed(format!("Thiếu dữ liệu so với Content-Length ({offset}/{exp})"));
+    }
+    if let Err(e) = file.sync_all() {
+        return RunOutcome::Failed(format!("Không đồng bộ được dữ liệu ra ổ đĩa: {e}"));
     }
     if expected.is_none() {
         shared.state.lock().unwrap().total = Some(offset);
@@ -966,15 +1115,40 @@ fn set_worker_error(shared: &Shared, msg: &str) {
     shared.abort_workers.store(true, Ordering::Release);
 }
 
-fn finalize_done(shared: &Shared, part_path: &Path) {
-    let (file_name, final_url, state_path) = {
+fn finalize_done(shared: &Shared) {
+    let (file_name, final_url, part_file, state_path, state_id) = {
         let g = shared.state.lock().unwrap();
-        (g.name.clone(), g.final_url.clone(), g.state_path.clone())
+        (
+            g.name.clone(),
+            g.final_url.clone(),
+            g.part_file.clone(),
+            g.state_path.clone(),
+            g.state_id,
+        )
     };
-    match rename_unique(part_path, &shared.dir, &file_name) {
+    let Some(pf) = part_file else {
+        fail(shared, "Thiếu handle file tạm để hoàn tất");
+        return;
+    };
+    if let Err(e) = pf.sync_all() {
+        fail(shared, &e.to_string());
+        return;
+    }
+    match rename_handle_unique(&pf, &shared.dir, &file_name) {
         Ok(dest) => {
-            if let Some(st) = state_path {
-                let _ = fs::remove_file(st);
+            // Bỏ handle file trước khi gắn MOTW và dọn file trạng thái đã xác minh danh tính.
+            {
+                let mut g = shared.state.lock().unwrap();
+                g.part_file = None;
+                g.part_id = None;
+                g.state_id = None;
+            }
+            drop(pf);
+            if let Some(st) = &state_path {
+                if let Some(sid) = state_id {
+                    let _ = delete_verified_path(st, sid);
+                }
+                unregister_download(&shared.cfg.registry_file(), st);
             }
             // FAT32/exFAT không có ADS: bỏ qua lỗi gắn Zone.Identifier để không hỏng lượt tải.
             let _ = write_motw(&dest, &final_url);
@@ -996,40 +1170,56 @@ fn finalize_done(shared: &Shared, part_path: &Path) {
 }
 
 fn finish_pause(shared: &Shared) {
-    {
+    shared.save_state_now();
+    let part_file = {
         let mut g = shared.state.lock().unwrap();
         g.speed = 0;
         g.phase = Phase::Paused;
-    }
-    shared.save_state_now();
+        g.part_file.take()
+    };
+    drop(part_file);
     shared.emit();
 }
 
 fn finish_cancel(shared: &Shared) {
-    let (part, st) = {
+    let (part_file, part_path, part_id, st, state_id) = {
         let mut g = shared.state.lock().unwrap();
         g.speed = 0;
         g.phase = Phase::Cancelled;
-        (g.part_path.take(), g.state_path.take())
+        (
+            g.part_file.take(),
+            g.part_path.take(),
+            g.part_id.take(),
+            g.state_path.take(),
+            g.state_id.take(),
+        )
     };
-    if let Some(p) = part {
-        let _ = fs::remove_file(p);
+    if let Some(pf) = part_file {
+        let _ = delete_by_handle(&pf);
+        drop(pf);
+    } else if let (Some(pp), Some(pid)) = (part_path, part_id) {
+        let _ = delete_verified_path(&pp, pid);
     }
-    if let Some(s) = st {
-        let _ = fs::remove_file(s);
+    if let Some(st_path) = st {
+        if let Some(sid) = state_id {
+            let _ = delete_verified_path(&st_path, sid);
+        }
+        unregister_download(&shared.cfg.registry_file(), &st_path);
     }
     shared.emit();
 }
 
 fn fail(shared: &Shared, msg: &str) {
-    {
-        let mut g = shared.state.lock().unwrap();
-        g.speed = 0;
-        g.phase = Phase::Failed(msg.to_string());
-    }
     if !shared.stopped() {
         shared.save_state_now();
     }
+    let part_file = {
+        let mut g = shared.state.lock().unwrap();
+        g.speed = 0;
+        g.phase = Phase::Failed(msg.to_string());
+        g.part_file.take()
+    };
+    drop(part_file);
     shared.emit();
 }
 
@@ -1578,5 +1768,133 @@ mod tests {
         assert!(!dir.0.join("cancel.bin.pilune-tai").exists());
         assert!(!dir.0.join("cancel.bin.pilune-tai.json").exists());
         assert!(!dir.0.join("cancel.bin").exists());
+    }
+
+    #[test]
+    fn truncated_part_file_on_resume_does_not_publish_corrupt_file() {
+        let dir = TempDir::new();
+        let total = 512 * 1024;
+        let cfg = MockCfg { rate_per_conn: 200 * 1024, ..MockCfg::new(total) };
+        let srv = MockServer::start(cfg);
+        let eng_cfg = EngineConfig { save_interval: Duration::from_millis(80), ..EngineConfig::default() };
+
+        let job = Job::start(srv.url("/trunc.bin"), dir.0.clone(), eng_cfg.clone(), noop());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if job.snapshot().done >= 128 * 1024 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        job.pause();
+        let paused = job.wait();
+        let part_path = paused.part_path.expect("phải có file dở");
+        let state_path = paused.state_path.expect("phải có file trạng thái");
+
+        // Rút ngắn file dở nhưng giữ nguyên JSON: tải tiếp phải phát hiện và tải lại bản nguyên vẹn.
+        OpenOptions::new().write(true).open(&part_path).unwrap().set_len(128).unwrap();
+
+        let resumed = Job::resume(state_path, eng_cfg, noop()).unwrap().wait();
+        let Phase::Done(path) = resumed.phase else { panic!("phải tải xong: {resumed:?}") };
+        assert_eq!(sha256_file(&path), sha256_pattern(1, total), "file công bố không được bị lỗ hổng dữ liệu");
+    }
+
+    #[test]
+    fn replaced_part_file_is_not_overwritten_on_resume() {
+        let dir = TempDir::new();
+        let total = 512 * 1024;
+        let cfg = MockCfg { rate_per_conn: 200 * 1024, ..MockCfg::new(total) };
+        let srv = MockServer::start(cfg);
+        let eng_cfg = EngineConfig { save_interval: Duration::from_millis(80), ..EngineConfig::default() };
+
+        let job = Job::start(srv.url("/swap.bin"), dir.0.clone(), eng_cfg.clone(), noop());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if job.snapshot().done >= 64 * 1024 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        job.pause();
+        let paused = job.wait();
+        let part_path = paused.part_path.expect("phải có file dở");
+        let state_path = paused.state_path.expect("phải có file trạng thái");
+
+        // Di chuyển file dở đi và đặt tài liệu khác vào đúng đường dẫn đó.
+        let moved = dir.0.join("moved.tmp");
+        fs::rename(&part_path, &moved).unwrap();
+        let user_data = b"TAI-LIEU-QUAN-TRONG-KHONG-DUOC-GHI-DE";
+        fs::write(&part_path, user_data).unwrap();
+
+        let res = Job::resume(state_path, eng_cfg, noop());
+        if let Ok(j) = res {
+            let _ = j.wait();
+        }
+        assert_eq!(
+            fs::read(&part_path).unwrap(),
+            user_data,
+            "tiếp tục tải không được ghi đè hoặc cắt file bị thay thế"
+        );
+    }
+
+    #[test]
+    fn concurrent_same_name_downloads_do_not_corrupt_each_other() {
+        let dir = TempDir::new();
+        let total = 256 * 1024;
+        let cfg1 = MockCfg::new(total);
+        let cfg2 = MockCfg { seed: Arc::new(AtomicU64::new(7)), ..MockCfg::new(total) };
+        let srv1 = MockServer::start(cfg1);
+        let srv2 = MockServer::start(cfg2);
+
+        let j1 = Job::start(srv1.url("/same.bin"), dir.0.clone(), EngineConfig::default(), noop());
+        let j2 = Job::start(srv2.url("/same.bin"), dir.0.clone(), EngineConfig::default(), noop());
+        let s1 = j1.wait();
+        let s2 = j2.wait();
+        let Phase::Done(p1) = s1.phase else { panic!("j1 phải xong: {s1:?}") };
+        let Phase::Done(p2) = s2.phase else { panic!("j2 phải xong: {s2:?}") };
+        assert_ne!(p1, p2);
+        assert_eq!(sha256_file(&p1), sha256_pattern(1, total));
+        assert_eq!(sha256_file(&p2), sha256_pattern(7, total));
+    }
+
+    #[test]
+    fn allocate_part_path_is_exclusive_and_never_truncates_existing() {
+        let dir = TempDir::new();
+        let reg = dir.0.join("reg.json");
+        let existing = dir.0.join("doc.pdf.pilune-tai");
+        fs::write(&existing, b"EXISTING-DATA").unwrap();
+        let (p1, s1, f1, _, _) = allocate_part_path(&dir.0, "doc.pdf", &reg, "https://example.com/doc.pdf").unwrap();
+        let (p2, s2, f2, _, _) = allocate_part_path(&dir.0, "doc.pdf", &reg, "https://example.com/doc.pdf").unwrap();
+        assert_ne!(p1, existing);
+        assert_ne!(p2, existing);
+        assert_ne!(p1, p2);
+        assert_ne!(s1, s2);
+        assert_eq!(fs::read(&existing).unwrap(), b"EXISTING-DATA");
+        drop((f1, f2));
+    }
+
+    #[test]
+    fn cancel_after_pause_cleans_owned_pair() {
+        let dir = TempDir::new();
+        let srv = MockServer::start(MockCfg { rate_per_conn: 128 * 1024, ..MockCfg::new(2 * 1024 * 1024) });
+        let job = Job::start(srv.url("/pause.bin"), dir.0.clone(), EngineConfig::default(), noop());
+        let end = Instant::now() + Duration::from_secs(8);
+        while job.snapshot().part_path.is_none() && Instant::now() < end { thread::sleep(Duration::from_millis(20)); }
+        job.pause();
+        while job.snapshot().phase != Phase::Paused && Instant::now() < end { thread::sleep(Duration::from_millis(20)); }
+        let paused = job.snapshot();
+        assert_eq!(paused.phase, Phase::Paused);
+        job.cancel();
+        assert_eq!(job.wait().phase, Phase::Cancelled);
+        assert!(!paused.part_path.unwrap().exists() && !paused.state_path.unwrap().exists());
+    }
+
+    #[test]
+    fn resume_requires_matching_strong_validator() {
+        assert!(!can_resume_validators(None, None, Some(100), None, None, Some(100)));
+        assert!(!can_resume_validators(Some("W/\"1\""), None, Some(100), Some("W/\"1\""), None, Some(100)));
+        assert!(!can_resume_validators(Some("\"v1\""), None, Some(100), None, None, Some(100)));
+        assert!(can_resume_validators(Some("\"v1\""), None, Some(100), Some("\"v1\""), None, Some(100)));
+        assert!(!can_resume_validators(None, Some("Fri, 25 Dec 2026 00:00:00 GMT"), Some(100), None, Some("Fri, 25 Dec 2026 00:00:00 GMT"), Some(100)));
     }
 }

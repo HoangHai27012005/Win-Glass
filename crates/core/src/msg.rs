@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::artwork::ArtKey;
 use crate::color::Theme;
 use crate::config::{Config, Edit};
 use crate::control::Awake;
@@ -25,6 +26,7 @@ pub enum Event {
     Config(Box<Config>),
     /// File cấu hình sai. Giữ cấu hình đang dùng và báo trên pill.
     ConfigError(String),
+    Recovered(Box<Saved>),
     Saved(Box<Saved>),
     Monitors(Vec<MonitorInfo>),
     Theme(MonitorId, Theme),
@@ -45,6 +47,9 @@ pub enum Event {
     AppIconPicked(String, String, Pic),
     Net(Net),
     Volume(Volume),
+    WheelResult(Result<String, i32>),
+    ChargeTime(u64, Option<u32>),
+    BarWindows(Vec<(MonitorId, bool, Rect)>),
     Battery(Option<Battery>),
     Privacy(Privacy),
     /// Mã ngôn ngữ đang gõ. `None` khi Windows chỉ có một bàn phím.
@@ -131,6 +136,8 @@ pub enum Event {
     Spots(Vec<(WindowId, crate::layout::Spot)>),
     /// Kết quả tìm lời bài hát cho một bài.
     Lyrics(TrackKey, Option<Lyrics>),
+    /// Kết quả tải bìa album động cho một bài (đường dẫn file `.mp4` cục bộ, hoặc `None`).
+    Artwork(ArtKey, Option<String>),
     /// Tai nghe hoặc loa Bluetooth vừa kết nối.
     Headset(Headset),
     /// Các file đang được trình duyệt tải về. Trống khi không còn file nào đang lớn dần.
@@ -240,6 +247,7 @@ pub enum Menu {
     Windows,
     /// Bấm phải một cụm trên thanh.
     Cluster(WidgetId),
+    StatusIcon(&'static str),
     /// Bấm phải một app trong Start. Chỉ dùng để dựng hình khi `Start::menu` có giá trị, không nằm trong `App::open`.
     StartApp(String),
     /// `Shift` + chuột phải một biểu tượng khay.
@@ -421,6 +429,7 @@ pub enum Action {
     BarNear(bool),
     /// Bấm vào mép màn hình: thanh hiện ngay, khỏi chờ.
     BarShow,
+    BlankBar(bool),
     Open(Place),
     /// Mở nếu đang đóng, đóng nếu đang mở đúng nơi đó. Dùng cho các cụm.
     Toggle(Place),
@@ -432,6 +441,7 @@ pub enum Action {
     AppClick(String),
     /// Bấm giữa, hoặc "Cửa sổ mới".
     AppNew(String),
+    AppMiddle(String),
     AppPin(String, bool),
     AppClose(String),
     /// Kéo từng icon app đổi chỗ trong hàng app.
@@ -503,6 +513,7 @@ pub enum Action {
 
     /// Bấm vào thẻ cửa sổ trong Alt+Tab.
     SwitchClick(WindowId),
+    SwitchDesktop,
 
     /// Mở cổng này trên trình duyệt.
     PortOpen(u16),
@@ -553,6 +564,7 @@ pub enum Action {
     NextKeyboard,
     /// Số nấc cuộn, dương là lên.
     Scroll(i32),
+    BarWheel(Option<String>, i32, bool, bool),
 
     TrayClick(TrayId, TrayClick, Rect),
     /// Điều hướng bàn phím trong bảng biểu tượng khay.
@@ -685,10 +697,15 @@ pub enum Effect {
     /// Mở thư mục chứa file và chọn sẵn file đó.
     RevealFile(String),
     FetchLyrics(TrackKey),
+    /// Tìm và tải bìa album động cho bài đang phát (`None` là huỷ yêu cầu đang chờ).
+    FetchArtwork(Option<ArtKey>),
     /// Giữ máy và màn hình không tự ngủ.
     KeepAwake(bool),
     Sys(Sys),
     SetVolume(u8),
+    WheelApp(String, Vec<WindowId>, i32),
+    ChargeTime(u64),
+    WheelLight(MonitorId, i32),
     NextKeyboard,
     TrayClick(TrayId, TrayClick, Rect),
     /// Tắt hẳn ứng dụng sở hữu biểu tượng khay: gửi đóng cửa sổ trước, 2 giây sau còn chạy thì tắt tiến trình.

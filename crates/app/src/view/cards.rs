@@ -1054,6 +1054,9 @@ fn windows(cx: &Cx, id: &str) -> Node<Action> {
             .into_iter()
             .map(|item| match item {
                 BarItem::App(app) => more_app(app),
+                BarItem::Window(app, w) => row([ellipsis(&app.name, 14., 600), ellipsis(&w.title, 13., 500).grow()])
+                    .gap(8.).h(Len::Px(40.)).button(&w.title, Action::WindowClick(w.id))
+                    .on(Gesture::Middle, Action::WindowClose(w.id)),
                 BarItem::Group { index, name, apps } => more_group(index, name, &apps),
             })
             .collect();
@@ -1199,7 +1202,7 @@ fn group_card(cx: &Cx, idx: usize) -> Node<Action> {
                 .hover(WHITE.alpha(0.11))
                 .key(Key::at("group-app", &entry.id), Motion::Slide)
                 .button(&entry.name, Action::AppClick(entry.id.clone()))
-                .on(Gesture::Middle, Action::AppNew(entry.id.clone()))
+                .on(Gesture::Middle, Action::AppMiddle(entry.id.clone()))
                 .on(Gesture::Right, Action::Open(Place::Menu(Menu::App(entry.id.clone()))))
                 .on(Gesture::Enter, Action::GroupAppEnter(entry.id.clone()))
                 .on(Gesture::Leave, Action::GroupAppLeave)
@@ -1306,6 +1309,19 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             None => blank(Len::Px(16.0), 16.0),
         };
         row([image, text(name, 14.0, 600)])
+            .h(Len::Px(34.0))
+            .gap(10.0)
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(10.0)
+            .hover(WHITE.alpha(0.1))
+            .button(name, action)
+    };
+    let toggle = |name: &str, on: bool, action: Action| {
+        if on {
+            return item(name, Some("f-checkmark"), action);
+        }
+        let dim = WHITE.alpha(0.45);
+        row([icon("f-subtract", 16.0).color(dim), text(name, 14.0, 600).color(dim)])
             .h(Len::Px(34.0))
             .gap(10.0)
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -1439,6 +1455,13 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 None,
             )
         }
+        Menu::StatusIcon(id) => (
+            vec![
+                item("Ẩn khỏi thanh", Some("f-dismiss"), Action::Settings(settings::Do::StatusIcon(id))),
+                item("Cài đặt thanh", Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Look))),
+            ],
+            None,
+        ),
         Menu::Cluster(id) => {
             let set = |what| Action::Settings(what);
             let mut kids = vec![];
@@ -1446,7 +1469,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             if !parts.is_empty() {
                 kids.push(row([text("Hiện trên thanh", 12.5, 600).color(MUTED)]).h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0));
                 kids.extend(parts.into_iter().map(|(part, on)| {
-                    item(part_name(part), on.then_some("f-checkmark"), set(settings::Do::Part(id, part)))
+                    toggle(part_name(part), on, set(settings::Do::Part(id, part)))
                 }));
                 kids.push(rule());
             }
@@ -1497,7 +1520,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                         Some("f-desktop"),
                         Action::ShowTaskbar,
                     ),
-                    item("Chạy cùng Windows", auto.then_some("f-checkmark"), Action::Autostart(!auto)),
+                    toggle("Chạy cùng Windows", auto, Action::Autostart(!auto)),
                     rule(),
                     item("Thoát Pilune", Some("f-power"), Action::Quit),
                 ],
@@ -1596,7 +1619,23 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             (kids, None)
         }
     };
-    let box_node = col(kids).pad(6.0, 6.0, 6.0, 6.0).bg(cx.theme().surface.menu).radius(16.0);
+    let top = match m {
+        Menu::StartApp(_) => EDGE,
+        Menu::App(_) | Menu::Group(_) => super::dock_height(cx) + if cx.notch() { 0.0 } else { 10.0 },
+        _ if cx.notch() => cx.app.bar_height() + 8.0,
+        _ => cx.app.bar_height() + 18.0,
+    };
+    let room = (cx.screen_h() - top - EDGE - 12.0).max(80.0);
+    let max_w = fixed_w.unwrap_or(440.0) - 12.0;
+    let body = col(kids);
+    let box_node = if layout(cx.ink, &body, max_w, f32::INFINITY).rect.h > room {
+        col([body.max_h(room).key(Key::of("menu-scroll"), Motion::Slide).scroll()])
+    } else {
+        body
+    }
+    .pad(6.0, 6.0, 6.0, 6.0)
+    .bg(cx.theme().surface.menu)
+    .radius(16.0);
     match fixed_w {
         Some(w) => box_node.w(Len::Px(w)),
         None => box_node,

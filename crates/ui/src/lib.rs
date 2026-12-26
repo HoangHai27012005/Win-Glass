@@ -13,6 +13,7 @@ pub mod node;
 pub mod paint;
 pub mod painter;
 pub mod spring;
+pub mod surface;
 pub mod svg;
 pub mod text;
 mod thumbs;
@@ -22,5 +23,6 @@ pub use layout::{Laid, RectF, layout};
 #[cfg(any(test, feature = "mau"))]
 pub use mau::{Diff, changes, compare_with, covered, sample_pic, save_png};
 pub use paint::{Ink, backdrop, load, load_cover, paint, paint_layer};
+pub use surface::Surface;
 pub use win::{Frame, Input, Shadow, Ui, Win, run};
 pub mod grid;

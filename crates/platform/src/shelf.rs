@@ -1,11 +1,11 @@
 //! Lưu trữ `%LOCALAPPDATA%\Pilune\ke.json`, đọc thông tin và icon thật của file trên Kệ file.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use pilune_core::data::{Pic, ShelfItem};
 use pilune_core::msg::{Emit, Event};
@@ -45,6 +45,12 @@ struct Inner {
     icons: HashMap<String, Option<Pic>>,
     /// Tăng mỗi lần danh sách đổi, để bản đọc dở của danh sách cũ không ghi đè lên giao diện.
     turn: u64,
+    writable: bool,
+    dirty: bool,
+    saving: bool,
+    alternate: Option<PathBuf>,
+    notified_error: bool,
+    retrying: bool,
 }
 
 pub struct Shelf {
@@ -52,18 +58,26 @@ pub struct Shelf {
     store: PathBuf,
     emit: Emit,
     inner: Arc<Mutex<Inner>>,
+    save_cv: Arc<Condvar>,
 }
 
 impl Shelf {
     pub fn start(worker: &Worker, store: PathBuf, emit: Emit) -> Self {
-        let mut paths = load_paths(&store);
+        let loaded = crate::files::read_json::<Vec<String>>(&store);
+        let writable = loaded.is_ok();
+        let mut paths = loaded.unwrap_or_default();
         paths = unique_paths(&paths);
         paths.truncate(MAX_ITEMS);
         let shelf = Self {
             worker: worker.clone(),
             store,
             emit,
-            inner: Arc::new(Mutex::new(Inner { paths, ..Inner::default() })),
+            inner: Arc::new(Mutex::new(Inner {
+                paths,
+                writable,
+                ..Inner::default()
+            })),
+            save_cv: Arc::new(Condvar::new()),
         };
         shelf.schedule_sync(false);
         shelf
@@ -75,6 +89,7 @@ impl Shelf {
             if merge_paths(&mut st.paths, &incoming) == 0 {
                 return;
             }
+            st.dirty = true;
             st.turn += 1;
         }
         self.save();
@@ -88,6 +103,7 @@ impl Shelf {
                 return;
             }
             st.icons.remove(&path.trim().to_lowercase());
+            st.dirty = true;
             st.turn += 1;
         }
         self.save();
@@ -99,22 +115,45 @@ impl Shelf {
             let mut st = self.inner.lock().unwrap();
             st.paths.clear();
             st.icons.clear();
+            st.dirty = true;
             st.turn += 1;
         }
         self.save();
         (self.emit)(Event::Shelf(Vec::new()));
     }
 
-    /// Ghi danh sách hiện tại ở luồng nền, vì lần ghi nào cũng chờ ổ đĩa ghi xong.
+    /// Ghi danh sách hiện tại ở luồng nền; nếu lỗi thì giữ cờ bẩn để thử lại và xả đồng bộ khi thoát.
     fn save(&self) {
-        let (inner, store) = (self.inner.clone(), self.store.clone());
+        let (inner, save_cv, store, emit) = (
+            self.inner.clone(),
+            self.save_cv.clone(),
+            self.store.clone(),
+            self.emit.clone(),
+        );
         self.worker.run(move || {
-            let paths = inner.lock().unwrap().paths.clone();
-            let _ = save_paths(&store, &paths);
+            flush_save(&inner, &save_cv, &store, &emit);
+            let mut st = inner.lock().unwrap();
+            if !st.dirty || st.retrying { return; }
+            st.retrying = true;
+            drop(st);
+            let weak = Arc::downgrade(&inner);
+            crate::worker::aside(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let Some(inner) = weak.upgrade() else { return };
+                flush_save(&inner, &save_cv, &store, &emit);
+                let mut st = inner.lock().unwrap();
+                if !st.dirty {
+                    st.retrying = false;
+                    return;
+                }
+            });
         });
     }
 
     pub fn refresh(&self) {
+        if self.inner.lock().unwrap().dirty {
+            self.save();
+        }
         self.schedule_sync(true);
     }
 
@@ -169,36 +208,60 @@ impl Shelf {
     }
 }
 
-fn load_paths(store: &Path) -> Vec<String> {
-    let Ok(bytes) = fs::read(store) else {
-        return Vec::new();
-    };
-    match serde_json::from_slice::<Vec<String>>(&bytes) {
-        Ok(list) => list,
-        Err(_) => {
-            let _ = fs::rename(store, store.with_extension("hong.json"));
-            Vec::new()
-        }
+impl Drop for Shelf {
+    fn drop(&mut self) {
+        flush_save(&self.inner, &self.save_cv, &self.store, &self.emit);
     }
 }
 
-fn save_paths(store: &Path, paths: &[String]) -> io::Result<()> {
-    if let Some(dir) = store.parent() {
-        let _ = fs::create_dir_all(dir);
+fn flush_save(inner: &Mutex<Inner>, save_cv: &Condvar, store: &Path, emit: &Emit) {
+    loop {
+        let mut st = inner.lock().unwrap();
+        while st.saving {
+            st = save_cv.wait(st).unwrap();
+        }
+        if !st.dirty { return; }
+        st.saving = true;
+        let retry_read = !st.writable;
+        drop(st);
+        let result = (|| -> io::Result<u64> {
+            if retry_read {
+                let (mut old, alternate) = match crate::files::read_json::<Vec<String>>(store) {
+                    Ok(paths) => (unique_paths(&paths), None),
+                    Err(_) => (vec![], Some(crate::files::separate_store(store, emit)?)),
+                };
+                let mut st = inner.lock().unwrap();
+                merge_paths(&mut old, &st.paths);
+                old.truncate(MAX_ITEMS);
+                st.paths = old;
+                st.alternate = alternate;
+                st.writable = true;
+                st.turn += 1;
+            }
+            let st = inner.lock().unwrap();
+            let (paths, turn, alt) = (st.paths.clone(), st.turn, st.alternate.clone());
+            drop(st);
+            let bytes = serde_json::to_vec(&paths).map_err(io::Error::other)?;
+            crate::files::write_atomic(alt.as_deref().unwrap_or(store), &bytes)?;
+            Ok(turn)
+        })();
+        let mut st = inner.lock().unwrap();
+        st.saving = false;
+        save_cv.notify_all();
+        match result {
+            Ok(turn) => {
+                st.notified_error = false;
+                st.dirty = st.turn != turn;
+                if !st.dirty { return; }
+            }
+            Err(_) => {
+                let notify = !std::mem::replace(&mut st.notified_error, true);
+                drop(st);
+                if notify { emit(Event::Say("Không lưu được Kệ file, sẽ thử lại".into())); }
+                return;
+            }
+        }
     }
-    let bytes = serde_json::to_vec(paths).map_err(io::Error::other)?;
-    let tmp = store.with_added_extension(format!("{}.tmp", std::process::id()));
-    let mut f = File::create(&tmp)?;
-    let res = (|| {
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, store)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res
 }
 
 /// Mở thư mục chứa file trong Explorer và chọn sẵn file đó. File không còn thì mở thư mục cha nếu còn.
@@ -374,5 +437,57 @@ mod tests {
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
         let saved: Vec<String> = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
         assert!(saved.is_empty());
+    }
+
+    #[test]
+    fn locked_shelf_at_start_is_not_overwritten() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new();
+        let store = dir.0.join("ke.json");
+        let original = vec![dir.0.join("giu-lai.txt").to_string_lossy().into_owned()];
+        fs::write(&store, serde_json::to_vec(&original).unwrap()).unwrap();
+
+        let lock = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&store).unwrap();
+        let worker = Worker::start();
+        let (tx, _rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let shelf = Shelf::start(&worker, store.clone(), emit);
+        drop(lock);
+        shelf.add(vec![dir.0.join("moi.txt").to_string_lossy().into_owned()]);
+        drop(shelf);
+        let (done, wait) = mpsc::channel();
+        worker.run(move || _ = done.send(()));
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let on_disk: Vec<String> = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
+        assert!(on_disk.contains(&original[0]) && on_disk.len() == 2);
+    }
+
+    #[test]
+    fn shelf_drop_flushes_pending_save_while_worker_busy() {
+        let dir = TempDir::new();
+        let store = dir.0.join("ke.json");
+        let file_a = dir.0.join("vua-them.txt");
+        fs::write(&file_a, b"ok").unwrap();
+        let path_a = file_a.to_string_lossy().into_owned();
+
+        let worker = Worker::start();
+        let (tx, _rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let shelf = Shelf::start(&worker, store.clone(), emit);
+        let (started_tx, started_rx) = mpsc::channel();
+        worker.run(move || {
+            let _ = started_tx.send(());
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        shelf.add(vec![path_a.clone()]);
+        drop(shelf);
+        let saved: Vec<String> = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
+        assert_eq!(saved, vec![path_a]);
     }
 }

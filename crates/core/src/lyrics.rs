@@ -255,6 +255,7 @@ mod tests {
         Media {
             title: title.into(),
             artist: "Ca sĩ".into(),
+            album: String::new(),
             cover: None,
             playing,
             position: pos,

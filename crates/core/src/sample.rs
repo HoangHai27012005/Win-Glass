@@ -62,6 +62,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
     let media = Media {
         title: "Jeux de vagues".into(),
         artist: "Claude Debussy".into(),
+        album: "La Mer".into(),
         cover: Some(pic("cover")),
         playing: true,
         position: 151_000,
@@ -85,6 +86,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = App::new(
         Config::default(),
         Saved {
+            recovered: false,
             timer: None,
             todos: vec![
                 todo(1, "Nộp báo cáo đồ án", false),
@@ -443,7 +445,7 @@ pub fn switch(pic: &dyn Fn(&str) -> Pic) -> App {
     if let Some(w) = app.apps.iter_mut().find(|a| a.id == "ytm").and_then(|a| a.windows.first_mut()) {
         w.minimized = true;
     }
-    app.switch = Some(Switch { monitor: 0, windows: vec![21, 41, 11, 31, 51], picked: 1, filter: String::new() });
+    app.switch = Some(Switch { show_at: 0, monitor: 0, windows: vec![21, 41, 11, 31, 51], picked: 1, filter: String::new() });
     app
 }
 

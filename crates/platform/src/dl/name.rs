@@ -1,22 +1,61 @@
 //! Tách và làm sạch tên file tải về, chống thoát thư mục, đổi tên không ghi đè và gắn Mark of the Web.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf};
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
-use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HANDLE, WIN32_ERROR};
+use windows::Win32::Storage::FileSystem::{
+    FILE_RENAME_INFO, FileRenameInfoEx, MOVE_FILE_FLAGS, MoveFileExW, SetFileInformationByHandle,
+};
 use windows::core::PCWSTR;
 
 const DEFAULT_NAME: &str = "tai-xuong";
-const MAX_NAME_CHARS: usize = 180;
+/// Giới hạn theo đơn vị UTF-16 để còn chỗ cho hậu tố đánh số ` (9999)` và đuôi `.pilune-tai.json` (< 255 của NTFS).
+const MAX_NAME_UTF16: usize = 180;
 
 const RESERVED_DEVICES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
     "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn take_utf16(s: &str, max_units: usize) -> String {
+    let mut out = String::new();
+    let mut units = 0usize;
+    for c in s.chars() {
+        let need = c.len_utf16();
+        if units + need > max_units {
+            break;
+        }
+        out.push(c);
+        units += need;
+    }
+    out
+}
+
+fn is_reserved_device(stem: &str) -> bool {
+    let trimmed = stem.trim_end();
+    if RESERVED_DEVICES.iter().any(|r| trimmed.eq_ignore_ascii_case(r)) {
+        return true;
+    }
+    let mut chars = trimmed.chars();
+    let prefix: String = chars.by_ref().take(3).collect();
+    if (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+        && let Some(d) = chars.next()
+        && chars.next().is_none()
+        && matches!(d, '0'..='9' | '¹' | '²' | '³')
+    {
+        return true;
+    }
+    false
+}
 
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -130,8 +169,12 @@ pub fn from_url(url: &str) -> Option<String> {
     (!decoded.trim().is_empty()).then_some(decoded)
 }
 
-/// Loại bỏ ký tự cấm của Windows, đường dẫn đi ngược, dấu chấm cuối và tên thiết bị (`CON`, `NUL`, ...).
+/// Loại bỏ ký tự cấm của Windows, đường dẫn đi ngược, dấu chấm cuối và tên thiết bị (`CON`, `NUL`, `COM¹`...).
 pub fn sanitize(raw: &str) -> String {
+    sanitize_with_budget(raw, MAX_NAME_UTF16)
+}
+
+fn sanitize_with_budget(raw: &str, max_utf16: usize) -> String {
     // Chỉ giữ phần cuối sau dấu phân cách đường dẫn để chặn tuyệt đối `../` và đường dẫn tuyệt đối.
     let tail = raw
         .split(['/', '\\'])
@@ -148,23 +191,59 @@ pub fn sanitize(raw: &str) -> String {
     if cleaned.is_empty() || cleaned.chars().all(|c| c == '.') {
         return DEFAULT_NAME.into();
     }
-    let stem = cleaned.split('.').next().unwrap_or("");
-    if RESERVED_DEVICES.iter().any(|r| stem.eq_ignore_ascii_case(r)) {
-        cleaned.insert(0, '_');
-    }
-    if cleaned.chars().count() > MAX_NAME_CHARS {
+    if utf16_len(&cleaned) > max_utf16 {
         let (base, ext) = split_ext(&cleaned);
-        let ext_chars = ext.chars().count();
-        if ext_chars < MAX_NAME_CHARS - 8 {
-            let keep = MAX_NAME_CHARS - ext_chars;
-            let short_base: String = base.chars().take(keep).collect();
+        let ext_units = utf16_len(ext);
+        if ext_units + 8 <= max_utf16 {
+            let keep = max_utf16 - ext_units;
+            let short_base = take_utf16(base, keep);
             cleaned = format!("{}{ext}", short_base.trim_end_matches(['.', ' ']));
         } else {
-            cleaned = cleaned.chars().take(MAX_NAME_CHARS).collect();
+            cleaned = take_utf16(&cleaned, max_utf16);
         }
         cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
     }
+    if cleaned.is_empty() || cleaned.chars().all(|c| c == '.') {
+        return DEFAULT_NAME.into();
+    }
+    // Kiểm tra lại tên thiết bị sau khi rút gọn để tên rút gọn không tình cờ thành CON/NUL/COM¹...
+    let stem = cleaned.split('.').next().unwrap_or("");
+    if is_reserved_device(stem) {
+        if utf16_len(&cleaned) + 1 > max_utf16 {
+            let (base, ext) = split_ext(&cleaned);
+            let ext_units = utf16_len(ext);
+            if ext_units + 2 <= max_utf16 {
+                let short_base = take_utf16(base, max_utf16 - ext_units - 1);
+                cleaned = format!("_{}{ext}", short_base.trim_end_matches(['.', ' ']));
+            } else {
+                cleaned = format!("_{}", take_utf16(&cleaned, max_utf16.saturating_sub(1)));
+            }
+        } else {
+            cleaned.insert(0, '_');
+        }
+    }
     if cleaned.is_empty() { DEFAULT_NAME.into() } else { cleaned }
+}
+
+/// Tạo tên đã đánh số ` ({n})` và gắn hậu tố phụ (như `.pilune-tai`) trong giới hạn UTF-16 để hậu tố không bị cắt mất.
+pub(crate) fn numbered_name(safe_name: &str, n: u32, extra_suffix: &str) -> String {
+    let safe = sanitize(safe_name);
+    let (stem, ext) = split_ext(&safe);
+    let num = if n == 0 { String::new() } else { format!(" ({n})") };
+    let max_total = MAX_NAME_UTF16 + utf16_len(extra_suffix);
+    let reserve = utf16_len(&num) + utf16_len(ext) + utf16_len(extra_suffix);
+    let stem_budget = max_total.saturating_sub(reserve).max(1);
+    let mut short_stem = take_utf16(stem, stem_budget)
+        .trim_end_matches(['.', ' '])
+        .to_string();
+    if short_stem.is_empty() {
+        short_stem = DEFAULT_NAME.into();
+    }
+    let first_part = short_stem.split('.').next().unwrap_or("");
+    if is_reserved_device(first_part) {
+        short_stem = format!("_{}", take_utf16(&short_stem, stem_budget.saturating_sub(1).max(1)));
+    }
+    format!("{short_stem}{num}{ext}{extra_suffix}")
 }
 
 /// Tách `(tên gốc, phần mở rộng kèm dấu chấm)` với đuôi ngắn hợp lệ.
@@ -189,7 +268,11 @@ pub fn choose(content_disposition: Option<&str>, final_url: &str) -> String {
 
 /// Ghép tên đã làm sạch vào `dir` và bảo đảm đích luôn nằm trực tiếp bên trong `dir`.
 pub fn safe_child_path(dir: &Path, safe_name: &str) -> io::Result<PathBuf> {
-    let name = sanitize(safe_name);
+    safe_child_path_with_budget(dir, safe_name, MAX_NAME_UTF16)
+}
+
+pub(crate) fn safe_child_path_with_budget(dir: &Path, safe_name: &str, max_utf16: usize) -> io::Result<PathBuf> {
+    let name = sanitize_with_budget(safe_name, max_utf16);
     let mut comps = Path::new(&name).components();
     match (comps.next(), comps.next()) {
         (Some(Component::Normal(_)), None) => {}
@@ -208,12 +291,10 @@ fn wide_path(p: &Path) -> Vec<u16> {
 
 /// Đổi tên file tạm sang tên đích trong `dir`; trùng tên thì thêm ` (1)`, ` (2)`... mà không ghi đè file có sẵn.
 pub fn rename_unique(temp_path: &Path, dir: &Path, safe_name: &str) -> io::Result<PathBuf> {
-    let safe = sanitize(safe_name);
-    let (stem, ext) = split_ext(&safe);
     let src_w = wide_path(temp_path);
 
     for n in 0..10_000u32 {
-        let candidate = if n == 0 { safe.clone() } else { format!("{stem} ({n}){ext}") };
+        let candidate = numbered_name(safe_name, n, "");
         let dst = safe_child_path(dir, &candidate)?;
         let dst_w = wide_path(&dst);
         // SAFETY: `src_w` và `dst_w` kết thúc NUL; cờ `0` không ghi đè nếu đích đã tồn tại.
@@ -226,6 +307,51 @@ pub fn rename_unique(temp_path: &Path, dir: &Path, safe_name: &str) -> io::Resul
                 continue;
             }
             Err(e) => return Err(io::Error::other(e.to_string())),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "không tìm được tên file trống"))
+}
+
+/// Đổi tên trực tiếp qua handle đang giữ bằng `FileRenameInfoEx` (cờ 0, không ghi đè, không TOCTOU theo đường dẫn).
+pub(crate) fn rename_handle_unique(file: &File, dir: &Path, safe_name: &str) -> io::Result<PathBuf> {
+    for n in 0..10_000u32 {
+        let candidate = numbered_name(safe_name, n, "");
+        let dst = safe_child_path(dir, &candidate)?;
+        let wide: Vec<u16> = dst.as_os_str().encode_wide().collect();
+        let name_bytes = wide.len() * 2;
+        let header_off = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+        let total_bytes = (header_off + name_bytes + 2).max(std::mem::size_of::<FILE_RENAME_INFO>());
+        let words = total_bytes.div_ceil(std::mem::size_of::<u64>());
+        let mut buf = vec![0u64; words];
+        // SAFETY: `buf` căn theo `u64` đủ cho `FILE_RENAME_INFO` kèm tên đích UTF-16 kết thúc NUL; `file` đang mở quyền `DELETE`.
+        let res = unsafe {
+            let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+            (*info).Anonymous.Flags = 0;
+            (*info).RootDirectory = HANDLE::default();
+            (*info).FileNameLength = name_bytes as u32;
+            let dst_name = buf.as_mut_ptr().cast::<u8>().add(header_off).cast::<u16>();
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst_name, wide.len());
+            *dst_name.add(wide.len()) = 0;
+            SetFileInformationByHandle(
+                HANDLE(file.as_raw_handle()),
+                FileRenameInfoEx,
+                buf.as_ptr().cast(),
+                total_bytes as u32,
+            )
+            .map_err(io::Error::from)
+        };
+        match res {
+            Ok(()) => return Ok(dst),
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists
+                    || matches!(
+                        e.raw_os_error().map(|c| WIN32_ERROR(c as u32)),
+                        Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS)
+                    ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e),
         }
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "không tìm được tên file trống"))
@@ -402,5 +528,28 @@ mod tests {
         assert!(zone.contains("[ZoneTransfer]"), "{zone}");
         assert!(zone.contains("ZoneId=3"), "{zone}");
         assert!(zone.contains("HostUrl=https://example.com/bao-cao.pdf"), "{zone}");
+    }
+
+    #[test]
+    fn long_name_collision_keeps_numbering_and_blocks_superscript_devices() {
+        let dir = TempDir::new();
+        let long_raw = format!("{}.txt", "a".repeat(180));
+        let first_name = sanitize(&long_raw);
+        fs::write(dir.0.join(&first_name), b"existing").unwrap();
+        let tmp = dir.0.join("tmp.pilune-tai");
+        fs::write(&tmp, b"second").unwrap();
+        let dest = rename_unique(&tmp, &dir.0, &long_raw).expect("tên dài trùng tên vẫn phải đổi tên đánh số được");
+        assert_ne!(dest.file_name().unwrap(), first_name.as_str());
+        assert_eq!(fs::read(dir.0.join(&first_name)).unwrap(), b"existing");
+        assert_eq!(fs::read(&dest).unwrap(), b"second");
+
+        // Tên thiết bị có chữ số mũ COM¹ / LPT² phải bị chặn.
+        assert!(sanitize("COM¹.txt").starts_with('_'));
+        assert!(sanitize("LPT².txt").starts_with('_'));
+        assert!(sanitize("com³").starts_with('_'));
+
+        // Chuỗi emoji dài phải giới hạn theo đơn vị UTF-16 để không vượt giới hạn 255 của NTFS.
+        let emoji_safe = sanitize(&format!("{}.png", "🚀".repeat(180)));
+        assert!(emoji_safe.encode_utf16().count() <= 200, "UTF-16 quá dài: {}", emoji_safe.encode_utf16().count());
     }
 }

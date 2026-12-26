@@ -16,6 +16,7 @@ use pilune_core::{layout, procs, settings, snap as core_snap, taskmgr, widget};
 use pilune_platform::agents::T3;
 use pilune_platform::apps::{self, Apps};
 use pilune_platform::arrange::Arrange;
+use pilune_platform::artwork::{ArtPlayer, ArtworkSource};
 use pilune_platform::catalog::{self, Catalog};
 use pilune_platform::clips::Clips;
 use pilune_platform::control::{self, ControlCenter};
@@ -63,7 +64,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow,
     GetWindowRect, HWND_TOP, HWND_TOPMOST, IsIconic, KillTimer, PBT_APMRESUMEAUTOMATIC,
     PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SIZE_MINIMIZED, SIZE_RESTORED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    RegisterClassExW, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetForegroundWindow, SetTimer, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_APP,
     WM_CAPTURECHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
@@ -95,6 +96,9 @@ pub(crate) const TIMER_TERM: usize = 6;
 const TIMER_TRAY: usize = 7;
 const TIMER_HOP: usize = 8;
 const TIMER_TASKMGR_VIS: usize = 9;
+const TIMER_ART_IDLE: usize = 10;
+/// Đóng bảng quá 10 giây thì bỏ hẳn bộ phát bìa động để trả RAM.
+const ART_IDLE_MS: u32 = 10_000;
 /// Chu kỳ kiểm tra cửa sổ Trình quản lý tác vụ có bị thu nhỏ hay che kín không (chỉ chạy khi cửa sổ đang mở).
 const TASKMGR_VIS_MS: u32 = 1_000;
 /// Nhịp xem menu của app khay còn mở không, chỉ chạy trong lúc nó mở.
@@ -150,6 +154,7 @@ enum Item {
     TaskMgrFocusSearch,
     ScreensChanged,
     GlassCheck,
+    ArtReady,
 }
 
 /// Hàng đợi từ mọi luồng về luồng giao diện. Nhiều tin dồn lại chỉ gửi một thông điệp Windows.
@@ -190,6 +195,8 @@ struct Monitor {
     pill: Win<Action>,
     clusters: Vec<(Cluster, RectF)>,
     pill_rect: RectF,
+    bar_tucked: bool,
+    pill_tucked: bool,
     bar_frames: Vec<Frame<Action>>,
     pill_frames: Vec<Frame<Action>>,
     lyric_room: f32,
@@ -232,6 +239,7 @@ struct Sources {
     hooks: Hooks,
     shelf: Shelf,
     lyrics: LyricsSource,
+    artwork: ArtworkSource,
     /// `None` khi người dùng tắt báo tải file trên pill.
     downloads: Option<Downloads>,
     _idle: PollHandle,
@@ -283,6 +291,7 @@ struct Shell {
     taskmgr_frames: Vec<Frame<Action>>,
     taskmgr_ui: Rc<RefCell<TaskMgrUi>>,
     taskmgr_vis_on: bool,
+    taskmgr_page: Option<taskmgr::Page>,
     ui_health: UiHealth,
     /// Đang lấy màu: cửa sổ nhận chuột, và cửa sổ của kính lúp.
     picking: Option<(Picker, Win<Action>)>,
@@ -308,6 +317,11 @@ struct Shell {
     wave_step: usize,
     wave_on: bool,
     fs_edge_on: bool,
+    art_player: Option<ArtPlayer>,
+    art_surface_id: u64,
+    art_idle_on: bool,
+    /// File `.mp4` gần nhất phát lỗi, tránh mở lặp lại ở mỗi khung hình.
+    art_failed_path: Option<std::path::PathBuf>,
     hops: Vec<Hop>,
     opt: Options,
     check: Option<Check>,
@@ -420,12 +434,14 @@ fn start(opt: Options) -> windows::core::Result<()> {
         hooks: Hooks::start(&worker, !config.t3code.enabled, emit.clone()),
         shelf: Shelf::start(&worker, files.local().join("ke.json"), emit.clone()),
         lyrics: LyricsSource::start(emit.clone()),
+        artwork: ArtworkSource::start(files.local().join("bia-dong"), emit.clone()),
         downloads: config.pill.tai_file.then(|| Downloads::start(emit.clone())),
         _idle: idle::watch(&worker, emit.clone()),
         quiet: (!opt.check && config.don_ram.windows_nam_im && hidden.is_some())
             .then(|| QuietWindows::start(platform_procs::quiet_state_path(files.local()))),
         hidden,
     };
+    src.apps.watch_bounds(config.thanh.tu_an.smart());
     src.apps.pinned(&config.ung_dung.meta_ids());
     if !config.ung_dung.icon.is_empty() {
         let icon_dir = files.local().join("icon");
@@ -453,6 +469,13 @@ fn start(opt: Options) -> windows::core::Result<()> {
         Win::new(&ui, false, move |input| queue.push(item(input, Role::Pop(MonitorId::MAX), MonitorId::MAX)))?
     };
     let mut app = App::new(config, saved);
+    let mut decimal = [0u16; 4];
+    // SAFETY: Tên null chọn vùng người dùng, Windows chỉ ghi trong lát cắt được truyền.
+    let written = unsafe {
+        use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SDECIMAL};
+        GetLocaleInfoEx(windows::core::PCWSTR::null(), LOCALE_SDECIMAL, Some(&mut decimal))
+    };
+    app.start.decimal_point = written == 2 && decimal[0] == u16::from(b'.');
     let themes_path = files.config_path().with_file_name("chu-de.toml");
     if let Ok(text) = std::fs::read_to_string(&themes_path) {
         app.custom_themes = pilune_core::look::parse_custom_themes(&text);
@@ -461,7 +484,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
     app.home_dir = std::env::var("USERPROFILE").unwrap_or_default();
     app.taskbar_shown = src.hidden.is_none();
     app.autostart = autostart::enabled();
-    app.glass_block = pilune_ui::win::glass_block();
+    app.set_glass_block(ui.glass_block());
+    app.power_saver = pilune_platform::artwork::is_power_saver();
     if first_open && !opt.check {
         app.settings = Some(settings::Settings {
             tab: settings::Tab::Hello,
@@ -496,6 +520,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         taskmgr_frames: Vec::new(),
         taskmgr_ui: Rc::new(RefCell::new(TaskMgrUi::default())),
         taskmgr_vis_on: false,
+        taskmgr_page: None,
         ui_health,
         picking: None,
         picking_for: None,
@@ -513,6 +538,10 @@ fn start(opt: Options) -> windows::core::Result<()> {
         wave_step: 0,
         wave_on: false,
         fs_edge_on: false,
+        art_player: None,
+        art_surface_id: 0,
+        art_idle_on: false,
+        art_failed_path: None,
         hops: Vec::new(),
         opt,
         check: opt.check.then(Check::new),
@@ -532,17 +561,30 @@ fn start(opt: Options) -> windows::core::Result<()> {
     Ok(())
 }
 
+fn glass_blur_sigma(c: &Config) -> f32 {
+    pilune_core::look::GlassTune {
+        blur: c.giao_dien.kinh_mo,
+        opacity: c.giao_dien.kinh_phu,
+        tint: c.giao_dien.kinh_dam,
+    }
+    .blur_sigma()
+}
+
 /// Áp độ đậm chữ, kiểu chuyển động, độ mờ kính mờ và hệ số cỡ giao diện vào `Ui`.
 fn apply_look_ui(ui: &Ui, c: &Config) {
     ui.set_ui_scale(c.giao_dien.co.factor());
     ui.set_weight_shift(c.giao_dien.chu.delta());
     ui.set_motion(c.giao_dien.chuyen_dong == MotionFeel::Em, c.giao_dien.toc_do.factor());
-    let tune = pilune_core::look::GlassTune {
-        blur: c.giao_dien.kinh_mo,
-        opacity: c.giao_dien.kinh_phu,
-        tint: c.giao_dien.kinh_dam,
-    };
-    ui.set_glass_blur(tune.blur_sigma());
+    ui.set_glass_blur(glass_blur_sigma(c));
+}
+
+/// Đồng bộ độ mờ kính mờ với `Ui` sau mỗi đợt xử lý tin nhắn, xoá bộ nhớ đệm khung khi độ mờ thật sự đổi.
+fn sync_glass_blur_after_batch(ui: &Ui, c: &Config, clear_frames: impl FnOnce()) -> bool {
+    if !ui.set_glass_blur(glass_blur_sigma(c)) {
+        return false;
+    }
+    clear_frames();
+    true
 }
 
 /// Nhân cỡ giao diện vào tỉ lệ DPI của từng màn hình ở một chỗ duy nhất.
@@ -555,6 +597,11 @@ fn scale_screens(raw: &[Screen], c: &Config) -> Vec<Screen> {
             s
         })
         .collect()
+}
+
+/// Vùng làm việc khả dụng của màn hình, lùi về khung toàn màn nếu hệ thống không báo work area.
+fn usable_rect(screen: &Screen) -> Rect {
+    if screen.work.w > 0 && screen.work.h > 0 { screen.work } else { screen.info.rect }
 }
 
 /// Những màn hình có thanh.
@@ -596,6 +643,7 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
     let pilune_snap = config.chup.dung == SnapTool::Pilune;
     Want {
         win: config.start.phim_win,
+        disable_game_win: config.phim.tat_win_khi_choi_game,
         tab: config.start.alt_tab,
         win_a: config.phim.win_a,
         win_b: config.phim.win_b,
@@ -677,9 +725,22 @@ impl Shell {
                 break;
             }
             let alert = self.app.terminal_alert;
+            let mut glass = GlassBatch::default();
+            let only_glass = items.iter().all(|item| matches!(item, Item::GlassCheck));
+            let old_glass = (self.app.glass_block, self.app.power_saver);
+            let was_away = self.app.away;
+            let old_sample = self.app.sample;
+            let old_visibility = (self.app.bar_up, self.app.tucked, self.app.open.is_some());
+            let only_samples = items.iter().all(|item| matches!(item, Item::Msg(Msg::Event(Event::Sample(_)))));
             let only_term = items.iter().all(|item| matches!(item, Item::Term(_)));
             let mut effects = Vec::new();
             for item in items {
+                if matches!(&item, Item::GlassCheck | Item::ScreensChanged
+                    | Item::Msg(Msg::Event(Event::Battery(_) | Event::ReducedMotion(_) | Event::Config(_))))
+                    && glass.request()
+                {
+                    self.sync_glass();
+                }
                 match item {
                     Item::Shells(list) => self.app.terminal_shells = Some(list),
                     Item::Term(e) => self.term_event(e),
@@ -765,7 +826,6 @@ impl Shell {
                         }
                     }
                     Item::ScreensChanged => {
-                        self.sync_glass();
                         if let Ok(raw) = screens::screens() {
                             self.raw_screens = raw;
                             let screens = scale_screens(&self.raw_screens, &self.app.config);
@@ -774,11 +834,27 @@ impl Shell {
                             }
                         }
                     }
-                    Item::GlassCheck => self.sync_glass(),
+                    Item::GlassCheck => {}
+                    Item::ArtReady => {}
                 }
             }
             // Dựng lại trước, để thẻ trả quyền gõ rồi mới đưa cửa sổ khác lên.
-            if !only_term || alert != self.app.terminal_alert { self.render(); }
+            let blur_changed = self.sync_glass_blur();
+            let redraw = blur_changed
+                || if only_glass {
+                    old_glass != (self.app.glass_block, self.app.power_saver)
+                } else if only_samples
+                    && effects.is_empty()
+                    && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
+                {
+                    let visible = (0..self.monitors.len()).any(|i| self.bar_visible(i) && !self.app.bar_tucked(i));
+                    sample_dirty(&self.app, old_sample, visible)
+                } else {
+                    !only_term || alert != self.app.terminal_alert
+                };
+            if redraw && (!was_away || !self.app.away) {
+                self.render();
+            }
             for effect in effects {
                 self.perform(effect);
             }
@@ -801,15 +877,14 @@ impl Shell {
                 });
                 Msg::Do(self.under_cursor(), Action::TaskMgr(taskmgr::Do::ToggleHotkey { foreground }))
             }
+            Msg::Do(_, Action::Hot(key @ Hot::Switch { .. })) => Msg::Do(self.cursor_monitor(), Action::Hot(key)),
             Msg::Do(_, Action::Hot(key)) => Msg::Do(self.under_cursor(), Action::Hot(key)),
             msg => msg,
         };
         match &msg {
             Msg::Event(Event::ReducedMotion(on)) => {
                 self.ui.reduced_motion(*on);
-                self.sync_glass();
             }
-            Msg::Event(Event::Battery(_)) => self.sync_glass(),
             Msg::Do(_, Action::Hot(Hot::Terminal)) => return self.term_event(term::Event::Cmd(pilune_core::term::Cmd::Toggle)),
             Msg::Do(_, Action::Term(c)) => return self.term_event(term::Event::Cmd(*c)),
             Msg::Event(Event::Agents(list)) => {
@@ -897,10 +972,37 @@ impl Shell {
     }
 
     fn sync_glass(&mut self) {
-        self.app.glass_block = pilune_ui::win::glass_block();
+        self.app.set_glass_block(self.ui.glass_block());
+        // glass_block đã đọc trạng thái nguồn, trừ phiên từ xa và máy không có kính.
+        self.app.power_saver = match self.app.glass_block {
+            Some(pilune_core::data::GlassBlock::Remote | pilune_core::data::GlassBlock::Unsupported) => {
+                pilune_platform::artwork::is_power_saver()
+            }
+            block => block == Some(pilune_core::data::GlassBlock::Saver),
+        };
         if !self.app.glass() {
             self.ui.release_glass();
         }
+    }
+
+    fn clear_frames(&mut self) {
+        for m in &mut self.monitors {
+            m.bar_frames.clear();
+            m.pill_frames.clear();
+        }
+        self.pop_frames.clear();
+        self.switch_frames.clear();
+        self.settings_frames.clear();
+        self.taskmgr_frames.clear();
+    }
+
+    fn sync_glass_blur(&mut self) -> bool {
+        let mut clear = false;
+        let changed = sync_glass_blur_after_batch(&self.ui, &self.app.config, || clear = true);
+        if clear {
+            self.clear_frames();
+        }
+        changed
     }
 
     fn config_changed(&mut self, old: &Config, effects: &mut Vec<Effect>) {
@@ -908,22 +1010,16 @@ impl Shell {
         let hidden = self.src.hidden.is_some();
         if self.app.config.giao_dien != old.giao_dien || self.app.config.mau != old.mau {
             apply_look_ui(&self.ui, &self.app.config);
-            if self.app.config.giao_dien.kinh != old.giao_dien.kinh
-                || self.app.config.giao_dien.chat_lieu != old.giao_dien.chat_lieu
+            if (self.app.config.giao_dien.kinh != old.giao_dien.kinh
+                || self.app.config.giao_dien.chat_lieu != old.giao_dien.chat_lieu)
+                && !self.app.glass()
             {
-                self.sync_glass();
+                self.ui.release_glass();
             }
             if self.app.config.giao_dien.chu != old.giao_dien.chu
                 || self.app.config.giao_dien.kinh_mo != old.giao_dien.kinh_mo
             {
-                for m in &mut self.monitors {
-                    m.bar_frames.clear();
-                    m.pill_frames.clear();
-                }
-                self.pop_frames.clear();
-                self.switch_frames.clear();
-                self.settings_frames.clear();
-                self.taskmgr_frames.clear();
+                self.clear_frames();
             }
             if self.app.config.giao_dien.co != old.giao_dien.co {
                 self.apply_scale(effects);
@@ -941,6 +1037,7 @@ impl Shell {
             self.src.repos = Repos::start(&self.worker, c.start.du_an.clone(), self.emit.clone());
             self.src.repos.count_commits(c.github.bat);
         }
+        self.src.apps.watch_bounds(c.thanh.tu_an.smart());
         self.src.apps.pinned(&c.ung_dung.meta_ids());
         if c.ung_dung.icon != old.ung_dung.icon {
             let icon_dir = self.files.local().join("icon");
@@ -980,7 +1077,7 @@ impl Shell {
         if c.tac_vu.lich_su != old.tac_vu.lich_su {
             self.src.taskmgr.set_history_enabled(c.tac_vu.lich_su);
         }
-        let kept = |c: &Config| (c.thanh.vi_tri, c.thanh.man_phu, c.thanh.tu_an, c.pill.dang, c.pill.mep, c.pill.chua_cho);
+        let kept = |c: &Config| (c.thanh.vi_tri, c.thanh.man_phu, c.thanh.tu_an, c.thanh.chieu_cao, c.pill.dang, c.pill.mep, c.pill.chua_cho);
         if kept(c) != kept(old)
             && let Some(hidden) = &mut self.src.hidden
         {
@@ -1014,7 +1111,10 @@ impl Shell {
         // Rút một màn hoặc các màn đổi thứ tự: đóng thẻ và huỷ lần rê chuột đang chờ, không để chúng nhảy sang màn khác.
         let same = |(i, m): (usize, &Monitor)| screens.get(i).is_some_and(|s| s.device == m.screen.device);
         if !self.monitors.iter().enumerate().all(same) {
-            effects.extend(self.app.on(now(), Msg::Do(0, Action::Dismiss)));
+            let new_ids: Vec<_> = self.monitors.iter().map(|m| {
+                screens.iter().position(|s| s.device == m.screen.device)
+            }).collect();
+            screens_changed(&mut self.app, &new_ids, effects, now());
         }
         self.monitors.truncate(screens.len());
         for (i, screen) in screens.iter().enumerate() {
@@ -1032,6 +1132,8 @@ impl Shell {
                     pill,
                     clusters: Vec::new(),
                     pill_rect: RectF::default(),
+                    bar_tucked: false,
+                    pill_tucked: false,
                     bar_frames: Vec::new(),
                     pill_frames: Vec::new(),
                     lyric_room: LYRIC_W,
@@ -1049,6 +1151,7 @@ impl Shell {
             m.bar_frames.clear();
             m.pill_frames.clear();
         }
+        self.settings_frames.clear();
         let infos = screens.iter().map(|s| s.info.clone()).collect();
         effects.extend(self.app.on(now(), Msg::Event(Event::Monitors(infos))));
         self.src.apps.screens(&screens);
@@ -1167,7 +1270,23 @@ impl Shell {
     // ---- Dựng hình ----
 
     fn render(&mut self) {
+        self.render_once();
+        // DWM hoặc compositor có thể từ chối ngay trong lần dựng đầu tiên.
+        if self.app.glass() && self.ui.glass_failed() {
+            self.sync_glass();
+            self.render_once();
+        }
+    }
+
+    fn render_once(&mut self) {
         self.set_fs_edge();
+        // Trả tiêu điểm trước khi ẩn cửa sổ, lúc Windows vẫn biết bảng nào đang ở trước.
+        let typing = self.wants_typing();
+        if typing.is_none() && self.typing.is_some() {
+            self.move_typing();
+        }
+        // Giữ bộ phát cũ tới sau `render_pill` để mọi lớp Composition tách khỏi brush trước khi đóng.
+        let _retired_art = self.sync_art_player();
         for i in 0..self.monitors.len() {
             let on = self.bar_visible(i);
             if on {
@@ -1177,20 +1296,37 @@ impl Shell {
                     let m = &mut self.monitors[i];
                     m.lyric_room = frames::steady_room(m.lyric_room, room);
                 }
-                let (bar, clusters) = frames::bar(&self.cx(i), w);
+                let busy = self.app.sorting.is_some() || self.app.open.is_some();
+                let bar = if layout_bar(self.app.bar_tucked(i), busy, !self.monitors[i].clusters.is_empty()) {
+                    let (bar, clusters) = frames::bar(&self.cx(i), w);
+                    self.monitors[i].clusters = clusters;
+                    bar
+                } else {
+                    vec![frames::tucked_strip(&self.cx(i), w)]
+                };
                 let m = &mut self.monitors[i];
-                m.clusters = clusters;
                 if m.bar_frames != bar {
                     m.bar_frames.clone_from(&bar);
-                    m.bar.set(bar);
+                    let tucked = self.app.bar_tucked(i);
+                    if std::mem::replace(&mut m.bar_tucked, tucked) != tucked {
+                        m.bar.set_slide(bar, self.app.config.thanh.truot);
+                    } else {
+                        m.bar.set(bar);
+                    }
                 }
-                self.render_pill(i);
             } else {
                 let m = &mut self.monitors[i];
                 if !m.bar_frames.is_empty() {
                     m.bar_frames.clear();
                     m.bar.set(Vec::new());
                 }
+            }
+            // Start, Chat và các trang mở bằng phím dùng cửa sổ pill, kể cả khi thanh bị ẩn.
+            let pill_on = on || typing == Some(Role::Pill(i));
+            if pill_on {
+                self.render_pill(i);
+            } else {
+                let m = &mut self.monitors[i];
                 if !m.pill_frames.is_empty() {
                     m.pill_frames.clear();
                     m.pill.set(Vec::new());
@@ -1198,7 +1334,7 @@ impl Shell {
             }
             let m = &self.monitors[i];
             show(&m.bar, on);
-            show(&m.pill, on);
+            show(&m.pill, pill_on);
         }
         self.render_pop();
         self.render_switch();
@@ -1218,13 +1354,134 @@ impl Shell {
     }
 
     fn render_pill(&mut self, i: MonitorId) {
-        let pill = frames::pill(&self.cx(i), self.logical_width(i));
+        let art_surf = self.art_surface_for(i);
+        let mut cx = self.cx(i);
+        cx.art = art_surf.as_ref();
+        let pill = frames::pill(&cx, self.logical_width(i));
         let m = &mut self.monitors[i];
         m.pill_rect = pill[0].rect;
         if m.pill_frames != pill {
             m.pill_frames.clone_from(&pill);
-            m.pill.set(pill);
+            let tucked = self.app.pill_tucked(i);
+            if std::mem::replace(&mut m.pill_tucked, tucked) != tucked && !self.app.config.pill_apart() {
+                m.pill.set_slide(pill, self.app.config.thanh.truot);
+            } else {
+                m.pill.set(pill);
+            }
         }
+    }
+
+    fn art_surface_for(&self, monitor: MonitorId) -> Option<pilune_ui::Surface> {
+        if !self.app.animated_art_allowed() {
+            return None;
+        }
+        let open_home = matches!(
+            self.app.open,
+            Some(Open { monitor: m, place: Place::Panel(pilune_core::msg::Page::Home), .. }) if m == monitor
+        );
+        if !open_home {
+            return None;
+        }
+        let player = self.art_player.as_ref()?;
+        let brush = player.brush()?;
+        Some(pilune_ui::Surface::cover(self.art_surface_id, Some(brush.clone())))
+    }
+
+    fn sync_art_player(&mut self) -> Option<ArtPlayer> {
+        if !self.app.animated_art_allowed() {
+            return self.take_art_player();
+        }
+        let panel_open = match self.app.open {
+            Some(Open { monitor, place: Place::Panel(pilune_core::msg::Page::Home), .. }) => {
+                self.bar_visible(monitor) && self.app.tiles().contains(&"nhac")
+            }
+            _ => false,
+        };
+        let (Some(media), Some(path_str)) = (&self.app.media, self.app.current_artwork()) else {
+            return self.take_art_player();
+        };
+        let path = std::path::Path::new(path_str);
+        if !panel_open {
+            if let Some(p) = &mut self.art_player {
+                p.set_playing(false);
+                if !self.art_idle_on {
+                    self.art_idle_on = true;
+                    self.timer(TIMER_ART_IDLE, Some(ART_IDLE_MS));
+                }
+            }
+            return None;
+        }
+        if self.art_idle_on {
+            self.art_idle_on = false;
+            self.timer(TIMER_ART_IDLE, None);
+        }
+        if let Some(p) = &mut self.art_player
+            && p.poll_ready(self.ui.compositor())
+        {
+            self.art_surface_id = self.art_surface_id.wrapping_add(1).max(1);
+        }
+        if self.art_player.as_ref().is_some_and(ArtPlayer::failed) {
+            if let Some(p) = &self.art_player {
+                if let Some(err) = p.last_error() {
+                    self.files.log("bia-dong", &err);
+                }
+                self.art_failed_path = Some(p.path().to_path_buf());
+            }
+            return self.take_art_player();
+        }
+        if self.art_failed_path.as_deref() == Some(path) {
+            return self.take_art_player();
+        }
+        let max_scale = self
+            .monitors
+            .iter()
+            .map(|m| m.screen.info.scale)
+            .fold(1.0_f32, f32::max);
+        let surface_px = (65.0 * max_scale).ceil().max(130.0);
+        if let Some(p) = &mut self.art_player {
+            if p.path() == path {
+                p.set_playing(media.playing);
+                return None;
+            }
+            if !media.playing {
+                return self.take_art_player();
+            }
+            if p.switch(path, surface_px, true) {
+                self.art_failed_path = None;
+                return None;
+            }
+        }
+        // Không mở tiến trình phụ mới khi nhạc đang tạm dừng để tránh tốn RAM vô ích.
+        if !media.playing {
+            return self.take_art_player();
+        }
+        let retired = self.art_player.take();
+        let queue = self.queue.clone();
+        match ArtPlayer::open(path, surface_px, true, move || {
+            queue.push(Item::ArtReady);
+        }) {
+            Ok(player) => {
+                self.art_failed_path = None;
+                self.art_player = Some(player);
+            }
+            Err(e) => {
+                self.art_failed_path = Some(path.to_path_buf());
+                self.files.log("bia-dong", &e.to_string());
+            }
+        }
+        retired
+    }
+
+    fn take_art_player(&mut self) -> Option<ArtPlayer> {
+        if self.art_idle_on {
+            self.art_idle_on = false;
+            self.timer(TIMER_ART_IDLE, None);
+        }
+        self.art_player.take()
+    }
+
+    fn drop_art_player(&mut self) {
+        let _ = self.take_art_player();
     }
 
     /// Nơi thẻ hoặc menu chảy ra.
@@ -1249,6 +1506,7 @@ impl Shell {
             Place::Menu(Menu::StartApp(id)) => m.pill.rect_of(Key::at("start-app", id)),
             Place::Menu(Menu::Windows) => key(Key::of("app-start")),
             Place::Menu(Menu::Cluster(id)) => cluster(Cluster::of(id)),
+            Place::Menu(Menu::StatusIcon(_)) => cluster(Cluster::Status),
             Place::Menu(Menu::Tray(id)) => {
                 let in_card = (self.pop_on == Some(i)).then(|| self.pop.rect_of(tray_key(*id))).flatten();
                 in_card.or_else(|| key(tray_key(*id))).or_else(|| key(ARROW)).or_else(|| cluster(Cluster::Status))
@@ -1301,7 +1559,7 @@ impl Shell {
     }
 
     fn render_switch(&mut self) {
-        let on = self.app.switch.as_ref().map(|s| s.monitor).filter(|&i| i < self.monitors.len());
+        let on = self.app.visible_switch().map(|s| s.monitor).filter(|&i| i < self.monitors.len());
         let frames = match on {
             Some(i) => vec![frames::switch(&self.cx(i), self.logical_width(i))],
             None => vec![],
@@ -1337,8 +1595,6 @@ impl Shell {
             self.settings = None;
             return;
         };
-        let i = s.monitor.min(self.monitors.len().saturating_sub(1));
-        let frames = vec![frames::settings(&self.cx(i), s)];
         if self.settings.is_none() {
             let queue = self.queue.clone();
             match Win::window(&self.ui, "Cài đặt Pilune", move |x| queue.push(item(x, Role::Settings, 0))) {
@@ -1347,22 +1603,23 @@ impl Shell {
             }
         }
         let Some(win) = &self.settings else { return };
-        let cur_mon = self.monitor_of_hwnd(win.hwnd()).unwrap_or(i);
-        let info = &self.monitors[cur_mon].screen.info;
+        let i = s.monitor.min(self.monitors.len().saturating_sub(1));
         let opening = !win.is_visible();
+        let mon = if opening { i } else { self.monitor_of_hwnd(win.hwnd()).unwrap_or(i) };
+        let frames = vec![frames::settings(&self.cx(mon), s)];
+        let size = (frames[0].rect.w, frames[0].rect.h);
+        let screen = &self.monitors[mon].screen;
+        let (ox, oy, scale) = view::settings::window_placement(usable_rect(screen), screen.info.scale, size);
         if opening {
             // Giữa màn hình đang mở. Sau đó người dùng kéo đi đâu thì nằm đó.
-            let open_info = &self.monitors[i].screen.info;
-            let (w, h) = view::settings::window_size(&self.cx(i));
-            let mid = |start: i32, room: i32, size: f32| start + (room - (size * open_info.scale) as i32) / 2;
-            win.origin(mid(open_info.rect.x, open_info.rect.w, w), mid(open_info.rect.y, open_info.rect.h, h), open_info.scale);
+            win.origin(ox, oy, scale);
         }
         if self.settings_frames != frames {
             self.settings_frames.clone_from(&frames);
             if opening {
                 win.set(frames);
             } else {
-                win.rescale(info.scale, frames);
+                win.rescale(scale, frames);
             }
         }
         if opening {
@@ -1374,11 +1631,13 @@ impl Shell {
     }
 
     fn render_taskmgr(&mut self) {
+        self.src.taskmgr.watch_history(self.app.taskmgr.as_ref().is_some_and(|tm| tm.page == taskmgr::Page::History));
         if self.app.taskmgr.is_none() {
             // Đóng là bỏ hẳn cửa sổ và khung vẽ để trả toàn bộ bộ nhớ D2D/GPU về hệ điều hành.
             self.taskmgr_frames.clear();
             self.taskmgr_frames.shrink_to_fit();
             self.taskmgr = None;
+            self.taskmgr_page = None;
             if self.taskmgr_vis_on {
                 self.taskmgr_vis_on = false;
                 self.timer(TIMER_TASKMGR_VIS, None);
@@ -1413,33 +1672,27 @@ impl Shell {
         let opening = !win.is_visible();
         let bringing = std::mem::take(&mut self.app.taskmgr_up);
         let paused = self.app.taskmgr.as_ref().is_some_and(|tm| tm.paused);
-        if !self.taskmgr_vis_on {
-            self.taskmgr_vis_on = true;
-            self.timer(TIMER_TASKMGR_VIS, Some(TASKMGR_VIS_MS));
+        let page = self.app.taskmgr.as_ref().unwrap().page;
+        let changed = self.taskmgr_page.replace(page) != Some(page);
+        // SAFETY: Cửa sổ thuộc luồng này, còn sống trong suốt lần dựng.
+        let minimized = unsafe { IsIconic(hwnd).as_bool() };
+        let check = check_visibility(page, minimized);
+        let resume = check && !self.taskmgr_vis_on;
+        if self.taskmgr_vis_on != check {
+            self.taskmgr_vis_on = check;
+            self.timer(TIMER_TASKMGR_VIS, check.then_some(TASKMGR_VIS_MS));
+        }
+        if check && (changed || resume) && !opening {
+            self.taskmgr_vis_tick();
+        } else if !check && !minimized && paused {
+            self.queue.push(Item::Msg(Msg::Do(0, Action::TaskMgr(taskmgr::Do::SetPaused(false)))));
         }
 
         let scale = if opening {
-            let saved_pos = self.app.saved.taskmgr_pos.and_then(|(sx, sy)| {
-                self.monitors.iter().find(|m| {
-                    let r = m.screen.info.rect;
-                    let w_px = (win_w * m.screen.info.scale) as i32;
-                    let h_px = (win_h * m.screen.info.scale) as i32;
-                    let ix = (sx + w_px).min(r.x + r.w) - sx.max(r.x);
-                    let iy = (sy + h_px).min(r.y + r.h) - sy.max(r.y);
-                    ix >= 80 && iy >= 80
-                }).map(|m| (sx, sy, m.screen.info.scale))
-            });
-            let (ox, oy, sc) = if let Some((sx, sy, sc)) = saved_pos {
-                (sx, sy, sc)
-            } else {
-                let open_info = &self.monitors[mon_idx].screen.info;
-                let mid = |start: i32, room: i32, size: f32| start + (room - (size * open_info.scale) as i32) / 2;
-                (
-                    mid(open_info.rect.x, open_info.rect.w, win_w),
-                    mid(open_info.rect.y, open_info.rect.h, win_h),
-                    open_info.scale,
-                )
-            };
+            let areas: Vec<(Rect, f32)> =
+                self.monitors.iter().map(|m| (usable_rect(&m.screen), m.screen.info.scale)).collect();
+            let (ox, oy, sc) =
+                view::taskmgr::restore_pos(self.app.saved.taskmgr_pos, &areas, mon_idx, (win_w, win_h));
             win.origin(ox, oy, sc);
             sc
         } else {
@@ -1488,13 +1741,11 @@ impl Shell {
         }
     }
 
-    fn taskmgr_vis_tick(&mut self) {
+    fn taskmgr_vis_tick(&self) {
         let Some(win) = &self.taskmgr else {
-            self.taskmgr_vis_on = false;
-            self.timer(TIMER_TASKMGR_VIS, None);
             return;
         };
-        if !win.is_visible() {
+        if !self.taskmgr_vis_on || !win.is_visible() {
             return;
         }
         let paused = platform_taskmgr::is_minimized_or_occluded(win.hwnd());
@@ -1996,6 +2247,7 @@ impl Shell {
                     | Effect::ShelfRemove(_)
                     | Effect::ShelfClear
                     | Effect::FetchLyrics(_)
+                    | Effect::FetchArtwork(_)
                     | Effect::ForceKillApp(..)
                     | Effect::PickAppIcon(_)
                     | Effect::Procs(procs::Ask::Kill { .. } | procs::Ask::Eco { .. })
@@ -2166,6 +2418,24 @@ impl Shell {
             Effect::Hook(tool, on) => self.src.hooks.set(tool, on),
             Effect::GitHubLogin => self.src.github.login(),
             Effect::WatchControl(page) => self.src.control.watch(page),
+            Effect::ChargeTime(id) => {
+                let emit = self.emit.clone();
+                self.worker.run(move || {
+                    emit(Event::ChargeTime(id, pilune_platform::widgets::charge_minutes()));
+                });
+            }
+            Effect::WheelApp(name, windows, delta) => {
+                let emit = self.emit.clone();
+                self.worker.run(move || {
+                    let result = match control::sound::wheel(&windows, delta) {
+                        Ok(Some(level)) => Ok(format!("{name} {level}%")),
+                        Ok(None) => Err(delta),
+                        Err(_) => Ok("Không chỉnh được âm lượng".into()),
+                    };
+                    emit(Event::WheelResult(result));
+                });
+            }
+            Effect::WheelLight(mon, delta) => self.src.control.wheel_light(mon, delta),
             Effect::Set(set) => self.src.control.set(set),
             Effect::Sweep(a) => self.src.sweep.ask(
                 a,
@@ -2239,12 +2509,15 @@ impl Shell {
                     Ok(())
                 });
             }
+            Effect::Settings(settings::Ask::ClearArtworkCache) => {
+                self.art_failed_path = None;
+                self.drop_art_player();
+                self.src.artwork.clear_cache();
+            }
             Effect::Settings(settings::Ask::SaveThemes(toml)) => {
                 let path = self.files.config_path().with_file_name("chu-de.toml");
                 self.aside("chu-de", move || {
-                    let tmp = path.with_extension("toml.tmp");
-                    std::fs::write(&tmp, toml.as_bytes())?;
-                    std::fs::rename(&tmp, &path)
+                    pilune_platform::files::write_atomic_file(&path, toml.as_bytes())
                 });
             }
             Effect::Settings(settings::Ask::PickColor(slot)) => {
@@ -2324,6 +2597,7 @@ impl Shell {
             },
             Effect::RevealFile(path) => self.aside("ke-file", move || shelf::reveal(&path)),
             Effect::FetchLyrics(key) => self.src.lyrics.fetch(key),
+            Effect::FetchArtwork(key) => self.src.artwork.fetch(key),
             Effect::KeepAwake(on) => system::keep_awake(on),
             Effect::Sys(what) => self.aside("he-thong", move || system::run(what)),
             Effect::SetVolume(v) => status::set_volume(v),
@@ -2525,6 +2799,7 @@ impl Shell {
             TIMER_TRAY => self.tray_menu_tick(),
             TIMER_HOP => self.hop_tick(),
             TIMER_TASKMGR_VIS => self.taskmgr_vis_tick(),
+            TIMER_ART_IDLE => self.drop_art_player(),
             _ => {}
         }
     }
@@ -2625,7 +2900,7 @@ fn taskmgr_raw_input(queue: &Arc<Queue>, ui: &Rc<RefCell<TaskMgrUi>>, msg: u32, 
         WM_SIZE => {
             if wp == SIZE_MINIMIZED as usize {
                 push(taskmgr::Do::SetPaused(true));
-            } else if wp == SIZE_RESTORED as usize {
+            } else {
                 push(taskmgr::Do::SetPaused(false));
             }
             false
@@ -2791,6 +3066,185 @@ fn taskmgr_raw_input(queue: &Arc<Queue>, ui: &Rc<RefCell<TaskMgrUi>>, msg: u32, 
         }
         _ => false,
     }
+}
+
+fn screens_changed(app: &mut App, new_ids: &[Option<usize>], effects: &mut Vec<Effect>, at: Ms) {
+    use pilune_core::msg::Set;
+    effects.extend(app.on(at, Msg::Do(0, Action::Hot(Hot::Cancel))));
+    effects.extend(app.on(at, Msg::Do(0, Action::Dismiss)));
+    // Cả lệnh đã xếp hàng trong lượt này vẫn dùng chỉ số của danh sách cũ.
+    let remap = |id: &mut MonitorId| {
+        let Some(&Some(new)) = new_ids.get(*id) else { return false };
+        *id = new;
+        true
+    };
+    app.control.rate_checks.retain_mut(|r| remap(&mut r.monitor));
+    effects.retain_mut(|fx| match fx {
+        Effect::Set(Set::Rate(id, _) | Set::KeepRate(id)) => remap(id),
+        _ => true,
+    });
+    if let Some(displays) = &mut app.control.displays {
+        displays.list.retain_mut(|d| remap(&mut d.monitor));
+        displays.list.sort_by_key(|d| d.monitor);
+    }
+}
+
+fn sample_dirty(app: &App, old: pilune_core::data::Sample, visible: bool) -> bool {
+    use pilune_core::msg::Tab;
+    // Thẻ có đồ thị, còn bảng và Cài đặt có thể hiện cả số ngoài thanh.
+    if app.open.is_some() || app.settings.is_some() || app.sorting.is_some() {
+        return true;
+    }
+    if !visible || app.side_of("may_tinh").is_none() {
+        return false;
+    }
+    let new = app.sample;
+    old.gpu.is_some() != new.gpu.is_some()
+        || app.bar_parts("may_tinh").into_iter().any(|(part, shown)| {
+            shown && match part {
+                settings::Part::Machine(Tab::Gpu) => old.gpu != new.gpu,
+                settings::Part::Machine(Tab::Ram) => old.ram.percent().min(100) != new.ram.percent().min(100),
+                _ => old.cpu != new.cpu,
+            }
+        })
+}
+
+#[test]
+fn perf_sample() {
+    let mut app = App::new(Config::default(), Default::default());
+    app.config.may_tinh.hien = vec!["cpu".into()];
+    let mut frames = 0;
+    for i in 1..=30 {
+        let old = app.sample;
+        let mut next = old;
+        next.ram.cached = i;
+        app.on(i, Msg::Event(Event::Sample(next)));
+        frames += usize::from(sample_dirty(&app, old, true));
+    }
+    assert_eq!(frames, 0);
+    assert_eq!(app.sample.ram.cached, 30);
+    let old = app.sample;
+    app.sample.cpu = 12;
+    assert!(sample_dirty(&app, old, true));
+    assert!(!sample_dirty(&app, old, false));
+    app.config.may_tinh.hien = vec!["ram".into()];
+    assert!(!sample_dirty(&app, old, true));
+    app.sample.ram.total = 100;
+    app.sample.ram.used = 91;
+    assert!(sample_dirty(&app, old, true));
+    app.config.may_tinh.hien = vec!["gpu".into()];
+    let old = app.sample;
+    app.sample.gpu = Some(0);
+    assert!(sample_dirty(&app, old, true));
+}
+
+fn layout_bar(tucked: bool, busy: bool, cached: bool) -> bool {
+    !tucked || busy || !cached
+}
+
+#[test]
+fn perf_hidden() {
+    assert_eq!((0..30).filter(|_| layout_bar(true, false, true)).count(), 0);
+    assert!(layout_bar(true, true, true));
+    assert!(layout_bar(false, false, true));
+    assert!(layout_bar(true, false, false));
+}
+
+fn check_visibility(page: taskmgr::Page, minimized: bool) -> bool {
+    !minimized && !matches!(page, taskmgr::Page::History | taskmgr::Page::Startup)
+}
+
+#[test]
+fn perf_visibility() {
+    use taskmgr::Page::*;
+    for (page, mini) in [(History, false), (Startup, false), (Processes, true)] {
+        assert_eq!((0..60).filter(|_| check_visibility(page, mini)).count(), 0);
+    }
+    assert!(check_visibility(Processes, false));
+}
+
+#[derive(Default)]
+struct GlassBatch(bool);
+
+impl GlassBatch {
+    fn request(&mut self) -> bool {
+        !std::mem::replace(&mut self.0, true)
+    }
+}
+
+#[test]
+fn rate_follows_device() {
+    use pilune_core::msg::Set;
+    let mut app = App::new(Config::default(), Default::default());
+    app.control.rate_checks.push(pilune_core::control::RateCheck { monitor: 0, until: 15000, old: 60 });
+    let mut effects = vec![Effect::Set(Set::KeepRate(1)), Effect::Set(Set::Rate(0, 120))];
+    screens_changed(&mut app, &[Some(1), Some(0)], &mut effects, 100);
+    assert_eq!(app.control.rate_checks[0].monitor, 1);
+    assert_eq!(effects[0], Effect::Set(Set::KeepRate(0)));
+    assert_eq!(effects[1], Effect::Set(Set::Rate(1, 120)));
+    let fx = app.on(15000, Msg::Event(Event::Wake));
+    assert!(fx.contains(&Effect::Set(Set::Rate(1, 60))));
+    assert!(!fx.contains(&Effect::Set(Set::Rate(0, 60))));
+}
+
+#[test]
+fn unplug_cancels_switch() {
+    let mut app = App::new(Config::default(), Default::default());
+    app.switch = Some(pilune_core::switch::Switch {
+        monitor: 1, show_at: 0, windows: vec![1, 2], picked: 1, filter: String::new(),
+    });
+    screens_changed(&mut app, &[Some(0), None], &mut Vec::new(), 100);
+    assert!(app.switch.is_none());
+    let fx = app.on(101, Msg::Do(0, Action::Hot(Hot::Commit)));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Activate(_))));
+}
+
+#[test]
+fn set_glass_blur_updates_ui_and_clears_frame_cache() {
+    use pilune_core::look::Material;
+    let ui = Ui::new().expect("Ui::new");
+    let mut cfg = Config::default();
+    cfg.giao_dien.chat_lieu = Material::KinhMo;
+    cfg.giao_dien.kinh = true;
+    cfg.giao_dien.kinh_mo = 60;
+    apply_look_ui(&ui, &cfg);
+
+    let mut app = App::new(cfg, Default::default());
+    let mut cached_frames = 3usize;
+
+    // Bấm đổi thanh Độ mờ: core sửa thẳng `app.config.giao_dien.kinh_mo` trước khi ghi file.
+    let _ = app.on(
+        100,
+        Msg::Do(0, Action::Settings(settings::Do::SetGlass { blur: Some(10), opacity: None, tint: None })),
+    );
+    assert_eq!(app.config.giao_dien.kinh_mo, 10);
+
+    // Sau đợt xử lý tin, Ui phải nhận sigma mới và xoá bộ nhớ đệm khung.
+    let changed = sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0);
+    assert!(changed, "đổi Độ mờ phải cập nhật Ui");
+    assert_eq!(cached_frames, 0, "đổi Độ mờ phải xoá bộ nhớ đệm khung để vẽ lại lớp kính");
+    assert!(
+        !ui.set_glass_blur(glass_blur_sigma(&app.config)),
+        "Ui phải đang giữ đúng sigma của mức 10"
+    );
+
+    // Khi Event::Config đọc lại từ đĩa với cùng mức 10 thì không xoá khung thừa.
+    cached_frames = 3;
+    let echoed = app.config.clone();
+    let _ = app.on(120, Msg::Event(Event::Config(Box::new(echoed))));
+    assert!(!sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0));
+    assert_eq!(cached_frames, 3);
+
+    // Đặt lại mặc định (60) cũng phải cập nhật lại ngay.
+    let _ = app.on(140, Msg::Do(0, Action::Settings(settings::Do::ResetGlass)));
+    assert!(sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0));
+    assert_eq!(cached_frames, 0);
+}
+
+#[test]
+fn perf_glass() {
+    let mut batch = GlassBatch::default();
+    assert_eq!((0..20).filter(|_| batch.request()).count(), 1);
 }
 
 #[cfg(test)]

@@ -228,7 +228,7 @@ fn draw_node<A>(
     let needs_rounded_clip = rad > 0.0
         && (has_kids
             || matches!(n.fill, Some(Fill::Pic(_)))
-            || matches!(n.kind, Kind::Pic(_) | Kind::Shape(Shape::Line { .. }))
+            || matches!(n.kind, Kind::Pic(_) | Kind::Surface(_) | Kind::Shape(Shape::Line { .. }))
             || n.scroll);
     let needs_opacity = n.opacity < 0.999;
 
@@ -385,6 +385,7 @@ fn draw_kind<A>(
             draw_icon(ink, rt, name, ix, iy, *size, scale, color);
         }
         Kind::Pic(pic) => draw_pic_cover(rt, pic, ir, scale),
+        Kind::Surface(surf) => crate::surface::paint_preview(ink, rt, surf, ir, scale),
         Kind::Shape(shape) => draw_shape(ink, rt, shape, ir, n.radius),
         Kind::Space | Kind::Window(_) => {}
     }
@@ -976,19 +977,20 @@ fn draw_shape(ink: &Ink, rt: &ID2D1RenderTarget, shape: &Shape, r: RectF, radius
                 unsafe { rt.DrawRoundedRectangle(&d2d_rrect(inner, rad), &cb, *width, None) };
                 return;
             }
-            let left_x = inner.x + rad;
-            let right_x = inner.x + inner.w - rad;
+            let lx = inner.x + rad;
+            let rx = inner.x + inner.w - rad;
+            let ty = inner.y + rad;
+            let by = inner.y + inner.h - rad;
             let top_y = inner.y;
             let bot_y = inner.y + inner.h;
-            let mid_x = (left_x + right_x) * 0.5;
-            let mid_y = inner.y + inner.h * 0.5;
+            let left_x = inner.x;
+            let right_x = inner.x + inner.w;
+            let mid_x = inner.x + inner.w * 0.5;
 
-            let l1 = (right_x - mid_x).max(0.0);
-            let l2 = PI * rad;
-            let l3 = (right_x - left_x).max(0.0);
-            let l4 = PI * rad;
-            let l5 = (mid_x - left_x).max(0.0);
-            let perim = l1 + l2 + l3 + l4 + l5;
+            let sw = (rx - lx).max(0.0);
+            let sh = (by - ty).max(0.0);
+            let q = FRAC_PI_2 * rad;
+            let perim = 2.0 * sw + 2.0 * sh + 4.0 * q;
             if perim <= 0.0 {
                 return;
             }
@@ -1002,72 +1004,37 @@ fn draw_shape(ink: &Ink, rt: &ID2D1RenderTarget, shape: &Shape, r: RectF, radius
                 let Ok(sink) = geom.Open() else { return };
                 sink.BeginFigure(Vector2 { x: mid_x, y: top_y }, D2D1_FIGURE_BEGIN_HOLLOW);
 
-                // Đoạn 1: nửa phải cạnh trên.
-                if rem > 0.0 && l1 > 0.0 {
-                    let t = rem.min(l1);
-                    sink.AddLine(Vector2 {
-                        x: mid_x + t,
-                        y: top_y,
-                    });
-                    rem -= t;
-                }
-                // Đoạn 2: nửa vòng tròn bên phải (-PI/2 -> +PI/2).
-                if rem > 0.0 && l2 > 0.0 {
-                    let t = rem.min(l2);
-                    let ang = -FRAC_PI_2 + t / rad;
-                    let end = Vector2 {
-                        x: right_x + rad * ang.cos(),
-                        y: mid_y + rad * ang.sin(),
-                    };
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: end,
-                        size: D2D_SIZE_F {
-                            width: rad,
-                            height: rad,
-                        },
-                        rotationAngle: 0.0,
-                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                        arcSize: D2D1_ARC_SIZE_SMALL,
-                    });
-                    rem -= t;
-                }
-                // Đoạn 3: cạnh dưới (phải -> trái).
-                if rem > 0.0 && l3 > 0.0 {
-                    let t = rem.min(l3);
-                    sink.AddLine(Vector2 {
-                        x: right_x - t,
-                        y: bot_y,
-                    });
-                    rem -= t;
-                }
-                // Đoạn 4: nửa vòng tròn bên trái (+PI/2 -> +3*PI/2).
-                if rem > 0.0 && l4 > 0.0 {
-                    let t = rem.min(l4);
-                    let ang = FRAC_PI_2 + t / rad;
-                    let end = Vector2 {
-                        x: left_x + rad * ang.cos(),
-                        y: mid_y + rad * ang.sin(),
-                    };
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: end,
-                        size: D2D_SIZE_F {
-                            width: rad,
-                            height: rad,
-                        },
-                        rotationAngle: 0.0,
-                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                        arcSize: D2D1_ARC_SIZE_SMALL,
-                    });
-                    rem -= t;
-                }
-                // Đoạn 5: nửa trái cạnh trên.
-                if rem > 0.0 && l5 > 0.0 {
-                    let t = rem.min(l5);
-                    sink.AddLine(Vector2 {
-                        x: left_x + t,
-                        y: top_y,
-                    });
-                }
+                let add_line = |rem: &mut f32, x0: f32, y0: f32, dx: f32, dy: f32, len: f32| {
+                    if *rem > 0.0 && len > 0.0 {
+                        let t = (*rem).min(len);
+                        sink.AddLine(Vector2 { x: x0 + dx * t, y: y0 + dy * t });
+                        *rem -= t;
+                    }
+                };
+                let add_arc = |rem: &mut f32, cx: f32, cy: f32, start: f32| {
+                    if *rem > 0.0 && q > 0.0 {
+                        let t = (*rem).min(q);
+                        let ang = start + t / rad;
+                        sink.AddArc(&D2D1_ARC_SEGMENT {
+                            point: Vector2 { x: cx + rad * ang.cos(), y: cy + rad * ang.sin() },
+                            size: D2D_SIZE_F { width: rad, height: rad },
+                            rotationAngle: 0.0,
+                            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                            arcSize: D2D1_ARC_SIZE_SMALL,
+                        });
+                        *rem -= t;
+                    }
+                };
+
+                add_line(&mut rem, mid_x, top_y, 1.0, 0.0, (rx - mid_x).max(0.0));
+                add_arc(&mut rem, rx, ty, -FRAC_PI_2);
+                add_line(&mut rem, right_x, ty, 0.0, 1.0, sh);
+                add_arc(&mut rem, rx, by, 0.0);
+                add_line(&mut rem, rx, bot_y, -1.0, 0.0, sw);
+                add_arc(&mut rem, lx, by, FRAC_PI_2);
+                add_line(&mut rem, left_x, by, 0.0, -1.0, sh);
+                add_arc(&mut rem, lx, ty, PI);
+                add_line(&mut rem, lx, top_y, 1.0, 0.0, (mid_x - lx).max(0.0));
 
                 sink.EndFigure(D2D1_FIGURE_END_OPEN);
                 if sink.Close().is_ok() {
@@ -1457,6 +1424,25 @@ mod tests {
                 "phần tử thứ {idx} không vẽ được nội dung (lit={lit})"
             );
         }
+
+        // Shape::Edge với radius nhỏ hơn h/2 (như Notch cao 50 px, bo góc 13 px) không tràn ra ngoài khung.
+        let edge_scene: Node<()> = row([shape(
+            Shape::Edge { width: 2.4, value: 0.8, color: WARN },
+            Len::Px(200.0),
+            Len::Px(50.0),
+        )
+        .radius(13.0)])
+        .pad(8.0, 8.0, 8.0, 8.0)
+        .bg(BLACK);
+        let el = layout(&ink, &edge_scene, 240.0, 80.0);
+        let eb = paint(&ink, &edge_scene, &el, 1.0);
+        let is_lit = |x: u32, y: u32| {
+            let i = ((y * eb.w + x) * 4) as usize;
+            eb.px[i] > 20 || eb.px[i + 1] > 20 || eb.px[i + 2] > 20
+        };
+        assert!(!is_lit(4, 33) && !is_lit(212, 33), "Shape::Edge không được tràn ra ngoài khung");
+        assert!((7..12).any(|x| is_lit(x, 33)), "Shape::Edge phải vẽ cạnh dọc bên trái");
+        assert!((204..209).any(|x| is_lit(x, 33)), "Shape::Edge phải vẽ cạnh dọc bên phải");
     }
 
     #[test]

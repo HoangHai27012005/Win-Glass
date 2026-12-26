@@ -85,6 +85,108 @@ pub fn project_ok(p: &Path, name: &str, days: u32, current: Option<&str>, c: &Ca
     run(&["check-ignore", "--", name]).is_some()
         && run(&["ls-files", "--", name]).is_some_and(|x| x.is_empty())
 }
+fn is_plain_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.file_attributes() & 1024 == 0)
+}
+pub(super) fn process_running_conservative(procs: Option<&[(u32, String)]>, exe: &str) -> bool {
+    // Lỗi liệt kê tiến trình thì coi như app đang chạy để tránh xoá kho đang mở.
+    procs.is_none_or(|list| list.iter().any(|(_, n)| n.eq_ignore_ascii_case(exe)))
+}
+/// Chỉ các thư mục cache thuần của nhân Chromium; tuyệt đối không gồm Service Worker/CacheStorage.
+pub(super) fn chromium_cache_dirs(p: &Path) -> Vec<PathBuf> {
+    [
+        "Cache",
+        "Code Cache",
+        "GPUCache",
+        "DawnCache",
+        "GrShaderCache",
+        "ShaderCache",
+    ]
+    .map(|x| p.join(x))
+    .into()
+}
+fn numbered(name: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|p| name.strip_prefix(p).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+}
+/// Chỉ trả về các thư mục con thuộc đúng công cụ bên trong `real`, bỏ qua thư mục lạ dùng chung gốc.
+pub(super) fn tool_dirs(name: &str, real: &Path) -> Vec<PathBuf> {
+    let exact = |names: &[&str]| -> Vec<PathBuf> {
+        names
+            .iter()
+            .map(|n| real.join(n))
+            .filter(|p| is_plain_dir(p))
+            .collect()
+    };
+    let mut out = match name {
+        "pnpm" => exact(&["v3/files", "v10/files", "v11/files"]),
+        "Yarn" => exact(&["v6", "v4"]).into_iter().flat_map(|d| {
+            children(&d).filter(|p| p.file_name().unwrap_or_default().to_string_lossy().starts_with("npm-")
+                && is_plain_dir(&p.join("node_modules"))).collect::<Vec<_>>()
+        }).collect(),
+        // Bun dùng tên gói tuỳ ý, không có thư mục con cố định để dọn an toàn.
+        "pip" => exact(&["http-v2"]),
+        "uv" if real.join("CACHEDIR.TAG").is_file() => children(real).filter(|d| {
+            numbered(&d.file_name().unwrap_or_default().to_string_lossy(),
+                &["archive-v", "wheels-v", "simple-v", "sdists-v", "built-wheels-v", "builds-v"])
+        }).collect(),
+        "Go build" => {
+            if !real.join("trim.txt").is_file() {
+                vec![]
+            } else {
+                children(real)
+                    .filter(|d| {
+                        let n = d.file_name().unwrap_or_default().to_string_lossy();
+                        n.len() == 2 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    })
+                    .collect()
+            }
+        }
+        "NuGet" => children(real).flat_map(|d| {
+            children(&d).filter(|v| v.join(".nupkg.metadata").is_file()).collect::<Vec<_>>()
+        }).collect(),
+        "Gradle" if is_plain_dir(&real.join("modules-2/files-2.1")) => children(real)
+            .filter(|d| {
+                let n = d.file_name().unwrap_or_default().to_string_lossy();
+                n == "modules-2" || numbered(&n, &["jars-", "transforms-", "build-cache-"])
+            }).collect(),
+        "Playwright" => {
+            let valid = |d: &Path, prefixes: &[&str]| numbered(&d.file_name().unwrap_or_default().to_string_lossy(), prefixes)
+                && d.join("INSTALLATION_COMPLETE").is_file();
+            let kids: Vec<PathBuf> = children(real).collect();
+            let has_browser = kids
+                .iter()
+                .any(|d| valid(d, &["chromium-", "firefox-", "webkit-"]));
+            if !has_browser {
+                vec![]
+            } else {
+                kids.into_iter()
+                    .filter(|d| {
+                        valid(
+                            d,
+                            &[
+                                "chromium-",
+                                "chromium_headless_shell-",
+                                "firefox-",
+                                "webkit-",
+                                "ffmpeg-",
+                            ],
+                        )
+                    })
+                    .collect()
+            }
+        }
+        "Puppeteer" => exact(&["chrome", "chrome-headless-shell", "firefox", "chromedriver"])
+            .into_iter()
+            .flat_map(|d| children(&d).filter(|c| {
+                let n = c.file_name().unwrap_or_default().to_string_lossy();
+                ["win32-", "win64-"].iter().any(|p| n.strip_prefix(p).is_some_and(|v|
+                    v.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))))
+            }).collect::<Vec<_>>()).collect(),
+        _ => vec![],
+    };
+    out.sort();
+    out
+}
 pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel) -> Vec<Job> {
     let (Some(l), Some(a), Some(h)) = (
         env_dir("LOCALAPPDATA"),
@@ -93,9 +195,15 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
     ) else {
         return vec![];
     };
-    let procs = crate::clean::processes().unwrap_or_default();
-    let running = |exe: &str| procs.iter().any(|(_, n)| n.eq_ignore_ascii_case(exe));
+    let procs = crate::clean::processes().ok();
+    let running = |exe: &str| process_running_conservative(procs.as_deref(), exe);
+    let running_confirmed = |exe: &str| {
+        procs
+            .as_deref()
+            .is_some_and(|list| list.iter().any(|(_, n)| n.eq_ignore_ascii_case(exe)))
+    };
     let mut jobs = vec![];
+    let Some(protected) = protected() else { return vec![] };
     let mut seen = std::collections::HashSet::new();
     let mut add =
         |name: &str, group, default, note: &str, paths: Vec<PathBuf>, kind: Kind, exe: &str| {
@@ -104,7 +212,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             }
             let mut roots = vec![];
             for p in paths {
-                if let Some(root) = Root::new(&p, name == "File tạm của bạn", &cfg.bo_qua) {
+                if let Some(root) = Root::checked(&p, name == "File tạm của bạn", &cfg.bo_qua, &protected) {
                     if root.path.join(".git").exists()
                         || root.path.join("Cargo.toml").is_file()
                         || root.path.join("package.json").is_file()
@@ -117,20 +225,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
                             .to_string_lossy()
                             .to_lowercase()
                     };
-                    if leaf(&root.path) != leaf(&p)
-                        && !matches!(
-                            name,
-                            "pip"
-                                | "Go build"
-                                | "uv"
-                                | "pnpm"
-                                | "Yarn"
-                                | "Playwright"
-                                | "Puppeteer"
-                                | "NuGet"
-                                | "Bun"
-                        )
-                    {
+                    if leaf(&root.path) != leaf(&p) {
                         continue;
                     }
                     if seen.insert(root.path.clone()) {
@@ -214,7 +309,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
         false,
         "Mất hẳn · Tất cả ổ đĩa",
         vec![],
-        Kind::Bin,
+        Kind::Bin(None),
         "",
     );
     let npm = env_dir("npm_config_cache")
@@ -260,67 +355,46 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             "",
         )
     }
-    for (name, p, markers) in [
+    for (name, p) in [
         (
             "pnpm",
             env_dir("npm_config_store_dir")
                 .or_else(|| setting(&h.join(".npmrc"), "store-dir"))
                 .unwrap_or(pn.join("store")),
-            "v3/files v10/files v11/files",
         ),
         (
             "Yarn",
             env_dir("YARN_CACHE_FOLDER").unwrap_or(l.join("Yarn/Cache")),
-            "v6 v4 .yarn-metadata.json",
         ),
-        (
-            "Bun",
-            env_dir("BUN_INSTALL_CACHE_DIR").unwrap_or(
-                env_dir("BUN_INSTALL")
-                    .unwrap_or(h.join(".bun"))
-                    .join("install/cache"),
-            ),
-            "@types* .bun-tag-* ",
-        ),
-        ("pip", pip, "http-v2 wheels selfcheck"),
+        ("pip", pip),
         (
             "uv",
             env_dir("UV_CACHE_DIR").unwrap_or(l.join("uv/cache")),
-            "archive-v* wheels-v*",
         ),
         (
             "Go build",
             env_dir("GOCACHE").unwrap_or(l.join("go-build")),
-            "trim.txt",
         ),
         (
             "NuGet",
             env_dir("NUGET_PACKAGES").unwrap_or(h.join(".nuget/packages")),
-            "microsoft.* system.*",
         ),
         (
             "Gradle",
             env_dir("GRADLE_USER_HOME")
                 .unwrap_or(h.join(".gradle"))
                 .join("caches"),
-            "modules-2 jars-*",
         ),
         (
             "Playwright",
             env_dir("PLAYWRIGHT_BROWSERS_PATH").unwrap_or(l.join("ms-playwright")),
-            "chromium-* firefox-* webkit-*",
         ),
         (
             "Puppeteer",
             env_dir("PUPPETEER_CACHE_DIR").unwrap_or(h.join(".cache/puppeteer")),
-            "chrome chrome-headless-shell firefox",
         ),
     ] {
-        if !p.is_absolute()
-            || p.parent().is_none()
-            || p == h
-            || p.to_string_lossy().starts_with(r"\\")
-        {
+        if !no_reparse_in_path(&p) || p == h {
             continue;
         }
         let Some(real) = fs::canonicalize(&p).ok() else {
@@ -351,39 +425,17 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
         {
             continue;
         }
-        if markers.split_whitespace().any(|m| {
-            if let Some(prefix) = m.strip_suffix('*') {
-                children(&real).any(|x| {
-                    x.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .starts_with(prefix)
-                })
-            } else {
-                real.join(m).exists()
-            }
-        }) {
-            add(name, 2, false, tool, vec![real], Kind::Files, "")
+        let dirs = tool_dirs(name, &real);
+        if !dirs.is_empty() {
+            add(name, 2, false, tool, dirs, Kind::Files, "")
         }
     }
     let cache = "An toàn · App tạo lại";
-    // Chỉ các thư mục cache của nhân Chromium. Cookie, phiên đăng nhập và Local Storage nằm cạnh đó, không đụng.
-    // App đang chạy thì chừa CacheStorage: chỉ mục của nó còn trong bộ nhớ, xoá một nửa là trang web hỏng.
-    let chromium = |p: PathBuf, exe: &str| {
-        let mut v: Vec<_> = [
-            "Cache",
-            "Code Cache",
-            "GPUCache",
-            "DawnCache",
-            "GrShaderCache",
-            "ShaderCache",
-        ]
-        .map(|x| p.join(x))
-        .into();
-        if !running(exe) {
-            v.push(p.join("Service Worker/CacheStorage"))
-        }
-        v
+    let mut offline_targets: Vec<(PathBuf, &'static str)> = vec![];
+    // Chỉ các thư mục cache thuần của nhân Chromium. Cookie, phiên đăng nhập, Local Storage và CacheStorage không nằm ở mục chọn sẵn.
+    let mut collect_chromium = |p: PathBuf, exe: &'static str| {
+        offline_targets.push((p.join("Service Worker/CacheStorage"), exe));
+        chromium_cache_dirs(&p)
     };
     for (name, dir, exe) in [
         ("VS Code", "Code", "Code.exe"),
@@ -437,7 +489,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             "",
         )
     }
-    if running("dockerd.exe") || running("com.docker.backend.exe") {
+    if running_confirmed("dockerd.exe") || running_confirmed("com.docker.backend.exe") {
         add(
             "Docker",
             2,
@@ -494,7 +546,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             cache,
             profiles
                 .into_iter()
-                .flat_map(|p| chromium(p, exe))
+                .flat_map(|p| collect_chromium(p, exe))
                 .collect(),
             Kind::Files,
             exe,
@@ -524,7 +576,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
         // `Storage` là chỗ nhạc đã tải về nghe ngoại tuyến, không phải cache.
         [l.join("Spotify/Data")]
             .into_iter()
-            .chain(chromium(l.join("Spotify/Browser"), "Spotify.exe"))
+            .chain(collect_chromium(l.join("Spotify/Browser"), "Spotify.exe"))
             .collect(),
         Kind::Files,
         "Spotify.exe",
@@ -541,7 +593,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
                     .to_string_lossy()
                     .starts_with("webcache")
             })
-            .flat_map(|p| chromium(p, "EpicGamesLauncher.exe"))
+            .flat_map(|p| collect_chromium(p, "EpicGamesLauncher.exe"))
             .collect(),
         Kind::Files,
         "EpicGamesLauncher.exe",
@@ -553,7 +605,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
         cache,
         [l.join("Steam/htmlcache"), l.join("Steam/htmlcache/Default")]
             .into_iter()
-            .flat_map(|p| chromium(p, "steam.exe"))
+            .flat_map(|p| collect_chromium(p, "steam.exe"))
             .collect(),
         Kind::Files,
         "steam.exe",
@@ -590,6 +642,35 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             Kind::Project(p.clone(), cfg.ngay_du_an),
             "",
         )
+    }
+    if !stopped(c) {
+        let mut offline_roots = vec![];
+        for (p, exe) in offline_targets {
+            if running(exe) {
+                continue;
+            }
+            if let Some(root) = Root::checked(&p, false, &cfg.bo_qua, &protected)
+                && seen.insert(root.path.clone())
+            {
+                offline_roots.push(root.with_exe(exe));
+            }
+        }
+        if !offline_roots.is_empty() {
+            jobs.push(Job {
+                row: Row {
+                    id: "Dữ liệu ngoại tuyến của trang web".into(),
+                    name: "Dữ liệu ngoại tuyến của trang web".into(),
+                    group: 3,
+                    default: false,
+                    note: "Có thể mất dữ liệu ngoại tuyến của trang web · Đóng trình duyệt trước khi dọn"
+                        .into(),
+                    pending: true,
+                    ..Row::default()
+                },
+                roots: offline_roots,
+                kind: Kind::Files,
+            });
+        }
     }
     jobs
 }

@@ -142,7 +142,15 @@ pub fn find(title: &str, body: &str) -> Option<String> {
             && code.len() == 4
             && code.parse::<u32>().ok().is_some_and(|y| (1900..=2099).contains(&y));
         // Mã toàn số (`is_alnum = false`) đứng trước mã có chữ khi cùng khoảng cách.
-        let rank = (likely_year, dist, is_alnum, start);
+        let prefix: String = lower[start.saturating_sub(40)..start].iter().collect();
+        let label = prefix.trim_end_matches([' ', ':', '\n', '\t']);
+        let label = label.strip_suffix(" is").or_else(|| label.strip_suffix(" là")).unwrap_or(label).trim_end();
+        let direct = ["otp", "mã đăng nhập", "verification code", "mã xác minh", "mã xác thực"]
+            .iter().any(|key| label.strip_suffix(key).is_some_and(|rest| !rest.ends_with(char::is_alphanumeric)));
+        if likely_year && !direct {
+            continue;
+        }
+        let rank = (!direct, dist, is_alnum, start);
         if best.as_ref().is_none_or(|(b, _)| rank < *b) {
             best = Some((rank, code));
         }
@@ -181,6 +189,17 @@ fn find_numeric_candidates(chars: &[char]) -> Vec<(usize, usize, String, bool)> 
         }
 
         let start = i;
+        // Bỏ nguyên cụm điện thoại trước khi xét từng nhóm như mã ngắn.
+        let mut stop = i;
+        let mut digits = 0;
+        while stop < n && (chars[stop].is_ascii_digit() || matches!(chars[stop], ' ' | '(' | ')' | '-' | '+')) {
+            digits += usize::from(chars[stop].is_ascii_digit());
+            stop += 1;
+        }
+        if digits > 8 {
+            i = stop;
+            continue;
+        }
         let mut g0_end = i;
         while g0_end < n && chars[g0_end].is_ascii_digit() {
             g0_end += 1;
@@ -386,6 +405,17 @@ fn span_distance(a_start: usize, a_end: usize, b_start: usize, b_end: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::find;
+
+    #[test]
+    fn years_and_phone_numbers() {
+        for s in ["Xác minh năm 2026", "Security report for 2026", "OTP liên hệ 0901 234 567",
+                  "OTP call 555 123 4567", "OTP +1 (555) 123-4567", "OTP: 2026-12-21"] {
+            assert_eq!(find("", s), None, "{s}");
+        }
+        for s in ["Mã OTP: 2026", "OTP: 2026, ref 123456", "Verification code is 2026", "Mã đăng nhập là 2026"] {
+            assert_eq!(find("", s).as_deref(), Some("2026"), "{s}");
+        }
+    }
 
     #[test]
     fn finds_vietnamese_verification_code() {

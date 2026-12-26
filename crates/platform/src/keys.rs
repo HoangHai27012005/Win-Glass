@@ -94,6 +94,7 @@ const REPEAT_MS: u64 = 2_100;
 pub struct Want {
     pub terminal: u16,
     pub win: bool,
+    pub disable_game_win: bool,
     pub tab: bool,
     pub win_a: bool,
     pub win_b: bool,
@@ -113,6 +114,7 @@ impl Want {
     pub fn any(self) -> bool {
         self.terminal != 0
             || self.win
+            || self.disable_game_win
             || self.tab
             || self.win_a
             || self.win_b
@@ -165,15 +167,23 @@ fn block(hot: Hot) -> Out {
     Out { hot: Some(hot), ..BLOCK }
 }
 
+enum WinTap {
+    Pass,
+    Start,
+    Ignore,
+}
+
 /// Máy trạng thái thuần, không gọi Windows.
 struct Machine {
     want: Want,
     /// Lúc bắt đầu nhấn Win, và tới giờ có còn là một lần bấm riêng hay không.
-    win: Option<(u64, bool)>,
+    win: Option<(u64, WinTap)>,
     /// Đang giữ Alt để chọn cửa sổ.
     choosing: bool,
-    /// Có app toàn màn hình lúc bắt đầu giữ Alt, xét một lần cho mỗi lần giữ.
-    alt_full: Option<bool>,
+    /// Đã nhường lượt Alt này cho Windows do phím che bị từ chối.
+    alt_pass: bool,
+    /// Alt vật lý vừa đến nhưng Windows chưa cập nhật trạng thái phím.
+    alt_at: [Option<u64>; 2],
     /// Phím nào đang giữ và lần nhấn đó đã chặn hay đã cho qua. Quyết định một lần lúc nhấn: tin lặp và tin nhả theo
     /// đúng quyết định đó, dù lúc ấy bảng đã mở hay đã đóng. Nếu không, app nhận tin nhấn mà không có tin nhả.
     eaten: Keyset,
@@ -250,7 +260,8 @@ impl Machine {
             want,
             win: None,
             choosing: false,
-            alt_full: None,
+            alt_pass: false,
+            alt_at: [None; 2],
             eaten: Keyset::default(),
             passed: Keyset::default(),
             last: [0; 256],
@@ -281,9 +292,12 @@ impl Machine {
             self.last_vk = vk;
         }
         if is_alt(vk) {
+            let side = usize::from(vk == VK_RMENU);
+            let was_down = self.alt_at[side].is_some();
+            self.alt_at[side] = down.then_some(ms);
             // Nhấn Alt mới, hoặc nhả Alt: lần giữ trước đã hết.
-            if !down || !self.choosing {
-                self.alt_full = None;
+            if !down || (!was_down && !self.choosing) {
+                self.alt_pass = false;
             }
             if down {
                 self.spoil();
@@ -293,10 +307,18 @@ impl Machine {
             return PASS;
         }
         // Tin nhả Alt đã mất: chốt như thể vừa thả, phím này thì xét như thường.
+        let mut mods = mods;
+        if vk == VK_TAB && mods.alt {
+            // Windows đã thấy Alt, mất cờ từ đây là dấu hiệu đã nhả.
+            self.alt_at = [None; 2];
+        } else if vk == VK_TAB && self.want.tab {
+            mods.alt = self.alt_at.iter().flatten().any(|&at| ms.saturating_sub(at) <= 200);
+        }
         let lost = self.choosing && !mods.alt;
         if lost {
+            self.alt_at = [None; 2];
             self.choosing = false;
-            self.alt_full = None;
+            self.alt_pass = false;
         }
         let out = if is_win(vk) {
             if down { self.win_down(repeat, ms, mods, full) } else { self.win_up(ms) }
@@ -304,7 +326,7 @@ impl Machine {
             if down {
                 self.spoil();
             }
-            if is_modifier(vk) { PASS } else { self.plain(vk, down, repeat, mods, full, audio, ui_alive, char) }
+            if is_modifier(vk) { PASS } else { self.plain(vk, down, repeat, mods, audio, ui_alive, char) }
         };
         Out { commit: lost, ..out }
     }
@@ -317,7 +339,6 @@ impl Machine {
         down: bool,
         repeat: bool,
         mods: Mods,
-        full: impl FnOnce() -> bool,
         audio: impl FnOnce() -> bool,
         ui_alive: impl FnOnce() -> bool,
         char: impl FnOnce() -> Option<char>,
@@ -351,7 +372,7 @@ impl Machine {
         let out = if self.choosing {
             self.choose(vk, mods, char)
         } else {
-            self.first(vk, mods, full, audio, ui_alive)
+            self.first(vk, mods, audio, ui_alive)
         };
         self.eaten.set(vk, out.block);
         self.passed.set(vk, !out.block);
@@ -363,7 +384,6 @@ impl Machine {
         &mut self,
         vk: VIRTUAL_KEY,
         mods: Mods,
-        full: impl FnOnce() -> bool,
         audio: impl FnOnce() -> bool,
         ui_alive: impl FnOnce() -> bool,
     ) -> Out {
@@ -371,8 +391,8 @@ impl Machine {
             && self.want.ctrl_shift_esc
             && mods == (Mods { ctrl: true, shift: true, ..Mods::default() })
         {
-            // An toàn trước hết: giao diện treo hoặc đang có app toàn màn hình thì trả cho Windows.
-            return if !full() && ui_alive() { block(Hot::TaskManager) } else { PASS };
+            // Giao diện treo thì trả cho Windows.
+            return if ui_alive() { block(Hot::TaskManager) } else { PASS };
         }
         // Phím người dùng tự đặt thắng phím có sẵn.
         for (shortcut, hot) in [(self.want.snap, Hot::Snap), (self.want.chat, Hot::Chat)] {
@@ -414,8 +434,7 @@ impl Machine {
                 VK_X if self.want.win_x => Some(Hot::Quick),
                 _ => None,
             };
-            // Đang chơi game hay xem phim toàn màn hình thì để Windows lo.
-            return hot.filter(|_| !full()).map_or(PASS, |hot| Out { mask: Mask::Key, ..block(hot) });
+            return hot.map_or(PASS, |hot| Out { mask: Mask::Key, ..block(hot) });
         }
         if mods == (Mods { win: true, shift: true, ..Mods::default() })
             && self.want.numbers
@@ -438,7 +457,7 @@ impl Machine {
             && mods.alt
             && !mods.ctrl
             && !mods.win
-            && !*self.alt_full.get_or_insert_with(full)
+            && !self.alt_pass
         {
             self.choosing = true;
             return Out {
@@ -452,14 +471,24 @@ impl Machine {
     fn win_down(&mut self, repeat: bool, ms: u64, mods: Mods, full: impl FnOnce() -> bool) -> Out {
         if self.win.is_none() || !repeat {
             let alone = !mods.alt && !mods.shift && !mods.ctrl && !self.choosing;
-            self.win = Some((ms, self.want.win && alone && !full()));
+            let tap = if !alone {
+                WinTap::Pass
+            } else if self.want.disable_game_win && full() {
+                WinTap::Ignore
+            } else if self.want.win {
+                WinTap::Start
+            } else {
+                WinTap::Pass
+            };
+            self.win = Some((ms, tap));
         }
         PASS
     }
 
     fn win_up(&mut self, ms: u64) -> Out {
         match self.win.take() {
-            Some((since, true)) if ms.saturating_sub(since) <= TAP_MS => {
+            Some((_, WinTap::Ignore)) => Out { mask: Mask::KeyThenWinUp, ..BLOCK },
+            Some((since, WinTap::Start)) if ms.saturating_sub(since) <= TAP_MS => {
                 Out { mask: Mask::KeyThenWinUp, ..block(Hot::Win) }
             }
             _ => PASS,
@@ -469,7 +498,7 @@ impl Machine {
     /// Có phím hay nút chuột khác bấm kèm, nên Win không còn là một lần bấm riêng.
     fn spoil(&mut self) {
         if let Some(win) = &mut self.win {
-            win.1 = false;
+            win.1 = WinTap::Pass;
         }
     }
 
@@ -497,6 +526,10 @@ impl Machine {
         if self.eaten.set(vk, false) {
             self.passed.set(vk, true);
         }
+        if vk == VK_TAB && self.choosing {
+            // Đã nhường lượt Alt này cho Windows, kể cả khi Tab được nhấn lại.
+            self.alt_pass = true;
+        }
         self.choosing = false;
     }
 
@@ -508,7 +541,10 @@ impl Machine {
 
     /// Chuột bấm lúc này sẽ làm Win không còn là một lần bấm riêng.
     fn cares_about_clicks(&self, ms: u64) -> bool {
-        self.win.is_some_and(|(since, alone)| alone && ms.saturating_sub(since) <= TAP_MS)
+        match &self.win {
+            Some((since, WinTap::Start)) => ms.saturating_sub(*since) <= TAP_MS,
+            _ => false,
+        }
     }
 }
 
@@ -836,7 +872,8 @@ fn release_choosing() {
             s.push(hot);
         }
         if !held && std::mem::take(&mut s.machine.choosing) {
-            s.machine.alt_full = None;
+            s.machine.alt_pass = false;
+            s.machine.alt_at = [None; 2];
             s.tell(Hot::Commit);
         }
     });
@@ -950,6 +987,7 @@ mod tests {
 
     const ALL: Want = Want {
         terminal: 192,
+        disable_game_win: false,
         win: true,
         tab: true,
         win_a: true,
@@ -1326,21 +1364,61 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_passes_until_release() {
+    fn fullscreen_shortcuts() {
+        for disable in [false, true] {
+            let want = Want { disable_game_win: disable, ..ALL };
+            let mut b = Board::new(want);
+            b.full = true;
+            b.down(VK_LWIN);
+            b.full = false;
+            let tap = b.up(VK_LWIN);
+            assert_eq!(tap, Out { mask: Mask::KeyThenWinUp, hot: (!disable).then_some(Hot::Win), ..BLOCK });
+            b.down(VK_LWIN);
+            assert_eq!(b.up(VK_LWIN).hot, Some(Hot::Win));
+            b.full = true;
+            for vk in [VK_A, VK_B, VK_N, VK_V, VK_S, VK_Q, VK_X, VIRTUAL_KEY(192)]
+                .into_iter().chain((0x31..=0x39).map(VIRTUAL_KEY))
+            {
+                let mut normal = Board::new(ALL);
+                normal.down(VK_LWIN);
+                b.down(VK_LWIN);
+                assert_eq!(b.hot(vk), normal.hot(vk));
+                assert_eq!(b.up(VK_LWIN), PASS);
+            }
+            b.down(VK_LWIN);
+            // Bấm chuột trong game lúc lỡ chạm Win: đã tắt Win thì vẫn phải che, không để Windows mở Start.
+            assert_eq!(b.m.cares_about_clicks(b.ms), !disable);
+            if disable {
+                assert_eq!(b.up(VK_LWIN), Out { mask: Mask::KeyThenWinUp, ..BLOCK });
+            } else {
+                b.m.spoil();
+                assert_eq!(b.up(VK_LWIN), PASS);
+            }
+            b.down(VK_LMENU);
+            assert_eq!(b.hot(VK_TAB), NEXT);
+            assert_eq!(b.up(VK_LMENU).hot, Some(Hot::Commit));
+            b.down(VK_LCONTROL);
+            b.down(VK_LSHIFT);
+            assert_eq!(b.hot(VK_ESCAPE), Some(Hot::TaskManager));
+            b.up(VK_LCONTROL);
+            assert_eq!((b.down(VK_TAB), b.up(VK_TAB)), (PASS, PASS));
+            b.up(VK_LSHIFT);
+            for vk in [VK_TAB, VK_A, VK_S, VIRTUAL_KEY(0x57), VIRTUAL_KEY(0x44)] {
+                assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS));
+            }
+            b.idle();
+        }
+    }
+
+    #[test]
+    fn alt_held_before_fullscreen() {
         let mut b = Board::new(ALL);
+        b.down(VK_LMENU);
+        b.ms += 5000;
         b.full = true;
-        b.down(VK_LWIN);
-        assert_eq!(b.up(VK_LWIN), PASS);
-        b.down(VK_LMENU);
-        assert_eq!(b.down(VK_TAB), PASS);
-        b.up(VK_TAB);
-        // Trình chuyển của Windows đang mở, giữa chừng không được giành lấy.
-        b.full = false;
-        assert_eq!(b.down(VK_TAB), PASS);
-        b.up(VK_TAB);
-        b.up(VK_LMENU);
-        b.down(VK_LMENU);
         assert_eq!(b.hot(VK_TAB), NEXT);
+        assert_eq!(b.up(VK_LMENU).hot, Some(Hot::Commit));
+        b.idle();
     }
 
     #[test]
@@ -1362,11 +1440,33 @@ mod tests {
     }
 
     #[test]
+    fn first_tab_uses_recent_physical_alt_only() {
+        for alt in [VK_LMENU, VK_RMENU] {
+            let mut b = Board::new(ALL);
+            b.down(alt);
+            b.mods.alt = false;
+            let out = b.down(VK_TAB);
+            assert!(out.block);
+            assert_eq!(out.hot, Some(Hot::Switch { back: false }));
+            assert_eq!(b.up(VK_TAB), BLOCK);
+            assert_eq!(b.up(alt).hot, Some(Hot::Commit));
+            assert_eq!(b.down(VK_TAB), PASS);
+        }
+        let mut b = Board::new(ALL);
+        b.down(VK_LMENU);
+        b.mods.alt = false;
+        b.ms += 500;
+        assert_eq!(b.down(VK_TAB), PASS);
+    }
+
+    #[test]
     fn a_refused_mask_gives_the_key_back() {
         let mut b = Board::new(ALL);
         b.down(VK_LMENU);
         b.down(VK_TAB);
         b.m.give_back(VK_TAB);
+        assert_eq!(b.up(VK_TAB), PASS);
+        assert_eq!(b.down(VK_TAB), PASS);
         assert_eq!(b.up(VK_TAB), PASS);
         assert_eq!(b.up(VK_LMENU), PASS);
         b.idle();
@@ -1410,11 +1510,11 @@ mod tests {
                 b.idle();
             }
 
-            // App toàn màn hình -> trả cho Windows.
+            // Toàn màn hình vẫn nhận tổ hợp.
             let mut b = Board::new(ALL);
             b.full = true;
             b.down(VK_LWIN);
-            assert_eq!((b.down(vk), b.up(vk)), (PASS, PASS), "fullscreen {vk:?}");
+            assert_eq!((b.down(vk), b.up(vk)), (want, BLOCK), "fullscreen {vk:?}");
             assert_eq!(b.up(VK_LWIN), PASS);
             b.idle();
         }
@@ -1610,12 +1710,12 @@ mod tests {
         assert!(h.alive_at(11_000));
         assert!(!h.alive_at(11_001));
 
-        // 3. Đang có app toàn màn hình -> trả phím cho Windows để thoát game treo.
+        // 3. Toàn màn hình, giao diện còn phản hồi.
         let mut fs = Board::new(ALL);
         fs.full = true;
         fs.down(VK_LCONTROL);
         fs.down(VK_LSHIFT);
-        assert_eq!((fs.down(VK_ESCAPE), fs.up(VK_ESCAPE)), (PASS, PASS));
+        assert_eq!((fs.down(VK_ESCAPE), fs.up(VK_ESCAPE)), (block(Hot::TaskManager), BLOCK));
         fs.up(VK_LSHIFT);
         fs.up(VK_LCONTROL);
         fs.idle();

@@ -3,6 +3,7 @@
 
 mod about;
 mod battery;
+pub use battery::charge_minutes;
 pub(crate) mod bin;
 pub(crate) mod disks;
 mod ping;
@@ -139,7 +140,7 @@ impl Widgets {
             Ask::Machine(a) => match a {
                 MachineAsk::PublicIp => traffic::lookup_public_ip(&self.ctx.worker, self.ctx.emit.clone()),
                 MachineAsk::OpenBin => bin::open(),
-                MachineAsk::EmptyBin => bin::empty(&self.ctx.worker, self.ctx.emit.clone()),
+                MachineAsk::EmptyBin(snapshot) => bin::empty(snapshot, &self.ctx.worker, self.ctx.emit.clone()),
                 MachineAsk::ShowDesktop => about::show_desktop(),
                 MachineAsk::TouchKeyboard => about::touch_keyboard(),
                 MachineAsk::OpenDownloads => about::open_downloads(),

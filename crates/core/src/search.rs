@@ -255,6 +255,10 @@ fn weight(u: &Use, now: Unix) -> f32 {
 
 /// Tối đa sáu dòng, cộng dòng tìm trên web ở cuối. Chuỗi trống trả danh sách trống.
 pub fn find(query: &str, src: &Source) -> Vec<Found> {
+    find_with_decimal(query, src, ',')
+}
+
+pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec<Found> {
     let query = query.trim();
     if query.is_empty() {
         return vec![];
@@ -308,7 +312,7 @@ pub fn find(query: &str, src: &Source) -> Vec<Found> {
     }
     hits.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
 
-    let mut out = commands(query, &ways, &src.clock);
+    let mut out = commands(query, &ways, &src.clock, decimal);
     let mut win_pages = 0usize;
     for (_, _, item) in hits {
         if out.len() >= ROWS {
@@ -335,13 +339,13 @@ fn todo_command(query: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-fn commands(query: &str, ways: &[String], clock: &Clock) -> Vec<Found> {
+fn commands(query: &str, ways: &[String], clock: &Clock, decimal: char) -> Vec<Found> {
     let mut out = Vec::new();
     if let Some(text) = todo_command(query) {
         out.push(Found::Todo(text));
         return out;
     }
-    if let Some(value) = calc(query) {
+    if let Some(value) = calc(query, decimal) {
         out.push(Found::Calc { value, input: query.into() });
     }
     // Số phút theo sau tên lệnh. `Some(None)` là chỉ có tên lệnh.
@@ -423,16 +427,16 @@ pub fn web_url(template: &str, query: &str) -> String {
 // ---- Phép tính ----
 
 /// "18% của 240", hoặc cộng trừ nhân chia có ngoặc. Chỉ một con số thì không phải phép tính.
-fn calc(q: &str) -> Option<String> {
+fn calc(q: &str, decimal: char) -> Option<String> {
     let q = q.trim().to_lowercase();
     let value = match q.split_once('%') {
         Some((part, rest)) => {
             let rest = rest.trim_start();
             let whole = ["của ", "cua ", "of "].iter().find_map(|w| rest.strip_prefix(w))?;
-            number(part.trim())? * number(whole.trim())? / 100.0
+            number(part.trim(), decimal)? * number(whole.trim(), decimal)? / 100.0
         }
         None => {
-            let mut sum = Sum { rest: &q, steps: 0, depth: 0 };
+            let mut sum = Sum { decimal, rest: &q, steps: 0, depth: 0 };
             let v = sum.add()?;
             if !sum.rest.trim().is_empty() || sum.steps == 0 {
                 return None;
@@ -440,10 +444,11 @@ fn calc(q: &str) -> Option<String> {
             v
         }
     };
-    (value.is_finite() && value.abs() < 1e15).then(|| vietnamese(value))
+    (value.is_finite() && value.abs() < 1e15).then(|| formatted(value, decimal))
 }
 
 struct Sum<'a> {
+    decimal: char,
     rest: &'a str,
     /// Số phép tính đã gặp.
     steps: u32,
@@ -492,7 +497,7 @@ impl Sum<'_> {
         } else {
             let rest = self.rest.trim_start();
             let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').unwrap_or(rest.len());
-            let v = number(&rest[..end])?;
+            let v = number(&rest[..end], self.decimal)?;
             self.rest = &rest[end..];
             v
         };
@@ -501,14 +506,14 @@ impl Sum<'_> {
     }
 }
 
-/// Dấu phẩy là phần thập phân. Dấu chấm trước đúng ba chữ số là ngăn hàng nghìn, còn lại là thập phân.
-fn number(s: &str) -> Option<f64> {
+/// Chấp nhận dấu còn lại làm phần lẻ nếu không thể là nhóm nghìn.
+fn number(s: &str, decimal: char) -> Option<f64> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let (whole, part) = match s.split_once(',') {
+    let (whole, part) = match s.split_once(decimal) {
         Some((w, p)) => (w, digits(p).then_some(p)?),
         None => (s, ""),
     };
-    let mut groups = whole.split('.');
+    let mut groups = whole.split(if decimal == '.' { ',' } else { '.' });
     let first = groups.next().filter(|g| digits(g))?;
     let rest: Vec<&str> = groups.collect();
     if !rest.iter().all(|g| digits(g)) {
@@ -524,7 +529,7 @@ fn number(s: &str) -> Option<f64> {
     text.parse().ok()
 }
 
-fn vietnamese(v: f64) -> String {
+fn formatted(v: f64, decimal: char) -> String {
     let text = format!("{:.4}", v.abs());
     let (whole, part) = text.split_once('.').unwrap_or((&text, ""));
     let part = part.trim_end_matches('0');
@@ -534,12 +539,12 @@ fn vietnamese(v: f64) -> String {
     }
     for (i, c) in whole.chars().enumerate() {
         if i > 0 && (whole.len() - i) % 3 == 0 {
-            out.push('.');
+            out.push(if decimal == '.' { ',' } else { '.' });
         }
         out.push(c);
     }
     if !part.is_empty() {
-        out.push(',');
+        out.push(decimal);
         out.push_str(part);
     }
     out
@@ -621,6 +626,15 @@ mod tests {
     }
 
     #[test]
+    fn decimal_point() {
+        for (q, expected) in [("5,000 * 2", "10,000"), ("5.000 * 2", "10"),
+                              ("1,5 * 2", "3"), ("10% of 1,234.50", "123.45")] {
+            assert_eq!(calc(q, '.').as_deref(), Some(expected), "{q}");
+        }
+        assert_eq!(calc("1,23,456 + 1", '.'), None);
+    }
+
+    #[test]
     fn sums() {
         for (q, v) in [
             ("18% của 240", "43,2"),
@@ -634,12 +648,12 @@ mod tests {
             ("1.234.567,5 + 0", "1.234.567,5"),
             ("2 - 2", "0"),
         ] {
-            assert_eq!(calc(q).as_deref(), Some(v), "{q}");
+            assert_eq!(calc(q, ',').as_deref(), Some(v), "{q}");
         }
         for q in ["5/0", "0/0", "2+", "42", "-42", "((1+2)", "1..2+1", "1,2,3+1", "18%", "", "24/12/2026a"] {
-            assert_eq!(calc(q), None, "{q}");
+            assert_eq!(calc(q, ','), None, "{q}");
         }
-        assert_eq!(calc(&format!("{}1", "(".repeat(5_000))), None);
+        assert_eq!(calc(&format!("{}1", "(".repeat(5_000)), ','), None);
     }
 
     fn file(name: &str) -> FileHit {

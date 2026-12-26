@@ -84,7 +84,7 @@ impl FakeTrash {
 }
 
 impl Trash for FakeTrash {
-    fn recycle(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+    fn recycle(&self, path: &Path, _expected: pilune_core::sort::FileId) -> io::Result<Option<PathBuf>> {
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let seq = self.log.lock().unwrap().len();
         let dest = self.dir.join(format!("trash_{seq}_{}", name.to_string_lossy()));
@@ -272,9 +272,9 @@ fn cross_drive_keeps_zone_and_times_and_simulated_disk_full_cleans_up() {
     assert!(zone.contains("github.com"), "{zone}");
 }
 
-/// Ổ đầy giữa một nhóm đi chung: phim đã sang ổ khác, phụ đề thì chưa. Phim vẫn phải hoàn tác được.
+/// Không tách nhóm nếu không bảo đảm chuyển được tất cả thành viên khác ổ.
 #[test]
-fn a_group_that_fails_half_way_can_still_be_undone() {
+fn cross_drive_keeps_group_together() {
     let t = TempTree::new("xgroup");
     let src = t.dir("src");
     fs::write(src.join("phim.mkv"), vec![b'M'; 500]).unwrap();
@@ -285,9 +285,8 @@ fn a_group_that_fails_half_way_can_still_be_undone() {
     let (store, trash) = (t.store(), FakeTrash::new(t.dir("trash")));
     let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: Some(1024) };
     let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
-    assert_eq!((entry.moves.len(), entry.skipped.len()), (1, 1));
-    assert!(!src.join("phim.mkv").exists() && src.join("phim.srt").exists());
-    execute_undo(&entry.id, None, &store, ExecOpts::default()).unwrap();
+    assert_eq!((entry.moves.len(), entry.skipped.len()), (0, 2));
+    assert!(src.join("phim.mkv").exists() && src.join("phim.srt").exists());
     assert_eq!(fs::read(src.join("phim.mkv")).unwrap().len(), 500);
 }
 
@@ -359,9 +358,14 @@ fn power_cut_at_every_byte_of_journal_and_recovery() {
         }
     }
 
-    // Thử khôi phục "Trả về chỗ cũ" khi sổ bị cắt ngay sau dòng intent (file đã chuyển nhưng dòng done chưa kịp ghi!).
-    let first_nl = full_bytes.iter().position(|&b| b == b'\n').unwrap() + 1;
-    fs::write(&jfile, &full_bytes[..first_nl]).unwrap();
+    // Thử khôi phục "Trả về chỗ cũ" khi sổ chỉ còn intent + các dòng mkdir (file đã chuyển nhưng dòng done chưa kịp ghi!).
+    let text_full = String::from_utf8(full_bytes.clone()).unwrap();
+    let before_done: String = text_full
+        .lines()
+        .filter(|l| l.contains("\"intent\"") || l.contains("\"mkdir\""))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&jfile, before_done).unwrap();
     let (_, inter) = store.load_all();
     assert_eq!(inter.len(), 1);
     let rolled = execute_recover(&inter[0].id, true, &store).unwrap();
@@ -780,7 +784,8 @@ fn manual_real_recycle_bin_smoke() {
     let t = TempTree::new("real-trash");
     let f = t.dir("src").join("pilune-sort-recycle-smoke.txt");
     fs::write(&f, b"smoke").unwrap();
-    let recycled = ShellTrash.recycle(&f).unwrap();
+    let id = super::scan::file_info(&fs::File::open(&f).unwrap()).unwrap().file_id;
+    let recycled = ShellTrash.recycle(&f, id).unwrap();
     assert!(!f.exists());
     // Trả lại ngay từ Thùng rác nếu Windows báo đường dẫn để không để rác lại trong máy.
     if let Some(p) = recycled {
@@ -840,6 +845,270 @@ fn hundred_files_plan_move_and_undo_fast() {
 }
 
 #[test]
+fn sort_config_locked_read_does_not_overwrite_and_concurrent_saves_keep_latest() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use pilune_core::sort::{Ask, SortConfig};
+
+    let t = TempTree::new("sort-cfg");
+    let cfg_path = t.0.join("sap-xep.toml");
+    let original = "ignore = [\"*.keep\"]\n";
+    fs::write(&cfg_path, original).unwrap();
+    let lock = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&cfg_path).unwrap();
+    let loaded = super::load_config(&cfg_path);
+    assert!(loaded.broken.iter().any(|b| b.folder.is_none()));
+    drop(lock);
+    super::save_config(&cfg_path, &loaded).unwrap();
+    assert_eq!(fs::read_to_string(&cfg_path).unwrap(), original);
+
+    // Gửi nhiều SaveConfig liên tiếp rồi thoát ngay: bản cuối phải thắng và không đụng tên tạm.
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let emit: pilune_core::msg::Emit = std::sync::Arc::new(move |ev| {
+        let _ = tx.send(ev);
+    });
+    let mut sess = super::Session::start(cfg_path.clone(), t.0.join("journal"), emit.clone());
+    for i in 0..8 {
+        let cfg = SortConfig {
+            ignore: vec![format!("*.step{i}")],
+            folders: Vec::new(),
+            broken: Vec::new(),
+        };
+        sess.ask(Ask::SaveConfig(cfg), emit.clone());
+    }
+    drop(sess);
+    let final_cfg = super::load_config(&cfg_path);
+    assert_eq!(final_cfg.ignore, vec!["*.step7".to_string()]);
+}
+
+#[test]
+fn recover_does_not_delete_foreign_temp_prefix_files() {
+    let t = TempTree::new("tmp-keep");
+    let src = t.dir("src");
+    let docs = t.dir("src/Tài liệu");
+    let foreign = docs.join(".pilune-sort-tmp-ghi-chu.txt");
+    fs::write(&foreign, b"ghi chu cua nguoi dung").unwrap();
+    fs::write(src.join("a.pdf"), b"pdf").unwrap();
+
+    let f = folder_cfg(&src, preset_by_kind());
+    let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+    let store = t.store();
+    let planned = vec![super::journal::PlannedMove {
+        from: plan.items[0].from.clone(),
+        to: plan.items[0].to.clone(),
+        trash: false,
+        is_dir: false,
+        size: plan.items[0].size,
+        modified: plan.items[0].modified,
+        file_id: plan.items[0].file_id,
+    }];
+    let _jw = super::journal::JournalWriter::create(
+        &store.dir,
+        "run-tmp-keep",
+        &plan.folder,
+        100,
+        false,
+        None,
+        planned,
+    )
+    .unwrap();
+    drop(_jw);
+
+    let _ = execute_recover("run-tmp-keep", false, &store).unwrap();
+    assert!(foreign.exists(), "khôi phục (Để nguyên) không được xoá file người dùng trùng tiền tố tạm");
+}
+
+#[test]
+fn cross_drive_skips_file_open_for_write_with_share_delete() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = TempTree::new("xwrite");
+    let src = t.dir("src");
+    let file = src.join("live.pdf");
+    fs::write(&file, b"v1").unwrap();
+    let f = folder_cfg(&src, preset_by_kind());
+    let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+
+    // Chương trình khác mở ghi kèm FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE (7).
+    let writer = fs::OpenOptions::new().write(true).share_mode(7).open(&file).unwrap();
+    let store = t.store();
+    let trash = FakeTrash::new(t.dir("trash"));
+    let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: None };
+    let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
+    drop(writer);
+    assert!(entry.moves.is_empty(), "file đang mở ghi không được bị chuyển khác ổ rồi xoá");
+    assert_eq!(entry.skipped.len(), 1);
+    assert!(file.exists());
+}
+
+#[test]
+fn cross_drive_skips_file_with_custom_ntfs_alternate_stream() {
+    let t = TempTree::new("xads");
+    let src = t.dir("src");
+    let file = src.join("report.pdf");
+    fs::write(&file, b"pdf-body").unwrap();
+    let ads_path = format!("{}:notes", file.display());
+    fs::write(&ads_path, b"ghi chu luong phu").unwrap();
+
+    let f = folder_cfg(&src, preset_by_kind());
+    let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+    let store = t.store();
+    let trash = FakeTrash::new(t.dir("trash"));
+    let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: None };
+    let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
+    assert!(entry.moves.is_empty(), "file có luồng phụ NTFS lạ phải được bỏ qua khi chuyển khác ổ");
+    assert_eq!(entry.skipped.len(), 1);
+    assert_eq!(fs::read(&ads_path).unwrap(), b"ghi chu luong phu");
+}
+
+#[test]
+fn unfinished_pilune_download_pair_is_ignored_by_sort() {
+    let t = TempTree::new("dl-ignore");
+    let src = t.dir("src");
+    fs::write(src.join("archive.zip.pilune-tai"), b"partial").unwrap();
+    fs::write(src.join("archive.zip.pilune-tai.json"), b"{}").unwrap();
+    let rule = Rule {
+        name: "Mọi file".into(),
+        on: true,
+        any: false,
+        when: vec![],
+        to: To::Folder("Khác".into()),
+    };
+    let f = folder_cfg(&src, vec![rule]);
+    let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+    assert!(plan.items.is_empty(), "cặp .pilune-tai và .pilune-tai.json phải bị loại trừ: {:?}", plan.items);
+}
+
+#[test]
+fn recover_keeps_pending_when_rollback_has_skipped_item() {
+    let t = TempTree::new("rec-pending");
+    let src = t.dir("src");
+    fs::write(src.join("doc.pdf"), b"original").unwrap();
+    let f = folder_cfg(&src, preset_by_kind());
+    let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+    let store = t.store();
+    let trash = FakeTrash::new(t.dir("trash"));
+    let done = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, ExecOpts::default()).unwrap();
+
+    // Cắt dòng commit để biến thành sổ Pending, và đặt file khác chiếm chỗ gốc `src/doc.pdf`.
+    let jfile = store.dir.join(format!("{}.jsonl", done.id));
+    let text = fs::read_to_string(&jfile).unwrap();
+    let without_commit: String = text.lines().filter(|l| !l.contains("\"commit\"")).map(|l| format!("{l}\n")).collect();
+    fs::write(&jfile, without_commit).unwrap();
+    fs::write(src.join("doc.pdf"), b"new-occupant").unwrap();
+
+    let rec = execute_recover(&done.id, true, &store).unwrap();
+    assert_eq!(rec.status, RunStatus::Pending, "còn mục chưa hoàn tác được thì phải giữ trạng thái Pending");
+    assert!(!rec.skipped.is_empty());
+    assert_eq!(store.load_all().1.len(), 1);
+}
+
+#[test]
+fn recover_does_not_delete_preexisting_empty_dir() {
+    let t = TempTree::new("rec-preexist");
+    let src = t.dir("src");
+    let preexisting = t.dir("src/Tài liệu");
+    let sibling = t.dir("src_cu");
+    fs::write(src.join("a.pdf"), b"pdf").unwrap();
+
+    let f = folder_cfg(&src, preset_by_kind());
+    let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+    let store = t.store();
+    let planned = vec![super::journal::PlannedMove {
+        from: plan.items[0].from.clone(),
+        to: plan.items[0].to.clone(),
+        trash: false,
+        is_dir: false,
+        size: plan.items[0].size,
+        modified: plan.items[0].modified,
+        file_id: plan.items[0].file_id,
+    }];
+    let _jw = super::journal::JournalWriter::create(
+        &store.dir,
+        "run-preexist",
+        &plan.folder,
+        100,
+        false,
+        None,
+        planned,
+    )
+    .unwrap();
+    drop(_jw);
+
+    let _ = execute_recover("run-preexist", true, &store).unwrap();
+    assert!(preexisting.exists(), "khôi phục không được xoá thư mục rỗng có sẵn không do lần xếp tạo");
+    assert!(sibling.exists());
+}
+
+#[test]
+fn cross_drive_web_page_group_skips_whole_group_and_undo_never_auto_renames() {
+    let t = TempTree::new("xweb");
+    let src = t.dir("src");
+    fs::write(src.join("page.html"), b"<html></html>").unwrap();
+    let sub = t.dir("src/page_files");
+    fs::write(sub.join("style.css"), b"body{}").unwrap();
+    let rule = Rule {
+        name: "Trang web".into(),
+        on: true,
+        any: false,
+        when: vec![Cond::Name(Match::Ends, vec![".html".into()])],
+        to: To::Folder("Web".into()),
+    };
+    let f = folder_cfg(&src, vec![rule]);
+    let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+    assert_eq!(plan.items.len(), 2);
+    let store = t.store();
+    let trash = FakeTrash::new(t.dir("trash"));
+    let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: None };
+    let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
+    assert!(entry.moves.is_empty(), "nhóm chứa thư mục không chuyển khác ổ được phải bỏ qua cả nhóm");
+    assert!(src.join("page.html").exists() && sub.exists());
+
+    // Thử kiểm tra hoàn tác khác ổ cấm tự đánh số khi tên cũ bị chiếm.
+    fs::write(src.join("note.pdf"), b"pdf").unwrap();
+    let f2 = folder_cfg(&src, preset_by_kind());
+    let plan2 = scan_folder_with(&f2, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+    let e2 = execute_plan(&plan2, &all_ids(&plan2), false, &store, &trash, opts).unwrap();
+    assert_eq!(e2.moves.len(), 1);
+    fs::write(src.join("note.pdf"), b"new-file").unwrap();
+    let u2 = execute_undo(&e2.id, None, &store, opts).unwrap();
+    assert!(u2.moves.is_empty());
+    assert!(!src.join("note 2.pdf").exists());
+}
+
+#[test]
+fn trash_rule_never_auto_recycles_companion_dir() {
+    let t = TempTree::new("trash-dir");
+    let src = t.dir("src");
+    fs::write(src.join("page.html"), b"<html></html>").unwrap();
+    let sub = t.dir("src/page_files");
+    fs::write(sub.join("personal.txt"), b"rieng tu").unwrap();
+    let rule = Rule {
+        name: "Dọn html".into(),
+        on: true,
+        any: false,
+        when: vec![Cond::Name(Match::Ends, vec![".html".into()])],
+        to: To::Trash,
+    };
+    let f = folder_cfg(&src, vec![rule]);
+    let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+    let store = t.store();
+    let trash = FakeTrash::new(t.dir("trash"));
+    let _ = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, ExecOpts::default()).unwrap();
+    assert!(sub.join("personal.txt").exists(), "luật đưa HTML vào Thùng rác không được tự đưa thư mục _files đi kèm");
+}
+
+#[test]
+fn dest_dir_handle_blocks_rename_and_junction_swap() {
+    let t = TempTree::new("dest-pin");
+    let dest = t.dir("dest");
+    let renamed = t.0.join("dest_moved");
+    let mut created = Vec::new();
+    let (handle, _) = super::exec::ensure_safe_dir(&dest, &mut created, None).unwrap();
+    // Khi `dest_dir_handle` đang mở với SHARE_PIN (không có FILE_SHARE_DELETE), Windows phải chặn đổi tên thư mục đích.
+    assert!(fs::rename(&dest, &renamed).is_err(), "không được cho phép đổi tên thư mục đích khi đang ghim");
+    drop(handle);
+    assert!(fs::rename(&dest, &renamed).is_ok());
+}
+
+#[test]
 #[ignore = "đo 10.000 file thật trên đĩa (~40 giây), chạy riêng để không nghẽn I/O các test song song"]
 fn ten_thousand_files_plan_and_move_benchmark() {
     let t = TempTree::new("10k");
@@ -863,4 +1132,30 @@ fn ten_thousand_files_plan_and_move_benchmark() {
     assert_eq!(entry.moves.len(), 10_000);
     assert!(entry.skipped.is_empty());
     println!("10.000 file: lập kế hoạch = {plan_ms} ms, chuyển = {move_ms} ms");
+}
+
+#[test]
+fn cross_drive_prepared_before_cut_can_roll_back_or_dismiss() {
+    for rollback in [true, false] {
+        let t = TempTree::new("cut-prepared");
+        let src = t.dir("src");
+        let original = src.join("a.pdf");
+        fs::write(&original, b"original").unwrap();
+        let f = folder_cfg(&src, preset_by_kind());
+        let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+        let store = t.store();
+        let trash = FakeTrash::new(t.dir("trash"));
+        let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: None };
+        let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
+        let path = store.dir.join(format!("{}.jsonl", entry.id));
+        let log = fs::read_to_string(&path).unwrap();
+        let cut = log.find(r#"{"t":"done""#).unwrap();
+        fs::write(&path, &log[..cut+4]).unwrap();
+        assert!(store.find(&entry.id).unwrap().entry.moves.is_empty());
+        let result = execute_recover(&entry.id, rollback, &store).unwrap();
+        assert_eq!(result.status, if rollback { RunStatus::RolledBack } else { RunStatus::Dismissed });
+        assert!(store.load_all().1.is_empty());
+        let kept = if rollback { original } else { PathBuf::from(&entry.moves[0].to) };
+        assert_eq!(fs::read(kept).unwrap(), b"original");
+    }
 }

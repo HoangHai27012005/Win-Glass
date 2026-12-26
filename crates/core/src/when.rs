@@ -595,6 +595,13 @@ fn take_date(toks: &[Tok<'_>], used: &mut [bool]) -> Result<Option<DateMatch>, (
 
         // 7. Viết tắt: "t2..t7", "cn", "fri", ... (nếu kèm "tuần sau" thì thành viết rõ).
         if let Some(wd) = parse_short_weekday(toks[i].clean, b0, allow_en_thu) {
+            if b0.len() > 2 {
+                let prev = i.checked_sub(1).map(|j| toks[j].bare.as_str());
+                let only_time = parse_time_with_ampm(toks, used, i + 1).is_some_and(|(_, end)| end == n);
+                if prev == Some("the") || (!matches!(prev, Some("on" | "next")) && (i == 0 || !only_time)) {
+                    continue;
+                }
+            }
             let (end, next_week) = week_suffix(toks, used, i + 1);
             let explicit = end > i + 1;
             let prio = if explicit { 7 } else { 4 };
@@ -1107,6 +1114,8 @@ mod tests {
         check("Ăn tối 7h", "Ăn tối", (2026, 12, 25), (19, 0), 60, false);
         check("Chúc mừng năm mới 🎉 1/1/2027", "Chúc mừng năm mới 🎉", (2027, 1, 1), (0, 0), 0, true);
         check("Thu tiền nhà 15h", "Thu tiền nhà", (2026, 12, 25), (15, 0), 60, false);
+        check("Review the SAT 3pm", "Review the SAT", (2026, 12, 25), (15, 0), 60, false);
+        check("Dentist sat 3pm", "Dentist", (2026, 12, 26), (15, 0), 60, false);
         check("Meet Thu 3pm", "Meet", (2026, 12, 31), (15, 0), 60, false);
         check("Họp 14h - 15h30", "Họp", (2026, 12, 26), (14, 0), 90, false);
         check("Đi ăn phở 🍲 ở quận 1 tối mai 7h", "Đi ăn phở 🍲 ở quận 1", (2026, 12, 26), (19, 0), 60, false);

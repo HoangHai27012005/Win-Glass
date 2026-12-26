@@ -373,6 +373,56 @@ struct RawSession {
     id: u64,
     started: u64,
 }
+fn raw_sessions(m: &IAudioSessionManager2) -> Vec<RawSession> {
+    let mut raw = Vec::new();
+    // SAFETY: Đọc các phiên trong cùng luồng COM với bộ quản lý.
+    unsafe {
+        if let Ok(all) = m.GetSessionEnumerator() {
+            for i in 0..all.GetCount().unwrap_or_default() {
+                if let Ok(control) = all.GetSession(i)
+                    && let Ok(c) = control.cast::<IAudioSessionControl2>()
+                    && c.IsSystemSoundsSession() != S_OK
+                    && c.GetState().ok() != Some(AudioSessionStateExpired)
+                    && let Ok(pid) = c.GetProcessId()
+                    && let Some((id, started)) = process_info(pid)
+                    && let Ok(volume) = control.cast::<ISimpleAudioVolume>()
+                {
+                    raw.push(RawSession { control, volume, pid, id, started });
+                }
+            }
+        }
+    }
+    raw
+}
+
+/// Chỉ tra phiên khi lăn, không giữ bộ trộn mở. Trình duyệt có thể phát từ tiến trình con cùng tệp exe.
+pub fn wheel(windows: &[isize], delta: i32) -> Result<Option<u8>> {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetWindowThreadProcessId};
+    let _com = crate::status::ComGuard::init();
+    // SAFETY: Chỉ lấy PID từ HWND, Windows kiểm tra handle. Các giao diện COM được thả trước guard.
+    unsafe {
+        let ids: Vec<_> = windows.iter().filter_map(|&w| {
+            let mut pid = 0;
+            GetWindowThreadProcessId(HWND(w as _), Some(&mut pid));
+            process_info(pid).map(|(id, _)| id)
+        }).collect();
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+        let sessions = raw_sessions(&manager);
+        let Some(active) = sessions.iter().find(|s| {
+            ids.contains(&s.id) && s.control.GetState().ok() == Some(AudioSessionStateActive)
+        }) else { return Ok(None) };
+        let level = volume_from_scalar(active.volume.GetMasterVolume()?, false).level;
+        let next = i32::from(level).saturating_add(delta).clamp(0, 100) as u8;
+        for s in sessions.iter().filter(|s| s.id == active.id) {
+            s.volume.SetMasterVolume(f32::from(next) / 100., null())?;
+            if next > 0 { s.volume.SetMute(false, null())?; }
+        }
+        Ok(Some(next))
+    }
+}
+
 struct SessionList {
     outputs: Vec<Output>,
     speaker: Option<IAudioEndpointVolume>,
@@ -427,20 +477,7 @@ impl SessionList {
             let mut raw = Vec::new();
             if let Some(m) = &list.manager {
                 let _ = m.RegisterSessionNotification(&list.created);
-                if let Ok(all) = m.GetSessionEnumerator() {
-                    for i in 0..all.GetCount().unwrap_or_default() {
-                        if let Ok(control) = all.GetSession(i)
-                            && let Ok(c) = control.cast::<IAudioSessionControl2>()
-                            && c.IsSystemSoundsSession() != S_OK
-                            && c.GetState().ok() != Some(AudioSessionStateExpired)
-                            && let Ok(pid) = c.GetProcessId()
-                            && let Some((id, started)) = process_info(pid)
-                            && let Ok(volume) = control.cast::<ISimpleAudioVolume>()
-                        {
-                            raw.push(RawSession { control, volume, pid, id, started });
-                        }
-                    }
-                }
+                raw = raw_sessions(m);
             }
             list.populate(raw, cache, closed);
             list

@@ -40,7 +40,7 @@ use windows::Win32::System::SystemInformation::{
     GetSystemInfo, GetWindowsDirectoryW, SYSTEM_INFO,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, GetPriorityClass, GetProcessInformation, GetProcessTimes,
+    CreateEventW, INFINITE, SetEvent, GetPriorityClass, GetProcessInformation, GetProcessTimes,
     IDLE_PRIORITY_CLASS, IsProcessCritical, NORMAL_PRIORITY_CLASS, OpenProcess,
     PROCESS_CREATION_FLAGS, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
@@ -52,8 +52,8 @@ use windows::Win32::System::WindowsProgramming::{DRIVE_REMOTE, SYSTEM_PROCESS_IN
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, EnumWindows,
-    GWL_EXSTYLE, GetClassNameW, GetMessageW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsWindowVisible, MSG, OBJID_WINDOW, PostThreadMessageW,
+    GWL_EXSTYLE, GetClassNameW, MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsWindowVisible, MSG, OBJID_WINDOW, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
     TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_QUIT, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
@@ -1690,8 +1690,51 @@ unsafe extern "system" fn quiet_win_event_proc(
 /// Giữ các tiến trình giao diện Windows đã thay ở chế độ tiết kiệm bằng sự kiện (không quét định kỳ).
 /// `Drop` luôn trả mọi tiến trình đã chạm về ưu tiên cũ và xoá file trạng thái.
 pub struct QuietWindows {
-    thread_id: u32,
+    stop: Option<Arc<OwnedHandle>>,
     handle: Option<JoinHandle<()>>,
+}
+
+fn quiet_stop() -> Option<Arc<OwnedHandle>> {
+    // SAFETY: Sự kiện riêng, đóng đúng một lần sau khi cả hai luồng thả nó.
+    unsafe { Some(Arc::new(OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None).ok()?.0))) }
+}
+
+fn quiet_messages(stop: &OwnedHandle) {
+    let handles = [HANDLE(stop.as_raw_handle())];
+    let mut msg = MSG::default();
+    // SAFETY: Giữ sự kiện sống, chỉ lấy và phát tin của chính luồng này.
+    unsafe {
+        while MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE).0 == 1 {
+            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+#[test]
+fn quiet_late_stop() {
+    for delay in [2100, 0] {
+        let stop = quiet_stop().unwrap();
+        let worker = stop.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let guard = QuietWindows {
+            stop: Some(stop),
+            handle: Some(thread::spawn(move || {
+                thread::sleep(Duration::from_millis(delay));
+                quiet_messages(&worker);
+                tx.send(()).unwrap();
+            })),
+        };
+        thread::sleep(Duration::from_millis(30));
+        let join = thread::spawn(move || drop(guard));
+        rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        join.join().unwrap();
+    }
 }
 
 impl QuietWindows {
@@ -1700,12 +1743,13 @@ impl QuietWindows {
     }
 
     fn start_with_targets(state_path: PathBuf, targets: &'static [&'static str]) -> Self {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let Some(stop) = quiet_stop() else {
+            return Self { stop: None, handle: None };
+        };
+        let worker = stop.clone();
         let handle = thread::Builder::new()
             .name("nam-im".into())
             .spawn(move || {
-                // SAFETY: Lấy ID luồng hiện tại để `Drop` gửi `WM_QUIT` đúng luồng.
-                let tid = unsafe { GetCurrentThreadId() };
                 let mut applied = HashMap::new();
                 let mut seen_pids = HashSet::new();
 
@@ -1747,15 +1791,9 @@ impl QuietWindows {
                     )
                 };
 
-                let _ = tx.send(tid);
-
-                let mut msg = MSG::default();
-                // SAFETY: Vòng tin chuẩn của luồng phụ, dừng khi `Drop` gửi `WM_QUIT`.
+                quiet_messages(&worker);
+                // SAFETY: Gỡ hook của luồng này trước khi trả ưu tiên.
                 unsafe {
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
                     if !hook.is_invalid() {
                         let _ = UnhookWinEvent(hook);
                     }
@@ -1769,18 +1807,15 @@ impl QuietWindows {
                 }
             })
             .ok();
-        let thread_id = rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0);
-        Self { thread_id, handle }
+        Self { stop: Some(stop), handle }
     }
 }
 
 impl Drop for QuietWindows {
     fn drop(&mut self) {
-        if self.thread_id != 0 {
-            // SAFETY: Gửi `WM_QUIT` đúng luồng `nam-im` đang chạy `GetMessageW`.
-            unsafe {
-                let _ = PostThreadMessageW(self.thread_id, WM_QUIT, Default::default(), Default::default());
-            }
+        if let Some(stop) = &self.stop {
+            // SAFETY: Sự kiện còn sống đến sau join, kể cả khi chưa có hàng tin.
+            unsafe { let _ = SetEvent(HANDLE(stop.as_raw_handle())); }
         }
         if let Some(h) = self.handle.take() {
             let _ = h.join();

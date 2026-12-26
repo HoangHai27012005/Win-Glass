@@ -608,9 +608,10 @@ fn progress(c: &Clock) -> Face {
     let percent = |v: f32| format!("{}%", (v * 100.0).floor() as u32);
     let left = |days: f32| format!("còn {} ngày", days as u32);
     let rest = 1_440 - minutes;
+    let remaining = if rest < 60 { format!("còn {rest} phút") } else { format!("còn {} giờ", rest / 60) };
     let line = |name: String, v: f32, sub: String| Line::new(name, format!("{} · {sub}", percent(v))).track(Track::Under(v));
     Face {
-        chip: vec![Bit::Ring(day), Bit::Number(percent(day)), Bit::Text(format!("còn {} giờ", rest / 60), Tone::Muted)],
+        chip: vec![Bit::Ring(day), Bit::Number(percent(day)), Bit::Text(remaining, Tone::Muted)],
         card: vec![Block::Lines(vec![
             line("Hôm nay".into(), day, format!("còn {} giờ {} phút", rest / 60, rest % 60)),
             line(format!("Tháng {}", c.month), month, left(in_month - f32::from(c.day))),
@@ -748,7 +749,7 @@ pub fn parse_countdown(raw: &str) -> Option<(String, u8, u8, Option<i32>, bool)>
         return None;
     }
     if lunar {
-        if day > 30 {
+        if day > 30 || year.is_some_and(|year| lunar::to_solar(LunarDate { year, month, day, leap: false }).is_none()) {
             return None;
         }
     } else {
@@ -810,13 +811,20 @@ fn countdown(app: &App) -> Face {
         return Face { chip: vec![Bit::Text("chưa có".into(), Tone::Muted)], card: vec![field] };
     }
 
+    let mut invalid = Vec::new();
     let mut items: Vec<_> = app
         .saved
         .widgets
         .time
         .countdowns
         .iter()
-        .filter_map(|item| resolve_countdown_date(item, c).map(|r| (item, r)))
+        .filter_map(|item| match resolve_countdown_date(item, c) {
+            Some(date) => Some((item, date)),
+            None => {
+                invalid.push(item);
+                None
+            }
+        })
         .collect();
     items.sort_by_key(|(_, (_, _, _, diff))| (diff < &0, diff.abs()));
 
@@ -849,7 +857,7 @@ fn countdown(app: &App) -> Face {
         card.push(Block::Hero(hero));
     }
 
-    if !items.is_empty() {
+    if !items.is_empty() || !invalid.is_empty() {
         let lines = items
             .iter()
             .map(|(item, (sy, sm, sd, diff))| {
@@ -870,6 +878,10 @@ fn countdown(app: &App) -> Face {
                     .tone(tone)
                     .end(End::Remove(Action::Widget(super::Do::Time(Do::CountdownRemove(item.id)))))
             })
+            .chain(invalid.into_iter().map(|item| {
+                Line::new(&item.title, "Ngày không hợp lệ")
+                    .end(End::Remove(Action::Widget(super::Do::Time(Do::CountdownRemove(item.id)))))
+            }))
             .collect();
         card.push(Block::Lines(lines));
     } else {
@@ -1035,6 +1047,14 @@ mod tests {
     }
 
     #[test]
+    fn progress_last_hour() {
+        for (minute, expected) in [(0, "còn 1 giờ"), (1, "còn 59 phút"), (59, "còn 1 phút")] {
+            let clock = Clock { hour: 23, minute, ..base_app().clock };
+            assert!(matches!(progress(&clock).chip.last(), Some(Bit::Text(s, _)) if s == expected));
+        }
+    }
+
+    #[test]
     fn progress_of_the_first_of_december() {
         let c = Clock { unix: 0, year: 2026, month: 12, day: 1, weekday: 1, hour: 12, minute: 18 };
         let Some(Block::Lines(l)) = progress(&c).card.pop() else { panic!() };
@@ -1104,6 +1124,22 @@ mod tests {
         reopened.on(7_000, Msg::Do(0, Action::Widget(WDo::Time(Do::StopwatchReset))));
         let f3 = face(&reopened, "bam_gio").unwrap();
         assert!(!f3.card.iter().any(|b| matches!(b, Block::Lines(_))));
+    }
+
+    #[test]
+    fn countdown_short_lunar_month() {
+        let mut app = base_app();
+        app.saved.widgets.time.countdowns.push(Countdown {
+            id: 7, title: "Giao thừa".into(), day: 30, month: 12, year: Some(2024), lunar: true,
+        });
+        let f = countdown(&app);
+        let Some(Block::Lines(rows)) = f.card.first() else { panic!("mất mốc cũ") };
+        let End::Remove(remove) = rows[0].end.clone() else { panic!() };
+        app.on(10, crate::msg::Msg::Do(0, remove));
+        assert!(app.saved.widgets.time.countdowns.is_empty());
+        assert!(parse_countdown("Giao thừa 30/12/2024 âm").is_none());
+        assert!(parse_countdown("Giao thừa 29/12/2024 âm").is_some());
+        assert!(parse_countdown("Giao thừa 30/12 âm").is_some());
     }
 
     #[test]

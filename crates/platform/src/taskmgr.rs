@@ -1645,6 +1645,10 @@ impl TaskMgr {
         self.history.set_enabled(enabled);
     }
 
+    pub fn watch_history(&self, on: bool) {
+        self.history.watch(on);
+    }
+
     pub fn load_history(&self) {
         let hist = self.history.clone();
         let emit = self.emit.clone();

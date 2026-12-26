@@ -228,7 +228,7 @@ fn covers<A>(n: &Node<A>) -> bool {
 }
 
 fn is_layer_boundary<A>(n: &Node<A>) -> bool {
-    n.key.is_some() || matches!(n.kind, Kind::Input { .. })
+    n.key.is_some() || matches!(n.kind, Kind::Input { .. } | Kind::Surface(_))
 }
 
 pub(crate) fn synthetic_input_key(parent: Key, index: usize) -> Key {
@@ -248,7 +248,7 @@ fn node_draws_in_layer<A>(n: &Node<A>, is_root: bool) -> bool {
     match &n.kind {
         Kind::Text(s, _) => !s.is_empty(),
         Kind::Icon(_, sz) => *sz > 0.0,
-        Kind::Pic(_) | Kind::Shape(_) | Kind::Input { .. } => true,
+        Kind::Pic(_) | Kind::Shape(_) | Kind::Input { .. } | Kind::Surface(_) => true,
         Kind::Space | Kind::Window(_) => false,
         Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => {
             kids.iter().any(|c| node_draws_in_layer(c, false))
@@ -405,6 +405,22 @@ fn hash_node_content<A>(
             h.bytes(hint.as_bytes());
             h.bytes(live.as_ref().map_or(b"", |l| l.value.as_bytes()));
             h.style(*style);
+        }
+        Kind::Surface(s) => {
+            h.byte(20);
+            h.u64(s.id);
+            h.f32_q(s.blur);
+            h.f32_q(s.art_opacity);
+            match s.base_tint {
+                Some(c) => {
+                    h.byte(1);
+                    h.color(c);
+                }
+                None => h.byte(0),
+            }
+            h.byte(u8::from(s.edge_fade));
+            h.u32(s.fade_ms);
+            h.byte(u8::from(s.brush.is_some()));
         }
         Kind::Space | Kind::Window(_) => h.byte(18),
     }
@@ -840,6 +856,7 @@ enum LayerBody {
     },
     Stretch(StretchVisual),
     Value(ValueVisual),
+    External(crate::surface::ExternalVisual),
 }
 
 struct LiveLayer {
@@ -925,6 +942,7 @@ impl LiveLayer {
             }
             LayerBody::Stretch(sv) => sv.close(host),
             LayerBody::Value(vv) => vv.close(host),
+            LayerBody::External(ev) => ev.close(host),
         }
         if let Some(inner) = self.scroll_inner {
             let _ = self.holder.SetClip(None::<&windows::UI::Composition::CompositionClip>);
@@ -964,6 +982,7 @@ impl LiveLayer {
             LayerBody::Surface { fading, .. } => fading.iter().all(|f| now >= f.expires_at),
             LayerBody::Stretch(sv) => sv.is_settled(now),
             LayerBody::Value(vv) => vv.is_settled(now),
+            LayerBody::External(_) => true,
         }
     }
 
@@ -999,6 +1018,7 @@ impl LiveLayer {
                     consider(vv.deadline());
                 }
             }
+            LayerBody::External(_) => {}
         }
         best
     }
@@ -1173,7 +1193,12 @@ impl LayerSet {
                 && let Some(mut live) = self.layers.remove(&key)
             {
                 let parent_vis = self.parent_container(live.parent_key);
-                if reduced_motion || motion == Motion::Jump || initial {
+                // Mặt vẽ từ ngoài (MediaPlayer) tách ngay để không giữ brush sau khi bộ phát đóng.
+                if reduced_motion
+                    || motion == Motion::Jump
+                    || initial
+                    || matches!(live.body, LayerBody::External(_))
+                {
                     live.close(&parent_vis);
                     discarded_any = true;
                 } else {
@@ -1659,8 +1684,12 @@ impl LayerSet {
                     opacity_until = Some(now + Duration::from_millis(260));
                 }
                 _ => {
-                    start_scalar_fade(comp, &vis, h!("Opacity"), Some(0.0), spec.opacity, 150, 0);
-                    opacity_until = Some(now + Duration::from_millis(160));
+                    let dur = match &nref.node.kind {
+                        Kind::Surface(s) if s.fade_ms > 0 => u64::from(s.fade_ms),
+                        _ => 150,
+                    };
+                    start_scalar_fade(comp, &vis, h!("Opacity"), Some(0.0), spec.opacity, dur, 0);
+                    opacity_until = Some(now + Duration::from_millis(dur + 10));
                 }
             }
         }
@@ -1695,6 +1724,17 @@ impl LayerSet {
             && let Some(vv) = Self::create_value_visual(comp, host, sh, (pw, ph), scale)?
         {
             LayerBody::Value(vv)
+        } else if let Kind::Surface(surf) = &nref.node.kind {
+            let ev = crate::surface::ExternalVisual::create(
+                comp,
+                painter,
+                host,
+                surf,
+                (pw, ph),
+                nref.node.radius,
+                scale,
+            )?;
+            LayerBody::External(ev)
         } else if !paint || !node_draws_in_layer(nref.node, true) {
             LayerBody::Surface {
                 current: None,
@@ -2241,6 +2281,24 @@ impl LayerSet {
                 old.close(&host);
                 return Ok(false);
             }
+        }
+
+        // 2b. Mặt vẽ từ ngoài (`Kind::Surface`) -> dựng lại ExternalVisual khi cỡ/id/hiệu ứng đổi.
+        if let LayerBody::External(ev) = &mut live.body {
+            if let Kind::Surface(surf) = &nref.node.kind {
+                let next = crate::surface::ExternalVisual::create(
+                    comp,
+                    painter,
+                    &host,
+                    surf,
+                    (pw, ph),
+                    nref.node.radius,
+                    scale,
+                )?;
+                let old = std::mem::replace(ev, next);
+                old.close(&host);
+            }
+            return Ok(false);
         }
 
         // 3. Lớp mặt vẽ Direct2D (`Surface`): KHÔNG đụng vào `live.holder` Offset/pos_track.

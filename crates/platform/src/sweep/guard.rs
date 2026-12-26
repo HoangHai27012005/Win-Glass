@@ -28,10 +28,12 @@ fn handle(f: &File) -> HANDLE {
 const PROBE: u64 = 1 << 20;
 const LOOK: u32 = FILE_READ_ATTRIBUTES.0;
 const TAKE: u32 = FILE_READ_ATTRIBUTES.0 | DELETE.0;
-/// Ghim: không cho ai đổi tên hay tráo trong lúc giữ.
+/// Ghim thư mục: không cho đổi tên hay tráo trong lúc giữ, vẫn cho duyệt con.
 const PIN: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0;
-/// Chỉ ngó qua: không cản app nào khác.
+/// Chỉ ngó qua thư mục: không cản app nào khác.
 const SHARE: u32 = PIN | FILE_SHARE_DELETE.0;
+/// Kiểm tra file đang bị ghi: từ chối nếu có tiến trình giữ quyền ghi, kể cả khi nó chia sẻ xoá.
+const NO_WRITE: u32 = FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0;
 fn open(p: &Path, access: u32, share: u32) -> Option<File> {
     OpenOptions::new()
         .access_mode(access)
@@ -42,6 +44,58 @@ fn open(p: &Path, access: u32, share: u32) -> Option<File> {
 }
 fn reparse(m: &fs::Metadata) -> bool {
     m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+}
+fn path_shape(p: &Path) -> Option<(u8, usize)> {
+    use std::path::{Component, Prefix};
+    let mut comps = p.components();
+    let drive = match comps.next()? {
+        Component::Prefix(x) => match x.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d.to_ascii_uppercase(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if !matches!(comps.next(), Some(Component::RootDir)) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for c in comps {
+        match c {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => (),
+            _ => return None,
+        }
+    }
+    (depth > 0).then_some((drive, depth))
+}
+/// Kiểm tra từng thành phần từ gốc ổ đĩa trước khi chuẩn hoá để không đi xuyên junction/symlink.
+pub(super) fn no_reparse_in_path(p: &Path) -> bool {
+    use std::path::Component;
+    if !p.is_absolute()
+        || p.parent().is_none()
+        || p.to_string_lossy().starts_with(r"\\") && !p.to_string_lossy().starts_with(r"\\?\")
+        || path_shape(p).is_none()
+    {
+        return false;
+    }
+    let mut cur = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => cur.push(c),
+            Component::CurDir => (),
+            Component::ParentDir => return false,
+            Component::Normal(_) => {
+                cur.push(c);
+                let Ok(m) = fs::symlink_metadata(&cur) else {
+                    return false;
+                };
+                if reparse(&m) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 fn real(f: &File) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
@@ -66,7 +120,7 @@ fn id(f: &File) -> Option<(u32, u32, u32)> {
     unsafe { GetFileInformationByHandle(handle(f), &mut i) }.ok()?;
     Some((i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow))
 }
-fn protected() -> Option<Vec<PathBuf>> {
+pub(super) fn protected() -> Option<Vec<PathBuf>> {
     let mut paths = vec![];
     for k in [
         FOLDERID_Profile,
@@ -86,9 +140,12 @@ fn protected() -> Option<Vec<PathBuf>> {
             CoTaskMemFree(Some(a.0.cast()));
             PathBuf::from(p.ok()?)
         };
-        paths.push(fs::canonicalize(&p).unwrap_or(p));
+        paths.push(p.clone());
+        if let Ok(real_p) = fs::canonicalize(&p) {
+            paths.push(real_p);
+        }
     }
-    Some(paths)
+    Some(paths.iter().map(|p| fold(p)).collect())
 }
 pub(super) fn fold(p: &Path) -> PathBuf {
     PathBuf::from(
@@ -127,12 +184,13 @@ fn in_use(p: &Path, all: bool, c: &Cancel, depth: usize) -> bool {
                     .any(|y| x.eq_ignore_ascii_case(y))
             });
             let access = if code { TAKE | FILE_WRITE_DATA.0 } else { TAKE };
-            (all || code || m.len() >= PROBE) && open(&path, access, SHARE).is_none()
+            (all || code || m.len() >= PROBE) && open(&path, access, NO_WRITE).is_none()
         })
 }
 #[derive(Clone)]
 pub struct Root {
     pub path: PathBuf,
+    pub(super) guard_exe: Option<&'static str>,
     temp: bool,
     identity: (u32, u32, u32),
     before: SystemTime,
@@ -140,13 +198,17 @@ pub struct Root {
 }
 impl Root {
     pub fn new(p: &Path, temp: bool, skip: &[String]) -> Option<Self> {
-        if !p.is_absolute()
-            || p.parent().is_none()
-            || p.to_string_lossy().starts_with(r"\\") && !p.to_string_lossy().starts_with(r"\\?\")
-        {
+        Self::checked(p, temp, skip, &protected()?)
+    }
+    pub(super) fn checked(p: &Path, temp: bool, skip: &[String], protected: &[PathBuf]) -> Option<Self> {
+        if !no_reparse_in_path(p) {
             return None;
         }
+        let shape = path_shape(p)?;
         let path = fs::canonicalize(p).ok()?;
+        if path_shape(&path) != Some(shape) {
+            return None;
+        }
         let key = fold(&path);
         if !matches!(key.components().next()?,std::path::Component::Prefix(x) if matches!(x.kind(),std::path::Prefix::Disk(_)))
             || key.parent().is_none()
@@ -154,8 +216,7 @@ impl Root {
             return None;
         }
 
-        for x in protected()? {
-            let x = fold(&x);
+        for x in protected {
             if x.starts_with(&key) {
                 return None;
             }
@@ -179,26 +240,38 @@ impl Root {
         }
 
         let f = open(&path, LOOK, SHARE)?;
-        if !f.metadata().ok()?.is_dir() || real(&f)? != path {
+        let meta = f.metadata().ok()?;
+        if !meta.is_dir() || reparse(&meta) || real(&f)? != path {
             return None;
         }
         Some(Self {
             path,
+            guard_exe: None,
             temp,
             identity: id(&f)?,
             before: SystemTime::now() - Duration::from_secs(if temp { 86400 } else { 0 }),
             skip: skip_paths,
         })
     }
+    pub(super) fn with_exe(mut self, exe: &'static str) -> Self {
+        self.guard_exe = Some(exe);
+        self
+    }
     #[cfg(test)]
     pub fn set_before(&mut self, t: SystemTime) {
         self.before = t
     }
     pub fn walk(&self, delete: bool, c: &Cancel, r: &mut Row) {
+        if !no_reparse_in_path(&self.path) {
+            return;
+        }
         let Some(f) = open(&self.path, LOOK, if delete { PIN } else { SHARE }) else {
             return;
         };
-        if id(&f) != Some(self.identity) || real(&f).as_ref() != Some(&self.path) {
+        if f.metadata().map_or(true, |m| !m.is_dir() || reparse(&m))
+            || id(&f) != Some(self.identity)
+            || real(&f).as_ref() != Some(&self.path)
+        {
             return;
         }
         let bytes = self.visit(&self.path, delete, c, r, 0);
@@ -235,11 +308,22 @@ impl Root {
             }
             let mut held = None;
             if delete || m.is_file() && m.len() >= PROBE {
-                let Some(f) = open(&path, TAKE, if delete { PIN } else { SHARE }) else {
+                let want_dir = m.is_dir();
+                // File khi xoá mở độc quyền (share = 0) để không xoá file đang bị tiến trình khác ghi/đọc.
+                let share = if delete {
+                    if want_dir { PIN } else { 0 }
+                } else {
+                    NO_WRITE
+                };
+                let Some(f) = open(&path, TAKE, share) else {
                     r.kept += m.len();
                     continue;
                 };
                 let Ok(now) = f.metadata() else { continue };
+                if now.is_dir() != want_dir {
+                    r.kept += now.len();
+                    continue;
+                }
                 m = now;
                 if reparse(&m) || !path.starts_with(&self.path) || real(&f).as_ref() != Some(&path)
                 {

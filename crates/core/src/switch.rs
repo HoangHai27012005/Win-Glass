@@ -9,20 +9,32 @@ use crate::search::bare;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Switch {
     pub monitor: MonitorId,
+    pub show_at: crate::data::Ms,
     /// Đã lọc theo `filter`. Dùng gần nhất đứng trước. Tên và icon tra trong `App::apps`.
     pub windows: Vec<WindowId>,
     pub picked: usize,
     pub filter: String,
 }
 
+impl Switch {
+    pub fn has_desktop(&self) -> bool {
+        self.filter.is_empty() && self.windows.len() == 1
+    }
+
+    fn count(&self) -> usize {
+        self.windows.len() + usize::from(self.has_desktop())
+    }
+}
+
 impl App {
     /// Mọi cửa sổ khớp bộ lọc, dùng gần nhất đứng trước.
-    fn switch_windows(&self, filter: &str) -> Vec<WindowId> {
+    fn switch_windows(&self, monitor: MonitorId, filter: &str) -> Vec<WindowId> {
         let filter = bare(filter);
         let mut all: Vec<_> = self
             .apps
             .iter()
             .flat_map(|a| a.windows.iter().map(move |w| (a, w)))
+            .filter(|(_, w)| !self.config.start.alt_man_chuot || w.monitor == monitor)
             .filter(|(a, w)| filter.is_empty() || bare(&w.title).contains(&filter) || bare(&a.name).contains(&filter))
             .map(|(_, w)| (w.used, w.id))
             .collect();
@@ -37,7 +49,7 @@ impl App {
             }
             return;
         };
-        let n = s.windows.len();
+        let n = s.count();
         match key {
             Hot::Switch { .. } if n == 0 => {}
             Hot::Switch { back } => s.picked = (s.picked + if back { n - 1 } else { 1 }) % n,
@@ -53,8 +65,14 @@ impl App {
             Hot::Close => fx.extend(s.windows.get(s.picked).map(|w| Effect::CloseWindow(*w))),
             Hot::Cancel => self.switch = None,
             Hot::Commit => {
-                fx.extend(s.windows.get(s.picked).map(|w| Effect::Activate(*w)));
-                self.switch = None;
+                if let Some(&id) = s.windows.get(s.picked) {
+                    fx.push(Effect::Activate(id));
+                    self.switch = None;
+                } else if s.has_desktop() {
+                    self.switch_desktop(fx);
+                } else {
+                    self.switch = None;
+                }
             }
             Hot::Jump(_)
             | Hot::Win
@@ -77,22 +95,36 @@ impl App {
     }
 
     fn switch_open(&mut self, monitor: MonitorId, back: bool, fx: &mut Vec<Effect>) {
-        let windows = self.switch_windows("");
+        let windows = self.switch_windows(monitor, "");
         if windows.is_empty() {
             return;
         }
         self.set_open(None, fx);
         // Cửa sổ đầu là cái đang dùng, nên chọn cái kế. Đang ở desktop thì cái đầu mới là cái cần tới.
         let using = self.apps.iter().flat_map(|a| &a.windows).any(|w| w.id == windows[0] && w.active);
-        let picked = if back { windows.len() - 1 } else { usize::from(using && windows.len() > 1) };
-        self.switch = Some(Switch { monitor, windows, picked, filter: String::new() });
+        let picked = if back && windows.len() > 1 { windows.len() - 1 } else { usize::from(using) };
+        let show_at = self.now.saturating_add(self.config.start.alt_tre.min(2000));
+        self.switch = Some(Switch { monitor, windows, picked, filter: String::new(), show_at });
+    }
+
+    pub fn visible_switch(&self) -> Option<&Switch> {
+        self.switch.as_ref().filter(|s| self.now >= s.show_at)
     }
 
     fn switch_filter(&mut self) {
-        let Some(filter) = self.switch.as_ref().map(|s| s.filter.clone()) else { return };
-        let windows = self.switch_windows(&filter);
+        let Some(s) = self.switch.as_ref() else { return };
+        let windows = self.switch_windows(s.monitor, &s.filter);
         if let Some(s) = &mut self.switch {
             (s.windows, s.picked) = (windows, 0);
+        }
+    }
+
+    pub(crate) fn switch_desktop(&mut self, fx: &mut Vec<Effect>) {
+        if let Some(s) = &self.switch
+            && s.has_desktop()
+        {
+            fx.push(Effect::Minimize(s.windows[0]));
+            self.switch = None;
         }
     }
 
@@ -105,10 +137,16 @@ impl App {
     /// để các ô không nhảy chỗ dưới tay người dùng.
     pub(crate) fn switch_sync(&mut self) {
         let Some(s) = &mut self.switch else { return };
-        let alive = |id: &WindowId| self.apps.iter().any(|a| a.windows.iter().any(|w| w.id == *id));
+        let monitor = s.monitor;
+        let alive = |id: &WindowId| self.apps.iter().any(|a| a.windows.iter().any(|w| {
+            w.id == *id && (!self.config.start.alt_man_chuot || w.monitor == monitor)
+        }));
+        // Còn lại một cửa sổ thì mới có ô Màn hình nền: người dùng không chọn nó nên đừng nhảy sang.
+        let on_desktop = s.picked >= s.windows.len();
         let gone_before = s.windows.iter().take(s.picked).filter(|id| !alive(id)).count();
         s.windows.retain(alive);
-        s.picked = (s.picked - gone_before).min(s.windows.len().saturating_sub(1));
+        let room = if on_desktop { s.count() } else { s.windows.len() };
+        s.picked = (s.picked - gone_before).min(room.saturating_sub(1));
         if s.windows.is_empty() && s.filter.is_empty() {
             self.switch = None;
         }
@@ -155,6 +193,23 @@ mod tests {
 
     const NEXT: Hot = Hot::Switch { back: false };
     const PREV: Hot = Hot::Switch { back: true };
+
+    #[test]
+    fn bar_switch_filters_and_commits_before_showing() {
+        let mut app = app();
+        app.config.start.alt_man_chuot = true;
+        app.config.start.alt_tre = 150;
+        app.apps[2].windows[0].monitor = 1;
+        assert!(key(&mut app, NEXT).contains(&Effect::Wake(Some(151))));
+        assert_eq!(app.switch.as_ref().unwrap().windows, vec![3]);
+        assert!(app.visible_switch().is_none());
+        assert!(key(&mut app, Hot::Commit).contains(&Effect::Activate(3)));
+        app.on(151, Msg::Event(Event::Wake));
+        assert!(app.visible_switch().is_none());
+        key(&mut app, NEXT);
+        app.on(302, Msg::Event(Event::Wake));
+        assert!(app.visible_switch().is_some());
+    }
 
     #[test]
     fn goes_to_the_previous_window_and_wraps() {
@@ -232,6 +287,19 @@ mod tests {
         assert_eq!(app.switch, None);
     }
 
+    /// Đóng bớt cho tới khi còn một cửa sổ: vẫn chọn cửa sổ đó, không nhảy sang ô Màn hình nền rồi thu nhỏ nó.
+    #[test]
+    fn closing_down_to_one_window_keeps_that_window_picked() {
+        let mut app = App::new(Config::default(), Saved::default());
+        app.on(5, Msg::Event(Event::Apps(entries(&[(1, 90), (2, 80)]))));
+        key(&mut app, NEXT);
+        assert_eq!(app.switch.as_ref().unwrap().picked, 1);
+        assert!(key(&mut app, Hot::Close).contains(&Effect::CloseWindow(2)));
+        app.on(10, Msg::Event(Event::Apps(entries(&[(1, 90)]))));
+        assert_eq!(app.switch.as_ref().unwrap().picked, 0);
+        assert!(key(&mut app, Hot::Commit).contains(&Effect::Activate(1)));
+    }
+
     #[test]
     fn one_window_or_none() {
         let mut app = App::new(Config::default(), Saved::default());
@@ -239,7 +307,26 @@ mod tests {
         assert_eq!(app.switch, None);
         app.on(5, Msg::Event(Event::Apps(entries(&[(1, 5)]))));
         key(&mut app, NEXT);
+        assert_eq!(app.switch.as_ref().unwrap().picked, 1);
+        assert!(!key(&mut app, Hot::Close).iter().any(|e| matches!(e, Effect::CloseWindow(_))));
+        assert!(key(&mut app, Hot::Commit).contains(&Effect::Minimize(1)));
+        let mut list = entries(&[(1, 5)]);
+        list[0].windows[0].active = false;
+        list[0].windows[0].minimized = true;
+        app.on(10, Msg::Event(Event::Apps(list)));
+        key(&mut app, NEXT);
         assert_eq!(app.switch.as_ref().unwrap().picked, 0);
+        assert!(key(&mut app, Hot::Commit).contains(&Effect::Activate(1)));
+    }
+
+    #[test]
+    fn fullscreen_switch_commits_even_without_rendering() {
+        let mut app = app();
+        app.on(1, Msg::Event(Event::Apps(entries(&[(1, 90), (2, 80)]))));
+        app.on(2, Msg::Event(Event::Fullscreen(1, true)));
+        key(&mut app, NEXT);
+        assert_eq!(app.switch.as_ref().unwrap().windows, [1, 2]);
+        assert!(key(&mut app, Hot::Commit).contains(&Effect::Activate(2)));
     }
 
     #[test]

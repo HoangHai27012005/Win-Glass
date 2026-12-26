@@ -1216,6 +1216,14 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
         match &matched.rule.to {
             To::Trash => {
                 for m in members {
+                    // Không tự đưa thư mục đi kèm (như `<tên>_files`) vào Thùng rác chỉ vì trùng tên.
+                    if m.is_dir {
+                        out.skipped.push(Skipped {
+                            name: m.name.clone(),
+                            reason: "Không tự đưa thư mục đi kèm vào Thùng rác".into(),
+                        });
+                        continue;
+                    }
                     let from = format!("{root}\\{}", m.name);
                     let is_lead = m.name == leader.name;
                     out.items.push(PlanItem {

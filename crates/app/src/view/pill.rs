@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use pilune_core::app::{CalendarPill, Pill};
-use pilune_core::color::{BAD, BLACK, INFO, MUTED, OK, WARN, WHITE};
+use pilune_core::color::{BAD, BLACK, Color, INFO, MUTED, OK, WARN, WHITE};
 use pilune_core::data::{
     ActiveDownload, Agent, AgentState, Bitmap, Ci, DeviceKind, DownloadDone, Headset, Media,
     Notice, Pic, Pull, Site, Timer, TimerKind, Volume,
@@ -19,7 +19,10 @@ use pilune_ui::layout;
 
 use super::{Cx, digits, ellipsis, single_line, speaker_icon, tool_logo};
 
-const PILL_H: f32 = 34.0;
+/// Chiều cao viên pill ở trạng thái thu gọn: luôn khớp với chiều cao thanh đang đặt (Nổi và Notch).
+fn pill_h(cx: &Cx) -> f32 {
+    f32::from(cx.app.bar_size(true))
+}
 const MAX_PILL_W: f32 = 440.0;
 /// Bề rộng của pill nhạc. Bài có câu hát dài thì rộng thêm, nhiều nhất tới [`LYRIC_MAX_W`].
 pub const LYRIC_W: f32 = 288.0;
@@ -46,54 +49,63 @@ pub fn pill(cx: &Cx) -> Node<Action> {
     let cap = row([base(Len::Px(NOTCH_RADIUS))]).w(Len::Fill(1.0)).h(Len::Fill(1.0)).align(edge);
     let body = stack([base(Len::Fill(1.0)).radius(NOTCH_RADIUS), cap, body]);
     let (left, right) = shoulders(cx);
-    let h = if matches!(cx.app.pill, Pill::DropFile) { DROP_PILL_H } else { PILL_H };
+    let h = if matches!(cx.app.pill, Pill::DropFile) { DROP_PILL_H.max(pill_h(cx)) } else { pill_h(cx) };
     row([left, body, right]).align(edge).h(Len::Px(h))
 }
 
 /// Phần thân của pill. Khoá đổi theo loại nội dung để hai loại mờ chéo sang nhau.
 pub fn pill_body(cx: &Cx) -> Node<Action> {
+    let base_h = pill_h(cx);
     if let Some(id) = cx.app.terminal_alert {
-        return row([text("●", 12., 600).color(WARN), text("Terminal đang chờ", 13., 550).color(WHITE)])
-            .center().gap(8.).size(174., PILL_H).bg(cx.theme().surface.notch).radius(17.)
-            .button("Mở tab đang chờ", Action::Term(pilune_core::term::Cmd::Select(id)));
+        let mut n = row([text("●", 12., 600).color(WARN), text("Terminal đang chờ", 13., 550).color(WHITE)])
+            .center()
+            .gap(8.)
+            .size(174., base_h);
+        if !cx.notch() {
+            n = n.bg(cx.theme().surface.notch).radius(base_h * 0.5);
+        }
+        return n.button("Mở tab đang chờ", Action::Term(pilune_core::term::Cmd::Select(id)));
     }
     let notch = cx.notch();
     let drop_file = matches!(cx.app.pill, Pill::DropFile);
     let show_wait = cx.app.waiting && !matches!(cx.app.pill, Pill::AgentWaiting(_) | Pill::DropFile);
     let mut max_w = if notch { MAX_PILL_W - SHOULDER_SZ * 2.0 } else { MAX_PILL_W };
-    let pill_h = if drop_file { DROP_PILL_H } else { PILL_H };
+    let h = if drop_file { DROP_PILL_H.max(base_h) } else { base_h };
 
     let (name, content, fixed_w, edge) = match &cx.app.pill {
-        Pill::Date => ("date", pill_date(cx), None, None),
+        Pill::Date => ("date", pill_date(cx, h), None, None),
         Pill::Media(media) => {
-            let w = lyric_pill_w(cx, show_wait);
+            let w = lyric_pill_w(cx, show_wait, h);
             max_w = w;
-            ("media", pill_media(cx, media, show_wait, w), Some(w), None)
+            ("media", pill_media(cx, media, show_wait, w, h), Some(w), None)
         }
-        Pill::AgentWaiting(agent) => ("waiting", pill_agent_waiting(cx, agent), None, None),
-        Pill::AgentDone(agent) => ("done", pill_agent_done(agent), None, None),
-        Pill::TimeUp(kind) => ("time-up", pill_time_up(cx, *kind), None, None),
-        Pill::Volume(vol) => ("volume", pill_volume(*vol), Some(226.0), None),
-        Pill::Said(msg) => ("said", pill_said(msg), None, None),
-        Pill::Notice(notice) => ("notice", pill_notice(notice), None, None),
-        Pill::Ci(pull) => ("ci", pill_ci(pull), None, None),
-        Pill::Site(site) => ("site", pill_site(site), None, None),
-        Pill::Code { code, ends, .. } => ("code", pill_code(cx, code, *ends), Some(226.0), None),
+        Pill::AgentWaiting(agent) => ("waiting", pill_agent_waiting(cx, agent, h), None, None),
+        Pill::AgentDone(agent) => ("done", pill_agent_done(agent, h), None, None),
+        Pill::TimeUp(kind) => ("time-up", pill_time_up(cx, *kind, h), None, None),
+        Pill::Volume(vol) => ("volume", pill_volume(*vol, h), Some(226.0), None),
+        Pill::Said(msg) => ("said", pill_said(msg, h), None, None),
+        Pill::Notice(notice) => ("notice", pill_notice(notice, h), None, None),
+        Pill::Ci(pull) => ("ci", pill_ci(pull, h), None, None),
+        Pill::Site(site) => ("site", pill_site(site, h), None, None),
+        Pill::Code { code, ends, .. } => ("code", pill_code(cx, code, *ends, h), Some(226.0), None),
         Pill::Timer(timer) => {
-            let (node, left) = pill_timer(cx, timer);
+            let (node, left) = pill_timer(cx, timer, h);
             ("timer", node, Some(288.0), Some(left))
         }
-        Pill::Calendar(ev) => ("calendar", pill_calendar(cx, ev, show_wait), None, None),
-        Pill::Headset(headset) => ("headset", pill_headset(cx, headset), None, None),
-        Pill::Download(list) => ("download", pill_download(cx, list, show_wait, max_w), None, None),
-        Pill::DownloadDone(done) => ("download-done", pill_download_done(cx, done, show_wait, max_w), None, None),
-        Pill::SnapCopied(_) => ("snap-copied", pill_snap_copied(show_wait), None, None),
-        Pill::DropFile => ("drop-file", pill_drop(cx), Some(DROP_PILL_W), None),
+        Pill::Calendar(ev) => ("calendar", pill_calendar(cx, ev, show_wait, h), None, None),
+        Pill::Headset(headset) => ("headset", pill_headset(cx, headset, h), None, None),
+        Pill::Download(list) => ("download", pill_download(cx, list, show_wait, max_w, h), None, None),
+        Pill::DownloadDone(done) => ("download-done", pill_download_done(cx, done, show_wait, max_w, h), None, None),
+        Pill::SnapCopied(_) => ("snap-copied", pill_snap_copied(show_wait, h), None, None),
+        Pill::DropFile => ("drop-file", pill_drop(cx, h), Some(DROP_PILL_W), None),
     };
 
     let mut layers = vec![content];
     if let Some(value) = edge {
-        layers.push(shape(Shape::Edge { width: 2.4, value, color: WARN }, Len::Fill(1.0), Len::Fill(1.0)));
+        layers.push(
+            shape(Shape::Edge { width: 2.4, value, color: WARN }, Len::Fill(1.0), Len::Fill(1.0))
+                .radius(if notch { NOTCH_RADIUS } else { h * 0.5 }),
+        );
     }
     if drop_file && !notch {
         layers.push(shape(
@@ -119,13 +131,13 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
     }
 
     let mut body = if layers.len() == 1 { layers.pop().unwrap() } else { stack(layers) };
-    body = body.h(Len::Px(pill_h)).max_w(max_w).key(Key::at("pill", name), Motion::Slide);
+    body = body.h(Len::Px(h)).max_w(max_w).key(Key::at("pill", name), Motion::Slide);
     if let Some(w) = fixed_w {
         body = body.w(Len::Px(w));
     }
     if !notch {
         let theme = cx.theme();
-        body = body.fill(Fill::Down(vec![(0.0, theme.top), (210.0, theme.surface.bottom)])).radius(pill_h * 0.5);
+        body = body.fill(Fill::Down(vec![(0.0, theme.top), (210.0, theme.surface.bottom)])).radius(h * 0.5);
     }
     body.button("Viên thuốc", Action::PillClick).on(Gesture::Right, Action::Open(Place::Menu(Menu::Pill)))
 }
@@ -136,9 +148,9 @@ pub fn shoulders(cx: &Cx) -> (Node<Action>, Node<Action>) {
     (pic(left, SHOULDER_SZ, SHOULDER_SZ), pic(right, SHOULDER_SZ, SHOULDER_SZ))
 }
 
-fn pill_date(cx: &Cx) -> Node<Action> {
+fn pill_date(cx: &Cx, h: f32) -> Node<Action> {
     row([ellipsis(fmt::date(&cx.app.clock), 14.5, 600).color(WHITE)])
-        .h(Len::Px(PILL_H))
+        .h(Len::Px(h))
         .pad(14.0, 0.0, 14.0, 0.0)
 }
 
@@ -148,17 +160,17 @@ fn around_lyric(show_wait: bool) -> f32 {
 }
 
 /// Đủ rộng cho phần lớn câu hát của bài, và giữ nguyên suốt bài để các cụm hai bên không xê dịch theo từng câu.
-fn lyric_pill_w(cx: &Cx, show_wait: bool) -> f32 {
+fn lyric_pill_w(cx: &Cx, show_wait: bool, h: f32) -> f32 {
     let Some(line) = cx.app.lyric_for_width() else { return LYRIC_W };
     let room = if cx.notch() { cx.lyric_room - SHOULDER_SZ * 2.0 } else { cx.lyric_room };
-    let text = layout(cx.ink, &ellipsis(line, 14.5, 600), f32::INFINITY, PILL_H).rect.w;
+    let text = layout(cx.ink, &ellipsis(line, 14.5, 600), f32::INFINITY, h).rect.w;
     (text + around_lyric(show_wait)).ceil().min(room).max(LYRIC_W)
 }
 
 /// Câu hát dài hơn chỗ có thì xuống hai dòng chữ nhỏ, để vẫn đọc được trọn câu.
-fn lyric(cx: &Cx, line: &str, room: f32) -> Node<Action> {
+fn lyric(cx: &Cx, line: &str, room: f32, h: f32) -> Node<Action> {
     let one = ellipsis(line, 14.5, 600);
-    if layout(cx.ink, &one, f32::INFINITY, PILL_H).rect.w <= room {
+    if layout(cx.ink, &one, f32::INFINITY, h).rect.w <= room {
         return one;
     }
     let small = |size: f32, lines: u32| {
@@ -169,7 +181,7 @@ fn lyric(cx: &Cx, line: &str, room: f32) -> Node<Action> {
     small(if fits(12.0) { 12.0 } else { 10.5 }, 2)
 }
 
-fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32) -> Node<Action> {
+fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32, h: f32) -> Node<Action> {
     let theme = cx.theme();
     let cover = match &media.cover {
         Some(p) => pic(p, 23.0, 23.0).radius(6.5),
@@ -180,9 +192,9 @@ fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32) -> Node<Action> {
         .iter()
         .enumerate()
         .map(|(i, &level)| {
-            let h = (14.0 * level.clamp(0.0, 1.0)).max(2.0);
+            let bh = (14.0 * level.clamp(0.0, 1.0)).max(2.0);
             Node::new(Kind::Space)
-                .size(2.5, h)
+                .size(2.5, bh)
                 .bg(theme.accent_light)
                 .radius(2.0)
                 .key(Key::at("wave", i), Motion::Jump)
@@ -191,7 +203,7 @@ fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32) -> Node<Action> {
     let right_pad = if show_wait { 24.0 } else { 14.0 };
     let eq = row(bars).gap(2.5).h(Len::Px(14.0)).align(Align::Center);
     let label = match cx.app.current_lyric() {
-        Some(line) => lyric(cx, line, w - around_lyric(show_wait)),
+        Some(line) => lyric(cx, line, w - around_lyric(show_wait), h),
         None => ellipsis(&media.title, 14.5, 600),
     };
     let label = label
@@ -200,12 +212,12 @@ fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32) -> Node<Action> {
         .key(Key::of("pill-media-line"), Motion::Roll);
 
     row([cover, label, eq])
-        .size(w, PILL_H)
+        .size(w, h)
         .pad(6.0, 0.0, right_pad, 0.0)
         .gap(9.0)
 }
 
-fn pill_agent_waiting(cx: &Cx, agent: &Agent) -> Node<Action> {
+fn pill_agent_waiting(cx: &Cx, agent: &Agent, h: f32) -> Node<Action> {
     let lead = match agent.state {
         AgentState::WaitingInput => format!("{} hỏi bạn", agent.name),
         _ => format!("{} chờ duyệt", agent.name),
@@ -215,10 +227,10 @@ fn pill_agent_waiting(cx: &Cx, agent: &Agent) -> Node<Action> {
         kids.push(ellipsis(&agent.title, 14.5, 500).color(MUTED));
     }
     kids.push(action_chip(cx, "Mở"));
-    row(kids).h(Len::Px(PILL_H)).pad(14.0, 0.0, 5.0, 0.0).gap(9.0)
+    row(kids).h(Len::Px(h)).pad(14.0, 0.0, 5.0, 0.0).gap(9.0)
 }
 
-fn pill_agent_done(agent: &Agent) -> Node<Action> {
+fn pill_agent_done(agent: &Agent, h: f32) -> Node<Action> {
     let failed = agent.state == AgentState::Failed;
     let lead = if failed {
         format!("{} bị lỗi", agent.name)
@@ -232,10 +244,10 @@ fn pill_agent_done(agent: &Agent) -> Node<Action> {
     if failed {
         kids.push(Node::new(Kind::Space).size(7.0, 7.0).bg(BAD).radius(3.5));
     }
-    row(kids).h(Len::Px(PILL_H)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
+    row(kids).h(Len::Px(h)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
 }
 
-fn pill_time_up(cx: &Cx, kind: TimerKind) -> Node<Action> {
+fn pill_time_up(cx: &Cx, kind: TimerKind, h: f32) -> Node<Action> {
     let (ic, label) = match kind {
         TimerKind::Timer => ("f-timer", "Hết giờ hẹn"),
         TimerKind::Focus => ("f-weather-moon", "Hết phiên tập trung"),
@@ -245,12 +257,12 @@ fn pill_time_up(cx: &Cx, kind: TimerKind) -> Node<Action> {
         ellipsis(label, 14.5, 600).color(WHITE),
         action_chip(cx, "Tắt"),
     ])
-    .h(Len::Px(PILL_H))
+    .h(Len::Px(h))
     .pad(14.0, 0.0, 5.0, 0.0)
     .gap(9.0)
 }
 
-fn pill_volume(vol: Volume) -> Node<Action> {
+fn pill_volume(vol: Volume, h: f32) -> Node<Action> {
     let level = if vol.muted { 0 } else { vol.level.min(100) };
     let bar = shape(
         Shape::Bar {
@@ -267,12 +279,12 @@ fn pill_volume(vol: Volume) -> Node<Action> {
         .justify(Align::End)
         .color(WHITE);
     row([icon(speaker_icon(vol), 16.0).color(WHITE), bar, num])
-        .size(226.0, PILL_H)
+        .size(226.0, h)
         .pad(14.0, 0.0, 14.0, 0.0)
         .gap(9.0)
 }
 
-fn pill_said(msg: &str) -> Node<Action> {
+fn pill_said(msg: &str, h: f32) -> Node<Action> {
     let clean = single_line(msg);
     if let Some(rest) = clean.strip_prefix(CONFIG_ERR_PREFIX) {
         let detail = rest.trim_start_matches([',', ':', ' ']);
@@ -288,7 +300,17 @@ fn pill_said(msg: &str) -> Node<Action> {
             ellipsis(CONFIG_ERR_PREFIX, 14.5, 600).color(WHITE),
             ellipsis(sub, 14.5, 500).color(MUTED),
         ])
-        .h(Len::Px(PILL_H))
+        .h(Len::Px(h))
+        .pad(14.0, 0.0, 14.0, 0.0)
+        .gap(9.0);
+    }
+
+    if let Some(bat) = parse_battery_said(&clean) {
+        return row([
+            pill_battery_icon(bat),
+            ellipsis(clean, 14.5, 600).color(WHITE),
+        ])
+        .h(Len::Px(h))
         .pad(14.0, 0.0, 14.0, 0.0)
         .gap(9.0);
     }
@@ -297,12 +319,116 @@ fn pill_said(msg: &str) -> Node<Action> {
         icon("f-checkmark-circle", 16.0).color(WHITE),
         ellipsis(clean, 14.5, 600).color(WHITE),
     ])
-    .h(Len::Px(PILL_H))
+    .h(Len::Px(h))
     .pad(14.0, 0.0, 14.0, 0.0)
     .gap(9.0)
 }
 
-fn pill_notice(notice: &Notice) -> Node<Action> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BatterySaid {
+    Charging(u8),
+    Unplugged(u8),
+    Low(u8),
+}
+
+fn leading_percent(s: &str) -> Option<u8> {
+    let n = s.bytes().take_while(u8::is_ascii_digit).count();
+    if n == 0 || !s.get(n..)?.starts_with('%') {
+        return None;
+    }
+    s.get(..n)?.parse::<u8>().ok().map(|v| v.min(100))
+}
+
+fn parse_battery_said(clean: &str) -> Option<BatterySaid> {
+    if let Some(rest) = clean.strip_prefix("Cắm sạc ") {
+        return leading_percent(rest).map(BatterySaid::Charging);
+    }
+    if let Some(rest) = clean.strip_prefix("Rút sạc ") {
+        return leading_percent(rest).map(BatterySaid::Unplugged);
+    }
+    if let Some(rest) = clean.strip_prefix("Còn ").and_then(|s| s.strip_suffix("% pin")) {
+        return rest.parse::<u8>().ok().map(|v| BatterySaid::Low(v.min(100)));
+    }
+    None
+}
+
+fn pill_battery_icon(bat: BatterySaid) -> Node<Action> {
+    let shells = pill_battery_shells();
+    match bat {
+        BatterySaid::Charging(_) => {
+            let tint = row([Node::new(Kind::Space).size(16.0, 7.0).bg(OK.alpha(0.18)).radius(1.6)])
+                .pad(2.5, 3.5, 0.0, 0.0);
+            let bolt = row([icon("f-flash", 10.5).color(OK)]).size(21.0, 14.0).center();
+            stack([pic(&shells[0], 24.0, 14.0), tint, bolt]).size(24.0, 14.0)
+        }
+        BatterySaid::Unplugged(pct) => {
+            let w = (16.0 * f32::from(pct) / 100.0).clamp(2.5, 16.0);
+            let fill = row([Node::new(Kind::Space).size(w, 7.0).bg(WHITE).radius(1.6)])
+                .pad(2.5, 3.5, 0.0, 0.0);
+            stack([pic(&shells[1], 24.0, 14.0), fill]).size(24.0, 14.0)
+        }
+        BatterySaid::Low(pct) => {
+            let critical = pct <= 10;
+            let (shell, col, min_w) = if critical { (&shells[3], BAD, 2.2) } else { (&shells[2], WARN, 2.5) };
+            let w = (16.0 * f32::from(pct) / 100.0).clamp(min_w, 16.0);
+            let fill = row([Node::new(Kind::Space).size(w, 7.0).bg(col).radius(1.6)])
+                .pad(2.5, 3.5, 0.0, 0.0);
+            stack([pic(shell, 24.0, 14.0), fill]).size(24.0, 14.0)
+        }
+    }
+}
+
+/// Khung pin 24×14 lấy mẫu 4× theo bốn màu: đang sạc (`OK`), rút sạc (`WHITE`), cảnh báo 20% (`WARN`), đỏ 10% (`BAD`).
+fn pill_battery_shells() -> &'static [Pic; 4] {
+    static CACHE: OnceLock<[Pic; 4]> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        [
+            build_pill_battery_shell(OK.alpha(0.95)),
+            build_pill_battery_shell(WHITE.alpha(0.75)),
+            build_pill_battery_shell(WARN.alpha(0.92)),
+            build_pill_battery_shell(BAD.alpha(0.95)),
+        ]
+    })
+}
+
+fn build_pill_battery_shell(color: Color) -> Pic {
+    const SCALE: u32 = 4;
+    const W: u32 = 24 * SCALE;
+    const H: u32 = 14 * SCALE;
+    let mut px = vec![0u8; (W * H * 4) as usize];
+
+    let sd_rrect = |x: f32, y: f32, x0: f32, y0: f32, rw: f32, rh: f32, r: f32| -> f32 {
+        let cx = x0 + rw * 0.5;
+        let cy = y0 + rh * 0.5;
+        let qx = (x - cx).abs() - (rw * 0.5 - r);
+        let qy = (y - cy).abs() - (rh * 0.5 - r);
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    };
+
+    for y in 0..H {
+        let ly = (y as f32 + 0.5) / SCALE as f32;
+        for x in 0..W {
+            let lx = (x as f32 + 0.5) / SCALE as f32;
+            let outer = sd_rrect(lx, ly, 0.0, 1.0, 21.0, 12.0, 3.5);
+            let inner = sd_rrect(lx, ly, 1.3, 2.3, 18.4, 9.4, 2.2);
+            let border = ((0.5 - outer).clamp(0.0, 1.0) - (0.5 - inner).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+
+            let nub_d = sd_rrect(lx, ly, 20.5, 4.5, 3.2, 5.0, 1.5);
+            let nub = if lx >= 22.0 { (0.5 - nub_d).clamp(0.0, 1.0) } else { 0.0 };
+
+            let a = (border.max(nub) * color.a).clamp(0.0, 1.0);
+            let i = ((y * W + x) * 4) as usize;
+            // BGRA nhân sẵn alpha.
+            px[i] = (f32::from(color.b) * a).round() as u8;
+            px[i + 1] = (f32::from(color.g) * a).round() as u8;
+            px[i + 2] = (f32::from(color.r) * a).round() as u8;
+            px[i + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    Pic(Arc::new(Bitmap { w: W, h: H, px }))
+}
+
+fn pill_notice(notice: &Notice, h: f32) -> Node<Action> {
     let app_pic = match &notice.icon {
         Some(p) => pic(p, 16.0, 16.0),
         None => Node::new(Kind::Space).size(16.0, 16.0),
@@ -313,32 +439,32 @@ fn pill_notice(notice: &Notice) -> Node<Action> {
     if !body.is_empty() {
         kids.push(ellipsis(body, 14.5, 500).color(MUTED));
     }
-    row(kids).h(Len::Px(PILL_H)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
+    row(kids).h(Len::Px(h)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
 }
 
 /// Tin hỏng: icon, việc gì, ở đâu, rồi chấm đỏ.
-fn pill_broken(mark: &'static str, lead: String, place: String) -> Node<Action> {
+fn pill_broken(mark: &'static str, lead: String, place: String, h: f32) -> Node<Action> {
     row([
         icon(mark, 16.0).color(WHITE),
         ellipsis(lead, 14.5, 600).color(WHITE),
         ellipsis(place, 14.5, 500).color(MUTED),
         Node::new(Kind::Space).size(7.0, 7.0).bg(BAD).radius(3.5),
     ])
-    .h(Len::Px(PILL_H))
+    .h(Len::Px(h))
     .pad(14.0, 0.0, 14.0, 0.0)
     .gap(9.0)
 }
 
-fn pill_ci(pull: &Pull) -> Node<Action> {
+fn pill_ci(pull: &Pull, h: f32) -> Node<Action> {
     let count = if let Ci::Failed(n) = pull.ci { n.max(1) } else { 1 };
-    pill_broken("m-github", format!("{count} test lỗi"), format!("{}, nhánh {}", pull.repo, pull.branch))
+    pill_broken("m-github", format!("{count} test lỗi"), format!("{}, nhánh {}", pull.repo, pull.branch), h)
 }
 
-fn pill_site(site: &Site) -> Node<Action> {
-    pill_broken("f-server", format!("{} không trả lời", site.name), site.host.clone())
+fn pill_site(site: &Site, h: f32) -> Node<Action> {
+    pill_broken("f-server", format!("{} không trả lời", site.name), site.host.clone(), h)
 }
 
-fn pill_code(cx: &Cx, code: &str, ends: u64) -> Node<Action> {
+fn pill_code(cx: &Cx, code: &str, ends: u64, h: f32) -> Node<Action> {
     let bub = row([icon("f-key", 16.0).color(INFO)])
         .size(24.0, 24.0)
         .bg(INFO.alpha(0.26))
@@ -366,12 +492,12 @@ fn pill_code(cx: &Cx, code: &str, ends: u64) -> Node<Action> {
     .key(Key::of("pill-code-ring"), Motion::Value);
 
     row([bub, otp, ring])
-        .size(226.0, PILL_H)
+        .size(226.0, h)
         .pad(5.0, 0.0, 11.0, 0.0)
         .gap(0.0)
 }
 
-fn pill_timer(cx: &Cx, timer: &Timer) -> (Node<Action>, f32) {
+fn pill_timer(cx: &Cx, timer: &Timer, h: f32) -> (Node<Action>, f32) {
     let left = timer.ends_at.saturating_sub(cx.app.unix()).max(0) as u32;
     let frac = if timer.total > 0 {
         (left as f32 / timer.total as f32).clamp(0.0, 1.0)
@@ -388,13 +514,13 @@ fn pill_timer(cx: &Cx, timer: &Timer) -> (Node<Action>, f32) {
         ellipsis(label, 14.5, 600).color(WHITE).grow(),
         digits("timer-d", &mmss, 14.5, 600, WARN),
     ])
-    .size(288.0, PILL_H)
+    .size(288.0, h)
     .pad(14.0, 0.0, 14.0, 0.0)
     .gap(9.0);
     (content, frac)
 }
 
-fn pill_calendar(cx: &Cx, ev: &CalendarPill, show_wait: bool) -> Node<Action> {
+fn pill_calendar(cx: &Cx, ev: &CalendarPill, show_wait: bool, h: f32) -> Node<Action> {
     let diff = ev.starts_at.saturating_sub(cx.app.unix());
     let mins = ((diff + 59) / 60).clamp(1, 30);
     let right_pad = if show_wait { 22.0 } else { 14.0 };
@@ -404,7 +530,7 @@ fn pill_calendar(cx: &Cx, ev: &CalendarPill, show_wait: bool) -> Node<Action> {
     ])
     .gap(4.0);
     row([icon("f-calendar-ltr", 16.0).color(cx.theme().accent_light), label])
-        .h(Len::Px(PILL_H))
+        .h(Len::Px(h))
         .pad(14.0, 0.0, right_pad, 0.0)
         .gap(9.0)
 }
@@ -464,26 +590,26 @@ fn build_shoulder(right: bool, below: bool) -> Pic {
 const DROP_PILL_H: f32 = 44.0;
 const DROP_PILL_W: f32 = 232.0;
 
-fn pill_drop(cx: &Cx) -> Node<Action> {
+fn pill_drop(cx: &Cx, h: f32) -> Node<Action> {
     row([
         icon("f-arrow-download", 18.0).color(cx.theme().accent_light),
         text("Thả vào kệ", 15.0, 600).color(WHITE),
     ])
-    .size(DROP_PILL_W, DROP_PILL_H)
+    .size(DROP_PILL_W, h)
     .center()
     .gap(9.0)
 }
 
-fn pill_headset(cx: &Cx, h: &Headset) -> Node<Action> {
-    let ic = match h.kind {
+fn pill_headset(cx: &Cx, h_dev: &Headset, h: f32) -> Node<Action> {
+    let ic = match h_dev.kind {
         DeviceKind::Speaker => "f-speaker-2",
         _ => "f-headphones",
     };
     let mut kids = vec![
         icon(ic, 16.0).color(cx.theme().accent_light),
-        ellipsis(&h.name, 14.5, 600).color(WHITE),
+        ellipsis(&h_dev.name, 14.5, 600).color(WHITE),
     ];
-    match h.battery {
+    match h_dev.battery {
         Some(pct) => {
             let pct = pct.min(100);
             let bat_col = if pct <= 20 { BAD } else { OK };
@@ -498,7 +624,7 @@ fn pill_headset(cx: &Cx, h: &Headset) -> Node<Action> {
             kids.push(text("Đã kết nối", 14.0, 500).color(MUTED));
         }
     }
-    row(kids).h(Len::Px(PILL_H)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
+    row(kids).h(Len::Px(h)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
 }
 
 // ---- Tải file ----
@@ -559,8 +685,8 @@ pub(crate) fn middle_truncate(name: &str, max_chars: usize) -> String {
     out
 }
 
-fn fit_middle_name(cx: &Cx, name: &str, size: f32, weight: u32, max_w: f32) -> String {
-    let measure = |s: &str| layout(cx.ink, &text::<Action>(s, size, weight), f32::INFINITY, PILL_H).rect.w;
+fn fit_middle_name(cx: &Cx, name: &str, size: f32, weight: u32, max_w: f32, h: f32) -> String {
+    let measure = |s: &str| layout(cx.ink, &text::<Action>(s, size, weight), f32::INFINITY, h).rect.w;
     if measure(name) <= max_w {
         return name.to_string();
     }
@@ -584,7 +710,7 @@ fn fit_middle_name(cx: &Cx, name: &str, size: f32, weight: u32, max_w: f32) -> S
     best
 }
 
-fn pill_download(cx: &Cx, list: &[ActiveDownload], show_wait: bool, max_w: f32) -> Node<Action> {
+fn pill_download(cx: &Cx, list: &[ActiveDownload], show_wait: bool, max_w: f32, h: f32) -> Node<Action> {
     let right_pad = if show_wait { 24.0 } else { 14.0 };
     if list.len() >= 2 {
         let total_speed: u64 = list.iter().map(|d| d.speed).sum();
@@ -596,57 +722,57 @@ fn pill_download(cx: &Cx, list: &[ActiveDownload], show_wait: bool, max_w: f32) 
             text(lead, 14.5, 600).color(WHITE),
             text(stat, 14.0, 500).color(MUTED),
         ])
-        .h(Len::Px(PILL_H))
+        .h(Len::Px(h))
         .pad(14.0, 0.0, right_pad, 0.0)
         .gap(9.0);
     }
 
     let Some(dl) = list.first() else {
-        return pill_date(cx);
+        return pill_date(cx, h);
     };
     let stat = if dl.speed > 0 {
         format!("{} · {}", fmt::bytes(dl.bytes), fmt_speed(dl.speed))
     } else {
         fmt::bytes(dl.bytes)
     };
-    let stat_w = layout(cx.ink, &text::<Action>(&stat, 14.0, 500), f32::INFINITY, PILL_H).rect.w;
+    let stat_w = layout(cx.ink, &text::<Action>(&stat, 14.0, 500), f32::INFINITY, h).rect.w;
     let name_room = (max_w - 14.0 - right_pad - 16.0 - 9.0 - 9.0 - stat_w).max(60.0);
-    let shown = fit_middle_name(cx, &dl.name, 14.5, 600, name_room);
+    let shown = fit_middle_name(cx, &dl.name, 14.5, 600, name_room, h);
 
     row([
         icon("f-arrow-download", 16.0).color(cx.theme().accent_light),
         text(shown, 14.5, 600).color(WHITE),
         text(stat, 14.0, 500).color(MUTED),
     ])
-    .h(Len::Px(PILL_H))
+    .h(Len::Px(h))
     .pad(14.0, 0.0, right_pad, 0.0)
     .gap(9.0)
 }
 
-fn pill_download_done(cx: &Cx, done: &DownloadDone, show_wait: bool, max_w: f32) -> Node<Action> {
+fn pill_download_done(cx: &Cx, done: &DownloadDone, show_wait: bool, max_w: f32, h: f32) -> Node<Action> {
     let right_pad = if show_wait { 24.0 } else { 14.0 };
     let prefix = "Đã tải xong ";
-    let prefix_w = layout(cx.ink, &text::<Action>(prefix, 14.5, 600), f32::INFINITY, PILL_H).rect.w;
+    let prefix_w = layout(cx.ink, &text::<Action>(prefix, 14.5, 600), f32::INFINITY, h).rect.w;
     let name_room = (max_w - 14.0 - right_pad - 16.0 - 9.0 - prefix_w).max(60.0);
-    let shown = fit_middle_name(cx, &done.name, 14.5, 600, name_room);
+    let shown = fit_middle_name(cx, &done.name, 14.5, 600, name_room, h);
 
     row([
         icon("f-checkmark-circle", 16.0).color(OK),
         ellipsis(format!("{prefix}{shown}"), 14.5, 600).color(WHITE),
     ])
-    .h(Len::Px(PILL_H))
+    .h(Len::Px(h))
     .pad(14.0, 0.0, right_pad, 0.0)
     .gap(9.0)
 }
 
-fn pill_snap_copied(show_wait: bool) -> Node<Action> {
+fn pill_snap_copied(show_wait: bool, h: f32) -> Node<Action> {
     let right_pad = if show_wait { 24.0 } else { 14.0 };
     row([
         icon("f-checkmark-circle", 16.0).color(OK),
         text("Đã chép ảnh", 14.5, 600).color(WHITE),
         text("Bấm để vẽ lại", 13.5, 500).color(MUTED),
     ])
-    .h(Len::Px(PILL_H))
+    .h(Len::Px(h))
     .pad(14.0, 0.0, right_pad, 0.0)
     .gap(9.0)
 }

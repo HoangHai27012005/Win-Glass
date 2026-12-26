@@ -12,7 +12,7 @@ use pilune_core::settings;
 use pilune_core::widget::{self, WidgetId, days, intern, online, time};
 use pilune_ui::node::{
     Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape,
-    space, stack, text,
+    space, stack, surface, text,
 };
 
 use super::{Cx, coding, ellipsis, single_line, tool_badge, tool_logo};
@@ -142,8 +142,23 @@ pub(super) fn panel_shell(
     scale: f32,
     draw_bg: bool,
 ) -> Node<Action> {
+    panel_shell_with(cx, content, None, w, max_h, scale, draw_bg)
+}
+
+fn panel_shell_with(
+    cx: &Cx,
+    content: Node<Action>,
+    extra_bg: Option<Node<Action>>,
+    w: f32,
+    max_h: f32,
+    scale: f32,
+    draw_bg: bool,
+) -> Node<Action> {
     let rad = PANEL_RAD * scale;
-    let mut layers = if draw_bg { panel_layers(cx, scale) } else { Vec::with_capacity(1) };
+    let mut layers = if draw_bg { panel_layers(cx, scale) } else { Vec::with_capacity(2) };
+    if let Some(bg) = extra_bg {
+        layers.push(bg);
+    }
     layers.push(content);
     let rounded = stack(layers).w(Len::Px(w)).max_h(max_h).radius(rad);
     if cx.notch() {
@@ -157,6 +172,36 @@ pub(super) fn panel_shell(
     }
 }
 
+/// Quầng màu toả ra từ bìa album động ở trang chủ: rộng hết bề ngang bảng (bo theo góc bảng),
+/// mở rộng thêm ~32 px phía trên và dưới ô Nhạc, đặt sau `panel-page/home` để không che lời chào, giờ hay ô Agent.
+fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
+    let art = cx.art?;
+    if !cx.app.config.nhac.nen_nhac || cx.app.media.is_none() {
+        return None;
+    }
+    // Chỉ bật quầng cố định đầu bảng khi ô Nhạc đứng đầu danh sách ô đang hiện.
+    let first = cx.app.tiles().into_iter().find(|id| tile_span(cx, id).is_some());
+    if first != Some("nhac") {
+        return None;
+    }
+    const OVERFLOW: f32 = 32.0;
+    let glow_top = (HOME_HEADER_H - OVERFLOW).max(0.0);
+    let glow_h = 71.0 + OVERFLOW * 2.0;
+    let bg = surface(
+        pilune_ui::Surface::backdrop(art.id, art.brush.clone()).with_preview(art.preview.clone()),
+        PANEL_W,
+        glow_h,
+    )
+    .w(Len::Fill(1.0))
+    .h(Len::Px(glow_h))
+    .key(Key::of("media-art-bg"), Motion::Slide);
+    Some(
+        col([Node::new(Kind::Space).size(1.0, glow_top), bg])
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0)),
+    )
+}
+
 fn wrap_panel(cx: &Cx, page: Page, content: Node<Action>, max_h: f32) -> Node<Action> {
     let page_motion = if page == Page::Home {
         Motion::PageBack
@@ -166,7 +211,9 @@ fn wrap_panel(cx: &Cx, page: Page, content: Node<Action>, max_h: f32) -> Node<Ac
     let page_node = content
         .w(Len::Px(PANEL_W))
         .key(Key::at("panel-page", page_slug(page)), page_motion);
-    let root = panel_shell(cx, page_node, PANEL_W, max_h, 1.0, !cx.glass()).key(Key::of("panel"), Motion::Slide);
+    let aura = if page == Page::Home { home_art_aura(cx) } else { None };
+    let root = panel_shell_with(cx, page_node, aura, PANEL_W, max_h, 1.0, !cx.glass())
+        .key(Key::of("panel"), Motion::Slide);
     if page == Page::Clips && cx.app.coding.clip_ui.preview.is_some() {
         root.on_keys(|n| Some(Action::Clip(pilune_core::coding::ClipDo::Nav(n))))
     } else {
@@ -485,9 +532,21 @@ pub(super) fn home_header(cx: &Cx) -> Node<Action> {
 }
 
 fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
-    let cover = match &media.cover {
+    let cover_base = match &media.cover {
         Some(p) => pic(p, 65.0, 65.0).radius(14.0),
         None => Node::new(Kind::Space).size(65.0, 65.0).bg(TILE).radius(14.0),
+    };
+    let cover = if let Some(art) = cx.art {
+        let anim = surface(
+            pilune_ui::Surface::cover(art.id, art.brush.clone()).with_preview(art.preview.clone()),
+            65.0,
+            65.0,
+        )
+        .radius(14.0)
+        .key(Key::of("media-art-cover"), Motion::Slide);
+        stack([cover_base, anim]).size(65.0, 65.0)
+    } else {
+        cover_base
     };
 
     let mut info_kids = vec![
@@ -1846,6 +1905,9 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
     }
     if s.error {
         list.push(text("Không quét được phần quản trị", 13., 500).color(BAD))
+    }
+    if s.bin_changed {
+        list.push(text("Thùng rác đã thay đổi sau khi quét, hãy quét lại", 13., 500).color(BAD))
     }
     for (g, title) in [
         "Windows",

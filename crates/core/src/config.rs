@@ -20,6 +20,7 @@ pub struct Config {
     pub nhac: MusicConfig,
     pub thoi_tiet: WeatherConfig,
     pub lich: CalendarConfig,
+    pub dong_ho: ClockConfig,
     pub gio_the_gioi: ClocksConfig,
     pub tien_te: MoneyConfig,
     pub tin: NewsConfig,
@@ -58,11 +59,75 @@ pub struct BarConfig {
     /// Khi có app toàn màn hình: `"an"` (ẩn hẳn) hoặc `"cham_mep"` (chạm mép 300 ms thì trượt ra).
     pub toan_man_hinh: FullscreenBar,
     /// Thanh trượt khỏi màn hình khi không dùng, chạm mép thì hiện lại. Cửa sổ phóng to được cả màn hình.
-    pub tu_an: bool,
+    #[serde(deserialize_with = "hide_mode")]
+    pub tu_an: AutoHide,
+    pub tre_hien: u64,
+    pub truot: u16,
+    pub lan_chuot: bool,
+    pub bam_doi: BlankAction,
+    pub bam_giua: BlankAction,
+    pub chieu_cao: u8,
+    pub co_icon: u8,
+    pub an_trang_thai: Vec<String>,
     /// Bên trái pill, từ trái sang phải. `hinh_nen` luôn nằm ở góc.
     pub trai: Vec<String>,
     /// Bên phải pill, từ trái sang phải. Cụm trạng thái mặc định ở góc phải, kéo vào đây để đổi chỗ.
     pub phai: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlankAction {
+    #[default]
+    Khong,
+    Desktop,
+    TacVu,
+    TatTieng,
+    Chup,
+    Start,
+    AnThanh,
+}
+
+impl BlankAction {
+    pub const ALL: [Self; 7] = [
+        Self::Khong,
+        Self::Desktop,
+        Self::TacVu,
+        Self::TatTieng,
+        Self::Chup,
+        Self::Start,
+        Self::AnThanh,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Khong => "khong",
+            Self::Desktop => "desktop",
+            Self::TacVu => "tac_vu",
+            Self::TatTieng => "tat_tieng",
+            Self::Chup => "chup",
+            Self::Start => "start",
+            Self::AnThanh => "an_thanh",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Khong => "Không làm gì",
+            Self::Desktop => "Hiện desktop",
+            Self::TacVu => "Trình quản lý tác vụ",
+            Self::TatTieng => "Tắt tiếng",
+            Self::Chup => "Chụp màn hình",
+            Self::Start => "Mở Start",
+            Self::AnThanh => "Ẩn thanh",
+        }
+    }
+}
+
+impl BarConfig {
+    pub fn shows(&self, id: &str) -> bool {
+        !self.an_trang_thai.iter().any(|item| item == id)
+    }
 }
 
 impl Default for BarConfig {
@@ -72,11 +137,46 @@ impl Default for BarConfig {
             vi_tri: Edge::Tren,
             man_phu: true,
             toan_man_hinh: FullscreenBar::An,
-            tu_an: false,
+            tu_an: AutoHide::Khong,
+            tre_hien: 200,
+            truot: 100,
+            lan_chuot: true,
+            bam_doi: BlankAction::Khong,
+            bam_giua: BlankAction::Khong,
+            chieu_cao: 34,
+            co_icon: 22,
+            an_trang_thai: vec![],
             trai: list(&["hinh_nen", "du_an", "may_tinh", "han_muc"]),
             phai: list(&["ung_dung", "github"]),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoHide {
+    #[default]
+    Khong,
+    Luon,
+    PhongTo,
+    Cham,
+}
+
+impl AutoHide {
+    pub fn enabled(self) -> bool { self != Self::Khong }
+    pub fn smart(self) -> bool { matches!(self, Self::PhongTo | Self::Cham) }
+}
+
+// Tệp cũ lưu tu_an dưới dạng đúng/sai.
+fn hide_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AutoHide, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Setting { Old(bool), Mode(AutoHide) }
+    Ok(match Setting::deserialize(d)? {
+        Setting::Old(false) => AutoHide::Khong,
+        Setting::Old(true) => AutoHide::Luon,
+        Setting::Mode(mode) => mode,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -241,13 +341,16 @@ pub struct ColorConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct DockConfig {
     pub phong_to: Magnify,
+    pub giua_dong: bool,
+    pub hien_ten: bool,
+    pub tach_cua_so: bool,
     /// Dừng chuột trên app thì hiện hình các cửa sổ của nó.
     pub xem_truoc: bool,
 }
 
 impl Default for DockConfig {
     fn default() -> Self {
-        Self { phong_to: Magnify::Lon, xem_truoc: true }
+        Self { phong_to: Magnify::Lon, xem_truoc: true, giua_dong: false, hien_ten: false, tach_cua_so: false }
     }
 }
 
@@ -260,16 +363,58 @@ pub enum Magnify {
     Tat,
 }
 
+/// Độ nét bìa album động tải từ Apple Music.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverQuality {
+    /// 360 px.
+    TietKiem,
+    /// 486 px.
+    #[default]
+    Vua,
+    /// 768 px.
+    Net,
+}
+
+impl CoverQuality {
+    pub const fn height(self) -> u32 {
+        match self {
+            Self::TietKiem => 360,
+            Self::Vua => 486,
+            Self::Net => 768,
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::TietKiem => "tiet_kiem",
+            Self::Vua => "vua",
+            Self::Net => "net",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MusicConfig {
     /// Lời bài hát chạy trên pill. Tên bài và ca sĩ được gửi tới LRCLIB để tìm lời.
     pub loi: bool,
+    /// Hiện bìa album động từ Apple Music trong ô Nhạc.
+    pub bia_dong: bool,
+    /// Làm mờ bìa động thành nền cho ô Nhạc.
+    pub nen_nhac: bool,
+    /// Độ nét bìa động: `"tiet_kiem"` (360), `"vua"` (486), `"net"` (768).
+    pub do_net: CoverQuality,
 }
 
 impl Default for MusicConfig {
     fn default() -> Self {
-        Self { loi: true }
+        Self {
+            loi: true,
+            bia_dong: true,
+            nen_nhac: true,
+            do_net: CoverQuality::Vua,
+        }
     }
 }
 
@@ -307,6 +452,27 @@ impl WeekStart {
         }
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClockConfig {
+    pub muoi_hai: bool,
+    pub giay: bool,
+    pub thu: bool,
+    pub hai_dong: bool,
+    pub ngay: DateStyle,
+    pub mau: String,
+}
+
+impl Default for ClockConfig {
+    fn default() -> Self {
+        Self { muoi_hai: false, giay: false, thu: true, hai_dong: false, ngay: DateStyle::So, mau: String::new() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DateStyle { #[default] So, Chu, Nam }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -533,6 +699,11 @@ pub enum PillEdge {
 }
 
 impl Config {
+    pub fn bar_height_reserved(&self) -> f32 {
+        let h = f32::from(self.thanh.chieu_cao);
+        if self.pill.dang == Shape::Notch { h } else { h + 14. }
+    }
+
     /// Thanh nằm ở mép dưới màn hình.
     pub fn bar_below(&self) -> bool {
         self.thanh.vi_tri == Edge::Duoi
@@ -545,7 +716,7 @@ impl Config {
 
     /// Pill tự thu vào mép khi không có gì mới. Nằm giữa thanh thì nó đi theo thanh.
     pub fn pill_hides(&self) -> bool {
-        if self.pill_apart() { !self.pill.chua_cho } else { self.thanh.tu_an }
+        if self.pill_apart() { !self.pill.chua_cho } else { self.thanh.tu_an.enabled() }
     }
 
     /// Pill nằm ở mép dưới màn hình.
@@ -770,6 +941,8 @@ pub struct StartConfig {
     /// Pilune nhận phím Win. Tắt thì Start của Windows mở như cũ.
     pub phim_win: bool,
     pub alt_tab: bool,
+    pub alt_man_chuot: bool,
+    pub alt_tre: u64,
     /// Địa chỉ tìm trên web, `{}` là từ khoá.
     pub web: String,
 }
@@ -784,6 +957,8 @@ impl Default for StartConfig {
             du_an: vec![],
             phim_win: true,
             alt_tab: true,
+            alt_man_chuot: false,
+            alt_tre: 0,
             web: "https://www.google.com/search?q={}".into(),
         }
     }
@@ -793,6 +968,8 @@ impl Default for StartConfig {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct KeysConfig {
+    /// Bỏ qua Win riêng lẻ khi ứng dụng đang dùng chiếm toàn màn hình.
+    pub tat_win_khi_choi_game: bool,
     /// `Win+A` mở hoặc đóng Control Center.
     pub win_a: bool,
     /// `Win+B` mở bảng biểu tượng khay và đi bằng phím mũi tên.
@@ -814,6 +991,7 @@ pub struct KeysConfig {
 impl Default for KeysConfig {
     fn default() -> Self {
         Self {
+            tat_win_khi_choi_game: false,
             win_a: true,
             win_b: true,
             win_v: true,
@@ -978,8 +1156,24 @@ vi_tri = \"tren\"
 man_phu = true
 # Khi app chiếm toàn màn hình: \"an\" (ẩn hẳn) hoặc \"cham_mep\" (chạm mép 300 ms thì trượt ra).
 toan_man_hinh = \"an\"
-# Tự ẩn như taskbar của Windows: thanh trượt khỏi màn hình khi không dùng, chạm mép để hiện lại.
+# Tự ẩn: false hoặc true như trước, hoặc \"khong\", \"luon\", \"phong_to\", \"cham\".
 tu_an = false
+# Chờ ở mép trước khi hiện, theo mili giây.
+tre_hien = 200
+# Thời gian trượt theo phần trăm mặc định, 0 là tức thì.
+truot = 100
+# Lăn chỉnh âm lượng, giữ Ctrl chỉnh độ sáng, Shift chỉnh từng 1%.
+lan_chuot = true
+# Bấm đôi vào chỗ trống trên thanh.
+bam_doi = \"khong\"
+# Bấm giữa vào chỗ trống trên thanh.
+bam_giua = \"khong\"
+# Chiều cao thanh nổi, theo px ở 100%. Notch thấp hơn 2 px.
+chieu_cao = 34
+# Cỡ icon ứng dụng, tự thu khi thanh quá thấp.
+co_icon = 22
+# Biểu tượng đã ẩn ở cụm trạng thái.
+an_trang_thai = []
 # Cụm ở mỗi bên của pill, từ trái sang phải. Cụm trạng thái mặc định ở góc phải.
 trai = [\"hinh_nen\", \"du_an\", \"may_tinh\", \"han_muc\"]
 phai = [\"ung_dung\", \"github\"]
@@ -1024,6 +1218,12 @@ hien = []
 nhan = \"\"
 
 [dock]
+# Bấm giữa để đóng cửa sổ dùng gần nhất thay vì mở thêm.
+giua_dong = false
+# Tên bên cạnh icon app đang mở khi đủ chỗ.
+hien_ten = false
+# Mỗi cửa sổ dùng một ô trên thanh.
+tach_cua_so = false
 # Icon phóng to theo chuột: \"lon\", \"vua\" hoặc \"tat\".
 phong_to = \"lon\"
 # Dừng chuột trên app thì hiện hình các cửa sổ của nó.
@@ -1032,6 +1232,26 @@ xem_truoc = true
 [nhac]
 # Lời bài hát chạy trên pill. Tên bài và ca sĩ được gửi tới lrclib.net để tìm lời.
 loi = true
+# Bìa album động từ Apple Music trong ô Nhạc.
+bia_dong = true
+# Làm mờ bìa động thành nền cho ô Nhạc.
+nen_nhac = true
+# Độ nét bìa động: \"tiet_kiem\" (360), \"vua\" (486), \"net\" (768).
+do_net = \"vua\"
+
+[dong_ho]
+# Định dạng 12 giờ thay cho 24 giờ.
+muoi_hai = false
+# Hiện giây khi thanh đang nhìn thấy.
+giay = false
+# Thêm thứ trước ngày.
+thu = true
+# Giờ ở trên, ngày ở dưới.
+hai_dong = false
+# Kiểu ngày: so, chu hoặc nam.
+ngay = \"so\"
+# Mẫu ngày riêng: %a thứ, %d ngày, %m tháng, %Y năm.
+mau = \"\"
 
 [lich]
 # Hiện ngày âm lịch trong thẻ Lịch.
@@ -1109,10 +1329,16 @@ du_an = []
 phim_win = true
 # Alt+Tab của Pilune.
 alt_tab = true
+# Chỉ liệt kê cửa sổ trên màn hình có chuột khi bắt đầu Alt+Tab.
+alt_man_chuot = false
+# Độ trễ hiện bảng Alt+Tab, theo mili giây.
+alt_tre = 0
 # Địa chỉ tìm trên web, {} là từ khoá.
 web = \"https://www.google.com/search?q={}\"
 
 [phim]
+# Chặn Win riêng lẻ khi ứng dụng đang dùng chiếm toàn màn hình.
+tat_win_khi_choi_game = false
 # Win+A mở hoặc đóng Control Center.
 win_a = true
 # Win+B mở bảng biểu tượng khay để đi bằng phím mũi tên.
@@ -1237,6 +1463,10 @@ pub fn parse(text: &str) -> Result<Config, String> {
     {
         return Err("Kiểm tra vỏ, phím Win, phông, cỡ chữ (8–40), chiều cao (0.15–0.9) và cách mở terminal.".into());
     }
+    cfg.thanh.chieu_cao = cfg.thanh.chieu_cao.clamp(30, 50);
+    cfg.thanh.co_icon = cfg.thanh.co_icon.clamp(16, 32);
+    cfg.thanh.tre_hien = cfg.thanh.tre_hien.min(5000);
+    cfg.thanh.truot = cfg.thanh.truot.min(300);
     cfg.pill.giay_tin = cfg.pill.giay_tin.clamp(3, 15);
     cfg.giao_dien.kinh_mo = cfg.giao_dien.kinh_mo.min(100);
     cfg.giao_dien.kinh_phu = cfg.giao_dien.kinh_phu.min(100);
@@ -1609,6 +1839,13 @@ mod tests {
         assert!(parse("").unwrap().pill.hom_nay);
         assert!(parse(DEFAULT).unwrap().pill.hom_nay);
         assert!(!parse("[pill]\nhom_nay = false\n").unwrap().pill.hom_nay);
+    }
+
+    #[test]
+    fn win_game_default_and_opt_in() {
+        assert!(!parse("").unwrap().phim.tat_win_khi_choi_game);
+        assert!(parse("[phim]\ntat_win_khi_choi_game = true").unwrap().phim.tat_win_khi_choi_game);
+        assert!(DEFAULT.contains("tat_win_khi_choi_game = false"));
     }
 
     #[test]

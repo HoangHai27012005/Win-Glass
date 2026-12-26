@@ -121,6 +121,35 @@ pub(crate) fn stream(
     limit: usize,
     timeout: Duration,
     redirects: Redirects,
+    receive: impl FnMut(u16, &[u8]) -> io::Result<()>,
+) -> io::Result<Reply> {
+    stream_checked(method, url, headers, body, limit, timeout, redirects, None, receive)
+}
+
+/// GET một địa chỉ và kiểm tra cả URL đầu lẫn mọi đích chuyển hướng 3xx bằng `allow`.
+pub fn get_allowed(
+    url: &str,
+    headers: &[(&str, &str)],
+    limit: usize,
+    timeout: Duration,
+    allow: &dyn Fn(&str) -> bool,
+) -> io::Result<Reply> {
+    if !allow(url) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "tên miền không được phép"));
+    }
+    stream_checked("GET", url, headers, None, limit, timeout, Redirects::SameHost, Some(allow), |_, _| Ok(()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_checked(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    limit: usize,
+    timeout: Duration,
+    redirects: Redirects,
+    allow_redirect: Option<&dyn Fn(&str) -> bool>,
     mut receive: impl FnMut(u16, &[u8]) -> io::Result<()>,
 ) -> io::Result<Reply> {
     if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
@@ -235,7 +264,7 @@ pub(crate) fn stream(
         .map_err(|e| map_win_err(e, deadline))?;
         let status = status as u16;
 
-        if redirects == Redirects::SameHost && matches!(status, 301..=303 | 307 | 308) {
+        if (redirects == Redirects::SameHost || allow_redirect.is_some()) && matches!(status, 301..=303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
                 return Err(io::Error::other("quá nhiều chuyển hướng"));
             }
@@ -243,7 +272,14 @@ pub(crate) fn stream(
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "chuyển hướng thiếu địa chỉ"));
             };
             let next = resolve_redirect(&cur, &loc)?;
-            if next.secure != orig.secure || next.port != orig.port || !next.host.eq_ignore_ascii_case(&orig.host) {
+            if let Some(allow) = allow_redirect {
+                if !allow(&next.to_url()) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "chuyển hướng sang tên miền không được phép",
+                    ));
+                }
+            } else if next.secure != orig.secure || next.port != orig.port || !next.host.eq_ignore_ascii_case(&orig.host) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "chuyển hướng sang tên miền khác",
@@ -319,6 +355,11 @@ impl ParsedUrl {
         } else {
             self.host.clone()
         }
+    }
+
+    pub(crate) fn to_url(&self) -> String {
+        let scheme = if self.secure { "https" } else { "http" };
+        format!("{scheme}://{}{}", self.host_display(), self.target)
     }
 }
 

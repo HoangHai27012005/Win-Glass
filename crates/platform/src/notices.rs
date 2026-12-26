@@ -23,7 +23,7 @@ use windows::Storage::Streams::{DataReader, RandomAccessStreamReference};
 use windows::UI::Notifications::Management::{
     UserNotificationListener as Listener, UserNotificationListenerAccessStatus as Access,
 };
-use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::UI::Notifications::NotificationKinds;
 use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
@@ -208,6 +208,8 @@ struct Host {
 
 #[derive(Default)]
 struct NoticeState {
+    retry: usize,
+    retry_at: Option<Instant>,
     tracker: NoticeTracker,
     app_ids: HashMap<u32, String>,
     icons: HashMap<String, Option<Pic>>,
@@ -295,6 +297,9 @@ fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
         } else {
             1
         };
+        if let Some(t) = state.retry_at {
+            pending_read_at = Some(pending_read_at.map_or(t, |old| old.min(t)));
+        }
         let timeout = match pending_read_at {
             Some(deadline) => deadline
                 .saturating_duration_since(Instant::now())
@@ -403,34 +408,64 @@ fn refresh(
     logo_px: u32,
     emit: &Emit,
 ) {
-    let Ok(list) = listener
-        .GetNotificationsAsync(NotificationKinds::Toast)
-        .and_then(|op| op.join())
-    else {
+    state.retry_at = None;
+    // Không bỏ qua thay đổi WAL xảy ra trong khi truy vấn hoặc tải icon.
+    if let Some(stamp) = wal_file.and_then(read_wal_stamp) {
+        *shared.last_wal.lock().unwrap() = Some(stamp);
+    }
+    let allowed = |state: &mut NoticeState| {
+        if listener.GetAccessStatus().ok() == Some(Access::Allowed) {
+            return true;
+        }
+        *state = NoticeState::default();
+        emit(Event::Notices(Vec::new()));
+        false
+    };
+    if !allowed(state) {
+        return;
+    }
+    let Ok(list) = listener.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.join()) else {
+        allowed(state);
         return;
     };
-    let count = list.Size().unwrap_or(0);
-    let mut entries = Vec::with_capacity(count as usize);
-    for i in 0..count {
-        let Ok(item) = list.GetAt(i) else {
-            continue;
-        };
-        let Ok(id) = item.Id() else {
-            continue;
-        };
-        let at = item.CreationTime().map(|d| d.unix_secs()).unwrap_or(0);
-        entries.push((item, id, at));
+    let Ok(count) = list.Size() else { return };
+    let ids = (0..count).map(|i| list.GetAt(i)?.Id()).collect::<Result<Vec<_>>>();
+    let Ok(ids) = ids else { return };
+    if !allowed(state) {
+        return;
     }
-    entries.sort_by_key(|&(_, id, at)| std::cmp::Reverse((at, id)));
+    let entries = if ids.is_empty() {
+        Vec::new()
+    } else {
+        let rows = wal_file.and_then(|wal| {
+            let path = wal.with_file_name("wpndatabase.db");
+            let mut db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            db.busy_timeout(Duration::from_millis(50)).ok()?;
+            read_snapshot(&mut db, &ids, &state.tracker).ok()
+        });
+        let Some(rows) = rows.filter(|rows| rows.len() == ids.len()) else {
+            if let Some(ms) = [100, 300, 900].get(state.retry) {
+                state.retry_at = Some(Instant::now() + Duration::from_millis(*ms));
+                state.retry += 1;
+            }
+            return;
+        };
+        rows
+    };
+    if !allowed(state) {
+        return;
+    }
+    state.retry = 0;
 
     let mut raw = Vec::with_capacity(entries.len().min(MAX_NOTICES));
     let mut tail_ids = Vec::new();
     let mut live_ids = HashMap::with_capacity(entries.len().min(MAX_NOTICES));
 
-    for (rank, (item, id, at)) in entries.into_iter().enumerate() {
+    for (rank, mut notice) in entries.into_iter().enumerate() {
+        let id = notice.id;
         // Chỉ đọc chữ và icon cho 30 mục mới nhất hoặc thông báo chưa từng thấy để tránh tốn CPU.
-        if rank < MAX_NOTICES || (state.tracker.is_initialized() && !state.tracker.has_seen(id)) {
-            let notice = read_notice(&item, id, at, &mut state.icons, wic, logo_px);
+        if state.tracker.should_load(rank, id) {
+            fill_sender(&mut notice, &mut state.icons, wic, logo_px);
             if !notice.app_id.is_empty() {
                 live_ids.insert(notice.id, notice.app_id.clone());
             }
@@ -442,13 +477,6 @@ fn refresh(
 
     state.app_ids = live_ids;
     state.raw.clone_from(&raw);
-    // Đồng bộ mốc WAL sau khi đọc để nhịp 2 giây không đọc trùng lại cùng một lần thay đổi.
-    if let Some(path) = wal_file
-        && let Some(stamp) = read_wal_stamp(path)
-    {
-        *shared.last_wal.lock().unwrap() = Some(stamp);
-    }
-
     let (toasts, updated_list) = state.tracker.update(raw);
     state.tracker.mark_seen(tail_ids);
     for notice in toasts {
@@ -459,90 +487,83 @@ fn refresh(
     }
 }
 
-fn read_notice(
-    item: &UserNotification,
-    id: u32,
-    at: i64,
-    icons: &mut HashMap<String, Option<Pic>>,
-    wic: Option<&IWICImagingFactory>,
-    logo_px: u32,
-) -> Notice {
-    let app_info = item.AppInfo().ok();
-    let app_id = app_info
-        .as_ref()
-        .and_then(|a| a.AppUserModelId().ok())
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-    let app = app_info
-        .as_ref()
-        .and_then(|a| a.DisplayInfo().ok())
-        .and_then(|d| d.DisplayName().ok())
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-
-    let icon = match app_info.as_ref() {
-        Some(info) if !app_id.is_empty() => {
-            if let Some(cached) = icons.get(&app_id) {
-                cached.clone()
-            } else {
-                let loaded = sender_icon(&app_id, &app, info, wic, logo_px);
-                if icons.len() >= MAX_ICON_CACHE {
-                    icons.clear();
-                }
-                icons.insert(app_id.clone(), loaded.clone());
-                loaded
-            }
+fn read_snapshot(db: &mut rusqlite::Connection, ids: &[u32], tracker: &NoticeTracker) -> rusqlite::Result<Vec<Notice>> {
+    let tx = db.transaction()?;
+    // SQLite kiểm tra tên cột khi chuẩn bị câu lệnh. Không lấy BLOB quá lớn sang Rust.
+    let mut query = tx.prepare(
+        "SELECT n.ArrivalTime, h.PrimaryId, n.PayloadType
+         FROM Notification n JOIN NotificationHandler h ON n.HandlerId = h.RecordId WHERE n.Id = ?1"
+    )?;
+    let mut rows = Vec::new();
+    for &id in ids {
+        let mut result = query.query([id])?;
+        if let Some(row) = result.next()? {
+            let ticks: i64 = row.get(0)?;
+            let app_id: String = row.get(1)?;
+            rows.push(Notice {
+                id, at: ticks.div_euclid(10_000_000) - 11_644_473_600,
+                app: app_id.clone(), app_id, icon: None, title: String::new(), body: String::new(),
+            });
         }
-        Some(info) => load_app_icon(info, wic, logo_px),
-        None => None,
-    };
-
-    let lines = extract_texts(item);
-    let (title, body) = split_toast_texts(lines);
-
-    Notice {
-        id,
-        app_id,
-        app,
-        icon,
-        title,
-        body,
-        at,
     }
+    rows.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
+    let mut payload = tx.prepare(
+        "SELECT CASE WHEN length(CAST(Payload AS BLOB)) <= 262144 THEN CAST(Payload AS BLOB) END
+         FROM Notification WHERE Id = ?1"
+    )?;
+    for (rank, n) in rows.iter_mut().enumerate() {
+        if tracker.should_load(rank, n.id) {
+            let lines = payload.query_row([n.id], |row| {
+                Ok(row.get_ref(0)?.as_blob().map(toast_lines).unwrap_or_default())
+            })?;
+            (n.title, n.body) = split_toast_texts(lines);
+        }
+    }
+    Ok(rows)
 }
 
-fn extract_texts(item: &UserNotification) -> Vec<String> {
-    let Ok(visual) = item.Notification().and_then(|n| n.Visual()) else {
-        return Vec::new();
+fn toast_lines(bytes: &[u8]) -> Vec<String> {
+    let decoded;
+    let xml = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        if !bytes.len().is_multiple_of(2) { return vec![]; }
+        let units = bytes[2..].as_chunks::<2>().0.iter().map(|&b| {
+            if bytes[0] == 0xff { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+        }).collect::<Vec<_>>();
+        let Ok(text) = String::from_utf16(&units) else { return vec![] };
+        decoded = text;
+        decoded.as_str()
+    } else {
+        let Ok(text) = std::str::from_utf8(bytes) else { return vec![] };
+        text.trim_start_matches('\u{feff}')
     };
-    let binding = KnownNotificationBindings::ToastGeneric()
-        .ok()
-        .and_then(|k| visual.GetBinding(&k).ok())
-        .or_else(|| visual.Bindings().ok().and_then(|b| b.GetAt(0).ok()));
-    let Some(binding) = binding else {
-        return Vec::new();
-    };
-    let Ok(elems) = binding.GetTextElements() else {
-        return Vec::new();
-    };
-    let count = elems.Size().unwrap_or(0);
-    let mut lines = Vec::with_capacity(count as usize);
-    for i in 0..count {
-        if let Ok(text) = elems.GetAt(i).and_then(|e| e.Text()) {
-            lines.push(text.to_string_lossy());
-        }
+    let Ok(doc) = roxmltree::Document::parse(xml.trim_end_matches('\0')) else { return vec![] };
+    doc.descendants().find(|n| n.has_tag_name("binding")).into_iter()
+        .flat_map(|binding| binding.descendants())
+        .filter(|node| node.has_tag_name("text"))
+        .map(|node| node.children().filter(|n| n.is_text()).filter_map(|n| n.text()).collect())
+        .collect()
+}
+
+fn fill_sender(n: &mut Notice, icons: &mut HashMap<String, Option<Pic>>, wic: Option<&IWICImagingFactory>, px: u32) {
+    let info = AppInfo::GetFromAppUserModelId(&HSTRING::from(&n.app_id)).ok();
+    if let Some(name) = info.as_ref().and_then(|a| a.DisplayInfo().ok())
+        .and_then(|d| d.DisplayName().ok()).filter(|s| !s.is_empty()) {
+        n.app = name.to_string_lossy();
     }
-    lines
+    if icons.len() >= MAX_ICON_CACHE { icons.clear(); }
+    n.icon = icons.entry(n.app_id.clone()).or_insert_with(|| {
+        sender_icon(&n.app_id, &n.app, info.as_ref(), wic, px)
+    }).clone();
 }
 
 /// Icon thật của nơi gửi. Hỏi Shell trước như hàng app trên thanh: `GetLogo` không trả gì cho app thường (Discord,
 /// NVIDIA), và trả ảnh có lề rộng cho app đóng gói nên logo chỉ còn một chấm.
-fn sender_icon(app_id: &str, name: &str, info: &AppInfo, wic: Option<&IWICImagingFactory>, px: u32) -> Option<Pic> {
+fn sender_icon(app_id: &str, name: &str, info: Option<&AppInfo>, wic: Option<&IWICImagingFactory>, px: u32) -> Option<Pic> {
     icons::icon_of(app_id, px.max(SHELL_PX))
         .or_else(|| registered_icon(app_id, wic?, px))
         // Edge gửi thông báo bằng mã khác mã trong Start, nên tìm app đã cài có cùng tên.
         .or_else(|| icons::icon_of(&catalog::id_by_name(name)?, px.max(SHELL_PX)))
-        .or_else(|| load_app_icon(info, wic, px))
+        .or_else(|| load_app_icon(info?, wic, px))
 }
 
 /// Icon mà nơi gửi khai với Windows, như Wi-Fi hay Windows Security: chúng không phải app nên Shell không biết.
@@ -688,15 +709,7 @@ fn open_notice(
     id: u32,
     emit: &Emit,
 ) {
-    let aumid = state.app_ids.remove(&id).or_else(|| {
-        listener
-            .GetNotification(id)
-            .ok()
-            .and_then(|n| n.AppInfo().ok())
-            .and_then(|a| a.AppUserModelId().ok())
-            .map(|s| s.to_string_lossy())
-    });
-
+    let aumid = state.app_ids.remove(&id);
     if let Some(aumid) = aumid.as_deref()
         && !aumid.is_empty()
     {
@@ -937,6 +950,10 @@ struct NoticeTracker {
 }
 
 impl NoticeTracker {
+    fn should_load(&self, rank: usize, id: u32) -> bool {
+        rank < MAX_NOTICES || (self.is_initialized() && !self.has_seen(id))
+    }
+
     fn is_initialized(&self) -> bool {
         self.initialized
     }
@@ -1070,27 +1087,6 @@ mod tests {
             assert!(pic.0.w >= 25 && shown >= 10, "{id}: {}x{}, thấy được {shown}%", pic.0.w, pic.0.h);
         }
         assert_eq!(registered_icon("Khong.Co.App.Nay", &wic, 25), None, "không có icon thì để trống");
-    }
-
-    /// Đọc thông báo thật đang có trên máy, chỉ in tên app và cỡ icon.
-    #[test]
-    #[ignore = "cần quyền đọc thông báo và có sẵn vài thông báo"]
-    fn every_sender_on_this_machine_has_an_icon() {
-        // SAFETY: Luồng thử, cùng kiểu COM với luồng `thong-bao` khi chạy thật.
-        let wic: IWICImagingFactory = unsafe {
-            RoInitialize(RO_INIT_MULTITHREADED).unwrap();
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap()
-        };
-        let list = Listener::Current().unwrap().GetNotificationsAsync(NotificationKinds::Toast).unwrap().join().unwrap();
-        let mut cache = HashMap::new();
-        for i in 0..list.Size().unwrap() {
-            read_notice(&list.GetAt(i).unwrap(), i, 0, &mut cache, Some(&wic), 25);
-        }
-        for (id, pic) in &cache {
-            let shown = pic.as_ref().map(|p| p.0.px.as_chunks::<4>().0.iter().filter(|c| c[3] > 20).count() * 100 / (p.0.w * p.0.h) as usize);
-            println!("{id}: thấy được {shown:?}%");
-        }
-        assert!(cache.values().all(Option::is_some));
     }
 
     #[test]
@@ -1242,5 +1238,42 @@ mod tests {
         ]);
         assert_eq!(toasts4.len(), 2);
         assert_eq!(list4.unwrap().iter().filter(|n| n.title == "Bình").count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn live_only_and_filetime() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(read_snapshot(&mut db, &[7], &NoticeTracker::default()).is_err());
+        db.execute_batch("CREATE TABLE Notification(Id INTEGER PRIMARY KEY, HandlerId, ArrivalTime, PayloadType, Payload);
+            CREATE TABLE NotificationHandler(RecordId, PrimaryId);
+            INSERT INTO NotificationHandler VALUES(1,'fake');
+            INSERT INTO Notification VALUES(7,1,116444736420000000,1,'<toast><visual><binding><text>A &amp; B</text><text>OTP 482913</text></binding></visual></toast>');").unwrap();
+        let rows = read_snapshot(&mut db, &[7,8], &NoticeTracker::default()).unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].at,42);
+        assert_eq!(rows[0].app_id,"fake");
+        assert_eq!(rows[0].title,"A & B");
+        assert_eq!(rows[0].body,"OTP 482913");
+        assert!(read_snapshot(&mut db,&[8], &NoticeTracker::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn utf16_and_bom() {
+        let xml = "<toast><binding><text>Mã</text></binding></toast>";
+        let bytes: Vec<_> = std::iter::once(0xfeff).chain(xml.encode_utf16())
+            .flat_map(u16::to_le_bytes).collect();
+        assert_eq!(toast_lines(&bytes), ["Mã"]);
+    }
+
+    #[test]
+    fn reject_invalid_or_active_xml() {
+        for bytes in [b"<toast>".as_slice(),b"<!DOCTYPE toast [<!ENTITY x 'bad'>]><toast><binding><text>&x;</text></binding></toast>"] {
+            assert!(toast_lines(bytes).is_empty());
+        }
     }
 }
