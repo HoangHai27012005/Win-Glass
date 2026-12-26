@@ -6476,6 +6476,18 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostQuitMessage, SendMessageW};
 
     #[test]
+    fn trims_after_enough_surfaces_are_dropped() {
+        let ui = Ui::new().unwrap();
+        let long = Duration::from_secs(3600);
+        ui.painter().trim(long);
+        crate::painter::note_freed((4 << 20) - 1);
+        assert!(!ui.painter().trim(long), "bỏ ít thì chưa đáng dọn");
+        crate::painter::note_freed(1);
+        assert!(ui.painter().trim(long), "bỏ nhiều mặt vẽ thì phải dọn dù chữ không đổi");
+        assert!(!ui.painter().trim(long), "dọn xong thì đếm lại từ đầu");
+    }
+
+    #[test]
     fn glass_support_needs_windows_11_and_working_compositor() {
         assert!(!glass_supported(19045, false));
         assert!(glass_supported(22000, false));

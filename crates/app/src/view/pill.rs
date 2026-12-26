@@ -1,5 +1,6 @@
 //! Dựng viên pill ở giữa thanh theo trạng thái hiện tại.
 
+use pilune_core::{t, tf};
 use std::sync::{Arc, OnceLock};
 
 use pilune_core::app::{CalendarPill, Pill};
@@ -57,14 +58,14 @@ pub fn pill(cx: &Cx) -> Node<Action> {
 pub fn pill_body(cx: &Cx) -> Node<Action> {
     let base_h = pill_h(cx);
     if let Some(id) = cx.app.terminal_alert {
-        let mut n = row([text("●", 12., 600).color(WARN), text("Terminal đang chờ", 13., 550).color(WHITE)])
+        let mut n = row([text("●", 12., 600).color(WARN), text(t!("Terminal đang chờ", "Terminal waiting"), 13., 550).color(WHITE)])
             .center()
             .gap(8.)
             .size(174., base_h);
         if !cx.notch() {
             n = n.bg(cx.theme().surface.notch).radius(base_h * 0.5);
         }
-        return n.button("Mở tab đang chờ", Action::Term(pilune_core::term::Cmd::Select(id)));
+        return n.button(t!("Mở tab đang chờ", "Open waiting tab"), Action::Term(pilune_core::term::Cmd::Select(id)));
     }
     let notch = cx.notch();
     let drop_file = matches!(cx.app.pill, Pill::DropFile);
@@ -140,7 +141,7 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
         let theme = cx.theme();
         body = body.fill(Fill::Down(vec![(0.0, theme.top), (210.0, theme.surface.bottom)])).radius(h * 0.5);
     }
-    body.button("Viên thuốc", Action::PillClick).on(Gesture::Right, Action::Open(Place::Menu(Menu::Pill)))
+    body.button(t!("Viên thuốc", "Pill"), Action::PillClick).on(Gesture::Right, Action::Open(Place::Menu(Menu::Pill)))
 }
 
 /// Hai vai cong nối pill với mép màn hình ở dáng Notch.
@@ -220,23 +221,23 @@ fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32, h: f32) -> Node<A
 
 fn pill_agent_waiting(cx: &Cx, agent: &Agent, h: f32) -> Node<Action> {
     let lead = match agent.state {
-        AgentState::WaitingInput => format!("{} hỏi bạn", agent.name),
-        _ => format!("{} chờ duyệt", agent.name),
+        AgentState::WaitingInput => tf!("{} hỏi bạn", "{} needs input", agent.name),
+        _ => tf!("{} chờ duyệt", "{} needs approval", agent.name),
     };
     let mut kids = vec![tool_logo(agent.tool, 16.0), ellipsis(lead, 14.5, 600).color(WHITE)];
     if !agent.title.is_empty() {
         kids.push(ellipsis(&agent.title, 14.5, 500).color(MUTED));
     }
-    kids.push(action_chip(cx, "Mở"));
+    kids.push(action_chip(cx, t!("Mở", "Open")));
     row(kids).h(Len::Px(h)).pad(14.0, 0.0, 5.0, 0.0).gap(9.0)
 }
 
 fn pill_agent_done(agent: &Agent, h: f32) -> Node<Action> {
     let failed = agent.state == AgentState::Failed;
     let lead = if failed {
-        format!("{} bị lỗi", agent.name)
+        tf!("{} bị lỗi", "{} failed", agent.name)
     } else {
-        format!("{} đã xong", agent.name)
+        tf!("{} đã xong", "{} finished", agent.name)
     };
     let mut kids = vec![tool_logo(agent.tool, 16.0), ellipsis(lead, 14.5, 600).color(WHITE)];
     if !agent.title.is_empty() {
@@ -250,13 +251,13 @@ fn pill_agent_done(agent: &Agent, h: f32) -> Node<Action> {
 
 fn pill_time_up(cx: &Cx, kind: TimerKind, h: f32) -> Node<Action> {
     let (ic, label) = match kind {
-        TimerKind::Timer => ("f-timer", "Hết giờ hẹn"),
-        TimerKind::Focus => ("f-weather-moon", "Hết phiên tập trung"),
+        TimerKind::Timer => ("f-timer", t!("Hết giờ hẹn", "Time’s up")),
+        TimerKind::Focus => ("f-weather-moon", t!("Hết phiên tập trung", "Focus session over")),
     };
     row([
         icon(ic, 16.0).color(WARN),
         ellipsis(label, 14.5, 600).color(WHITE),
-        action_chip(cx, "Tắt"),
+        action_chip(cx, t!("Tắt", "Off")),
     ])
     .h(Len::Px(h))
     .pad(14.0, 0.0, 5.0, 0.0)
@@ -287,18 +288,18 @@ fn pill_volume(vol: Volume, h: f32) -> Node<Action> {
 
 fn pill_said(msg: &str, h: f32) -> Node<Action> {
     let clean = single_line(msg);
-    if let Some(rest) = clean.strip_prefix(CONFIG_ERR_PREFIX) {
+    if let Some(rest) = clean.strip_prefix(CONFIG_ERR_PREFIX).or_else(|| clean.strip_prefix("Invalid config")) {
         let detail = rest.trim_start_matches([',', ':', ' ']);
         let sub = if detail.is_empty() {
-            "đang dùng bản cũ".to_string()
-        } else if detail.contains("đang dùng bản cũ") {
+            t!("đang dùng bản cũ", "using old settings").to_string()
+        } else if detail.contains(t!("đang dùng bản cũ", "using old settings")) {
             detail.to_string()
         } else {
-            format!("{detail}, đang dùng bản cũ")
+            tf!("{detail}, đang dùng bản cũ", "{detail}, using old settings")
         };
         return row([
             icon("f-error-circle", 16.0).color(WHITE),
-            ellipsis(CONFIG_ERR_PREFIX, 14.5, 600).color(WHITE),
+            ellipsis(t!("File cấu hình sai", "Invalid config file"), 14.5, 600).color(WHITE),
             ellipsis(sub, 14.5, 500).color(MUTED),
         ])
         .h(Len::Px(h))
@@ -341,13 +342,13 @@ fn leading_percent(s: &str) -> Option<u8> {
 }
 
 fn parse_battery_said(clean: &str) -> Option<BatterySaid> {
-    if let Some(rest) = clean.strip_prefix("Cắm sạc ") {
+    if let Some(rest) = clean.strip_prefix("Cắm sạc ").or_else(|| clean.strip_prefix("Charging ")) {
         return leading_percent(rest).map(BatterySaid::Charging);
     }
-    if let Some(rest) = clean.strip_prefix("Rút sạc ") {
+    if let Some(rest) = clean.strip_prefix("Rút sạc ").or_else(|| clean.strip_prefix("Unplugged ")) {
         return leading_percent(rest).map(BatterySaid::Unplugged);
     }
-    if let Some(rest) = clean.strip_prefix("Còn ").and_then(|s| s.strip_suffix("% pin")) {
+    if let Some(rest) = clean.strip_prefix("Còn ").and_then(|s| s.strip_suffix("% pin")).or_else(|| clean.strip_suffix("% battery left")) {
         return rest.parse::<u8>().ok().map(|v| BatterySaid::Low(v.min(100)));
     }
     None
@@ -458,11 +459,11 @@ fn pill_broken(mark: &'static str, lead: String, place: String, h: f32) -> Node<
 
 fn pill_ci(pull: &Pull, h: f32) -> Node<Action> {
     let count = if let Ci::Failed(n) = pull.ci { n.max(1) } else { 1 };
-    pill_broken("m-github", format!("{count} test lỗi"), format!("{}, nhánh {}", pull.repo, pull.branch), h)
+    pill_broken("m-github", tf!("{count} test lỗi", "{count} tests failed"), tf!("{}, nhánh {}", "{}, branch {}", pull.repo, pull.branch), h)
 }
 
 fn pill_site(site: &Site, h: f32) -> Node<Action> {
-    pill_broken("f-server", format!("{} không trả lời", site.name), site.host.clone(), h)
+    pill_broken("f-server", tf!("{} không trả lời", "{} not responding", site.name), site.host.clone(), h)
 }
 
 fn pill_code(cx: &Cx, code: &str, ends: u64, h: f32) -> Node<Action> {
@@ -506,8 +507,8 @@ fn pill_timer(cx: &Cx, timer: &Timer, h: f32) -> (Node<Action>, f32) {
         0.0
     };
     let (ic, label) = match timer.kind {
-        TimerKind::Timer => ("f-timer", "Hẹn giờ"),
-        TimerKind::Focus => ("f-weather-moon", "Tập trung"),
+        TimerKind::Timer => ("f-timer", t!("Hẹn giờ", "Timer")),
+        TimerKind::Focus => ("f-weather-moon", t!("Tập trung", "Focus")),
     };
     let mmss = format!("{}:{:02}", left / 60, left % 60);
     let content = row([
@@ -527,7 +528,7 @@ fn pill_calendar(cx: &Cx, ev: &CalendarPill, show_wait: bool, h: f32) -> Node<Ac
     let right_pad = if show_wait { 22.0 } else { 14.0 };
     let label = row([
         ellipsis(format!("{},", ev.title), 14.5, 600).color(WHITE).max_w(250.0),
-        text(format!("{mins} phút nữa"), 14.5, 500).color(MUTED),
+        text(tf!("{mins} phút nữa", "in {mins} min"), 14.5, 500).color(MUTED),
     ])
     .gap(4.0);
     row([icon("f-calendar-ltr", 16.0).color(cx.theme().accent_light), label])
@@ -594,7 +595,7 @@ const DROP_PILL_W: f32 = 232.0;
 fn pill_drop(cx: &Cx, h: f32) -> Node<Action> {
     row([
         icon("f-arrow-download", 18.0).color(cx.theme().accent_light),
-        text("Thả vào kệ", 15.0, 600).color(WHITE),
+        text(t!("Thả vào kệ", "Drop on shelf"), 15.0, 600).color(WHITE),
     ])
     .size(DROP_PILL_W, h)
     .center()
@@ -622,7 +623,7 @@ fn pill_headset(cx: &Cx, h_dev: &Headset, h: f32) -> Node<Action> {
             kids.push(bat);
         }
         None => {
-            kids.push(text("Đã kết nối", 14.0, 500).color(MUTED));
+            kids.push(text(t!("Đã kết nối", "Connected"), 14.0, 500).color(MUTED));
         }
     }
     row(kids).h(Len::Px(h)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
@@ -637,9 +638,9 @@ const GB: f64 = 1_073_741_824.0;
 fn fmt_speed(bps: u64) -> String {
     let b = bps as f64;
     if b >= GB {
-        format!("{:.1} GB/s", b / GB).replace('.', ",")
+        format!("{:.1} GB/s", b / GB).replace('.', t!(",", "."))
     } else if b >= MB {
-        format!("{:.1} MB/s", b / MB).replace('.', ",")
+        format!("{:.1} MB/s", b / MB).replace('.', t!(",", "."))
     } else if b >= KB {
         format!("{:.0} KB/s", b / KB)
     } else {
@@ -716,7 +717,7 @@ fn pill_download(cx: &Cx, list: &[ActiveDownload], show_wait: bool, max_w: f32, 
     if list.len() >= 2 {
         let total_speed: u64 = list.iter().map(|d| d.speed).sum();
         let total_bytes: u64 = list.iter().map(|d| d.bytes).sum();
-        let lead = format!("{} file", list.len());
+        let lead = tf!("{} file", "{} files", list.len());
         let stat = if total_speed > 0 { fmt_speed(total_speed) } else { fmt::bytes(total_bytes) };
         return row([
             icon("f-arrow-download", 16.0).color(cx.theme().accent_light),
@@ -752,7 +753,7 @@ fn pill_download(cx: &Cx, list: &[ActiveDownload], show_wait: bool, max_w: f32, 
 
 fn pill_download_done(cx: &Cx, done: &DownloadDone, show_wait: bool, max_w: f32, h: f32) -> Node<Action> {
     let right_pad = if show_wait { 24.0 } else { 14.0 };
-    let prefix = "Đã tải xong ";
+    let prefix = t!("Đã tải xong ", "Downloaded ");
     let prefix_w = layout(cx.ink, &text::<Action>(prefix, 14.5, 600), f32::INFINITY, h).rect.w;
     let name_room = (max_w - 14.0 - right_pad - 16.0 - 9.0 - prefix_w).max(60.0);
     let shown = fit_middle_name(cx, &done.name, 14.5, 600, name_room, h);
@@ -770,8 +771,8 @@ fn pill_snap_copied(show_wait: bool, h: f32) -> Node<Action> {
     let right_pad = if show_wait { 24.0 } else { 14.0 };
     row([
         icon("f-checkmark-circle", 16.0).color(OK),
-        text("Đã chép ảnh", 14.5, 600).color(WHITE),
-        text("Bấm để vẽ lại", 13.5, 500).color(MUTED),
+        text(t!("Đã chép ảnh", "Image copied"), 14.5, 600).color(WHITE),
+        text(t!("Bấm để vẽ lại", "Click to redraw"), 13.5, 500).color(MUTED),
     ])
     .h(Len::Px(h))
     .pad(14.0, 0.0, right_pad, 0.0)

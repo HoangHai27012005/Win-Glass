@@ -65,7 +65,7 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
         Do::UnitSource(cat, unit) => units::pick_source(app, cat, unit),
         Do::UnitCopy(cat, unit) => {
             if let Some(text) = units::pick_target(app, cat, unit) {
-                copy_and_say(app, now, text, "Đã chép".into(), fx);
+                copy_and_say(app, now, text, crate::t!("Đã chép", "Copied").into(), fx);
             }
         }
         Do::NoteAdd(raw) => {
@@ -81,7 +81,7 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
         }
         Do::NoteCopy(i) => {
             if let Some(text) = app.saved.widgets.tools.notes.get(i).cloned() {
-                copy_and_say(app, now, text, "Đã chép".into(), fx);
+                copy_and_say(app, now, text, crate::t!("Đã chép", "Copied").into(), fx);
             }
         }
         Do::NoteRemove(i) => {
@@ -117,7 +117,7 @@ pub(crate) fn color(app: &mut App, now: Ms, picked: Option<Color>, fx: &mut Vec<
 
     let hex = color::hex(c);
     fx.push(Effect::Save(Box::new(app.saved.clone())));
-    copy_and_say(app, now, hex.clone(), format!("Đã chép {hex}"), fx);
+    copy_and_say(app, now, hex.clone(), crate::tf!("Đã chép {hex}", "Copied {hex}"), fx);
 }
 
 /// Xoá phần tạm trong RAM khi đóng thẻ `do_nghe`.
@@ -146,11 +146,11 @@ fn notes_face(app: &App) -> Face {
         .unwrap_or_default();
 
     let mut card = vec![Block::Field(Field {
-        hint: "Ghi chú mới, nhấn Enter để lưu".into(),
+        hint: crate::t!("Ghi chú mới, nhấn Enter để lưu", "New note, press Enter to save").into(),
         make: note_add,
     })];
     if notes.is_empty() {
-        card.push(Block::Note("Chưa có ghi chú nào.".into()));
+        card.push(Block::Note(crate::t!("Chưa có ghi chú nào.", "No notes yet").into()));
     } else {
         let lines: Vec<Line> = notes
             .iter()
@@ -169,7 +169,7 @@ fn notes_face(app: &App) -> Face {
             })
             .collect();
         card.push(Block::Lines(lines));
-        card.push(Block::Note("Bấm vào ghi chú để chép.".into()));
+        card.push(Block::Note(crate::t!("Bấm vào ghi chú để chép.", "Click a note to copy it").into()));
     }
     Face { chip, card }
 }

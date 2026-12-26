@@ -1,5 +1,6 @@
 //! Đặt thanh, pill, bảng, thẻ và menu vào màn hình. Hàm thuần: cùng trạng thái thì ra cùng danh sách khung.
 
+use pilune_core::t;
 use pilune_core::color::{BLACK, Color, WHITE, adjust_chroma};
 use pilune_core::config::Config;
 use pilune_core::msg::{Action, Card, Menu, Place};
@@ -149,7 +150,7 @@ fn off_edge(cx: &Cx, r: RectF) -> Option<RectF> {
 fn edge_strip(cx: &Cx, screen_w: f32, tucked: bool) -> Frame<Action> {
     let h = if tucked { 2.0 } else { bar_strip(&cx.app.config).abs() + 6.0 };
     let area = row([]).size(screen_w, h);
-    let area = if tucked { area.button("Hiện thanh", Action::BarShow) } else { blank_area(cx, area) };
+    let area = if tucked { area.button(t!("Hiện thanh", "Show bar"), Action::BarShow) } else { blank_area(cx, area) };
     frame(Key::of("bar-edge"), at_edge(cx, RectF { x: 0.0, y: 0.0, w: screen_w, h }), area)
 }
 
@@ -294,7 +295,7 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         let slide = off_edge(cx, rect);
 
         let action = Action::Widget(pilune_core::widget::Do::Machine(pilune_core::widget::machine::Do::ShowDesktop));
-        let mut area = row([]).size(w, h).hover(WHITE.alpha(0.42)).button("Hiện desktop", action);
+        let mut area = row([]).size(w, h).hover(WHITE.alpha(0.42)).button(t!("Hiện desktop", "Show desktop"), action);
         area.hover_width = Some(1.5);
         frames.push(Frame { from: slide, into: slide, ..frame(Key::of("desktop-corner"), rect, area) });
     }
@@ -330,7 +331,7 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
         let rect = at_edge(cx, centered(screen_w, 0.0, view::TUCKED));
         let handle = row([])
             .size(rect.w, rect.h)
-            .button("Hiện pill", Action::PillClick)
+            .button(t!("Hiện pill", "Show pill"), Action::PillClick)
             .on(Gesture::Right, Action::Open(Place::Menu(Menu::Pill)));
         return vec![Frame {
             fill: Fill::Color(BLACK.alpha(0.6)),

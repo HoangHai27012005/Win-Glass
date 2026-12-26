@@ -121,13 +121,13 @@ impl BlankAction {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Khong => "Không làm gì",
-            Self::Desktop => "Hiện desktop",
-            Self::TacVu => "Trình quản lý tác vụ",
-            Self::TatTieng => "Tắt tiếng",
-            Self::Chup => "Chụp màn hình",
-            Self::Start => "Mở Start",
-            Self::AnThanh => "Ẩn thanh",
+            Self::Khong => crate::t!("Không làm gì", "Do nothing"),
+            Self::Desktop => crate::t!("Hiện desktop", "Show desktop"),
+            Self::TacVu => crate::t!("Trình quản lý tác vụ", "Task manager"),
+            Self::TatTieng => crate::t!("Tắt tiếng", "Mute"),
+            Self::Chup => crate::t!("Chụp màn hình", "Screenshot"),
+            Self::Start => crate::t!("Mở Start", "Open Start"),
+            Self::AnThanh => crate::t!("Ẩn thanh", "Hide bar"),
         }
     }
 }
@@ -221,6 +221,7 @@ pub enum FullscreenBar {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LookConfig {
+    pub ngon_ngu: Language,
     pub co: UiSize,
     pub chu: FontWeight,
     pub chuyen_dong: MotionFeel,
@@ -248,6 +249,7 @@ pub struct LookConfig {
 impl Default for LookConfig {
     fn default() -> Self {
         Self {
+            ngon_ngu: Language::default(),
             co: UiSize::default(),
             chu: FontWeight::default(),
             chuyen_dong: MotionFeel::default(),
@@ -426,6 +428,17 @@ impl CoverQuality {
     }
 }
 
+/// Ngôn ngữ giao diện, xem [`crate::lang`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    /// Tiếng Việt khi Windows có tiếng Việt trong danh sách ngôn ngữ, còn lại là tiếng Anh.
+    #[default]
+    TuDong,
+    Vi,
+    En,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AlbumBackground {
@@ -497,7 +510,13 @@ impl WeekStart {
         }
     }
 
-    pub const fn names(self) -> [&'static str; 7] {
+    pub fn names(self) -> [&'static str; 7] {
+        if crate::lang::english() {
+            return match self {
+                Self::ThuHai => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                Self::ChuNhat => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+            };
+        }
         match self {
             Self::ThuHai => ["T2", "T3", "T4", "T5", "T6", "T7", "CN"],
             Self::ChuNhat => ["CN", "T2", "T3", "T4", "T5", "T6", "T7"],
@@ -1295,6 +1314,8 @@ trai = [\"hinh_nen\", \"du_an\", \"may_tinh\", \"han_muc\"]
 phai = [\"ung_dung\", \"github\"]
 
 [giao_dien]
+# Ngôn ngữ / Language: tu_dong (theo Windows), vi, en.
+ngon_ngu = \"tu_dong\"
 # Chủ đề giao diện: \"hinh_nen\" (mặc định), \"den_tuyen\", tên bộ có sẵn, \"kho:<id>\" hoặc \"rieng:<id>\".
 chu_de = \"hinh_nen\"
 # Chất liệu nền: \"theo_hinh_nen\", \"hinh_nen_dam\", \"kinh_mo\" hoặc \"mau_don\".
@@ -1575,7 +1596,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
             .map(|r| line_of(src, r.start))
             .or_else(|| find_unknown_field_line(src, err.message()))
             .unwrap_or(1);
-        format!("dòng {line}: {}", err.message())
+        crate::tf!("dòng {line}: {}", "line {line}: {}", err.message())
     })?;
     let mut keys = std::collections::HashSet::new();
     cfg.thu.hop.retain(|entry| keys.insert(crate::widget::mail::entry_key(entry)));
@@ -1586,7 +1607,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
         || t.chu.trim().is_empty() || t.chu.contains(char::is_control)
         || (t.bat && t.hotkey() == 0)
     {
-        return Err("Kiểm tra vỏ, phím Win, phông, cỡ chữ (8–40), chiều cao (0.15–0.9) và cách mở terminal.".into());
+        return Err(crate::t!("Kiểm tra vỏ, phím Win, phông, cỡ chữ (8–40), chiều cao (0.15–0.9) và cách mở terminal.", "Check shell, Win key, font, size (8–40), height (0.15–0.9) and terminal command.").into());
     }
     cfg.thanh.chieu_cao = cfg.thanh.chieu_cao.clamp(30, 50);
     cfg.thanh.co_icon = cfg.thanh.co_icon.clamp(16, 32);
@@ -1612,7 +1633,7 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
     };
     let mut doc = src.parse::<toml_edit::DocumentMut>().map_err(|err| {
         let line = err.span().map(|r| line_of(src, r.start)).unwrap_or(1);
-        format!("dòng {line}: {}", err.message())
+        crate::tf!("dòng {line}: {}", "line {line}: {}", err.message())
     })?;
 
     match e {
@@ -1644,7 +1665,7 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
             match file {
                 Some(file) => {
                     let item = t.entry("icon").or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
-                    let icons = as_table(item).ok_or_else(|| "mục [ung_dung.icon] không phải bảng".to_string())?;
+                    let icons = as_table(item).ok_or_else(|| crate::t!("mục [ung_dung.icon] không phải bảng", "[ung_dung.icon] must be a table").to_string())?;
                     set_value(icons, id, file.as_str().into());
                 }
                 None => {
@@ -1698,7 +1719,7 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
             if let Some(name) = rest {
                 t.set_implicit(true);
                 let item = t.entry(name).or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
-                t = as_table(item).ok_or_else(|| format!("mục [{section}] không phải bảng"))?;
+                t = as_table(item).ok_or_else(|| crate::tf!("mục [{section}] không phải bảng", "[{section}] must be a table"))?;
             }
             set_value(t, key, value);
         }
@@ -1720,10 +1741,10 @@ impl ExportReport {
     /// Tóm tắt gọn những gì đã bỏ để hiện ngay trên trang Giới thiệu.
     pub fn summary(&self) -> String {
         if self.stripped.is_empty() {
-            "Đã xuất cấu hình. Khoá bí mật nằm trong Credential Manager nên không có trong file xuất.".into()
+            crate::t!("Đã xuất cấu hình. Khoá bí mật nằm trong Credential Manager nên không có trong file xuất.", "Settings exported. Secrets stay in Credential Manager.").into()
         } else {
-            format!(
-                "Đã xuất cấu hình. Đã bỏ: {}. Khoá bí mật trong Credential Manager không được xuất.",
+            crate::tf!(
+                "Đã xuất cấu hình. Đã bỏ: {}. Khoá bí mật trong Credential Manager không được xuất.", "Settings exported. Skipped: {}. Secrets stay in Credential Manager.",
                 self.stripped.join(", ")
             )
         }
@@ -1757,7 +1778,7 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
     };
     let mut doc = src.parse::<toml_edit::DocumentMut>().map_err(|err| {
         let line = err.span().map(|r| line_of(src, r.start)).unwrap_or(1);
-        format!("dòng {line}: {}", err.message())
+        crate::tf!("dòng {line}: {}", "line {line}: {}", err.message())
     })?;
     let mut stripped = Vec::new();
 
@@ -1765,22 +1786,22 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
         && t.get("hop").and_then(|i| i.as_array()).is_some_and(|a| !a.is_empty())
     {
         set_value(t, "hop", str_array(&[]));
-        stripped.push("địa chỉ thư ([thu].hop)".into());
+        stripped.push(crate::t!("địa chỉ thư ([thu].hop)", "email addresses ([thu].hop)").into());
     }
 
     if let Some(t) = doc.get_mut("lich").and_then(as_table)
         && t.get("nguon").and_then(|i| i.as_array()).is_some_and(|a| !a.is_empty())
     {
         set_value(t, "nguon", str_array(&[]));
-        stripped.push("lịch đã nối ([lich].nguon)".into());
+        stripped.push(crate::t!("lịch đã nối ([lich].nguon)", "linked calendars ([lich].nguon)").into());
     }
 
-    for (section, name) in [("hinh_nen", "hình nền"), ("chup", "ảnh chụp"), ("tai_xuong", "file tải xuống")] {
+    for (section, name) in [("hinh_nen", crate::t!("hình nền", "wallpapers")), ("chup", crate::t!("ảnh chụp", "screenshots")), ("tai_xuong", crate::t!("file tải xuống", "downloads"))] {
         if let Some(t) = doc.get_mut(section).and_then(as_table)
             && t.get("thu_muc").and_then(|i| i.as_str()).is_some_and(|s| !s.trim().is_empty())
         {
             set_value(t, "thu_muc", "".into());
-            stripped.push(format!("thư mục {name} ([{section}].thu_muc)"));
+            stripped.push(crate::tf!("thư mục {name} ([{section}].thu_muc)", "{name} folder ([{section}].thu_muc)"));
         }
     }
 
@@ -1788,7 +1809,7 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
         && t.get("du_an").and_then(|i| i.as_array()).is_some_and(|a| !a.is_empty())
     {
         set_value(t, "du_an", str_array(&[]));
-        stripped.push("thư mục dự án ([start].du_an)".into());
+        stripped.push(crate::t!("thư mục dự án ([start].du_an)", "project folder ([start].du_an)").into());
     }
 
     if let Some(t) = doc.get_mut("ung_dung").and_then(as_table)
@@ -1796,7 +1817,7 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
         && !icons.is_empty()
     {
         icons.clear();
-        stripped.push("icon riêng của app ([ung_dung.icon])".into());
+        stripped.push(crate::t!("icon riêng của app ([ung_dung.icon])", "custom app icons ([ung_dung.icon])").into());
     }
 
     let mut dropped_app_paths = false;
@@ -1831,7 +1852,7 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
         }
     }
     if dropped_app_paths {
-        stripped.push("đường dẫn app riêng trên máy này ([ung_dung], [start])".into());
+        stripped.push(crate::t!("đường dẫn app riêng trên máy này ([ung_dung], [start])", "local app paths ([ung_dung], [start])").into());
     }
 
     if let Some(plugins) = doc.get_mut("plugin").and_then(as_table) {
@@ -1847,7 +1868,7 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
             }
         }
         if dropped_plugin_paths {
-            stripped.push("đường dẫn riêng trong cài đặt plugin ([plugin])".into());
+            stripped.push(crate::t!("đường dẫn riêng trong cài đặt plugin ([plugin])", "local paths in plugin settings ([plugin])").into());
         }
     }
 
@@ -1887,7 +1908,7 @@ fn table_mut<'a>(doc: &'a mut toml_edit::DocumentMut, name: &str) -> Result<&'a 
     if !doc.contains_key(name) {
         doc.insert(name, toml_edit::Item::Table(toml_edit::Table::new()));
     }
-    doc.get_mut(name).and_then(as_table).ok_or_else(|| format!("mục [{name}] không phải bảng"))
+    doc.get_mut(name).and_then(as_table).ok_or_else(|| crate::tf!("mục [{name}] không phải bảng", "[{name}] must be a table"))
 }
 
 /// Bảng để sửa. Bảng viết gọn trên một dòng (`thoi_tiet = { noi = "Huế" }`) được đổi thành bảng thường.

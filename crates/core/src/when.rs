@@ -89,26 +89,29 @@ pub fn summary(when: &When, clock: &Clock) -> String {
     let (y, m, d) = date_of(dn);
     let wd = cap_weekday(weekday_of(dn));
     let show_year = clock.year > 0 && (dn - day_number(clock.year, clock.month, clock.day)).abs() > 365;
-    let date_part = if show_year { format!("{wd}, {d}/{m}/{y}") } else { format!("{wd}, {d}/{m}") };
+    let date_part = if crate::lang::english() {
+        let month = crate::fmt::month(m);
+        if show_year { format!("{wd}, {month} {d}, {y}") } else { format!("{wd}, {month} {d}") }
+    } else if show_year { format!("{wd}, {d}/{m}/{y}") } else { format!("{wd}, {d}/{m}") };
     if when.all_day {
-        format!("{date_part} · Cả ngày")
+        crate::tf!("{date_part} · Cả ngày", "{date_part} · All day")
     } else {
         let h = rem / 3_600;
         let min = (rem % 3_600) / 60;
         let end = (h * 60 + min + i64::from(when.minutes)) % 1440;
-        format!("{date_part} lúc {h:02}:{min:02}–{:02}:{:02}", end / 60, end % 60)
+        crate::tf!("{date_part} lúc {h:02}:{min:02}–{:02}:{:02}", "{date_part} at {h:02}:{min:02}–{:02}:{:02}", end / 60, end % 60)
     }
 }
 
 fn cap_weekday(w: u8) -> &'static str {
     match w % 7 {
-        0 => "Thứ 2",
-        1 => "Thứ 3",
-        2 => "Thứ 4",
-        3 => "Thứ 5",
-        4 => "Thứ 6",
-        5 => "Thứ 7",
-        _ => "Chủ nhật",
+        0 => crate::t!("Thứ 2", "Mon"),
+        1 => crate::t!("Thứ 3", "Tue"),
+        2 => crate::t!("Thứ 4", "Wed"),
+        3 => crate::t!("Thứ 5", "Thu"),
+        4 => crate::t!("Thứ 6", "Fri"),
+        5 => crate::t!("Thứ 7", "Sat"),
+        _ => crate::t!("Chủ nhật", "Sun"),
     }
 }
 

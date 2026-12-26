@@ -3,6 +3,7 @@
 //! Mọi đường dẫn và khoá registry đều nhận qua [`Target`] để kiểm thử chạy trên thư mục tạm và khoá tạm
 //! `HKCU\Software\Pilune-thu-<pid>`, không chạm bản Pilune đang chạy của máy.
 
+use pilune_core::{t, tf};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -153,6 +154,21 @@ impl Target {
         })
     }
 
+    /// Bộ cài và trình gỡ chạy riêng, trước khi giao diện chính đọc cấu hình.
+    pub fn apply_language(&self) {
+        use pilune_core::config::{self, Language};
+        let language = fs::read_to_string(self.roaming_dir.join("config.toml"))
+            .ok()
+            .and_then(|s| config::parse(&s).ok())
+            .map(|cfg| cfg.giao_dien.ngon_ngu)
+            .unwrap_or_default();
+        pilune_core::lang::set_english(match language {
+            Language::TuDong => !crate::system::speaks_vietnamese(),
+            Language::Vi => false,
+            Language::En => true,
+        });
+    }
+
     pub fn exe_path(&self) -> PathBuf {
         self.install_dir.join(PILUNE_EXE_NAME)
     }
@@ -183,14 +199,14 @@ pub fn stop_running(target: &Target, timeout: Duration) -> Result<(), String> {
         }
     }
     let _guard_lock = acquire_mutex(&target.guard_lock, remaining_ms(deadline))?
-        .ok_or_else(|| "Pilune đang chạy không dừng được trong thời gian chờ.".to_string())?;
+        .ok_or_else(|| t!("Pilune đang chạy không dừng được trong thời gian chờ.", "Timed out waiting for Pilune to stop").to_string())?;
     let _worker_lock = acquire_mutex(&target.worker_lock, remaining_ms(deadline))?
-        .ok_or_else(|| "Luồng giữ taskbar không dừng được trong thời gian chờ.".to_string())?;
+        .ok_or_else(|| t!("Luồng giữ taskbar không dừng được trong thời gian chờ.", "Timed out waiting for the taskbar guard").to_string())?;
     drop(_worker_lock);
     drop(_guard_lock);
 
     if target.restore_taskbar && crate::taskbar::restore() != ExitCode::SUCCESS {
-        return Err("Không khôi phục được taskbar của Windows.".into());
+        return Err(t!("Không khôi phục được taskbar của Windows.", "Could not restore the Windows taskbar").into());
     }
     Ok(())
 }
@@ -198,7 +214,7 @@ pub fn stop_running(target: &Target, timeout: Duration) -> Result<(), String> {
 /// Thực hiện đủ bảy bước cài đặt Pilune vào `target`.
 pub fn install(target: &Target, bins: Binaries<'_>, opts: InstallOptions) -> Result<Vec<String>, String> {
     if bins.pilune.is_empty() || bins.clean.is_empty() {
-        return Err("Bản dựng này chưa nhúng file chạy Pilune.".into());
+        return Err(t!("Bản dựng này chưa nhúng file chạy Pilune.", "This build has no embedded Pilune binaries").into());
     }
     let updating = is_installed(target);
 
@@ -208,16 +224,16 @@ pub fn install(target: &Target, bins: Binaries<'_>, opts: InstallOptions) -> Res
     // 2. Chép hai file chạy vào nơi cài bằng file tạm cạnh đó rồi đổi tên, thử lại khi còn bị giữ.
     let exe = target.exe_path();
     replace_pair(target, bins, opts.copy_timeout)
-        .map_err(|e| format!("Không cập nhật được file chương trình: {e}"))?;
+        .map_err(|e| tf!("Không cập nhật được file chương trình: {e}", "Could not update program files: {e}"))?;
 
     // 3. Tạo lối tắt Start.
     create_shortcut(&target.shortcut_path(), &exe, &target.install_dir)
-        .map_err(|e| format!("Không tạo được lối tắt Start: {e}"))?;
+        .map_err(|e| tf!("Không tạo được lối tắt Start: {e}", "Could not create Start shortcut: {e}"))?;
 
     // 4. Ghi khoá Uninstall cho Cài đặt Windows.
     let total_bytes = (bins.pilune.len() + bins.clean.len()) as u64;
     write_uninstall_key(&target.uninstall_key, &target.install_dir, &exe, total_bytes)
-        .map_err(|e| format!("Không ghi được thông tin gỡ cài đặt: {e}"))?;
+        .map_err(|e| tf!("Không ghi được thông tin gỡ cài đặt: {e}", "Could not register uninstaller: {e}"))?;
 
     // 5. Chạy cùng Windows theo công tắc; cập nhật thì giữ lựa chọn cũ và sửa đường dẫn về nơi cài.
     let want_autostart = match opts.autostart {
@@ -232,7 +248,7 @@ pub fn install(target: &Target, bins: Binaries<'_>, opts: InstallOptions) -> Res
     };
     if let Some(on) = want_autostart {
         crate::autostart::set_at(&target.run_key, &exe, on)
-            .map_err(|e| format!("Không đặt được mục Chạy cùng Windows: {e}"))?;
+            .map_err(|e| tf!("Không đặt được mục Chạy cùng Windows: {e}", "Could not set launch at startup: {e}"))?;
     }
 
     // 6. Sửa hook đã bật của Claude Code, Codex về đường dẫn cài mới; chưa bật thì bỏ qua.
@@ -246,7 +262,7 @@ pub fn install(target: &Target, bins: Binaries<'_>, opts: InstallOptions) -> Res
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Đã cài xong nhưng không mở được Pilune: {e}"))?;
+            .map_err(|e| tf!("Đã cài xong nhưng không mở được Pilune: {e}", "Installed, but could not open Pilune: {e}"))?;
     }
 
     Ok(warnings)
@@ -274,7 +290,7 @@ pub fn hook_warning(tools: &[String]) -> String {
         "codex" => "Codex",
         other => other,
     }).collect();
-    format!("Chưa cập nhật được hook của {}. Hãy kiểm tra cấu hình công cụ.", names.join(", "))
+    tf!("Chưa cập nhật được hook của {}. Hãy kiểm tra cấu hình công cụ.", "Could not update hooks for {}. Check tool settings", names.join(", "))
 }
 
 /// Trả về tên các công cụ còn lỗi hook.
@@ -282,7 +298,7 @@ pub fn uninstall(target: &Target, opts: UninstallOptions) -> Result<Vec<String>,
     // Hỏi quyền trước khi dừng Pilune: không được duyệt thì mọi thứ còn nguyên.
     if target.restore_taskbar && crate::clean::helper_installed() {
         crate::clean::configure_helper(false, &target.install_dir.join(CLEAN_EXE_NAME))
-            .map_err(|_| "Cần bạn đồng ý cấp quyền để gỡ trợ thủ phím. Hãy thử gỡ lại.".to_owned())?;
+            .map_err(|_| t!("Cần bạn đồng ý cấp quyền để gỡ trợ thủ quyền quản trị. Hãy thử gỡ lại.", "Allow the administrator prompt to remove the helper, then try again.").to_owned())?;
     }
 
     // Dừng Pilune và trả taskbar.
@@ -292,18 +308,18 @@ pub fn uninstall(target: &Target, opts: UninstallOptions) -> Result<Vec<String>,
     let warnings = update_hooks(target, None);
 
     crate::autostart::set_at(&target.run_key, Path::new(""), false)
-        .map_err(|e| format!("Không gỡ được mục Chạy cùng Windows: {e}"))?;
+        .map_err(|e| tf!("Không gỡ được mục Chạy cùng Windows: {e}", "Could not remove startup entry: {e}"))?;
 
     if opts.remove_data {
         remove_dir_retry(&target.roaming_dir, Duration::from_secs(2))
-            .map_err(|e| format!("Không xoá được thư mục cấu hình: {e}"))?;
+            .map_err(|e| tf!("Không xoá được thư mục cấu hình: {e}", "Could not remove settings: {e}"))?;
         remove_dir_retry(&target.local_dir, Duration::from_secs(2))
-            .map_err(|e| format!("Không xoá được thư mục dữ liệu: {e}"))?;
+            .map_err(|e| tf!("Không xoá được thư mục dữ liệu: {e}", "Could not remove data: {e}"))?;
         delete_credentials(&target.cred_prefix)
-            .map_err(|e| format!("Không xoá được khoá trong Credential Manager: {e}"))?;
+            .map_err(|e| tf!("Không xoá được khoá trong Credential Manager: {e}", "Could not clear Credential Manager keys: {e}"))?;
     }
 
-    remove_installed_files(target).map_err(|e| format!("Không hoàn tất được việc gỡ Pilune: {e}"))?;
+    remove_installed_files(target).map_err(|e| tf!("Không hoàn tất được việc gỡ Pilune: {e}", "Could not finish uninstalling Pilune: {e}"))?;
     Ok(warnings)
 }
 
@@ -364,11 +380,12 @@ pub fn uninstall_cli(silent: bool) -> ExitCode {
         Ok(t) => t,
         Err(e) => {
             if !silent {
-                show_error("Gỡ Pilune", &e);
+                show_error(t!("Gỡ Pilune", "Uninstall Pilune"), &e);
             }
             return ExitCode::FAILURE;
         }
     };
+    target.apply_language();
     let remove_data = if silent {
         false
     } else {
@@ -376,7 +393,7 @@ pub fn uninstall_cli(silent: bool) -> ExitCode {
             Ok(Confirm { proceed: false, .. }) => return ExitCode::SUCCESS,
             Ok(Confirm { proceed: true, remove_data }) => remove_data,
             Err(e) => {
-                show_error("Gỡ Pilune", &e);
+                show_error(t!("Gỡ Pilune", "Uninstall Pilune"), &e);
                 return ExitCode::FAILURE;
             }
         }
@@ -390,14 +407,14 @@ pub fn uninstall_cli(silent: bool) -> ExitCode {
                 } else {
                     let text = HSTRING::from(message);
                     // SAFETY: Hai chuỗi tồn tại đến khi đóng hộp thoại.
-                    unsafe { let _ = MessageBoxW(None, &text, w!("Đã gỡ Pilune"), MB_OK); }
+                    unsafe { let _ = MessageBoxW(None, &text, t!(w!("Đã gỡ Pilune"), w!("Pilune removed")), MB_OK); }
                 }
             }
             ExitCode::SUCCESS
         }
         Err(e) => {
             if !silent {
-                show_error("Gỡ Pilune", &e);
+                show_error(t!("Gỡ Pilune", "Uninstall Pilune"), &e);
             }
             ExitCode::FAILURE
         }
@@ -455,7 +472,7 @@ struct ComCtlV6 {
 impl ComCtlV6 {
     fn load() -> Result<Self, String> {
         let tmp = std::env::temp_dir().join(format!("pilune-cc6-{}.manifest", std::process::id()));
-        fs::write(&tmp, COMCTL_V6_MANIFEST).map_err(|e| format!("Không tạo được manifest tạm: {e}"))?;
+        fs::write(&tmp, COMCTL_V6_MANIFEST).map_err(|e| tf!("Không tạo được manifest tạm: {e}", "Could not create manifest: {e}"))?;
         let source = HSTRING::from(tmp.as_os_str());
         let ctx = ActCtxW {
             cb_size: size_of::<ActCtxW>() as u32,
@@ -472,7 +489,7 @@ impl ComCtlV6 {
         let act_ctx = unsafe { CreateActCtxW(&ctx) };
         let _ = fs::remove_file(&tmp);
         if act_ctx.is_invalid() {
-            return Err("Không tạo được activation context cho ComCtl32 v6.".into());
+            return Err(t!("Không tạo được activation context cho ComCtl32 v6.", "Could not create ComCtl32 v6 context").into());
         }
         let mut cookie = 0usize;
         // SAFETY: `act_ctx` vừa tạo hợp lệ; sẽ gọi DeactivateActCtx và ReleaseActCtx khi Drop hoặc lỗi.
@@ -480,7 +497,7 @@ impl ComCtlV6 {
         if !activated.as_bool() {
             // SAFETY: Trả `act_ctx` khi không kích hoạt được.
             unsafe { ReleaseActCtx(act_ctx) };
-            return Err("Không kích hoạt được ComCtl32 v6.".into());
+            return Err(t!("Không kích hoạt được ComCtl32 v6.", "Could not load ComCtl32 v6").into());
         }
         // SAFETY: Nạp comctl32.dll trong activation context v6 để lấy đúng bản có TaskDialogIndirect.
         let dll = match unsafe { LoadLibraryW(w!("comctl32.dll")) } {
@@ -491,7 +508,7 @@ impl ComCtlV6 {
                     let _ = DeactivateActCtx(0, cookie);
                     ReleaseActCtx(act_ctx);
                 }
-                return Err(format!("Không nạp được comctl32.dll v6: {e}"));
+                return Err(tf!("Không nạp được comctl32.dll v6: {e}", "Could not load comctl32.dll v6: {e}"));
             }
         };
         // SAFETY: Lấy địa chỉ hàm TaskDialogIndirect từ DLL vừa nạp.
@@ -503,7 +520,7 @@ impl ComCtlV6 {
                 let _ = DeactivateActCtx(0, cookie);
                 ReleaseActCtx(act_ctx);
             }
-            return Err("Không tìm thấy TaskDialogIndirect trong comctl32.dll.".into());
+            return Err(t!("Không tìm thấy TaskDialogIndirect trong comctl32.dll.", "TaskDialogIndirect missing from comctl32.dll").into());
         };
         // SAFETY: Chữ ký hàm `TaskDialogIndirectFn` khớp với Win32 `TaskDialogIndirect` trong `windows` 0.101.
         let task_dialog: TaskDialogIndirectFn = unsafe { std::mem::transmute(proc) };
@@ -531,14 +548,14 @@ pub fn can_load_task_dialog() -> Result<(), String> {
 /// Hỏi người dùng xác nhận gỡ Pilune bằng `TaskDialogIndirect`.
 pub fn confirm_uninstall() -> Result<Confirm, String> {
     let cc = ComCtlV6::load()?;
-    let title = HSTRING::from("Gỡ Pilune");
-    let main = HSTRING::from("Gỡ Pilune?");
+    let title = HSTRING::from(t!("Gỡ Pilune", "Uninstall Pilune"));
+    let main = HSTRING::from(t!("Gỡ Pilune?", "Uninstall Pilune?"));
     let content = HSTRING::from(
-        "Pilune sẽ dừng, trả lại taskbar của Windows và gỡ khỏi Start cùng các công cụ AI đã nối.",
+        t!("Pilune sẽ dừng, trả lại taskbar của Windows và gỡ khỏi Start cùng các công cụ AI đã nối.", "Pilune will stop, restore the Windows taskbar and disconnect from Start and AI tools."),
     );
-    let verify = HSTRING::from("Xoá cả cấu hình và khoá đã lưu");
-    let ok_label = HSTRING::from("Gỡ cài đặt");
-    let cancel_label = HSTRING::from("Thôi");
+    let verify = HSTRING::from(t!("Xoá cả cấu hình và khoá đã lưu", "Delete settings and saved keys"));
+    let ok_label = HSTRING::from(t!("Gỡ cài đặt", "Uninstall"));
+    let cancel_label = HSTRING::from(t!("Thôi", "Cancel"));
 
     let buttons = [
         TASKDIALOG_BUTTON {
@@ -567,7 +584,7 @@ pub fn confirm_uninstall() -> Result<Confirm, String> {
     let mut checked = BOOL(0);
     // SAFETY: Mọi chuỗi và mảng nút trong `config` sống trọn thời gian hộp thoại đồng bộ.
     let hr = unsafe { (cc.task_dialog)(&raw const config, &mut pressed, std::ptr::null_mut(), &mut checked) };
-    hr.ok().map_err(|e| format!("TaskDialogIndirect thất bại: {e}"))?;
+    hr.ok().map_err(|e| tf!("TaskDialogIndirect thất bại: {e}", "TaskDialogIndirect failed: {e}"))?;
     Ok(Confirm {
         proceed: pressed == IDOK.0,
         remove_data: checked.as_bool(),
@@ -835,7 +852,7 @@ fn acquire_mutex(name: &str, timeout_ms: u32) -> Result<Option<MutexGuard>, Stri
     match wait {
         WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(MutexGuard(handle))),
         WAIT_TIMEOUT => Ok(None),
-        _ => Err("WaitForSingleObject thất bại.".into()),
+        _ => Err(t!("WaitForSingleObject thất bại.", "WaitForSingleObject failed").into()),
     }
 }
 

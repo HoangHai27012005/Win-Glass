@@ -1,4 +1,5 @@
 //! Chế độ nguồn, thời lượng pin, Không làm phiền và ánh sáng đêm.
+use pilune_core::t;
 use crate::worker::{PollHandle, Worker};
 use pilune_core::{
     data::{Power, PowerMode, PowerPlan as PlanInfo},
@@ -79,7 +80,7 @@ impl PowerPlan {
                         emit(Event::PowerPlans(plans));
                     }
                     if !ok {
-                        emit(Event::Say("Không đổi được kế hoạch nguồn".into()));
+                        emit(Event::Say(t!("Không đổi được kế hoạch nguồn", "Could not change power plan").into()));
                     }
                     if active.is_some_and(|a| a.strong_count() > 0) {
                         emit(Event::Power(read()));

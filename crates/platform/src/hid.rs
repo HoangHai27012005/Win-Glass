@@ -1,5 +1,6 @@
 //! Thiết bị HID cắm qua USB: liệt kê, hỏi đáp từng khung, và tên thật của thiết bị sau đầu thu không dây.
 
+use pilune_core::t;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -205,7 +206,7 @@ fn name(product: Option<&str>, wired: &BTreeSet<String>, vid: u16, kind: DeviceK
     if let (1, Some(only)) = (wired.len(), wired.first()) {
         return only.clone();
     }
-    let what = if kind == DeviceKind::Keyboard { "Bàn phím" } else { "Chuột" };
+    let what = if kind == DeviceKind::Keyboard { t!("Bàn phím", "Keyboard") } else { t!("Chuột", "Mouse") };
     // Mã hãng USB của các chip dùng chung (Compx, Sonix) không cho biết thương hiệu.
     let brand = if vid == 0x373B { "ATK" } else { "2.4G" };
     format!("{what} {brand}")

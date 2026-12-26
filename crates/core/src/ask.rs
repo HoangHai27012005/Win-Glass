@@ -54,7 +54,7 @@ impl Chat {
             Do::Send if !self.busy && !self.draft.trim().is_empty() => {
                 let q = self.draft.trim().to_owned();
                 if q.len() > 16384 {
-                    self.error = Some("Câu hỏi quá dài, bạn hãy rút gọn lại.");
+                    self.error = Some(crate::t!("Câu hỏi quá dài, bạn hãy rút gọn lại.", "Please shorten your question"));
                     return;
                 }
                 self.draft.clear();

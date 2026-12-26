@@ -192,6 +192,49 @@ fn main() {
         println!("scroll {page} {} {peak} {}", keys.len() * 2, win.layer_bytes());
         return;
     }
+    if only.as_deref() == Some("thay") {
+        let bar = |app: &pilune_core::app::App, ui: &Ui| frames::bar(&Cx::new(app, 0, ui.ink()), 1920.).0;
+        let wait = |ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < end {
+                pump();
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+        source.set(bar(&app, &ui));
+        win.visible(true);
+        wait(1500);
+        measure("mới_mở", 0, &mut pics);
+        for turn in 1..=2 {
+            for tab in settings::Tab::ALL {
+                cfg.tab = tab;
+                win.set(vec![frames::settings(&Cx::new(&app, 0, ui.ink()), &cfg)]);
+                wait(250);
+            }
+            for place in &places {
+                if let Some(f) = frames::pop(&Cx::new(&app, 0, ui.ink()), place, 1920., pilune_ui::RectF::default()) {
+                    win.set(vec![f]);
+                    wait(120);
+                }
+            }
+            measure("đang_mở", turn, &mut pics);
+            win.set(vec![]);
+            wait(17_000);
+            measure("đã_đóng", turn, &mut pics);
+        }
+        drop(win);
+        drop(source);
+        drop(ui);
+        wait(1500);
+        measure("bỏ_thiết_bị", 0, &mut pics);
+        let ui = Ui::new().unwrap();
+        let win = Win::<Action>::new(&ui, false, |_| {}).unwrap();
+        win.set(bar(&app, &ui));
+        win.visible(true);
+        wait(1500);
+        measure("thiết_bị_mới", 0, &mut pics);
+        return;
+    }
     for stage in [
         "cửa_sổ",
         "bìa",

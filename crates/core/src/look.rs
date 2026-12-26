@@ -52,23 +52,23 @@ impl Material {
         }
     }
 
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
-            Self::TheoHinhNen => "Theo hình nền",
-            Self::HinhNenDam => "Theo hình nền, đậm màu",
-            Self::KinhMo => "Kính mờ",
-            Self::MauDon => "Màu đơn",
-            Self::KinhLong => "Kính lỏng",
+            Self::TheoHinhNen => crate::t!("Theo hình nền", "Wallpaper"),
+            Self::HinhNenDam => crate::t!("Theo hình nền, đậm màu", "Vivid wallpaper"),
+            Self::KinhMo => crate::t!("Kính mờ", "Frosted glass"),
+            Self::MauDon => crate::t!("Màu đơn", "Solid"),
+            Self::KinhLong => crate::t!("Kính lỏng", "Liquid glass"),
         }
     }
 
-    pub const fn about(self) -> &'static str {
+    pub fn about(self) -> &'static str {
         match self {
-            Self::TheoHinhNen => "Lấy tông màu nhẹ từ hình nền từng màn hình, hài hoà và nhẹ máy.",
-            Self::HinhNenDam => "Lấy tông màu từ hình nền với sắc độ đậm và rõ hơn.",
-            Self::KinhMo => "Làm mờ trực tiếp những gì ở phía sau thanh, bảng, thẻ và Start.",
-            Self::MauDon => "Giữ đúng màu của chủ đề, không pha hình nền và nhẹ nhất.",
-            Self::KinhLong => "Bẻ cong và làm mờ nền phía sau bằng GPU (sắp ra mắt).",
+            Self::TheoHinhNen => crate::t!("Lấy tông màu nhẹ từ hình nền từng màn hình, hài hoà và nhẹ máy.", "Use a subtle tint from each wallpaper with low CPU use."),
+            Self::HinhNenDam => crate::t!("Lấy tông màu từ hình nền với sắc độ đậm và rõ hơn.", "Use richer colors from the wallpaper."),
+            Self::KinhMo => crate::t!("Làm mờ trực tiếp những gì ở phía sau thanh, bảng, thẻ và Start.", "Blur the background of the bar, panels, cards and Start."),
+            Self::MauDon => crate::t!("Giữ đúng màu của chủ đề, không pha hình nền và nhẹ nhất.", "Use the theme color. Lowest resource use."),
+            Self::KinhLong => crate::t!("Bẻ cong và làm mờ nền phía sau bằng GPU (sắp ra mắt).", "Bend and blur with the GPU (coming soon)."),
         }
     }
 
@@ -114,11 +114,11 @@ impl Corners {
         }
     }
 
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
-            Self::VuongVan => "Vuông vắn",
-            Self::Vua => "Vừa",
-            Self::Tron => "Tròn",
+            Self::VuongVan => crate::t!("Vuông vắn", "Square"),
+            Self::Vua => crate::t!("Vừa", "Medium"),
+            Self::Tron => crate::t!("Tròn", "Round"),
         }
     }
 
@@ -197,11 +197,11 @@ pub struct Preset {
 }
 
 /// 16 chủ đề có sẵn: Theo hình nền, Đen tuyền và 14 chủ đề tối của rustyfiles (MIT, Özer Güzel).
-pub const PRESETS: [Preset; 16] = [
-    Preset { id: WALLPAPER_ID, name: "Theo hình nền", deep: None, top: None, accent: None },
+pub static PRESETS: crate::lang::Table<Preset> = crate::lang::table!(label, [
+    Preset { id: WALLPAPER_ID, name: label("Theo hình nền", "Wallpaper"), deep: None, top: None, accent: None },
     Preset {
         id: OLED_ID,
-        name: "Đen tuyền",
+        name: label("Đen tuyền", "Pure black"),
         deep: Some(Color::rgb(0x000000)),
         top: Some(Color::rgb(0x000000)),
         accent: Some(Color::rgb(0x8ab4ff)),
@@ -304,7 +304,7 @@ pub const PRESETS: [Preset; 16] = [
         top: Some(Color::rgb(0x272c33)),
         accent: Some(Color::rgb(0x6cb8f0)),
     },
-];
+]);
 
 /// Hàng lọc nhanh trong Kho chủ đề.
 pub const CATALOG_FILTERS: [&str; 12] = [
@@ -490,7 +490,7 @@ pub fn active_name<'a>(id: &'a str, custom: &'a [CustomTheme]) -> String {
     {
         return c.name.clone();
     }
-    "Theo hình nền".into()
+    crate::t!("Theo hình nền", "Wallpaper").into()
 }
 
 /// Số mục trong Kho chủ đề nhúng sẵn (đọc 2 byte đầu, không cấp phát RAM).
@@ -811,50 +811,50 @@ pub fn encode_share(s: &ShareLook) -> String {
 /// Giải mã chuỗi `pilune-1:…`. Không bao giờ panic với mọi đầu vào.
 pub fn decode_share(input: &str) -> Result<ShareLook, String> {
     if input.len() > MAX_SHARE_LEN * 4 {
-        return Err("Mã chủ đề quá dài (tối đa 128 ký tự).".into());
+        return Err(crate::t!("Mã chủ đề quá dài (tối đa 128 ký tự).", "Theme code too long (128 characters max)").into());
     }
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Chưa có mã chủ đề để dán.".into());
+        return Err(crate::t!("Chưa có mã chủ đề để dán.", "No theme code to paste").into());
     }
     if trimmed.len() > MAX_SHARE_LEN {
-        return Err("Mã chủ đề quá dài (tối đa 128 ký tự).".into());
+        return Err(crate::t!("Mã chủ đề quá dài (tối đa 128 ký tự).", "Theme code too long (128 characters max)").into());
     }
     if trimmed.bytes().any(|b| !b.is_ascii_graphic()) {
-        return Err("Mã chủ đề chứa ký tự không hợp lệ.".into());
+        return Err(crate::t!("Mã chủ đề chứa ký tự không hợp lệ.", "Invalid theme code characters").into());
     }
     let Some(after_brand) = trimmed.strip_prefix("pilune-") else {
-        return Err("Không phải mã chủ đề của Pilune (phải bắt đầu bằng pilune-1:).".into());
+        return Err(crate::t!("Không phải mã chủ đề của Pilune (phải bắt đầu bằng pilune-1:).", "Pilune codes must start with pilune-1:").into());
     };
     let Some((ver, payload)) = after_brand.split_once(':') else {
-        return Err("Mã chủ đề bị thiếu dấu hai chấm sau phiên bản.".into());
+        return Err(crate::t!("Mã chủ đề bị thiếu dấu hai chấm sau phiên bản.", "Missing colon after the version").into());
     };
     if ver != "1" {
-        return Err(format!("Phiên bản mã pilune-{ver} không được hỗ trợ (chỉ nhận pilune-1)."));
+        return Err(crate::tf!("Phiên bản mã pilune-{ver} không được hỗ trợ (chỉ nhận pilune-1).", "Unsupported pilune-{ver} code. Use pilune-1."));
     }
     let Some(raw) = b64_decode(payload) else {
-        return Err("Mã chủ đề sai định dạng hoặc bị cắt mất ký tự.".into());
+        return Err(crate::t!("Mã chủ đề sai định dạng hoặc bị cắt mất ký tự.", "Invalid or incomplete theme code").into());
     };
     if raw.len() != 16 {
-        return Err("Mã chủ đề thiếu hoặc thừa dữ liệu.".into());
+        return Err(crate::t!("Mã chủ đề thiếu hoặc thừa dữ liệu.", "Wrong amount of theme data").into());
     }
     let want = checksum16(&raw[..14]);
     let got = u16::from_le_bytes([raw[14], raw[15]]);
     if want != got {
-        return Err("Mã chủ đề bị sai hoặc chép không đủ (không khớp mã kiểm tra).".into());
+        return Err(crate::t!("Mã chủ đề bị sai hoặc chép không đủ (không khớp mã kiểm tra).", "Incomplete or invalid code (checksum mismatch)").into());
     }
     let flags = raw[0];
     if flags & 0b1100_0000 != 0 {
-        return Err("Mã chủ đề chứa cờ không hợp lệ.".into());
+        return Err(crate::t!("Mã chủ đề chứa cờ không hợp lệ.", "Invalid theme flags").into());
     }
     let Some(corners) = Corners::from_u8((flags >> 4) & 0x03) else {
-        return Err("Mức bo góc trong mã không hợp lệ.".into());
+        return Err(crate::t!("Mức bo góc trong mã không hợp lệ.", "Invalid corner radius").into());
     };
     let Some(material) = Material::from_u8(raw[1]) else {
-        return Err("Chất liệu nền trong mã không hợp lệ.".into());
+        return Err(crate::t!("Chất liệu nền trong mã không hợp lệ.", "Invalid background material").into());
     };
     if raw[11] > 100 || raw[12] > 100 || raw[13] > 100 {
-        return Err("Thông số kính mờ trong mã vượt quá 0–100.".into());
+        return Err(crate::t!("Thông số kính mờ trong mã vượt quá 0–100.", "Glass settings must be within 0–100").into());
     }
     let top = (flags & 1 != 0).then_some(Color { r: raw[2], g: raw[3], b: raw[4], a: 1.0 });
     let deep = (flags & 2 != 0).then_some(Color { r: raw[5], g: raw[6], b: raw[7], a: 1.0 });

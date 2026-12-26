@@ -3,6 +3,7 @@
 //! Thiết bị chỉ trả lời lúc đang thức, nên chỉ hỏi khi người dùng vừa chạm chuột hoặc phím, và có số rồi thì năm phút
 //! sau mới hỏi lại. Mọi câu hỏi đều chỉ đọc.
 
+use pilune_core::t;
 use std::ffi::c_void;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -384,7 +385,7 @@ fn logitech_device(mut call: impl FnMut(u8, u8, [u8; 3]) -> Option<[u8; 16]>) ->
             }
         }
     }
-    let name = hid::model(&name).map_or("Thiết bị Logitech".into(), |m| format!("Logitech {m}"));
+    let name = hid::model(&name).map_or(t!("Thiết bị Logitech", "Logitech device").into(), |m| format!("Logitech {m}"));
     let (percent, charging) = level.unwrap_or((None, false));
     Some(DeviceBattery { name, kind, percent, charging })
 }

@@ -21,8 +21,8 @@ fn close_reaches_the_window() {
             w!("STATIC"),
             w!("Pilune thử"),
             WS_POPUP,
-            0,
-            0,
+            -9000,
+            -9000,
             10,
             10,
             None,
@@ -34,6 +34,8 @@ fn close_reaches_the_window() {
         let (id, pid) = ((hwnd.0 as usize).to_string(), std::process::id().to_string());
 
         assert!(!helper(&["--dong", &id, "8"]).success(), "PID không khớp thì phải từ chối");
+        assert!(!helper(&["--dong", &id, &pid]).success(), "cửa sổ ẩn thì phải từ chối");
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         assert!(helper(&["--dong", &id, &pid]).success(), "trợ thủ không làm được việc");
 
         let mut msg = MSG::default();

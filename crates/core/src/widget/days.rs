@@ -167,8 +167,8 @@ fn calendar(app: &App) -> Face {
     let c = &app.clock;
     if c.year == 0 || c.month == 0 || c.day == 0 {
         return Face {
-            chip: vec![Bit::Text("Lịch".into(), Tone::Muted)],
-            card: vec![Block::Note("Đang chờ đồng hồ hệ thống.".into())],
+            chip: vec![Bit::Text(crate::t!("Lịch", "Calendar").into(), Tone::Muted)],
+            card: vec![Block::Note(crate::t!("Đang chờ đồng hồ hệ thống.", "Waiting for system clock").into())],
         };
     }
 
@@ -185,9 +185,9 @@ fn calendar(app: &App) -> Face {
             ]
         }
     } else if show_lunar {
-        vec![Bit::Text(format!("{}/{} · {}", c.day, c.month, today_lunar.short_label()), Tone::Plain)]
+        vec![Bit::Text(crate::tf!("{}/{} · {}", "{1}/{0} · {2}", c.day, c.month, today_lunar.short_label()), Tone::Plain)]
     } else {
-        vec![Bit::Text(format!("{}/{}", c.day, c.month), Tone::Plain)]
+        vec![Bit::Text(crate::tf!("{}/{}", "{1}/{0}", c.day, c.month), Tone::Plain)]
     };
 
     let (view_y, view_m) = app.widgets.time.cal_view.unwrap_or((c.year, c.month));
@@ -214,7 +214,7 @@ fn calendar(app: &App) -> Face {
     }
 
     let month = Month {
-        title: format!("Tháng {view_m}, {view_y}"),
+        title: crate::t!(format!("Tháng {view_m}, {view_y}"), format!("{} {view_y}", crate::fmt::month(view_m))),
         days,
         back: Action::Widget(Do::Time(time::Do::MonthMove(-1))),
         next: Action::Widget(Do::Time(time::Do::MonthMove(1))),
@@ -226,7 +226,11 @@ fn calendar(app: &App) -> Face {
     let (py, pm, pd) = picked;
     let picked_dn = day_number(py, pm, pd);
     let pw = weekday_of(picked_dn);
-    let day_heading = if picked == (c.year, c.month, c.day) {
+    let day_heading = if crate::lang::english() {
+        let prefix = if picked == (c.year, c.month, c.day) { "Today" } else { cap_weekday(pw) };
+        let month = crate::fmt::month(pm);
+        if py == c.year { format!("{prefix}, {month} {pd}") } else { format!("{prefix}, {month} {pd}, {py}") }
+    } else if picked == (c.year, c.month, c.day) {
         format!("Hôm nay, {pd}/{pm}")
     } else if py == c.year {
         format!("{}, {pd}/{pm}", cap_weekday(pw))
@@ -242,13 +246,13 @@ fn calendar(app: &App) -> Face {
 
     let mut lines: Vec<Line> = lunar::holidays(py, pm, pd, picked_lunar)
         .into_iter()
-        .map(|name| Line::new(name, "Ngày lễ").tone(Tone::Accent))
+        .map(|name| Line::new(name, crate::t!("Ngày lễ", "Holiday")).tone(Tone::Accent))
         .collect();
 
     let multi_source = app.config.lich.nguon.len() > 1;
     for ev in events_on_day(&events, picked_dn) {
         let time_val = if ev.all_day {
-            "Cả ngày".to_string()
+            crate::t!("Cả ngày", "All day").to_string()
         } else if ev.end_unix > ev.start_unix {
             format!("{:02}:{:02}–{:02}:{:02}", ev.start_hm.0, ev.start_hm.1, ev.end_hm.0, ev.end_hm.1)
         } else {
@@ -274,16 +278,16 @@ fn calendar(app: &App) -> Face {
     if !lines.is_empty() {
         card.push(Block::Lines(lines));
     } else if !app.config.lich.nguon.is_empty() || !app.saved.widgets.time.events.is_empty() {
-        card.push(Block::Note("Không có sự kiện trong ngày này.".into()));
+        card.push(Block::Note(crate::t!("Không có sự kiện trong ngày này.", "No events on this day").into()));
     }
 
     if app.widgets.time.cal_failed {
-        card.push(Block::Note("Không tải được một số lịch đã nối.".into()));
+        card.push(Block::Note(crate::t!("Không tải được một số lịch đã nối.", "Some calendars could not load").into()));
     }
 
     if app.config.lich.nguon.is_empty() {
         card.push(Block::Buttons(vec![Button::new(
-            "Nối lịch trong Cài đặt",
+            crate::t!("Nối lịch trong Cài đặt", "Link calendars in Settings"),
             Action::Settings(settings::Do::Open(settings::Tab::Clock)),
         )]));
     }
@@ -293,34 +297,26 @@ fn calendar(app: &App) -> Face {
 
 fn cap_weekday(w: u8) -> &'static str {
     match w % 7 {
-        0 => "Thứ 2",
-        1 => "Thứ 3",
-        2 => "Thứ 4",
-        3 => "Thứ 5",
-        4 => "Thứ 6",
-        5 => "Thứ 7",
-        _ => "Chủ nhật",
+        0 => crate::t!("Thứ 2", "Mon"),
+        1 => crate::t!("Thứ 3", "Tue"),
+        2 => crate::t!("Thứ 4", "Wed"),
+        3 => crate::t!("Thứ 5", "Thu"),
+        4 => crate::t!("Thứ 6", "Fri"),
+        5 => crate::t!("Thứ 7", "Sat"),
+        _ => crate::t!("Chủ nhật", "Sun"),
     }
 }
 
 fn short_weekday(w: u8) -> &'static str {
-    match w % 7 {
-        0 => "T2",
-        1 => "T3",
-        2 => "T4",
-        3 => "T5",
-        4 => "T6",
-        5 => "T7",
-        _ => "CN",
-    }
+    crate::config::WeekStart::ThuHai.names()[usize::from(w % 7)]
 }
 
 fn moon(app: &App) -> Face {
     let c = &app.clock;
     if c.year == 0 || c.month == 0 || c.day == 0 {
         return Face {
-            chip: vec![Bit::Text("Mặt trăng".into(), Tone::Muted)],
-            card: vec![Block::Note("Đang chờ đồng hồ hệ thống.".into())],
+            chip: vec![Bit::Text(crate::t!("Mặt trăng", "Moon").into(), Tone::Muted)],
+            card: vec![Block::Note(crate::t!("Đang chờ đồng hồ hệ thống.", "Waiting for system clock").into())],
         };
     }
 
@@ -339,7 +335,7 @@ fn moon(app: &App) -> Face {
             let (y, m, d) = date_of(dn);
             let mp = lunar::moon_phase(y, m, d);
             Cell {
-                top: if i == 0 { "Nay".into() } else { short_weekday(weekday_of(dn)).into() },
+                top: if i == 0 { crate::t!("Nay", "Today").into() } else { short_weekday(weekday_of(dn)).into() },
                 mark: Some(Glyph::Icon(mp.icon)),
                 bottom: format!("{}%", mp.illumination),
                 on: i == 0,
@@ -352,25 +348,25 @@ fn moon(app: &App) -> Face {
     let upcoming = |y, m, d, days: i64| {
         let w = cap_weekday(weekday_of(day_number(y, m, d)));
         match days {
-            0 => format!("Hôm nay, {d}/{m}"),
-            1 => format!("{w}, {d}/{m} · ngày mai"),
-            n => format!("{w}, {d}/{m} · {n} ngày nữa"),
+            0 => crate::tf!("Hôm nay, {d}/{m}", "Today, {m}/{d}"),
+            1 => crate::tf!("{w}, {d}/{m} · ngày mai", "{w}, {m}/{d} · tomorrow"),
+            n => crate::tf!("{w}, {d}/{m} · {n} ngày nữa", "{w}, {m}/{d} · in {n}d"),
         }
     };
-    let age = format!("{:.1}", now_moon.age_days).replace('.', ",");
+    let age = format!("{:.1}", now_moon.age_days).replace('.', crate::t!(",", "."));
 
     Face {
         chip,
         card: vec![
             Block::Hero(
-                Hero::new(now_moon.name, format!("sáng {}% · ngày {} âm", now_moon.illumination, now_lunar.day))
+                Hero::new(now_moon.name, crate::tf!("sáng {}% · ngày {} âm", "{}% lit · lunar day {}", now_moon.illumination, now_lunar.day))
                     .mark(Mark::Glyph(Glyph::Icon(now_moon.icon))),
             ),
             Block::Strip(strip),
             Block::Lines(vec![
-                Line::new("Rằm sắp tới", upcoming(fy, fm, fd, fdays)),
-                Line::new("Mùng 1 sắp tới", upcoming(ny, nm, nd, ndays)),
-                Line::new("Tuổi trăng", format!("{age} / 29,5 ngày")),
+                Line::new(crate::t!("Rằm sắp tới", "Next full moon"), upcoming(fy, fm, fd, fdays)),
+                Line::new(crate::t!("Mùng 1 sắp tới", "Next new moon"), upcoming(ny, nm, nd, ndays)),
+                Line::new(crate::t!("Tuổi trăng", "Moon age"), crate::tf!("{age} / 29,5 ngày", "{age} / 29.5 days")),
             ]),
         ],
     }

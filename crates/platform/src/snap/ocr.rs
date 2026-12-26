@@ -1,5 +1,6 @@
 //! Nhận chữ trong ảnh bằng `Windows.Media.Ocr` với các ngôn ngữ đã cài sẵn trên Windows.
 
+use pilune_core::t;
 use std::cell::Cell;
 
 use pilune_core::data::Bitmap;
@@ -20,8 +21,8 @@ impl OcrError {
     /// Câu báo ngắn gọn cho người dùng trên pill.
     pub fn user_message(&self) -> String {
         match self {
-            Self::NoLanguagePack => "Máy chưa cài gói ngôn ngữ để lấy chữ".into(),
-            Self::Failed(_) => "Không nhận được chữ trong ảnh".into(),
+            Self::NoLanguagePack => t!("Máy chưa cài gói ngôn ngữ để lấy chữ", "Install an OCR language pack").into(),
+            Self::Failed(_) => t!("Không nhận được chữ trong ảnh", "No text found in image").into(),
         }
     }
 }
@@ -82,7 +83,7 @@ fn to_software_bitmap(bmp: &Bitmap) -> Result<SoftwareBitmap, OcrError> {
     };
     let (w, h) = (src.w as usize, src.h as usize);
     if w == 0 || h == 0 || src.px.len() < w * h * 4 {
-        return Err(OcrError::Failed("ảnh rỗng".into()));
+        return Err(OcrError::Failed(t!("ảnh rỗng", "Empty image").into()));
     }
 
     let sb = SoftwareBitmap::CreateWithAlpha(
@@ -110,7 +111,7 @@ fn to_software_bitmap(bmp: &Bitmap) -> Result<SoftwareBitmap, OcrError> {
                 let stride = plane.Stride.max(0) as usize;
                 let row_bytes = w * 4;
                 if ptr.is_null() || start + h.saturating_sub(1) * stride + row_bytes > cap as usize {
-                    return Err(OcrError::Failed("bộ đệm ảnh không đủ cỡ".into()));
+                    return Err(OcrError::Failed(t!("bộ đệm ảnh không đủ cỡ", "Image buffer too small").into()));
                 }
                 for y in 0..h {
                     let dst = std::slice::from_raw_parts_mut(ptr.add(start + y * stride), row_bytes);

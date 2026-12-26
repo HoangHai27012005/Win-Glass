@@ -71,17 +71,17 @@ const DAY: Unix = 86_400;
 const KEPT_USES: usize = 200;
 
 /// Trang cài đặt, tên hiện ra và các từ khác cũng tìm được.
-pub const SETTINGS: [(Setting, &str, &str); 9] = [
+pub static SETTINGS: crate::lang::Table<(Setting, &'static str, &'static str)> = crate::lang::table!(label, [
     (Setting::Wifi, "Wi-Fi", "wifi mang internet"),
     (Setting::Bluetooth, "Bluetooth", "tai nghe"),
-    (Setting::Display, "Màn hình", "do sang display hz"),
-    (Setting::Sound, "Âm thanh", "loa sound volume am luong"),
-    (Setting::CleanRam, "Dọn RAM", "bo nho memory"),
-    (Setting::Layouts, "Bố cục cửa sổ", "xep cua so layout chia man hinh"),
-    (Setting::Screenshot, "Chụp màn hình", "chup man hinh screenshot snip chup anh"),
-    (Setting::TaskManager, "Trình quản lý tác vụ", "task manager tien trinh tac vu quan ly tac vu taskmgr"),
-    (Setting::Pilune, "Cài đặt Pilune", "cau hinh config"),
-];
+    (Setting::Display, label("Màn hình", "Display"), "do sang display hz"),
+    (Setting::Sound, label("Âm thanh", "Sound"), "loa sound volume am luong"),
+    (Setting::CleanRam, label("Dọn RAM", "Free up RAM"), "bo nho memory"),
+    (Setting::Layouts, label("Bố cục cửa sổ", "Window layouts"), "xep cua so layout chia man hinh"),
+    (Setting::Screenshot, label("Chụp màn hình", "Screenshot"), "chup man hinh screenshot snip chup anh"),
+    (Setting::TaskManager, label("Trình quản lý tác vụ", "Task manager"), "task manager tien trinh tac vu quan ly tac vu taskmgr"),
+    (Setting::Pilune, label("Cài đặt Pilune", "Pilune settings"), "cau hinh config"),
+]);
 
 /// Mỗi hàng là một nguyên âm với sáu thanh: ngang, sắc, huyền, hỏi, ngã, nặng. Kèm chữ gốc và phím thêm dấu mũ, dấu móc.
 const VOWELS: [(&str, char, &str); 12] = [
@@ -255,7 +255,7 @@ fn weight(u: &Use, now: Unix) -> f32 {
 
 /// Tối đa sáu dòng, cộng dòng tìm trên web ở cuối. Chuỗi trống trả danh sách trống.
 pub fn find(query: &str, src: &Source) -> Vec<Found> {
-    find_with_decimal(query, src, ',')
+    find_with_decimal(query, src, crate::t!(',', '.'))
 }
 
 pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec<Found> {
@@ -266,9 +266,12 @@ pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec
     let ways = ways(query);
 
     let mut hits: Vec<(f32, &str, Found)> = Vec::new();
-    let mut add = |name: &str, shown, words: &str, extra: f32, found: &dyn Fn() -> Found| {
+    let mut add = |name: &str, alt: &str, shown, words: &str, extra: f32, found: &dyn Fn() -> Found| {
         let name = bare(name);
-        let best = ways.iter().map(|q| matches(&name, words, q)).fold(0.0, f32::max);
+        let alt = (!alt.is_empty()).then(|| bare(alt));
+        let best = ways.iter().flat_map(|q| {
+            std::iter::once(&name).chain(alt.as_ref()).map(move |n| matches(n, words, q))
+        }).fold(0.0, f32::max);
         if best > 0.0 {
             hits.push((best + extra - name.chars().count() as f32 / 50.0, shown, found()));
         }
@@ -279,24 +282,24 @@ pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec
         }
         let pinned = if src.pinned.contains(&a.id) { 20.0 } else { 0.0 };
         let extra = 6.0 + pinned + habit(src.uses, &a.id, src.now);
-        add(&a.name, &a.name, &bare(&a.exe), extra, &|| Found::App(a.id.clone()));
+        add(&a.name, "", &a.name, &bare(&a.exe), extra, &|| Found::App(a.id.clone()));
     }
     for r in src.repos {
-        add(&r.name, &r.name, "", 4.0 + habit(src.uses, &r.path, src.now), &|| Found::Repo(r.path.clone()));
+        add(&r.name, "", &r.name, "", 4.0 + habit(src.uses, &r.path, src.now), &|| Found::Repo(r.path.clone()));
     }
-    for (setting, name, words) in &SETTINGS {
-        add(name, name, words, 3.0, &|| Found::Setting(*setting));
+    for (index, (setting, name, words)) in SETTINGS.iter().enumerate() {
+        add(SETTINGS.vi[index].1, SETTINGS.en[index].1, name, words, 3.0, &|| Found::Setting(*setting));
     }
-    for i in widget::ALL.iter().filter(|i| i.id != "ung_dung") {
+    for (index, i) in widget::ALL.iter().enumerate().filter(|(_, i)| i.id != "ung_dung") {
         let aliases = match i.id {
             "don_may" => "don o dia file rac",
             "sap_xep" => "sap xep file don downloads don tai xuong don man hinh nen don desktop",
             _ => "",
         };
-        add(i.name, i.name, aliases, 2.0, &|| Found::Widget(i.id));
+        add(widget::ALL.vi[index].name, widget::ALL.en[index].name, i.name, aliases, 2.0, &|| Found::Widget(i.id));
     }
     for p in src.plugins.iter().filter(|p| p.state != PluginState::NeedsSetup) {
-        add(&p.name, &p.name, "", 1.0, &|| Found::Widget(p.id));
+        add(&p.name, "", &p.name, "", 1.0, &|| Found::Widget(p.id));
     }
     for (idx, page) in windows_pages::PAGES.iter().enumerate() {
         let vi = bare(page.vi);
@@ -311,7 +314,7 @@ pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec
         // Windows đặt sẵn vài công cụ trong Start (Services, Registry Editor…): app đó đã khớp thì không hiện hai lần.
         let twin = |h: &(f32, &str, Found)| matches!(h.2, Found::App(_)) && bare(h.1) == en;
         if best > 0.0 && !hits.iter().any(twin) {
-            hits.push((best + 1.5 - len as f32 / 50.0, page.vi, Found::WindowsPage(idx)));
+            hits.push((best + 1.5 - len as f32 / 50.0, page.name(), Found::WindowsPage(idx)));
         }
     }
     hits.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
@@ -336,7 +339,7 @@ pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec
 
 fn todo_command(query: &str) -> Option<String> {
     let (head, rest) = query.split_once(char::is_whitespace)?;
-    if !matches!(bare(head).as_str(), "viec" | "nho" | "todo") {
+    if !matches!(bare(head).as_str(), "viec" | "nho" | "todo" | "to-do") {
         return None;
     }
     let text = rest.trim();
@@ -363,7 +366,7 @@ fn commands(query: &str, ways: &[String], clock: &Clock, decimal: char) -> Vec<F
             let number = rest.trim_end_matches(|c: char| c.is_ascii_alphabetic()).trim_end();
             let unit = rest[number.len()..].trim();
             let n: u32 = number.parse().ok()?;
-            (["", "phut", "p", "m"].contains(&unit) && (1..=999).contains(&n)).then_some(Some(n))
+            (["", "phut", "p", "m", "min", "minutes"].contains(&unit) && (1..=999).contains(&n)).then_some(Some(n))
         })
     };
     if let Some(Some(n)) = minutes(&["hen gio", "timer"]) {

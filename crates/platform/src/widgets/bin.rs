@@ -1,5 +1,6 @@
 //! Nguồn thùng rác: hỏi 30 giây một lần bằng `SHQueryRecycleBinW`, mở và dọn theo đúng danh sách đã chụp.
 
+use pilune_core::t;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -89,7 +90,7 @@ fn displayed_bin() -> Option<BinInfo> {
 pub(super) fn empty(expected: Arc<Vec<Vec<u8>>>, worker: &Worker, emit: Emit) {
     worker.slow(move || {
         if clean_bin_matching(&expected) != BinCleanOutcome::Cleaned {
-            emit(Event::Say("Không dọn được Thùng rác. Hãy kiểm tra lại danh sách và xác nhận lại".into()));
+            emit(Event::Say(t!("Không dọn được Thùng rác. Hãy kiểm tra lại danh sách và xác nhận lại", "Could not empty Recycle Bin. Review and confirm again").into()));
         }
         if let Some(info) = displayed_bin() {
             emit(Event::Widget(WidgetData::Machine(Data::Bin(info))));

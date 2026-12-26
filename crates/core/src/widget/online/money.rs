@@ -7,7 +7,7 @@ use super::{Do, MoneyReport};
 use crate::app::App;
 use crate::msg::Action;
 
-pub const QUICK: &[(&str, &str)] = &[
+pub static QUICK: crate::lang::Table<(&'static str, &'static str)> = crate::lang::table!(label, [
     ("VND", "VND"),
     ("USD", "USD"),
     ("EUR", "EUR"),
@@ -17,8 +17,8 @@ pub const QUICK: &[(&str, &str)] = &[
     ("GBP", "GBP"),
     ("SGD", "SGD"),
     ("THB", "THB"),
-    ("XAU", "Vàng"),
-];
+    ("XAU", label("Vàng", "Gold")),
+]);
 
 pub(super) fn active_pair(app: &App) -> (String, String) {
     let cfg_from = norm_code(&app.config.tien_te.tu, "USD");
@@ -45,10 +45,11 @@ pub fn parse_amount(raw: &str) -> Option<f64> {
         (d, 0) if d > 1 => s.replace('.', ""),
         (0, c) if c > 1 => s.replace(',', ""),
         // `100.000` là một trăm nghìn, còn `100.5` là số lẻ.
-        (1, 0) if s.split_once('.').is_some_and(|(a, b)| (1..=3).contains(&a.len()) && a != "0" && b.len() == 3) => {
+        (1, 0) if !crate::lang::english() && s.split_once('.').is_some_and(|(a, b)| (1..=3).contains(&a.len()) && a != "0" && b.len() == 3) => {
             s.replace('.', "")
         }
         (1, 0) => s,
+        (0, 1) if crate::lang::english() && s.split_once(',').is_some_and(|(a, b)| (1..=3).contains(&a.len()) && a != "0" && b.len() == 3) => s.replace(',', ""),
         (0, 1) => s.replace(',', "."),
         _ => {
             if s.rfind(',') > s.rfind('.') {
@@ -83,25 +84,13 @@ pub fn fmt_amount(v: f64) -> String {
     let raw = format!("{abs:.decimals$}");
     let (int_part, frac_part) = raw.split_once('.').unwrap_or((raw.as_str(), ""));
     let frac = frac_part.trim_end_matches('0');
-    let grouped = group_thousands(int_part);
+    let grouped = crate::fmt::group_thousands(int_part);
     let sign = if neg { "−" } else { "" };
     if frac.is_empty() {
         format!("{sign}{grouped}")
     } else {
-        format!("{sign}{grouped},{frac}")
+        crate::tf!("{sign}{grouped},{frac}", "{sign}{grouped}.{frac}")
     }
-}
-
-fn group_thousands(digits: &str) -> String {
-    let n = digits.len();
-    let mut out = String::with_capacity(n + n / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (n - i).is_multiple_of(3) {
-            out.push('.');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 fn cross_rate(rates: &BTreeMap<String, f64>, from: &str, to: &str) -> Option<f64> {
@@ -116,7 +105,7 @@ fn cross_rate(rates: &BTreeMap<String, f64>, from: &str, to: &str) -> Option<f64
 fn short_date(iso: &str) -> String {
     let mut parts = iso.split('-');
     match (parts.next(), parts.next(), parts.next()) {
-        (Some(_), Some(m), Some(d)) => format!("{d}/{m}"),
+        (Some(_), Some(m), Some(d)) => crate::tf!("{d}/{m}", "{m}/{d}"),
         _ => iso.into(),
     }
 }
@@ -143,13 +132,13 @@ pub fn face(app: &App) -> Face {
     let Some(rep) = &st.money else {
         if let Some(err) = &st.money_err {
             return Face {
-                chip: vec![Bit::Text("Lỗi mạng".into(), Tone::Warn)],
-                card: vec![Block::Note(format!("Không đọc được tỷ giá ({err})."))],
+                chip: vec![Bit::Text(crate::t!("Lỗi mạng", "Network error").into(), Tone::Warn)],
+                card: vec![Block::Note(crate::tf!("Không đọc được tỷ giá ({err}).", "Could not load rates ({err})"))],
             };
         }
         return Face {
-            chip: vec![Bit::Text("Tỷ giá".into(), Tone::Muted)],
-            card: vec![Block::Note("Đang tải tỷ giá…".into())],
+            chip: vec![Bit::Text(crate::t!("Tỷ giá", "Rates").into(), Tone::Muted)],
+            card: vec![Block::Note(crate::t!("Đang tải tỷ giá…", "Loading rates…").into())],
         };
     };
 
@@ -161,7 +150,7 @@ pub fn face(app: &App) -> Face {
     let hero = match rate {
         Some(r) => {
             let result = fmt_amount(amount * r);
-            let from_label = if from == "XAU" { "XAU (vàng)" } else { from.as_str() };
+            let from_label = if from == "XAU" { crate::t!("XAU (vàng)", "XAU (gold)") } else { from.as_str() };
             let note = if (amount - 1.0).abs() < 1e-9 {
                 format!("1 {from_label}")
             } else {
@@ -169,7 +158,7 @@ pub fn face(app: &App) -> Face {
             };
             Hero::new(result, note).unit(to.clone())
         }
-        None => Hero::new("—", format!("Chưa có tỷ giá {from} → {to}")),
+        None => Hero::new("—", crate::tf!("Chưa có tỷ giá {from} → {to}", "No rate for {from} → {to}")),
     };
 
     let choices = QUICK
@@ -183,8 +172,8 @@ pub fn face(app: &App) -> Face {
 
     let mut card = vec![
         Block::Hero(hero),
-        Block::Field(Field { hint: format!("Nhập số tiền ({from}), rồi Enter"), make: amount_action }),
-        Block::Buttons(vec![Button::new(format!("Đổi chiều {from} ↔ {to}"), Action::Widget(WidgetDo::Online(Do::MoneySwap)))]),
+        Block::Field(Field { hint: crate::tf!("Nhập số tiền ({from}), rồi Enter", "Enter amount ({from}), press Enter"), make: amount_action }),
+        Block::Buttons(vec![Button::new(crate::tf!("Đổi chiều {from} ↔ {to}", "Swap {from} ↔ {to}"), Action::Widget(WidgetDo::Online(Do::MoneySwap)))]),
         Block::Choices(choices),
     ];
 
@@ -195,9 +184,9 @@ pub fn face(app: &App) -> Face {
         .collect();
     let date_tag = short_date(&rep.date);
     let mut footer = if rep.stale {
-        format!("Mất mạng · ngày {date_tag}")
+        crate::tf!("Mất mạng · ngày {date_tag}", "Offline · {date_tag}")
     } else {
-        format!("Cập nhật ngày {date_tag}")
+        crate::tf!("Cập nhật ngày {date_tag}", "Updated {date_tag}")
     };
 
     if series.len() >= 2 {
@@ -214,8 +203,8 @@ pub fn face(app: &App) -> Face {
             short_date(series.last().unwrap().0),
         ];
         card.push(Block::Chart(Chart { points, bars: false, labels, picked: None, actions: None }));
-        let tail = if rep.stale { format!("mất mạng, {date_tag}") } else { format!("ngày {date_tag}") };
-        footer = format!("30 ngày: {} – {} {to} · {tail}", fmt_amount(min), fmt_amount(max));
+        let tail = if rep.stale { crate::tf!("mất mạng, {date_tag}", "offline, {date_tag}") } else { crate::tf!("ngày {date_tag}", "as of {date_tag}") };
+        footer = crate::tf!("30 ngày: {} – {} {to} · {tail}", "30 days: {} – {} {to} · {tail}", fmt_amount(min), fmt_amount(max));
     }
     card.push(Block::Note(footer));
 

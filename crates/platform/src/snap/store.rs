@@ -1,6 +1,7 @@
 //! Mã hoá/giải mã PNG (WIC), tạo dữ liệu clipboard ảnh, lưu vào `Ảnh\Pilune` tên không trùng
 //! và giữ đúng 20 ảnh gần nhất trong `%LOCALAPPDATA%\Pilune\chup\`.
 
+use pilune_core::t;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -52,7 +53,7 @@ pub struct ClipboardImage {
 /// Mã hoá `Bitmap` (BGRA 32bpp) sang PNG nén bằng WIC.
 pub fn encode_png(bmp: &Bitmap) -> io::Result<Vec<u8>> {
     if bmp.w == 0 || bmp.h == 0 || bmp.px.len() < (bmp.w as usize) * (bmp.h as usize) * 4 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ảnh rỗng"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, t!("ảnh rỗng", "Empty image")));
     }
     let _com = ComGuard::init();
     // SAFETY: COM đã khởi tạo qua `ComGuard`; WIC ghi PNG vào `IStream` trên `HGLOBAL` do COM quản lý.
@@ -72,7 +73,7 @@ pub fn encode_png(bmp: &Bitmap) -> io::Result<Vec<u8>> {
         encoder
             .CreateNewFrame(&mut frame, &mut props)
             .map_err(io::Error::other)?;
-        let frame = frame.ok_or_else(|| io::Error::other("không tạo được khung PNG"))?;
+        let frame = frame.ok_or_else(|| io::Error::other(t!("không tạo được khung PNG", "Cannot create PNG frame")))?;
         frame.Initialize(props.as_ref()).map_err(io::Error::other)?;
         frame.SetSize(bmp.w, bmp.h).map_err(io::Error::other)?;
         let mut fmt = GUID_WICPixelFormat32bppBGRA;
@@ -101,14 +102,14 @@ pub fn encode_png(bmp: &Bitmap) -> io::Result<Vec<u8>> {
 /// Giải mã PNG từ bộ nhớ về `Bitmap` (BGRA 32bpp nhân sẵn alpha).
 pub fn decode_png(bytes: &[u8]) -> io::Result<Bitmap> {
     if bytes.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "dữ liệu PNG rỗng"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, t!("dữ liệu PNG rỗng", "Empty PNG data")));
     }
     let _com = ComGuard::init();
     // SAFETY: COM đã khởi tạo qua `ComGuard`; WIC giải mã từ `IStream` nội bộ sang 32bppPBGRA.
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(io::Error::other)?;
-        let stream = SHCreateMemStream(Some(bytes)).ok_or_else(|| io::Error::other("không tạo được luồng đọc"))?;
+        let stream = SHCreateMemStream(Some(bytes)).ok_or_else(|| io::Error::other(t!("không tạo được luồng đọc", "Cannot open input stream")))?;
         let decoder = factory
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
             .map_err(io::Error::other)?;
@@ -116,7 +117,7 @@ pub fn decode_png(bytes: &[u8]) -> io::Result<Bitmap> {
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h).map_err(io::Error::other)?;
         if w == 0 || h == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "ảnh kích thước 0"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, t!("ảnh kích thước 0", "Zero-size image")));
         }
         let conv = factory.CreateFormatConverter().map_err(io::Error::other)?;
         conv.Initialize(
@@ -259,7 +260,7 @@ pub fn save_unique_png(dir: &Path, stamp: &str, png_bytes: &[u8]) -> io::Result<
             Err(e) => return Err(e),
         }
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "không tìm được tên file trống"))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, t!("không tìm được tên file trống", "No free filename")))
 }
 
 /// Lưu bản lịch sử vào `history_dir` và xoá các ảnh cũ hơn để luôn giữ tối đa [`HISTORY_LIMIT`] (20) ảnh.
@@ -284,7 +285,7 @@ pub fn save_history(history_dir: &Path, png_bytes: &[u8]) -> io::Result<PathBuf>
             Err(e) => return Err(e),
         }
     }
-    let path = created.ok_or_else(|| io::Error::other("không tạo được file lịch sử"))?;
+    let path = created.ok_or_else(|| io::Error::other(t!("không tạo được file lịch sử", "Cannot create history file")))?;
     prune_history(history_dir, HISTORY_LIMIT);
     Ok(path)
 }

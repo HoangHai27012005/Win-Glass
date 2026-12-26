@@ -162,7 +162,7 @@ pub fn face(app: &App, id: &str) -> Option<Face> {
         vec![Bit::Text("…".into(), Tone::Muted)]
     };
     let card = vec![Block::Field(Field {
-        hint: "Dán liên kết http, https, magnet…".into(),
+        hint: crate::t!("Dán liên kết http, https, magnet…", "Paste http, https, magnet link…").into(),
         make: submit_action,
     })];
     Some(Face { chip, card })
@@ -254,7 +254,7 @@ fn submit_link(app: &mut App, raw: &str, fx: &mut Vec<Effect>) {
             .is_some_and(|i| base.is_char_boundary(i) && base[i..].eq_ignore_ascii_case(".torrent"))
     };
     if !is_http && !is_magnet && !is_torrent {
-        app.widgets.downloads.notice = Some("Chỉ hỗ trợ liên kết http, https, magnet hoặc file .torrent.".into());
+        app.widgets.downloads.notice = Some(crate::t!("Chỉ hỗ trợ liên kết http, https, magnet hoặc file .torrent.", "Use http, https, magnet or a .torrent file.").into());
         return;
     }
     app.widgets.downloads.notice = None;
@@ -270,9 +270,9 @@ pub fn format_speed(bps: u64) -> String {
     const GB: f64 = 1_073_741_824.0;
     let b = bps as f64;
     if b >= GB {
-        format!("{:.1} GB/s", b / GB).replace('.', ",")
+        format!("{:.1} GB/s", b / GB).replace('.', crate::t!(",", "."))
     } else if b >= MB {
-        format!("{:.1} MB/s", b / MB).replace('.', ",")
+        format!("{:.1} MB/s", b / MB).replace('.', crate::t!(",", "."))
     } else if b >= KB {
         format!("{:.0} KB/s", b / KB)
     } else {
@@ -283,22 +283,22 @@ pub fn format_speed(bps: u64) -> String {
 /// Viết thời gian còn lại ngắn gọn, ví dụ `"còn 45 giây"`, `"còn 3 phút"`, `"còn 1 giờ 12 phút"`.
 pub fn format_eta(secs: u64) -> String {
     if secs < 60 {
-        format!("còn {} giây", secs.max(1))
+        crate::tf!("còn {} giây", "{}s left", secs.max(1))
     } else if secs < 3_600 {
         let m = secs / 60;
         let s = secs % 60;
         if s == 0 || m >= 10 {
-            format!("còn {m} phút")
+            crate::tf!("còn {m} phút", "{m}m left")
         } else {
-            format!("còn {m} phút {s} giây")
+            crate::tf!("còn {m} phút {s} giây", "{m}m {s}s left")
         }
     } else {
         let h = secs / 3_600;
         let m = (secs % 3_600) / 60;
         if m == 0 {
-            format!("còn {h} giờ")
+            crate::tf!("còn {h} giờ", "{h}h left")
         } else {
-            format!("còn {h} giờ {m} phút")
+            crate::tf!("còn {h} giờ {m} phút", "{h}h {m}m left")
         }
     }
 }

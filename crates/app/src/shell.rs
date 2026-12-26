@@ -138,7 +138,13 @@ struct TaskMgrUi {
 #[path = "term.rs"]
 mod term;
 
-const ADMIN_HINT: &str = "Game này chạy quyền quản trị nên Windows giữ Alt+Tab";
+fn admin_update() -> &'static str {
+    pilune_core::t!("Trợ thủ quyền quản trị cần cập nhật", "The administrator helper needs an update")
+}
+
+fn admin_hint() -> &'static str {
+    pilune_core::t!("Game này chạy quyền quản trị nên Windows giữ Alt+Tab", "This game runs as administrator, so Windows keeps Alt+Tab")
+}
 
 enum Item {
     AdminSetup(bool, bool),
@@ -292,6 +298,10 @@ struct Shell {
     pop_frames: Vec<Frame<Action>>,
     /// Alt+Tab. Cửa sổ riêng vì ảnh trực tiếp đè lên mọi thứ khác trong cùng cửa sổ.
     switch: Win<Action>,
+    /// Cửa sổ toàn màn hình đã nhường chỗ cho bảng Alt+Tab, để trả lại khi huỷ chọn.
+    switch_back: Option<HWND>,
+    /// Lượt này có lệnh chuyển sang cửa sổ khác.
+    switching: bool,
     switch_frames: Vec<Frame<Action>>,
     /// Cửa sổ Cài đặt, chỉ tạo khi mở lần đầu rồi dùng lại.
     settings: Option<Win<Action>>,
@@ -381,6 +391,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     });
     let first_open = files.config_created();
     first_run(&files, &mut config, !opt.check);
+    apply_language(&config);
     apply_look_ui(&ui, &config);
     let screens = scale_screens(&raw_screens, &config);
 
@@ -536,6 +547,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
         pop_anchor: None,
         pop_frames: Vec::new(),
         switch,
+        switch_back: None,
+        switching: false,
         switch_frames: Vec::new(),
         settings: None,
         settings_frames: Vec::new(),
@@ -712,6 +725,15 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
     }
 }
 
+fn apply_language(config: &Config) {
+    use pilune_core::{config::Language, lang};
+    lang::set_english(match config.giao_dien.ngon_ngu {
+        Language::TuDong => !pilune_platform::system::speaks_vietnamese(),
+        Language::Vi => false,
+        Language::En => true,
+    });
+}
+
 /// Phím trợ thủ quyền quản trị vừa báo.
 static ADMIN_KEY: Mutex<Option<(Hot, Instant)>> = Mutex::new(None);
 
@@ -860,13 +882,15 @@ impl Shell {
                         if let Some(edit) = change {
                             self.files.edit(&edit);
                         } else {
-                            self.feed(Msg::Event(Event::Say("Chưa đổi được. Hãy duyệt quyền bằng cùng tài khoản.".into())), &mut effects);
+                            self.feed(Msg::Event(Event::Say(pilune_core::t!("Chưa đổi được. Hãy duyệt quyền bằng cùng tài khoản.", "Not changed. Approve the prompt with this same account.").into())), &mut effects);
                         }
                     }
                     Item::AdminStatus(running) => {
-                        self.app.admin_keys_failed = !running && self.src.admin.is_some();
-                        if !running && self.app.config.quyen.quan_tri {
-                            self.files.log("phim", "Không nối được trợ thủ phím");
+                        let failed = !running && self.src.admin.is_some();
+                        // Còn thử lại nhiều lần, chỉ báo lần đầu.
+                        if std::mem::replace(&mut self.app.admin_keys_failed, failed) != failed && failed {
+                            self.files.log("quyen", "Không nối được trợ thủ quyền quản trị");
+                            self.feed(Msg::Event(Event::Say(admin_update().into())), &mut effects);
                         }
                     }
                     Item::Shells(list) => self.app.terminal_shells = Some(list),
@@ -985,6 +1009,7 @@ impl Shell {
                     !only_term || alert != self.app.terminal_alert
                 };
             if redraw && (!was_away || !self.app.away) {
+                self.switching = effects.iter().any(|e| matches!(e, Effect::Activate(_) | Effect::Minimize(_)));
                 self.render();
             }
             for effect in effects {
@@ -1033,11 +1058,11 @@ impl Shell {
                 self.src.admin_game = Some(*i);
             } else if !full && self.src.admin_game == Some(*i) {
                 self.src.admin_notified = true;
-                (self.emit)(Event::Say(ADMIN_HINT.into()));
+                (self.emit)(Event::Say(admin_hint().into()));
             }
         }
         let msg = match msg {
-            Msg::Do(m, Action::PillClick) if matches!(&self.app.pill, Pill::Said(s) if s == ADMIN_HINT) =>
+            Msg::Do(m, Action::PillClick) if matches!(&self.app.pill, Pill::Said(s) if s == admin_hint() || s == admin_update()) =>
                 Msg::Do(m, Action::Settings(settings::Do::Open(settings::Tab::Start))),
             msg => msg,
         };
@@ -1189,6 +1214,7 @@ impl Shell {
         if old.terminal != self.app.config.terminal || old.thanh.vi_tri != self.app.config.thanh.vi_tri { self.term_config_changed(); }
         let hidden = self.src.hidden.is_some();
         if self.app.config.giao_dien != old.giao_dien || self.app.config.mau != old.mau {
+            apply_language(&self.app.config);
             apply_look_ui(&self.ui, &self.app.config);
             if (self.app.config.giao_dien.kinh != old.giao_dien.kinh
                 || self.app.config.giao_dien.chat_lieu != old.giao_dien.chat_lieu)
@@ -1789,7 +1815,24 @@ impl Shell {
             self.switch.set(frames);
         }
         // Thả Alt là app được chọn phải thấy ngay, nên đóng không có chuyển động.
-        show(&self.switch, on.is_some());
+        let shown = show(&self.switch, on.is_some());
+        // Game toàn màn hình có thể vẽ thẳng ra màn hình, che mọi cửa sổ nằm trên nó. Lấy tiêu điểm thì nó mới nhường,
+        // Alt+Tab của Windows cũng làm vậy.
+        if shown && !self.opt.check && apps::foreground_is_fullscreen() {
+            // SAFETY: Chỉ đọc cửa sổ đang ở trước.
+            self.switch_back = Some(unsafe { GetForegroundWindow() });
+            self.switch.takes_keys(true);
+            self.switch.focus();
+            self.claim(self.switch.hwnd());
+        } else if on.is_none() && let Some(back) = self.switch_back.take() {
+            self.switch.takes_keys(false);
+            // Chọn cửa sổ khác thì nó tự lên trước ngay sau đây, trả về game chỉ làm màn hình chớp thêm.
+            if !self.switching {
+                // SAFETY: Cửa sổ có thể đã đóng, khi đó Windows bỏ qua.
+                let _ = unsafe { SetForegroundWindow(back) };
+                self.claim(back);
+            }
+        }
     }
 
     fn render_settings(&mut self) {
@@ -1813,7 +1856,7 @@ impl Shell {
         };
         if self.settings.is_none() {
             let queue = self.queue.clone();
-            match Win::window(&self.ui, "Cài đặt Pilune", move |x| queue.push(item(x, Role::Settings, 0))) {
+            match Win::window(&self.ui, pilune_core::t!("Cài đặt Pilune", "Pilune settings"), move |x| queue.push(item(x, Role::Settings, 0))) {
                 Ok(win) => self.settings = Some(win),
                 Err(e) => return self.files.log("cai-dat", &e.to_string()),
             }
@@ -1864,7 +1907,7 @@ impl Shell {
         let mon_idx = self.app.taskmgr.as_ref().map_or(0, |tm| tm.monitor).min(self.monitors.len().saturating_sub(1));
         if self.taskmgr.is_none() {
             let queue = self.queue.clone();
-            match Win::window(&self.ui, "Trình quản lý tác vụ", move |x| queue.push(item(x, Role::TaskMgr, 0))) {
+            match Win::window(&self.ui, pilune_core::t!("Trình quản lý tác vụ", "Task manager"), move |x| queue.push(item(x, Role::TaskMgr, 0))) {
                 Ok(win) => {
                     let q_raw = self.queue.clone();
                     let ui_st = self.taskmgr_ui.clone();
@@ -2019,7 +2062,7 @@ impl Shell {
             Ok(c) => c,
             Err(e) => {
                 self.files.log("chup", &e.to_string());
-                (self.emit)(Event::Snap(core_snap::SnapEvent::Notice("Không chụp được màn hình".into())));
+                (self.emit)(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không chụp được màn hình", "Could not capture the screen").into())));
                 return;
             }
         };
@@ -2059,7 +2102,7 @@ impl Shell {
                         if let Err(e) = pilune_platform::snap::copy_image_to_clipboard(self.host, &clip) {
                             self.files.log("chup-clipboard", &e.to_string());
                             (self.emit)(Event::Snap(core_snap::SnapEvent::Notice(
-                                "Chưa chép được ảnh vào clipboard".into(),
+                                pilune_core::t!("Chưa chép được ảnh vào clipboard", "Could not copy the image").into(),
                             )));
                             return;
                         }
@@ -2073,13 +2116,13 @@ impl Shell {
                             ))),
                             Err(e) => {
                                 log("chup-lich-su", &e.to_string());
-                                emit(Event::Snap(core_snap::SnapEvent::Notice("Đã chép ảnh".into())));
+                                emit(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Đã chép ảnh", "Image copied").into())));
                             }
                         });
                     }
                     Err(e) => {
                         self.files.log("chup-png", &e.to_string());
-                        (self.emit)(Event::Snap(core_snap::SnapEvent::Notice("Không xuất được ảnh".into())));
+                        (self.emit)(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không xuất được ảnh", "Could not export the image").into())));
                     }
                 }
             }
@@ -2093,7 +2136,7 @@ impl Shell {
                         Ok(p) => p,
                         Err(e) => {
                             log("chup-png", &e.to_string());
-                            emit(Event::Snap(core_snap::SnapEvent::Notice("Không mã hoá được PNG".into())));
+                            emit(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không mã hoá được PNG", "Could not encode the PNG").into())));
                             return;
                         }
                     };
@@ -2110,7 +2153,7 @@ impl Shell {
                         }
                         Err(e) => {
                             log("chup-luu", &e.to_string());
-                            emit(Event::Snap(core_snap::SnapEvent::Notice("Không lưu được ảnh".into())));
+                            emit(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không lưu được ảnh", "Could not save the image").into())));
                         }
                     }
                 });
@@ -2256,7 +2299,7 @@ impl Shell {
     }
 
     fn owns(&self, hwnd: HWND) -> bool {
-        hwnd == self.pop.hwnd() || self.monitors.iter().any(|m| hwnd == m.pill.hwnd() || hwnd == m.bar.hwnd())
+        hwnd == self.pop.hwnd() || hwnd == self.switch.hwnd() || self.monitors.iter().any(|m| hwnd == m.pill.hwnd() || hwnd == m.bar.hwnd())
     }
 
     // ---- Khay ----
@@ -2493,10 +2536,6 @@ impl Shell {
                 self.timer(TIMER_WAKE, at.map(|at| at.saturating_sub(now()).clamp(10, 86_400_000) as u32));
             }
             Effect::Activate(w) => {
-                // Đang rời một bảng của Pilune thì trả tiêu điểm cho cửa sổ vừa chọn, không phải cửa sổ cũ.
-                if self.typing.is_some() {
-                    self.focus_back = HWND(w as _);
-                }
                 self.claim(HWND(w as _));
                 apps::activate(w);
             }
@@ -2514,7 +2553,7 @@ impl Shell {
                 let emit = self.emit.clone();
                 self.worker.slow(move || {
                     if !apps::force_kill(&windows) {
-                        emit(Event::Say("Không tắt được app này".into()));
+                        emit(Event::Say(pilune_core::t!("Không tắt được app này", "Could not force quit this app").into()));
                     }
                 });
             }
@@ -2528,7 +2567,7 @@ impl Shell {
                         Ok((file, pic)) => emit(Event::AppIconPicked(app_id, file, pic)),
                         Err(e) => {
                             log("doi-icon", &e.to_string());
-                            emit(Event::Say("Không đọc được icon từ file đã chọn".into()));
+                            emit(Event::Say(pilune_core::t!("Không đọc được icon từ file đã chọn", "Could not read an icon from that file").into()));
                         }
                     }
                 });
@@ -2664,7 +2703,7 @@ impl Shell {
                     let result = match control::sound::wheel(&windows, delta) {
                         Ok(Some(level)) => Ok(format!("{name} {level}%")),
                         Ok(None) => Err(delta),
-                        Err(_) => Ok("Không chỉnh được âm lượng".into()),
+                        Err(_) => Ok(pilune_core::t!("Không chỉnh được âm lượng", "Could not change the volume").into()),
                     };
                     emit(Event::WheelResult(result));
                 });
@@ -2734,10 +2773,10 @@ impl Shell {
                     };
                     let (text, error) = match importer(&path) {
                         Ok(_) => (
-                            "Đã nhập cấu hình và áp dụng ngay. Bản cũ được lưu ở config.truoc-khi-nhap.toml.".into(),
+                            pilune_core::t!("Đã nhập cấu hình và áp dụng ngay. Bản cũ được lưu ở config.truoc-khi-nhap.toml.", "Settings imported and applied. The old ones are in config.truoc-khi-nhap.toml.").into(),
                             false,
                         ),
-                        Err(err) => (format!("Không nhập được cấu hình: {err}"), true),
+                        Err(err) => (pilune_core::tf!("Không nhập được cấu hình: {err}", "Could not import settings: {err}"), true),
                     };
                     queue.push(Item::ConfigIo { text, error });
                     Ok(())
@@ -2815,7 +2854,7 @@ impl Shell {
                         Err(e) => {
                             log("chup-mo-lai", &e.to_string());
                             emit(Event::Snap(core_snap::SnapEvent::Notice(
-                                "Không mở lại được ảnh chụp".into(),
+                                pilune_core::t!("Không mở lại được ảnh chụp", "Could not reopen the screenshot").into(),
                             )));
                         }
                     });

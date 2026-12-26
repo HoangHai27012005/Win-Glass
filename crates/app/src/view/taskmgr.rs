@@ -4,6 +4,7 @@
 
 mod pages;
 
+use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, TILE2, WARN, WHITE};
 use pilune_core::data::{Rect, Unix};
 use pilune_core::fmt;
@@ -153,7 +154,7 @@ pub(super) fn decimal1(v: f32) -> String {
         return "0".into();
     }
     let s = format!("{v:.1}");
-    s.strip_suffix(".0").map_or_else(|| s.replace('.', ","), str::to_string)
+    s.strip_suffix(".0").map_or_else(|| s.replace('.', t!(",", ".")), str::to_string)
 }
 
 pub(super) fn pct1(v: f32) -> String {
@@ -177,7 +178,7 @@ pub(super) fn rate_text(bps: u64) -> String {
 
 fn link_speed_text(bps: u64) -> String {
     if bps == 0 {
-        return "Không rõ".into();
+        return t!("Không rõ", "Unknown").into();
     }
     if bps >= 1_000_000_000 {
         format!("{} Gbps", decimal1(bps as f32 / 1_000_000_000.0))
@@ -190,40 +191,40 @@ fn link_speed_text(bps: u64) -> String {
 
 fn ghz_text(mhz: u32) -> String {
     if mhz == 0 {
-        return "Không rõ".into();
+        return t!("Không rõ", "Unknown").into();
     }
-    format!("{:.2} GHz", f64::from(mhz) / 1000.0).replace('.', ",")
+    format!("{:.2} GHz", f64::from(mhz) / 1000.0).replace('.', t!(",", "."))
 }
 
 fn uptime_text(secs: u64) -> String {
     if secs < 60 {
-        return format!("{secs} giây");
+        return tf!("{secs} giây", "{secs}s");
     }
     let mins = secs / 60;
     if mins < 60 {
-        return format!("{mins} phút");
+        return tf!("{mins} phút", "{mins} min");
     }
     let hours = mins / 60;
     let rem_m = mins % 60;
     if hours < 24 {
         return if rem_m == 0 {
-            format!("{hours} giờ")
+            tf!("{hours} giờ", "{hours}h")
         } else {
-            format!("{hours} giờ {rem_m} phút")
+            tf!("{hours} giờ {rem_m} phút", "{hours}h {rem_m}m")
         };
     }
     let days = hours / 24;
     let rem_h = hours % 24;
     if rem_h == 0 {
-        format!("{days} ngày")
+        tf!("{days} ngày", "{days}d")
     } else {
-        format!("{days} ngày {rem_h} giờ")
+        tf!("{days} ngày {rem_h} giờ", "{days}d {rem_h}h")
     }
 }
 
 fn proc_uptime(now_unix: Unix, started_unix: Unix) -> String {
     if started_unix <= 0 || now_unix <= 0 {
-        return "Không rõ".into();
+        return t!("Không rõ", "Unknown").into();
     }
     uptime_text(now_unix.saturating_sub(started_unix) as u64)
 }
@@ -335,30 +336,30 @@ fn sidebar(cx: &Cx, tm: &TaskMgrState, win_h: f32) -> N {
     let footer_summary = match tm.page {
         Page::Processes | Page::Performance => {
             if tm.loaded {
-                format!("{} tiến trình", tm.procs.len())
+                tf!("{} tiến trình", "{} processes", tm.procs.len())
             } else {
-                "Đang đọc…".into()
+                t!("Đang đọc…", "Loading…").into()
             }
         }
         Page::History => {
             if !cx.app.config.tac_vu.lich_su {
-                "Đang tắt ghi lịch sử".into()
+                t!("Đang tắt ghi lịch sử", "History off").into()
             } else {
-                format!("{} mẫu đã ghi", tm.history.records.len())
+                tf!("{} mẫu đã ghi", "{} samples", tm.history.records.len())
             }
         }
         Page::Connections => {
             if tm.conn_loaded {
-                format!("{} kết nối", tm.conn_rows().len())
+                tf!("{} kết nối", "{} connections", tm.conn_rows().len())
             } else {
-                "Đang đọc…".into()
+                t!("Đang đọc…", "Loading…").into()
             }
         }
         Page::Startup => {
             if tm.startup_loaded {
-                format!("{} mục khởi động", tm.startup_rows().len())
+                tf!("{} mục khởi động", "{} startup items", tm.startup_rows().len())
             } else {
-                "Đang đọc…".into()
+                t!("Đang đọc…", "Loading…").into()
             }
         }
     };
@@ -366,7 +367,7 @@ fn sidebar(cx: &Cx, tm: &TaskMgrState, win_h: f32) -> N {
     col([
         row([
             icon("f-desktop-pulse", 18.0).color(WHITE),
-            text("Tác vụ", 16.0, 600),
+            text(t!("Tác vụ", "Tasks"), 16.0, 600),
         ])
         .gap(8.0)
         .h(Len::Px(TITLE_H))
@@ -395,11 +396,11 @@ fn header(tm: &TaskMgrState, content_w: f32) -> N {
     };
     let mut kids = vec![ellipsis(tm.page.name(), 20.0, 600).grow()];
     kids.push(
-        round("f-more-horizontal", "Tuỳ chọn khác", act(Do::ToggleHeaderMenu))
-            .tip("Tuỳ chọn khác"),
+        round("f-more-horizontal", t!("Tuỳ chọn khác", "More options"), act(Do::ToggleHeaderMenu))
+            .tip(t!("Tuỳ chọn khác", "More options")),
     );
-    kids.push(round("f-subtract", "Thu nhỏ", act(Do::Minimize)));
-    kids.push(round("f-dismiss", "Đóng", act(Do::Close)));
+    kids.push(round("f-subtract", t!("Thu nhỏ", "Minimize"), act(Do::Minimize)));
+    kids.push(round("f-dismiss", t!("Đóng", "Close"), act(Do::Close)));
     row(kids)
         .gap(8.0)
         .h(Len::Px(HEAD_H))
@@ -413,14 +414,14 @@ fn header_menu_overlay(menu_bg: Color, win_w: f32, win_h: f32) -> N {
     let y = HEAD_H - 4.0;
     let item = row([
         icon("f-open", 15.0).color(WHITE),
-        text("Mở Task Manager của Windows", 13.0, 500),
+        text(t!("Mở Task Manager của Windows", "Open Windows Task Manager"), 13.0, 500),
     ])
     .gap(9.0)
     .h(Len::Px(32.0))
     .pad(10.0, 0.0, 10.0, 0.0)
     .radius(8.0)
     .hover(WHITE.alpha(0.10))
-    .button("Mở Task Manager của Windows", act(Do::OpenWindowsTaskMgr));
+    .button(t!("Mở Task Manager của Windows", "Open Windows Task Manager"), act(Do::OpenWindowsTaskMgr));
 
     let card = col([item])
         .pad(6.0, 6.0, 6.0, 6.0)
@@ -514,7 +515,7 @@ fn summary_strip(cx: &Cx, tm: &TaskMgrState, inner_w: f32, tile_h: f32) -> N {
     let net_peak = net_vec.iter().copied().fold(512.0 * 1024.0, f32::max);
 
     let ram_sub = if s.ram_total > 0 {
-        format!("{:.1} GB", s.ram_used as f64 / (1u64 << 30) as f64).replace('.', ",")
+        format!("{:.1} GB", s.ram_used as f64 / (1u64 << 30) as f64).replace('.', t!(",", "."))
     } else {
         String::new()
     };
@@ -524,8 +525,8 @@ fn summary_strip(cx: &Cx, tm: &TaskMgrState, inner_w: f32, tile_h: f32) -> N {
     let items = [
         (SortCol::Cpu, "CPU", format!("{}%", s.cpu), String::new(), cpu_vec.as_slice(), 100.0),
         (SortCol::Ram, "RAM", format!("{}%", s.ram_pct), ram_sub, ram_vec.as_slice(), 100.0),
-        (SortCol::Disk, "Ổ đĩa", rate_text(s.disk_bps), disk_sub, disk_vec.as_slice(), disk_peak),
-        (SortCol::Net, "Mạng", rate_text(s.net_bps), String::new(), net_vec.as_slice(), net_peak),
+        (SortCol::Disk, t!("Ổ đĩa", "Disk"), rate_text(s.disk_bps), disk_sub, disk_vec.as_slice(), disk_peak),
+        (SortCol::Net, t!("Mạng", "Network"), rate_text(s.net_bps), String::new(), net_vec.as_slice(), net_peak),
         (SortCol::Gpu, "GPU", gpu_val, String::new(), gpu_vec.as_slice(), 100.0),
     ];
 
@@ -593,7 +594,7 @@ fn toolbar(cx: &Cx, tm: &TaskMgrState, inner_w: f32) -> N {
 
     // Ô tìm kiếm (Ctrl+F).
     let input = Node::new(Kind::Input {
-        hint: "Tìm tên, PID, đường dẫn hoặc :cổng (Ctrl+F)".into(),
+        hint: t!("Tìm tên, PID, đường dẫn hoặc :cổng (Ctrl+F)", "Find name, PID, path or :port (Ctrl+F)").into(),
         style: TextStyle::new(13.0, 500),
         make: |s| act(Do::Query(s)),
         live: Some(Live {
@@ -617,7 +618,7 @@ fn toolbar(cx: &Cx, tm: &TaskMgrState, inner_w: f32) -> N {
                 .center()
                 .radius(7.0)
                 .hover(HOVER)
-                .button("Xoá tìm kiếm", act(Do::ClearQuery)),
+                .button(t!("Xoá tìm kiếm", "Clear search"), act(Do::ClearQuery)),
         );
     }
     let search_box = row(search_parts)
@@ -633,7 +634,7 @@ fn toolbar(cx: &Cx, tm: &TaskMgrState, inner_w: f32) -> N {
         items.push(
             row([
                 icon("f-pause", 13.0).color(WARN),
-                text("Đang giữ (Ctrl)", 12.0, 600).color(WARN),
+                text(t!("Đang giữ (Ctrl)", "Paused (Ctrl)"), 12.0, 600).color(WARN),
             ])
             .gap(5.0)
             .h(Len::Px(30.0))
@@ -644,7 +645,7 @@ fn toolbar(cx: &Cx, tm: &TaskMgrState, inner_w: f32) -> N {
     }
     if tm.selected.len() > 1 {
         items.push(
-            row([text(format!("Đã chọn {}", tm.selected.len()), 12.0, 600).color(WHITE)])
+            row([text(tf!("Đã chọn {}", "{} selected", tm.selected.len()), 12.0, 600).color(WHITE)])
                 .h(Len::Px(30.0))
                 .pad(9.0, 0.0, 9.0, 0.0)
                 .bg(accent.alpha(0.22))
@@ -659,8 +660,8 @@ fn toolbar(cx: &Cx, tm: &TaskMgrState, inner_w: f32) -> N {
         .bg(if tm.detail_open { accent.alpha(0.24) } else { CHIP })
         .hover(CHIP_HOVER)
         .radius(9.0)
-        .button("Khung chi tiết", act(Do::ToggleDetail))
-        .tip("Đóng mở khung chi tiết (Enter)"),
+        .button(t!("Khung chi tiết", "Details pane"), act(Do::ToggleDetail))
+        .tip(t!("Đóng mở khung chi tiết (Enter)", "Toggle details (Enter)")),
     );
 
     row(items).gap(8.0).w(Len::Px(inner_w)).h(Len::Px(34.0))
@@ -669,34 +670,34 @@ fn toolbar(cx: &Cx, tm: &TaskMgrState, inner_w: f32) -> N {
 pub(super) fn confirm_bar(conf: &ConfirmKill, inner_w: f32) -> N {
     let n = conf.targets.len();
     let mut msg = if conf.tree {
-        format!("Kết thúc cả cây ({n} tiến trình)?")
+        tf!("Kết thúc cả cây ({n} tiến trình)?", "End tree ({n} processes)?")
     } else if n == 1 {
-        "Bấm Delete lần nữa hoặc xác nhận để kết thúc tiến trình này?".into()
+        t!("Bấm Delete lần nữa hoặc xác nhận để kết thúc tiến trình này?", "Press Delete again or confirm to end this process?").into()
     } else {
-        format!("Kết thúc {n} tiến trình đã chọn?")
+        tf!("Kết thúc {n} tiến trình đã chọn?", "End {n} selected processes?")
     };
     if conf.skipped_protected > 0 {
-        msg.push_str(&format!(" Đã bỏ qua {} tiến trình được bảo vệ.", conf.skipped_protected));
+        msg.push_str(&tf!(" Đã bỏ qua {} tiến trình được bảo vệ.", " Skipped {} protected processes.", conf.skipped_protected));
     }
     row([
         icon("f-warning", 16.0).color(BAD),
         ellipsis(msg, 13.0, 600).color(WHITE).grow(),
-        row([text("Kết thúc", 12.5, 600).color(WHITE)])
+        row([text(t!("Kết thúc", "End"), 12.5, 600).color(WHITE)])
             .h(Len::Px(28.0))
             .pad(12.0, 0.0, 12.0, 0.0)
             .center()
             .bg(BAD)
             .hover(BAD.alpha(0.85))
             .radius(8.0)
-            .button("Xác nhận kết thúc", act(Do::ConfirmKillNow)),
-        row([text("Huỷ", 12.5, 600).color(WHITE)])
+            .button(t!("Xác nhận kết thúc", "Confirm end"), act(Do::ConfirmKillNow)),
+        row([text(t!("Huỷ", "Cancel"), 12.5, 600).color(WHITE)])
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
             .center()
             .bg(CHIP)
             .hover(CHIP_HOVER)
             .radius(8.0)
-            .button("Huỷ kết thúc", act(Do::CancelKill)),
+            .button(t!("Huỷ kết thúc", "Cancel"), act(Do::CancelKill)),
     ])
     .gap(8.0)
     .h(Len::Px(40.0))
@@ -718,13 +719,13 @@ fn process_table(cx: &Cx, tm: &TaskMgrState, table_w: f32, list_h: f32) -> N {
     let mut row_nodes: Vec<N> = Vec::with_capacity(vw.end.saturating_sub(vw.start) + 1);
     if !tm.loaded {
         row_nodes.push(
-            row([text("Đang đọc danh sách tiến trình…", 13.0, 500).color(MUTED)])
+            row([text(t!("Đang đọc danh sách tiến trình…", "Loading processes…"), 13.0, 500).color(MUTED)])
                 .h(Len::Px(ROW_H))
                 .pad(10.0, 0.0, 10.0, 0.0),
         );
     } else if rows.is_empty() {
         row_nodes.push(
-            row([text("Không có tiến trình phù hợp", 13.0, 500).color(MUTED)])
+            row([text(t!("Không có tiến trình phù hợp", "No matching processes"), 13.0, 500).color(MUTED)])
                 .h(Len::Px(ROW_H))
                 .pad(10.0, 0.0, 10.0, 0.0),
         );
@@ -792,17 +793,17 @@ fn table_header(tm: &TaskMgrState, content_w: f32, cw: ColWidths) -> N {
             .pad(4.0, 0.0, 4.0, 0.0)
             .radius(7.0)
             .hover(HOVER)
-            .button(format!("Xếp theo {label}"), act(Do::Sort(col_sort)))
+            .button(tf!("Xếp theo {label}", "Sort by {label}"), act(Do::Sort(col_sort)))
     };
 
     let mut cols = vec![
-        sort_btn(SortCol::Name, "Tên", Len::Fill(1.0), false),
+        sort_btn(SortCol::Name, t!("Tên", "Name"), Len::Fill(1.0), false),
         sort_btn(SortCol::Cpu, "CPU", Len::Px(cw.cpu), true),
         sort_btn(SortCol::Ram, "RAM", Len::Px(cw.ram), true),
-        sort_btn(SortCol::Disk, "Ổ đĩa", Len::Px(cw.disk), true),
+        sort_btn(SortCol::Disk, t!("Ổ đĩa", "Disk"), Len::Px(cw.disk), true),
     ];
     if tm.net_supported {
-        cols.push(sort_btn(SortCol::Net, "Mạng", Len::Px(cw.net), true));
+        cols.push(sort_btn(SortCol::Net, t!("Mạng", "Network"), Len::Px(cw.net), true));
     }
     cols.push(sort_btn(SortCol::Gpu, "GPU", Len::Px(cw.gpu), true));
 
@@ -867,7 +868,7 @@ fn process_row(
                 .center()
                 .radius(6.0)
                 .hover(WHITE.alpha(0.12))
-                .button("Mở rộng", act(Do::ToggleExpand(key))),
+                .button(t!("Mở rộng", "Extend"), act(Do::ToggleExpand(key))),
         );
     } else if tm.view != ViewMode::Flat {
         name_parts.push(blank(Len::Px(28.0), 1.0));
@@ -889,16 +890,16 @@ fn process_row(
     // Nhãn nhỏ cạnh tên (chỉ hiện khi bề ngang đủ chỗ để không bóp nghẹt tên).
     if content_w >= 480.0 {
         if r.badges.hung {
-            name_parts.push(mini_badge("Không phản hồi", WARN, WARN.alpha(0.18)));
+            name_parts.push(mini_badge(t!("Không phản hồi", "Not responding"), WARN, WARN.alpha(0.18)));
         }
         if r.badges.eco {
-            name_parts.push(mini_badge("Tiết kiệm", OK, OK.alpha(0.16)));
+            name_parts.push(mini_badge(t!("Tiết kiệm", "Saver"), OK, OK.alpha(0.16)));
         }
         if r.badges.elevated {
-            name_parts.push(mini_badge("Quản trị", WHITE.alpha(0.82), WHITE.alpha(0.11)));
+            name_parts.push(mini_badge(t!("Quản trị", "Admin"), WHITE.alpha(0.82), WHITE.alpha(0.11)));
         }
         if r.badges.handle_leak {
-            name_parts.push(mini_badge("Số handle tăng liên tục", BAD, BAD.alpha(0.20)));
+            name_parts.push(mini_badge(t!("Số handle tăng liên tục", "Handle count keeps rising"), BAD, BAD.alpha(0.20)));
         }
     }
 
@@ -966,15 +967,15 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
     let Some(active_key) = tm.active else {
         return col([
             row([
-                text("Chi tiết", 14.0, 600).grow(),
+                text(t!("Chi tiết", "Details"), 14.0, 600).grow(),
                 row([icon("f-dismiss", 13.0).color(MUTED)])
                     .size(28.0, 28.0)
                     .center()
                     .radius(8.0)
                     .hover(HOVER)
-                    .button("Đóng chi tiết", act(Do::CloseDetail)),
+                    .button(t!("Đóng chi tiết", "Close details"), act(Do::CloseDetail)),
             ]),
-            text("Chọn một tiến trình để xem chi tiết.", 13.0, 500).color(MUTED),
+            text(t!("Chọn một tiến trình để xem chi tiết.", "Select a process for details."), 13.0, 500).color(MUTED),
         ])
         .gap(10.0)
         .pad(14.0, 12.0, 14.0, 12.0)
@@ -984,7 +985,7 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
     };
 
     let Some(p) = tm.find_proc(active_key) else {
-        return col([text("Tiến trình không còn chạy", 13.0, 500).color(MUTED)])
+        return col([text(t!("Tiến trình không còn chạy", "Process exited"), 13.0, 500).color(MUTED)])
             .pad(14.0, 12.0, 14.0, 12.0)
             .size(w, h)
             .bg(TILE)
@@ -1008,22 +1009,22 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
             .center()
             .radius(8.0)
             .hover(HOVER)
-            .button("Đóng chi tiết", act(Do::CloseDetail)),
+            .button(t!("Đóng chi tiết", "Close details"), act(Do::CloseDetail)),
     ])
     .gap(8.0);
 
     let mut badge_nodes = Vec::new();
     if p.hung {
-        badge_nodes.push(mini_badge("Không phản hồi", WARN, WARN.alpha(0.18)));
+        badge_nodes.push(mini_badge(t!("Không phản hồi", "Not responding"), WARN, WARN.alpha(0.18)));
     }
     if p.eco {
-        badge_nodes.push(mini_badge("Tiết kiệm", OK, OK.alpha(0.16)));
+        badge_nodes.push(mini_badge(t!("Tiết kiệm", "Saver"), OK, OK.alpha(0.16)));
     }
     if p.elevated {
-        badge_nodes.push(mini_badge("Quản trị", WHITE, WHITE.alpha(0.12)));
+        badge_nodes.push(mini_badge(t!("Quản trị", "Admin"), WHITE, WHITE.alpha(0.12)));
     }
     if tm.is_handle_leaking(active_key) {
-        badge_nodes.push(mini_badge("Số handle tăng liên tục", BAD, BAD.alpha(0.20)));
+        badge_nodes.push(mini_badge(t!("Số handle tăng liên tục", "Handle count keeps rising"), BAD, BAD.alpha(0.20)));
     }
 
     let kv = |k: &str, v: String| {
@@ -1037,21 +1038,19 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
 
     let parent_str = match tm.parent_proc(p) {
         Some(par) => format!("{} ({})", par.display_name(), par.pid),
-        None if p.ppid > 0 => format!("PID {} (đã thoát)", p.ppid),
-        None => "Không có".into(),
+        None if p.ppid > 0 => tf!("PID {} (đã thoát)", "PID {} (exited)", p.ppid),
+        None => t!("Không có", "None").into(),
     };
-    let disk_io = format!(
-        "Đọc {} · Ghi {}",
+    let disk_io = tf!("Đọc {} · Ghi {}", "Read {} · Write {}",
         rate_text(p.disk_read_bps),
         rate_text(p.disk_write_bps)
     );
-    let disk_total = format!(
-        "Tổng đọc {} · ghi {}",
+    let disk_total = tf!("Tổng đọc {} · ghi {}", "Total read {} · write {}",
         fmt::bytes(p.disk_read_total),
         fmt::bytes(p.disk_write_total)
     );
     let ports_text = if p.ports.is_empty() {
-        "Không có".into()
+        t!("Không có", "None").into()
     } else {
         p.ports
             .iter()
@@ -1062,25 +1061,25 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
     };
 
     let (sig_icon, sig_color, sig_text) = match &tm.inspect {
-        InspectState::Loading(k) if *k == active_key => ("f-hourglass", MUTED, "Đang kiểm tra…".into()),
+        InspectState::Loading(k) if *k == active_key => ("f-hourglass", MUTED, t!("Đang kiểm tra…", "Checking…").into()),
         InspectState::Ready(info) if info.key == active_key => match &info.signature {
-            SigInfo::Signed(who) => ("f-shield-checkmark", OK, format!("Đã ký: {who}")),
-            SigInfo::Unsigned => ("f-warning", WARN, "Chưa ký số".into()),
-            SigInfo::Unknown => ("f-info", MUTED, "Không đọc được".into()),
+            SigInfo::Signed(who) => ("f-shield-checkmark", OK, tf!("Đã ký: {who}", "Signed by {who}")),
+            SigInfo::Unsigned => ("f-warning", WARN, t!("Chưa ký số", "Unsigned").into()),
+            SigInfo::Unknown => ("f-info", MUTED, t!("Không đọc được", "Unavailable").into()),
         },
-        _ => ("f-info", MUTED, "Đang chờ đọc…".into()),
+        _ => ("f-info", MUTED, t!("Đang chờ đọc…", "Pending…").into()),
     };
 
     let cmd_text = match &tm.inspect {
-        InspectState::Loading(k) if *k == active_key => "Đang đọc dòng lệnh…".into(),
+        InspectState::Loading(k) if *k == active_key => t!("Đang đọc dòng lệnh…", "Reading command…").into(),
         InspectState::Ready(info) if info.key == active_key => {
-            info.cmdline.clone().unwrap_or_else(|| "Không đủ quyền đọc dòng lệnh".into())
+            info.cmdline.clone().unwrap_or_else(|| t!("Không đủ quyền đọc dòng lệnh", "Cannot read command line").into())
         }
-        _ => "Đang chờ đọc…".into(),
+        _ => t!("Đang chờ đọc…", "Pending…").into(),
     };
 
     let short_path = if p.path.is_empty() {
-        "Không đọc được đường dẫn".into()
+        t!("Không đọc được đường dẫn", "Path unavailable").into()
     } else {
         shorten_home(&p.path, Some(&cx.app.home_dir))
     };
@@ -1103,13 +1102,13 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
     }
     body_items.extend([
         kv("PID", p.pid.to_string()),
-        kv("Tiến trình cha", parent_str),
-        kv("Thời gian chạy", proc_uptime(cx.app.unix(), p.started_unix)),
-        kv("Số luồng", p.threads.to_string()),
-        kv("Số handle", p.handles.to_string()),
-        kv("Mức ưu tiên", p.priority.map_or("Không rõ", ProcPriority::label).into()),
-        kv("RAM riêng", fmt::bytes(p.ram)),
-        kv("Ổ đĩa", disk_io),
+        kv(t!("Tiến trình cha", "Parent"), parent_str),
+        kv(t!("Thời gian chạy", "Uptime"), proc_uptime(cx.app.unix(), p.started_unix)),
+        kv(t!("Số luồng", "Threads"), p.threads.to_string()),
+        kv(t!("Số handle", "Handles"), p.handles.to_string()),
+        kv(t!("Mức ưu tiên", "Priority"), p.priority.map_or(t!("Không rõ", "Unknown"), ProcPriority::label).into()),
+        kv(t!("RAM riêng", "Private RAM"), fmt::bytes(p.ram)),
+        kv(t!("Ổ đĩa", "Disk"), disk_io),
         row([text(disk_total, 11.5, 500).color(MUTED)]),
         row([
             icon(sig_icon, 14.0).color(sig_color),
@@ -1119,9 +1118,9 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
         .pad(8.0, 6.0, 8.0, 6.0)
         .bg(BLACK.alpha(0.24))
         .radius(8.0),
-        block_field("Cổng đang mở", ports_text, 2),
-        block_field("Đường dẫn", short_path, 2),
-        block_field("Dòng lệnh", cmd_text, 3),
+        block_field(t!("Cổng đang mở", "Open ports"), ports_text, 2),
+        block_field(t!("Đường dẫn", "Path"), short_path, 2),
+        block_field(t!("Dòng lệnh", "Command line"), cmd_text, 3),
     ]);
 
     let body = col(body_items)
@@ -1134,7 +1133,7 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
     let mut actions = Vec::new();
     if can_kill {
         actions.push(
-            row([icon("f-error-circle", 13.0).color(BAD), text("Kết thúc", 12.5, 600).color(BAD)])
+            row([icon("f-error-circle", 13.0).color(BAD), text(t!("Kết thúc", "End"), 12.5, 600).color(BAD)])
                 .gap(5.0)
                 .h(Len::Px(30.0))
                 .pad(9.0, 0.0, 9.0, 0.0)
@@ -1142,14 +1141,14 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
                 .bg(BAD.alpha(0.16))
                 .hover(BAD.alpha(0.28))
                 .radius(8.0)
-                .button("Kết thúc", act(Do::KillSelected)),
+                .button(t!("Kết thúc", "End"), act(Do::KillSelected)),
         );
     }
     if p.pid > 4 && p.pid != tm.self_pid && !p.critical {
         actions.push(
             row([
                 icon("f-leaf-two", 13.0).color(if p.eco { OK } else { MUTED }),
-                text("Tiết kiệm", 12.5, 600).color(if p.eco { OK } else { WHITE }),
+                text(t!("Tiết kiệm", "Saver"), 12.5, 600).color(if p.eco { OK } else { WHITE }),
             ])
             .gap(5.0)
             .h(Len::Px(30.0))
@@ -1158,7 +1157,7 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
             .bg(if p.eco { OK.alpha(0.18) } else { CHIP })
             .hover(CHIP_HOVER)
             .radius(8.0)
-            .button("Tiết kiệm", act(Do::Eco(active_key, !p.eco))),
+            .button(t!("Tiết kiệm", "Saver"), act(Do::Eco(active_key, !p.eco))),
         );
     }
     if !p.path.is_empty() {
@@ -1169,8 +1168,8 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
                 .bg(CHIP)
                 .hover(CHIP_HOVER)
                 .radius(8.0)
-                .button("Mở vị trí file", act(Do::Reveal(p.path.clone())))
-                .tip("Mở vị trí file"),
+                .button(t!("Mở vị trí file", "Open file location"), act(Do::Reveal(p.path.clone())))
+                .tip(t!("Mở vị trí file", "Open file location")),
         );
     }
 
@@ -1218,16 +1217,16 @@ fn context_menu_overlay(cx: &Cx, tm: &TaskMgrState, menu: &ContextMenu, win_w: f
     let mut items = Vec::new();
     if can_kill || tm.selected.len() > 1 {
         let label = if tm.selected.len() > 1 {
-            format!("Kết thúc ({})", tm.selected.len())
+            tf!("Kết thúc ({})", "End ({})", tm.selected.len())
         } else {
-            "Kết thúc".into()
+            t!("Kết thúc", "End").into()
         };
         items.push(menu_item("f-error-circle", &label, BAD, None, act(Do::KillSelected)));
     }
     if !tree_targets.is_empty() {
         items.push(menu_item(
             "f-delete",
-            &format!("Kết thúc cả cây ({})", tree_targets.len()),
+            &tf!("Kết thúc cả cây ({})", "End tree ({})", tree_targets.len()),
             BAD,
             None,
             act(Do::KillTree(key)),
@@ -1239,14 +1238,14 @@ fn context_menu_overlay(cx: &Cx, tm: &TaskMgrState, menu: &ContextMenu, win_w: f
     if can_mod {
         items.push(menu_item(
             "f-leaf-two",
-            "Tiết kiệm",
+            t!("Tiết kiệm", "Saver"),
             if p.eco { OK } else { WHITE },
             p.eco.then_some("f-checkmark"),
             act(Do::Eco(key, !p.eco)),
         ));
         items.push(menu_item(
             "f-gauge",
-            "Ưu tiên",
+            t!("Ưu tiên", "Priority"),
             WHITE,
             Some("f-chevron-right"),
             act(Do::ContextSub(Some(ContextSub::Priority))),
@@ -1256,7 +1255,7 @@ fn context_menu_overlay(cx: &Cx, tm: &TaskMgrState, menu: &ContextMenu, win_w: f
     if !p.path.is_empty() {
         items.push(menu_item(
             "f-folder-open",
-            "Mở vị trí file",
+            t!("Mở vị trí file", "Open file location"),
             WHITE,
             None,
             act(Do::Reveal(p.path.clone())),
@@ -1264,14 +1263,14 @@ fn context_menu_overlay(cx: &Cx, tm: &TaskMgrState, menu: &ContextMenu, win_w: f
     }
     items.push(menu_item(
         "f-copy",
-        "Chép",
+        t!("Chép", "Copy"),
         WHITE,
         Some("f-chevron-right"),
         act(Do::ContextSub(Some(ContextSub::Copy))),
     ));
     items.push(menu_item(
         "f-globe",
-        "Tìm trên web",
+        t!("Tìm trên web", "Search web"),
         WHITE,
         None,
         act(Do::SearchWeb(key)),
@@ -1322,10 +1321,10 @@ fn context_menu_overlay(cx: &Cx, tm: &TaskMgrState, menu: &ContextMenu, win_w: f
                 })
                 .collect(),
             ContextSub::Copy => vec![
-                menu_item("f-text-t", "Tên", WHITE, None, act(Do::Copy(key, CopyField::Name))),
+                menu_item("f-text-t", t!("Tên", "Name"), WHITE, None, act(Do::Copy(key, CopyField::Name))),
                 menu_item("f-number-symbol", "PID", WHITE, None, act(Do::Copy(key, CopyField::Pid))),
-                menu_item("f-folder", "Đường dẫn", WHITE, None, act(Do::Copy(key, CopyField::Path))),
-                menu_item("f-window-console", "Dòng lệnh", WHITE, None, act(Do::Copy(key, CopyField::Cmdline))),
+                menu_item("f-folder", t!("Đường dẫn", "Path"), WHITE, None, act(Do::Copy(key, CopyField::Path))),
+                menu_item("f-window-console", t!("Dòng lệnh", "Command line"), WHITE, None, act(Do::Copy(key, CopyField::Cmdline))),
             ],
         };
         let sub_h = (sub_items.len() as f32) * 30.0 + 12.0;
@@ -1507,7 +1506,7 @@ fn large_chart(accent: Color, data: &[f32], peak: f32, w: f32, h: f32, top_label
     );
     layers.push(
         row([
-            text("60 giây", 11.5, 500).color(MUTED),
+            text(t!("60 giây", "60 s"), 11.5, 500).color(MUTED),
             space(),
             text(top_label, 11.5, 500).color(MUTED),
         ])
@@ -1556,21 +1555,21 @@ fn perf_detail(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
                 let hist: Vec<f32> = tm.disk_hists.get(&d.id).map(|q| q.iter().copied().collect()).unwrap_or_default();
                 perf_disk_body(accent, d, &hist, w, chart_h)
             }
-            None => col([text("Không tìm thấy ổ đĩa", 13.0, 500).color(MUTED)]),
+            None => col([text(t!("Không tìm thấy ổ đĩa", "No disks found"), 13.0, 500).color(MUTED)]),
         },
         PerfTarget::Net(i) => match tm.perf.nets.get(i) {
             Some(n) => {
                 let hist: Vec<f32> = tm.net_hists.get(&n.luid).map(|q| q.iter().copied().collect()).unwrap_or_default();
                 perf_net_body(accent, n, &hist, w, chart_h)
             }
-            None => col([text("Không tìm thấy card mạng", 13.0, 500).color(MUTED)]),
+            None => col([text(t!("Không tìm thấy card mạng", "No adapters found"), 13.0, 500).color(MUTED)]),
         },
         PerfTarget::Gpu(i) => match tm.perf.gpus.get(i) {
             Some(g) => {
                 let hist: Vec<f32> = tm.gpu_hists.get(i).map(|q| q.iter().copied().collect()).unwrap_or_default();
                 perf_gpu_body(accent, i, g, &hist, w, chart_h)
             }
-            None => col([text("Không tìm thấy GPU", 13.0, 500).color(MUTED)]),
+            None => col([text(t!("Không tìm thấy GPU", "No GPU found"), 13.0, 500).color(MUTED)]),
         },
     };
 
@@ -1603,7 +1602,7 @@ fn perf_cpu_body(
 ) -> N {
     let data: Vec<f32> = hist.iter().copied().collect();
     let mut kids = vec![
-        perf_head("CPU", if cpu.name.is_empty() { "Bộ xử lý" } else { &cpu.name }, format!("{}%", cpu.usage)),
+        perf_head("CPU", if cpu.name.is_empty() { t!("Bộ xử lý", "Processor") } else { &cpu.name }, format!("{}%", cpu.usage)),
         large_chart(accent, &data, 100.0, w, chart_h, "100%"),
     ];
 
@@ -1622,11 +1621,11 @@ fn perf_cpu_body(
         let cw = (w - gap * (cols - 1) as f32) / cols as f32;
         let e_color = Color::rgb(0x66c2a5);
 
-        let mut head_parts = vec![text(format!("Từng nhân ({n} luồng)"), 13.0, 600).color(MUTED)];
+        let mut head_parts = vec![text(tf!("Từng nhân ({n} luồng)", "Per core ({n} threads)"), 13.0, 600).color(MUTED)];
         if cpu.has_hybrid {
             head_parts.push(space());
-            head_parts.push(mini_badge("P · Nhân mạnh", accent, accent.alpha(0.18)));
-            head_parts.push(mini_badge("E · Nhân tiết kiệm", e_color, e_color.alpha(0.18)));
+            head_parts.push(mini_badge(t!("P · Nhân mạnh", "P · Performance"), accent, accent.alpha(0.18)));
+            head_parts.push(mini_badge(t!("E · Nhân tiết kiệm", "E · Efficiency"), e_color, e_color.alpha(0.18)));
         }
         kids.push(row(head_parts).gap(6.0).w(Len::Px(w)));
 
@@ -1676,15 +1675,15 @@ fn perf_cpu_body(
     }
 
     let mut stats = vec![
-        ("Xung nhịp", ghz_text(cpu.mhz)),
-        ("Xung cơ sở", ghz_text(cpu.max_mhz)),
-        ("Tiến trình", cpu.processes.to_string()),
-        ("Luồng", cpu.threads.to_string()),
+        (t!("Xung nhịp", "Clock"), ghz_text(cpu.mhz)),
+        (t!("Xung cơ sở", "Base clock"), ghz_text(cpu.max_mhz)),
+        (t!("Tiến trình", "Processes"), cpu.processes.to_string()),
+        (t!("Luồng", "Threads"), cpu.threads.to_string()),
         ("Handle", cpu.handles.to_string()),
-        ("Thời gian máy chạy", uptime_text(cpu.uptime_secs)),
+        (t!("Thời gian máy chạy", "Uptime"), uptime_text(cpu.uptime_secs)),
     ];
     if let Some(temp) = cpu.temp {
-        stats.push(("Nhiệt độ", format!("{temp}°C")));
+        stats.push((t!("Nhiệt độ", "Temperature"), format!("{temp}°C")));
     }
     kids.push(stat_grid(stats, 3, w));
     col(kids).gap(10.0)
@@ -1734,36 +1733,36 @@ fn perf_ram_body(
         .gap(6.0)
     };
     let legend = row([
-        dot(accent, "Đang dùng", ram.used),
-        dot(standby_c, "Để sẵn", ram.standby),
-        dot(free_c, "Trống", ram.free),
+        dot(accent, t!("Đang dùng", "In use"), ram.used),
+        dot(standby_c, t!("Để sẵn", "Standby"), ram.standby),
+        dot(free_c, t!("Trống", "Free"), ram.free),
     ])
     .gap(16.0);
 
     let speed = if ram.speed_mts > 0 {
         format!("{} MT/s", ram.speed_mts)
     } else {
-        "Không rõ".into()
+        t!("Không rõ", "Unknown").into()
     };
     let slots = if ram.slots_total > 0 {
-        format!("{} / {} khe", ram.slots_used, ram.slots_total)
+        tf!("{} / {} khe", "{} / {} slots", ram.slots_used, ram.slots_total)
     } else {
-        "Không rõ".into()
+        t!("Không rõ", "Unknown").into()
     };
 
     let stats = vec![
-        ("Đang dùng", fmt::bytes(ram.used)),
-        ("Để sẵn", fmt::bytes(ram.standby)),
-        ("Còn trống", fmt::bytes(ram.free)),
-        ("Cam kết", format!("{} / {}", fmt::bytes(ram.commit_used), fmt::bytes(ram.commit_limit))),
-        ("Tốc độ", speed),
-        ("Số khe", slots),
+        (t!("Đang dùng", "In use"), fmt::bytes(ram.used)),
+        (t!("Để sẵn", "Standby"), fmt::bytes(ram.standby)),
+        (t!("Còn trống", "Available"), fmt::bytes(ram.free)),
+        (t!("Cam kết", "Committed"), format!("{} / {}", fmt::bytes(ram.commit_used), fmt::bytes(ram.commit_limit))),
+        (t!("Tốc độ", "Speed"), speed),
+        (t!("Số khe", "Slots"), slots),
     ];
 
     col([
-        perf_head("Bộ nhớ (RAM)", &subtitle, format!("{pct}%")),
+        perf_head(t!("Bộ nhớ (RAM)", "Memory (RAM)"), &subtitle, format!("{pct}%")),
         large_chart(accent, &data, 100.0, w, chart_h, &fmt::bytes(ram.total)),
-        col([text("Phân bố bộ nhớ", 13.0, 600).color(MUTED), bar, legend]).gap(7.0),
+        col([text(t!("Phân bố bộ nhớ", "Memory layout"), 13.0, 600).color(MUTED), bar, legend]).gap(7.0),
         stat_grid(stats, 3, w),
     ])
     .gap(10.0)
@@ -1771,17 +1770,17 @@ fn perf_ram_body(
 
 fn perf_disk_body(accent: Color, d: &DiskPerf, hist: &[f32], w: f32, chart_h: f32) -> N {
     let sub = if d.letters.is_empty() {
-        "Ổ đĩa cố định".into()
+        t!("Ổ đĩa cố định", "Fixed disk").into()
     } else {
-        format!("Phân vùng {}", d.letters.join(", "))
+        tf!("Phân vùng {}", "Partition {}", d.letters.join(", "))
     };
     let stats = vec![
-        ("Thời gian hoạt động", pct1(d.busy)),
-        ("Tốc độ đọc", rate_text(d.read_bps)),
-        ("Tốc độ ghi", rate_text(d.write_bps)),
-        ("Độ trễ trung bình", format!("{} ms", decimal1(d.latency_ms))),
-        ("Còn trống", fmt::bytes(d.free)),
-        ("Tổng dung lượng", fmt::bytes(d.total)),
+        (t!("Thời gian hoạt động", "Active time"), pct1(d.busy)),
+        (t!("Tốc độ đọc", "Read speed"), rate_text(d.read_bps)),
+        (t!("Tốc độ ghi", "Write speed"), rate_text(d.write_bps)),
+        (t!("Độ trễ trung bình", "Avg. latency"), format!("{} ms", decimal1(d.latency_ms))),
+        (t!("Còn trống", "Available"), fmt::bytes(d.free)),
+        (t!("Tổng dung lượng", "Capacity"), fmt::bytes(d.total)),
     ];
     col([
         perf_head(&d.name, &sub, pct1(d.busy)),
@@ -1794,15 +1793,15 @@ fn perf_disk_body(accent: Color, d: &DiskPerf, hist: &[f32], w: f32, chart_h: f3
 fn perf_net_body(accent: Color, n: &NetPerf, hist: &[f32], w: f32, chart_h: f32) -> N {
     let raw_peak = hist.iter().copied().fold(512.0 * 1024.0, f32::max);
     let peak = raw_peak * 1.2;
-    let dns = if n.dns.is_empty() { "Không có".into() } else { n.dns.join(", ") };
+    let dns = if n.dns.is_empty() { t!("Không có", "None").into() } else { n.dns.join(", ") };
     let stats = vec![
-        ("Tải xuống", rate_text(n.recv_bps)),
-        ("Tải lên", rate_text(n.sent_bps)),
-        ("Tốc độ kết nối", link_speed_text(n.link_bps)),
-        ("Tổng đã nhận", fmt::bytes(n.rx_total)),
-        ("Tổng đã gửi", fmt::bytes(n.tx_total)),
-        ("Địa chỉ IPv4", if n.ipv4.is_empty() { "Không có".into() } else { n.ipv4.clone() }),
-        ("Cổng mạng", if n.gateway.is_empty() { "Không có".into() } else { n.gateway.clone() }),
+        (t!("Tải xuống", "Download"), rate_text(n.recv_bps)),
+        (t!("Tải lên", "Upload"), rate_text(n.sent_bps)),
+        (t!("Tốc độ kết nối", "Link speed"), link_speed_text(n.link_bps)),
+        (t!("Tổng đã nhận", "Received"), fmt::bytes(n.rx_total)),
+        (t!("Tổng đã gửi", "Sent"), fmt::bytes(n.tx_total)),
+        (t!("Địa chỉ IPv4", "IPv4 address"), if n.ipv4.is_empty() { t!("Không có", "None").into() } else { n.ipv4.clone() }),
+        (t!("Cổng mạng", "Gateway"), if n.gateway.is_empty() { t!("Không có", "None").into() } else { n.gateway.clone() }),
         ("DNS", dns),
     ];
     col([
@@ -1815,11 +1814,11 @@ fn perf_net_body(accent: Color, n: &NetPerf, hist: &[f32], w: f32, chart_h: f32)
 
 fn perf_gpu_body(accent: Color, idx: usize, g: &GpuPerf, hist: &[f32], w: f32, chart_h: f32) -> N {
     let mut stats = vec![
-        ("Mức dùng", format!("{}%", g.usage)),
-        ("Bộ nhớ GPU riêng", format!("{} / {}", fmt::bytes(g.mem_used), fmt::bytes(g.mem_total))),
+        (t!("Mức dùng", "Usage"), format!("{}%", g.usage)),
+        (t!("Bộ nhớ GPU riêng", "Dedicated GPU RAM"), format!("{} / {}", fmt::bytes(g.mem_used), fmt::bytes(g.mem_total))),
     ];
     if let Some(t) = g.temp {
-        stats.push(("Nhiệt độ", format!("{t}°C")));
+        stats.push((t!("Nhiệt độ", "Temperature"), format!("{t}°C")));
     }
     col([
         perf_head(&format!("GPU {idx}"), &g.name, format!("{}%", g.usage)),

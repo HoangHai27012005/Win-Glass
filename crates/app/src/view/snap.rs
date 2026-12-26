@@ -1,6 +1,7 @@
 //! Dựng lớp phủ chụp màn hình: nền tối, vùng sáng đang chọn, kích thước vùng, kính lúp từ `picker.rs`
 //! và thanh công cụ vẽ chú thích ngay dưới vùng chọn.
 
+use pilune_core::{t, tf};
 use std::collections::HashMap;
 
 use pilune_core::color::{BLACK, Color, MUTED, WHITE};
@@ -73,8 +74,8 @@ pub fn size_badge(w: i32, h: i32) -> Node<Action> {
 /// Dải hướng dẫn ngắn ở mép trên trong lúc chọn vùng.
 pub fn hint_badge() -> Node<Action> {
     row([
-        text("Kéo chọn vùng", 13.0, 600).color(WHITE),
-        text("· Bấm chọn cửa sổ · F cả màn hình · Esc thôi", 13.0, 500).color(MUTED),
+        text(t!("Kéo chọn vùng", "Drag to select"), 13.0, 600).color(WHITE),
+        text(t!("· Bấm chọn cửa sổ · F cả màn hình · Esc thôi", "· Click window · F full screen · Esc cancel"), 13.0, 500).color(MUTED),
     ])
     .gap(6.0)
     .h(Len::Px(32.0))
@@ -151,14 +152,14 @@ pub fn toolbar(editor: &Editor, accent: Color, hovered: Option<ToolbarCmd>) -> N
         .map(|t| icon_btn(tool_icon(t), t.name(), ToolbarCmd::Tool(t), editor.tool == t, true))
         .collect();
     top.push(divider());
-    top.push(icon_btn("f-previous", "Hoàn tác (Ctrl+Z)", ToolbarCmd::Undo, false, editor.can_undo()));
-    top.push(icon_btn("f-next", "Làm lại (Ctrl+Y)", ToolbarCmd::Redo, false, editor.can_redo()));
+    top.push(icon_btn("f-previous", t!("Hoàn tác (Ctrl+Z)", "Undo (Ctrl+Z)"), ToolbarCmd::Undo, false, editor.can_undo()));
+    top.push(icon_btn("f-next", t!("Làm lại (Ctrl+Y)", "Redo (Ctrl+Y)"), ToolbarCmd::Redo, false, editor.can_redo()));
     top.push(divider());
-    top.push(pill_btn("f-copy", "Chép", ToolbarCmd::Copy, true));
-    top.push(pill_btn("f-arrow-download", "Lưu", ToolbarCmd::Save, false));
-    top.push(pill_btn("f-document", "Lấy chữ", ToolbarCmd::Ocr, false));
-    top.push(pill_btn("f-pin", "Ghim", ToolbarCmd::Pin, false));
-    top.push(icon_btn("f-dismiss", "Thôi (Esc)", ToolbarCmd::Cancel, false, true));
+    top.push(pill_btn("f-copy", t!("Chép", "Copy"), ToolbarCmd::Copy, true));
+    top.push(pill_btn("f-arrow-download", t!("Lưu", "Save"), ToolbarCmd::Save, false));
+    top.push(pill_btn("f-document", t!("Lấy chữ", "Get text"), ToolbarCmd::Ocr, false));
+    top.push(pill_btn("f-pin", t!("Ghim", "Pin"), ToolbarCmd::Pin, false));
+    top.push(icon_btn("f-dismiss", t!("Thôi (Esc)", "Cancel (Esc)"), ToolbarCmd::Cancel, false, true));
 
     // Hàng dưới: 6 màu | 3 cỡ nét | tên công cụ đang chọn.
     let mut bottom: Vec<Node<ToolbarCmd>> = PALETTE
@@ -176,14 +177,14 @@ pub fn toolbar(editor: &Editor, accent: Color, hovered: Option<ToolbarCmd>) -> N
             };
             let dot = Node::new(Kind::Space).size(16.0, 16.0).bg(c).radius(8.0);
             let rim = row([dot]).size(20.0, 20.0).center().bg(ring_bg).radius(10.0);
-            row([rim]).size(28.0, 28.0).center().radius(8.0).button(format!("Màu {}", i + 1), cmd)
+            row([rim]).size(28.0, 28.0).center().radius(8.0).button(tf!("Màu {}", "Color {}", i + 1), cmd)
         })
         .collect();
     bottom.push(divider());
     for (sz, diam, label) in [
-        (StrokeSize::Thin, 6.0_f32, "Nét mảnh"),
-        (StrokeSize::Medium, 10.0_f32, "Nét vừa"),
-        (StrokeSize::Thick, 14.0_f32, "Nét đậm"),
+        (StrokeSize::Thin, 6.0_f32, t!("Nét mảnh", "Thin")),
+        (StrokeSize::Medium, 10.0_f32, t!("Nét vừa", "Medium")),
+        (StrokeSize::Thick, 14.0_f32, t!("Nét đậm", "Thick")),
     ] {
         let selected = editor.stroke == sz;
         let cmd = ToolbarCmd::Stroke(sz);
@@ -202,7 +203,7 @@ pub fn toolbar(editor: &Editor, accent: Color, hovered: Option<ToolbarCmd>) -> N
     }
     bottom.push(divider());
     let mode_text = if editor.typing.is_some() {
-        "Đang gõ chữ · Enter xong · Esc huỷ"
+        t!("Đang gõ chữ · Enter xong · Esc huỷ", "Typing · Enter done · Esc cancel")
     } else {
         editor.tool.name()
     };

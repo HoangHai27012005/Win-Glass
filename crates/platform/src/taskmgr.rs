@@ -5,6 +5,7 @@ pub mod history;
 pub mod net;
 pub mod startup;
 
+use pilune_core::{t, tf};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
@@ -219,18 +220,18 @@ pub fn set_process_priority(
     priority: ProcPriority,
 ) -> Result<(), &'static str> {
     if pid <= 4 || pid == std::process::id() || expected_start == 0 {
-        return Err("không được đổi ưu tiên cho tiến trình này");
+        return Err(t!("không được đổi ưu tiên cho tiến trình này", "Cannot change priority for this process"));
     }
     let h = open_proc(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, pid)
-        .ok_or("không đủ quyền truy cập tiến trình")?;
+        .ok_or(t!("không đủ quyền truy cập tiến trình", "Process access denied"))?;
     let raw = HANDLE(h.as_raw_handle());
     if handle_is_critical(raw) || handle_start_time(raw) != Some(expected_start) {
-        return Err("tiến trình đã thay đổi hoặc là tiến trình hệ thống trọng yếu");
+        return Err(t!("tiến trình đã thay đổi hoặc là tiến trình hệ thống trọng yếu", "Process changed or is critical"));
     }
     // SAFETY: `raw` có quyền `PROCESS_SET_INFORMATION` và chỉ đặt 1 trong 5 mức ưu tiên an toàn.
     unsafe {
         SetPriorityClass(raw, priority_to_win32(priority))
-            .map_err(|_| "không đổi được mức ưu tiên")
+            .map_err(|_| t!("không đổi được mức ưu tiên", "Cannot change priority"))
     }
 }
 
@@ -1095,7 +1096,7 @@ impl DiskSampler {
                     }
                 }
             }
-            let name = format!("Ổ đĩa {} ({})", cur.id, cur.letters.join(" "));
+            let name = tf!("Ổ đĩa {} ({})", "Disk {} ({})", cur.id, cur.letters.join(" "));
             out.push(DiskPerf {
                 id: cur.id,
                 name,
@@ -1665,7 +1666,7 @@ impl TaskMgr {
             emit(Event::TaskMgr(Data::History(Box::new(
                 pilune_core::taskmgr::history::HistoryStore::new(),
             ))));
-            emit(Event::Say("Đã xoá lịch sử tác vụ".into()));
+            emit(Event::Say(t!("Đã xoá lịch sử tác vụ", "Task history cleared").into()));
         });
     }
 
@@ -1788,9 +1789,9 @@ impl TaskMgr {
             wake_watch(&ctrl, None);
             if failed > 0 {
                 emit(Event::Say(if failed == 1 {
-                    "Không kết thúc được tiến trình".into()
+                    t!("Không kết thúc được tiến trình", "Could not end process").into()
                 } else {
-                    format!("Không kết thúc được {failed} tiến trình")
+                    tf!("Không kết thúc được {failed} tiến trình", "Could not end {failed} processes")
                 }));
             }
         });

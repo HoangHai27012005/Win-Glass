@@ -3,6 +3,7 @@
 //! Không chạy chương trình ngoài, không bao giờ bỏ qua lỗi chứng chỉ TLS, không lưu mật khẩu hay tiêu đề thư
 //! ra đĩa hoặc log. Sai mật khẩu thì dừng hẳn cho tới khi người dùng đổi mật khẩu trong Cài đặt.
 
+use pilune_core::t;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -310,10 +311,10 @@ impl BoxTracker {
 
 fn short_error(err: &MailError) -> String {
     match err {
-        MailError::AuthFailed => "sai mật khẩu".into(),
-        MailError::TooLarge => "phản hồi quá lớn".into(),
-        MailError::Protocol(_) => "lỗi máy chủ thư".into(),
-        MailError::Io(_) => "lỗi kết nối".into(),
+        MailError::AuthFailed => t!("sai mật khẩu", "Wrong password").into(),
+        MailError::TooLarge => t!("phản hồi quá lớn", "Reply too large").into(),
+        MailError::Protocol(_) => t!("lỗi máy chủ thư", "Mail server error").into(),
+        MailError::Io(_) => t!("lỗi kết nối", "Connection failed").into(),
     }
 }
 
@@ -447,7 +448,7 @@ impl Mail {
             let removing = password.is_empty();
             let valid = matches!(parse_box(&entry), ParseBox::Ok(_));
             if !valid && !removing {
-                return done(Err("Địa chỉ hoặc máy chủ thư không hợp lệ"));
+                return done(Err(t!("Địa chỉ hoặc máy chủ thư không hợp lệ", "Invalid address or mail server")));
             }
             s.inner.lock().unwrap().saving = Some(key.clone());
             let result = save_in_order(
@@ -487,22 +488,22 @@ fn save_in_order(
     password: &str, previous: impl FnOnce() -> Option<String>, mut set: impl FnMut(&str) -> bool,
     edit: impl FnOnce() -> bool,
 ) -> Result<(), &'static str> {
-    let config_error = "Không ghi được cấu hình hòm thư";
+    let config_error = t!("Không ghi được cấu hình hòm thư", "Cannot save mailbox settings");
     if password.is_empty() {
         if !edit() {
             return Err(config_error);
         }
         if !set("") {
-            return Err("Đã bỏ hòm thư nhưng không xoá được mật khẩu trong Windows");
+            return Err(t!("Đã bỏ hòm thư nhưng không xoá được mật khẩu trong Windows", "Mailbox removed. Could not clear Windows password"));
         }
     } else {
         let old = previous();
         if !set(password) {
-            return Err("Không lưu được mật khẩu trong Windows");
+            return Err(t!("Không lưu được mật khẩu trong Windows", "Cannot save password in Windows"));
         }
         if !edit() {
             if !set(old.as_deref().unwrap_or_default()) {
-                return Err("Không ghi được cấu hình và không khôi phục được mật khẩu");
+                return Err(t!("Không ghi được cấu hình và không khôi phục được mật khẩu", "Cannot save settings or restore password"));
             }
             return Err(config_error);
         }
@@ -565,7 +566,7 @@ fn run_one(entry: &str) -> BoxOutcome {
                 unread: 0,
                 total: 0,
                 messages: Vec::new(),
-                status: BoxStatus::Error("thiếu máy chủ IMAP".into()),
+                status: BoxStatus::Error(t!("thiếu máy chủ IMAP", "Missing IMAP server").into()),
                 read_at: now,
             },
             true,

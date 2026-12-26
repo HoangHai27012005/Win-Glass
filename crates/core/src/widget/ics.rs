@@ -279,7 +279,7 @@ pub fn parse_and_expand(
             continue;
         }
         let Some(start) = &ev.dtstart else { continue };
-        let title = if ev.summary.is_empty() { "(Không tiêu đề)".to_string() } else { ev.summary.clone() };
+        let title = if ev.summary.is_empty() { crate::t!("(Không tiêu đề)", "(Untitled)").to_string() } else { ev.summary.clone() };
 
         // Độ dài sự kiện: ưu tiên DTEND, sau đó DURATION, cuối cùng mặc định theo RFC 5545.
         let (all_day_span, dur_secs) = if start.all_day {

@@ -345,7 +345,7 @@ impl App {
             now: self.unix(),
             clock: self.clock,
         };
-        let mut found = search::find_with_decimal(&self.start.query, &src, if self.start.decimal_point { '.' } else { ',' });
+        let mut found = search::find_with_decimal(&self.start.query, &src, if self.start.decimal_point || crate::lang::english() { '.' } else { ',' });
         if !found.is_empty() {
             search::add_files(&mut found, self.start.files.clone());
         }
@@ -442,18 +442,18 @@ impl App {
         match found {
             Found::Event(w) => {
                 let message = if crate::widget::time::add_event(self, w, fx) {
-                    "Đã thêm vào lịch"
+                    crate::t!("Đã thêm vào lịch", "Added to calendar")
                 } else {
-                    "Ngày đã qua hơn 60 ngày"
+                    crate::t!("Ngày đã qua hơn 60 ngày", "Over 60 days ago")
                 };
                 self.state.pill.show_said(now, message.into(), FEEDBACK_MS);
             }
             Found::Todo(text) => {
                 self.add_todo(&text, fx);
-                self.state.pill.show_said(now, "Đã thêm việc".into(), FEEDBACK_MS);
+                self.state.pill.show_said(now, crate::t!("Đã thêm việc", "Task added").into(), FEEDBACK_MS);
             }
             Found::Calc { value, .. } => {
-                self.state.pill.show_said(now, format!("Đã chép {value}"), FEEDBACK_MS);
+                self.state.pill.show_said(now, crate::tf!("Đã chép {value}", "Copied {value}"), FEEDBACK_MS);
                 fx.push(Effect::Copy(value));
             }
             Found::Timer(n) => self.on_action(now, mon, Action::StartTimer(TimerKind::Timer, n), fx),

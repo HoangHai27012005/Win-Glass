@@ -1,5 +1,6 @@
 //! Vẽ mặt chung của mọi tiện ích: cụm trên thanh và thẻ. Cỡ chữ và khoảng cách theo mục 4.6 của bản thiết kế.
 
+use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE2, WARN, WHITE};
 use pilune_core::fmt;
 use pilune_core::msg::{Action, Place};
@@ -67,8 +68,8 @@ pub(super) fn cluster(cx: &Cx, id: WidgetId) -> Option<Node<Action>> {
     {
         let dim = |s: &str| text(s, 14.5, 500).color(MUTED);
         match p.state {
-            PluginState::NeedsSetup => kids.push(dim("cần cài đặt")),
-            PluginState::Failed(_) => kids.push(dim("lỗi")),
+            PluginState::NeedsSetup => kids.push(dim(t!("cần cài đặt", "setup needed"))),
+            PluginState::Failed(_) => kids.push(dim(t!("lỗi", "error"))),
             _ => {}
         }
     }
@@ -96,9 +97,9 @@ pub(super) fn chip_bits(cx: &Cx, id: WidgetId) -> Node<Action> {
     if kids.is_empty() {
         let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == id);
         let about = match plugin.map(|p| &p.state) {
-            Some(PluginState::NeedsSetup) => "Cần cài đặt",
-            Some(PluginState::Failed(_)) => "Không đọc được",
-            Some(_) => "Đang đọc…",
+            Some(PluginState::NeedsSetup) => t!("Cần cài đặt", "Setup needed"),
+            Some(PluginState::Failed(_)) => t!("Không đọc được", "Unavailable"),
+            Some(_) => t!("Đang đọc…", "Loading…"),
             None => find_tile(id).map_or("", |i| i.about),
         };
         kids.push(ellipsis(about, 14.5, 500).color(MUTED).grow());
@@ -155,20 +156,20 @@ pub(super) fn card(cx: &Cx, id: WidgetId) -> Vec<Node<Action>> {
         return out;
     }
     let Some(face) = cx.app.face(id) else {
-        out.push(note("Tiện ích này không còn nữa"));
+        out.push(note(t!("Tiện ích này không còn nữa", "Widget unavailable")));
         return out;
     };
     let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == id);
     match plugin.map(|p| &p.state) {
         Some(PluginState::NeedsSetup) => {
-            out.push(note("Còn thiếu thông tin để chạy."));
+            out.push(note(t!("Còn thiếu thông tin để chạy.", "Setup incomplete.")));
             let open = Action::Settings(pilune_core::settings::Do::Open(pilune_core::settings::Tab::Plugins));
             out.push(gap(12.0));
-            out.push(buttons(cx, &[Button::new("Mở cài đặt", open).main()]));
+            out.push(buttons(cx, &[Button::new(t!("Mở cài đặt", "Open settings"), open).main()]));
             return out;
         }
         Some(PluginState::Loading) if face.card.is_empty() => {
-            out.push(note("Đang đọc…"));
+            out.push(note(t!("Đang đọc…", "Loading…")));
             return out;
         }
         _ => {}
@@ -181,7 +182,7 @@ pub(super) fn card(cx: &Cx, id: WidgetId) -> Vec<Node<Action>> {
         }
         Some(PluginState::Ok(at)) => {
             out.push(gap(12.0));
-            out.push(note(format!("Đọc lúc {}", fmt::reset(&cx.app.clock, *at))));
+            out.push(note(tf!("Đọc lúc {}", "As of {}", fmt::reset(&cx.app.clock, *at))));
         }
         _ => {}
     }
@@ -350,7 +351,7 @@ fn line(cx: &Cx, at: &str, l: &Line) -> Node<Action> {
                 Len::Px(20.0),
             )])
         };
-        kids.push(row([dot]).size(28.0, 28.0).center().button(format!("Xong {}", l.title), action.clone()));
+        kids.push(row([dot]).size(28.0, 28.0).center().button(tf!("Xong {}", "Complete {}", l.title), action.clone()));
     }
     if let Some(g) = &l.mark {
         kids.push(glyph(cx, g, 19.0));
@@ -399,7 +400,7 @@ fn line(cx: &Cx, at: &str, l: &Line) -> Node<Action> {
                 .radius(9.0)
                 .hover(CHIP)
                 .center()
-                .button(format!("Bỏ {}", l.title), action.clone()),
+                .button(tf!("Bỏ {}", "Remove {}", l.title), action.clone()),
         ),
         End::None | End::Check(..) => {}
     }
@@ -439,7 +440,7 @@ fn chart(cx: &Cx, c: &Chart) -> Node<Action> {
                 };
                 let mut col_node = bar(color, w, H - 16.0, *v);
                 if let Some(action) = c.actions.as_ref().and_then(|list| list.get(i)) {
-                    let label = c.labels.get(i).cloned().unwrap_or_else(|| format!("Cột {}", i + 1));
+                    let label = c.labels.get(i).cloned().unwrap_or_else(|| tf!("Cột {}", "Column {}", i + 1));
                     col_node = col_node.radius(6.0).hover(HOVER).button(label, action.clone()).on(Gesture::Enter, action.clone());
                 }
                 col_node
@@ -503,8 +504,8 @@ fn month(cx: &Cx, at: &str, m: &Month) -> Node<Action> {
     };
     let head = row([
         text(&m.title, 16.0, 600).grow(),
-        arrow("f-chevron-left", "Tháng trước", &m.back),
-        arrow("f-chevron-right", "Tháng sau", &m.next),
+        arrow("f-chevron-left", t!("Tháng trước", "Previous month"), &m.back),
+        arrow("f-chevron-right", t!("Tháng sau", "Next month"), &m.next),
     ])
     .w(Len::Px(W));
     let names = row(names.map(|n| row([text(n, 12.0, 500)]).justify(Align::Center).grow())).color(MUTED).pad(0.0, 8.0, 0.0, 4.0);
@@ -651,7 +652,7 @@ fn downloads_card(cx: &Cx) -> Vec<Node<Action>> {
     let accent = cx.theme().accent;
 
     let input_node = Node::new(Kind::Input {
-        hint: "Dán liên kết http, https, magnet…".into(),
+        hint: t!("Dán liên kết http, https, magnet…", "Paste http, https or magnet link…").into(),
         style: TextStyle::new(13.5, 500),
         make: dl_submit,
         live: Some(Live {
@@ -678,13 +679,13 @@ fn downloads_card(cx: &Cx) -> Vec<Node<Action>> {
     } else {
         (CHIP, WHITE, CHIP_HOVER)
     };
-    let start_btn = row([text("Tải", 13.5, 600).color(btn_fg)])
+    let start_btn = row([text(t!("Tải", "Get"), 13.5, 600).color(btn_fg)])
         .size(54.0, 36.0)
         .center()
         .bg(btn_bg)
         .hover(btn_hover)
         .radius(11.0)
-        .button("Bắt đầu tải", Action::Widget(WidgetDo::Downloads(DlDo::StartDraft)));
+        .button(t!("Bắt đầu tải", "Download"), Action::Widget(WidgetDo::Downloads(DlDo::StartDraft)));
 
     let mut out = vec![row([input_box, start_btn]).gap(GAP).w(Len::Px(W))];
 
@@ -695,10 +696,10 @@ fn downloads_card(cx: &Cx) -> Vec<Node<Action>> {
 
     if st.items.is_empty() {
         out.push(gap(12.0));
-        out.push(wrapped("Chưa có lượt tải nào. Dán liên kết rồi nhấn Enter để tải."));
+        out.push(wrapped(t!("Chưa có lượt tải nào. Dán liên kết rồi nhấn Enter để tải.", "No downloads. Paste a link and press Enter to start.")));
         if st.hyper_running {
             out.push(gap(6.0));
-            out.push(note("Đã nối với hyperdownload."));
+            out.push(note(t!("Đã nối với hyperdownload.", "Connected to hyperdownload.")));
         }
         return out;
     }
@@ -743,21 +744,21 @@ fn download_row(cx: &Cx, item: &DlItem) -> Node<Action> {
 
     match &item.status {
         DlStatus::Starting | DlStatus::Running => {
-            top.push(dl_icon_btn("f-pause", "Tạm dừng", Action::Widget(WidgetDo::Downloads(DlDo::Pause(id.clone())))));
-            top.push(dl_icon_btn("f-dismiss", "Thôi", Action::Widget(WidgetDo::Downloads(DlDo::Cancel(id)))));
+            top.push(dl_icon_btn("f-pause", t!("Tạm dừng", "Pause"), Action::Widget(WidgetDo::Downloads(DlDo::Pause(id.clone())))));
+            top.push(dl_icon_btn("f-dismiss", t!("Thôi", "Cancel"), Action::Widget(WidgetDo::Downloads(DlDo::Cancel(id)))));
         }
         DlStatus::Paused | DlStatus::Failed(_) => {
-            top.push(dl_icon_btn("f-play", "Tiếp tục", Action::Widget(WidgetDo::Downloads(DlDo::Resume(id.clone())))));
-            top.push(dl_icon_btn("f-dismiss", "Thôi", Action::Widget(WidgetDo::Downloads(DlDo::Cancel(id)))));
+            top.push(dl_icon_btn("f-play", t!("Tiếp tục", "Resume"), Action::Widget(WidgetDo::Downloads(DlDo::Resume(id.clone())))));
+            top.push(dl_icon_btn("f-dismiss", t!("Thôi", "Cancel"), Action::Widget(WidgetDo::Downloads(DlDo::Cancel(id)))));
         }
         DlStatus::Done => {
-            top.push(dl_icon_btn("f-open", "Mở", Action::Widget(WidgetDo::Downloads(DlDo::Open(id.clone())))));
+            top.push(dl_icon_btn("f-open", t!("Mở", "Open"), Action::Widget(WidgetDo::Downloads(DlDo::Open(id.clone())))));
             top.push(dl_icon_btn(
                 "f-folder-open",
-                "Mở thư mục",
+                t!("Mở thư mục", "Open folder"),
                 Action::Widget(WidgetDo::Downloads(DlDo::OpenFolder(id.clone()))),
             ));
-            top.push(dl_icon_btn("f-dismiss", "Thôi", Action::Widget(WidgetDo::Downloads(DlDo::Cancel(id)))));
+            top.push(dl_icon_btn("f-dismiss", t!("Thôi", "Cancel"), Action::Widget(WidgetDo::Downloads(DlDo::Cancel(id)))));
         }
     }
 
@@ -776,7 +777,7 @@ fn download_row(cx: &Cx, item: &DlItem) -> Node<Action> {
     .key(Key::at("dl-bar", &item.id), Motion::Value);
 
     let (detail, detail_col) = match &item.status {
-        DlStatus::Starting => ("Đang kết nối…".into(), MUTED),
+        DlStatus::Starting => (t!("Đang kết nối…", "Connecting…").into(), MUTED),
         DlStatus::Running => {
             let mut parts = Vec::new();
             if let Some(pct) = item.percent() {
@@ -795,7 +796,7 @@ fn download_row(cx: &Cx, item: &DlItem) -> Node<Action> {
             (parts.join(" · "), MUTED)
         }
         DlStatus::Paused => {
-            let mut parts = vec!["Tạm dừng".into()];
+            let mut parts = vec![t!("Tạm dừng", "Pause").into()];
             if let Some(pct) = item.percent() {
                 parts.push(format!("{pct}%"));
             }
@@ -806,11 +807,11 @@ fn download_row(cx: &Cx, item: &DlItem) -> Node<Action> {
             (parts.join(" · "), WARN)
         }
         DlStatus::Done => {
-            let lead = if item.seeding { "Đang chia sẻ" } else { "Đã xong" };
+            let lead = if item.seeding { t!("Đang chia sẻ", "Seeding") } else { t!("Đã xong", "Done") };
             let size = item.total.unwrap_or(item.done);
             (format!("{lead} · {}", fmt::bytes(size)), OK)
         }
-        DlStatus::Failed(err) => (format!("Lỗi · {err}"), BAD),
+        DlStatus::Failed(err) => (tf!("Lỗi · {err}", "Error · {err}"), BAD),
     };
 
     col([

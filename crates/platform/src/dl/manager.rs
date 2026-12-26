@@ -1,6 +1,7 @@
 //! Điều phối tiện ích Tải xuống: nối bộ tải Pilune, cầu nối hyperdownload và đọc clipboard khi mở thẻ.
 //! Khi không có lượt tải và thẻ đang đóng: không có luồng nền, không có nhịp hỏi.
 
+use pilune_core::{t, tf};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -338,7 +339,7 @@ fn scan_saved_states(shared: &Arc<Shared>) {
             && http::parse_url(&saved.url).is_ok()
         {
             // Cặp cũ chỉ cho phép tải mới sau khi bấm, không nhận quyền ghi hay xoá.
-            saved.file_name = format!("Tải lại từ đầu · {}", saved.file_name);
+            saved.file_name = tf!("Tải lại từ đầu · {}", "Restart · {}", saved.file_name);
             saved.segments.clear();
             saved.resumable = false;
             found.push((path, None, saved));
@@ -447,7 +448,7 @@ fn start_download(shared: &Arc<Shared>, raw_url: String) {
 
     if hyper::is_magnet(&input) || hyper::is_torrent_target(&input) {
         let Some(client) = client else {
-            emit_notice(shared, "Liên kết magnet và .torrent cần hyperdownload đang chạy (chưa hỗ trợ tải trực tiếp).");
+            emit_notice(shared, t!("Liên kết magnet và .torrent cần hyperdownload đang chạy (chưa hỗ trợ tải trực tiếp).", "Magnet and .torrent links require hyperdownload to be running"));
             return;
         };
         let res = if hyper::is_magnet(&input) {
@@ -461,14 +462,14 @@ fn start_download(shared: &Arc<Shared>, raw_url: String) {
                 shared.sync_poll();
             }
             Err(_) => {
-                emit_notice(shared, "Không gửi được torrent tới hyperdownload. Hãy kiểm tra hyperdownload đang chạy.");
+                emit_notice(shared, t!("Không gửi được torrent tới hyperdownload. Hãy kiểm tra hyperdownload đang chạy.", "Could not send torrent. Check that hyperdownload is running"));
             }
         }
         return;
     }
 
     if http::parse_url(&input).is_err() {
-        emit_notice(shared, "Liên kết không hợp lệ. Chỉ hỗ trợ http, https, magnet hoặc .torrent.");
+        emit_notice(shared, t!("Liên kết không hợp lệ. Chỉ hỗ trợ http, https, magnet hoặc .torrent.", "Invalid link. Use http, https, magnet or .torrent"));
         return;
     }
 
@@ -512,7 +513,7 @@ fn send_torrent(client: &HyperClient, target: &str, dir: Option<&str>) -> std::i
         let p = Path::new(target);
         let meta = fs::metadata(p)?;
         if meta.len() as usize > MAX_TORRENT_BYTES {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file torrent quá lớn"));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, t!("file torrent quá lớn", "Torrent too large")));
         }
         let bytes = fs::read(p)?;
         let hint = p.file_name().map(|s| s.to_string_lossy().into_owned());
@@ -605,7 +606,7 @@ fn resume_download(shared: &Arc<Shared>, id: &str) {
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 emit_notice(
                     shared,
-                    "File tải dở đã bị thay thế hoặc không thuộc lượt tải này, không tiếp tục để tránh ghi đè.",
+                    t!("File tải dở đã bị thay thế hoặc không thuộc lượt tải này, không tiếp tục để tránh ghi đè.", "Partial file changed or belongs to another download. Stopped to avoid overwriting it"),
                 );
                 return;
             }

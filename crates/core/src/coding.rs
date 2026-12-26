@@ -377,11 +377,11 @@ impl App {
             Action::Url(url) => fx.push(Effect::OpenUrl(url)),
             Action::Copy(text) => {
                 fx.push(Effect::Copy(text));
-                self.state.pill.show_said(now, "Đã chép".into(), crate::pill::FEEDBACK_MS);
+                self.state.pill.show_said(now, crate::t!("Đã chép", "Copied").into(), crate::pill::FEEDBACK_MS);
             }
             Action::ClipCopy(id) => {
                 fx.push(Effect::ClipCopy(id));
-                self.state.pill.show_said(now, "Đã chép".into(), FEEDBACK_MS);
+                self.state.pill.show_said(now, crate::t!("Đã chép", "Copied").into(), FEEDBACK_MS);
                 self.set_open(None, fx);
             }
             Action::ClipDrop(id) => self.clip_drop(now, id, fx),
@@ -468,7 +468,7 @@ impl App {
                 match &p.body {
                     Some(ClipBody::Text { cut: true, .. }) => {
                         p.result = None;
-                        p.error = Some("Bản gốc dài quá 200 KB nên chỉ xem trước, không biến đổi.".into());
+                        p.error = Some(crate::t!("Bản gốc dài quá 200 KB nên chỉ xem trước, không biến đổi.", "Preview only. Source exceeds 200 KB.").into());
                     }
                     Some(ClipBody::Text { text, cut: false }) => match clip_fix::apply(fix, text) {
                         Ok(out) => {
@@ -499,7 +499,7 @@ impl App {
                 });
                 if let Some(t) = text {
                     fx.push(Effect::Copy(t));
-                    self.state.pill.show_said(now, "Đã chép".into(), FEEDBACK_MS);
+                    self.state.pill.show_said(now, crate::t!("Đã chép", "Copied").into(), FEEDBACK_MS);
                 }
             }
             ClipDo::Paste { id, plain } => {
@@ -591,11 +591,11 @@ impl App {
     fn clip_pin(&mut self, now: Ms, id: u32, fx: &mut Vec<Effect>) {
         let Some(clip) = self.coding.clips.iter().find(|c| c.id == id) else { return };
         if matches!(clip.kind, ClipKind::Image(..) | ClipKind::Files(_)) {
-            self.state.pill.show_said(now, "Chỉ ghim được đoạn chữ".into(), FEEDBACK_MS);
+            self.state.pill.show_said(now, crate::t!("Chỉ ghim được đoạn chữ", "Only text can be pinned").into(), FEEDBACK_MS);
             return;
         }
         if !clip.pinned && self.coding.clips.iter().filter(|c| c.pinned).count() >= MAX_PINNED_CLIPS {
-            self.state.pill.show_said(now, format!("Tối đa {MAX_PINNED_CLIPS} mục ghim"), FEEDBACK_MS);
+            self.state.pill.show_said(now, crate::tf!("Tối đa {MAX_PINNED_CLIPS} mục ghim", "Pin up to {MAX_PINNED_CLIPS} items"), FEEDBACK_MS);
             return;
         }
         fx.push(Effect::ClipPin(id));

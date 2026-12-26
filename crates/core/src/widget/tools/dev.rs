@@ -11,7 +11,7 @@ use crate::widget::time;
 use crate::widget::{Block, Button, Choice, Do as WidgetDo, Face, Field, Line, Tile, Tone};
 
 pub const TAB_COUNT: usize = 9;
-const TABS: [&str; TAB_COUNT] = ["JSON", "Base64", "URL", "Băm", "UUID", "Giờ Unix", "Hệ cơ số", "Chữ", "JWT"];
+
 
 pub struct State {
     pub inputs: [String; TAB_COUNT],
@@ -51,7 +51,8 @@ fn copy(s: String) -> Action {
 
 pub fn face(app: &App) -> Face {
     let tab = app.tab("do_nghe").min(TAB_COUNT - 1);
-    let choices: Vec<Choice> = TABS
+    let tabs: [&str; TAB_COUNT] = ["JSON", "Base64", "URL", crate::t!("Băm", "Hash"), "UUID", crate::t!("Giờ Unix", "Unix time"), crate::t!("Hệ cơ số", "Bases"), crate::t!("Chữ", "Text"), "JWT"];
+    let choices: Vec<Choice> = tabs
         .iter()
         .enumerate()
         .map(|(i, label)| Choice {
@@ -82,9 +83,9 @@ pub fn face(app: &App) -> Face {
 pub fn json_format(input: &str) -> Result<(String, String), (usize, usize, String)> {
     serde_json::from_str::<serde::de::IgnoredAny>(input).map_err(|e| {
         let kind = match e.classify() {
-            serde_json::error::Category::Eof => "Thiếu dấu đóng ở cuối JSON",
-            serde_json::error::Category::Syntax => "Sai cú pháp JSON",
-            _ => "JSON không hợp lệ",
+            serde_json::error::Category::Eof => crate::t!("Thiếu dấu đóng ở cuối JSON", "Missing closing delimiter"),
+            serde_json::error::Category::Syntax => crate::t!("Sai cú pháp JSON", "JSON syntax error"),
+            _ => crate::t!("JSON không hợp lệ", "Invalid JSON"),
         };
         (e.line(), e.column(), kind.into())
     })?;
@@ -189,23 +190,23 @@ fn format_json_tokens(input: &str, pretty: bool) -> String {
 }
 
 fn json_blocks(input: &str, card: &mut Vec<Block>) {
-    card.push(Block::Field(Field { hint: "Dán JSON rồi nhấn Enter".into(), make: dev_input }));
+    card.push(Block::Field(Field { hint: crate::t!("Dán JSON rồi nhấn Enter", "Paste JSON, press Enter").into(), make: dev_input }));
     if input.trim().is_empty() {
-        card.push(Block::Note("Làm gọn hoặc thụt dòng, giữ nguyên thứ tự khoá và số.".into()));
+        card.push(Block::Note(crate::t!("Làm gọn hoặc thụt dòng, giữ nguyên thứ tự khoá và số.", "Minify or indent, keeping key order and numbers.").into()));
         return;
     }
     match json_format(input) {
         Ok((pretty, compact)) => {
             let line_count = pretty.lines().count();
             card.push(Block::Lines(vec![
-                Line::new("Thụt dòng", format!("{line_count} dòng")).action(copy(pretty.clone())),
-                Line::new("Làm gọn", "").under(compact.clone()).action(copy(compact)),
+                Line::new(crate::t!("Thụt dòng", "Indent"), crate::tf!("{line_count} dòng", "{line_count} lines")).action(copy(pretty.clone())),
+                Line::new(crate::t!("Làm gọn", "Minify"), "").under(compact.clone()).action(copy(compact)),
             ]));
             card.push(Block::Note(preview_lines(&pretty, 6)));
         }
         Err((line, col, msg)) => {
             card.push(Block::Lines(vec![
-                Line::new(msg, format!("Dòng {line}, cột {col}")).tone(Tone::Bad),
+                Line::new(msg, crate::tf!("Dòng {line}, cột {col}", "Line {line}, column {col}")).tone(Tone::Bad),
             ]));
         }
     }
@@ -217,31 +218,31 @@ fn preview_lines(s: &str, max_lines: usize) -> String {
         return s.into();
     }
     let mut out = lines[..max_lines - 1].join("\n");
-    out.push_str(&format!("\n… (còn {} dòng nữa)", lines.len() - (max_lines - 1)));
+    out.push_str(&crate::tf!("\n… (còn {} dòng nữa)", "\n… ({} more lines)", lines.len() - (max_lines - 1)));
     out
 }
 
 // ---- 2. Base64 ----
 
 fn base64_blocks(input: &str, card: &mut Vec<Block>) {
-    card.push(Block::Field(Field { hint: "Gõ chữ hoặc dán Base64, nhấn Enter".into(), make: dev_input }));
+    card.push(Block::Field(Field { hint: crate::t!("Gõ chữ hoặc dán Base64, nhấn Enter", "Enter text or Base64, press Enter").into(), make: dev_input }));
     if input.is_empty() {
-        card.push(Block::Note("Mã hoá và giải mã Base64 theo chuẩn RFC 4648.".into()));
+        card.push(Block::Note(crate::t!("Mã hoá và giải mã Base64 theo chuẩn RFC 4648.", "Encode and decode Base64 per RFC 4648.").into()));
         return;
     }
     let encoded = hash::base64_encode(input.as_bytes());
-    let mut lines = vec![Line::new("Mã hoá", "").under(encoded.clone()).action(copy(encoded))];
+    let mut lines = vec![Line::new(crate::t!("Mã hoá", "Encode"), "").under(encoded.clone()).action(copy(encoded))];
 
     let decoded = hash::base64_decode(input).or_else(|_| hash::base64url_decode(input));
     match decoded {
         Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => lines.push(Line::new("Giải mã", "").under(text.clone()).action(copy(text))),
+            Ok(text) => lines.push(Line::new(crate::t!("Giải mã", "Decode"), "").under(text.clone()).action(copy(text))),
             Err(e) => {
                 let hex = hash::hex_lower(e.as_bytes());
-                lines.push(Line::new("Giải mã (hex)", "").under(hex.clone()).action(copy(hex)));
+                lines.push(Line::new(crate::t!("Giải mã (hex)", "Decode (hex)"), "").under(hex.clone()).action(copy(hex)));
             }
         },
-        Err(_) => lines.push(Line::new("Giải mã", "Không phải Base64 hợp lệ").tone(Tone::Muted)),
+        Err(_) => lines.push(Line::new(crate::t!("Giải mã", "Decode"), crate::t!("Không phải Base64 hợp lệ", "Invalid Base64")).tone(Tone::Muted)),
     }
     card.push(Block::Lines(lines));
 }
@@ -249,16 +250,16 @@ fn base64_blocks(input: &str, card: &mut Vec<Block>) {
 // ---- 3. URL ----
 
 fn url_blocks(input: &str, card: &mut Vec<Block>) {
-    card.push(Block::Field(Field { hint: "Gõ hoặc dán chữ / URL, nhấn Enter".into(), make: dev_input }));
+    card.push(Block::Field(Field { hint: crate::t!("Gõ hoặc dán chữ / URL, nhấn Enter", "Enter text or URL, press Enter").into(), make: dev_input }));
     if input.is_empty() {
-        card.push(Block::Note("Mã hoá và giải mã ký tự phần trăm theo RFC 3986.".into()));
+        card.push(Block::Note(crate::t!("Mã hoá và giải mã ký tự phần trăm theo RFC 3986.", "Percent encoding and decoding per RFC 3986.").into()));
         return;
     }
     let encoded = hash::url_encode(input);
-    let mut lines = vec![Line::new("Mã hoá", "").under(encoded.clone()).action(copy(encoded))];
+    let mut lines = vec![Line::new(crate::t!("Mã hoá", "Encode"), "").under(encoded.clone()).action(copy(encoded))];
     match hash::url_decode(input) {
-        Ok(decoded) => lines.push(Line::new("Giải mã", "").under(decoded.clone()).action(copy(decoded))),
-        Err(why) => lines.push(Line::new("Giải mã", why).tone(Tone::Muted)),
+        Ok(decoded) => lines.push(Line::new(crate::t!("Giải mã", "Decode"), "").under(decoded.clone()).action(copy(decoded))),
+        Err(why) => lines.push(Line::new(crate::t!("Giải mã", "Decode"), why).tone(Tone::Muted)),
     }
     card.push(Block::Lines(lines));
 }
@@ -266,9 +267,9 @@ fn url_blocks(input: &str, card: &mut Vec<Block>) {
 // ---- 4. Băm ----
 
 fn hash_blocks(input: &str, card: &mut Vec<Block>) {
-    card.push(Block::Field(Field { hint: "Gõ chuỗi cần băm, nhấn Enter".into(), make: dev_input }));
+    card.push(Block::Field(Field { hint: crate::t!("Gõ chuỗi cần băm, nhấn Enter", "Enter text to hash, press Enter").into(), make: dev_input }));
     if input.is_empty() {
-        card.push(Block::Note("Tính nhanh MD5, SHA-1 và SHA-256. Bấm dòng để chép.".into()));
+        card.push(Block::Note(crate::t!("Tính nhanh MD5, SHA-1 và SHA-256. Bấm dòng để chép.", "MD5, SHA-1 and SHA-256. Click a row to copy.").into()));
         return;
     }
     let bytes = input.as_bytes();
@@ -370,13 +371,13 @@ fn preview_uuid_pair(app: &App) -> (String, String) {
 fn uuid_blocks(app: &App, card: &mut Vec<Block>) {
     let (v4, v7) = preview_uuid_pair(app);
     card.push(Block::Buttons(vec![
-        Button::new("Tạo mới", Action::Widget(WidgetDo::Tools(Do::NewUuid))).main(),
+        Button::new(crate::t!("Tạo mới", "New"), Action::Widget(WidgetDo::Tools(Do::NewUuid))).main(),
     ]));
     card.push(Block::Lines(vec![
         Line::new("UUID v4", "").under(v4.clone()).action(copy(v4)),
         Line::new("UUID v7", "").under(v7.clone()).action(copy(v7)),
     ]));
-    card.push(Block::Note("Bấm dòng để chép. Chỉ dùng làm mã định danh, không dùng làm khoá bí mật.".into()));
+    card.push(Block::Note(crate::t!("Bấm dòng để chép. Chỉ dùng làm mã định danh, không dùng làm khoá bí mật.", "Click a row to copy. For IDs only. Never use as secrets.").into()));
 }
 
 // ---- 6. Giờ Unix ----
@@ -412,9 +413,9 @@ fn split_timestamp(ms: i64, offset_secs: i64) -> (i32, u8, u8, u8, u8, u8, u16) 
 fn format_local_dt(ms: i64, offset_secs: i64) -> String {
     let (y, m, d, hh, mm, ss, sub) = split_timestamp(ms, offset_secs);
     if sub == 0 {
-        format!("{d:02}/{m:02}/{y:04} {hh:02}:{mm:02}:{ss:02}")
+        crate::tf!("{d:02}/{m:02}/{y:04} {hh:02}:{mm:02}:{ss:02}", "{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}")
     } else {
-        format!("{d:02}/{m:02}/{y:04} {hh:02}:{mm:02}:{ss:02}.{sub:03}")
+        crate::tf!("{d:02}/{m:02}/{y:04} {hh:02}:{mm:02}:{ss:02}.{sub:03}", "{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}.{sub:03}")
     }
 }
 
@@ -558,7 +559,7 @@ fn parse_tz_offset(s: &str) -> Option<i64> {
 }
 
 fn unix_blocks(app: &App, input: &str, card: &mut Vec<Block>) {
-    card.push(Block::Field(Field { hint: "Số Unix hoặc 2026-12-24 14:05".into(), make: dev_input }));
+    card.push(Block::Field(Field { hint: crate::t!("Số Unix hoặc 2026-12-24 14:05", "Unix time or 2026-12-24 14:05").into(), make: dev_input }));
     let offset = local_offset_secs(&app.clock);
     let (secs, ms, is_now) = if input.trim().is_empty() {
         let ms = app_unix_ms(app) as i64;
@@ -567,7 +568,7 @@ fn unix_blocks(app: &App, input: &str, card: &mut Vec<Block>) {
         (s, m, false)
     } else {
         card.push(Block::Lines(vec![
-            Line::new("Không đọc được mốc giờ", "Thử 1798095900 hoặc 24/12/2026 14:05").tone(Tone::Bad),
+            Line::new(crate::t!("Không đọc được mốc giờ", "Invalid timestamp"), crate::t!("Thử 1798095900 hoặc 24/12/2026 14:05", "Try 1798095900 or 2026-12-24 14:05")).tone(Tone::Bad),
         ]));
         return;
     };
@@ -576,16 +577,16 @@ fn unix_blocks(app: &App, input: &str, card: &mut Vec<Block>) {
     let ms_txt = ms.to_string();
     let local_txt = format_local_dt(ms, offset);
     let utc_txt = format_utc_iso(ms);
-    let local_label = format!("Giờ máy ({})", format_offset(offset));
+    let local_label = crate::tf!("Giờ máy ({})", "Local ({})", format_offset(offset));
 
     card.push(Block::Lines(vec![
-        Line::new("Giây", s_txt.clone()).action(copy(s_txt)),
-        Line::new("Mili giây", ms_txt.clone()).action(copy(ms_txt)),
+        Line::new(crate::t!("Giây", "Seconds"), s_txt.clone()).action(copy(s_txt)),
+        Line::new(crate::t!("Mili giây", "Milliseconds"), ms_txt.clone()).action(copy(ms_txt)),
         Line::new(local_label, local_txt.clone()).action(copy(local_txt)),
         Line::new("UTC", utc_txt.clone()).action(copy(utc_txt)),
     ]));
     if is_now {
-        card.push(Block::Note("Đang hiện giờ hiện tại. Gõ số Unix hoặc ngày giờ rồi nhấn Enter.".into()));
+        card.push(Block::Note(crate::t!("Đang hiện giờ hiện tại. Gõ số Unix hoặc ngày giờ rồi nhấn Enter.", "Showing current time. Enter Unix time or a date and time.").into()));
     }
 }
 
@@ -649,22 +650,22 @@ fn radix_line(title: &str, value: String) -> Line {
 }
 
 fn radix_blocks(input: &str, card: &mut Vec<Block>) {
-    card.push(Block::Field(Field { hint: "Ví dụ 255, 0xff, 0b1010, 0o377".into(), make: dev_input }));
+    card.push(Block::Field(Field { hint: crate::t!("Ví dụ 255, 0xff, 0b1010, 0o377", "Try 255, 0xff, 0b1010, 0o377").into(), make: dev_input }));
     if input.trim().is_empty() {
-        card.push(Block::Note("Đổi giữa cơ số 2, 8, 10 và 16. Nhận tiền tố 0b, 0o, 0x.".into()));
+        card.push(Block::Note(crate::t!("Đổi giữa cơ số 2, 8, 10 và 16. Nhận tiền tố 0b, 0o, 0x.", "Convert bases 2, 8, 10 and 16. Supports 0b, 0o, 0x.").into()));
         return;
     }
     let Some(n) = parse_radix(input) else {
         card.push(Block::Lines(vec![
-            Line::new("Không phải số nguyên hợp lệ", "Dùng 0b, 0o, 0x hoặc hệ 10").tone(Tone::Bad),
+            Line::new(crate::t!("Không phải số nguyên hợp lệ", "Invalid integer"), crate::t!("Dùng 0b, 0o, 0x hoặc hệ 10", "Use 0b, 0o, 0x or decimal")).tone(Tone::Bad),
         ]));
         return;
     };
     card.push(Block::Lines(vec![
-        radix_line("Nhị phân (2)", format_radix(n, 2)),
-        radix_line("Bát phân (8)", format_radix(n, 8)),
-        radix_line("Thập phân (10)", format_radix(n, 10)),
-        radix_line("Thập lục phân (16)", format_radix(n, 16)),
+        radix_line(crate::t!("Nhị phân (2)", "Binary (2)"), format_radix(n, 2)),
+        radix_line(crate::t!("Bát phân (8)", "Octal (8)"), format_radix(n, 8)),
+        radix_line(crate::t!("Thập phân (10)", "Decimal (10)"), format_radix(n, 10)),
+        radix_line(crate::t!("Thập lục phân (16)", "Hex (16)"), format_radix(n, 16)),
     ]));
 }
 
@@ -759,23 +760,23 @@ pub fn case_variants(s: &str) -> (String, String, String) {
 }
 
 fn text_blocks(input: &str, card: &mut Vec<Block>) {
-    card.push(Block::Field(Field { hint: "Gõ hoặc dán chữ, nhấn Enter".into(), make: dev_input }));
+    card.push(Block::Field(Field { hint: crate::t!("Gõ hoặc dán chữ, nhấn Enter", "Enter text, press Enter").into(), make: dev_input }));
     if input.is_empty() {
-        card.push(Block::Note("Đếm ký tự, đếm từ, bỏ dấu tiếng Việt và đổi kiểu chữ.".into()));
+        card.push(Block::Note(crate::t!("Đếm ký tự, đếm từ, bỏ dấu tiếng Việt và đổi kiểu chữ.", "Count characters and words, strip accents and change case.").into()));
         return;
     }
     let chars = input.chars().count();
     let words = input.split_whitespace().count();
     let bytes = input.len();
     card.push(Block::Tiles(vec![
-        Tile::new(chars.to_string(), "Ký tự"),
-        Tile::new(words.to_string(), "Từ"),
+        Tile::new(chars.to_string(), crate::t!("Ký tự", "Chars")),
+        Tile::new(words.to_string(), crate::t!("Từ", "Words")),
         Tile::new(bytes.to_string(), "Byte"),
     ]));
     let stripped = strip_vietnamese(input);
     let (camel, snake, kebab) = case_variants(input);
     card.push(Block::Lines(vec![
-        Line::new("Bỏ dấu", "").under(stripped.clone()).action(copy(stripped)),
+        Line::new(crate::t!("Bỏ dấu", "Strip accents"), "").under(stripped.clone()).action(copy(stripped)),
         Line::new("camelCase", "").under(camel.clone()).action(copy(camel)),
         Line::new("snake_case", "").under(snake.clone()).action(copy(snake)),
         Line::new("kebab-case", "").under(kebab.clone()).action(copy(kebab)),
@@ -789,19 +790,19 @@ pub fn decode_jwt(token: &str) -> Result<(String, String, Option<i64>), &'static
     let raw = token.trim();
     let raw = raw.strip_prefix("Bearer ").or_else(|| raw.strip_prefix("bearer ")).unwrap_or(raw).trim();
     let mut parts = raw.split('.');
-    let h_b64 = parts.next().filter(|s| !s.is_empty()).ok_or("JWT phải có ba phần cách nhau bằng dấu chấm")?;
-    let p_b64 = parts.next().filter(|s| !s.is_empty()).ok_or("JWT thiếu phần thân")?;
-    let _sig = parts.next().ok_or("JWT thiếu phần chữ ký")?;
+    let h_b64 = parts.next().filter(|s| !s.is_empty()).ok_or(crate::t!("JWT phải có ba phần cách nhau bằng dấu chấm", "JWT needs three dot-separated parts"))?;
+    let p_b64 = parts.next().filter(|s| !s.is_empty()).ok_or(crate::t!("JWT thiếu phần thân", "Missing JWT payload"))?;
+    let _sig = parts.next().ok_or(crate::t!("JWT thiếu phần chữ ký", "Missing JWT signature"))?;
     if parts.next().is_some() {
-        return Err("JWT không được có hơn ba phần");
+        return Err(crate::t!("JWT không được có hơn ba phần", "Too many JWT parts"));
     }
     let decode_json = |part: &str, what: &'static str| -> Result<String, &'static str> {
         let bytes = hash::base64url_decode(part).map_err(|_| what)?;
         let text = String::from_utf8(bytes).map_err(|_| what)?;
         json_format(&text).map(|(pretty, _)| pretty).map_err(|_| what)
     };
-    let header = decode_json(h_b64, "Phần đầu JWT không phải JSON hợp lệ")?;
-    let payload = decode_json(p_b64, "Phần thân JWT không phải JSON hợp lệ")?;
+    let header = decode_json(h_b64, crate::t!("Phần đầu JWT không phải JSON hợp lệ", "Invalid JWT header JSON"))?;
+    let payload = decode_json(p_b64, crate::t!("Phần thân JWT không phải JSON hợp lệ", "Invalid JWT payload JSON"))?;
     let exp = serde_json::from_str::<serde_json::Value>(&payload)
         .ok()
         .and_then(|v| v.get("exp")?.as_i64());
@@ -809,8 +810,8 @@ pub fn decode_jwt(token: &str) -> Result<(String, String, Option<i64>), &'static
 }
 
 fn jwt_blocks(app: &App, input: &str, card: &mut Vec<Block>) {
-    card.push(Block::Field(Field { hint: "Dán chuỗi JWT, nhấn Enter".into(), make: dev_input }));
-    card.push(Block::Note("Chỉ đọc nội dung, không kiểm tra chữ ký.".into()));
+    card.push(Block::Field(Field { hint: crate::t!("Dán chuỗi JWT, nhấn Enter", "Paste JWT, press Enter").into(), make: dev_input }));
+    card.push(Block::Note(crate::t!("Chỉ đọc nội dung, không kiểm tra chữ ký.", "Read only. Signature not verified.").into()));
     if input.trim().is_empty() {
         return;
     }
@@ -819,17 +820,17 @@ fn jwt_blocks(app: &App, input: &str, card: &mut Vec<Block>) {
             let exp_note = exp.map(|ts| {
                 let dt = format_local_dt(ts.saturating_mul(1_000), local_offset_secs(&app.clock));
                 if app.clock.unix > 0 && ts < app.unix() {
-                    format!("Đã hết hạn · {dt}")
+                    crate::tf!("Đã hết hạn · {dt}", "Expired · {dt}")
                 } else {
-                    format!("Hạn {dt}")
+                    crate::tf!("Hạn {dt}", "Expires {dt}")
                 }
             });
             card.push(Block::Lines(vec![
-                Line::new("Phần đầu", "Chép").tone(Tone::Accent).action(copy(header.clone())),
+                Line::new(crate::t!("Phần đầu", "Header"), crate::t!("Chép", "Copy")).tone(Tone::Accent).action(copy(header.clone())),
             ]));
             card.push(Block::Note(preview_lines(&header, 6)));
 
-            let mut payload_line = Line::new("Phần thân", "Chép")
+            let mut payload_line = Line::new(crate::t!("Phần thân", "Payload"), crate::t!("Chép", "Copy"))
                 .tone(Tone::Accent)
                 .action(copy(payload.clone()));
             if let Some(sub) = exp_note {
@@ -839,7 +840,7 @@ fn jwt_blocks(app: &App, input: &str, card: &mut Vec<Block>) {
             card.push(Block::Note(preview_lines(&payload, 6)));
         }
         Err(why) => {
-            card.push(Block::Lines(vec![Line::new("JWT không hợp lệ", why).tone(Tone::Bad)]));
+            card.push(Block::Lines(vec![Line::new(crate::t!("JWT không hợp lệ", "Invalid JWT"), why).tone(Tone::Bad)]));
         }
     }
 }

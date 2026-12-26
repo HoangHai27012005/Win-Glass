@@ -1,5 +1,6 @@
 //! Nguồn tin tức RSS 2.0 và Atom với bộ tách XML gọn nhẹ tự viết.
 
+use pilune_core::{t, tf};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,7 +155,7 @@ fn fetch_aside(shared: &Arc<Shared>) {
                         lists.push(parse_feed(&text, &fallback));
                         ok_count += 1;
                     }
-                    Ok(reply) => last_err = Some(format!("mã HTTP {}", reply.status)),
+                    Ok(reply) => last_err = Some(tf!("mã HTTP {}", "HTTP {}", reply.status)),
                     Err(e) => last_err = Some(e.to_string()),
                 }
             }
@@ -170,7 +171,7 @@ fn fetch_aside(shared: &Arc<Shared>) {
                 old.stale = true;
                 (Some(old), None)
             } else {
-                (None, Some(last_err.unwrap_or_else(|| "không có nguồn hợp lệ".into())))
+                (None, Some(last_err.unwrap_or_else(|| t!("không có nguồn hợp lệ", "No valid feeds").into())))
             };
 
             let again = {

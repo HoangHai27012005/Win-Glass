@@ -1,5 +1,6 @@
 //! Lưu trữ `%LOCALAPPDATA%\Pilune\ke.json`, đọc thông tin và icon thật của file trên Kệ file.
 
+use pilune_core::t;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -288,7 +289,7 @@ fn flush_save(inner: &Mutex<Inner>, save_cv: &Condvar, store: &Path, emit: &Emit
             Err(_) => {
                 let notify = !std::mem::replace(&mut st.notified_error, true);
                 drop(st);
-                if notify { emit(Event::Say("Không lưu được Kệ file, sẽ thử lại".into())); }
+                if notify { emit(Event::Say(t!("Không lưu được Kệ file, sẽ thử lại", "File shelf save failed. Retrying").into())); }
                 return;
             }
         }
@@ -321,7 +322,7 @@ pub fn reveal(path: &str) -> io::Result<()> {
             return Ok(());
         }
     }
-    Err(io::Error::new(io::ErrorKind::NotFound, "không tìm thấy thư mục chứa file"))
+    Err(io::Error::new(io::ErrorKind::NotFound, t!("không tìm thấy thư mục chứa file", "Parent folder missing")))
 }
 
 /// Lấy icon thật của một file hoặc thư mục đang tồn tại trên đĩa.

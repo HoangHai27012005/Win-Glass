@@ -1,5 +1,6 @@
 //! Quét thư mục trực tiếp, lọc file luôn bỏ qua, từ chối thư mục hệ thống/dự án, đọc `Zone.Identifier`.
 
+use pilune_core::{t, tf};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -420,11 +421,11 @@ pub(crate) fn default_folders() -> Vec<Folder> {
 pub(crate) fn drive_watchable(path: &Path) -> Result<(), String> {
     let text = strip_extended(path).replace('/', "\\");
     if text.starts_with(r"\\") {
-        return Err("Không theo dõi thư mục trên ổ mạng".into());
+        return Err(t!("Không theo dõi thư mục trên ổ mạng", "Cannot watch network drives").into());
     }
     let bytes = text.as_bytes();
     if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
-        return Err("Đường dẫn thư mục không thuộc ổ đĩa cục bộ".into());
+        return Err(t!("Đường dẫn thư mục không thuộc ổ đĩa cục bộ", "Folder must be on a local drive").into());
     }
     let root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
     let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
@@ -432,9 +433,9 @@ pub(crate) fn drive_watchable(path: &Path) -> Result<(), String> {
     let kind = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
     match kind {
         DRIVE_FIXED | DRIVE_RAMDISK => Ok(()),
-        DRIVE_REMOVABLE => Err("Không theo dõi thư mục trên ổ rời".into()),
-        DRIVE_REMOTE => Err("Không theo dõi thư mục trên ổ mạng".into()),
-        _ => Err("Không thể theo dõi loại ổ đĩa này".into()),
+        DRIVE_REMOVABLE => Err(t!("Không theo dõi thư mục trên ổ rời", "Cannot watch removable drives").into()),
+        DRIVE_REMOTE => Err(t!("Không theo dõi thư mục trên ổ mạng", "Cannot watch network drives").into()),
+        _ => Err(t!("Không thể theo dõi loại ổ đĩa này", "Unsupported drive type").into()),
     }
 }
 
@@ -537,31 +538,31 @@ fn looks_like_project(dir: &Path, profile_lower: Option<&str>) -> bool {
 /// Kiểm tra một thư mục có được phép sắp xếp không. Trả về đường dẫn chuẩn đã kiểm tra qua handle.
 pub(crate) fn check_folder_with(path: &Path, prot: &Protected) -> Result<PathBuf, String> {
     if !path.is_absolute() {
-        return Err("Đường dẫn thư mục phải là đường dẫn tuyệt đối".into());
+        return Err(t!("Đường dẫn thư mục phải là đường dẫn tuyệt đối", "Use an absolute folder path").into());
     }
     let cleaned = normalize_path(&strip_extended(path));
     if Path::new(&cleaned).parent().is_none() {
-        return Err("Không được sắp xếp gốc ổ đĩa".into());
+        return Err(t!("Không được sắp xếp gốc ổ đĩa", "Cannot sort drive root").into());
     }
     let f = open_no_follow(Path::new(&cleaned), FILE_READ_ATTRIBUTES.0, SHARE_ALL)
-        .map_err(|e| format!("Không mở được thư mục: {e}"))?;
-    let stat = file_info(&f).map_err(|e| format!("Không đọc được thông tin thư mục: {e}"))?;
+        .map_err(|e| tf!("Không mở được thư mục: {e}", "Cannot open folder: {e}"))?;
+    let stat = file_info(&f).map_err(|e| tf!("Không đọc được thông tin thư mục: {e}", "Cannot read folder info: {e}"))?;
     if !stat.is_dir() {
-        return Err("Đường dẫn đã chọn không phải thư mục".into());
+        return Err(t!("Đường dẫn đã chọn không phải thư mục", "Select a folder").into());
     }
     if is_reparse(stat.attrs) {
-        return Err("Không sắp xếp thư mục là liên kết hoặc junction".into());
+        return Err(t!("Không sắp xếp thư mục là liên kết hoặc junction", "Cannot sort links or junctions").into());
     }
     let real = PathBuf::from(&stat.final_path);
     if real.parent().is_none() {
-        return Err("Không được sắp xếp gốc ổ đĩa".into());
+        return Err(t!("Không được sắp xếp gốc ổ đĩa", "Cannot sort drive root").into());
     }
     let lower = stat.final_path.to_lowercase();
     if prot.profile.as_deref() == Some(lower.as_str()) {
-        return Err("Không được sắp xếp trực tiếp thư mục người dùng".into());
+        return Err(t!("Không được sắp xếp trực tiếp thư mục người dùng", "Cannot sort the user profile root").into());
     }
     if prot.blocked_trees.iter().any(|tree| is_under(&lower, tree)) {
-        return Err("Thư mục này thuộc hệ thống hoặc ứng dụng, không được sắp xếp".into());
+        return Err(t!("Thư mục này thuộc hệ thống hoặc ứng dụng, không được sắp xếp", "Cannot sort system or app folders").into());
     }
 
     // Kiểm tra chính thư mục và các thư mục cha (tới thư mục người dùng) xem có nằm trong dự án code không.
@@ -574,11 +575,11 @@ pub(crate) fn check_folder_with(path: &Path, prot: &Protected) -> Result<PathBuf
         }
         if is_root {
             if looks_like_project(cur, prot.profile.as_deref()) {
-                return Err("Thư mục này trông như dự án mã nguồn, từ chối sắp xếp".into());
+                return Err(t!("Thư mục này trông như dự án mã nguồn, từ chối sắp xếp", "Cannot sort a source project").into());
             }
             is_root = false;
         } else if VCS_DIRS.iter().any(|v| to_extended(&cur.join(v)).exists()) {
-            return Err("Thư mục này nằm trong dự án mã nguồn (.git), từ chối sắp xếp".into());
+            return Err(t!("Thư mục này nằm trong dự án mã nguồn (.git), từ chối sắp xếp", "Cannot sort inside a Git project").into());
         }
         let Some(parent) = cur.parent() else { break };
         cur = parent;
@@ -621,7 +622,7 @@ pub(crate) fn scan_entries(
     only_names: Option<&HashSet<String>>,
 ) -> Result<Vec<Entry>, String> {
     let rd = fs::read_dir(to_extended(root))
-        .map_err(|e| format!("Không đọc được thư mục {}: {e}", root.display()))?;
+        .map_err(|e| tf!("Không đọc được thư mục {}: {e}", "Cannot read folder {}: {e}", root.display()))?;
 
     let mut raw_entries: Vec<(String, PathBuf)> = Vec::new();
     let mut all_names_lower = HashSet::new();

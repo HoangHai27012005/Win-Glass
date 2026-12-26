@@ -1,5 +1,6 @@
 //! Các thẻ mở ra từ thanh, và menu chuột phải.
 
+use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, TILE2, WARN, WHITE};
 use pilune_core::data::{
     Amount, AppEntry, Cleaned, Clock, Detail, Gpu, Quota, QuotaKind, QuotaSource, QuotaState, QuotaWindow, Rect,
@@ -30,7 +31,7 @@ pub fn card(cx: &Cx, c: &Card) -> Node<Action> {
         Card::Machine(Tab::Clean) => clean(cx),
         Card::Machine(tab) => machine(cx, *tab),
         Card::Quota => {
-            let mut kids = vec![title("Hạn mức AI").pad(0.0, 0.0, 0.0, 12.0)];
+            let mut kids = vec![title(t!("Hạn mức AI", "AI usage")).pad(0.0, 0.0, 0.0, 12.0)];
             kids.extend(quotas(cx));
             sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], kids)
         }
@@ -88,11 +89,11 @@ fn page_motion(cx: &Cx) -> Motion {
 /// Số thập phân kiểu Việt Nam, bỏ ",0".
 fn decimal(v: f64) -> String {
     let s = format!("{v:.1}");
-    s.strip_suffix(".0").map_or_else(|| s.replace('.', ","), str::to_string)
+    s.strip_suffix(".0").map_or_else(|| s.replace('.', t!(",", ".")), str::to_string)
 }
 
 fn gigabytes(bytes: u64) -> String {
-    format!("{:.1}", bytes as f64 / GB).replace('.', ",")
+    format!("{:.1}", bytes as f64 / GB).replace('.', t!(",", "."))
 }
 
 // ---- Máy tính ----
@@ -109,7 +110,7 @@ fn machine(cx: &Cx, tab: Tab) -> Node<Action> {
         380.0,
         [15.0, 13.0, 15.0, 15.0],
         vec![
-            title("Máy tính").pad(0.0, 0.0, 0.0, 12.0),
+            title(t!("Máy tính", "PC")).pad(0.0, 0.0, 0.0, 12.0),
             tiles(cx, tab),
             body.key(Key::at("pc", tab as u8), page_motion(cx)),
         ],
@@ -177,10 +178,10 @@ fn tiles(cx: &Cx, open: Tab) -> Node<Action> {
     } else {
         row([icon("f-apps-list", 20.0).color(WHITE)]).pad(0.0, 4.0, 0.0, 5.0)
     };
-    let procs_sub = if cx.app.procs.loaded { "đang chạy" } else { "Xem" };
+    let procs_sub = if cx.app.procs.loaded { t!("đang chạy", "running") } else { t!("Xem", "View") };
     tiles.push(
         col([
-            row([ellipsis("Tiến trình", 12.5, 600)]).color(MUTED),
+            row([ellipsis(t!("Tiến trình", "Processes"), 12.5, 600)]).color(MUTED),
             procs_mid,
             row([text(procs_sub, 12.0, 500).color(MUTED)]),
         ])
@@ -190,7 +191,7 @@ fn tiles(cx: &Cx, open: Tab) -> Node<Action> {
         .hover(HOVER)
         .radius(15.0)
         .key(Key::at("pc-tile", "Tiến trình"), Motion::Slide)
-        .button("Tiến trình", Action::Open(Place::Card(Card::Machine(Tab::Procs)))),
+        .button(t!("Tiến trình", "Processes"), Action::Open(Place::Card(Card::Machine(Tab::Procs)))),
     );
 
     stack([row([marker]).pad(at * (w + gap), 0.0, 0.0, 0.0), row(tiles).gap(gap)]).h(Len::Px(H))
@@ -240,13 +241,13 @@ fn cpu(cx: &Cx) -> Node<Action> {
         .h(Len::Px(34.0))
     });
     let threads = match (cores.len(), mhz) {
-        (0, _) => "Từng luồng".to_string(),
-        (n, 0) => format!("{n} luồng"),
-        (n, mhz) => format!("{n} luồng, {} GHz", decimal(f64::from(mhz) / 1000.0)),
+        (0, _) => t!("Từng luồng", "Per thread").to_string(),
+        (n, 0) => tf!("{n} luồng", "{n} threads"),
+        (n, mhz) => tf!("{n} luồng, {} GHz", "{n} threads, {} GHz", decimal(f64::from(mhz) / 1000.0)),
     };
     col([
         stack(plot).size(350.0, 76.0),
-        row([text("60 giây trước", 12.0, 500), space(), text("bây giờ", 12.0, 500)])
+        row([text(t!("60 giây trước", "60 seconds ago"), 12.0, 500), space(), text(t!("bây giờ", "now"), 12.0, 500)])
             .color(MUTED)
             .pad(0.0, 5.0, 0.0, 0.0),
         heading(threads),
@@ -254,7 +255,7 @@ fn cpu(cx: &Cx) -> Node<Action> {
             .h(Len::Px(34.0))
             .gap(if cores.len() > 16 { 2.0 } else { 4.0 })
             .key(Key::of("pc-cores"), Motion::Slide),
-        heading("Dùng nhiều nhất"),
+        heading(t!("Dùng nhiều nhất", "Top users")),
         busiest(cx, top, 4),
     ])
     .pad(0.0, 14.0, 0.0, 0.0)
@@ -303,7 +304,7 @@ fn gpu(cx: &Cx) -> Node<Action> {
         gpus.iter().enumerate().map(|(i, g)| gpu_box(cx, i, g)).collect()
     };
     let boxes = col(std::mem::take(&mut kids)).gap(10.0);
-    col([boxes, heading("Dùng nhiều nhất"), busiest(cx, top, 3)]).pad(0.0, 10.0, 0.0, 0.0)
+    col([boxes, heading(t!("Dùng nhiều nhất", "Top users")), busiest(cx, top, 3)]).pad(0.0, 10.0, 0.0, 0.0)
 }
 
 fn gpu_box(cx: &Cx, i: usize, g: &Gpu) -> Node<Action> {
@@ -313,21 +314,21 @@ fn gpu_box(cx: &Cx, i: usize, g: &Gpu) -> Node<Action> {
         .iter()
         .map(|&m| {
             let name = match m {
-                0 if monitors.len() < 2 => "Màn hình".to_string(),
-                0 => "Màn chính".to_string(),
-                1 if monitors.len() == 2 => "Màn phụ".to_string(),
-                _ => format!("Màn {}", m + 1),
+                0 if monitors.len() < 2 => t!("Màn hình", "Display").to_string(),
+                0 => t!("Màn chính", "Main display").to_string(),
+                1 if monitors.len() == 2 => t!("Màn phụ", "Other display").to_string(),
+                _ => tf!("Màn {}", "Display {}", m + 1),
             };
             monitors.get(m).map_or(name.clone(), |info| format!("{name}, {} Hz", info.hz))
         })
         .collect();
     if places.is_empty() {
-        places.push("Không nối màn hình".into());
+        places.push(t!("Không nối màn hình", "No display connected").into());
     }
     let Some(busy) = g.percent else {
         return col([
             row([ellipsis(&g.name, 14.0, 600)]),
-            note(format!("{}, đang ngủ", places.join("; "))).pad(0.0, 2.0, 0.0, 0.0),
+            note(tf!("{}, đang ngủ", "{}, asleep", places.join("; "))).pad(0.0, 2.0, 0.0, 0.0),
         ])
         .pad(13.0, 12.0, 13.0, 12.0)
         .bg(TILE)
@@ -348,12 +349,12 @@ fn gpu_box(cx: &Cx, i: usize, g: &Gpu) -> Node<Action> {
             text(g.temp.map(|t| format!("{t}°")).unwrap_or_default(), 13.0, 600).color(MUTED),
         ]),
         note(places.join("; ")).pad(0.0, 2.0, 0.0, 8.0),
-        gauge("Xử lý", f32::from(busy) / 100.0, format!("{busy}%")),
+        gauge(t!("Xử lý", "Compute"), f32::from(busy) / 100.0, format!("{busy}%")),
     ];
     if g.mem_total > 0 {
         let part = |b: u64| decimal(b as f64 / GB);
         kids.push(gauge(
-            "Bộ nhớ",
+            t!("Bộ nhớ", "Memory"),
             g.mem_used as f32 / g.mem_total as f32,
             format!("{} / {} GB", part(g.mem_used), part(g.mem_total)),
         ));
@@ -400,24 +401,24 @@ fn ram(cx: &Cx) -> Node<Action> {
         .radius(6.0)
         .key(Key::of("ram-parts"), Motion::Slide),
         row([
-            legend("Đang dùng", accent, gigabytes(r.used)),
-            legend("Để sẵn", standby, known(r.cached)),
-            legend("Trống", free, format!("{} GB", known(r.free))),
+            legend(t!("Đang dùng", "In use"), accent, gigabytes(r.used)),
+            legend(t!("Để sẵn", "Standby"), standby, known(r.cached)),
+            legend(t!("Trống", "Free"), free, format!("{} GB", known(r.free))),
         ])
         .gap(15.0)
         .pad(0.0, 9.0, 0.0, 0.0),
-        heading("Dùng nhiều nhất"),
+        heading(t!("Dùng nhiều nhất", "Top users")),
         busiest(cx, top, 4),
         row([
             clean_button(cx, true).grow(),
-            row([text("Chọn vùng dọn", 14.0, 600), icon("f-chevron-right", 13.0).color(MUTED)])
+            row([text(t!("Chọn vùng dọn", "Choose areas"), 14.0, 600), icon("f-chevron-right", 13.0).color(MUTED)])
                 .h(Len::Px(36.0))
                 .gap(6.0)
                 .center()
                 .bg(WHITE.alpha(0.12))
                 .hover(HOVER)
                 .radius(12.0)
-                .button("Chọn vùng dọn", Action::Open(Place::Card(Card::Machine(Tab::Clean))))
+                .button(t!("Chọn vùng dọn", "Choose areas"), Action::Open(Place::Card(Card::Machine(Tab::Clean))))
                 .grow(),
         ])
         .gap(8.0)
@@ -430,10 +431,10 @@ fn ram(cx: &Cx) -> Node<Action> {
 fn clean_button(cx: &Cx, short: bool) -> Node<Action> {
     let nothing = cx.app.config.don_ram.zones().is_empty();
     let label = match cx.app.cleaning {
-        CleanState::Running => "Đang dọn",
-        CleanState::JustDone => "Đã dọn xong",
-        CleanState::Idle if short => "Dọn RAM",
-        CleanState::Idle => "Dọn ngay",
+        CleanState::Running => t!("Đang dọn", "Cleaning"),
+        CleanState::JustDone => t!("Đã dọn xong", "Cleanup complete"),
+        CleanState::Idle if short => t!("Dọn RAM", "Free up RAM"),
+        CleanState::Idle => t!("Dọn ngay", "Clean now"),
     };
     let mut kids = vec![text(label, 14.0, 600)];
     if short {
@@ -456,20 +457,20 @@ fn clean_button(cx: &Cx, short: bool) -> Node<Action> {
 
 fn last_clean(cx: &Cx) -> String {
     let Some(Cleaned { at, freed, freed_after }) = cx.app.saved.cleaned else {
-        return "Chưa dọn lần nào".into();
+        return t!("Chưa dọn lần nào", "No cleanups yet").into();
     };
     let when = fmt::reset(&cx.app.clock, at);
     let Ok(freed @ 1..) = u64::try_from(freed) else {
-        return format!("Lần dọn lúc {when} không lấy lại được gì");
+        return tf!("Lần dọn lúc {when} không lấy lại được gì", "No memory freed at {when}");
     };
     // Hai số để so với nhau thì cùng đơn vị.
     let size = |b: u64| if freed as f64 >= GB { format!("{} GB", gigabytes(b)) } else { fmt::bytes(b) };
     let freed = size(freed);
     match freed_after {
-        None => format!("Lần dọn lúc {when} lấy lại {freed}"),
+        None => tf!("Lần dọn lúc {when} lấy lại {freed}", "Freed {freed} at {when}"),
         Some(left) => {
             let left = size(u64::try_from(left).unwrap_or(0));
-            format!("Lần dọn lúc {when} lấy lại {freed}, sau 60 giây còn {left}")
+            tf!("Lần dọn lúc {when} lấy lại {freed}, sau 60 giây còn {left}", "Freed {freed} at {when}, {left} after 60 s")
         }
     }
 }
@@ -477,16 +478,18 @@ fn last_clean(cx: &Cx) -> String {
 // ---- Chọn vùng dọn ----
 
 /// Hai vùng có thể làm máy khựng nằm cuối danh sách.
-pub(super) const ZONES: [(Zone, &str, &str); 8] = [
-    (Zone::AppMemory, "Bộ nhớ của app chạy nền", "Đẩy phần ít dùng ra ngoài"),
-    (Zone::FileCache, "Bộ đệm file của Windows", "Nạp lại khi cần"),
-    (Zone::PendingWrites, "File đang chờ ghi", "Ghi xuống ổ đĩa ngay"),
-    (Zone::LowStandby, "Danh sách chờ, phần ít dùng", "Windows cũng sẽ tự bỏ"),
-    (Zone::Registry, "Bộ đệm registry", ""),
-    (Zone::Combine, "Gộp các trang trùng nhau", ""),
-    (Zone::Standby, "Toàn bộ danh sách chờ", "Có thể khựng khi mở lại app"),
-    (Zone::Modified, "Danh sách đã sửa", "Có thể khựng vì phải ghi đĩa"),
-];
+pub(super) fn zones() -> [(Zone, &'static str, &'static str); 8] {
+    [
+        (Zone::AppMemory, t!("Bộ nhớ của app chạy nền", "Background app memory"), t!("Đẩy phần ít dùng ra ngoài", "Trim unused pages")),
+        (Zone::FileCache, t!("Bộ đệm file của Windows", "Windows file cache"), t!("Nạp lại khi cần", "Reload as needed")),
+        (Zone::PendingWrites, t!("File đang chờ ghi", "Pending writes"), t!("Ghi xuống ổ đĩa ngay", "Write to disk now")),
+        (Zone::LowStandby, t!("Danh sách chờ, phần ít dùng", "Low-priority standby list"), t!("Windows cũng sẽ tự bỏ", "Windows also clears this")),
+        (Zone::Registry, t!("Bộ đệm registry", "Registry cache"), ""),
+        (Zone::Combine, t!("Gộp các trang trùng nhau", "Combine duplicate pages"), ""),
+        (Zone::Standby, t!("Toàn bộ danh sách chờ", "Entire standby list"), t!("Có thể khựng khi mở lại app", "Apps may lag when reopened")),
+        (Zone::Modified, t!("Danh sách đã sửa", "Modified list"), t!("Có thể khựng vì phải ghi đĩa", "Disk writes may cause lag")),
+    ]
+}
 
 fn clean(cx: &Cx) -> Node<Action> {
     let accent = cx.theme().accent;
@@ -503,13 +506,13 @@ fn clean(cx: &Cx) -> Node<Action> {
                 .bg(WHITE.alpha(0.12))
                 .hover(HOVER)
                 .radius(14.0)
-                .button("Quay lại", Action::Back),
-            text("Dọn RAM", 16.0, 600),
+                .button(t!("Quay lại", "Back"), Action::Back),
+            text(t!("Dọn RAM", "Free up RAM"), 16.0, 600),
         ])
         .gap(10.0)
         .pad(2.0, 2.0, 2.0, 12.0),
     ];
-    kids.extend(ZONES.map(|(zone, name, about)| {
+    kids.extend(zones().map(|(zone, name, about)| {
         let picked = on.contains(&zone);
         let mut check = row([]).size(22.0, 22.0).center().radius(7.0);
         check = if picked {
@@ -539,8 +542,8 @@ fn clean(cx: &Cx) -> Node<Action> {
         row([
             row([
                 col([
-                    text("Tự dọn khi RAM vượt 90%", 14.0, 600),
-                    text("Bỏ qua hai vùng có thể khựng", 12.0, 500).color(MUTED),
+                    text(t!("Tự dọn khi RAM vượt 90%", "Auto-clean above 90% RAM"), 14.0, 600),
+                    text(t!("Bỏ qua hai vùng có thể khựng", "Skip both areas that may cause lag"), 12.0, 500).color(MUTED),
                 ])
                 .grow(),
                 switch(cx, "auto-clean", auto),
@@ -551,12 +554,12 @@ fn clean(cx: &Cx) -> Node<Action> {
             .bg(TILE)
             .hover(HOVER)
             .radius(15.0)
-            .button("Tự dọn khi RAM vượt 90%", Action::AutoClean(!auto)),
+            .button(t!("Tự dọn khi RAM vượt 90%", "Auto-clean above 90% RAM"), Action::AutoClean(!auto)),
         ])
         .pad(0.0, 10.0, 0.0, 14.0),
     );
     kids.push(clean_button(cx, false));
-    kids.push(note("Trừ vùng đầu tiên, các vùng khác cần quyền quản trị").pad(0.0, 13.0, 0.0, 0.0));
+    kids.push(note(t!("Trừ vùng đầu tiên, các vùng khác cần quyền quản trị", "All but the first area need administrator rights")).pad(0.0, 13.0, 0.0, 0.0));
     let page = col(kids).key(Key::at("pc", Tab::Clean as u8), page_motion(cx));
     sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], vec![page])
 }
@@ -579,7 +582,7 @@ pub(crate) fn tool_name(t: Tool) -> &'static str {
         Tool::Codex => "Codex",
         Tool::Antigravity => "Antigravity",
         Tool::OpenCode => "OpenCode",
-        Tool::Other => "Công cụ khác",
+        Tool::Other => t!("Công cụ khác", "Other tools"),
     }
 }
 
@@ -597,7 +600,7 @@ pub(crate) fn part_name(part: Part) -> &'static str {
 pub fn quotas(cx: &Cx) -> Vec<Node<Action>> {
     let list = &cx.app.quotas;
     if list.is_empty() {
-        let mut out = vec![note("Chưa thấy công cụ AI nào trên máy")];
+        let mut out = vec![note(t!("Chưa thấy công cụ AI nào trên máy", "No AI tools found"))];
         if let Some(tokens) = cx.app.coding.tokens {
             out.extend(token_block(cx, tokens));
         }
@@ -633,35 +636,35 @@ fn token_block(cx: &Cx, t: Tokens) -> [Node<Action>; 3] {
     };
     [
         heading(token_heading(&cx.app.clock, t.from)),
-        kv("Đã dùng", token_count(t.used)),
-        kv("Đọc từ bộ đệm", token_count(t.cached)),
+        kv(t!("Đã dùng", "Used"), token_count(t.used)),
+        kv(t!("Đọc từ bộ đệm", "Cached"), token_count(t.cached)),
     ]
 }
 
 fn token_heading(c: &Clock, from: Unix) -> String {
     if from <= 0 || c.year == 0 {
-        return "Token Claude hôm nay".into();
+        return t!("Token Claude hôm nay", "Claude tokens today").into();
     }
     let now_sec = i64::from(c.hour) * 3_600 + i64::from(c.minute) * 60 + c.unix.rem_euclid(60);
     let midnight = c.unix.saturating_sub(now_sec);
     let sec = from.saturating_sub(midnight).rem_euclid(86_400);
     let (hh, mm) = (sec / 3_600, (sec % 3_600) / 60);
     if hh == 0 && mm == 0 {
-        "Token Claude hôm nay".into()
+        t!("Token Claude hôm nay", "Claude tokens today").into()
     } else {
-        format!("Token Claude từ {hh}:{mm:02}")
+        tf!("Token Claude từ {hh}:{mm:02}", "Claude tokens since {hh}:{mm:02}")
     }
 }
 
 fn token_count(n: u64) -> String {
     if n >= 999_950_000 {
-        format!("{} tỉ", decimal(n as f64 / 1e9))
+        tf!("{} tỉ", "{}B", decimal(n as f64 / 1e9))
     } else if n >= 999_500 {
-        format!("{} triệu", decimal(n as f64 / 1e6))
+        tf!("{} triệu", "{}M", decimal(n as f64 / 1e6))
     } else if n >= 10_000 {
-        format!("{} nghìn", (n + 500) / 1_000)
+        tf!("{} nghìn", "{}K", (n + 500) / 1_000)
     } else if n >= 1_000 {
-        format!("{} nghìn", decimal(n as f64 / 1e3))
+        tf!("{} nghìn", "{}K", decimal(n as f64 / 1e3))
     } else {
         n.to_string()
     }
@@ -670,11 +673,11 @@ fn token_count(n: u64) -> String {
 fn quota_source(cx: &Cx) -> String {
     let fresh = || cx.app.quotas.iter().filter(|q| q.state == QuotaState::Ok);
     let Some(last) = fresh().map(|q| q.read_at).max() else {
-        return "Chưa hỏi được công cụ nào".into();
+        return t!("Chưa hỏi được công cụ nào", "No tools responding").into();
     };
     let at = fmt::reset(&cx.app.clock, last);
     if fresh().any(|q| fmt::reset(&cx.app.clock, q.read_at) != at) {
-        return format!("Số mới nhất lúc {at}");
+        return tf!("Số mới nhất lúc {at}", "Last update at {at}");
     }
     let mut names: Vec<&str> = Vec::new();
     for q in fresh() {
@@ -688,8 +691,8 @@ fn quota_source(cx: &Cx) -> String {
         }
     }
     let last = names.pop().unwrap_or_default();
-    let who = if names.is_empty() { last.to_string() } else { format!("{} và {last}", names.join(", ")) };
-    format!("{who} báo lúc {at}")
+    let who = if names.is_empty() { last.to_string() } else { tf!("{} và {last}", "{} and {last}", names.join(", ")) };
+    tf!("{who} báo lúc {at}", "{who} reported at {at}")
 }
 
 fn window(q: &Quota, five: bool) -> Option<&QuotaWindow> {
@@ -705,7 +708,7 @@ fn claude_gpt(q: &Quota) -> Option<Node<Action>> {
     let used = two_windows(of_kind(q, QuotaKind::ClaudeGptFiveHours), of_kind(q, QuotaKind::ClaudeGptWeek));
     (!used.is_empty()).then(|| {
         row([
-            text("Claude và GPT", 13.0, 500).color(MUTED).grow(),
+            text(t!("Claude và GPT", "Claude and GPT"), 13.0, 500).color(MUTED).grow(),
             text(used, 13.0, 500).color(MUTED),
         ])
         .h(Len::Px(20.0))
@@ -715,13 +718,13 @@ fn claude_gpt(q: &Quota) -> Option<Node<Action>> {
 
 /// Vì sao số này không phải số mới, hoặc không có số.
 fn trouble(cx: &Cx, q: &Quota) -> Option<String> {
-    let old = || format!("số lúc {}", fmt::reset(&cx.app.clock, q.read_at));
+    let old = || tf!("số lúc {}", "as of {}", fmt::reset(&cx.app.clock, q.read_at));
     match (q.state, q.windows.is_empty()) {
-        (QuotaState::NotSignedIn, _) => Some("chưa đăng nhập".into()),
-        (QuotaState::Unreadable, true) => Some("không đọc được".into()),
-        (QuotaState::Unreadable, false) => Some(format!("không đọc được, {}", old())),
+        (QuotaState::NotSignedIn, _) => Some(t!("chưa đăng nhập", "signed out").into()),
+        (QuotaState::Unreadable, true) => Some(t!("không đọc được", "unavailable").into()),
+        (QuotaState::Unreadable, false) => Some(tf!("không đọc được, {}", "unavailable, {}", old())),
         (QuotaState::Stale, false) => Some(old()),
-        (_, true) => Some("chưa có số".into()),
+        (_, true) => Some(t!("chưa có số", "no data").into()),
         (QuotaState::Ok, false) => None,
     }
 }
@@ -787,7 +790,7 @@ fn single(cx: &Cx, q: &Quota) -> Node<Action> {
         ring(22.8, used5, theme.accent_light, "ai-five"),
         col([
             text(left.to_string(), 16.0, 700),
-            text("còn", 10.0, 600).color(WHITE.alpha(0.62)),
+            text(t!("còn", "left"), 10.0, 600).color(WHITE.alpha(0.62)),
         ])
         .align(Align::Center)
         .pad(0.0, 21.0, 0.0, 0.0)
@@ -805,9 +808,9 @@ fn single(cx: &Cx, q: &Quota) -> Node<Action> {
         .gap(8.0)
     };
     let lines = col([
-        line(theme.accent, format!("Tuần {used}%"), (week_reset(cx, week), false), WHITE),
-        line(theme.accent_light, format!("5 giờ {used5}%"), five_hours(now, five), WHITE),
-        line(WHITE.alpha(0.22), format!("Còn {left}%"), week_pace(cx, week), MUTED),
+        line(theme.accent, tf!("Tuần {used}%", "Week {used}%"), (week_reset(cx, week), false), WHITE),
+        line(theme.accent_light, tf!("5 giờ {used5}%", "5h {used5}%"), five_hours(now, five), WHITE),
+        line(WHITE.alpha(0.22), tf!("Còn {left}%", "{left}% left"), week_pace(cx, week), MUTED),
     ])
     .gap(7.0)
     .grow();
@@ -828,7 +831,7 @@ fn single(cx: &Cx, q: &Quota) -> Node<Action> {
 }
 
 fn week_reset(cx: &Cx, w: &QuotaWindow) -> String {
-    w.resets_at.map_or_else(String::new, |at| format!("làm mới {}", fmt::reset(&cx.app.clock, at)))
+    w.resets_at.map_or_else(String::new, |at| tf!("làm mới {}", "resets {}", fmt::reset(&cx.app.clock, at)))
 }
 
 /// Mức dùng khi hết khoảng, nếu giữ nguyên tốc độ từ đầu khoảng tới giờ. `None` khi khoảng vừa bắt đầu.
@@ -839,19 +842,19 @@ fn projected(now: Unix, w: &QuotaWindow, length: Unix) -> Option<f64> {
 
 fn five_hours(now: Unix, w: &QuotaWindow) -> (String, bool) {
     let Some(at) = w.resets_at else {
-        return ("chưa dùng".into(), false);
+        return (t!("chưa dùng", "unused").into(), false);
     };
     let reset = fmt::until(now, at);
     if w.used >= 100 {
-        return (format!("đã hết, làm mới sau {reset}"), true);
+        return (tf!("đã hết, làm mới sau {reset}", "limit reached, resets in {reset}"), true);
     }
     match projected(now, w, FIVE_HOURS) {
         Some(p) if p > 100.0 => {
             let passed = FIVE_HOURS - (at - now).clamp(0, FIVE_HOURS);
             let left = passed * i64::from(100 - w.used) / i64::from(w.used.max(1));
-            (format!("hết sau {}", fmt::until(0, left)), true)
+            (tf!("hết sau {}", "runs out in {}", fmt::until(0, left)), true)
         }
-        _ => (format!("làm mới sau {reset}"), false),
+        _ => (tf!("làm mới sau {reset}", "resets in {reset}"), false),
     }
 }
 
@@ -861,20 +864,20 @@ fn week_pace(cx: &Cx, w: &QuotaWindow) -> (String, bool) {
     };
     let reset = fmt::reset(&cx.app.clock, at);
     // Chỉ cần thứ: giờ làm mới đã ghi ở dòng đầu.
-    let day = reset.split_once(' ').map_or("hôm nay", |(_, day)| day);
+    let day = reset.split_once(' ').map_or(t!("hôm nay", "today"), |(_, day)| day);
     if w.used >= 100 {
-        (format!("hết tới {day}"), true)
+        (tf!("hết tới {day}", "out until {day}"), true)
     } else if projected(cx.app.unix(), w, WEEK).is_some_and(|p| p > 100.0) {
-        (format!("có thể hết trước {day}"), true)
+        (tf!("có thể hết trước {day}", "may run out before {day}"), true)
     } else {
-        (format!("đủ dùng tới {day}"), false)
+        (tf!("đủ dùng tới {day}", "enough until {day}"), false)
     }
 }
 
 /// Khoảng thời gian còn lại tới lúc hết hạn mức tuần, có cả ngày và giờ (ví dụ `"1 ngày 4 giờ"`).
 fn fmt_pace_left(secs: i64) -> String {
     if secs <= 0 {
-        return "0 phút".into();
+        return t!("0 phút", "0 min").into();
     }
     const DAY: i64 = 86_400;
     const HOUR: i64 = 3_600;
@@ -883,9 +886,9 @@ fn fmt_pace_left(secs: i64) -> String {
         let days = total_hours / 24;
         let hours = total_hours % 24;
         if hours == 0 {
-            format!("{days} ngày")
+            tf!("{days} ngày", "{days}d")
         } else {
-            format!("{days} ngày {hours} giờ")
+            tf!("{days} ngày {hours} giờ", "{days}d {hours}h")
         }
     } else {
         fmt::until(0, secs)
@@ -902,12 +905,12 @@ fn week_rhythm(now: Unix, w: &QuotaWindow) -> Option<(String, bool)> {
     if projected(now, w, WEEK).is_some_and(|p| p > 100.0) {
         let passed = WEEK - remaining.clamp(0, WEEK);
         let left_secs = passed * i64::from(100 - w.used) / i64::from(w.used.max(1));
-        return Some((format!("hết sau {} nếu giữ nhịp này", fmt_pace_left(left_secs)), true));
+        return Some((tf!("hết sau {} nếu giữ nhịp này", "runs out in {} at this rate", fmt_pace_left(left_secs)), true));
     }
     let left = 100 - w.used.min(100);
     let days = (remaining as f64 / 86_400.0).max(1.0);
     let per_day = (f64::from(left) / days).round() as u32;
-    Some((format!("còn khoảng {per_day}% mỗi ngày tới lúc đó"), false))
+    Some((tf!("còn khoảng {per_day}% mỗi ngày tới lúc đó", "about {per_day}% a day until then"), false))
 }
 
 /// Các khoảng của một tài khoản trên một dòng, ví dụ "5 giờ 82%, tuần 50%".
@@ -924,9 +927,9 @@ fn brief(q: &Quota) -> String {
 
 fn two_windows(five: Option<&QuotaWindow>, week: Option<&QuotaWindow>) -> String {
     match (five, week) {
-        (Some(five), Some(week)) => format!("5 giờ {}%, tuần {}%", five.used, week.used),
-        (Some(five), None) => format!("5 giờ {}%", five.used),
-        (None, Some(week)) => format!("Tuần {}%", week.used),
+        (Some(five), Some(week)) => tf!("5 giờ {}%, tuần {}%", "5h {}%, week {}%", five.used, week.used),
+        (Some(five), None) => tf!("5 giờ {}%", "5h {}%", five.used),
+        (None, Some(week)) => tf!("Tuần {}%", "Week {}%", week.used),
         (None, None) => String::new(),
     }
 }
@@ -934,9 +937,9 @@ fn two_windows(five: Option<&QuotaWindow>, week: Option<&QuotaWindow>) -> String
 /// Một công cụ có nhiều tài khoản: mỗi tài khoản một dòng.
 fn several(cx: &Cx, tool: Tool, accounts: &[&Quota]) -> Node<Action> {
     let theme = cx.theme();
-    let mut kids = vec![who(tool, None, Some(format!("{} tài khoản", accounts.len()))).pad(0.0, 0.0, 0.0, 6.0)];
+    let mut kids = vec![who(tool, None, Some(tf!("{} tài khoản", "{} accounts", accounts.len()))).pad(0.0, 0.0, 0.0, 6.0)];
     for (i, q) in accounts.iter().enumerate() {
-        let name = if q.account.is_empty() { format!("Tài khoản {}", i + 1) } else { q.account.clone() };
+        let name = if q.account.is_empty() { tf!("Tài khoản {}", "Account {}", i + 1) } else { q.account.clone() };
         let ring = |radius, width, w: Option<&QuotaWindow>, color, name: &str| {
             shape(
                 Shape::Ring {
@@ -983,8 +986,8 @@ fn tray(cx: &Cx) -> Node<Action> {
             236.0,
             [12.0, 24.0, 12.0, 24.0],
             vec![
-                row([note("Không có biểu tượng ẩn")]).center(),
-                row([text("Kéo biểu tượng vào đây để ẩn", 12.0, 500).color(MUTED)]).center().pad(0.0, 5.0, 0.0, 0.0),
+                row([note(t!("Không có biểu tượng ẩn", "No hidden icons"))]).center(),
+                row([text(t!("Kéo biểu tượng vào đây để ẩn", "Drag icons here to hide"), 12.0, 500).color(MUTED)]).center().pad(0.0, 5.0, 0.0, 0.0),
             ],
         )
         .on_nav(|k| Some(Action::TrayNav(k)))
@@ -1009,7 +1012,7 @@ fn tray(cx: &Cx) -> Node<Action> {
     // Luôn chừa đủ hai dòng, để thẻ không đổi chiều cao khi chuột lướt qua các icon.
     let (words, color) = match about.map(|t| if t.tip.trim().is_empty() { t.app.trim() } else { t.tip.trim() }) {
         Some(tip) if !tip.is_empty() => (tip, WHITE),
-        _ => ("Kéo lên thanh để luôn hiện", MUTED),
+        _ => (t!("Kéo lên thanh để luôn hiện", "Drag to the bar to keep visible"), MUTED),
     };
     let style = TextStyle { lines: 2, line: 1.3, ..TextStyle::new(12.0, 500) };
     let footer = Node::new(Kind::Text(words.replace('\r', ""), style)).color(color).max_w(212.0).center();
@@ -1060,10 +1063,10 @@ fn windows(cx: &Cx, id: &str) -> Node<Action> {
                 BarItem::Group { index, name, apps } => more_group(index, name, &apps),
             })
             .collect();
-        return list_card(cx, "Ứng dụng khác", rows);
+        return list_card(cx, t!("Ứng dụng khác", "More apps"), rows);
     }
     let Some(app) = cx.app.apps.iter().find(|a| a.id == id) else {
-        return list_card(cx, "Đã đóng hết cửa sổ", vec![]);
+        return list_card(cx, t!("Đã đóng hết cửa sổ", "All windows closed"), vec![]);
     };
     // Đủ chỗ thì cho xem hình từng cửa sổ, nhiều quá thì chỉ còn danh sách tên, như taskbar của Windows.
     let screen = cx.app.monitors.get(cx.monitor).map_or(1920.0, |m| m.rect.w as f32 / m.scale);
@@ -1085,7 +1088,7 @@ fn window_rows(app: &AppEntry) -> Vec<Node<Action>> {
                     .center()
                     .radius(9.0)
                     .hover(WHITE.alpha(0.14))
-                    .button(format!("Đóng {name}"), Action::WindowClose(w.id)),
+                    .button(tf!("Đóng {name}", "Close {name}"), Action::WindowClose(w.id)),
             ])
             .h(Len::Px(40.0))
             .gap(10.0)
@@ -1127,7 +1130,7 @@ fn preview_cells(cx: &Cx, app: &AppEntry) -> Vec<Node<Action>> {
                     .center()
                     .radius(9.0)
                     .hover(WHITE.alpha(0.14))
-                    .button(format!("Đóng {name}"), Action::WindowClose(w.id)),
+                    .button(tf!("Đóng {name}", "Close {name}"), Action::WindowClose(w.id)),
             ])
             .h(Len::Px(28.0))
             .gap(8.0)
@@ -1155,9 +1158,9 @@ fn preview_body(cx: &Cx, app: &AppEntry) -> Node<Action> {
                 .button(label, Action::AppMedia(app.id.clone(), key))
         };
         children.push(row([
-            control("f-rewind", "Bài trước", MediaKey::Prev),
-            control(if playing { "f-pause" } else { "f-play" }, if playing { "Tạm dừng" } else { "Phát" }, MediaKey::Toggle),
-            control("f-fast-forward", "Bài sau", MediaKey::Next),
+            control("f-rewind", t!("Bài trước", "Previous"), MediaKey::Prev),
+            control(if playing { "f-pause" } else { "f-play" }, if playing { t!("Tạm dừng", "Pause") } else { t!("Phát", "Play") }, MediaKey::Toggle),
+            control("f-fast-forward", t!("Bài sau", "Next"), MediaKey::Next),
         ]).gap(7.).center().h(Len::Px(32.)));
     }
     col(children)
@@ -1174,7 +1177,7 @@ fn previews(cx: &Cx, app: &AppEntry) -> Node<Action> {
 fn group_card(cx: &Cx, idx: usize) -> Node<Action> {
     let apps = cx.app.group_apps(idx);
     if apps.is_empty() {
-        return list_card(cx, "Nhóm trống", vec![]);
+        return list_card(cx, t!("Nhóm trống", "Empty group"), vec![]);
     }
     let name = cx.app.config.ung_dung.nhom.get(idx).map_or("", |g| g.ten.as_str());
     let preview_app = cx
@@ -1275,11 +1278,11 @@ fn group_card(cx: &Cx, idx: usize) -> Node<Action> {
 }
 
 fn more_group(index: usize, name: &str, apps: &[&AppEntry]) -> Node<Action> {
-    let label = if !name.is_empty() { name.to_string() } else { format!("Nhóm {}", index + 1) };
+    let label = if !name.is_empty() { name.to_string() } else { tf!("Nhóm {}", "Group {}", index + 1) };
     row([
         super::bar::group_icon(apps, 20.0),
         ellipsis(&label, 14.0, 600).grow(),
-        note(format!("{} app", apps.len())),
+        note(tf!("{} app", "{} apps", apps.len())),
     ])
     .h(Len::Px(40.0))
     .gap(10.0)
@@ -1298,7 +1301,7 @@ fn more_app(app: &AppEntry) -> Node<Action> {
     };
     let mut kids = vec![image, ellipsis(&app.name, 14.0, 600).grow()];
     if app.windows.len() > 1 {
-        kids.push(note(format!("{} cửa sổ", app.windows.len())));
+        kids.push(note(tf!("{} cửa sổ", "{} windows", app.windows.len())));
     }
     row(kids)
         .h(Len::Px(40.0))
@@ -1375,7 +1378,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                             icon("f-warning", 15.0).color(WARN),
                             col([
                                 ellipsis(title, 13.5, 500),
-                                text("Không trả lời", 11.5, 600).color(WARN),
+                                text(t!("Không trả lời", "Not responding"), 11.5, 600).color(WARN),
                             ])
                             .gap(1.0)
                             .grow(),
@@ -1400,25 +1403,25 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 }
                 kids.push(rule());
             }
-            let open = if windows == 0 { "Mở" } else { "Cửa sổ mới" };
+            let open = if windows == 0 { t!("Mở", "Open") } else { t!("Cửa sổ mới", "New window") };
             kids.push(item(open, Some("f-add"), Action::AppNew(id.clone())));
             kids.push(if pinned {
-                item("Bỏ ghim khỏi thanh", Some("f-pin-off"), Action::AppPin(id.clone(), false))
+                item(t!("Bỏ ghim khỏi thanh", "Unpin from bar"), Some("f-pin-off"), Action::AppPin(id.clone(), false))
             } else {
-                item("Ghim vào thanh", Some("f-pin"), Action::AppPin(id.clone(), true))
+                item(t!("Ghim vào thanh", "Pin to bar"), Some("f-pin"), Action::AppPin(id.clone(), true))
             });
-            kids.push(item("Ẩn khỏi thanh", Some("f-eye"), Action::AppHide(id.clone(), true)));
-            kids.push(item("Đổi icon", Some("f-image"), Action::AppPickIcon(id.clone())));
+            kids.push(item(t!("Ẩn khỏi thanh", "Hide from bar"), Some("f-eye"), Action::AppHide(id.clone(), true)));
+            kids.push(item(t!("Đổi icon", "Change icon"), Some("f-image"), Action::AppPickIcon(id.clone())));
             if has_custom {
-                kids.push(item("Về icon gốc", Some("f-arrow-clockwise"), Action::AppResetIcon(id.clone())));
+                kids.push(item(t!("Về icon gốc", "Reset icon"), Some("f-arrow-clockwise"), Action::AppResetIcon(id.clone())));
             }
             if windows > 0 {
-                let close = if windows == 1 { "Đóng cửa sổ" } else { "Đóng tất cả cửa sổ" };
+                let close = if windows == 1 { t!("Đóng cửa sổ", "Close window") } else { t!("Đóng tất cả cửa sổ", "Close all windows") };
                 kids.push(rule());
                 kids.push(item(close, Some("f-dismiss"), Action::AppClose(id.clone())));
                 if !cx.app.menu_no_kill && !pilune_core::app::is_protected_app_id(id) {
                     let confirming = cx.app.app_kill_confirm.as_deref() == Some(id.as_str());
-                    let label = if confirming { "Bấm lần nữa để tắt" } else { "Buộc tắt" };
+                    let label = if confirming { t!("Bấm lần nữa để tắt", "Press again to quit") } else { t!("Buộc tắt", "Force quit") };
                     let mut kill = row([icon("f-error-circle", 16.0).color(BAD), text(label, 14.0, 600).color(BAD)])
                         .h(Len::Px(34.0))
                         .gap(10.0)
@@ -1439,19 +1442,19 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             let in_start = cx.app.start.pinned.contains(id);
             let on_bar = cx.app.config.ung_dung.ghim.iter().flatten().any(|p| p == id);
             let pin = |on: bool| Some(if on { "f-pin-off" } else { "f-pin" });
-            let start = if in_start { "Bỏ ghim khỏi Start" } else { "Ghim vào Start" };
-            let bar = if on_bar { "Bỏ ghim khỏi thanh" } else { "Ghim vào thanh" };
+            let start = if in_start { t!("Bỏ ghim khỏi Start", "Unpin from Start") } else { t!("Ghim vào Start", "Pin to Start") };
+            let bar = if on_bar { t!("Bỏ ghim khỏi thanh", "Unpin from bar") } else { t!("Ghim vào thanh", "Pin to bar") };
             (
                 vec![
-                    item("Mở", Some("f-open"), Action::AppOpen(id.clone())),
-                    item("Mở bằng quyền quản trị", Some("f-shield-checkmark"), Action::AppVerb(id.clone(), Verb::Admin)),
+                    item(t!("Mở", "Open"), Some("f-open"), Action::AppOpen(id.clone())),
+                    item(t!("Mở bằng quyền quản trị", "Run as administrator"), Some("f-shield-checkmark"), Action::AppVerb(id.clone(), Verb::Admin)),
                     rule(),
                     item(start, pin(in_start), Action::StartPin(id.clone(), !in_start)),
                     item(bar, pin(on_bar), Action::AppPin(id.clone(), !on_bar)),
                     rule(),
-                    item("Mở vị trí file", Some("f-folder-open"), Action::AppVerb(id.clone(), Verb::Location)),
-                    item("Ẩn khỏi Start", Some("f-dismiss"), Action::StartHide(id.clone(), true)),
-                    item("Gỡ cài đặt", Some("f-delete"), Action::AppVerb(id.clone(), Verb::Uninstall)),
+                    item(t!("Mở vị trí file", "Open file location"), Some("f-folder-open"), Action::AppVerb(id.clone(), Verb::Location)),
+                    item(t!("Ẩn khỏi Start", "Hide from Start"), Some("f-dismiss"), Action::StartHide(id.clone(), true)),
+                    item(t!("Gỡ cài đặt", "Uninstall"), Some("f-delete"), Action::AppVerb(id.clone(), Verb::Uninstall)),
                 ],
                 None,
             )
@@ -1461,21 +1464,21 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             (
                 vec![
                     go("Terminal", Some("f-window-console"), Sys::Terminal),
-                    go("Terminal (quyền quản trị)", Some("f-shield-checkmark"), Sys::TerminalAdmin),
+                    go(t!("Terminal (quyền quản trị)", "Terminal (admin)"), Some("f-shield-checkmark"), Sys::TerminalAdmin),
                     rule(),
                     go("File Explorer", Some("f-folder"), Sys::Explorer),
-                    go("Cài đặt", Some("f-settings"), Sys::Settings),
-                    go("Trình quản lý tác vụ", Some("f-pulse"), Sys::TaskManager),
-                    go("Quản lý ổ đĩa", Some("f-hard-drive"), Sys::Disks),
-                    go("Quản lý thiết bị", Some("f-developer-board"), Sys::Devices),
+                    go(t!("Cài đặt", "Settings"), Some("f-settings"), Sys::Settings),
+                    go(t!("Trình quản lý tác vụ", "Task manager"), Some("f-pulse"), Sys::TaskManager),
+                    go(t!("Quản lý ổ đĩa", "Disk management"), Some("f-hard-drive"), Sys::Disks),
+                    go(t!("Quản lý thiết bị", "Device manager"), Some("f-developer-board"), Sys::Devices),
                 ],
                 None,
             )
         }
         Menu::StatusIcon(id) => (
             vec![
-                item("Ẩn khỏi thanh", Some("f-dismiss"), Action::Settings(settings::Do::StatusIcon(id))),
-                item("Cài đặt thanh", Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Look))),
+                item(t!("Ẩn khỏi thanh", "Hide from bar"), Some("f-dismiss"), Action::Settings(settings::Do::StatusIcon(id))),
+                item(t!("Cài đặt thanh", "Bar settings"), Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Look))),
             ],
             None,
         ),
@@ -1484,7 +1487,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             let mut kids = vec![];
             let parts = cx.app.bar_parts(id);
             if !parts.is_empty() {
-                kids.push(row([text("Hiện trên thanh", 12.5, 600).color(MUTED)]).h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0));
+                kids.push(row([text(t!("Hiện trên thanh", "Show on bar"), 12.5, 600).color(MUTED)]).h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0));
                 kids.extend(parts.into_iter().map(|(part, on)| {
                     toggle(part_name(part), on, set(settings::Do::Part(id, part)))
                 }));
@@ -1495,51 +1498,51 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 match cx.app.side_of(id) {
                     Some(side) => {
                         let (name, to) = match side {
-                            Side::Left => ("Chuyển sang bên phải", Side::Right),
-                            Side::Right => ("Chuyển sang bên trái", Side::Left),
+                            Side::Left => (t!("Chuyển sang bên phải", "Move right"), Side::Right),
+                            Side::Right => (t!("Chuyển sang bên trái", "Move left"), Side::Left),
                         };
                         kids.push(item(name, Some("f-arrow-swap"), set(settings::Do::Place(id, Some(to)))));
-                        kids.push(item("Về góc phải", Some("f-arrow-right"), set(settings::Do::Place(id, None))));
+                        kids.push(item(t!("Về góc phải", "Back to right corner"), Some("f-arrow-right"), set(settings::Do::Place(id, None))));
                     }
                     None => {
-                        kids.push(item("Chuyển sang bên trái", Some("f-arrow-swap"), set(settings::Do::Place(id, Some(Side::Left)))));
-                        kids.push(item("Chuyển sang bên phải", Some("f-arrow-swap"), set(settings::Do::Place(id, Some(Side::Right)))));
+                        kids.push(item(t!("Chuyển sang bên trái", "Move left"), Some("f-arrow-swap"), set(settings::Do::Place(id, Some(Side::Left)))));
+                        kids.push(item(t!("Chuyển sang bên phải", "Move right"), Some("f-arrow-swap"), set(settings::Do::Place(id, Some(Side::Right)))));
                     }
                 }
             } else {
                 // Hình nền luôn nằm ở góc trái nên không đổi bên được.
                 if let Some(side) = cx.app.side_of(id).filter(|_| *id != "hinh_nen") {
                     let (name, to) = match side {
-                        Side::Left => ("Chuyển sang bên phải", Side::Right),
-                        Side::Right => ("Chuyển sang bên trái", Side::Left),
+                        Side::Left => (t!("Chuyển sang bên phải", "Move right"), Side::Right),
+                        Side::Right => (t!("Chuyển sang bên trái", "Move left"), Side::Left),
                     };
                     kids.push(item(name, Some("f-arrow-swap"), set(settings::Do::Place(id, Some(to)))));
                 }
-                kids.push(item("Bỏ khỏi thanh", Some("f-dismiss"), set(settings::Do::Place(id, None))));
+                kids.push(item(t!("Bỏ khỏi thanh", "Remove from bar"), Some("f-dismiss"), set(settings::Do::Place(id, None))));
                 if cx.app.spare_tiles().contains(id) {
-                    kids.push(item("Hiện trong pill", Some("f-grid"), set(settings::Do::Tile(id, true))));
+                    kids.push(item(t!("Hiện trong pill", "Show in pill"), Some("f-grid"), set(settings::Do::Tile(id, true))));
                 }
             }
             kids.push(rule());
             if cx.app.widgets.plugins.iter().any(|p| p.id == *id) {
-                kids.push(item("Cài đặt plugin này", Some("f-settings"), set(settings::Do::Plugin(Some(id)))));
+                kids.push(item(t!("Cài đặt plugin này", "Plugin settings"), Some("f-settings"), set(settings::Do::Plugin(Some(id)))));
             }
-            kids.push(item("Thêm tiện ích", Some("f-add"), set(settings::Do::Open(settings::Tab::Bar))));
+            kids.push(item(t!("Thêm tiện ích", "Add widget"), Some("f-add"), set(settings::Do::Open(settings::Tab::Bar))));
             (kids, None)
         }
         Menu::Pill => {
             let auto = cx.app.autostart;
             (
                 vec![
-                    item("Cài đặt Pilune", Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
+                    item(t!("Cài đặt Pilune", "Pilune settings"), Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
                     item(
-                        if cx.app.taskbar_shown { "Ẩn taskbar Windows" } else { "Hiện taskbar Windows" },
+                        if cx.app.taskbar_shown { t!("Ẩn taskbar Windows", "Hide Windows taskbar") } else { t!("Hiện taskbar Windows", "Show Windows taskbar") },
                         Some("f-desktop"),
                         Action::ShowTaskbar,
                     ),
-                    toggle("Chạy cùng Windows", auto, Action::Autostart(!auto)),
+                    toggle(t!("Chạy cùng Windows", "Start with Windows"), auto, Action::Autostart(!auto)),
                     rule(),
-                    item("Thoát Pilune", Some("f-power"), Action::Quit),
+                    item(t!("Thoát Pilune", "Exit Pilune"), Some("f-power"), Action::Quit),
                 ],
                 None,
             )
@@ -1547,7 +1550,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
         Menu::Group(idx) => {
             let apps = cx.app.group_apps(*idx);
             let name = cx.app.config.ung_dung.nhom.get(*idx).map_or("", |g| g.ten.as_str());
-            let title_text = if !name.is_empty() { name.to_string() } else { format!("Nhóm ({} app)", apps.len()) };
+            let title_text = if !name.is_empty() { name.to_string() } else { tf!("Nhóm ({} app)", "Group ({} apps)", apps.len()) };
             let mut kids = vec![
                 row([super::bar::group_icon(&apps, 20.0), ellipsis(&title_text, 14.0, 600).grow()])
                     .h(Len::Px(34.0))
@@ -1559,7 +1562,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 && *i == *idx
             {
                 let field = Node::new(Kind::Input {
-                    hint: "Tên nhóm".into(),
+                    hint: t!("Tên nhóm", "Group name").into(),
                     style: TextStyle::new(13.5, 500),
                     make: |_| Action::GroupRenameSave,
                     live: Some(Live {
@@ -1578,27 +1581,27 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                     .bg(BLACK.alpha(0.35))
                     .radius(9.0)
                     .grow();
-                let save = row([text("Lưu", 13.0, 600).color(BLACK)])
+                let save = row([text(t!("Lưu", "Save"), 13.0, 600).color(BLACK)])
                     .h(Len::Px(32.0))
                     .pad(11.0, 0.0, 11.0, 0.0)
                     .center()
                     .bg(cx.theme().accent)
                     .hover(WHITE.alpha(0.15))
                     .radius(9.0)
-                    .button("Lưu tên nhóm", Action::GroupRenameSave);
+                    .button(t!("Lưu tên nhóm", "Save group name"), Action::GroupRenameSave);
                 kids.push(row([box_field, save]).gap(6.0).pad(6.0, 3.0, 6.0, 3.0));
             } else {
-                kids.push(item("Đổi tên", Some("f-text-t"), Action::GroupRenameStart(*idx)));
+                kids.push(item(t!("Đổi tên", "Rename"), Some("f-text-t"), Action::GroupRenameStart(*idx)));
             }
-            kids.push(item("Mở tất cả", Some("f-open"), Action::GroupOpenAll(*idx)));
+            kids.push(item(t!("Mở tất cả", "Open all"), Some("f-open"), Action::GroupOpenAll(*idx)));
             kids.push(rule());
-            kids.push(item("Tách nhóm", Some("f-apps"), Action::GroupUngroup(*idx)));
+            kids.push(item(t!("Tách nhóm", "Ungroup"), Some("f-apps"), Action::GroupUngroup(*idx)));
             (kids, Some(244.0))
         }
         Menu::Tray(id) => {
             let found = cx.app.tray_pinned.iter().chain(&cx.app.tray_hidden).find(|t| t.id == *id);
             let Some(t) = found else {
-                return col([row([text("Không còn biểu tượng", 13.0, 500).color(MUTED)]).pad(10.0, 6.0, 10.0, 6.0)])
+                return col([row([text(t!("Không còn biểu tượng", "No icons left"), 13.0, 500).color(MUTED)]).pad(10.0, 6.0, 10.0, 6.0)])
                     .pad(6.0, 6.0, 6.0, 6.0)
                     .bg(cx.theme().surface.menu)
                     .radius(16.0);
@@ -1608,7 +1611,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             } else if !t.tip.is_empty() {
                 t.tip.as_str()
             } else {
-                "Ứng dụng"
+                t!("Ứng dụng", "Apps")
             };
             let mut kids = vec![
                 row([ellipsis(name, 13.0, 600).color(MUTED).max_w(220.0)])
@@ -1616,11 +1619,11 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                     .pad(10.0, 0.0, 10.0, 0.0),
             ];
             if !t.key.is_empty() {
-                kids.push(item("Ẩn khỏi khay", Some("f-eye-off"), Action::TrayHide(t.key.clone(), true)));
+                kids.push(item(t!("Ẩn khỏi khay", "Hide from tray"), Some("f-eye-off"), Action::TrayHide(t.key.clone(), true)));
             }
             if t.can_kill {
                 let sure = cx.app.tray_kill_confirm == Some(*id);
-                let label = if sure { "Bấm lần nữa để tắt".to_string() } else { format!("Tắt hẳn {name}") };
+                let label = if sure { t!("Bấm lần nữa để tắt", "Press again to quit").to_string() } else { tf!("Tắt hẳn {name}", "Quit {name}") };
                 let mut btn = row([
                     icon("f-dismiss", 16.0).color(BAD),
                     ellipsis(&label, 14.0, 600).color(BAD).max_w(220.0),

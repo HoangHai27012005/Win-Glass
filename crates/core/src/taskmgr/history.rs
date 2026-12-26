@@ -39,10 +39,10 @@ impl HistoryRange {
 
     pub fn label(self) -> &'static str {
         match self {
-            HistoryRange::Hour1 => "1 giờ",
-            HistoryRange::Hour24 => "24 giờ",
-            HistoryRange::Days7 => "7 ngày",
-            HistoryRange::Days30 => "30 ngày",
+            HistoryRange::Hour1 => crate::t!("1 giờ", "1 hr"),
+            HistoryRange::Hour24 => crate::t!("24 giờ", "24 hr"),
+            HistoryRange::Days7 => crate::t!("7 ngày", "7 days"),
+            HistoryRange::Days30 => crate::t!("30 ngày", "30 days"),
         }
     }
 
@@ -77,7 +77,7 @@ impl HistoryMetric {
         match self {
             HistoryMetric::Cpu => "CPU",
             HistoryMetric::Ram => "RAM",
-            HistoryMetric::Disk => "Ổ đĩa",
+            HistoryMetric::Disk => crate::t!("Ổ đĩa", "Disk"),
             HistoryMetric::Gpu => "GPU",
         }
     }
@@ -203,7 +203,7 @@ fn crc32(data: &[u8]) -> u32 {
 pub fn sanitize_app_name(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"').trim();
     if trimmed.is_empty() {
-        return "Không rõ".into();
+        return crate::t!("Không rõ", "Unknown").into();
     }
     // Nếu chuỗi mang dấu phân cách đường dẫn, chỉ giữ tên file cuối và cắt bỏ tham số dòng lệnh sau đó.
     let base = if trimmed.contains(['\\', '/']) {
@@ -221,7 +221,7 @@ pub fn sanitize_app_name(raw: &str) -> String {
         .take(MAX_NAME_CHARS)
         .collect();
     let clean = clean.trim();
-    if clean.is_empty() { "Không rõ".into() } else { clean.to_string() }
+    if clean.is_empty() { crate::t!("Không rõ", "Unknown").into() } else { clean.to_string() }
 }
 
 struct Reader<'a> {
@@ -551,7 +551,7 @@ impl HistoryStore {
                     let s = old_names
                         .get(usize::from(entry.name_id))
                         .cloned()
-                        .unwrap_or_else(|| "Không rõ".into());
+                        .unwrap_or_else(|| crate::t!("Không rõ", "Unknown").into());
                     let id = next_names.len() as u16;
                     next_names.push(s);
                     id

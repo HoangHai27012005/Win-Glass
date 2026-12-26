@@ -1,5 +1,6 @@
 //! Lấy một địa chỉ web bằng WinHTTP. Dùng cho theo dõi server và tải hình nền.
 
+use pilune_core::t;
 use std::ffi::c_void;
 use std::io;
 use std::time::{Duration, Instant};
@@ -135,7 +136,7 @@ pub fn get_allowed(
     allow: &dyn Fn(&str) -> bool,
 ) -> io::Result<Reply> {
     if !allow(url) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "tên miền không được phép"));
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, t!("tên miền không được phép", "Domain blocked")));
     }
     stream_checked("GET", url, headers, None, limit, timeout, Redirects::SameHost, Some(allow), |_, _| Ok(()))
 }
@@ -153,19 +154,19 @@ fn stream_checked(
     mut receive: impl FnMut(u16, &[u8]) -> io::Result<()>,
 ) -> io::Result<Reply> {
     if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "phương thức HTTP không hợp lệ"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, t!("phương thức HTTP không hợp lệ", "Invalid HTTP method")));
     }
     for (k, v) in headers {
         if k.is_empty()
             || k.bytes().any(|b| b <= 0x20 || b == b':' || b == 0x7f)
             || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
         {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "tiêu đề HTTP không hợp lệ"));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, t!("tiêu đề HTTP không hợp lệ", "Invalid HTTP header")));
         }
     }
     let orig = parse_url(url)?;
     if timeout.is_zero() {
-        return Err(io::Error::new(io::ErrorKind::TimedOut, "hết hạn kết nối"));
+        return Err(io::Error::new(io::ErrorKind::TimedOut, t!("hết hạn kết nối", "Connection timed out")));
     }
     let deadline = Instant::now() + timeout;
 
@@ -235,7 +236,7 @@ fn stream_checked(
 
         let body_slice = cur_body.unwrap_or(&[]);
         let body_len = u32::try_from(body_slice.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nội dung gửi quá lớn"))?;
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, t!("nội dung gửi quá lớn", "Body too large")))?;
         let body_ptr = (!body_slice.is_empty()).then(|| body_slice.as_ptr().cast::<c_void>());
 
         apply_timeouts(req.0, deadline)?;
@@ -266,23 +267,23 @@ fn stream_checked(
 
         if (redirects == Redirects::SameHost || allow_redirect.is_some()) && matches!(status, 301..=303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
-                return Err(io::Error::other("quá nhiều chuyển hướng"));
+                return Err(io::Error::other(t!("quá nhiều chuyển hướng", "Too many redirects")));
             }
             let Some(loc) = query_text(req.0, WINHTTP_QUERY_LOCATION) else {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "chuyển hướng thiếu địa chỉ"));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, t!("chuyển hướng thiếu địa chỉ", "Missing redirect URL")));
             };
             let next = resolve_redirect(&cur, &loc)?;
             if let Some(allow) = allow_redirect {
                 if !allow(&next.to_url()) {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
-                        "chuyển hướng sang tên miền không được phép",
+                        t!("chuyển hướng sang tên miền không được phép", "Redirect to blocked domain"),
                     ));
                 }
             } else if next.secure != orig.secure || next.port != orig.port || !next.host.eq_ignore_ascii_case(&orig.host) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "chuyển hướng sang tên miền khác",
+                    t!("chuyển hướng sang tên miền khác", "Cross-domain redirect"),
                 ));
             }
             if matches!(status, 301..=303) && !matches!(cur_method, "GET" | "HEAD") {
@@ -321,12 +322,12 @@ fn stream_checked(
                 break;
             }
             if resp_body.len().saturating_add(got as usize) > limit {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "nội dung vượt quá giới hạn"));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, t!("nội dung vượt quá giới hạn", "Content too large")));
             }
             receive(status, &buf[..got as usize])?;
             resp_body.extend_from_slice(&buf[..got as usize]);
             if Instant::now() >= deadline {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "hết hạn kết nối"));
+                return Err(io::Error::new(io::ErrorKind::TimedOut, t!("hết hạn kết nối", "Connection timed out")));
             }
         }
         let mcp_session = if headers.iter().any(|(k, v)| *k == "Accept" && v.contains("text/event-stream")) {
@@ -336,7 +337,7 @@ fn stream_checked(
         };
         return Ok(Reply { status, body: resp_body, etag: query_text(req.0, WINHTTP_QUERY_ETAG), mcp_session });
     }
-    Err(io::Error::other("quá nhiều chuyển hướng"))
+    Err(io::Error::other(t!("quá nhiều chuyển hướng", "Too many redirects")))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,7 +365,7 @@ impl ParsedUrl {
 }
 
 pub(crate) fn parse_url(url: &str) -> io::Result<ParsedUrl> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "địa chỉ không hợp lệ");
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, t!("địa chỉ không hợp lệ", "Invalid URL"));
     if url.is_empty() || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err(invalid());
     }
@@ -435,7 +436,7 @@ impl Drop for HInternet {
 
 fn map_win_err(err: windows::core::Error, deadline: Instant) -> io::Error {
     if Instant::now() >= deadline || (err.code().0 as u32 & 0xFFFF) == ERROR_WINHTTP_TIMEOUT {
-        io::Error::new(io::ErrorKind::TimedOut, "hết hạn kết nối")
+        io::Error::new(io::ErrorKind::TimedOut, t!("hết hạn kết nối", "Connection timed out"))
     } else {
         io::Error::other(err.to_string())
     }
@@ -445,7 +446,7 @@ fn remaining_ms(deadline: Instant) -> io::Result<u32> {
     let rem = deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "hết hạn kết nối"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, t!("hết hạn kết nối", "Connection timed out")))?;
     Ok(rem.as_millis().clamp(1, i32::MAX as u128) as u32)
 }
 

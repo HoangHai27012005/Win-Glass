@@ -222,15 +222,15 @@ pub enum Filter {
     Pinned,
 }
 
-pub const FILTERS: [(Filter, &str); 7] = [
-    (Filter::All, "Tất cả"),
-    (Filter::Text, "Chữ"),
-    (Filter::Code, "Mã"),
-    (Filter::Link, "Liên kết"),
-    (Filter::Image, "Ảnh"),
+pub const FILTERS: crate::lang::Table<(Filter, &'static str)> = crate::lang::table!(label, [
+    (Filter::All, label("Tất cả", "All")),
+    (Filter::Text, label("Chữ", "Text")),
+    (Filter::Code, label("Mã", "Code")),
+    (Filter::Link, label("Liên kết", "Links")),
+    (Filter::Image, label("Ảnh", "Images")),
     (Filter::Files, "File"),
-    (Filter::Pinned, "Đã ghim"),
-];
+    (Filter::Pinned, label("Đã ghim", "Pinned")),
+]);
 
 impl Filter {
     pub fn takes(self, c: &Clip) -> bool {

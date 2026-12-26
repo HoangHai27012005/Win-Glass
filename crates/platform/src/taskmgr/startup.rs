@@ -1,6 +1,7 @@
 //! Đọc và bật tắt các mục khởi động cùng Windows đúng chuẩn `StartupApproved`,
 //! kèm giao thức pipe với `pilune-clean` chỉ truyền mã số mục trong danh sách vừa đọc.
 
+use pilune_core::{t, tf};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -315,7 +316,7 @@ fn create_key_write(root: HKEY, subkey: &str, extra_sam: REG_SAM_FLAGS) -> Resul
     if err == ERROR_SUCCESS {
         Ok(RegKey(h))
     } else {
-        Err(format!("Không mở được khoá cài đặt khởi động (mã {})", err.0))
+        Err(tf!("Không mở được khoá cài đặt khởi động (mã {})", "Cannot open startup key (code {})", err.0))
     }
 }
 
@@ -426,7 +427,7 @@ fn write_approved(scope: &RegScope, is_hklm: bool, subkey: &str, value_name: &st
     if err == ERROR_SUCCESS {
         Ok(())
     } else {
-        Err(format!("Không ghi được trạng thái khởi động (mã {})", err.0))
+        Err(tf!("Không ghi được trạng thái khởi động (mã {})", "Cannot save startup state (code {})", err.0))
     }
 }
 
@@ -487,7 +488,7 @@ fn write_dword(key: &RegKey, value_name: &str, value: u32) -> Result<(), String>
     if err == ERROR_SUCCESS {
         Ok(())
     } else {
-        Err(format!("Không ghi được trạng thái ứng dụng Store (mã {})", err.0))
+        Err(tf!("Không ghi được trạng thái ứng dụng Store (mã {})", "Cannot save Store app state (code {})", err.0))
     }
 }
 
@@ -810,7 +811,7 @@ fn toggle_store_app(scope: &RegScope, pfn: &str, task_id: &str, enable: bool) ->
     if let Some(state) = read_dword(&key, "State")
         && matches!(state, 3 | 4)
     {
-        return Err("Mục này bị khoá theo chính sách hệ thống".into());
+        return Err(t!("Mục này bị khoá theo chính sách hệ thống", "Locked by system policy").into());
     }
     write_dword(&key, "State", if enable { 2 } else { 1 })?;
     if enable {
@@ -1111,7 +1112,7 @@ fn apply_admin_target(scope: &RegScope, target: &AdminTarget, enable: bool) -> R
             write_approved(scope, true, APPROVED_FOLDER, &target.key_name, enable)
         }
         AdminTargetKind::ScheduledTask => set_scheduled_task_enabled(&target.key_name, enable)
-            .map_err(|_| "Không bật tắt được tác vụ đã lên lịch".to_string()),
+            .map_err(|_| t!("Không bật tắt được tác vụ đã lên lịch", "Cannot toggle scheduled task").to_string()),
     }
 }
 
@@ -1212,25 +1213,25 @@ fn read_fingerprints_over_pipe(f: &mut File, timeout: Duration) -> Option<Vec<u6
 
 fn client_request_toggle(f: &mut File, want_fp: u64, enable: bool, timeout: Duration) -> Result<(), String> {
     let fps = read_fingerprints_over_pipe(f, timeout)
-        .ok_or_else(|| "Không nhận được danh sách khởi động từ tiến trình quyền quản trị".to_string())?;
+        .ok_or_else(|| t!("Không nhận được danh sách khởi động từ tiến trình quyền quản trị", "No startup list from administrator helper").to_string())?;
     let idx = fps
         .iter()
         .position(|&fp| fp == want_fp)
-        .ok_or_else(|| "Mục khởi động đã thay đổi, hãy làm mới danh sách".to_string())?;
+        .ok_or_else(|| t!("Mục khởi động đã thay đổi, hãy làm mới danh sách", "Startup entry changed. Refresh the list").to_string())?;
     let mut req = [0u8; 5];
     req[0..4].copy_from_slice(&(idx as u32).to_le_bytes());
     req[4] = u8::from(enable);
     f.write_all(&req)
-        .map_err(|_| "Không gửi được mã số mục khởi động".to_string())?;
+        .map_err(|_| t!("Không gửi được mã số mục khởi động", "Cannot send startup ID").to_string())?;
     wait_bytes(f, 1, timeout)
-        .ok_or_else(|| "Quá thời gian chờ tiến trình quyền quản trị".to_string())?;
+        .ok_or_else(|| t!("Quá thời gian chờ tiến trình quyền quản trị", "Administrator helper timed out").to_string())?;
     let mut ok_byte = [0u8; 1];
     f.read_exact(&mut ok_byte)
-        .map_err(|_| "Không đọc được kết quả bật tắt".to_string())?;
+        .map_err(|_| t!("Không đọc được kết quả bật tắt", "Could not read result").to_string())?;
     if ok_byte[0] == 1 {
         Ok(())
     } else {
-        Err("Không bật tắt được mục khởi động này".into())
+        Err(t!("Không bật tắt được mục khởi động này", "Cannot toggle startup entry").into())
     }
 }
 
@@ -1239,15 +1240,15 @@ fn toggle_via_admin_pipe(id: &str, enable: bool) -> Result<(), String> {
     let guid = {
         // SAFETY: Tạo GUID mới cho tên pipe một lần dùng.
         unsafe { windows::Win32::System::Com::CoCreateGuid() }
-            .map_err(|_| "Không tạo được phiên xin quyền".to_string())?
+            .map_err(|_| t!("Không tạo được phiên xin quyền", "Cannot start elevation").to_string())?
     };
     let pipe_id = format!("{:032x}", guid.to_u128());
     let mut f = pipe_server(&pipe_id)
-        .ok_or_else(|| "Không mở được kênh trao đổi với pilune-clean".to_string())?;
+        .ok_or_else(|| t!("Không mở được kênh trao đổi với pilune-clean", "Cannot open pilune-clean channel").to_string())?;
     let helper = crate::clean::helper()
-        .map_err(|_| "Không tìm thấy pilune-clean.exe".to_string())?;
+        .map_err(|_| t!("Không tìm thấy pilune-clean.exe", "pilune-clean.exe missing").to_string())?;
     let process = crate::clean::launch(&helper, &format!("--khoi-dong {pipe_id} {}", std::process::id()))
-        .map_err(|_| "Người dùng đã huỷ hoặc không xin được quyền quản trị".to_string())?;
+        .map_err(|_| t!("Người dùng đã huỷ hoặc không xin được quyền quản trị", "Administrator access cancelled or denied").to_string())?;
     let start = Instant::now();
     // SAFETY: Giữ handle tiến trình đến khi xác minh đúng PID kết nối vào pipe.
     let connected = unsafe {
@@ -1261,7 +1262,7 @@ fn toggle_via_admin_pipe(id: &str, enable: bool) -> Result<(), String> {
         ok
     };
     if !connected {
-        return Err("Không kết nối được với pilune-clean".into());
+        return Err(t!("Không kết nối được với pilune-clean", "Cannot reach pilune-clean").into());
     }
     client_request_toggle(&mut f, want_fp, enable, Duration::from_secs(10))
 }
@@ -1330,7 +1331,7 @@ fn toggle_in_scope(scope: &RegScope, id: &str, enable: bool) -> Result<(), Strin
     if let Some(rest) = id.strip_prefix("store:") {
         let (pfn, task_id) = rest
             .split_once(':')
-            .ok_or_else(|| "Mã ứng dụng Store không hợp lệ".to_string())?;
+            .ok_or_else(|| t!("Mã ứng dụng Store không hợp lệ", "Invalid Store app ID").to_string())?;
         return toggle_store_app(scope, pfn, task_id, enable);
     }
     if let Some(task_path) = id.strip_prefix("task:") {
@@ -1359,7 +1360,7 @@ fn toggle_in_scope(scope: &RegScope, id: &str, enable: bool) -> Result<(), Strin
             .ok_or_else(|| "Không tìm thấy mục trong danh sách test".to_string())?;
         return apply_admin_target(scope, t, enable);
     }
-    Err("Mã mục khởi động không hợp lệ".into())
+    Err(t!("Mã mục khởi động không hợp lệ", "Invalid startup ID").into())
 }
 
 /// Liệt kê toàn bộ mục khởi động trên máy (chỉ đọc).

@@ -1,6 +1,7 @@
 //! `pilune --bar --khong-an-taskbar --check`: tự mở mọi trang và thẻ, đo bộ nhớ, in kết quả rồi thoát.
 //! Không lấy quyền gõ, không bấm gì của Windows.
 
+use pilune_core::{t, tf};
 use pilune_core::app::App;
 use pilune_core::config::OpenBy;
 use pilune_core::data::WallTab;
@@ -107,12 +108,12 @@ fn stops() -> Vec<Stop> {
 /// Tên nơi đang mở để in ra, không kèm mã app vì nó có thể là đường dẫn riêng.
 fn name(place: Option<&Place>) -> String {
     match place {
-        Some(Place::Menu(Menu::App(_))) => "menu của một app".into(),
-        Some(Place::Menu(Menu::Group(_))) => "menu của một nhóm app".into(),
-        Some(Place::Card(Card::Group(_))) => "hàng của một nhóm app".into(),
-        Some(Place::Card(Card::Windows(id))) if !id.is_empty() => "thẻ cửa sổ của một app".into(),
+        Some(Place::Menu(Menu::App(_))) => t!("menu của một app", "app menu").into(),
+        Some(Place::Menu(Menu::Group(_))) => t!("menu của một nhóm app", "app group menu").into(),
+        Some(Place::Card(Card::Group(_))) => t!("hàng của một nhóm app", "app group row").into(),
+        Some(Place::Card(Card::Windows(id))) if !id.is_empty() => t!("thẻ cửa sổ của một app", "app window card").into(),
         Some(place) => format!("{place:?}"),
-        None => "không mở gì".into(),
+        None => t!("không mở gì", "nothing open").into(),
     }
 }
 
@@ -183,7 +184,7 @@ impl Check {
                 // SAFETY: Chỉ hỏi trạng thái cửa sổ của chính mình.
                 let hidden = windows.iter().filter(|w| unsafe { !IsWindowVisible(**w).as_bool() }).count();
                 if hidden > 0 {
-                    self.failed.push(format!("{hidden} cửa sổ không hiện"));
+                    self.failed.push(tf!("{hidden} cửa sổ không hiện", "{hidden} hidden windows"));
                 }
                 Some((Some(places[0].action()), 1_000))
             }
@@ -194,16 +195,16 @@ impl Check {
             s if s == 2 * places.len() + 6 => {
                 let windows: usize = app.apps.iter().map(|a| a.windows.len()).sum();
                 if app.switch.is_some() != (windows > 0) {
-                    self.failed.push(format!("có {windows} cửa sổ nhưng Alt+Tab không mở đúng"));
+                    self.failed.push(tf!("có {windows} cửa sổ nhưng Alt+Tab không mở đúng", "Alt+Tab failed with {windows} windows"));
                 }
                 if in_front() {
-                    self.failed.push("Alt+Tab giành quyền gõ".into());
+                    self.failed.push(t!("Alt+Tab giành quyền gõ", "Alt+Tab took focus").into());
                 }
                 Some((Some(Action::Hot(Hot::Cancel)), STEP_MS))
             }
             s if s == 2 * places.len() + 7 => Some((Some(Action::PillEnter), 100)),
             s if (2 * places.len() + 8..2 * places.len() + 18).contains(&s) => {
-                let message = "trỏ vào pill mà Pilune giành quyền gõ";
+                let message = t!("trỏ vào pill mà Pilune giành quyền gõ", "Hovering over the pill took focus");
                 if in_front() && self.failed.last().is_none_or(|f| f != message) {
                     self.failed.push(message.into());
                 }
@@ -213,13 +214,13 @@ impl Check {
                 let opened = app.open.as_ref().is_some_and(|o| matches!(o.place, Place::Panel(_)) && !o.held);
                 // Pill đang có tin thì cố ý không bung ra.
                 if !opened && app.config.pill.mo_bang == OpenBy::ReChuot && !app.pill.is_news() {
-                    self.failed.push("trỏ vào pill nhưng bảng không mở".into());
+                    self.failed.push(t!("trỏ vào pill nhưng bảng không mở", "Hovering did not open panel").into());
                 }
                 Some((Some(Action::PillLeave), 1_000))
             }
             s if s == 2 * places.len() + 19 => {
                 if app.open.is_some() {
-                    self.failed.push("chuột đã rời pill nhưng bảng không đóng".into());
+                    self.failed.push(t!("chuột đã rời pill nhưng bảng không đóng", "Panel stayed open after leaving pill").into());
                 }
                 self.hovering = false;
                 Some((None, REST_MS))
@@ -236,7 +237,7 @@ impl Check {
                     cpu_ms() - self.cpu,
                 );
                 if ws - ws0 > 5.0 || commit - commit0 > 5.0 {
-                    self.failed.push("bộ nhớ không về mức đầu".into());
+                    self.failed.push(t!("bộ nhớ không về mức đầu", "Memory above baseline").into());
                 }
                 None
             }
@@ -248,23 +249,23 @@ impl Check {
             Stop::Place(p) => p,
             Stop::Settings(tab) => {
                 if app.settings.as_ref().is_none_or(|s| s.tab != *tab) {
-                    self.failed.push(format!("Cài đặt không mở trang {tab:?}"));
+                    self.failed.push(tf!("Cài đặt không mở trang {tab:?}", "Settings did not open {tab:?}"));
                 }
                 return;
             }
             Stop::CloseSettings => {
                 if app.settings.is_some() {
-                    self.failed.push("Cài đặt không đóng".into());
+                    self.failed.push(t!("Cài đặt không đóng", "Settings stayed open").into());
                 }
                 return;
             }
         };
         let open = app.open.as_ref().map(|o| &o.place);
         if open != Some(want) {
-            self.failed.push(format!("mở {} nhưng đang là {}", name(Some(want)), name(open)));
+            self.failed.push(tf!("mở {} nhưng đang là {}", "Opened {}, got {}", name(Some(want)), name(open)));
         }
         if !matches!(want, Place::Panel(_) | Place::Start) && pop_frames != 1 {
-            self.failed.push(format!("{} có {pop_frames} khung", name(Some(want))));
+            self.failed.push(tf!("{} có {pop_frames} khung", "{} has {pop_frames} frames", name(Some(want))));
         }
     }
 

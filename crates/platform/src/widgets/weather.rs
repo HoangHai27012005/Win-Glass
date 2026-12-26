@@ -1,5 +1,6 @@
 //! Nguồn Open-Meteo dùng chung cho thời tiết, không khí và mặt trời.
 
+use pilune_core::{t, tf};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -366,7 +367,7 @@ fn get_ok(url: &str, limit: usize, timeout: Duration) -> Result<Vec<u8>, String>
     if (200..=299).contains(&reply.status) {
         Ok(reply.body)
     } else {
-        Err(format!("mã HTTP {}", reply.status))
+        Err(tf!("mã HTTP {}", "HTTP {}", reply.status))
     }
 }
 
@@ -446,7 +447,7 @@ struct RawDaily {
 }
 
 pub fn parse_forecast(bytes: &[u8]) -> Result<(i32, Forecast), String> {
-    let raw: RawForecast = serde_json::from_slice(bytes).map_err(|_| "dữ liệu thời tiết không hợp lệ".to_string())?;
+    let raw: RawForecast = serde_json::from_slice(bytes).map_err(|_| t!("dữ liệu thời tiết không hợp lệ", "Invalid weather data").to_string())?;
     let cur = &raw.current;
     let start = raw
         .hourly
@@ -554,7 +555,7 @@ struct RawAirHourly {
 }
 
 pub fn parse_air(bytes: &[u8]) -> Result<AirQuality, String> {
-    let raw: RawAir = serde_json::from_slice(bytes).map_err(|_| "dữ liệu không khí không hợp lệ".to_string())?;
+    let raw: RawAir = serde_json::from_slice(bytes).map_err(|_| t!("dữ liệu không khí không hợp lệ", "Invalid air quality data").to_string())?;
     let cur = &raw.current;
     let start = raw
         .hourly
@@ -604,7 +605,7 @@ struct RawGeoHit {
 }
 
 pub fn parse_geocoding(bytes: &[u8]) -> Result<Vec<CityHit>, String> {
-    let raw: RawGeo = serde_json::from_slice(bytes).map_err(|_| "dữ liệu địa điểm không hợp lệ".to_string())?;
+    let raw: RawGeo = serde_json::from_slice(bytes).map_err(|_| t!("dữ liệu địa điểm không hợp lệ", "Invalid location data").to_string())?;
     Ok(raw
         .results
         .into_iter()

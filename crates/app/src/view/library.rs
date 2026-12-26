@@ -1,5 +1,6 @@
 //! Ba thẻ của Đợt 3 và cụm trên thanh của chúng: Git, GitHub, hình nền.
 
+use pilune_core::{t, tf};
 use std::path::Path;
 
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, TILE2, WARN, WHITE};
@@ -23,7 +24,7 @@ const CELL_H: f32 = 132.875;
 
 fn short_ago(from: Unix, now: Unix) -> String {
     let s = fmt::ago(from, now);
-    s.strip_suffix(" trước").unwrap_or(&s).to_string()
+    s.strip_suffix(t!(" trước", " ago")).unwrap_or(&s).to_string()
 }
 
 fn repo_state(r: &Repo) -> String {
@@ -33,13 +34,13 @@ fn repo_state(r: &Repo) -> String {
         parts.push(branch);
     }
     if r.dirty > 0 {
-        parts.push(format!("{} file chưa commit", r.dirty));
+        parts.push(tf!("{} file chưa commit", "{} uncommitted files", r.dirty));
     }
     if r.ahead > 0 {
-        parts.push(format!("{} commit chưa đẩy", r.ahead));
+        parts.push(tf!("{} commit chưa đẩy", "{} unpushed commits", r.ahead));
     }
     if r.dirty == 0 && r.ahead == 0 {
-        parts.push("sạch".into());
+        parts.push(t!("sạch", "clean").into());
     }
     parts.join(", ")
 }
@@ -101,7 +102,7 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
     }
     let mut out = vec![title("Git").pad(0.0, 0.0, 0.0, 12.0)];
     let Some(p) = &cx.app.coding.project else {
-        out.push(note("Chưa thấy dự án Git nào"));
+        out.push(note(t!("Chưa thấy dự án Git nào", "No Git projects found")));
         return out;
     };
 
@@ -115,9 +116,9 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
 
     let tree_link = |r: &Repo| {
         cx.app.trees.counts.get(&r.path).filter(|&&n| n >= 2).map(|n| {
-            row([text(format!("{n} worktree"), 13.0, 600).color(cx.theme().accent)])
+            row([text(tf!("{n} worktree", "{n} worktrees"), 13.0, 600).color(cx.theme().accent)])
                 .h(Len::Px(28.0))
-                .button("Xem worktree", Action::TreePage(Some(r.path.clone())))
+                .button(t!("Xem worktree", "View worktrees"), Action::TreePage(Some(r.path.clone())))
         })
     };
     out.extend(tree_link(&p.repo));
@@ -136,7 +137,7 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
 
     let others: Vec<&Repo> = cx.app.start.repos.iter().filter(|r| r.path != p.repo.path).take(3).collect();
     if !others.is_empty() {
-        out.push(heading("Dự án khác"));
+        out.push(heading(t!("Dự án khác", "Other projects")));
         let now = cx.app.unix();
         for r in others {
             let lines = col([
@@ -157,11 +158,11 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
         }
     }
 
-    let open_label = if cx.app.config.t3code.enabled { "Mở bằng T3 Code" } else { "Mở bằng VS Code" };
+    let open_label = if cx.app.config.t3code.enabled { t!("Mở bằng T3 Code", "Open in T3 Code") } else { t!("Mở bằng VS Code", "Open in VS Code") };
     out.push(
         row([
             action_button(cx, open_label, true, Some(Action::RepoOpen(p.repo.path.clone(), RepoIn::Default))).grow(),
-            action_button(cx, if cx.app.config.pilune_terminal() { "Terminal của Pilune" } else { "Mở Terminal" }, false, Some(Action::RepoOpen(p.repo.path.clone(), RepoIn::Terminal))).grow(),
+            action_button(cx, if cx.app.config.pilune_terminal() { t!("Terminal của Pilune", "Pilune terminal") } else { t!("Mở Terminal", "Open terminal") }, false, Some(Action::RepoOpen(p.repo.path.clone(), RepoIn::Terminal))).grow(),
         ])
         .gap(8.0)
         .pad(0.0, 14.0, 0.0, 0.0),
@@ -176,13 +177,13 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
     let Some(g) = cx.app.coding.github.as_ref().filter(|g| g.state != GitHubState::LoggedOut) else {
         // Chưa đăng nhập thì vẫn có số commit trên máy này.
         let (why, name, action) = match &cx.app.coding.github {
-            Some(_) => ("Đăng nhập để xem PR và CI.", "Đăng nhập GitHub", Action::GitHubLogin),
-            None => ("Cài GitHub CLI rồi đăng nhập để xem PR và CI.", "Tải GitHub CLI", Action::Url("https://cli.github.com".into())),
+            Some(_) => (t!("Đăng nhập để xem PR và CI.", "Sign in to see PRs and CI."), t!("Đăng nhập GitHub", "Sign in to GitHub"), Action::GitHubLogin),
+            None => (t!("Cài GitHub CLI rồi đăng nhập để xem PR và CI.", "Install GitHub CLI and sign in to see PRs and CI."), t!("Tải GitHub CLI", "Get GitHub CLI"), Action::Url("https://cli.github.com".into())),
         };
         let mut out = vec![title("GitHub").pad(0.0, 0.0, 0.0, 12.0)];
         if !days.is_empty() {
             let today = days.last().copied().unwrap_or(0);
-            out.push(text(format!("{today} commit hôm nay trên máy này"), 14.0, 600));
+            out.push(text(tf!("{today} commit hôm nay trên máy này", "{today} local commits today"), 14.0, 600));
             out.push(heat(cx, &days).pad(0.0, 12.0, 0.0, 12.0));
         }
         out.push(note(why));
@@ -193,9 +194,9 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
     let mut out = Vec::new();
     if g.state == GitHubState::Unreadable {
         let msg = if g.read_at > 0 {
-            format!("không đọc được, số lúc {}", fmt::reset(&cx.app.clock, g.read_at))
+            tf!("không đọc được, số lúc {}", "unavailable, as of {}", fmt::reset(&cx.app.clock, g.read_at))
         } else {
-            "không đọc được".into()
+            t!("không đọc được", "unavailable").into()
         };
         out.push(
             row([title("GitHub"), space(), ellipsis(msg, 13.0, 500).color(MUTED)])
@@ -220,33 +221,33 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
     };
     out.push(
         row([
-            stat(g.reviews.len(), "chờ xem"),
-            stat(g.mine.len(), "PR mở"),
-            stat(today as usize, "hôm nay"),
+            stat(g.reviews.len(), t!("chờ xem", "to review")),
+            stat(g.mine.len(), t!("PR mở", "Open PRs")),
+            stat(today as usize, t!("hôm nay", "today")),
         ])
         .gap(8.0),
     );
 
     out.push(heat(cx, &days).pad(0.0, 12.0, 0.0, 0.0));
     if today > g.days.last().copied().unwrap_or(0) {
-        out.push(text("Gồm commit trên máy ở kho riêng và nhánh khác, GitHub không tính.", 12.0, 500).color(MUTED).pad(0.0, 8.0, 0.0, 0.0));
+        out.push(text(t!("Gồm commit trên máy ở kho riêng và nhánh khác, GitHub không tính.", "Includes local commits in private repos and branches GitHub skips."), 12.0, 500).color(MUTED).pad(0.0, 8.0, 0.0, 0.0));
     }
 
     let now = cx.app.unix();
     if !g.reviews.is_empty() {
-        out.push(heading("Chờ bạn xem"));
+        out.push(heading(t!("Chờ bạn xem", "Your review")));
         for pr in &g.reviews {
             out.push(pull_row(pr, false, now));
         }
     }
     if !g.mine.is_empty() {
-        out.push(heading("PR của bạn"));
+        out.push(heading(t!("PR của bạn", "Your PRs")));
         for pr in &g.mine {
             out.push(pull_row(pr, true, now));
         }
     }
 
-    let open_gh = action_button(cx, "Mở GitHub", false, Some(Action::Url("https://github.com".into())))
+    let open_gh = action_button(cx, t!("Mở GitHub", "Open GitHub"), false, Some(Action::Url("https://github.com".into())))
         .pad(15.0, 0.0, 15.0, 0.0);
     out.push(row([open_gh]).pad(0.0, 14.0, 0.0, 0.0));
     out
@@ -275,9 +276,9 @@ fn pull_row(pr: &Pull, show_ci: bool, now: Unix) -> Node<Action> {
     let repo = single_line(&pr.repo);
     let (dot, sub) = if show_ci {
         match pr.ci {
-            Ci::Passed => (Some(OK), format!("{repo} #{}, CI đã qua", pr.number)),
-            Ci::Running => (Some(WARN), format!("{repo} #{}, CI đang chạy", pr.number)),
-            Ci::Failed(n) => (Some(BAD), format!("{repo} #{}, {} test lỗi", pr.number, n.max(1))),
+            Ci::Passed => (Some(OK), tf!("{repo} #{}, CI đã qua", "{repo} #{}, CI passed", pr.number)),
+            Ci::Running => (Some(WARN), tf!("{repo} #{}, CI đang chạy", "{repo} #{}, CI running", pr.number)),
+            Ci::Failed(n) => (Some(BAD), tf!("{repo} #{}, {} test lỗi", "{repo} #{}, {} tests failed", pr.number, n.max(1))),
             Ci::None => (None, format!("{repo} #{}", pr.number)),
         }
     } else {
@@ -305,22 +306,21 @@ fn pull_row(pr: &Pull, show_ci: bool, now: Unix) -> Node<Action> {
 
 // ---- Thẻ hình nền ----
 
-const WALL_TABS: [(WallTab, &str); 4] = [
-    (WallTab::Art, "Tranh"),
-    (WallTab::Nature, "Phong cảnh"),
-    (WallTab::Minimal, "Tối giản"),
-    (WallTab::Mine, "Của tôi"),
-];
-
 pub(super) fn walls(cx: &Cx, tab: WallTab) -> Vec<Node<Action>> {
-    let mut out = vec![title("Hình nền").pad(0.0, 0.0, 0.0, 12.0)];
+    let tabs = [
+        (WallTab::Art, t!("Tranh", "Art")),
+        (WallTab::Nature, t!("Phong cảnh", "Nature")),
+        (WallTab::Minimal, t!("Tối giản", "Minimal")),
+        (WallTab::Mine, t!("Của tôi", "Mine")),
+    ];
+    let mut out = vec![title(t!("Hình nền", "Wallpaper")).pad(0.0, 0.0, 0.0, 12.0)];
 
-    let picked = WALL_TABS.iter().position(|(t, _)| *t == tab).unwrap_or(0);
+    let picked = tabs.iter().position(|(t, _)| *t == tab).unwrap_or(0);
     let mark = blank(Len::Px(85.0), 34.0)
         .bg(WHITE.alpha(0.2))
         .radius(10.0)
         .key(Key::of("walls-tab"), Motion::Stretch);
-    let buttons: Vec<Node<Action>> = WALL_TABS
+    let buttons: Vec<Node<Action>> = tabs
         .iter()
         .enumerate()
         .map(|(i, &(t, name))| {
@@ -347,8 +347,8 @@ pub(super) fn walls(cx: &Cx, tab: WallTab) -> Vec<Node<Action>> {
     let undo = data.is_some_and(|w| w.undo);
 
     match state {
-        WallsState::Offline => out.push(note("Không có mạng và chưa có ảnh lưu sẵn").pad(0.0, 12.0, 0.0, 12.0)),
-        WallsState::Empty => out.push(note("Thư mục chưa có ảnh nào").pad(0.0, 12.0, 0.0, 12.0)),
+        WallsState::Offline => out.push(note(t!("Không có mạng và chưa có ảnh lưu sẵn", "Offline with no saved images")).pad(0.0, 12.0, 0.0, 12.0)),
+        WallsState::Empty => out.push(note(t!("Thư mục chưa có ảnh nào", "No images in folder")).pad(0.0, 12.0, 0.0, 12.0)),
         WallsState::Loading => {
             let list = data.map_or(&[][..], |w| w.list.as_slice());
             let cells: Vec<Node<Action>> = (0..6)
@@ -362,7 +362,7 @@ pub(super) fn walls(cx: &Cx, tab: WallTab) -> Vec<Node<Action>> {
         WallsState::Ok => {
             let list = data.map_or(&[][..], |w| w.list.as_slice());
             if list.is_empty() {
-                out.push(note("Chưa có ảnh nào").pad(0.0, 12.0, 0.0, 12.0));
+                out.push(note(t!("Chưa có ảnh nào", "No images")).pad(0.0, 12.0, 0.0, 12.0));
             } else {
                 let cells: Vec<Node<Action>> = list
                     .iter()
@@ -376,8 +376,8 @@ pub(super) fn walls(cx: &Cx, tab: WallTab) -> Vec<Node<Action>> {
 
     out.push(
         row([
-            action_button(cx, "Đổi ngẫu nhiên", true, Some(Action::WallRandom)).grow(),
-            action_button(cx, "Trả ảnh cũ", false, undo.then_some(Action::WallUndo)).grow(),
+            action_button(cx, t!("Đổi ngẫu nhiên", "Shuffle"), true, Some(Action::WallRandom)).grow(),
+            action_button(cx, t!("Trả ảnh cũ", "Restore"), false, undo.then_some(Action::WallUndo)).grow(),
         ])
         .gap(8.0)
         .pad(0.0, 14.0, 0.0, 0.0),
@@ -417,7 +417,7 @@ fn wall_cell(cx: &Cx, w: &Wall, current: bool, busy: bool) -> Node<Action> {
         }
         layers.push(img);
         if busy {
-            let badge = row([text("Đang tải", 13.0, 600).color(WHITE)])
+            let badge = row([text(t!("Đang tải", "Loading"), 13.0, 600).color(WHITE)])
                 .h(Len::Px(24.0))
                 .pad(10.0, 0.0, 10.0, 0.0)
                 .center()
@@ -440,12 +440,12 @@ fn wall_cell(cx: &Cx, w: &Wall, current: bool, busy: bool) -> Node<Action> {
 
 fn wall_source(cx: &Cx, tab: WallTab) -> String {
     match tab {
-        WallTab::Art => "Tranh CC0 của Bảo tàng Nghệ thuật Cleveland".into(),
-        WallTab::Nature | WallTab::Minimal => "Ảnh từ wallhaven.cc".into(),
+        WallTab::Art => t!("Tranh CC0 của Bảo tàng Nghệ thuật Cleveland", "CC0 art from Cleveland Museum of Art").into(),
+        WallTab::Nature | WallTab::Minimal => t!("Ảnh từ wallhaven.cc", "From wallhaven.cc").into(),
         WallTab::Mine => {
             let dir = cx.app.config.hinh_nen.thu_muc.trim();
             if dir.is_empty() {
-                "Thư mục Ảnh".into()
+                t!("Thư mục Ảnh", "Pictures").into()
             } else {
                 Path::new(dir)
                     .file_name()
@@ -468,9 +468,9 @@ pub(super) fn project_cluster(cx: &Cx) -> Node<Action> {
     if let Some(p) = &cx.app.coding.project {
         kids.push(ellipsis(&p.repo.branch, 14.5, 600).max_w(120.0));
         if p.repo.dirty > 0 {
-            kids.push(text(format!("{} file", p.repo.dirty), 14.5, 500).color(sub_color));
+            kids.push(text(tf!("{} file", "{} files", p.repo.dirty), 14.5, 500).color(sub_color));
         } else if p.repo.ahead > 0 {
-            kids.push(text(format!("{} commit", p.repo.ahead), 14.5, 500).color(sub_color));
+            kids.push(text(tf!("{} commit", "{} commits", p.repo.ahead), 14.5, 500).color(sub_color));
         }
     }
     row(kids).gap(8.0).button("Git", Action::Toggle(Place::Card(Card::Project)))
@@ -482,7 +482,7 @@ pub(super) fn github_cluster(cx: &Cx) -> Node<Action> {
     if days.is_empty() {
         kids.push(text("GitHub", 14.5, 500).color(if cx.notch() { WHITE.alpha(0.82) } else { MUTED }));
     } else {
-        kids.push(text(format!("{} hôm nay", days[days.len() - 1]), 14.5, 600));
+        kids.push(text(tf!("{} hôm nay", "{} today", days[days.len() - 1]), 14.5, 600));
         let week = &days[days.len().saturating_sub(7)..];
         let (top, light) = (heat_top(week), cx.theme().accent_light);
         // Ngày có đóng góp phải đậm hơn hẳn ngày trống, dù chỉ một commit.
@@ -504,5 +504,5 @@ pub(super) fn walls_cluster(cx: &Cx) -> Node<Action> {
         Some(Place::Card(Card::Walls(t))) => *t,
         _ => WallTab::Art,
     };
-    row([thumb]).button("Hình nền", Action::Toggle(Place::Card(Card::Walls(tab))))
+    row([thumb]).button(t!("Hình nền", "Wallpaper"), Action::Toggle(Place::Card(Card::Walls(tab))))
 }

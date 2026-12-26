@@ -1,5 +1,6 @@
 //! Dự án: các repo dùng gần nhất, trạng thái git, và mở bằng công cụ.
 
+use pilune_core::t;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -476,7 +477,7 @@ fn resolve_open_plan(path: &str, how: RepoIn, t3: bool) -> io::Result<OpenPlan> 
     if path.is_empty() || !Path::new(path).is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "thư mục dự án không tồn tại",
+            t!("thư mục dự án không tồn tại", "Project folder missing"),
         ));
     }
     match how {
@@ -498,7 +499,7 @@ fn resolve_open_plan(path: &str, how: RepoIn, t3: bool) -> io::Result<OpenPlan> 
 
 fn resolve_code_plan(path: &str) -> io::Result<OpenPlan> {
     let exe = find_code().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "không tìm thấy VS Code trên máy")
+        io::Error::new(io::ErrorKind::NotFound, t!("không tìm thấy VS Code trên máy", "VS Code not found"))
     })?;
     Ok(OpenPlan {
         exe,
@@ -518,7 +519,7 @@ fn resolve_terminal_plan(path: &str) -> io::Result<OpenPlan> {
         });
     }
     let ps = find_powershell().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "không tìm thấy PowerShell trên máy")
+        io::Error::new(io::ErrorKind::NotFound, t!("không tìm thấy PowerShell trên máy", "PowerShell not found"))
     })?;
     Ok(OpenPlan {
         exe: ps,

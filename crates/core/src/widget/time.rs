@@ -42,89 +42,103 @@ pub mod zones {
     const SHOWN: usize = 6;
 
     /// Các thành phố lớn lớn trên thế giới kèm mã múi giờ Windows chuẩn.
-    pub static CITIES: &[City] = &[
+    pub static CITIES: &crate::lang::Table<City> = &crate::lang::table!(label, [
         // Việt Nam và Đông Nam Á
-        city("Hà Nội", "Việt Nam", "hanoi hai phong vietnam", "SE Asia Standard Time", 420),
-        city("TP. Hồ Chí Minh", "Việt Nam", "ho chi minh city saigon sai gon hcm da nang can tho vietnam", "SE Asia Standard Time", 420),
-        city("Bangkok", "Thái Lan", "bang coc thailand", "SE Asia Standard Time", 420),
+        city("Hà Nội", label("Việt Nam", "Vietnam"), "hanoi hai phong vietnam", "SE Asia Standard Time", 420),
+        city("TP. Hồ Chí Minh", label("Việt Nam", "Vietnam"), "ho chi minh city saigon sai gon hcm da nang can tho vietnam", "SE Asia Standard Time", 420),
+        city("Bangkok", label("Thái Lan", "Thailand"), "bang coc thailand", "SE Asia Standard Time", 420),
         city("Jakarta", "Indonesia", "", "SE Asia Standard Time", 420),
         city("Singapore", "Singapore", "xinh ga po", "Singapore Standard Time", 480),
         city("Kuala Lumpur", "Malaysia", "ma lai", "Singapore Standard Time", 480),
         city("Manila", "Philippines", "phi lip pin", "Singapore Standard Time", 480),
         city("Yangon", "Myanmar", "mien dien", "Myanmar Standard Time", 390),
         // Đông Á
-        city("Tokyo", "Nhật Bản", "dong kinh japan", "Tokyo Standard Time", 540),
-        city("Osaka", "Nhật Bản", "kyoto japan", "Tokyo Standard Time", 540),
-        city("Seoul", "Hàn Quốc", "xo un busan korea", "Korea Standard Time", 540),
-        city("Bắc Kinh", "Trung Quốc", "beijing china", "China Standard Time", 480),
-        city("Thượng Hải", "Trung Quốc", "shanghai tham quyen quang chau shenzhen guangzhou china", "China Standard Time", 480),
-        city("Hồng Kông", "Trung Quốc", "hong kong huong cang macau ma cao", "China Standard Time", 480),
-        city("Đài Bắc", "Đài Loan", "taipei taiwan cao hung", "Taipei Standard Time", 480),
+        city("Tokyo", label("Nhật Bản", "Japan"), "dong kinh japan", "Tokyo Standard Time", 540),
+        city("Osaka", label("Nhật Bản", "Japan"), "kyoto japan", "Tokyo Standard Time", 540),
+        city("Seoul", label("Hàn Quốc", "South Korea"), "xo un busan korea", "Korea Standard Time", 540),
+        city("Bắc Kinh", label("Trung Quốc", "China"), "beijing china", "China Standard Time", 480),
+        city("Thượng Hải", label("Trung Quốc", "China"), "shanghai tham quyen quang chau shenzhen guangzhou china", "China Standard Time", 480),
+        city("Hồng Kông", label("Trung Quốc", "China"), "hong kong huong cang macau ma cao", "China Standard Time", 480),
+        city("Đài Bắc", label("Đài Loan", "Taiwan"), "taipei taiwan cao hung", "Taipei Standard Time", 480),
         // Nam Á và Trung Á
-        city("New Delhi", "Ấn Độ", "india", "India Standard Time", 330),
-        city("Mumbai", "Ấn Độ", "india", "India Standard Time", 330),
-        city("Bengaluru", "Ấn Độ", "bangalore india", "India Standard Time", 330),
+        city("New Delhi", label("Ấn Độ", "India"), "india", "India Standard Time", 330),
+        city("Mumbai", label("Ấn Độ", "India"), "india", "India Standard Time", 330),
+        city("Bengaluru", label("Ấn Độ", "India"), "bangalore india", "India Standard Time", 330),
         city("Dhaka", "Bangladesh", "", "Bangladesh Standard Time", 360),
         city("Kathmandu", "Nepal", "", "Nepal Standard Time", 345),
         city("Karachi", "Pakistan", "islamabad lahore", "Pakistan Standard Time", 300),
         city("Tashkent", "Uzbekistan", "", "West Asia Standard Time", 300),
         // Trung Đông và Châu Phi
-        city("Dubai", "Các Tiểu vương quốc Ả Rập Thống nhất", "uae abu dhabi emirates", "Arabian Standard Time", 240),
-        city("Riyadh", "Ả Rập Xê Út", "saudi arabia", "Arab Standard Time", 180),
+        city("Dubai", label("Các Tiểu vương quốc Ả Rập Thống nhất", "United Arab Emirates"), "uae abu dhabi emirates", "Arabian Standard Time", 240),
+        city("Riyadh", label("Ả Rập Xê Út", "Saudi Arabia"), "saudi arabia", "Arab Standard Time", 180),
         city("Tehran", "Iran", "", "Iran Standard Time", 210),
         city("Jerusalem", "Israel", "tel aviv", "Israel Standard Time", 120),
-        city("Cairo", "Ai Cập", "egypt", "Egypt Standard Time", 120),
+        city("Cairo", label("Ai Cập", "Egypt"), "egypt", "Egypt Standard Time", 120),
         city("Nairobi", "Kenya", "", "E. Africa Standard Time", 180),
-        city("Johannesburg", "Nam Phi", "south africa cape town", "South Africa Standard Time", 120),
+        city("Johannesburg", label("Nam Phi", "South Africa"), "south africa cape town", "South Africa Standard Time", 120),
         city("Lagos", "Nigeria", "", "W. Central Africa Standard Time", 60),
-        city("Casablanca", "Ma Rốc", "morocco", "Morocco Standard Time", 0),
+        city("Casablanca", label("Ma Rốc", "Morocco"), "morocco", "Morocco Standard Time", 0),
         // Châu Âu
-        city("London", "Anh", "luan don england uk vuong quoc anh manchester scotland", "GMT Standard Time", 0),
+        city("London", label("Anh", "UK"), "luan don england uk vuong quoc anh manchester scotland", "GMT Standard Time", 0),
         city("Dublin", "Ireland", "ai len", "GMT Standard Time", 0),
-        city("Lisbon", "Bồ Đào Nha", "portugal lisboa", "GMT Standard Time", 0),
+        city("Lisbon", label("Bồ Đào Nha", "Portugal"), "portugal lisboa", "GMT Standard Time", 0),
         city("Reykjavik", "Iceland", "bang dao", "Greenwich Standard Time", 0),
-        city("Paris", "Pháp", "pa ri france", "Romance Standard Time", 60),
-        city("Madrid", "Tây Ban Nha", "spain barcelona", "Romance Standard Time", 60),
-        city("Brussels", "Bỉ", "belgium", "Romance Standard Time", 60),
-        city("Amsterdam", "Hà Lan", "netherlands holland", "W. Europe Standard Time", 60),
-        city("Berlin", "Đức", "germany munich frankfurt hamburg", "W. Europe Standard Time", 60),
-        city("Rome", "Ý", "italy italia milan roma", "W. Europe Standard Time", 60),
-        city("Zurich", "Thụy Sĩ", "thuy si switzerland geneva", "W. Europe Standard Time", 60),
-        city("Vienna", "Áo", "austria vien", "W. Europe Standard Time", 60),
-        city("Stockholm", "Thụy Điển", "sweden oslo na uy norway copenhagen dan mach denmark", "W. Europe Standard Time", 60),
-        city("Prague", "Séc", "czech tiep khac praha budapest hungary", "Central Europe Standard Time", 60),
-        city("Warsaw", "Ba Lan", "poland", "Central European Standard Time", 60),
-        city("Athens", "Hy Lạp", "greece", "GTB Standard Time", 120),
-        city("Helsinki", "Phần Lan", "finland", "FLE Standard Time", 120),
-        city("Kyiv", "Ukraina", "ukraine kiev", "FLE Standard Time", 120),
-        city("Istanbul", "Thổ Nhĩ Kỳ", "turkey ankara", "Turkey Standard Time", 180),
-        city("Moscow", "Nga", "russia mat xco va matxcova", "Russian Standard Time", 180),
+        city("Paris", label("Pháp", "France"), "pa ri france", "Romance Standard Time", 60),
+        city("Madrid", label("Tây Ban Nha", "Spain"), "spain barcelona", "Romance Standard Time", 60),
+        city("Brussels", label("Bỉ", "Belgium"), "belgium", "Romance Standard Time", 60),
+        city("Amsterdam", label("Hà Lan", "Netherlands"), "netherlands holland", "W. Europe Standard Time", 60),
+        city("Berlin", label("Đức", "Germany"), "germany munich frankfurt hamburg", "W. Europe Standard Time", 60),
+        city("Rome", label("Ý", "Italy"), "italy italia milan roma", "W. Europe Standard Time", 60),
+        city("Zurich", label("Thụy Sĩ", "Switzerland"), "thuy si switzerland geneva", "W. Europe Standard Time", 60),
+        city("Vienna", label("Áo", "Austria"), "austria vien", "W. Europe Standard Time", 60),
+        city("Stockholm", label("Thụy Điển", "Sweden"), "sweden oslo na uy norway copenhagen dan mach denmark", "W. Europe Standard Time", 60),
+        city("Prague", label("Séc", "Czechia"), "czech tiep khac praha budapest hungary", "Central Europe Standard Time", 60),
+        city("Warsaw", label("Ba Lan", "Poland"), "poland", "Central European Standard Time", 60),
+        city("Athens", label("Hy Lạp", "Greece"), "greece", "GTB Standard Time", 120),
+        city("Helsinki", label("Phần Lan", "Finland"), "finland", "FLE Standard Time", 120),
+        city("Kyiv", label("Ukraina", "Ukraine"), "ukraine kiev", "FLE Standard Time", 120),
+        city("Istanbul", label("Thổ Nhĩ Kỳ", "Turkey"), "turkey ankara", "Turkey Standard Time", 180),
+        city("Moscow", label("Nga", "Russia"), "russia mat xco va matxcova", "Russian Standard Time", 180),
         // Châu Mỹ
-        city("New York", "Mỹ", "usa hoa ky nyc washington philadelphia", "Eastern Standard Time", -300),
-        city("Boston", "Mỹ", "usa hoa ky massachusetts", "Eastern Standard Time", -300),
+        city("New York", label("Mỹ", "United States"), "usa hoa ky nyc washington philadelphia", "Eastern Standard Time", -300),
+        city("Boston", label("Mỹ", "United States"), "usa hoa ky massachusetts", "Eastern Standard Time", -300),
         city("Toronto", "Canada", "ottawa montreal", "Eastern Standard Time", -300),
-        city("Miami", "Mỹ", "usa hoa ky florida atlanta georgia", "Eastern Standard Time", -300),
-        city("Chicago", "Mỹ", "usa hoa ky illinois texas houston dallas austin", "Central Standard Time", -360),
+        city("Miami", label("Mỹ", "United States"), "usa hoa ky florida atlanta georgia", "Eastern Standard Time", -300),
+        city("Chicago", label("Mỹ", "United States"), "usa hoa ky illinois texas houston dallas austin", "Central Standard Time", -360),
         city("Mexico City", "Mexico", "me hi co", "Central Standard Time (Mexico)", -360),
-        city("Denver", "Mỹ", "usa hoa ky colorado", "Mountain Standard Time", -420),
-        city("Phoenix", "Mỹ", "usa hoa ky arizona", "US Mountain Standard Time", -420),
-        city("San Francisco", "Mỹ", "usa hoa ky california silicon valley san jose sf", "Pacific Standard Time", -480),
-        city("Los Angeles", "Mỹ", "usa hoa ky california la san diego las vegas", "Pacific Standard Time", -480),
-        city("Seattle", "Mỹ", "usa hoa ky washington portland", "Pacific Standard Time", -480),
+        city("Denver", label("Mỹ", "United States"), "usa hoa ky colorado", "Mountain Standard Time", -420),
+        city("Phoenix", label("Mỹ", "United States"), "usa hoa ky arizona", "US Mountain Standard Time", -420),
+        city("San Francisco", label("Mỹ", "United States"), "usa hoa ky california silicon valley san jose sf", "Pacific Standard Time", -480),
+        city("Los Angeles", label("Mỹ", "United States"), "usa hoa ky california la san diego las vegas", "Pacific Standard Time", -480),
+        city("Seattle", label("Mỹ", "United States"), "usa hoa ky washington portland", "Pacific Standard Time", -480),
         city("Vancouver", "Canada", "", "Pacific Standard Time", -480),
-        city("Anchorage", "Mỹ", "usa hoa ky alaska", "Alaskan Standard Time", -540),
-        city("Honolulu", "Mỹ", "usa hoa ky hawaii", "Hawaiian Standard Time", -600),
+        city("Anchorage", label("Mỹ", "United States"), "usa hoa ky alaska", "Alaskan Standard Time", -540),
+        city("Honolulu", label("Mỹ", "United States"), "usa hoa ky hawaii", "Hawaiian Standard Time", -600),
         city("São Paulo", "Brazil", "rio de janeiro bra xin", "E. South America Standard Time", -180),
         city("Buenos Aires", "Argentina", "ac hen ti na", "Argentina Standard Time", -180),
         city("Santiago", "Chile", "chi le", "Pacific SA Standard Time", -240),
         city("Bogotá", "Colombia", "", "SA Pacific Standard Time", -300),
         city("Lima", "Peru", "", "SA Pacific Standard Time", -300),
         // Châu Đại Dương
-        city("Perth", "Úc", "uc australia", "W. Australia Standard Time", 480),
-        city("Sydney", "Úc", "uc australia canberra", "AUS Eastern Standard Time", 600),
-        city("Melbourne", "Úc", "uc australia", "AUS Eastern Standard Time", 600),
+        city("Perth", label("Úc", "Australia"), "uc australia", "W. Australia Standard Time", 480),
+        city("Sydney", label("Úc", "Australia"), "uc australia canberra", "AUS Eastern Standard Time", 600),
+        city("Melbourne", label("Úc", "Australia"), "uc australia", "AUS Eastern Standard Time", 600),
         city("Auckland", "New Zealand", "wellington niu di lan", "New Zealand Standard Time", 720),
-    ];
+    ]);
+
+    /// Tên lưu trong cấu hình và dùng để tra độ lệch múi giờ luôn giữ nguyên.
+    pub fn display_name(name: &str) -> &str {
+        if !crate::lang::english() { return name; }
+        match name {
+            "Hà Nội" => "Hanoi",
+            "TP. Hồ Chí Minh" => "Ho Chi Minh City",
+            "Bắc Kinh" => "Beijing",
+            "Thượng Hải" => "Shanghai",
+            "Hồng Kông" => "Hong Kong",
+            "Đài Bắc" => "Taipei",
+            _ => name,
+        }
+    }
 
     pub fn find(name: &str) -> Option<&'static City> {
         let alias = match name.trim().to_ascii_lowercase().as_str() {
@@ -144,14 +158,17 @@ pub mod zones {
     pub fn search(query: &str, have: &[String]) -> Vec<&'static City> {
         use crate::search::{bare, matches, ways};
         let query = query.trim();
-        let left = CITIES.iter().filter(|c| !have.iter().any(|h| find(h) == Some(*c)));
+        let left = CITIES.iter().enumerate().filter(|(_, c)| {
+            !have.iter().any(|h| find(h).is_some_and(|existing| existing.name == c.name))
+        });
         if query.is_empty() {
-            return left.filter(|c| POPULAR.contains(&c.name)).take(SHOWN).collect();
+            return left.map(|(_, c)| c).filter(|c| POPULAR.contains(&c.name)).take(SHOWN).collect();
         }
         let ways = ways(query);
         let mut hits: Vec<(f32, &City)> = left
-            .filter_map(|c| {
-                let (name, words) = (bare(c.name), format!("{} {}", bare(c.place), c.near));
+            .filter_map(|(index, c)| {
+                let name = bare(c.name);
+                let words = format!("{} {} {}", bare(CITIES.vi[index].place), bare(CITIES.en[index].place), c.near);
                 let best = ways.iter().map(|q| matches(&name, &words, q)).fold(0.0, f32::max);
                 (best > 0.0).then_some((best, c))
             })
@@ -505,7 +522,7 @@ pub(crate) fn tick(app: &mut App, now: Ms, _fx: &mut Vec<Effect>) {
     let period = u64::from(every) * 60_000;
     if now.saturating_sub(since) >= period {
         app.widgets.time.break_since = Some(now);
-        app.state.pill.show_said(now, BREAK_SAY.into(), BREAK_PILL_MS);
+        app.state.pill.show_said(now, crate::t!(BREAK_SAY, "Stand up for a bit").into(), BREAK_PILL_MS);
     }
 }
 
@@ -606,16 +623,16 @@ fn progress(c: &Clock) -> Face {
     let month = (f32::from(c.day.saturating_sub(1)) + day) / in_month;
     let year = ((today - first) as f32 + day) / in_year;
     let percent = |v: f32| format!("{}%", (v * 100.0).floor() as u32);
-    let left = |days: f32| format!("còn {} ngày", days as u32);
+    let left = |days: f32| crate::tf!("còn {} ngày", "{}d left", days as u32);
     let rest = 1_440 - minutes;
-    let remaining = if rest < 60 { format!("còn {rest} phút") } else { format!("còn {} giờ", rest / 60) };
+    let remaining = if rest < 60 { crate::tf!("còn {rest} phút", "{rest} min left") } else { crate::tf!("còn {} giờ", "{} hr left", rest / 60) };
     let line = |name: String, v: f32, sub: String| Line::new(name, format!("{} · {sub}", percent(v))).track(Track::Under(v));
     Face {
         chip: vec![Bit::Ring(day), Bit::Number(percent(day)), Bit::Text(remaining, Tone::Muted)],
         card: vec![Block::Lines(vec![
-            line("Hôm nay".into(), day, format!("còn {} giờ {} phút", rest / 60, rest % 60)),
-            line(format!("Tháng {}", c.month), month, left(in_month - f32::from(c.day))),
-            line(format!("Năm {}", c.year), year, left(in_year - (today - first) as f32 - 1.0)),
+            line(crate::t!("Hôm nay", "Today").into(), day, crate::tf!("còn {} giờ {} phút", "{}h {}m left", rest / 60, rest % 60)),
+            line(crate::t!(format!("Tháng {}", c.month), crate::fmt::month(c.month).to_string()), month, left(in_month - f32::from(c.day))),
+            line(crate::tf!("Năm {}", "Year {}", c.year), year, left(in_year - (today - first) as f32 - 1.0)),
         ])],
     }
 }
@@ -647,7 +664,7 @@ fn fmt_stopwatch_chip(ms: u64) -> String {
 
 fn fmt_stopwatch_full(ms: u64) -> String {
     let tenths = (ms % 1_000) / 100;
-    format!("{},{tenths}", fmt_stopwatch_chip(ms))
+    crate::tf!("{},{tenths}", "{}.{tenths}", fmt_stopwatch_chip(ms))
 }
 
 fn stopwatch(app: &App) -> Face {
@@ -664,25 +681,25 @@ fn stopwatch(app: &App) -> Face {
     };
 
     let note = if running {
-        "đang chạy"
+        crate::t!("đang chạy", "running")
     } else if total > 0 {
-        "tạm dừng"
+        crate::t!("tạm dừng", "paused")
     } else {
-        "sẵn sàng"
+        crate::t!("sẵn sàng", "ready")
     };
 
     let act = |d: Do| Action::Widget(super::Do::Time(d));
     let mut btns = Vec::new();
     if running {
-        btns.push(Button::new("Dừng", act(Do::StopwatchStop)).main());
-        btns.push(Button::new("Vòng", act(Do::StopwatchLap)));
-        btns.push(Button::new("Xoá", act(Do::StopwatchReset)));
+        btns.push(Button::new(crate::t!("Dừng", "Stop"), act(Do::StopwatchStop)).main());
+        btns.push(Button::new(crate::t!("Vòng", "Lap"), act(Do::StopwatchLap)));
+        btns.push(Button::new(crate::t!("Xoá", "Clear"), act(Do::StopwatchReset)));
     } else if total > 0 {
-        btns.push(Button::new("Tiếp tục", act(Do::StopwatchStart)).main());
-        btns.push(Button::new("Vòng", act(Do::StopwatchLap)));
-        btns.push(Button::new("Xoá", act(Do::StopwatchReset)));
+        btns.push(Button::new(crate::t!("Tiếp tục", "Resume"), act(Do::StopwatchStart)).main());
+        btns.push(Button::new(crate::t!("Vòng", "Lap"), act(Do::StopwatchLap)));
+        btns.push(Button::new(crate::t!("Xoá", "Clear"), act(Do::StopwatchReset)));
     } else {
-        btns.push(Button::new("Bắt đầu", act(Do::StopwatchStart)).main());
+        btns.push(Button::new(crate::t!("Bắt đầu", "Start"), act(Do::StopwatchStart)).main());
     }
 
     let mut card = vec![
@@ -696,7 +713,7 @@ fn stopwatch(app: &App) -> Face {
             .iter()
             .enumerate()
             .rev()
-            .map(|(i, &lap_ms)| Line::new(format!("Vòng {}", i + 1), fmt_stopwatch_full(lap_ms)))
+            .map(|(i, &lap_ms)| Line::new(crate::tf!("Vòng {}", "Lap {}", i + 1), fmt_stopwatch_full(lap_ms)))
             .collect();
         card.push(Block::Lines(lines));
     }
@@ -713,7 +730,9 @@ pub fn parse_countdown(raw: &str) -> Option<(String, u8, u8, Option<i32>, bool)>
         return None;
     }
     let lower = s.to_lowercase();
-    let (lunar, cut) = if lower.ends_with(" âm lịch") {
+    let (lunar, cut) = if lower.ends_with(" lunar") {
+        (true, " lunar".len())
+    } else if lower.ends_with(" âm lịch") {
         (true, " âm lịch".len())
     } else if lower.ends_with(" âm") {
         (true, " âm".len())
@@ -723,7 +742,7 @@ pub fn parse_countdown(raw: &str) -> Option<(String, u8, u8, Option<i32>, bool)>
         (false, 0)
     };
     if lunar {
-        s = s[..s.len() - cut].trim_end();
+        s = s.get(..s.len().checked_sub(cut)?)?.trim_end();
     }
     let (title, date_tok) = s.rsplit_once(char::is_whitespace)?;
     let title = title.trim();
@@ -804,11 +823,11 @@ fn resolve_countdown_date(c: &Countdown, clock: &Clock) -> Option<(i32, u8, u8, 
 fn countdown(app: &App) -> Face {
     let c = &app.clock;
     let field = Block::Field(Field {
-        hint: "Bảo vệ đồ án 15/6 hoặc Tết 1/1 âm".into(),
+        hint: crate::t!("Bảo vệ đồ án 15/6 hoặc Tết 1/1 âm", "Exam 15/6 or Tet 1/1 lunar").into(),
         make: |s| Action::Widget(super::Do::Time(Do::CountdownAdd(s))),
     });
     if c.year == 0 || c.month == 0 || c.day == 0 {
-        return Face { chip: vec![Bit::Text("chưa có".into(), Tone::Muted)], card: vec![field] };
+        return Face { chip: vec![Bit::Text(crate::t!("chưa có", "none").into(), Tone::Muted)], card: vec![field] };
     }
 
     let mut invalid = Vec::new();
@@ -830,29 +849,29 @@ fn countdown(app: &App) -> Face {
 
     let nearest = items.iter().find(|(_, (_, _, _, d))| *d >= 0).or_else(|| items.first());
     let chip = match nearest {
-        Some((item, (_, _, _, 0))) => vec![Bit::Text(item.title.clone(), Tone::Plain), Bit::Text("hôm nay".into(), Tone::Accent)],
+        Some((item, (_, _, _, 0))) => vec![Bit::Text(item.title.clone(), Tone::Plain), Bit::Text(crate::t!("hôm nay", "today").into(), Tone::Accent)],
         Some((item, (_, _, _, d))) if *d > 0 => vec![
             Bit::Text(item.title.clone(), Tone::Plain),
             Bit::Number(d.to_string()),
-            Bit::Text("ngày".into(), Tone::Muted),
+            Bit::Text(crate::t!("ngày", "days").into(), Tone::Muted),
         ],
-        Some((item, _)) => vec![Bit::Text(item.title.clone(), Tone::Muted), Bit::Text("đã qua".into(), Tone::Muted)],
-        None => vec![Bit::Text("chưa có".into(), Tone::Muted)],
+        Some((item, _)) => vec![Bit::Text(item.title.clone(), Tone::Muted), Bit::Text(crate::t!("đã qua", "past").into(), Tone::Muted)],
+        None => vec![Bit::Text(crate::t!("chưa có", "none").into(), Tone::Muted)],
     };
 
     let mut card = Vec::new();
     if let Some((item, (sy, sm, sd, diff))) = nearest {
         let sub_date = if item.lunar {
-            format!("{sd}/{sm}/{sy} · {}/{} âm", item.day, item.month)
+            crate::tf!("{sd}/{sm}/{sy} · {}/{} âm", "{sm}/{sd}/{sy} · lunar {1}/{0}", item.day, item.month)
         } else {
-            format!("{sd}/{sm}/{sy}")
+            crate::tf!("{sd}/{sm}/{sy}", "{sm}/{sd}/{sy}")
         };
         let hero = if *diff == 0 {
-            Hero::new("Hôm nay", format!("{} · {sub_date}", item.title))
+            Hero::new(crate::t!("Hôm nay", "Today"), format!("{} · {sub_date}", item.title))
         } else if *diff > 0 {
-            Hero::new(diff.to_string(), format!("{} · {sub_date}", item.title)).unit("ngày")
+            Hero::new(diff.to_string(), format!("{} · {sub_date}", item.title)).unit(crate::t!("ngày", "days"))
         } else {
-            Hero::new(format!("{} ngày trước", -diff), format!("{} · {sub_date}", item.title))
+            Hero::new(crate::tf!("{} ngày trước", "{}d ago", -diff), format!("{} · {sub_date}", item.title))
         };
         card.push(Block::Hero(hero));
     }
@@ -862,16 +881,16 @@ fn countdown(app: &App) -> Face {
             .iter()
             .map(|(item, (sy, sm, sd, diff))| {
                 let sub = if item.lunar {
-                    format!("{sd}/{sm}/{sy} · {}/{} âm", item.day, item.month)
+                    crate::tf!("{sd}/{sm}/{sy} · {}/{} âm", "{sm}/{sd}/{sy} · lunar {1}/{0}", item.day, item.month)
                 } else {
-                    format!("{sd}/{sm}/{sy}")
+                    crate::tf!("{sd}/{sm}/{sy}", "{sm}/{sd}/{sy}")
                 };
                 let (val, tone) = if *diff == 0 {
-                    ("Hôm nay".into(), Tone::Accent)
+                    (crate::t!("Hôm nay", "Today").into(), Tone::Accent)
                 } else if *diff > 0 {
-                    (format!("{diff} ngày"), Tone::Plain)
+                    (crate::tf!("{diff} ngày", "{diff} days"), Tone::Plain)
                 } else {
-                    ("Đã qua".into(), Tone::Muted)
+                    (crate::t!("Đã qua", "Past").into(), Tone::Muted)
                 };
                 Line::new(&item.title, val)
                     .under(sub)
@@ -879,13 +898,13 @@ fn countdown(app: &App) -> Face {
                     .end(End::Remove(Action::Widget(super::Do::Time(Do::CountdownRemove(item.id)))))
             })
             .chain(invalid.into_iter().map(|item| {
-                Line::new(&item.title, "Ngày không hợp lệ")
+                Line::new(&item.title, crate::t!("Ngày không hợp lệ", "Invalid date"))
                     .end(End::Remove(Action::Widget(super::Do::Time(Do::CountdownRemove(item.id)))))
             }))
             .collect();
         card.push(Block::Lines(lines));
     } else {
-        card.push(Block::Note("Chưa có mốc nào. Gõ tên và ngày ở dưới, rồi nhấn Enter.".into()));
+        card.push(Block::Note(crate::t!("Chưa có mốc nào. Gõ tên và ngày ở dưới, rồi nhấn Enter.", "Enter a name and date below, then press Enter.").into()));
     }
 
     card.push(field);
@@ -899,7 +918,7 @@ fn breaks(app: &App) -> Face {
     let act = |d: Do| Action::Widget(super::Do::Time(d));
 
     let choices = Block::Choices(
-        [(25, "25 phút"), (50, "50 phút"), (90, "90 phút"), (0, "Tắt")]
+        [(25, crate::t!("25 phút", "25 min")), (50, crate::t!("50 phút", "50 min")), (90, crate::t!("90 phút", "90 min")), (0, crate::t!("Tắt", "Off"))]
             .into_iter()
             .map(|(m, label)| Choice { label: label.into(), on: every == m, action: act(Do::BreakEvery(m)) })
             .collect(),
@@ -907,8 +926,8 @@ fn breaks(app: &App) -> Face {
 
     if every == 0 {
         return Face {
-            chip: vec![Bit::Text("tắt".into(), Tone::Muted)],
-            card: vec![Block::Hero(Hero::new("Đang tắt", "chọn khoảng thời gian bên dưới")), choices],
+            chip: vec![Bit::Text(crate::t!("tắt", "off").into(), Tone::Muted)],
+            card: vec![Block::Hero(Hero::new(crate::t!("Đang tắt", "Off"), crate::t!("chọn khoảng thời gian bên dưới", "choose an interval below"))), choices],
         };
     }
 
@@ -919,14 +938,14 @@ fn breaks(app: &App) -> Face {
     let ring = (left_ms as f32 / period as f32).clamp(0.0, 1.0);
 
     Face {
-        chip: vec![Bit::Number(left_min.to_string()), Bit::Text("phút".into(), Tone::Muted)],
+        chip: vec![Bit::Number(left_min.to_string()), Bit::Text(crate::t!("phút", "min").into(), Tone::Muted)],
         card: vec![
             Block::Hero(
-                Hero::new("Tới lần nghỉ", format!("mỗi {every} phút"))
-                    .mark(Mark::Ring(ring, format!("{left_min}p"))),
+                Hero::new(crate::t!("Tới lần nghỉ", "Next break"), crate::tf!("mỗi {every} phút", "every {every} min"))
+                    .mark(Mark::Ring(ring, crate::tf!("{left_min}p", "{left_min}m"))),
             ),
             choices,
-            Block::Buttons(vec![Button::new("Vừa nghỉ xong", act(Do::BreakDone)).main()]),
+            Block::Buttons(vec![Button::new(crate::t!("Vừa nghỉ xong", "Just took a break"), act(Do::BreakDone)).main()]),
         ],
     }
 }
@@ -935,16 +954,16 @@ fn breaks(app: &App) -> Face {
 
 fn diff_label(diff_min: i32) -> String {
     if diff_min == 0 {
-        return "cùng giờ".into();
+        return crate::t!("cùng giờ", "same time").into();
     }
-    let dir = if diff_min > 0 { "nhanh hơn" } else { "chậm hơn" };
+    let dir = if diff_min > 0 { crate::t!("nhanh hơn", "ahead") } else { crate::t!("chậm hơn", "behind") };
     let abs = diff_min.abs();
     let h = abs / 60;
     let m = abs % 60;
     match (h, m) {
-        (0, m) => format!("{dir} {m} phút"),
-        (h, 0) => format!("{dir} {h} giờ"),
-        (h, m) => format!("{dir} {h} giờ {m} phút"),
+        (0, m) => crate::tf!("{dir} {m} phút", "{m} min {dir}"),
+        (h, 0) => crate::tf!("{dir} {h} giờ", "{h} hr {dir}"),
+        (h, m) => crate::tf!("{dir} {h} giờ {m} phút", "{h}h {m}m {dir}"),
     }
 }
 
@@ -972,9 +991,9 @@ pub fn city_now(app: &App, name: &str) -> Option<((u8, u8), String)> {
     let diff = i32::from(off) - i32::from(local_utc_offset(app));
     let total = i32::from(app.clock.hour) * 60 + i32::from(app.clock.minute) + diff;
     let day = match total.div_euclid(1_440) {
-        ..=-1 => "Hôm qua",
-        0 => "Hôm nay",
-        _ => "Ngày mai",
+        ..=-1 => crate::t!("Hôm qua", "Yesterday"),
+        0 => crate::t!("Hôm nay", "Today"),
+        _ => crate::t!("Ngày mai", "Tomorrow"),
     };
     let minutes = total.rem_euclid(1_440);
     Some((((minutes / 60) as u8, (minutes % 60) as u8), format!("{day}, {}", diff_label(diff))))
@@ -984,8 +1003,8 @@ fn world_clocks(app: &App) -> Face {
     let list = &app.config.gio_the_gioi.noi;
     if list.is_empty() {
         return Face {
-            chip: vec![Bit::Text("chưa chọn".into(), Tone::Muted)],
-            card: vec![Block::Note("Chưa có thành phố nào. Thêm thành phố trong Cài đặt.".into())],
+            chip: vec![Bit::Text(crate::t!("chưa chọn", "none").into(), Tone::Muted)],
+            card: vec![Block::Note(crate::t!("Chưa có thành phố nào. Thêm thành phố trong Cài đặt.", "Add cities in Settings.").into())],
         };
     }
 
@@ -994,8 +1013,8 @@ fn world_clocks(app: &App) -> Face {
     let entries: Vec<_> = list
         .iter()
         .map(|name| match city_now(app, name) {
-            Some((at, about)) => (name.as_str(), Some(at), about),
-            None => (name.as_str(), None, "Không rõ múi giờ".to_string()),
+            Some((at, about)) => (zones::display_name(name), Some(at), about),
+            None => (name.as_str(), None, crate::t!("Không rõ múi giờ", "Unknown time zone").to_string()),
         })
         .collect();
 

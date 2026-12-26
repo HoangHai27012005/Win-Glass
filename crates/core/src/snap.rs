@@ -165,13 +165,13 @@ impl ToolKind {
 
     pub fn name(self) -> &'static str {
         match self {
-            ToolKind::Arrow => "Mũi tên",
-            ToolKind::Rect => "Khung",
-            ToolKind::Pen => "Bút",
-            ToolKind::Text => "Chữ",
-            ToolKind::Number => "Số thứ tự",
-            ToolKind::Mosaic => "Làm mờ",
-            ToolKind::Highlighter => "Bút dạ",
+            ToolKind::Arrow => crate::t!("Mũi tên", "Arrow"),
+            ToolKind::Rect => crate::t!("Khung", "Box"),
+            ToolKind::Pen => crate::t!("Bút", "Pen"),
+            ToolKind::Text => crate::t!("Chữ", "Text"),
+            ToolKind::Number => crate::t!("Số thứ tự", "Number"),
+            ToolKind::Mosaic => crate::t!("Làm mờ", "Blur"),
+            ToolKind::Highlighter => crate::t!("Bút dạ", "Marker"),
         }
     }
 }
@@ -1184,14 +1184,14 @@ pub fn sample_loupe(shots: &[MonitorShot], x: i32, y: i32, side: usize) -> Vec<u
 /// Mặt thẻ của tiện ích "Ảnh chụp": nút chụp nhanh và 20 ảnh gần nhất để bấm mở lại phần vẽ.
 pub fn face(app: &App) -> Face {
     let mut card = vec![Block::Buttons(vec![
-        Button::new("Chụp màn hình", Action::Sys(Sys::Screenshot)).main(),
+        Button::new(crate::t!("Chụp màn hình", "Screenshot"), Action::Sys(Sys::Screenshot)).main(),
     ])];
     if app.snap_history.is_empty() {
         card.push(Block::Note(
-            "Chưa có ảnh chụp nào. 20 ảnh gần nhất sẽ hiện ở đây để mở lại phần vẽ.".into(),
+            crate::t!("Chưa có ảnh chụp nào. 20 ảnh gần nhất sẽ hiện ở đây để mở lại phần vẽ.", "No screenshots yet. Your last 20 will appear here for editing.").into(),
         ));
     } else {
-        card.push(Block::Section(format!("Gần đây ({})", app.snap_history.len())));
+        card.push(Block::Section(crate::tf!("Gần đây ({})", "Recent ({})", app.snap_history.len())));
         let now = app.unix();
         let lines = app
             .snap_history
@@ -1228,13 +1228,13 @@ impl App {
                 self.state.pill.push(now, News::SnapCopied(path), false);
             }
             SnapEvent::Saved { .. } => {
-                self.state.pill.show_said(now, "Đã lưu ảnh".into(), FEEDBACK_MS * 2);
+                self.state.pill.show_said(now, crate::t!("Đã lưu ảnh", "Image saved").into(), FEEDBACK_MS * 2);
             }
             SnapEvent::OcrDone { words } => {
                 let text = if words == 0 {
-                    "Không thấy chữ trong ảnh".into()
+                    crate::t!("Không thấy chữ trong ảnh", "No text found").into()
                 } else {
-                    format!("Đã chép {words} chữ")
+                    crate::tf!("Đã chép {words} chữ", "Copied {words} words")
                 };
                 self.state.pill.show_said(now, text, FEEDBACK_MS * 2);
             }

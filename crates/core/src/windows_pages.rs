@@ -31,6 +31,14 @@ pub struct WindowsPage {
 }
 
 impl WindowsPage {
+    pub fn name(&self) -> &'static str {
+        crate::t!(self.vi, self.en)
+    }
+
+    pub fn alternate_name(&self) -> &'static str {
+        crate::t!(self.en, self.vi)
+    }
+
     pub const fn icon_key(&self) -> &'static str {
         match self.kind {
             Kind::Settings => SETTINGS_ICON_KEY,

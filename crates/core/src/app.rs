@@ -31,6 +31,7 @@ const BAR_HIDE_MS: Ms = 700;
 /// Vừa đổi cài đặt của thanh thì cho thấy chừng này.
 const BAR_LOOK_MS: Ms = 2_500;
 const COPY_FAILED: &str = "Chưa chép được, bấm lại";
+const COPY_FAILED_EN: &str = "Copy failed, try again";
 const HOVER_CLOSE_MS: Ms = 500;
 /// Kéo thanh tua thì chờ tay dừng chừng này rồi mới báo app nhạc, để nhạc không giật theo từng điểm ảnh.
 const SEEK_DELAY_MS: Ms = 150;
@@ -1118,7 +1119,7 @@ impl App {
         let hour = if cfg.muoi_hai { (c.hour + 11) % 12 + 1 } else { c.hour };
         let mut time = format!("{hour:02}:{:02}", c.minute);
         if cfg.giay { time.push_str(&format!(":{:02}", self.unix().rem_euclid(60))); }
-        if cfg.muoi_hai { time.push_str(if c.hour < 12 { " SA" } else { " CH" }); }
+        if cfg.muoi_hai { time.push_str(if c.hour < 12 { crate::t!(" SA", " AM") } else { crate::t!(" CH", " PM") }); }
         time
     }
 
@@ -1126,18 +1127,18 @@ impl App {
         use crate::config::DateStyle;
         let c = self.clock;
         let cfg = &self.config.dong_ho;
-        let day = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"][usize::from(c.weekday % 7)];
+        let day = crate::config::WeekStart::ThuHai.names()[usize::from(c.weekday % 7)];
         if !cfg.mau.trim().is_empty() {
             return cfg.mau.trim().chars().filter(|c| !c.is_control()).take(32).collect::<String>()
                 .replace("%a", day).replace("%d", &format!("{:02}", c.day))
                 .replace("%m", &format!("{:02}", c.month)).replace("%Y", &c.year.to_string());
         }
         let date = match cfg.ngay {
-            DateStyle::So => format!("{}/{}", c.day, c.month),
-            DateStyle::Chu => format!("{} thg {}", c.day, c.month),
-            DateStyle::Nam => format!("{}/{}/{}", c.day, c.month, c.year),
+            DateStyle::So => crate::tf!("{}/{}", "{1}/{0}", c.day, c.month),
+            DateStyle::Chu => crate::t!(format!("{} thg {}", c.day, c.month), format!("{} {}", crate::fmt::month(c.month), c.day)),
+            DateStyle::Nam => crate::tf!("{}/{}/{}", "{1}/{0}/{2}", c.day, c.month, c.year),
         };
-        if cfg.thu { format!("{day} {date}") } else { date }
+        if cfg.thu { crate::tf!("{day} {date}", "{day}, {date}") } else { date }
     }
 
     fn next_wake(&self, now: Ms) -> Option<Ms> {
@@ -1541,15 +1542,15 @@ impl App {
                 if shown {
                     self.state.pill.take_active();
                 }
-                self.state.pill.show_said(now, if shown { "Đã chép mã" } else { "Đã chép" }.into(), FEEDBACK_MS);
+                self.state.pill.show_said(now, if shown { crate::t!("Đã chép mã", "Code copied") } else { crate::t!("Đã chép", "Copied") }.into(), FEEDBACK_MS);
             }
             Event::Copied(_, false) => {
-                self.state.pill.show_said(now, COPY_FAILED.into(), FEEDBACK_MS);
+                self.state.pill.show_said(now, crate::t!(COPY_FAILED, COPY_FAILED_EN).into(), FEEDBACK_MS);
             }
             Event::ConfigError(msg) => {
                 // Phần sau dấu hai chấm là lời của bộ đọc TOML, bằng tiếng Anh. Pill chỉ cần chỗ sai.
                 let at = msg.split(':').next().unwrap_or_default();
-                self.state.pill.show_said(now, format!("File cấu hình sai, {at}"), ERROR_MS);
+                self.state.pill.show_said(now, crate::tf!("File cấu hình sai, {at}", "Invalid config, {at}"), ERROR_MS);
             }
             Event::Recovered(old) => {
                 self.saved.recover(*old);
@@ -1670,9 +1671,9 @@ impl App {
             }
             Event::ChargeTime(id, minutes) => {
                 if id == self.state.charge_id && let Some(b) = self.battery.filter(|b| b.charging) {
-                    let mut label = format!("Cắm sạc {}%", b.percent);
+                    let mut label = crate::tf!("Cắm sạc {}%", "Charging {}%", b.percent);
                     if b.percent < 100 && let Some(m) = minutes {
-                        label.push_str(&format!(" · đầy sau khoảng {}", crate::widget::machine::fmt_hm_mins(m)));
+                        label.push_str(&crate::tf!(" · đầy sau khoảng {}", " · full in about {}", crate::widget::machine::fmt_hm_mins(m)));
                     }
                     self.state.pill.show_said(now, label, 3500);
                 }
@@ -1685,13 +1686,13 @@ impl App {
                             self.state.charge_id += 1;
                             fx.push(Effect::ChargeTime(self.state.charge_id));
                         } else {
-                            self.state.pill.show_said(now, format!("Rút sạc {}%", new.percent), 3500);
+                            self.state.pill.show_said(now, crate::tf!("Rút sạc {}%", "Unplugged {}%", new.percent), 3500);
                         }
                     }
                     (Some(_), Some(new)) if !new.charging => {
                         let low = &mut self.state.lowest_battery;
                         if [20, 10].iter().any(|&limit| *low > limit && new.percent <= limit) {
-                            self.state.pill.show_said(now, format!("Còn {}% pin", new.percent), 3500);
+                            self.state.pill.show_said(now, crate::tf!("Còn {}% pin", "{}% battery left", new.percent), 3500);
                         }
                         *low = (*low).min(new.percent);
                     }
@@ -1765,13 +1766,13 @@ impl App {
             }
             Event::CleanFailed => {
                 self.cleaning = CleanState::Idle;
-                self.state.pill.show_said(now, "Không dọn được RAM".into(), ERROR_MS);
+                self.state.pill.show_said(now, crate::t!("Không dọn được RAM", "Could not free up RAM").into(), ERROR_MS);
             }
             Event::CleanPartial(cleaned) => {
                 self.saved.cleaned = Some(cleaned);
                 fx.push(Effect::Save(Box::new(self.saved.clone())));
                 self.cleaning = CleanState::Idle;
-                self.state.pill.show_said(now, "Đã dọn một phần".into(), ERROR_MS);
+                self.state.pill.show_said(now, crate::t!("Đã dọn một phần", "Partially cleared").into(), ERROR_MS);
             }
             Event::Cleaned(cleaned) => {
                 self.saved.cleaned = Some(cleaned);
@@ -1926,7 +1927,7 @@ impl App {
                 if self.sort_pill_click(now, fx) {
                     return;
                 }
-                let retry = matches!(&self.pill, Pill::Said(s) if s == COPY_FAILED) && self.state.pill.code().is_some();
+                let retry = matches!(&self.pill, Pill::Said(s) if s == COPY_FAILED || s == COPY_FAILED_EN) && self.state.pill.code().is_some();
                 if !self.panel_open() && (self.pill.is_news() || retry) && self.pill_visible_on(mon) {
                     // Mã còn trên pill tới khi chép xong, để bấm lại được nếu app khác đang giữ clipboard.
                     if let Some(code) = self.state.pill.code() {

@@ -3,6 +3,7 @@
 //! Không tạo luồng thường trực: dùng `Worker::every` và `worker::aside`.
 //! Không ghi log, không ghi file cho địa chỉ lịch hay nội dung sự kiện.
 
+use pilune_core::t;
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -258,7 +259,7 @@ pub(crate) fn fetch_ics(url: &str, etag: Option<&str>, limit: usize, timeout: Du
     match reply.status {
         304 => Ok(FetchReply::NotModified),
         200..=299 => Ok(FetchReply::Ok { body: reply.body, etag: reply.etag }),
-        _ => Err(io::Error::other("máy chủ lịch báo lỗi")),
+        _ => Err(io::Error::other(t!("máy chủ lịch báo lỗi", "Calendar server error"))),
     }
 }
 

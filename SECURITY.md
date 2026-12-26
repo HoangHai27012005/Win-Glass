@@ -1,0 +1,17 @@
+# Security policy
+
+Report suspected security issues privately through **Security → Advisories → Report a vulnerability** on the GitHub repository when private reporting is enabled. If that control is unavailable, ask a maintainer for a private channel without disclosing details. Maintainers can create a private draft GitHub Security Advisory. Please do not put details in public issues, pull requests or screenshots.
+
+Include the affected commit, Windows build, how Pilune was installed, whether UAC or an optional task was involved, the observed impact and minimal reproduction steps using synthetic data. Redact account information, local paths, notification contents and credentials.
+
+## Scope
+
+The bar normally runs at user privilege. Review changes across the boundary between it and `pilune-clean.exe`, including the installer, file permissions, scheduled tasks, command arguments and named pipes.
+
+- A single optional switch requests UAC consent to install a protected copy of `pilune-clean.exe` as `%ProgramFiles%\Pilune Helper\pilune-helper.exe`. Task Scheduler runs it through `Pilune Helper <SID>`. Other programs running as the same user can invoke the task and contact the named pipe. Treat their requests as untrusted.
+- The scheduled helper only reports Pilune shortcuts, brings windows forward, requests closure of the user’s own windows and frees RAM. Force quit, privileged file deletion and startup changes require separate elevation.
+- Treat data from plugins, command output, downloads, imported settings and other processes as untrusted. Review changes to key storage, OAuth sessions and the data sent to external services.
+
+## Báo lỗi riêng
+
+Dùng mục Security → Advisories của kho GitHub để báo riêng khi tính năng này được bật. Nếu chưa có nút báo lỗi, xin kênh riêng từ người duy trì. Không đăng chi tiết công khai. Ghi phiên bản, quyền đang dùng và cách tái hiện với dữ liệu giả. Phạm vi gồm trợ thủ quyền quản trị, tác vụ đã lên lịch, bộ cài, dữ liệu riêng và kết nối dịch vụ.

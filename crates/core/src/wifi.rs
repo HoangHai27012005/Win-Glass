@@ -77,13 +77,13 @@ pub fn band(mhz: u32) -> Option<(&'static str, u32)> {
 fn fault(key: &str) -> Option<&'static str> {
     let n = key.chars().count();
     if !key.chars().all(|c| (' '..='~').contains(&c)) {
-        return Some("Mật khẩu Wi-Fi không có chữ có dấu, xem lại bộ gõ");
+        return Some(crate::t!("Mật khẩu Wi-Fi không có chữ có dấu, xem lại bộ gõ", "Check your input method for accented letters"));
     }
     match n {
-        0..8 => Some("Mật khẩu có ít nhất 8 ký tự"),
+        0..8 => Some(crate::t!("Mật khẩu có ít nhất 8 ký tự", "Use at least 8 characters")),
         8..=63 => None,
         64 if key.chars().all(|c| c.is_ascii_hexdigit()) => None,
-        _ => Some("Mật khẩu dài nhất 63 ký tự"),
+        _ => Some(crate::t!("Mật khẩu dài nhất 63 ký tự", "Use up to 63 characters")),
     }
 }
 
@@ -129,7 +129,7 @@ impl App {
             },
             Do::Copy(what, text) => {
                 fx.push(Effect::Copy(text));
-                self.state.pill.show_said(self.now, format!("Đã chép {what}"), FEEDBACK_MS);
+                self.state.pill.show_said(self.now, crate::tf!("Đã chép {what}", "Copied {what}"), FEEDBACK_MS);
             }
         }
     }
@@ -178,14 +178,14 @@ impl App {
         j.busy = false;
         match how {
             Tried::Joined => {}
-            Tried::WrongKey => (j.ask, j.error) = (true, Some("Sai mật khẩu, gõ lại")),
-            Tried::Failed => j.error = Some("Chưa nối được. Đến gần hơn rồi thử lại"),
+            Tried::WrongKey => (j.ask, j.error) = (true, Some(crate::t!("Sai mật khẩu, gõ lại", "Wrong password, try again"))),
+            Tried::Failed => j.error = Some(crate::t!("Chưa nối được. Đến gần hơn rồi thử lại", "Move closer and try again")),
         }
         if how == Tried::Joined || !seen {
             ui.joining = None;
         }
         if !seen {
-            let said = if how == Tried::Joined { format!("Đã nối {name}") } else { format!("Chưa nối được {name}") };
+            let said = if how == Tried::Joined { crate::tf!("Đã nối {name}", "Connected to {name}") } else { crate::tf!("Chưa nối được {name}", "Could not connect to {name}") };
             self.state.pill.show_said(self.now, said, FEEDBACK_MS);
         }
     }

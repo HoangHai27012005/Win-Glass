@@ -64,19 +64,19 @@ impl Tab {
 
     pub fn name(self) -> &'static str {
         match self {
-            Tab::Hello => "Bắt đầu",
-            Tab::Bar => "Thanh và tiện ích",
-            Tab::Look => "Giao diện",
+            Tab::Hello => crate::t!("Bắt đầu", "Get started"),
+            Tab::Bar => crate::t!("Thanh và tiện ích", "Bar and widgets"),
+            Tab::Look => crate::t!("Giao diện", "Appearance"),
             Tab::Pill => "Pill",
-            Tab::Plugins => "Plugin",
-            Tab::Apps => "Ứng dụng",
-            Tab::Start => "Start và phím",
-            Tab::Ai => "AI và GitHub",
-            Tab::Clock => "Lịch và thời tiết",
-            Tab::Memory => "Dọn dẹp",
-            Tab::Sort => "Sắp xếp file",
-            Tab::Privacy => "Riêng tư",
-            Tab::About => "Giới thiệu",
+            Tab::Plugins => crate::t!("Plugin", "Plugins"),
+            Tab::Apps => crate::t!("Ứng dụng", "Apps"),
+            Tab::Start => crate::t!("Start và phím", "Start and keys"),
+            Tab::Ai => crate::t!("AI và GitHub", "AI and GitHub"),
+            Tab::Clock => crate::t!("Lịch và thời tiết", "Date and weather"),
+            Tab::Memory => crate::t!("Dọn dẹp", "Cleanup"),
+            Tab::Sort => crate::t!("Sắp xếp file", "Sort files"),
+            Tab::Privacy => crate::t!("Riêng tư", "Privacy"),
+            Tab::About => crate::t!("Giới thiệu", "About"),
         }
     }
 }
@@ -405,10 +405,10 @@ pub const RIGHT_END: u64 = 1;
 /// Tên của cụm trạng thái trong `[thanh]`. Không nằm trong `trai` hay `phai` thì nằm góc phải mặc định.
 pub const STATUS_ID: WidgetId = "trang_thai";
 
-pub const STATUS_ICONS: [(&str, &str); 8] = [
-    ("go", "Bộ gõ"), ("wifi", "Wi-Fi"), ("loa", "Loa"), ("pin", "Pin"),
-    ("so_pin", "Phần trăm pin"), ("ngay", "Ngày"), ("gio", "Giờ"), ("khay", "Mũi tên khay"),
-];
+pub const STATUS_ICONS: crate::lang::Table<(&'static str, &'static str)> = crate::lang::table!(label, [
+    ("go", label("Bộ gõ", "Input")), ("wifi", "Wi-Fi"), ("loa", label("Loa", "Sound")), ("pin", label("Pin", "Battery")),
+    ("so_pin", label("Phần trăm pin", "Battery percent")), ("ngay", label("Ngày", "Date")), ("gio", label("Giờ", "Time")), ("khay", label("Mũi tên khay", "Tray arrow")),
+]);
 
 /// Mã số của một cụm, dùng khi kéo đổi chỗ.
 pub fn code(id: &str) -> u64 {
@@ -771,7 +771,7 @@ impl App {
             Do::ClearArtworkCache => {
                 self.artwork.clear();
                 fx.push(Effect::Settings(Ask::ClearArtworkCache));
-                self.state.pill.show_said(self.now, "Đã xoá bộ nhớ đệm bìa động".into(), FEEDBACK_MS);
+                self.state.pill.show_said(self.now, crate::t!("Đã xoá bộ nhớ đệm bìa động", "Animated cover cache cleared").into(), FEEDBACK_MS);
             }
             Do::PickTheme(id) => self.pick_theme(id, fx),
             Do::UndoTheme => self.undo_theme(fx),
@@ -930,7 +930,7 @@ impl App {
             }
             Do::DuplicateTheme(id) => {
                 if let Some(orig) = self.custom_themes.iter().find(|t| t.id == id).cloned() {
-                    let name = format!("{} (bản sao)", orig.name);
+                    let name = crate::tf!("{} (bản sao)", "{} (copy)", orig.name);
                     let new_id = look::unique_custom_id(&name, &self.custom_themes);
                     self.custom_themes.push(CustomTheme { id: new_id, name, ..orig });
                     fx.push(Effect::Settings(Ask::SaveThemes(look::format_custom_themes(&self.custom_themes))));
@@ -966,7 +966,7 @@ impl App {
                 let code = look::encode_share(&self.look().to_share());
                 fx.push(Effect::Copy(code.clone()));
                 if let Some(s) = &mut self.settings {
-                    s.share_note = Some((format!("Đã chép mã: {code}"), false));
+                    s.share_note = Some((crate::tf!("Đã chép mã: {code}", "Copied code: {code}"), false));
                 }
             }
             Do::PasteThemeCode => fx.push(Effect::Settings(Ask::PasteThemeCode)),
@@ -988,7 +988,7 @@ impl App {
                     self.flush_theme_config(fx);
                     self.tint();
                     if let Some(s) = &mut self.settings {
-                        s.share_note = Some(("Đã áp dụng chủ đề từ mã chia sẻ.".into(), false));
+                        s.share_note = Some((crate::t!("Đã áp dụng chủ đề từ mã chia sẻ.", "Shared theme applied").into(), false));
                     }
                 }
                 Err(reason) => {
@@ -1103,7 +1103,7 @@ impl App {
         match slot {
             Slot::ThemeSaveName => {
                 let n = self.custom_themes.len() + 1;
-                format!("Chủ đề của tôi {n}")
+                crate::tf!("Chủ đề của tôi {n}", "My theme {n}")
             }
             Slot::Engine(index) => index.and_then(|i| self.config.start.cong_cu.get(i)).cloned().unwrap_or_default(),
             Slot::ThemeRename(id) => self
@@ -1199,7 +1199,7 @@ impl App {
                 sorting.away = true;
                 c.trai.retain(|x| x != id);
                 c.phai.retain(|x| x != id);
-                let hint = format!("Thả tay để bỏ {}", name(self));
+                let hint = crate::tf!("Thả tay để bỏ {}", "Release to remove {}", name(self));
                 self.state.pill.show_said(self.now, hint, 10 * FEEDBACK_MS);
             }
             Sorted::Cancel => {
@@ -1215,7 +1215,7 @@ impl App {
                     self.put_bar(fx);
                 }
                 if away {
-                    let said = format!("Đã bỏ {} khỏi thanh", name(self));
+                    let said = crate::tf!("Đã bỏ {} khỏi thanh", "Removed {} from the bar", name(self));
                     self.state.pill.show_said(self.now, said, FEEDBACK_MS);
                 }
             }
@@ -1284,8 +1284,8 @@ impl App {
                 let mut list = self.config.lich.nguon.clone();
                 // Không đặt tên thì tự chọn tên chưa dùng, để không ghi đè lịch đã thêm.
                 let free = || {
-                    let named = (2..).map(|i| format!("Lịch {i}"));
-                    std::iter::once("Lịch".to_string()).chain(named).find(|n| !list.contains(n)).unwrap_or_default()
+                    let named = (2..).map(|i| crate::tf!("Lịch {i}", "Calendar {i}"));
+                    std::iter::once(crate::t!("Lịch", "Calendar").to_string()).chain(named).find(|n| !list.contains(n)).unwrap_or_default()
                 };
                 let (name, url) = pair().unwrap_or_else(|| (free(), text.into()));
                 let url = url.replacen("webcal://", "https://", 1);
@@ -1349,7 +1349,7 @@ impl App {
                     ParseBox::NeedsHost { .. } => {
                         if let Some(s) = &mut self.settings {
                             s.mail_err = Some(
-                                "Tên miền riêng cần ghi thêm máy chủ IMAP, ví dụ ten@congty.vn imap.congty.vn".into(),
+                                crate::t!("Tên miền riêng cần ghi thêm máy chủ IMAP, ví dụ ten@congty.vn imap.congty.vn", "For custom domains, add the IMAP host, e.g. name@example.org imap.example.org").into(),
                             );
                             s.editing = Some(Slot::MailAddress);
                         }
@@ -1368,7 +1368,7 @@ impl App {
                 let password = if spec.host == "imap.gmail.com" { text.replace(' ', "") } else { text.into() };
                 if password.is_empty() {
                     if let Some(s) = &mut self.settings {
-                        s.mail_err = Some("Cần nhập mật khẩu ứng dụng".into());
+                        s.mail_err = Some(crate::t!("Cần nhập mật khẩu ứng dụng", "Enter an app password").into());
                         s.editing = Some(Slot::MailPassword { entry, email });
                     }
                     return;
@@ -1431,7 +1431,7 @@ impl App {
     /// Tên để hiện của một cụm, có sẵn hay của plugin.
     pub fn cluster_name<'a>(&'a self, id: &'a str) -> &'a str {
         if id == STATUS_ID {
-            return "Trạng thái";
+            return crate::t!("Trạng thái", "Status");
         }
         let plugin = || self.widgets.plugins.iter().find(|p| p.id == id).map(|p| p.name.as_str());
         find_tile(id).map(|i| i.name).or_else(plugin).unwrap_or(id)
@@ -1469,7 +1469,15 @@ impl App {
 pub fn search(query: &str) -> Vec<&'static Info> {
     let mut hits: Vec<(f32, &Info)> = widget::ALL
         .iter()
-        .filter_map(|i| Some((fits(query, i.name, &format!("{} {}", i.about, i.group.name()))?, i)))
+        .enumerate()
+        .filter_map(|(index, i)| {
+            let score = |item: &Info, english| {
+                fits(query, item.name, &format!("{} {}", item.about, item.group.localized(english)))
+            };
+            let vi = score(&widget::ALL.vi[index], false);
+            let en = score(&widget::ALL.en[index], true);
+            Some((vi.into_iter().chain(en).max_by(f32::total_cmp)?, i))
+        })
         .collect();
     hits.sort_by(|a, b| b.0.total_cmp(&a.0));
     hits.into_iter().map(|h| h.1).collect()

@@ -3,6 +3,7 @@ name = "pilune-ui"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 # Dữ liệu và icon mẫu để dựng ảnh so với mockup.

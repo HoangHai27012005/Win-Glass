@@ -16,6 +16,7 @@ pub mod color;
 pub mod config;
 pub mod control;
 pub mod data;
+pub mod lang;
 pub mod dock;
 pub mod fmt;
 pub mod layout;

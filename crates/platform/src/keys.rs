@@ -712,7 +712,8 @@ fn handle(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         let at = now();
         if let Some(h) = &s.health && let Some(hwnd) = h.foreground {
             // SAFETY: So sánh với cửa sổ đã kiểm tra quyền, không truy cập bộ nhớ của app.
-            if !h.alive_at(at) || unsafe { GetForegroundWindow() }.0 as isize != hwnd {
+            // Đang chọn cửa sổ thì bảng của Pilune ở trước thay cho app đó.
+            if !h.alive_at(at) || !s.machine.choosing && unsafe { GetForegroundWindow() }.0 as isize != hwnd {
                 return PASS;
             }
         }

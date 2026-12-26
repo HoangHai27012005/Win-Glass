@@ -1,4 +1,5 @@
 //! Nối mạng Wi-Fi bằng mật khẩu, đọc chi tiết và mật khẩu của mạng đang nối.
+use pilune_core::t;
 use super::radio::{Wlan, known, ssid};
 use pilune_core::{
     data::{Secret, WifiAbout},
@@ -241,14 +242,14 @@ fn mac(bytes: &[u8]) -> String {
 
 fn security(auth: DOT11_AUTH_ALGORITHM) -> &'static str {
     match auth {
-        DOT11_AUTH_ALGO_80211_OPEN => "Mạng mở",
+        DOT11_AUTH_ALGO_80211_OPEN => t!("Mạng mở", "Open"),
         DOT11_AUTH_ALGO_80211_SHARED_KEY => "WEP",
         DOT11_AUTH_ALGO_WPA | DOT11_AUTH_ALGO_WPA_PSK => "WPA",
         DOT11_AUTH_ALGO_RSNA => "WPA2 Enterprise",
         DOT11_AUTH_ALGO_RSNA_PSK => "WPA2",
         DOT11_AUTH_ALGO_WPA3_SAE => "WPA3",
         DOT11_AUTH_ALGO_WPA3 | DOT11_AUTH_ALGO_WPA3_ENT => "WPA3 Enterprise",
-        DOT11_AUTH_ALGO_OWE => "Mạng mở, có mã hoá",
+        DOT11_AUTH_ALGO_OWE => t!("Mạng mở, có mã hoá", "Open, encrypted"),
         _ => "",
     }
 }

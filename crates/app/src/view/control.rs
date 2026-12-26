@@ -1,5 +1,6 @@
 //! Control Center và các trang con.
 
+use pilune_core::{t, tf};
 use pilune_core::color::{BLACK, Color, MUTED, TILE, WARN, WHITE};
 use pilune_core::control::Awake;
 use pilune_core::data::{BtDevice, DeviceKind, Display, Layout, Net, PowerMode, Secret, Wifi, WifiAbout, WifiNet};
@@ -178,7 +179,7 @@ fn back(name: &str, right: Option<Node<Action>>) -> Node<Action> {
         .radius(14.0)
         .bg(WHITE.alpha(0.12))
         .hover(WHITE.alpha(0.18))
-        .button("Quay lại", Action::Back);
+        .button(t!("Quay lại", "Back"), Action::Back);
     let mut kids = vec![button, text(name, 16.0, 600).grow()];
     kids.extend(right);
     row(kids).gap(10.0).h(Len::Px(28.0)).pad(2.0, 0.0, 2.0, 0.0)
@@ -233,9 +234,9 @@ fn device_icon(kind: DeviceKind) -> &'static str {
 
 fn screen_name(monitor: usize) -> String {
     match monitor {
-        0 => "Màn chính".into(),
-        1 => "Màn phụ".into(),
-        n => format!("Màn {}", n + 1),
+        0 => t!("Màn chính", "Main").into(),
+        1 => t!("Màn phụ", "Second").into(),
+        n => tf!("Màn {}", "Display {}", n + 1),
     }
 }
 
@@ -263,7 +264,7 @@ fn radio(cx: &Cx, name: &str, sub: &str, image: &'static str, on: bool, set: Act
     }
     let label = row(kids).h(Len::Px(34.0)).gap(10.0).grow();
     let label = match page {
-        Some(page) => label.button(format!("Mở {name}"), go(page)),
+        Some(page) => label.button(tf!("Mở {name}", "Open {name}"), go(page)),
         None => label,
     };
     row([round_button(cx, name, image, on, set), label]).gap(10.0).h(Len::Px(34.0))
@@ -274,9 +275,9 @@ fn top(cx: &Cx) -> Node<Action> {
     let mut nets = Vec::new();
     if let Some(on) = c.radios.wifi {
         let sub = match &c.wifi {
-            _ if !on => "Đang tắt".to_string(),
-            Some(w) if w.connected => w.name.clone().unwrap_or_else(|| "Đã kết nối".into()),
-            _ => "Chưa kết nối".into(),
+            _ if !on => t!("Đang tắt", "Off").to_string(),
+            Some(w) if w.connected => w.name.clone().unwrap_or_else(|| t!("Đã kết nối", "Connected").into()),
+            _ => t!("Chưa kết nối", "Offline").into(),
         };
         let image = if on { "f-wifi-1" } else { "f-wifi-off" };
         nets.push(radio(cx, "Wi-Fi", &sub, image, on, Action::Set(Set::Wifi(!on)), Some(ControlPage::Wifi)));
@@ -284,24 +285,24 @@ fn top(cx: &Cx) -> Node<Action> {
     if let Some(on) = c.radios.bluetooth {
         let used: Vec<&BtDevice> = c.devices.iter().filter(|d| d.connected).collect();
         let sub = match used.as_slice() {
-            _ if !on => "Đang tắt".to_string(),
-            [] => "Chưa có thiết bị".into(),
+            _ if !on => t!("Đang tắt", "Off").to_string(),
+            [] => t!("Chưa có thiết bị", "No devices").into(),
             [one] => one.name.clone(),
-            many => format!("{} thiết bị", many.len()),
+            many => tf!("{} thiết bị", "{} devices", many.len()),
         };
         nets.push(radio(cx, "Bluetooth", &sub, "f-bluetooth", on, Action::Set(Set::Bluetooth(!on)), Some(ControlPage::Bluetooth)));
     }
     if nets.is_empty() {
         let (name, sub) = match cx.app.net {
-            Net::Offline | Net::Airplane => ("Mạng", "Mất kết nối"),
-            _ => ("Mạng dây", "Đã kết nối"),
+            Net::Offline | Net::Airplane => (t!("Mạng", "Network"), t!("Mất kết nối", "Disconnected")),
+            _ => (t!("Mạng dây", "Ethernet"), t!("Đã kết nối", "Connected")),
         };
         let image = wifi_icon(cx.app.net);
-        nets.push(radio(cx, name, sub, image, sub == "Đã kết nối", Action::Sys(Sys::SettingsWifi), None));
+        nets.push(radio(cx, name, sub, image, !matches!(cx.app.net, Net::Offline | Net::Airplane), Action::Sys(Sys::SettingsWifi), None));
     } else {
         let flying = c.radios.wifi != Some(true) && c.radios.bluetooth != Some(true);
-        let sub = if flying { "Đang bật" } else { "Đang tắt" };
-        nets.push(radio(cx, "Máy bay", sub, "f-airplane", flying, Action::Set(Set::Airplane(!flying)), None));
+        let sub = if flying { t!("Đang bật", "On") } else { t!("Đang tắt", "Off") };
+        nets.push(radio(cx, t!("Máy bay", "Airplane"), sub, "f-airplane", flying, Action::Set(Set::Airplane(!flying)), None));
     }
     let nets = col(nets)
         .size(HALF, 158.0)
@@ -319,12 +320,12 @@ fn top(cx: &Cx) -> Node<Action> {
     } else {
         Awake::Always
     };
-    let label = col([tight("Giữ máy thức"), ellipsis(sub, 12.0, 500).color(MUTED)])
+    let label = col([tight(t!("Giữ máy thức", "Stay awake")), ellipsis(sub, 12.0, 500).color(MUTED)])
         .justify(Align::Center)
         .h(Len::Px(34.0))
         .grow()
-        .button("Chọn cách giữ máy thức", go(ControlPage::Awake));
-    let keep = row([round_button(cx, "Giữ máy thức", "f-drink-coffee", on, Action::Awake(next)), label])
+        .button(t!("Chọn cách giữ máy thức", "Choose how to stay awake"), go(ControlPage::Awake));
+    let keep = row([round_button(cx, t!("Giữ máy thức", "Stay awake"), "f-drink-coffee", on, Action::Awake(next)), label])
         .size(HALF, 69.0)
         .gap(10.0)
         .pad(12.0, 0.0, 12.0, 0.0)
@@ -346,8 +347,8 @@ fn top(cx: &Cx) -> Node<Action> {
         .button(name, Action::Set(set(!is_on)))
     };
     let pair = row([
-        square("Yên lặng", "f-alert-off", c.power.quiet, Set::Quiet),
-        square("Ánh đêm", "f-weather-moon", c.power.night, Set::Night),
+        square(t!("Yên lặng", "Quiet"), "f-alert-off", c.power.quiet, Set::Quiet),
+        square(t!("Ánh đêm", "Night light"), "f-weather-moon", c.power.night, Set::Night),
     ])
     .gap(GAP);
     row([nets, col([keep, pair]).gap(GAP)]).gap(GAP).align(Align::Start)
@@ -355,28 +356,28 @@ fn top(cx: &Cx) -> Node<Action> {
 
 fn awake_state(cx: &Cx) -> (bool, String) {
     match cx.app.control.awake {
-        Awake::Off => (false, "Đang tắt".into()),
-        Awake::Agents => (true, "Tới khi agent xong".into()),
-        Awake::Until(at) => (true, format!("Tới {}", fmt::reset(&cx.app.clock, at))),
-        Awake::Always => (true, "Tới khi tắt".into()),
+        Awake::Off => (false, t!("Đang tắt", "Off").into()),
+        Awake::Agents => (true, t!("Tới khi agent xong", "Until agent finishes").into()),
+        Awake::Until(at) => (true, tf!("Tới {}", "Until {}", fmt::reset(&cx.app.clock, at))),
+        Awake::Always => (true, t!("Tới khi tắt", "Until disabled").into()),
     }
 }
 
 fn layout_name(l: Layout, laptop: bool) -> (&'static str, &'static str) {
     match l {
-        Layout::Internal if laptop => ("f-laptop", "Chỉ laptop"),
-        Layout::Internal => ("f-desktop", "Chỉ màn chính"),
-        Layout::Clone => ("f-copy", "Nhân đôi"),
-        Layout::Extend => ("f-desktop-arrow-right", "Mở rộng"),
-        Layout::External if laptop => ("f-desktop", "Chỉ màn rời"),
-        Layout::External => ("f-desktop", "Chỉ màn phụ"),
+        Layout::Internal if laptop => ("f-laptop", t!("Chỉ laptop", "Laptop only")),
+        Layout::Internal => ("f-desktop", t!("Chỉ màn chính", "Main only")),
+        Layout::Clone => ("f-copy", t!("Nhân đôi", "Duplicate")),
+        Layout::Extend => ("f-desktop-arrow-right", t!("Mở rộng", "Extend")),
+        Layout::External if laptop => ("f-desktop", t!("Chỉ màn rời", "External only")),
+        Layout::External => ("f-desktop", t!("Chỉ màn phụ", "Second only")),
     }
 }
 
 fn brightness(d: &Display, level: u8, w: f32) -> Node<Action> {
     let sun = icon("f-weather-sunny", 18.0 * (0.78 + f32::from(level) / 360.0));
     Slider {
-        name: format!("Độ sáng {}", screen_name(d.monitor)),
+        name: tf!("Độ sáng {}", "{} brightness", screen_name(d.monitor)),
         value: level,
         w,
         slot: d.monitor as u64,
@@ -387,8 +388,8 @@ fn brightness(d: &Display, level: u8, w: f32) -> Node<Action> {
 
 fn screens(cx: &Cx) -> Option<Node<Action>> {
     let d = cx.app.control.displays.as_ref()?;
-    let label = d.layout.map_or("Chi tiết", |l| layout_name(l, d.laptop).1);
-    let mut kids = vec![head("Màn hình", more(label, ControlPage::Display))];
+    let label = d.layout.map_or(t!("Chi tiết", "Details"), |l| layout_name(l, d.laptop).1);
+    let mut kids = vec![head(t!("Màn hình", "Display"), more(label, ControlPage::Display))];
     let bright: Vec<_> = d.list.iter().filter_map(|s| Some((s, s.brightness?))).collect();
     for (i, (s, level)) in bright.iter().enumerate() {
         let line = if d.list.len() == 1 {
@@ -404,7 +405,7 @@ fn screens(cx: &Cx) -> Option<Node<Action>> {
 fn main_volume(cx: &Cx, w: f32) -> Node<Action> {
     let vol = cx.app.volume;
     Slider {
-        name: "Âm lượng".into(),
+        name: t!("Âm lượng", "Volume").into(),
         value: if vol.muted { 0 } else { vol.level },
         w,
         slot: 0,
@@ -416,17 +417,17 @@ fn main_volume(cx: &Cx, w: f32) -> Node<Action> {
 
 fn volume(cx: &Cx) -> Node<Action> {
     let sound = cx.app.control.sound.as_ref();
-    let output = sound.and_then(|s| s.outputs.iter().find(|o| o.active)).map_or("Chi tiết", |o| &o.name);
+    let output = sound.and_then(|s| s.outputs.iter().find(|o| o.active)).map_or(t!("Chi tiết", "Details"), |o| &o.name);
     let mic = sound.and_then(|s| s.mic.as_ref());
     let line = match mic {
         Some(m) => {
             let image = if m.muted { "f-mic-off" } else { "f-mic" };
-            let mic = round_button(cx, "Micro", image, !m.muted, Action::Set(Set::MicMute(!m.muted)));
+            let mic = round_button(cx, t!("Micro", "Mic"), image, !m.muted, Action::Set(Set::MicMute(!m.muted)));
             row([main_volume(cx, 284.0), mic]).gap(12.0).h(Len::Px(34.0))
         }
         None => row([main_volume(cx, FULL - 2.0 * INNER)]).h(Len::Px(34.0)),
     };
-    tile(vec![head("Âm thanh", more(output, ControlPage::Sound)), below(line, 9.0)])
+    tile(vec![head(t!("Âm thanh", "Sound"), more(output, ControlPage::Sound)), below(line, 9.0)])
 }
 
 fn power(cx: &Cx) -> Option<Node<Action>> {
@@ -443,26 +444,26 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
 
     let mode = mode.map(|now| {
         let all = [
-            (PowerMode::Saver, "f-leaf-one", "Tiết kiệm"),
-            (PowerMode::Balanced, "f-scales", "Cân bằng"),
-            (PowerMode::Performance, "f-rocket", "Hiệu suất"),
+            (PowerMode::Saver, "f-leaf-one", t!("Tiết kiệm", "Saver")),
+            (PowerMode::Balanced, "f-scales", t!("Cân bằng", "Balanced")),
+            (PowerMode::Performance, "f-rocket", t!("Hiệu suất", "Performance")),
         ];
         let picked = all.iter().position(|m| m.0 == now).unwrap_or(1);
         let right = more_max(all[picked].2, ControlPage::Power, if w == HALF { 76.0 } else { 190.0 });
         let options = all.map(|(m, image, name)| (Some(image), name.to_string(), Action::Set(Set::Mode(m))));
         let body = segments("control-mode", w - 2.0 * INNER, 46.0, picked, options.into());
-        tile(vec![head("Nguồn điện", right), below(body, 9.0)]).size(w, 99.25)
+        tile(vec![head(t!("Nguồn điện", "Power"), right), below(body, 9.0)]).size(w, 99.25)
     });
     let battery = (!batteries.is_empty()).then(|| {
         let right = match (cx.app.battery, c.power.left) {
-            (Some(b), _) if b.charging => "Đang sạc".to_string(),
+            (Some(b), _) if b.charging => t!("Đang sạc", "Charging").to_string(),
             (_, Some(minutes)) => fmt::until(0, i64::from(minutes) * 60),
             _ => String::new(),
         };
         let rings = batteries.iter().map(|(image, name, v)| battery_ring(cx, image, name, *v)).collect::<Vec<_>>();
         let align = if rings.len() == 1 { Align::Start } else { Align::Between };
         tile(vec![
-            head("Pin", text(right, 13.0, 600).color(MUTED)),
+            head(t!("Pin", "Battery"), text(right, 13.0, 600).color(MUTED)),
             row(rings).justify(align).pad(0.0, 6.0, 0.0, 0.0),
         ])
         .size(w, 99.25)
@@ -519,12 +520,12 @@ fn segments(key: &str, w: f32, h: f32, picked: usize, all: Vec<(Option<&'static 
 fn actions(cx: &Cx) -> Node<Action> {
     let sure = cx.app.control.confirm == Some(Sys::ShutDown);
     let all = [
-        ("f-screenshot", "Chụp", Sys::Screenshot),
-        ("f-clipboard", "Kho tạm", Sys::Clipboard),
-        ("f-settings", "Cài đặt", Sys::Settings),
-        ("f-lock-closed", "Khóa", Sys::Lock),
-        ("f-sleep", "Ngủ", Sys::Sleep),
-        ("f-power", if sure { "Tắt máy?" } else { "Tắt máy" }, Sys::ShutDown),
+        ("f-screenshot", t!("Chụp", "Capture"), Sys::Screenshot),
+        ("f-clipboard", t!("Kho tạm", "Clipboard"), Sys::Clipboard),
+        ("f-settings", t!("Cài đặt", "Settings"), Sys::Settings),
+        ("f-lock-closed", t!("Khóa", "Lock"), Sys::Lock),
+        ("f-sleep", t!("Ngủ", "Sleep"), Sys::Sleep),
+        ("f-power", if sure { t!("Tắt máy?", "Shut down?") } else { t!("Tắt máy", "Shut down") }, Sys::ShutDown),
     ];
     let cells = all.map(|(image, name, what)| {
         let warn = sure && what == Sys::ShutDown;
@@ -562,15 +563,15 @@ fn field(name: &str, value: &str, extra: Option<Node<Action>>) -> Node<Action> {
 
 fn rate(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.0;
-    if mb >= 0.1 { format!("{mb:.1} MB/s").replace('.', ",") } else { format!("{} KB/s", bytes / 1_024) }
+    if mb >= 0.1 { format!("{mb:.1} MB/s").replace('.', t!(",", ".")) } else { format!("{} KB/s", bytes / 1_024) }
 }
 
 fn wifi(cx: &Cx) -> Vec<Node<Action>> {
     let c = &cx.app.control;
     let on = c.radios.wifi == Some(true);
-    let mut out = vec![back("Wi-Fi", Some(switch(cx, "Bật Wi-Fi", on, Action::Set(Set::Wifi(!on)))))];
+    let mut out = vec![back("Wi-Fi", Some(switch(cx, t!("Bật Wi-Fi", "Turn on Wi-Fi"), on, Action::Set(Set::Wifi(!on)))))];
     if !on {
-        out.push(below(note("Wi-Fi đang tắt"), 8.0));
+        out.push(below(note(t!("Wi-Fi đang tắt", "Wi-Fi is off")), 8.0));
         return out;
     }
     let joined = c.wifi.as_ref().filter(|w| w.connected);
@@ -578,9 +579,9 @@ fn wifi(cx: &Cx) -> Vec<Node<Action>> {
         out.push(below(tile(connected(cx, w)), 14.0));
     }
     let others = c.wifi.as_ref().map_or(&[][..], |w| &w.others);
-    out.push(heading(if joined.is_some() { "Mạng khác" } else { "Mạng quanh đây" }, if joined.is_some() { 15.0 } else { 14.0 }));
+    out.push(heading(if joined.is_some() { t!("Mạng khác", "Other networks") } else { t!("Mạng quanh đây", "Nearby networks") }, if joined.is_some() { 15.0 } else { 14.0 }));
     if others.is_empty() {
-        out.push(note("Chưa thấy mạng nào"));
+        out.push(note(t!("Chưa thấy mạng nào", "No networks found")));
     }
     out.extend(others.iter().map(|n| network(cx, n)));
     out
@@ -589,46 +590,46 @@ fn wifi(cx: &Cx) -> Vec<Node<Action>> {
 fn connected(cx: &Cx, w: &Wifi) -> Vec<Node<Action>> {
     let ui = &cx.app.control.wifi_ui;
     let sub = match w.locked {
-        Some(true) => "Đã kết nối, có mật khẩu",
-        Some(false) => "Đã kết nối, mạng mở",
-        None => "Đã kết nối",
+        Some(true) => t!("Đã kết nối, có mật khẩu", "Connected, secured"),
+        Some(false) => t!("Đã kết nối, mạng mở", "Connected, open"),
+        None => t!("Đã kết nối", "Connected"),
     };
     let name = w.name.as_deref().unwrap_or("Wi-Fi");
     let sub = text(sub, 13.0, 500).color(MUTED);
     let mut kids = vec![
-        entry(cx, "f-wifi-1", true, name, sub, small_button("Ngắt", Action::Set(Set::WifiLeave)))
+        entry(cx, "f-wifi-1", true, name, sub, small_button(t!("Ngắt", "Disconnect"), Action::Set(Set::WifiLeave)))
             .h(Len::Px(41.0))
             .align(Align::Start),
     ];
     if w.about.as_ref().is_some_and(|a| a.saved) {
         let (value, eye) = match &ui.key {
-            KeyView::Shown(key) => (key.0.as_str(), ("f-eye-off", "Che mật khẩu")),
-            KeyView::Denied => ("Windows không cho xem", ("f-eye", "Hiện mật khẩu")),
-            KeyView::Hidden | KeyView::Reading(_) => ("••••••••", ("f-eye", "Hiện mật khẩu")),
+            KeyView::Shown(key) => (key.0.as_str(), ("f-eye-off", t!("Che mật khẩu", "Hide password"))),
+            KeyView::Denied => (t!("Windows không cho xem", "Blocked by Windows"), ("f-eye", t!("Hiện mật khẩu", "Show password"))),
+            KeyView::Hidden | KeyView::Reading(_) => ("••••••••", ("f-eye", t!("Hiện mật khẩu", "Show password"))),
         };
         kids.push(
             row([
-                text("Mật khẩu", 14.0, 500).color(MUTED),
+                text(t!("Mật khẩu", "Password"), 14.0, 500).color(MUTED),
                 row([ellipsis(value, 14.0, 600)]).justify(Align::End).grow(),
                 super::icon_button(eye.0, 16.0, eye.1, Action::Wifi(Do::ShowKey)),
-                super::icon_button("f-copy", 16.0, "Chép mật khẩu", Action::Wifi(Do::CopyKey)),
+                super::icon_button("f-copy", 16.0, t!("Chép mật khẩu", "Copy password"), Action::Wifi(Do::CopyKey)),
             ])
             .h(Len::Px(32.0))
             .gap(10.0),
         );
     }
     if let Some(ip) = &w.ip {
-        let copy = super::icon_button("f-copy", 16.0, "Chép địa chỉ IP", Action::Wifi(Do::Copy("địa chỉ IP", ip.clone())));
-        kids.push(field("Địa chỉ IP", ip, Some(copy)));
+        let copy = super::icon_button("f-copy", 16.0, t!("Chép địa chỉ IP", "Copy IP address"), Action::Wifi(Do::Copy(t!("địa chỉ IP", "IP address"), ip.clone())));
+        kids.push(field(t!("Địa chỉ IP", "IP address"), ip, Some(copy)));
     }
-    kids.push(field("Tải xuống", &rate(w.down), None));
-    kids.push(field("Tải lên", &rate(w.up), None));
+    kids.push(field(t!("Tải xuống", "Download"), &rate(w.down), None));
+    kids.push(field(t!("Tải lên", "Upload"), &rate(w.up), None));
     if let Some(a) = &w.about {
         let chevron = icon(if ui.more { "f-chevron-up" } else { "f-chevron-down" }, 14.0).color(MUTED);
         kids.push(
-            row([text("Thông tin chi tiết", 14.0, 500).color(MUTED), space(), chevron])
+            row([text(t!("Thông tin chi tiết", "Details"), 14.0, 500).color(MUTED), space(), chevron])
                 .h(Len::Px(32.0))
-                .button("Thông tin chi tiết", Action::Wifi(Do::More)),
+                .button(t!("Thông tin chi tiết", "Details"), Action::Wifi(Do::More)),
         );
         if ui.more {
             kids.extend(details(a));
@@ -643,13 +644,13 @@ fn details(a: &WifiAbout) -> Vec<Node<Action>> {
         signal += &format!(", {dbm} dBm");
     }
     let mut out: Vec<_> = [
-        ("Bảo mật", a.security.to_string()),
-        ("Chuẩn", a.standard.to_string()),
-        ("Băng tần", a.mhz.and_then(band).map_or(String::new(), |(name, channel)| format!("{name}, kênh {channel}"))),
-        ("Tín hiệu", signal),
-        ("Tốc độ nhận", if a.rx > 0 { format!("{} Mb/s", a.rx) } else { String::new() }),
-        ("Tốc độ gửi", if a.tx > 0 { format!("{} Mb/s", a.tx) } else { String::new() }),
-        ("Mặt nạ mạng", a.prefix.map_or(String::new(), mask)),
+        (t!("Bảo mật", "Security"), a.security.to_string()),
+        (t!("Chuẩn", "Protocol"), a.standard.to_string()),
+        (t!("Băng tần", "Band"), a.mhz.and_then(band).map_or(String::new(), |(name, channel)| tf!("{name}, kênh {channel}", "{name}, channel {channel}"))),
+        (t!("Tín hiệu", "Signal"), signal),
+        (t!("Tốc độ nhận", "Receive speed"), if a.rx > 0 { format!("{} Mb/s", a.rx) } else { String::new() }),
+        (t!("Tốc độ gửi", "Send speed"), if a.tx > 0 { format!("{} Mb/s", a.tx) } else { String::new() }),
+        (t!("Mặt nạ mạng", "Subnet mask"), a.prefix.map_or(String::new(), mask)),
     ]
     .into_iter()
     .filter(|(_, value)| !value.is_empty())
@@ -659,11 +660,11 @@ fn details(a: &WifiAbout) -> Vec<Node<Action>> {
     let ipv6 = a.ipv6.clone().unwrap_or_default();
     out.extend(
         [
-            ("Cổng mạng", "cổng mạng", gateway),
+            (t!("Cổng mạng", "Gateway"), t!("cổng mạng", "gateway"), gateway),
             ("DNS", "DNS", a.dns.join(", ")),
-            ("MAC máy này", "MAC máy này", a.mac.clone()),
-            ("MAC bộ phát", "MAC bộ phát", a.bssid.clone()),
-            ("IPv6", "địa chỉ IPv6", ipv6),
+            (t!("MAC máy này", "Local MAC"), t!("MAC máy này", "Local MAC"), a.mac.clone()),
+            (t!("MAC bộ phát", "Router MAC"), t!("MAC bộ phát", "Router MAC"), a.bssid.clone()),
+            ("IPv6", t!("địa chỉ IPv6", "IPv6 address"), ipv6),
         ]
         .into_iter()
         .filter(|(.., value)| !value.is_empty())
@@ -687,7 +688,7 @@ fn address(name: &'static str, said: &'static str, value: String) -> Node<Action
     } else {
         row([label, space(), text(value.clone(), 14.0, 600), copy]).h(Len::Px(32.0))
     };
-    line.gap(10.0).radius(9.0).hover(HOVER).button(format!("Chép {said}"), Action::Wifi(Do::Copy(said, value)))
+    line.gap(10.0).radius(9.0).hover(HOVER).button(tf!("Chép {said}", "Copy {said}"), Action::Wifi(Do::Copy(said, value)))
 }
 
 fn network(cx: &Cx, n: &WifiNet) -> Node<Action> {
@@ -697,12 +698,12 @@ fn network(cx: &Cx, n: &WifiNet) -> Node<Action> {
         ellipsis(&n.name, 14.0, 600).grow(),
     ];
     if joining.is_some_and(|j| j.busy) {
-        kids.push(text("Đang nối…", 13.0, 500).color(MUTED));
+        kids.push(text(t!("Đang nối…", "Connecting…"), 13.0, 500).color(MUTED));
     }
     if n.locked {
         kids.push(icon("f-lock-closed", 14.0).color(MUTED));
     }
-    let head = line(kids).button(format!("Nối {}", n.name), Action::Wifi(Do::Pick(n.name.clone())));
+    let head = line(kids).button(tf!("Nối {}", "Join {}", n.name), Action::Wifi(Do::Pick(n.name.clone())));
     let Some(j) = joining else { return head };
     let mut kids = vec![head];
     if j.ask {
@@ -717,7 +718,7 @@ fn network(cx: &Cx, n: &WifiNet) -> Node<Action> {
 /// Ô mật khẩu, nút mắt để xem chữ đang gõ, và nút Nối.
 fn password(cx: &Cx, j: &Joining) -> Node<Action> {
     let field = Node::new(Kind::Input {
-        hint: "Mật khẩu Wi-Fi".into(),
+        hint: t!("Mật khẩu Wi-Fi", "Wi-Fi password").into(),
         style: TextStyle::new(14.0, 500),
         make: |t| Action::Wifi(Do::Typed(Secret(t))),
         live: Some(Live {
@@ -730,7 +731,7 @@ fn password(cx: &Cx, j: &Joining) -> Node<Action> {
     })
     .grow()
     .key(Key::at("wifi-password", &j.name), Motion::Slide);
-    let (image, name) = if j.shown { ("f-eye-off", "Che mật khẩu") } else { ("f-eye", "Hiện mật khẩu") };
+    let (image, name) = if j.shown { ("f-eye-off", t!("Che mật khẩu", "Hide password")) } else { ("f-eye", t!("Hiện mật khẩu", "Show password")) };
     let eye = row([icon(image, 16.0).color(MUTED)])
         .size(28.0, 28.0)
         .center()
@@ -738,7 +739,7 @@ fn password(cx: &Cx, j: &Joining) -> Node<Action> {
         .hover(WHITE.alpha(0.1))
         .button(name, Action::Wifi(Do::Reveal));
     let field = row([field, eye]).h(Len::Px(34.0)).pad(11.0, 0.0, 3.0, 0.0).bg(BLACK.alpha(0.35)).radius(10.0).grow();
-    let join = row([text("Nối", 13.0, 600).color(BLACK)])
+    let join = row([text(t!("Nối", "Join"), 13.0, 600).color(BLACK)])
         .h(Len::Px(34.0))
         .pad(15.0, 0.0, 15.0, 0.0)
         .center()
@@ -746,7 +747,7 @@ fn password(cx: &Cx, j: &Joining) -> Node<Action> {
         .hover(WHITE.alpha(0.15))
         .radius(10.0)
         .opacity(if j.busy { 0.5 } else { 1.0 })
-        .button("Nối mạng này", Action::Wifi(Do::Join));
+        .button(t!("Nối mạng này", "Join network"), Action::Wifi(Do::Join));
     row([field, join]).gap(8.0).pad(10.0, 0.0, 10.0, 10.0)
 }
 
@@ -755,12 +756,12 @@ fn password(cx: &Cx, j: &Joining) -> Node<Action> {
 fn bluetooth(cx: &Cx) -> Vec<Node<Action>> {
     let c = &cx.app.control;
     let on = c.radios.bluetooth == Some(true);
-    let mut out = vec![back("Bluetooth", Some(switch(cx, "Bật Bluetooth", on, Action::Set(Set::Bluetooth(!on)))))];
+    let mut out = vec![back("Bluetooth", Some(switch(cx, t!("Bật Bluetooth", "Turn on Bluetooth"), on, Action::Set(Set::Bluetooth(!on)))))];
     if !on {
-        out.push(below(note("Bluetooth đang tắt"), 8.0));
+        out.push(below(note(t!("Bluetooth đang tắt", "Bluetooth is off")), 8.0));
         return out;
     }
-    for (connected, name) in [(true, "Đang kết nối"), (false, "Đã ghép đôi")] {
+    for (connected, name) in [(true, t!("Đang kết nối", "Connected")), (false, t!("Đã ghép đôi", "Paired"))] {
         let list: Vec<_> = c.devices.iter().filter(|d| d.connected == connected).collect();
         if list.is_empty() {
             continue;
@@ -769,27 +770,27 @@ fn bluetooth(cx: &Cx) -> Vec<Node<Action>> {
         out.extend(list.into_iter().map(|d| device(cx, d)));
     }
     if c.devices.is_empty() {
-        out.push(below(note("Chưa ghép đôi thiết bị nào"), 8.0));
+        out.push(below(note(t!("Chưa ghép đôi thiết bị nào", "No paired devices")), 8.0));
     }
-    let add = row([text("Thêm thiết bị", 14.0, 600)])
+    let add = row([text(t!("Thêm thiết bị", "Add device"), 14.0, 600)])
         .center()
         .h(Len::Px(36.0))
         .bg(WHITE.alpha(0.12))
         .hover(WHITE.alpha(0.18))
         .radius(12.0)
-        .button("Thêm thiết bị", Action::Sys(Sys::SettingsBluetooth));
+        .button(t!("Thêm thiết bị", "Add device"), Action::Sys(Sys::SettingsBluetooth));
     out.push(below(add, 14.0));
     out
 }
 
 fn device(cx: &Cx, d: &BtDevice) -> Node<Action> {
     let (sub, color) = match (d.connected, d.battery) {
-        (false, _) => ("Chưa kết nối".to_string(), MUTED),
-        (true, Some(v @ 0..20)) => (format!("Pin {v}%, sắp hết"), WARN),
-        (true, Some(v)) => (format!("Pin {v}%"), MUTED),
-        (true, None) => ("Đã kết nối".into(), MUTED),
+        (false, _) => (t!("Chưa kết nối", "Offline").to_string(), MUTED),
+        (true, Some(v @ 0..20)) => (tf!("Pin {v}%, sắp hết", "Battery low, {v}%"), WARN),
+        (true, Some(v)) => (tf!("Pin {v}%", "Battery {v}%"), MUTED),
+        (true, None) => (t!("Đã kết nối", "Connected").into(), MUTED),
     };
-    let label = if d.connected { "Ngắt" } else { "Kết nối" };
+    let label = if d.connected { t!("Ngắt", "Disconnect") } else { t!("Kết nối", "Connect") };
     let button = small_button(label, Action::Set(Set::BtConnect(d.id.clone(), !d.connected)));
     entry(cx, device_icon(d.kind), d.connected, &d.name, text(sub, 13.0, 500).color(color), button).h(Len::Px(48.0))
 }
@@ -804,20 +805,20 @@ fn sound(cx: &Cx) -> Vec<Node<Action>> {
         row([text(shown.to_string(), 13.0, 500).color(MUTED)]).justify(Align::End).w(Len::Px(24.0)),
     ])
     .gap(12.0);
-    let mut out = vec![back("Âm thanh", None), below(line, 14.0)];
+    let mut out = vec![back(t!("Âm thanh", "Sound"), None), below(line, 14.0)];
     let Some(s) = &cx.app.control.sound else {
-        out.push(below(note("Chưa đọc được thiết bị âm thanh"), 8.0));
+        out.push(below(note(t!("Chưa đọc được thiết bị âm thanh", "Audio devices unavailable")), 8.0));
         return out;
     };
     if !s.outputs.is_empty() {
         let rows = s.outputs.iter().map(|o| {
             (device_icon(o.kind), o.name.clone(), o.active, Action::Set(Set::Output(o.id.clone())))
         });
-        out.push(heading("Phát ra", 15.0));
+        out.push(heading(t!("Phát ra", "Output"), 15.0));
         out.push(choices(cx, "control-output", rows.collect()));
     }
     if !s.apps.is_empty() {
-        out.push(heading("Từng ứng dụng", 15.0));
+        out.push(heading(t!("Từng ứng dụng", "By app"), 15.0));
     }
     for a in &s.apps {
         let image = match &a.icon {
@@ -825,7 +826,7 @@ fn sound(cx: &Cx) -> Vec<Node<Action>> {
             None => blank(21.0, 21.0),
         };
         let slider = Slider {
-            name: format!("Âm lượng {}", a.name),
+            name: tf!("Âm lượng {}", "{} volume", a.name),
             value: if a.muted { 0 } else { a.level },
             w: 150.0,
             slot: a.id,
@@ -835,15 +836,15 @@ fn sound(cx: &Cx) -> Vec<Node<Action>> {
     }
     if let Some(m) = &s.mic {
         let image = if m.muted { "f-mic-off" } else { "f-mic" };
-        let button = round_button(cx, "Bật micro", image, !m.muted, Action::Set(Set::MicMute(!m.muted)));
+        let button = round_button(cx, t!("Bật micro", "Unmute mic"), image, !m.muted, Action::Set(Set::MicMute(!m.muted)));
         let slider = Slider {
-            name: "Độ nhạy micro".into(),
+            name: t!("Độ nhạy micro", "Mic sensitivity").into(),
             value: m.level,
             w: 150.0,
             slot: 0,
             make: |_, v| Action::Set(Set::MicVolume(percent(v))),
         };
-        out.push(heading("Micro", 15.0));
+        out.push(heading(t!("Micro", "Mic"), 15.0));
         out.push(mix(button, 7.0, &m.name, slider).pad(1.0, 0.0, 6.0, 0.0));
     }
     out
@@ -864,9 +865,9 @@ fn mix(image: Node<Action>, gap: f32, name: &str, slider: Slider) -> Node<Action
 // ---- Trang màn hình ----
 
 fn display(cx: &Cx) -> Vec<Node<Action>> {
-    let mut out = vec![back("Màn hình", None)];
+    let mut out = vec![back(t!("Màn hình", "Display"), None)];
     let Some(d) = &cx.app.control.displays else {
-        out.push(below(note("Chưa đọc được màn hình"), 8.0));
+        out.push(below(note(t!("Chưa đọc được màn hình", "Display unavailable")), 8.0));
         return out;
     };
     if let Some(now) = d.layout {
@@ -898,8 +899,8 @@ fn display(cx: &Cx) -> Vec<Node<Action>> {
     for (i, s) in d.list.iter().enumerate() {
         out.push(below(screen(cx, s), if i == 0 && d.layout.is_none() { 14.0 } else { GAP }));
     }
-    let dark = switch(cx, "Nền tối cho ứng dụng", d.dark, Action::Set(Set::Dark(!d.dark)));
-    let line = row([text("Nền tối cho ứng dụng", 14.0, 500).color(MUTED).grow(), dark]).h(Len::Px(32.0));
+    let dark = switch(cx, t!("Nền tối cho ứng dụng", "Dark mode for apps"), d.dark, Action::Set(Set::Dark(!d.dark)));
+    let line = row([text(t!("Nền tối cho ứng dụng", "Dark mode for apps"), 14.0, 500).color(MUTED).grow(), dark]).h(Len::Px(32.0));
     out.push(below(line, 12.0));
     out
 }
@@ -920,8 +921,8 @@ fn screen(cx: &Cx, s: &Display) -> Node<Action> {
     // Tần số vẫn như cũ nghĩa là Windows chưa đổi, hoặc không đổi được.
     if let Some(r) = cx.app.control.rate_checks.iter().find(|r| r.monitor == s.monitor && r.old != s.hz) {
         let left = r.until.saturating_sub(cx.app.now).div_ceil(1_000);
-        let ask = text(format!("Giữ {} Hz? Trở lại sau {left} giây", s.hz), 13.0, 500).grow();
-        let keep = small_button("Giữ", Action::Set(Set::KeepRate(s.monitor)));
+        let ask = text(tf!("Giữ {} Hz? Trở lại sau {left} giây", "Keep {} Hz? Revert in {left}s", s.hz), 13.0, 500).grow();
+        let keep = small_button(t!("Giữ", "Keep"), Action::Set(Set::KeepRate(s.monitor)));
         kids.push(below(row([ask, keep]).h(Len::Px(28.0)).gap(GAP), GAP));
     }
     tile(kids)
@@ -931,22 +932,22 @@ fn screen(cx: &Cx, s: &Display) -> Node<Action> {
 
 fn power_page(cx: &Cx) -> Vec<Node<Action>> {
     let c = &cx.app.control;
-    let mut out = vec![back("Nguồn điện", None)];
+    let mut out = vec![back(t!("Nguồn điện", "Power"), None)];
     if let Some(now) = c.power.mode {
         let rows = vec![
-            ("f-leaf-one", "Tiết kiệm".into(), now == PowerMode::Saver, Action::Set(Set::Mode(PowerMode::Saver))),
-            ("f-scales", "Cân bằng".into(), now == PowerMode::Balanced, Action::Set(Set::Mode(PowerMode::Balanced))),
+            ("f-leaf-one", t!("Tiết kiệm", "Saver").into(), now == PowerMode::Saver, Action::Set(Set::Mode(PowerMode::Saver))),
+            ("f-scales", t!("Cân bằng", "Balanced").into(), now == PowerMode::Balanced, Action::Set(Set::Mode(PowerMode::Balanced))),
             (
                 "f-rocket",
-                "Hiệu suất".into(),
+                t!("Hiệu suất", "Performance").into(),
                 now == PowerMode::Performance,
                 Action::Set(Set::Mode(PowerMode::Performance)),
             ),
         ];
-        out.push(heading("Chế độ", 14.0));
+        out.push(heading(t!("Chế độ", "Mode"), 14.0));
         out.push(choices(cx, "control-power-mode", rows));
     } else {
-        out.push(below(note("Chưa đọc được chế độ nguồn"), 8.0));
+        out.push(below(note(t!("Chưa đọc được chế độ nguồn", "Power mode unavailable")), 8.0));
     }
     if c.plans.len() > 1 {
         let rows = c
@@ -954,16 +955,16 @@ fn power_page(cx: &Cx) -> Vec<Node<Action>> {
             .iter()
             .map(|p| ("f-flash", p.name.clone(), p.active, Action::Set(Set::PowerPlan(p.id.clone()))))
             .collect();
-        out.push(heading("Kế hoạch nguồn", 15.0));
+        out.push(heading(t!("Kế hoạch nguồn", "Power plans"), 15.0));
         out.push(choices(cx, "control-power-plan", rows));
     }
-    let more = row([text("Thêm cài đặt nguồn", 14.0, 600)])
+    let more = row([text(t!("Thêm cài đặt nguồn", "More power settings"), 14.0, 600)])
         .center()
         .h(Len::Px(36.0))
         .bg(WHITE.alpha(0.12))
         .hover(WHITE.alpha(0.18))
         .radius(12.0)
-        .button("Thêm cài đặt nguồn", Action::Sys(Sys::SettingsPower));
+        .button(t!("Thêm cài đặt nguồn", "More power settings"), Action::Sys(Sys::SettingsPower));
     out.push(below(more, 14.0));
     out
 }
@@ -973,19 +974,19 @@ fn power_page(cx: &Cx) -> Vec<Node<Action>> {
 fn awake(cx: &Cx) -> Vec<Node<Action>> {
     let now = cx.app.control.awake;
     let hour = cx.app.unix() + 3_600;
-    let mut rows = vec![("f-dismiss", "Tắt".to_string(), now == Awake::Off, Action::Awake(Awake::Off))];
+    let mut rows = vec![("f-dismiss", t!("Tắt", "Off").to_string(), now == Awake::Off, Action::Awake(Awake::Off))];
     if cx.app.agents.is_some() {
-        rows.push(("f-bot", "Tới khi agent xong".into(), now == Awake::Agents, Action::Awake(Awake::Agents)));
+        rows.push(("f-bot", t!("Tới khi agent xong", "Until agent finishes").into(), now == Awake::Agents, Action::Awake(Awake::Agents)));
     }
     let until = match now {
-        Awake::Until(at) => format!("Tới {}", fmt::reset(&cx.app.clock, at)),
-        _ => "1 giờ".into(),
+        Awake::Until(at) => tf!("Tới {}", "Until {}", fmt::reset(&cx.app.clock, at)),
+        _ => t!("1 giờ", "1 hour").into(),
     };
     rows.push(("f-timer", until, matches!(now, Awake::Until(_)), Action::Awake(Awake::Until(hour))));
-    rows.push(("f-drink-coffee", "Tới khi tắt".into(), now == Awake::Always, Action::Awake(Awake::Always)));
+    rows.push(("f-drink-coffee", t!("Tới khi tắt", "Until disabled").into(), now == Awake::Always, Action::Awake(Awake::Always)));
     vec![
-        back("Giữ máy thức", None),
+        back(t!("Giữ máy thức", "Stay awake"), None),
         below(choices(cx, "control-awake", rows), 14.0),
-        note("Máy và màn hình không tự ngủ. Bấm nút Ngủ thì vẫn ngủ."),
+        note(t!("Máy và màn hình không tự ngủ. Bấm nút Ngủ thì vẫn ngủ.", "Stops auto-sleep. You can still choose Sleep.")),
     ]
 }

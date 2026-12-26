@@ -1,5 +1,6 @@
 //! Tách và làm sạch tên file tải về, chống thoát thư mục, đổi tên không ghi đè và gắn Mark of the Web.
 
+use pilune_core::t;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
@@ -276,11 +277,11 @@ pub(crate) fn safe_child_path_with_budget(dir: &Path, safe_name: &str, max_utf16
     let mut comps = Path::new(&name).components();
     match (comps.next(), comps.next()) {
         (Some(Component::Normal(_)), None) => {}
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "tên file không hợp lệ")),
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, t!("tên file không hợp lệ", "Invalid filename"))),
     }
     let path = dir.join(&name);
     if path.parent() != Some(dir) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "đường dẫn vượt ra ngoài thư mục đích"));
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, t!("đường dẫn vượt ra ngoài thư mục đích", "Path outside target folder")));
     }
     Ok(path)
 }
@@ -309,7 +310,7 @@ pub fn rename_unique(temp_path: &Path, dir: &Path, safe_name: &str) -> io::Resul
             Err(e) => return Err(io::Error::other(e.to_string())),
         }
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "không tìm được tên file trống"))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, t!("không tìm được tên file trống", "No free filename")))
 }
 
 /// Đổi tên trực tiếp qua handle đang giữ bằng `FileRenameInfoEx` (cờ 0, không ghi đè, không TOCTOU theo đường dẫn).
@@ -354,7 +355,7 @@ pub(crate) fn rename_handle_unique(file: &File, dir: &Path, safe_name: &str) -> 
             Err(e) => return Err(e),
         }
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "không tìm được tên file trống"))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, t!("không tìm được tên file trống", "No free filename")))
 }
 
 /// Gắn luồng thay thế `:Zone.Identifier` (`ZoneId=3`) đánh dấu file tải từ mạng.

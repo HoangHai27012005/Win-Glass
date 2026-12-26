@@ -16,6 +16,9 @@ use crate::settings;
 
 pub const MICROSOFT_UNSUPPORTED: &str = "Microsoft không còn cho đọc bằng mật khẩu ứng dụng";
 pub const READ_ONLY_NOTE: &str = "Qua IMAP, Pilune đếm thư chưa đọc và lấy người gửi, tiêu đề và ngày của tối đa 8 thư chưa đọc mỗi hòm, không đánh dấu đã đọc.";
+pub fn read_only_note() -> &'static str {
+    crate::t!(READ_ONLY_NOTE, "Pilune uses IMAP to count unread mail and fetch the sender, subject and date of up to 8 unread messages per account without marking them read.")
+}
 pub const MAX_PREVIEW: usize = 8;
 pub const MAX_SESSION_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOKENS: usize = 65_536;
@@ -148,22 +151,22 @@ pub fn entry_key(entry: &str) -> String {
 pub fn parse_box(entry: &str) -> ParseBox {
     let mut parts = entry.split_whitespace();
     let Some(email) = parts.next() else {
-        return ParseBox::Invalid("Cần nhập địa chỉ thư");
+        return ParseBox::Invalid(crate::t!("Cần nhập địa chỉ thư", "Enter an email address"));
     };
     let explicit_host = parts.next();
     if parts.next().is_some() {
-        return ParseBox::Invalid("Chỉ ghi địa chỉ thư và tên máy chủ IMAP cách nhau bằng dấu cách");
+        return ParseBox::Invalid(crate::t!("Chỉ ghi địa chỉ thư và tên máy chủ IMAP cách nhau bằng dấu cách", "Enter email and IMAP host separated by a space"));
     }
     if !is_valid_email(email) {
-        return ParseBox::Invalid("Địa chỉ thư không hợp lệ");
+        return ParseBox::Invalid(crate::t!("Địa chỉ thư không hợp lệ", "Invalid email address"));
     }
     let domain = email.split_once('@').map_or("", |x| x.1).to_ascii_lowercase();
     if is_microsoft_domain(&domain) && explicit_host.is_none() {
-        return ParseBox::Unsupported { email: email.into(), reason: MICROSOFT_UNSUPPORTED };
+        return ParseBox::Unsupported { email: email.into(), reason: crate::t!(MICROSOFT_UNSUPPORTED, "Microsoft no longer accepts app passwords") };
     }
     if let Some(host) = explicit_host {
         if !is_valid_host(host) {
-            return ParseBox::Invalid("Tên máy chủ IMAP không hợp lệ");
+            return ParseBox::Invalid(crate::t!("Tên máy chủ IMAP không hợp lệ", "Invalid IMAP host"));
         }
         let host_low = host.to_ascii_lowercase();
         let (provider, webmail) = infer_provider(&domain)
@@ -979,7 +982,7 @@ impl<'a, S: Read + Write> ImapConn<'a, S> {
         self.buf.clear();
         self.pos = 0;
         let mut tmp = [0u8; 4096];
-        let n = self.stream.read(&mut tmp).map_err(|_| MailError::Io("mất kết nối tới máy chủ thư".into()))?;
+        let n = self.stream.read(&mut tmp).map_err(|_| MailError::Io(crate::t!("mất kết nối tới máy chủ thư", "lost connection to mail server").into()))?;
         if n == 0 {
             return Ok(0);
         }
@@ -996,7 +999,7 @@ impl<'a, S: Read + Write> ImapConn<'a, S> {
         loop {
             if self.pos >= self.buf.len() && self.fill()? == 0 {
                 if line.is_empty() {
-                    return Err(MailError::Io("máy chủ ngắt kết nối".into()));
+                    return Err(MailError::Io(crate::t!("máy chủ ngắt kết nối", "server disconnected").into()));
                 }
                 return Ok(line);
             }
@@ -1027,7 +1030,7 @@ impl<'a, S: Read + Write> ImapConn<'a, S> {
         let mut out = Vec::with_capacity(len);
         while out.len() < len {
             if self.pos >= self.buf.len() && self.fill()? == 0 {
-                return Err(MailError::Io("máy chủ ngắt kết nối giữa dữ liệu".into()));
+                return Err(MailError::Io(crate::t!("máy chủ ngắt kết nối giữa dữ liệu", "server disconnected during transfer").into()));
             }
             let take = (len - out.len()).min(self.buf.len() - self.pos);
             out.extend_from_slice(&self.buf[self.pos..self.pos + take]);
@@ -1062,12 +1065,12 @@ impl<'a, S: Read + Write> ImapConn<'a, S> {
             pieces.push(WirePiece::Text(line.to_vec()));
             break;
         }
-        parse_wire_pieces(&pieces).ok_or_else(|| MailError::Protocol("phản hồi IMAP không hợp lệ".into()))
+        parse_wire_pieces(&pieces).ok_or_else(|| MailError::Protocol(crate::t!("phản hồi IMAP không hợp lệ", "invalid IMAP response").into()))
     }
 
     fn write_all(&mut self, data: &[u8]) -> Result<(), MailError> {
-        self.stream.write_all(data).map_err(|_| MailError::Io("không gửi được lệnh tới máy chủ thư".into()))?;
-        self.stream.flush().map_err(|_| MailError::Io("không gửi được lệnh tới máy chủ thư".into()))
+        self.stream.write_all(data).map_err(|_| MailError::Io(crate::t!("không gửi được lệnh tới máy chủ thư", "could not send mail command").into()))?;
+        self.stream.flush().map_err(|_| MailError::Io(crate::t!("không gửi được lệnh tới máy chủ thư", "could not send mail command").into()))
     }
 
     fn send_arg(&mut self, arg: &str) -> Result<(), MailError> {
@@ -1079,7 +1082,7 @@ impl<'a, S: Read + Write> ImapConn<'a, S> {
                 match self.read_response()? {
                     ImapResponse::Continuation(_) => self.write_all(&bytes),
                     ImapResponse::Tagged { status: TagStatus::No, .. } => Err(MailError::AuthFailed),
-                    _ => Err(MailError::Protocol("máy chủ không nhận dữ liệu đăng nhập".into())),
+                    _ => Err(MailError::Protocol(crate::t!("máy chủ không nhận dữ liệu đăng nhập", "server rejected login data").into())),
                 }
             }
         }
@@ -1110,10 +1113,10 @@ pub fn fetch_mailbox<S: Read + Write>(
     // 1. Đọc lời chào từ máy chủ.
     let greeting = conn.read_response()?;
     let ImapResponse::Untagged(toks) = greeting else {
-        return Err(MailError::Protocol("máy chủ thư không gửi lời chào hợp lệ".into()));
+        return Err(MailError::Protocol(crate::t!("máy chủ thư không gửi lời chào hợp lệ", "invalid server greeting").into()));
     };
     if matches!(toks.first(), Some(ImapToken::Atom(a)) if a.eq_ignore_ascii_case("BYE")) {
-        return Err(MailError::Protocol("máy chủ thư từ chối kết nối".into()));
+        return Err(MailError::Protocol(crate::t!("máy chủ thư từ chối kết nối", "mail server refused connection").into()));
     }
 
     // 2. Đăng nhập bằng LOGIN (mật khẩu có ký tự đặc biệt gửi bằng chuỗi thoát hoặc literal).
@@ -1127,18 +1130,18 @@ pub fn fetch_mailbox<S: Read + Write>(
         TagStatus::Ok => {}
         TagStatus::No => {
             if text.to_ascii_uppercase().contains("[UNAVAILABLE]") {
-                return Err(MailError::Protocol("máy chủ thư tạm bận".into()));
+                return Err(MailError::Protocol(crate::t!("máy chủ thư tạm bận", "mail server busy").into()));
             }
             return Err(MailError::AuthFailed);
         }
-        TagStatus::Bad => return Err(MailError::Protocol("máy chủ không chấp nhận đăng nhập".into())),
+        TagStatus::Bad => return Err(MailError::Protocol(crate::t!("máy chủ không chấp nhận đăng nhập", "login rejected").into())),
     }
 
     // 3. Mở INBOX ở chế độ chỉ đọc (EXAMINE, tuyệt đối không dùng SELECT).
     conn.write_all(b"A002 EXAMINE INBOX\r\n")?;
     let (status, _, examine_lines) = conn.read_until_tag("A002")?;
     if status != TagStatus::Ok {
-        return Err(MailError::Protocol("không mở được hộp thư đến".into()));
+        return Err(MailError::Protocol(crate::t!("không mở được hộp thư đến", "could not open inbox").into()));
     }
     let total = examine_lines
         .iter()
@@ -1152,7 +1155,7 @@ pub fn fetch_mailbox<S: Read + Write>(
     conn.write_all(b"A003 UID SEARCH UNSEEN\r\n")?;
     let (status, _, search_lines) = conn.read_until_tag("A003")?;
     if status != TagStatus::Ok {
-        return Err(MailError::Protocol("không đếm được thư chưa đọc".into()));
+        return Err(MailError::Protocol(crate::t!("không đếm được thư chưa đọc", "could not count unread mail").into()));
     }
     let mut uids: Vec<u32> = Vec::new();
     for toks in &search_lines {
@@ -1180,7 +1183,7 @@ pub fn fetch_mailbox<S: Read + Write>(
         conn.write_all(cmd.as_bytes())?;
         let (status, _, fetch_lines) = conn.read_until_tag("A004")?;
         if status != TagStatus::Ok {
-            return Err(MailError::Protocol("không đọc được tiêu đề thư".into()));
+            return Err(MailError::Protocol(crate::t!("không đọc được tiêu đề thư", "could not read mail headers").into()));
         }
         for toks in &fetch_lines {
             if let Some(item) = parse_fetch_item(toks, email) {
@@ -1240,8 +1243,8 @@ fn parse_fetch_item(toks: &[ImapToken], box_email: &str) -> Option<MailItem> {
     Some(MailItem {
         uid,
         box_email: box_email.into(),
-        from: if from.is_empty() { "(Không rõ người gửi)".into() } else { from },
-        subject: if subject.is_empty() { "(Không tiêu đề)".into() } else { subject },
+        from: if from.is_empty() { crate::t!("(Không rõ người gửi)", "(Unknown sender)").into() } else { from },
+        subject: if subject.is_empty() { crate::t!("(Không tiêu đề)", "(No subject)").into() } else { subject },
         date,
     })
 }
@@ -1278,13 +1281,13 @@ fn mail_face(app: &App) -> Face {
     let entries = &app.config.thu.hop;
     if entries.is_empty() {
         return Face {
-            chip: vec![Bit::Text("chưa cài".into(), Tone::Muted)],
+            chip: vec![Bit::Text(crate::t!("chưa cài", "not set up").into(), Tone::Muted)],
             card: vec![
-                Block::Note("Chưa có hòm thư nào. Thêm địa chỉ và mật khẩu ứng dụng trong Cài đặt.".into()),
+                Block::Note(crate::t!("Chưa có hòm thư nào. Thêm địa chỉ và mật khẩu ứng dụng trong Cài đặt.", "Add an email address and app password in Settings.").into()),
                 Block::Buttons(vec![
-                    Button::new("Thêm hòm thư", Action::Settings(settings::Do::Open(settings::Tab::Clock))).main(),
+                    Button::new(crate::t!("Thêm hòm thư", "Add account"), Action::Settings(settings::Do::Open(settings::Tab::Clock))).main(),
                 ]),
-                Block::Note(READ_ONLY_NOTE.into()),
+                Block::Note(read_only_note().into()),
             ],
         };
     }
@@ -1301,21 +1304,21 @@ fn mail_face(app: &App) -> Face {
                 })
                 .collect();
             return Face {
-                chip: vec![Bit::Text("không hỗ trợ".into(), Tone::Warn)],
+                chip: vec![Bit::Text(crate::t!("không hỗ trợ", "unsupported").into(), Tone::Warn)],
                 card: vec![
                     Block::Lines(lines),
                     Block::Buttons(vec![
-                        Button::new("Mở Cài đặt", Action::Settings(settings::Do::Open(settings::Tab::Clock))).main(),
+                        Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Open(settings::Tab::Clock))).main(),
                     ]),
-                    Block::Note(READ_ONLY_NOTE.into()),
+                    Block::Note(read_only_note().into()),
                 ],
             };
         }
         return Face {
-            chip: vec![Bit::Text("đang đọc".into(), Tone::Muted)],
+            chip: vec![Bit::Text(crate::t!("đang đọc", "loading").into(), Tone::Muted)],
             card: vec![
-                Block::Note("Đang kiểm tra hòm thư…".into()),
-                Block::Note(READ_ONLY_NOTE.into()),
+                Block::Note(crate::t!("Đang kiểm tra hòm thư…", "Checking mail…").into()),
+                Block::Note(read_only_note().into()),
             ],
         };
     };
@@ -1333,16 +1336,16 @@ fn mail_face(app: &App) -> Face {
 
     let chip = if ok_boxes.is_empty() {
         if all_unsupported {
-            vec![Bit::Text("không hỗ trợ".into(), Tone::Warn)]
+            vec![Bit::Text(crate::t!("không hỗ trợ", "unsupported").into(), Tone::Warn)]
         } else if any_auth {
-            vec![Bit::Text("sai mật khẩu".into(), Tone::Warn)]
+            vec![Bit::Text(crate::t!("sai mật khẩu", "wrong password").into(), Tone::Warn)]
         } else {
-            vec![Bit::Text("lỗi mạng".into(), Tone::Warn)]
+            vec![Bit::Text(crate::t!("lỗi mạng", "network error").into(), Tone::Warn)]
         }
     } else if total_unread == 0 {
-        vec![Bit::Text("hết thư mới".into(), Tone::Muted)]
+        vec![Bit::Text(crate::t!("hết thư mới", "all caught up").into(), Tone::Muted)]
     } else {
-        vec![Bit::Number(total_unread.to_string()), Bit::Text("chưa đọc".into(), Tone::Muted)]
+        vec![Bit::Number(total_unread.to_string()), Bit::Text(crate::t!("chưa đọc", "unread").into(), Tone::Muted)]
     };
 
     let mut card = Vec::new();
@@ -1351,26 +1354,26 @@ fn mail_face(app: &App) -> Face {
         let hero_note = if boxes.len() == 1 {
             let b = &boxes[0];
             let base = if total_unread == 0 {
-                format!("hết thư mới · {}", b.email)
+                crate::tf!("hết thư mới · {}", "all caught up · {}", b.email)
             } else if b.total > 0 {
-                format!("chưa đọc trên {} thư · {}", fmt_count(b.total), b.email)
+                crate::tf!("chưa đọc trên {} thư · {}", "unread of {} · {}", crate::fmt::group_thousands(&b.total.to_string()), b.email)
             } else {
-                format!("chưa đọc · {}", b.email)
+                crate::tf!("chưa đọc · {}", "unread · {}", b.email)
             };
-            if stale { format!("{base} · số cũ") } else { base }
+            if stale { crate::tf!("{base} · số cũ", "{base} · stale") } else { base }
         } else {
             let base = if total_unread == 0 {
-                format!("hết thư mới · {} hòm thư", boxes.len())
+                crate::tf!("hết thư mới · {} hòm thư", "all caught up · {} accounts", boxes.len())
             } else {
-                format!("chưa đọc · {} hòm thư", boxes.len())
+                crate::tf!("chưa đọc · {} hòm thư", "unread · {} accounts", boxes.len())
             };
-            if stale { format!("{base} · số cũ") } else { base }
+            if stale { crate::tf!("{base} · số cũ", "{base} · stale") } else { base }
         };
         let hero = Hero::new(total_unread.to_string(), hero_note).mark(Mark::Glyph(Glyph::Icon("k-mail")));
         card.push(Block::Hero(hero));
 
         if boxes.len() > 1 {
-            card.push(Block::Section("Hòm thư".into()));
+            card.push(Block::Section(crate::t!("Hòm thư", "Accounts").into()));
             let box_lines: Vec<Line> = boxes.iter().map(box_summary_line).collect();
             card.push(Block::Lines(box_lines));
         }
@@ -1379,7 +1382,7 @@ fn mail_face(app: &App) -> Face {
         all_msgs.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.uid.cmp(&a.uid)));
         all_msgs.truncate(MAX_PREVIEW);
         if !all_msgs.is_empty() {
-            card.push(Block::Section("Thư mới nhất".into()));
+            card.push(Block::Section(crate::t!("Thư mới nhất", "Latest mail").into()));
             let lines: Vec<Line> = all_msgs
                 .into_iter()
                 .map(|m| {
@@ -1399,25 +1402,25 @@ fn mail_face(app: &App) -> Face {
     let mut btns = webmail_buttons(boxes, !any_auth);
     if any_auth || ok_boxes.is_empty() {
         btns.push(
-            Button::new("Mở Cài đặt", Action::Settings(settings::Do::Open(settings::Tab::Clock))).main(),
+            Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Open(settings::Tab::Clock))).main(),
         );
     }
     if !btns.is_empty() {
         card.push(Block::Buttons(btns));
     }
 
-    card.push(Block::Note(READ_ONLY_NOTE.into()));
+    card.push(Block::Note(read_only_note().into()));
     Face { chip, card }
 }
 
 fn box_summary_line(b: &BoxReport) -> Line {
     match &b.status {
-        BoxStatus::Ok if b.unread == 0 => Line::new(&b.email, "hết thư").tone(Tone::Muted),
-        BoxStatus::Ok => Line::new(&b.email, format!("{} chưa đọc", b.unread)),
-        BoxStatus::Stale if b.unread == 0 => Line::new(&b.email, "hết thư · cũ").tone(Tone::Muted),
-        BoxStatus::Stale => Line::new(&b.email, format!("{} · cũ", b.unread)).tone(Tone::Muted),
-        BoxStatus::AuthFailed => Line::new(&b.email, "sai mật khẩu").tone(Tone::Warn),
-        BoxStatus::MissingPassword => Line::new(&b.email, "chưa có mật khẩu").tone(Tone::Warn),
+        BoxStatus::Ok if b.unread == 0 => Line::new(&b.email, crate::t!("hết thư", "all read")).tone(Tone::Muted),
+        BoxStatus::Ok => Line::new(&b.email, crate::tf!("{} chưa đọc", "{} unread", b.unread)),
+        BoxStatus::Stale if b.unread == 0 => Line::new(&b.email, crate::t!("hết thư · cũ", "all read · stale")).tone(Tone::Muted),
+        BoxStatus::Stale => Line::new(&b.email, crate::tf!("{} · cũ", "{} · stale", b.unread)).tone(Tone::Muted),
+        BoxStatus::AuthFailed => Line::new(&b.email, crate::t!("sai mật khẩu", "wrong password")).tone(Tone::Warn),
+        BoxStatus::MissingPassword => Line::new(&b.email, crate::t!("chưa có mật khẩu", "no password")).tone(Tone::Warn),
         BoxStatus::Unsupported(reason) => Line::new(&b.email, "").under(reason).tone(Tone::Warn),
         BoxStatus::Error(err) => Line::new(&b.email, err).tone(Tone::Warn),
     }
@@ -1432,7 +1435,7 @@ fn webmail_buttons(boxes: &[BoxReport], first_main: bool) -> Vec<Button> {
             continue;
         }
         seen.push(url);
-        let label = format!("Mở {}", b.provider);
+        let label = crate::tf!("Mở {}", "Open {}", b.provider);
         let mut btn = Button::new(label, Action::Url(url.to_string()));
         if btns.is_empty() && first_main {
             btn = btn.main();
@@ -1443,19 +1446,6 @@ fn webmail_buttons(boxes: &[BoxReport], first_main: bool) -> Vec<Button> {
         }
     }
     btns
-}
-
-fn fmt_count(n: u32) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, ch) in s.chars().enumerate() {
-        let rem = s.len() - i;
-        if i > 0 && rem.is_multiple_of(3) {
-            out.push('.');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+use pilune_core::t;
 use super::{Item, Queue, Shell, now};
 use pilune_core::term::{Cmd, State, Tabs, shortcut};
 use pilune_platform::{
@@ -60,7 +61,7 @@ fn ask(hwnd: HWND, s: &str) -> bool {
         MessageBoxW(
             Some(hwnd),
             &HSTRING::from(s),
-            &HSTRING::from("Terminal của Pilune"),
+            &HSTRING::from(t!("Terminal của Pilune", "Pilune terminal")),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         ) == IDYES
     }
@@ -183,7 +184,7 @@ impl Shell {
         !self.term.tabs.busy()
             || ask(
                 self.host,
-                "Vẫn còn lệnh đang chạy. Thoát Pilune và dừng lệnh?",
+                t!("Vẫn còn lệnh đang chạy. Thoát Pilune và dừng lệnh?", "A command is running. Exit Pilune and stop it?"),
             )
     }
     pub(super) fn term_tick(&mut self) {
@@ -275,7 +276,7 @@ impl Shell {
                     .tabs
                     .get(id)
                     .is_some_and(|t| matches!(t.state, Some(State::Busy | State::Wait)))
-                    || ask(self.host, "Dừng lệnh đang chạy và đóng tab?")
+                    || ask(self.host, t!("Dừng lệnh đang chạy và đóng tab?", "Stop command and close tab?"))
                 {
                     self.term_close(id)
                 }
@@ -314,7 +315,7 @@ impl Shell {
                         .contains(Mode::BRACKETED_PASTE);
                     if bracket
                         || !s.contains(['\r', '\n'])
-                        || ask(self.host, "Dán nhiều dòng có thể chạy lệnh ngay. Tiếp tục?")
+                        || ask(self.host, t!("Dán nhiều dòng có thể chạy lệnh ngay. Tiếp tục?", "Pasting lines may run commands. Continue?"))
                     {
                         p.write(paste(&s, bracket))
                     }

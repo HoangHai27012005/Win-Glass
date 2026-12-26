@@ -1,5 +1,6 @@
 //! Dựng bốn cụm trên thanh (máy tính, hạn mức AI, ứng dụng, trạng thái) và tính chỗ cho từng cụm.
 
+use pilune_core::{t, tf};
 use std::sync::{Arc, OnceLock};
 
 use pilune_core::app::{BarItem, Pill};
@@ -636,7 +637,7 @@ fn cluster_quota(cx: &Cx) -> Node<Action> {
             .opacity(if q.state == QuotaState::Stale { 0.55 } else { 1.0 })
     });
     island(cx, row(items.collect::<Vec<_>>()).gap(12.0), PAD_X, 7.0)
-        .button("Hạn mức AI", Action::Toggle(Place::Card(Card::Quota)))
+        .button(t!("Hạn mức AI", "AI usage"), Action::Toggle(Place::Card(Card::Quota)))
 }
 
 /// Ô hiện trên thanh, và ô không đủ chỗ. Ưu tiên giữ app đã ghim và nhóm, cắt app chưa ghim ở cuối trước.
@@ -781,7 +782,7 @@ fn cluster_apps(cx: &Cx) -> Node<Action> {
             more_under.push(row([ind]).justify(Align::Center).align(Align::End).pad(0.0, 0.0, 0.0, bottom_pad));
         }
         let more = dock_slot(more_bg, dots, Key::of("app-more"), more_under, h, size(kids.len()), cx)
-            .button("Ứng dụng khác", Action::Toggle(Place::Card(Card::Windows(String::new()))));
+            .button(t!("Ứng dụng khác", "More apps"), Action::Toggle(Place::Card(Card::Windows(String::new()))));
         kids.push(more);
     }
 
@@ -950,7 +951,7 @@ fn group_slot(cx: &Cx, index: usize, name: &str, apps: &[&AppEntry], h: f32, siz
         under.push(row([ind]).justify(Align::Center).align(Align::End).pad(0.0, 0.0, 0.0, bottom_pad));
     }
 
-    let label = if !name.is_empty() { name.to_string() } else { format!("Nhóm ({} app)", apps.len()) };
+    let label = if !name.is_empty() { name.to_string() } else { tf!("Nhóm ({} app)", "Group ({} apps)", apps.len()) };
     dock_slot(back, image, Key::at("group", index), under, h, size, cx)
         .button(label, Action::GroupClick(index))
         .on(Gesture::Right, Action::Open(Place::Menu(Menu::Group(index))))
@@ -1019,17 +1020,17 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
     let mut info_kids = Vec::new();
 
     if !cx.app.privacy.mic.is_empty() {
-        let tip = format!("{} đang dùng micro", cx.app.privacy.mic.join(", "));
+        let tip = tf!("{} đang dùng micro", "{} is using the mic", cx.app.privacy.mic.join(", "));
         info_kids.push(icon("f-mic", 16.0).color(WARN).tip(tip));
     }
     if !cx.app.privacy.camera.is_empty() {
-        let tip = format!("{} đang dùng camera", cx.app.privacy.camera.join(", "));
+        let tip = tf!("{} đang dùng camera", "{} is using the camera", cx.app.privacy.camera.join(", "));
         info_kids.push(icon("k-camera", 16.0).tip(tip));
     }
 
     if bar.shows("go") && let Some(kb) = &cx.app.keyboard {
         let badge = row([typing_badge(kb, kb == "VI")]).size(28., 28.).center()
-            .button("Đổi bàn phím", Action::NextKeyboard).tip("Đổi bàn phím");
+            .button(t!("Đổi bàn phím", "Switch keyboard"), Action::NextKeyboard).tip(t!("Đổi bàn phím", "Switch keyboard"));
         info_kids.push(part(badge, "go"));
     }
     if bar.shows("wifi") { info_kids.push(part(icon(wifi_icon(cx.app.net), 17.).color(WHITE), "wifi")); }
@@ -1076,7 +1077,7 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
         .h(Len::Px(h))
         .gap(8.0)
         .pad(info_pad_l, 0.0, info_pad_r, 0.0)
-        .button("Trạng thái", Action::StatusClick);
+        .button(t!("Trạng thái", "Status"), Action::StatusClick);
     outer_kids.push(status_btn);
 
     let pad_l = match (has_arrow, has_pins, notch) {
@@ -1109,7 +1110,7 @@ fn tray_arrow(cx: &Cx, h: f32) -> Node<Action> {
         .size(28.0, h)
         .center()
         .key(ARROW, Motion::Slide)
-        .button("Biểu tượng ẩn", Action::Toggle(Place::Card(Card::Tray)))
+        .button(t!("Biểu tượng ẩn", "Hidden icons"), Action::Toggle(Place::Card(Card::Tray)))
 }
 
 /// Ngôn ngữ đang gõ, như ô bộ gõ trên thanh menu của macOS. Nền trắng là đang gõ tiếng Việt.
@@ -1121,8 +1122,8 @@ fn typing_badge(code: &str, vietnamese: bool) -> Node<Action> {
 fn tray_pin_cell(t: &TrayIcon) -> Node<Action> {
     let zero_rect = Rect { x: 0, y: 0, w: 0, h: 0 };
     let (image, tip) = match t.vietnamese() {
-        Some(true) => (typing_badge("VI", true), "Đang gõ tiếng Việt, bấm để chuyển sang tiếng Anh"),
-        Some(false) => (typing_badge("EN", false), "Đang gõ tiếng Anh, bấm để chuyển sang tiếng Việt"),
+        Some(true) => (typing_badge("VI", true), t!("Đang gõ tiếng Việt, bấm để chuyển sang tiếng Anh", "Typing in Vietnamese, click for English")),
+        Some(false) => (typing_badge("EN", false), t!("Đang gõ tiếng Anh, bấm để chuyển sang tiếng Việt", "Typing in English, click for Vietnamese")),
         None => (super::tray_image(t, TRAY_ICON_MAX), t.tip.as_str()),
     };
     row([image])

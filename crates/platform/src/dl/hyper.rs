@@ -1,6 +1,7 @@
 //! Cầu nối JSON-RPC tới hyperdownload cục bộ (`127.0.0.1`, đọc cổng và khoá từ `%LOCALAPPDATA%\HyperDownload\rpc.json`).
 //! Không bao giờ nối ra ngoài `127.0.0.1` và không bao giờ ghi khoá ra nhật ký hay chuỗi lỗi.
 
+use pilune_core::t;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -82,14 +83,14 @@ impl Client {
     pub fn from_rpc_file(path: &Path) -> io::Result<Self> {
         let raw = fs::read(path)?;
         let parsed: RpcFile =
-            serde_json::from_slice(&raw).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "rpc.json sai định dạng"))?;
+            serde_json::from_slice(&raw).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, t!("rpc.json sai định dạng", "Invalid rpc.json")))?;
         let tok = if !parsed.token.trim().is_empty() {
             parsed.token.trim()
         } else {
             parsed.secret.trim()
         };
         if parsed.port == 0 || tok.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "rpc.json thiếu cổng hoặc khoá"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, t!("rpc.json thiếu cổng hoặc khoá", "Missing rpc.json port or key")));
         }
         Ok(Self { port: parsed.port, secret: Secret(tok.to_string()) })
     }
@@ -103,7 +104,7 @@ impl Client {
         let rows = res
             .get("downloads")
             .and_then(Value::as_array)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "hd.state thiếu danh sách downloads"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, t!("hd.state thiếu danh sách downloads", "hd.state missing downloads")))?;
         Ok(rows.iter().filter_map(parse_download_row).collect())
     }
 
@@ -115,7 +116,7 @@ impl Client {
         let res = self.call("aria2.addUri", vec![json!([url]), Value::Object(opts)])?;
         res.as_str()
             .map(str::to_string)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "aria2.addUri không trả về gid"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, t!("aria2.addUri không trả về gid", "aria2.addUri returned no gid")))
     }
 
     pub fn add_torrent(&self, bytes: &[u8], name_hint: Option<&str>, dir: Option<&str>) -> io::Result<String> {
@@ -130,7 +131,7 @@ impl Client {
         let res = self.call("aria2.addTorrent", vec![Value::String(encoded), json!([]), Value::Object(opts)])?;
         res.as_str()
             .map(str::to_string)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "aria2.addTorrent không trả về gid"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, t!("aria2.addTorrent không trả về gid", "aria2.addTorrent returned no gid")))
     }
 
     pub fn pause(&self, gid: &str) -> io::Result<()> {
@@ -186,16 +187,16 @@ impl Client {
 
         let raw_body = read_http_body(&mut stream)?;
         let reply: Value = serde_json::from_slice(&raw_body)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "phản hồi JSON-RPC không hợp lệ"))?;
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, t!("phản hồi JSON-RPC không hợp lệ", "Invalid JSON-RPC response")))?;
         if let Some(err) = reply.get("error") {
-            let msg = err.get("message").and_then(Value::as_str).unwrap_or("lỗi hyperdownload");
+            let msg = err.get("message").and_then(Value::as_str).unwrap_or(t!("lỗi hyperdownload", "Hyperdownload error"));
             let safe_msg = msg.replace(&self.secret.0, "<redacted>");
             return Err(io::Error::other(safe_msg));
         }
         reply
             .get("result")
             .cloned()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "phản hồi JSON-RPC thiếu result"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, t!("phản hồi JSON-RPC thiếu result", "JSON-RPC result missing")))
     }
 }
 
@@ -208,14 +209,14 @@ fn read_http_body(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
             break;
         }
         if raw.len().saturating_add(n) > MAX_RESPONSE_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "phản hồi hyperdownload quá lớn"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, t!("phản hồi hyperdownload quá lớn", "Hyperdownload reply too large")));
         }
         raw.extend_from_slice(&buf[..n]);
     }
     let sep = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "phản hồi HTTP thiếu phần đầu"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, t!("phản hồi HTTP thiếu phần đầu", "HTTP headers missing")))?;
     let head_str = String::from_utf8_lossy(&raw[..sep]);
     let status_ok = head_str
         .lines()
@@ -224,7 +225,7 @@ fn read_http_body(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
         .and_then(|code| code.parse::<u16>().ok())
         .is_some_and(|code| (200..300).contains(&code));
     if !status_ok {
-        return Err(io::Error::other("hyperdownload từ chối yêu cầu RPC"));
+        return Err(io::Error::other(t!("hyperdownload từ chối yêu cầu RPC", "Hyperdownload denied RPC request")));
     }
     let is_chunked = head_str.lines().any(|l| {
         l.split_once(':').is_some_and(|(k, v)| {
@@ -241,21 +242,21 @@ fn decode_chunked(mut data: &[u8]) -> io::Result<Vec<u8>> {
         let crlf = data
             .windows(2)
             .position(|w| w == b"\r\n")
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "chunked thiếu xuống dòng"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, t!("chunked thiếu xuống dòng", "Missing chunk newline")))?;
         let size_line = std::str::from_utf8(&data[..crlf])
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "kích thước chunk sai"))?;
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, t!("kích thước chunk sai", "Invalid chunk size")))?;
         let hex = size_line.split(';').next().unwrap_or("").trim();
         let len = usize::from_str_radix(hex, 16)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "kích thước chunk không phải hex"))?;
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, t!("kích thước chunk không phải hex", "Non-hex chunk size")))?;
         data = &data[crlf + 2..];
         if len == 0 {
             break;
         }
         if data.len() < len + 2 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunk bị cắt ngắn"));
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, t!("chunk bị cắt ngắn", "Truncated chunk")));
         }
         if out.len().saturating_add(len) > MAX_RESPONSE_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "phản hồi chunked quá lớn"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, t!("phản hồi chunked quá lớn", "Chunked reply too large")));
         }
         out.extend_from_slice(&data[..len]);
         data = &data[len + 2..];
@@ -287,7 +288,7 @@ fn parse_download_row(row: &Value) -> Option<HyperDownload> {
                 .get("errorMessage")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("lỗi tải xuống");
+                .unwrap_or(t!("lỗi tải xuống", "Download failed"));
             HyperStatus::Error(msg.to_string())
         }
         _ => HyperStatus::Paused,

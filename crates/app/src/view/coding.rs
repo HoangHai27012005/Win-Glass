@@ -1,5 +1,6 @@
 //! Các trang của Đợt 3 trong bảng chính: Dự án, Cổng dev, Server, Kho tạm, Thời gian code, gắn agent.
 
+use pilune_core::{t, tf};
 use pilune_core::clip_fix::{FIXES, Fix};
 use pilune_core::clip_kind::{FILTERS, Filter, link_parts};
 use pilune_core::coding::{ClipDo, ClipPreview};
@@ -40,7 +41,7 @@ pub(super) fn tile_agent_setup() -> Node<Action> {
         "f-bot",
         "Agent",
         None,
-        tile_val("Bật báo trạng thái agent", true),
+        tile_val(t!("Bật báo trạng thái agent", "Enable agent status"), true),
         "Agent",
         Action::Open(Place::Panel(Page::Hooks)),
     )
@@ -48,15 +49,15 @@ pub(super) fn tile_agent_setup() -> Node<Action> {
 
 pub(super) fn tile_project(p: &Project) -> Node<Action> {
     let right = if p.repo.dirty > 0 {
-        Some(format!("{} file", p.repo.dirty))
+        Some(tf!("{} file", "{} files", p.repo.dirty))
     } else if p.repo.ahead > 0 {
-        Some(format!("{} chưa đẩy", p.repo.ahead))
+        Some(tf!("{} chưa đẩy", "{} unpushed", p.repo.ahead))
     } else if !p.repo.branch.is_empty() {
         Some(p.repo.branch.clone())
     } else {
         None
     };
-    tile_frame("f-branch", "Dự án", right, tile_val(&p.repo.name, false), "Dự án", Action::Open(Place::Panel(Page::Project)))
+    tile_frame("f-branch", t!("Dự án", "Projects"), right, tile_val(&p.repo.name, false), t!("Dự án", "Projects"), Action::Open(Place::Panel(Page::Project)))
 }
 
 pub(super) fn tile_ports(cx: &Cx) -> Node<Action> {
@@ -66,35 +67,35 @@ pub(super) fn tile_ports(cx: &Cx) -> Node<Action> {
         if list.is_empty() {
             list = ports.iter().map(|p| p.port.to_string()).collect();
         }
-        (Some(format!("{} cổng", ports.len())), list.join(", "))
+        (Some(tf!("{} cổng", "{} ports", ports.len())), list.join(", "))
     } else {
         let cs = cx.app.coding.containers.as_deref().unwrap_or(&[]);
-        (Some(format!("{} container", cs.len())), cs.first().map_or("Docker", |c| c.name.as_str()).into())
+        (Some(tf!("{} container", "{} containers", cs.len())), cs.first().map_or("Docker", |c| c.name.as_str()).into())
     };
-    tile_frame("f-plug-connected", "Cổng dev", right, tile_val(summary, false), "Cổng dev", Action::Open(Place::Panel(Page::Ports)))
+    tile_frame("f-plug-connected", t!("Cổng dev", "Dev ports"), right, tile_val(summary, false), t!("Cổng dev", "Dev ports"), Action::Open(Place::Panel(Page::Ports)))
 }
 
 pub(super) fn tile_clips(cx: &Cx) -> Node<Action> {
     let clips = &cx.app.coding.clips;
-    let right = (!clips.is_empty()).then(|| format!("{} mục", clips.len()));
+    let right = (!clips.is_empty()).then(|| tf!("{} mục", "{} items", clips.len()));
     let val = match clips.first() {
         Some(c) => tile_val(&c.line, false),
-        None => tile_val("Chưa chép gì", true),
+        None => tile_val(t!("Chưa chép gì", "Nothing copied"), true),
     };
-    tile_frame("f-clipboard", "Kho tạm", right, val, "Kho tạm", Action::Open(Place::Panel(Page::Clips)))
+    tile_frame("f-clipboard", t!("Kho tạm", "Clipboard"), right, val, t!("Kho tạm", "Clipboard"), Action::Open(Place::Panel(Page::Clips)))
 }
 
 pub(super) fn tile_code(cx: &Cx) -> Node<Action> {
     let today: u32 = cx.app.code_today().iter().map(|(_, s)| *s).sum();
-    let val = if today > 0 { tile_val(fmt_hm(today), false) } else { tile_val("0 phút", true) };
-    tile_frame("f-code", "Thời gian code", None, val, "Thời gian code", Action::Open(Place::Panel(Page::Code)))
+    let val = if today > 0 { tile_val(fmt_hm(today), false) } else { tile_val(t!("0 phút", "0 min"), true) };
+    tile_frame("f-code", t!("Thời gian code", "Coding time"), None, val, t!("Thời gian code", "Coding time"), Action::Open(Place::Panel(Page::Code)))
 }
 
 pub(super) fn tile_sites(cx: &Cx) -> Node<Action> {
     let sites = &cx.app.coding.sites;
     let down = sites.iter().filter(|s| s.down.is_some()).count();
-    let right = Some(if down > 0 { format!("{down} lỗi") } else { format!("{} ổn", sites.len()) });
-    let lead = sites.iter().find(|s| s.down.is_some()).map_or("Đều ổn", |s| s.name.as_str());
+    let right = Some(if down > 0 { tf!("{down} lỗi", "{down} down") } else { tf!("{} ổn", "{} up", sites.len()) });
+    let lead = sites.iter().find(|s| s.down.is_some()).map_or(t!("Đều ổn", "All up"), |s| s.name.as_str());
     tile_frame("f-server", "Server", right, tile_val(lead, false), "Server", Action::Open(Place::Panel(Page::Sites)))
 }
 
@@ -102,17 +103,17 @@ pub(super) fn tile_sites(cx: &Cx) -> Node<Action> {
 
 /// `max_h` là chiều cao tối đa của cả trang, gồm phần đầu có nút quay lại.
 pub(super) fn project(cx: &Cx, max_h: f32) -> Node<Action> {
-    sub_page("project", sub_header("Dự án", None), library::project(cx), 2.0, max_h)
+    sub_page("project", sub_header(t!("Dự án", "Projects"), None), library::project(cx), 2.0, max_h)
 }
 
 // ---- Trang Cổng dev và Docker ----
 
 pub(super) fn ports(cx: &Cx, max_h: f32) -> Node<Action> {
     let list = &cx.app.coding.ports;
-    let header = sub_header("Cổng dev", (!list.is_empty()).then(|| format!("{} cổng", list.len())));
+    let header = sub_header(t!("Cổng dev", "Dev ports"), (!list.is_empty()).then(|| tf!("{} cổng", "{} ports", list.len())));
     let containers = cx.app.coding.containers.as_deref().filter(|c| !c.is_empty());
     if list.is_empty() && containers.is_none() {
-        return sub_page("ports", header, vec![empty_state("Chưa có cổng nào đang mở")], 2.0, max_h);
+        return sub_page("ports", header, vec![empty_state(t!("Chưa có cổng nào đang mở", "No open ports"))], 2.0, max_h);
     }
 
     let mut items: Vec<Node<Action>> = list
@@ -151,19 +152,19 @@ fn port_row(p: &Port, confirm: bool) -> Node<Action> {
 
     let mut kids = vec![badge, info];
     if p.web {
-        kids.push(small_button("Mở", Action::PortOpen(p.port)));
+        kids.push(small_button(t!("Mở", "Open"), Action::PortOpen(p.port)));
     }
     let kill = if confirm {
-        row([text("Tắt?", 13.0, 600).color(BAD)])
+        row([text(t!("Tắt?", "Stop?"), 13.0, 600).color(BAD)])
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
             .bg(WHITE.alpha(0.12))
             .hover(WHITE.alpha(0.18))
             .radius(9.0)
             .center()
-            .button(format!("Xác nhận tắt cổng {}", p.port), Action::PortKill(p.port))
+            .button(tf!("Xác nhận tắt cổng {}", "Confirm stop on port {}", p.port), Action::PortKill(p.port))
     } else {
-        icon_button("f-dismiss", 16.0, format!("Tắt cổng {}", p.port), Action::PortKill(p.port))
+        icon_button("f-dismiss", 16.0, tf!("Tắt cổng {}", "Stop port {}", p.port), Action::PortKill(p.port))
     };
     kids.push(kill);
 
@@ -176,15 +177,15 @@ fn container_row(c: &Container, now: Unix) -> Node<Action> {
     if !c.image.is_empty() {
         parts.push(c.image.clone());
     }
-    parts.push(c.since.map_or_else(|| "đã dừng".into(), |s| fmt_running(s, now)));
+    parts.push(c.since.map_or_else(|| t!("đã dừng", "stopped").into(), |s| fmt_running(s, now)));
     if !c.ports.is_empty() {
         let joined = c.ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
-        parts.push(format!("cổng {joined}"));
+        parts.push(tf!("cổng {joined}", "ports {joined}"));
     }
     let btn = if c.since.is_some() {
-        small_button("Dừng", Action::ContainerRun(c.id.clone(), false))
+        small_button(t!("Dừng", "Stop"), Action::ContainerRun(c.id.clone(), false))
     } else {
-        small_button("Chạy", Action::ContainerRun(c.id.clone(), true))
+        small_button(t!("Chạy", "Run"), Action::ContainerRun(c.id.clone(), true))
     };
 
     row([badge, two_lines(&c.name, &parts.join(", ")), btn])
@@ -199,9 +200,9 @@ pub(super) fn sites(cx: &Cx, max_h: f32) -> Node<Action> {
     let list = &cx.app.coding.sites;
     let down = list.iter().filter(|s| s.down.is_some()).count();
     let right = if down > 0 {
-        Some(format!("{down} lỗi"))
+        Some(tf!("{down} lỗi", "{down} down"))
     } else if !list.is_empty() {
-        Some("Đều ổn".into())
+        Some(t!("Đều ổn", "All up").into())
     } else {
         None
     };
@@ -209,12 +210,12 @@ pub(super) fn sites(cx: &Cx, max_h: f32) -> Node<Action> {
 
     let now = cx.app.unix();
     let mut items: Vec<Node<Action>> = if list.is_empty() {
-        vec![empty_state("Chưa theo dõi server nào")]
+        vec![empty_state(t!("Chưa theo dõi server nào", "No servers tracked"))]
     } else {
         list.iter().map(|s| site_row(cx, s, now)).collect()
     };
     items.push(vgap(13.0));
-    items.push(footer("Hỏi mỗi phút một lần. Thêm địa chỉ trong file cấu hình"));
+    items.push(footer(t!("Hỏi mỗi phút một lần. Thêm địa chỉ trong file cấu hình", "Checked every minute. Add URLs in the config file")));
 
     sub_page("sites", header, items, 2.0, max_h)
 }
@@ -241,7 +242,7 @@ fn site_row(cx: &Cx, s: &Site, now: Unix) -> Node<Action> {
     } else if let Some(Some(ms)) = s.history.last() {
         format!("{ms} ms")
     } else if matches!(s.history.last(), Some(None)) {
-        "Lỗi".into()
+        t!("Lỗi", "Error").into()
     } else {
         "—".into()
     };
@@ -267,18 +268,18 @@ pub(super) fn clips(cx: &Cx, max_h: f32) -> Node<Action> {
     let ui = &cx.app.coding.clip_ui;
     let has_unpinned = ui.filter != Filter::Pinned && list.iter().any(|c| !c.pinned);
     let clear = has_unpinned.then(|| {
-        row([text("Xoá hết", 13.5, 500).color(MUTED)])
+        row([text(t!("Xoá hết", "Clear all"), 13.5, 500).color(MUTED)])
             .h(Len::Px(28.0))
             .pad(8.0, 0.0, 8.0, 0.0)
             .center()
             .radius(9.0)
             .hover(WHITE.alpha(0.10))
-            .button("Xoá hết", Action::ClipClear)
+            .button(t!("Xoá hết", "Clear all"), Action::ClipClear)
     });
-    let header = sub_header_with("Kho tạm", clear);
+    let header = sub_header_with(t!("Kho tạm", "Clipboard"), clear);
 
     if list.is_empty() && ui.undo.is_none() {
-        return sub_page("clips", header, vec![empty_state("Chưa chép gì")], 2.0, max_h);
+        return sub_page("clips", header, vec![empty_state(t!("Chưa chép gì", "Nothing copied"))], 2.0, max_h);
     }
 
     let mut top = vec![clip_search_bar(cx), clip_filter_bar(cx)];
@@ -293,9 +294,9 @@ pub(super) fn clips(cx: &Cx, max_h: f32) -> Node<Action> {
     let show_nums = ui.query.is_empty();
     let mut items: Vec<Node<Action>> = if shown.is_empty() {
         let msg = if ui.filter == Filter::Pinned {
-            "Chưa ghim mục nào"
+            t!("Chưa ghim mục nào", "No pinned items")
         } else {
-            "Không có mục phù hợp"
+            t!("Không có mục phù hợp", "No matches")
         };
         vec![empty_state(msg)]
     } else {
@@ -310,7 +311,7 @@ pub(super) fn clips(cx: &Cx, max_h: f32) -> Node<Action> {
             .collect()
     };
     items.push(vgap(10.0));
-    items.push(footer("Enter dán · 1 tới 9 dán nhanh · Ctrl+P ghim · Cách xem trước"));
+    items.push(footer(t!("Enter dán · 1 tới 9 dán nhanh · Ctrl+P ghim · Cách xem trước", "Enter paste · 1–9 quick paste · Ctrl+P pin · Space preview")));
 
     let mut body = col(items)
         .pad(18.0, 0.0, 18.0, 16.0)
@@ -330,7 +331,7 @@ pub(super) fn clips(cx: &Cx, max_h: f32) -> Node<Action> {
 fn clip_search_bar(cx: &Cx) -> Node<Action> {
     let ui = &cx.app.coding.clip_ui;
     let field = Node::new(Kind::Input {
-        hint: "Tìm trong kho tạm".into(),
+        hint: t!("Tìm trong kho tạm", "Search clipboard").into(),
         style: TextStyle::new(14.0, 500),
         make: |s| Action::Clip(ClipDo::Query(s)),
         live: Some(Live {
@@ -354,7 +355,7 @@ fn clip_search_bar(cx: &Cx) -> Node<Action> {
                 .center()
                 .radius(8.0)
                 .hover(WHITE.alpha(0.12))
-                .button("Xoá ô tìm", Action::Clip(ClipDo::ClearQuery)),
+                .button(t!("Xoá ô tìm", "Clear search"), Action::Clip(ClipDo::ClearQuery)),
         );
     }
     row(kids)
@@ -391,15 +392,15 @@ fn clip_filter_bar(cx: &Cx) -> Node<Action> {
 }
 
 fn clip_undo_bar(cx: &Cx, line: &str) -> Node<Action> {
-    let undo = row([text("Hoàn tác", 12.5, 600).color(BLACK)])
+    let undo = row([text(t!("Hoàn tác", "Undo"), 12.5, 600).color(BLACK)])
         .h(Len::Px(28.0))
         .pad(10.0, 0.0, 10.0, 0.0)
         .center()
         .bg(cx.theme().accent)
         .hover(WHITE.alpha(0.15))
         .radius(8.0)
-        .button("Hoàn tác xoá", Action::Clip(ClipDo::Undo));
-    row([ellipsis(format!("Đã xoá: {line}"), 13.0, 500).color(WHITE).grow(), undo])
+        .button(t!("Hoàn tác xoá", "Undo delete"), Action::Clip(ClipDo::Undo));
+    row([ellipsis(tf!("Đã xoá: {line}", "Deleted: {line}"), 13.0, 500).color(WHITE).grow(), undo])
         .h(Len::Px(36.0))
         .gap(8.0)
         .pad(10.0, 0.0, 4.0, 0.0)
@@ -409,13 +410,13 @@ fn clip_undo_bar(cx: &Cx, line: &str) -> Node<Action> {
 
 fn clip_kind_label(kind: &ClipKind) -> &'static str {
     match kind {
-        ClipKind::Text => "Chữ",
-        ClipKind::Command => "Lệnh",
-        ClipKind::Code => "Mã",
+        ClipKind::Text => t!("Chữ", "Text"),
+        ClipKind::Command => t!("Lệnh", "Command"),
+        ClipKind::Code => t!("Mã", "Code"),
         ClipKind::Json => "JSON",
-        ClipKind::Link => "Liên kết",
-        ClipKind::Color(_) => "Màu",
-        ClipKind::Image(_, _) => "Ảnh",
+        ClipKind::Link => t!("Liên kết", "Link"),
+        ClipKind::Color(_) => t!("Màu", "Color"),
+        ClipKind::Image(_, _) => t!("Ảnh", "Image"),
         ClipKind::Files(_) => "File",
     }
 }
@@ -453,7 +454,7 @@ fn clip_row(cx: &Cx, c: &Clip, now: Unix, selected: bool, quick: Option<u8>) -> 
 
     let mut meta = Vec::with_capacity(3);
     if c.pinned {
-        meta.push("Đã ghim".to_string());
+        meta.push(t!("Đã ghim", "Pinned").to_string());
     }
     if c.kind != ClipKind::Text {
         meta.push(clip_kind_label(&c.kind).to_string());
@@ -461,7 +462,7 @@ fn clip_row(cx: &Cx, c: &Clip, now: Unix, selected: bool, quick: Option<u8>) -> 
     if now.saturating_sub(c.at) >= 60 {
         meta.push(short_ago(c.at, now));
     } else if meta.is_empty() {
-        meta.push("Vừa chép".into());
+        meta.push(t!("Vừa chép", "Just copied").into());
     }
     let sub_line = ellipsis(meta.join(" · "), 12.0, 500).color(MUTED);
     let body = col([top_line, sub_line]).gap(1.0).grow();
@@ -494,20 +495,20 @@ fn clip_row(cx: &Cx, c: &Clip, now: Unix, selected: bool, quick: Option<u8>) -> 
         .radius(8.0)
         .hover(WHITE.alpha(0.14))
         .center()
-        .button("Xem trước", Action::Clip(ClipDo::Preview(c.id)))
-        .tip("Xem trước (Dấu cách)");
+        .button(t!("Xem trước", "Preview"), Action::Clip(ClipDo::Preview(c.id)))
+        .tip(t!("Xem trước (Dấu cách)", "Preview (Space)"));
 
     let mut row_kids = vec![copy, eye];
     if !matches!(c.kind, ClipKind::Image(..) | ClipKind::Files(_)) {
         let pin_col = if c.pinned { cx.theme().accent } else { MUTED };
-        let pin_lbl = if c.pinned { "Bỏ ghim" } else { "Ghim" };
+        let pin_lbl = if c.pinned { t!("Bỏ ghim", "Unpin") } else { t!("Ghim", "Pin") };
         let pin = row([icon("f-pin", 14.0).color(pin_col)])
             .size(28.0, 28.0)
             .radius(8.0)
             .hover(WHITE.alpha(0.14))
             .center()
             .button(pin_lbl, Action::Clip(ClipDo::Pin(c.id)))
-            .tip(if c.pinned { "Bỏ ghim (Ctrl+P)" } else { "Ghim (Ctrl+P)" });
+            .tip(if c.pinned { t!("Bỏ ghim (Ctrl+P)", "Unpin (Ctrl+P)") } else { t!("Ghim (Ctrl+P)", "Pin (Ctrl+P)") });
         row_kids.push(pin);
     } else {
         // Giữ thẳng hàng cột nút xem trước và nút xoá với các dòng chữ.
@@ -518,8 +519,8 @@ fn clip_row(cx: &Cx, c: &Clip, now: Unix, selected: bool, quick: Option<u8>) -> 
         .radius(8.0)
         .hover(WHITE.alpha(0.14))
         .center()
-        .button("Xoá mục", Action::ClipDrop(c.id))
-        .tip("Xoá (Del)");
+        .button(t!("Xoá mục", "Delete item"), Action::ClipDrop(c.id))
+        .tip(t!("Xoá (Del)", "Delete (Del)"));
     row_kids.push(del);
 
     let mut r = row(row_kids)
@@ -550,7 +551,7 @@ fn clip_preview_page(cx: &Cx, preview: &ClipPreview, max_h: f32) -> Node<Action>
                 .hover(WHITE.alpha(0.18))
                 .radius(9.0)
                 .center()
-                .button(if pinned { "Bỏ ghim" } else { "Ghim" }, Action::Clip(ClipDo::Pin(preview.id))),
+                .button(if pinned { t!("Bỏ ghim", "Unpin") } else { t!("Ghim", "Pin") }, Action::Clip(ClipDo::Pin(preview.id))),
         );
     }
     right_btns.push(
@@ -560,16 +561,16 @@ fn clip_preview_page(cx: &Cx, preview: &ClipPreview, max_h: f32) -> Node<Action>
             .hover(WHITE.alpha(0.18))
             .radius(9.0)
             .center()
-            .button("Xoá mục", Action::ClipDrop(preview.id)),
+            .button(t!("Xoá mục", "Delete item"), Action::ClipDrop(preview.id)),
     );
-    let header = sub_header_with("Xem trước", Some(row(right_btns).gap(6.0)));
+    let header = sub_header_with(t!("Xem trước", "Preview"), Some(row(right_btns).gap(6.0)));
 
     let mut items = Vec::new();
     if let Some(c) = clip {
         let now = cx.app.unix();
         let mut info = vec![clip_kind_label(&c.kind).to_string()];
         if c.pinned {
-            info.push("Đã ghim".into());
+            info.push(t!("Đã ghim", "Pinned").into());
         }
         if now.saturating_sub(c.at) >= 60 {
             info.push(short_ago(c.at, now));
@@ -587,11 +588,11 @@ fn clip_preview_page(cx: &Cx, preview: &ClipPreview, max_h: f32) -> Node<Action>
 
     match &preview.body {
         None => {
-            items.push(empty_state("Đang đọc nội dung…"));
+            items.push(empty_state(t!("Đang đọc nội dung…", "Loading…")));
         }
         Some(ClipBody::Text { text: orig, cut }) => {
             if *cut {
-                items.push(footer("Đang hiện 200 KB đầu. Bản gốc dài hơn nên không biến đổi."));
+                items.push(footer(t!("Đang hiện 200 KB đầu. Bản gốc dài hơn nên không biến đổi.", "Showing the first 200 KB. Too long to transform.")));
             }
             if let Some(err) = &preview.error {
                 let err_style = TextStyle { lines: 3, line: 1.3, ..TextStyle::new(13.0, 600) };
@@ -604,28 +605,28 @@ fn clip_preview_page(cx: &Cx, preview: &ClipPreview, max_h: f32) -> Node<Action>
             }
             let shown_text = match &preview.result {
                 Some((fix, out)) => {
-                    let fix_name = FIXES.iter().find(|(f, _)| *f == *fix).map_or("Kết quả", |(_, l)| *l);
-                    items.push(ellipsis(format!("Kết quả: {fix_name}"), 13.0, 600).color(cx.theme().accent));
+                    let fix_name = FIXES.iter().find(|(f, _)| *f == *fix).map_or(t!("Kết quả", "Result"), |(_, l)| *l);
+                    items.push(ellipsis(tf!("Kết quả: {fix_name}", "Result: {fix_name}"), 13.0, 600).color(cx.theme().accent));
                     out.as_str()
                 }
                 None => orig.as_str(),
             };
             items.push(clip_text_box(shown_text, if *cut { 320.0 } else { 196.0 }));
             if !*cut {
-                items.push(text("Biến đổi", 12.5, 600).color(MUTED).pad(0.0, 4.0, 0.0, 0.0));
+                items.push(text(t!("Biến đổi", "Transform"), 12.5, 600).color(MUTED).pad(0.0, 4.0, 0.0, 0.0));
                 items.push(clip_fix_grid(cx, preview.result.as_ref().map(|(f, _)| *f)));
             }
             let actions = if preview.result.is_some() {
                 row([
-                    clip_primary_btn(cx, "Chép kết quả", Action::Clip(ClipDo::CopyResult)).grow(),
-                    clip_secondary_btn("Bản gốc", Action::Clip(ClipDo::FixReset)),
+                    clip_primary_btn(cx, t!("Chép kết quả", "Copy result"), Action::Clip(ClipDo::CopyResult)).grow(),
+                    clip_secondary_btn(t!("Bản gốc", "Original"), Action::Clip(ClipDo::FixReset)),
                 ])
                 .gap(8.0)
             } else {
                 row([
-                    clip_primary_btn(cx, "Dán", Action::Clip(ClipDo::Paste { id: preview.id, plain: false })).grow(),
-                    clip_secondary_btn("Dán chữ trơn", Action::Clip(ClipDo::Paste { id: preview.id, plain: true })),
-                    clip_secondary_btn("Chép", Action::ClipCopy(preview.id)),
+                    clip_primary_btn(cx, t!("Dán", "Paste"), Action::Clip(ClipDo::Paste { id: preview.id, plain: false })).grow(),
+                    clip_secondary_btn(t!("Dán chữ trơn", "Paste plain text"), Action::Clip(ClipDo::Paste { id: preview.id, plain: true })),
+                    clip_secondary_btn(t!("Chép", "Copy"), Action::ClipCopy(preview.id)),
                 ])
                 .gap(8.0)
             };
@@ -642,9 +643,9 @@ fn clip_preview_page(cx: &Cx, preview: &ClipPreview, max_h: f32) -> Node<Action>
                     .button(name, Action::Clip(ClipDo::Zoom(delta)))
             };
             let zoom_bar = row([
-                zoom_btn("−", "Thu nhỏ ảnh", -1),
+                zoom_btn("−", t!("Thu nhỏ ảnh", "Zoom out"), -1),
                 small_button(format!("{}%", preview.zoom), Action::Clip(ClipDo::Zoom(0))),
-                zoom_btn("+", "Phóng to ảnh", 1),
+                zoom_btn("+", t!("Phóng to ảnh", "Zoom in"), 1),
                 space(),
                 text(fmt::bytes(p.0.px.len() as u64), 12.5, 500).color(MUTED),
             ])
@@ -670,8 +671,8 @@ fn clip_preview_page(cx: &Cx, preview: &ClipPreview, max_h: f32) -> Node<Action>
             items.push(frame);
             items.push(
                 row([
-                    clip_primary_btn(cx, "Dán", Action::Clip(ClipDo::Paste { id: preview.id, plain: false })).grow(),
-                    clip_secondary_btn("Chép", Action::ClipCopy(preview.id)),
+                    clip_primary_btn(cx, t!("Dán", "Paste"), Action::Clip(ClipDo::Paste { id: preview.id, plain: false })).grow(),
+                    clip_secondary_btn(t!("Chép", "Copy"), Action::ClipCopy(preview.id)),
                 ])
                 .gap(8.0)
                 .pad(0.0, 4.0, 0.0, 0.0),
@@ -681,9 +682,9 @@ fn clip_preview_page(cx: &Cx, preview: &ClipPreview, max_h: f32) -> Node<Action>
             items.push(clip_text_box(paths, 260.0));
             items.push(
                 row([
-                    clip_primary_btn(cx, "Dán", Action::Clip(ClipDo::Paste { id: preview.id, plain: false })).grow(),
-                    clip_secondary_btn("Dán đường dẫn", Action::Clip(ClipDo::Paste { id: preview.id, plain: true })),
-                    clip_secondary_btn("Chép", Action::ClipCopy(preview.id)),
+                    clip_primary_btn(cx, t!("Dán", "Paste"), Action::Clip(ClipDo::Paste { id: preview.id, plain: false })).grow(),
+                    clip_secondary_btn(t!("Dán đường dẫn", "Paste path"), Action::Clip(ClipDo::Paste { id: preview.id, plain: true })),
+                    clip_secondary_btn(t!("Chép", "Copy"), Action::ClipCopy(preview.id)),
                 ])
                 .gap(8.0)
                 .pad(0.0, 4.0, 0.0, 0.0),
@@ -795,13 +796,13 @@ pub(super) fn code(cx: &Cx, max_h: f32) -> Node<Action> {
     let since_start = usize::from(cx.app.config.lich.dau_tuan.offset(cx.app.clock.weekday)) + 1;
     let week_secs: u32 = week[7 - since_start..].iter().map(|(_, s)| *s).sum();
     let right = if week_secs >= 3_600 {
-        Some(format!("tuần này {} giờ", week_secs / 3_600))
+        Some(tf!("tuần này {} giờ", "{}h this week", week_secs / 3_600))
     } else if week_secs > 0 {
-        Some(format!("tuần này {}", fmt_hm(week_secs)))
+        Some(tf!("tuần này {}", "{} this week", fmt_hm(week_secs)))
     } else {
         None
     };
-    let header = sub_header("Thời gian code", right);
+    let header = sub_header(t!("Thời gian code", "Coding time"), right);
 
     let (today_secs, yest_secs) = (week[6].1, week[5].1);
     let big_style = TextStyle {
@@ -840,7 +841,7 @@ pub(super) fn code(cx: &Cx, max_h: f32) -> Node<Action> {
     let apps = cx.app.code_today();
     if !apps.is_empty() {
         items.push(vgap(16.0));
-        items.push(text("Hôm nay", 13.0, 600).color(MUTED));
+        items.push(text(t!("Hôm nay", "Today"), 13.0, 600).color(MUTED));
         // Chừa 6,75 px để tổng cao khớp 373 px của bang3-code.json thay vì làm tròn lên 374.
         items.push(vgap(6.75));
         let top_secs = apps.iter().map(|(_, s)| *s).max().unwrap_or(1).max(1);
@@ -876,16 +877,16 @@ pub(super) fn code(cx: &Cx, max_h: f32) -> Node<Action> {
 
 fn compare_yesterday(today_secs: u32, yest_secs: u32) -> String {
     if yest_secs == 0 {
-        return "hôm nay".into();
+        return t!("hôm nay", "today").into();
     }
     let to_min = |s: u32| if s == 0 { 0 } else { (s / 60).max(1) };
     let (t, y) = (to_min(today_secs), to_min(yest_secs));
     if t > y {
-        format!("hôm nay, nhiều hơn hôm qua {}", fmt_hm((t - y) * 60))
+        tf!("hôm nay, nhiều hơn hôm qua {}", "today, {} more than yesterday", fmt_hm((t - y) * 60))
     } else if t < y {
-        format!("hôm nay, ít hơn hôm qua {}", fmt_hm((y - t) * 60))
+        tf!("hôm nay, ít hơn hôm qua {}", "today, {} less than yesterday", fmt_hm((y - t) * 60))
     } else {
-        "hôm nay, bằng hôm qua".into()
+        t!("hôm nay, bằng hôm qua", "today, same as yesterday").into()
     }
 }
 
@@ -902,7 +903,7 @@ pub(super) fn hooks(cx: &Cx, max_h: f32) -> Node<Action> {
         lines: 3,
     };
     let intro = row([Node::new(Kind::Text(
-        "Bật công cụ nào thì Pilune báo khi công cụ đó xong việc hoặc chờ bạn duyệt.".into(),
+        t!("Bật công cụ nào thì Pilune báo khi công cụ đó xong việc hoặc chờ bạn duyệt.", "Get notified when selected tools finish or need approval.").into(),
         intro_style,
     ))
     .color(MUTED)
@@ -911,19 +912,19 @@ pub(super) fn hooks(cx: &Cx, max_h: f32) -> Node<Action> {
 
     let mut items = vec![intro];
     if cx.app.coding.hooks.is_empty() {
-        items.push(empty_state("Chưa thấy công cụ AI nào hỗ trợ"));
+        items.push(empty_state(t!("Chưa thấy công cụ AI nào hỗ trợ", "No supported AI tools found")));
     } else {
         items.extend(cx.app.coding.hooks.iter().map(|h| hook_row(cx, *h)));
     }
     items.push(vgap(13.0));
-    items.push(footer("Pilune thêm một dòng vào cấu hình của công cụ và giữ bản sao cũ. Tắt là gỡ sạch"));
+    items.push(footer(t!("Pilune thêm một dòng vào cấu hình của công cụ và giữ bản sao cũ. Tắt là gỡ sạch", "Pilune backs up the config and adds one line. Turn off to remove it")));
 
     sub_page("hooks", header, items, 2.0, max_h)
 }
 
 fn hook_row(cx: &Cx, h: Hooked) -> Node<Action> {
     let name = hook_tool_name(h.tool);
-    let sub = if h.on { "Đã gắn" } else { "Chưa gắn" };
+    let sub = if h.on { t!("Đã gắn", "Installed") } else { t!("Chưa gắn", "Inactive") };
     let sw = cards::switch(cx, &format!("hook-{}", h.tool as u8), h.on);
     row([tool_badge(h.tool, false), two_lines(name, sub), sw])
         .gap(11.0)
@@ -958,13 +959,13 @@ fn footer(msg: &'static str) -> Node<Action> {
 
 fn fmt_hm(secs: u32) -> String {
     if secs == 0 {
-        return "0 phút".into();
+        return t!("0 phút", "0 min").into();
     }
     let mins = (secs / 60).max(1);
     match (mins / 60, mins % 60) {
-        (0, m) => format!("{m} phút"),
-        (h, 0) => format!("{h} giờ"),
-        (h, m) => format!("{h} giờ {m} phút"),
+        (0, m) => tf!("{m} phút", "{m} min"),
+        (h, 0) => tf!("{h} giờ", "{h}h"),
+        (h, m) => tf!("{h} giờ {m} phút", "{h}h {m}m"),
     }
 }
 
@@ -972,27 +973,27 @@ fn fmt_running(since: Unix, now: Unix) -> String {
     let diff = now.saturating_sub(since).max(0);
     if since <= 0 {
         // Docker không cho biết chạy từ lúc nào.
-        "đang chạy".into()
+        t!("đang chạy", "running").into()
     } else if diff < 60 {
-        "mới chạy".into()
+        t!("mới chạy", "just started").into()
     } else if diff < 3_600 {
-        format!("chạy {} phút", diff / 60)
+        tf!("chạy {} phút", "up {} min", diff / 60)
     } else if diff < 86_400 {
-        format!("chạy {} giờ", diff / 3_600)
+        tf!("chạy {} giờ", "up {}h", diff / 3_600)
     } else {
-        format!("chạy {} ngày", diff / 86_400)
+        tf!("chạy {} ngày", "up {}d", diff / 86_400)
     }
 }
 
 fn short_weekday(w: u8) -> &'static str {
     match w % 7 {
-        0 => "T2",
-        1 => "T3",
-        2 => "T4",
-        3 => "T5",
-        4 => "T6",
-        5 => "T7",
-        _ => "CN",
+        0 => t!("T2", "Mon"),
+        1 => t!("T3", "Tue"),
+        2 => t!("T4", "Wed"),
+        3 => t!("T5", "Thu"),
+        4 => t!("T6", "Fri"),
+        5 => t!("T7", "Sat"),
+        _ => t!("CN", "Sun"),
     }
 }
 
@@ -1002,7 +1003,7 @@ fn hook_tool_name(tool: Tool) -> &'static str {
         Tool::Codex => "Codex",
         Tool::Antigravity => "Antigravity",
         Tool::OpenCode => "OpenCode",
-        Tool::Other => "Công cụ khác",
+        Tool::Other => t!("Công cụ khác", "Other tools"),
     }
 }
 
@@ -1011,25 +1012,25 @@ pub(super) fn worktrees(cx: &Cx) -> Vec<Node<Action>> {
     let mut out = vec![
         row([
             text("Worktree", 16.0, 600).grow(),
-            small_button("Quay lại", Action::TreePage(None)),
+            small_button(t!("Quay lại", "Back"), Action::TreePage(None)),
         ])
         .pad(0.0, 0.0, 0.0, 10.0),
     ];
     if t.busy {
-        out.push(footer("Đang kiểm tra worktree…"));
+        out.push(footer(t!("Đang kiểm tra worktree…", "Checking worktrees…")));
         return out;
     }
     if !t.confirm.is_empty() {
-        out.push(text(format!("Xoá {} worktree?", t.confirm.len()), 15.0, 600));
+        out.push(text(tf!("Xoá {} worktree?", "Delete {} worktrees?", t.confirm.len()), 15.0, 600));
         for r in &t.confirm {
             out.push(two_lines(&r.branch, &r.path).tip(&r.path).pad(0.0, 7.0, 0.0, 7.0));
         }
-        out.push(footer("Các nhánh Git vẫn được giữ lại."));
-        out.push(footer("File bị .gitignore bỏ qua trong thư mục cũng bị xoá."));
+        out.push(footer(t!("Các nhánh Git vẫn được giữ lại.", "Git branches are kept.")));
+        out.push(footer(t!("File bị .gitignore bỏ qua trong thư mục cũng bị xoá.", "Files ignored by .gitignore will also be deleted.")));
         out.push(
             row([
-                small_button("Huỷ", Action::TreeCancel),
-                small_button("Xoá", Action::TreeConfirm).color(BAD),
+                small_button(t!("Huỷ", "Cancel"), Action::TreeCancel),
+                small_button(t!("Xoá", "Delete"), Action::TreeConfirm).color(BAD),
             ])
             .gap(10.0)
             .pad(0.0, 12.0, 0.0, 0.0),
@@ -1037,28 +1038,28 @@ pub(super) fn worktrees(cx: &Cx) -> Vec<Node<Action>> {
         return out;
     }
     if t.error {
-        out.push(footer("Không hoàn tất được. Kiểm tra tên nhánh và trạng thái Git."))
+        out.push(footer(t!("Không hoàn tất được. Kiểm tra tên nhánh và trạng thái Git.", "Failed. Check the branch name and Git status.")))
     }
     out.push(super::widget::input(
         "tree-name",
-        "Tên nhánh mới, nhấn Enter để tạo",
+        t!("Tên nhánh mới, nhấn Enter để tạo", "New branch, Enter to create"),
         348.0,
         Action::TreeCreate,
     ));
     if t.rows.iter().any(|r| r.merged && r.block.is_none()) {
-        out.push(row([small_button("Dọn các worktree đã gộp", Action::TreeAsk(None))]).pad(0.0, 10.0, 0.0, 2.0));
+        out.push(row([small_button(t!("Dọn các worktree đã gộp", "Remove merged worktrees"), Action::TreeAsk(None))]).pad(0.0, 10.0, 0.0, 2.0));
     }
     for r in &t.rows {
         let mut head = vec![ellipsis(&r.branch, 14.0, 600).grow().tip(&r.path)];
         if r.merged {
-            head.push(text("Đã gộp", 12.0, 600).color(OK))
+            head.push(text(t!("Đã gộp", "Merged"), 12.0, 600).color(OK))
         }
         let mut details = vec![];
         if let Some(n) = r.dirty {
-            details.push(format!("{n} file chưa commit"))
+            details.push(tf!("{n} file chưa commit", "{n} uncommitted files"))
         }
         if let Some((a, b)) = r.delta.filter(|&d| d != (0, 0)) {
-            details.push(format!("hơn nhánh chính {a} commit, kém {b}"))
+            details.push(tf!("hơn nhánh chính {a} commit, kém {b}", "{a} ahead, {b} behind main"))
         }
         let mut parts = vec![row(head).gap(8.0)];
         if !details.is_empty() {
@@ -1068,7 +1069,7 @@ pub(super) fn worktrees(cx: &Cx) -> Vec<Node<Action>> {
             let size = r.bytes.map(pilune_core::fmt::bytes).unwrap_or_else(|| "…".into());
             parts.push(
                 text(
-                    format!("Sửa {} · {size}", pilune_core::fmt::ago(r.changed, cx.app.unix())),
+                    tf!("Sửa {} · {size}", "Edited {} · {size}", pilune_core::fmt::ago(r.changed, cx.app.unix())),
                     13.0,
                     500,
                 )
@@ -1077,7 +1078,7 @@ pub(super) fn worktrees(cx: &Cx) -> Vec<Node<Action>> {
         }
         let mut actions = vec![
             small_button(
-                "Mở",
+                t!("Mở", "Open"),
                 Action::RepoOpen(r.path.clone(), pilune_core::msg::RepoIn::Default),
             ),
             small_button(
@@ -1088,13 +1089,13 @@ pub(super) fn worktrees(cx: &Cx) -> Vec<Node<Action>> {
                 "Terminal",
                 Action::RepoOpen(r.path.clone(), pilune_core::msg::RepoIn::Terminal),
             ),
-            small_button("Chép", Action::Copy(r.path.clone())).tip("Chép đường dẫn"),
+            small_button(t!("Chép", "Copy"), Action::Copy(r.path.clone())).tip(t!("Chép đường dẫn", "Copy path")),
         ];
         if let Some(reason) = &r.block {
-            actions.push(text("Xoá", 13.0, 600).color(WHITE.alpha(0.34)));
+            actions.push(text(t!("Xoá", "Delete"), 13.0, 600).color(WHITE.alpha(0.34)));
             parts.push(ellipsis(reason, 12.0, 500).color(MUTED).tip(reason));
         } else {
-            actions.push(small_button("Xoá", Action::TreeAsk(Some(r.path.clone()))).color(BAD))
+            actions.push(small_button(t!("Xoá", "Delete"), Action::TreeAsk(Some(r.path.clone()))).color(BAD))
         }
         parts.push(row(actions).gap(6.0).pad(0.0, 4.0, 0.0, 0.0));
         out.push(

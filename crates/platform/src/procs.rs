@@ -2,6 +2,7 @@
 //! GPU theo tiến trình bằng PerfLib, kết thúc có kiểm tra PID+giờ khởi động, chế độ tiết kiệm (EcoQoS),
 //! tìm app giữ file bằng Restart Manager, và chế độ nằm im cho giao diện Windows đã thay.
 
+use pilune_core::{t, tf};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -766,7 +767,7 @@ fn set_throttling(h: HANDLE, on: bool) -> Result<(), &'static str> {
             (&raw const state).cast(),
             size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
         )
-        .map_err(|_| "không đổi được chế độ tiết kiệm")
+        .map_err(|_| t!("không đổi được chế độ tiết kiệm", "Could not change efficiency mode"))
     }
 }
 
@@ -779,13 +780,13 @@ pub struct EcoStore {
 impl EcoStore {
     pub fn set(&self, pid: u32, expected_start: u64, on: bool) -> Result<(), &'static str> {
         if pid <= 4 || pid == std::process::id() || expected_start == 0 {
-            return Err("không được đổi chế độ tiết kiệm cho tiến trình này");
+            return Err(t!("không được đổi chế độ tiết kiệm cho tiến trình này", "Cannot change efficiency mode for this process"));
         }
         let h = open_proc(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, pid)
-            .ok_or("không đủ quyền truy cập tiến trình")?;
+            .ok_or(t!("không đủ quyền truy cập tiến trình", "Process access denied"))?;
         let raw = HANDLE(h.as_raw_handle());
         if handle_is_critical(raw) || handle_start_time(raw) != Some(expected_start) {
-            return Err("tiến trình đã thay đổi hoặc là tiến trình hệ thống trọng yếu");
+            return Err(t!("tiến trình đã thay đổi hoặc là tiến trình hệ thống trọng yếu", "Process changed or is critical"));
         }
 
         if on {
@@ -801,7 +802,7 @@ impl EcoStore {
             // SAFETY: `raw` có quyền `PROCESS_SET_INFORMATION`, đặt ưu tiên thấp cho chế độ tiết kiệm.
             unsafe {
                 SetPriorityClass(raw, IDLE_PRIORITY_CLASS)
-                    .map_err(|_| "không đặt được ưu tiên tiết kiệm")?;
+                    .map_err(|_| t!("không đặt được ưu tiên tiết kiệm", "Could not set low priority"))?;
             }
         } else {
             let restore = self
@@ -814,7 +815,7 @@ impl EcoStore {
             // SAFETY: Trả lại đúng lớp ưu tiên đã lưu trước khi bật chế độ tiết kiệm.
             unsafe {
                 SetPriorityClass(raw, PROCESS_CREATION_FLAGS(restore))
-                    .map_err(|_| "không trả được ưu tiên cũ")?;
+                    .map_err(|_| t!("không trả được ưu tiên cũ", "Could not restore priority"))?;
             }
         }
         Ok(())
@@ -931,7 +932,7 @@ impl Drop for QuerySlot<'_> {
 }
 
 fn busy_query() -> FileLockResult {
-    FileLockResult::Error("Đang bận, thử lại sau".into())
+    FileLockResult::Error(t!("Đang bận, thử lại sau", "Busy. Try later").into())
 }
 
 /// Tìm các tiến trình đang giữ `path` bằng Restart Manager. Chạy trên luồng riêng có hạn giờ `timeout`.
@@ -954,12 +955,12 @@ fn query_with_slot(path: &str, timeout: Duration, slot: QuerySlot<'static>) -> F
         let _ = tx.send(res);
     });
     if spawned.is_err() {
-        return FileLockResult::Error("không tạo được luồng kiểm tra file".into());
+        return FileLockResult::Error(t!("không tạo được luồng kiểm tra file", "Cannot start file check").into());
     }
     match rx.recv_timeout(timeout) {
         Ok(res) => res,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => FileLockResult::TimedOut,
-        Err(_) => FileLockResult::Error("không nhận được kết quả kiểm tra file".into()),
+        Err(_) => FileLockResult::Error(t!("không nhận được kết quả kiểm tra file", "No file check result").into()),
     }
 }
 
@@ -980,7 +981,7 @@ fn query_file_lockers_sync(path: &str) -> FileLockResult {
     // SAFETY: `key` có đủ `CCH_RM_SESSION_KEY + 1` ký tự UTF-16 để nhận khoá phiên.
     let rc = unsafe { RmStartSession(&mut session, Some(0), PWSTR(key.as_mut_ptr())) };
     if rc != ERROR_SUCCESS {
-        return FileLockResult::Error(format!("RmStartSession lỗi {}", rc.0));
+        return FileLockResult::Error(tf!("RmStartSession lỗi {}", "RmStartSession error {}", rc.0));
     }
     let _guard = RmSession(session);
 
@@ -989,7 +990,7 @@ fn query_file_lockers_sync(path: &str) -> FileLockResult {
     // SAFETY: `files` chứa con trỏ UTF-16 kết thúc bằng NUL sống suốt lời gọi.
     let rc = unsafe { RmRegisterResources(session, Some(&files), None, None) };
     if rc != ERROR_SUCCESS {
-        return FileLockResult::Error(format!("RmRegisterResources lỗi {}", rc.0));
+        return FileLockResult::Error(tf!("RmRegisterResources lỗi {}", "RmRegisterResources error {}", rc.0));
     }
 
     let mut needed = 0u32;
@@ -1010,7 +1011,7 @@ fn query_file_lockers_sync(path: &str) -> FileLockResult {
             continue;
         }
         if rc != ERROR_SUCCESS {
-            return FileLockResult::Error(format!("RmGetList lỗi {}", rc.0));
+            return FileLockResult::Error(tf!("RmGetList lỗi {}", "RmGetList error {}", rc.0));
         }
         infos.truncate(count as usize);
         break;
@@ -1176,7 +1177,7 @@ impl Procs {
             if kill_process(pid, start) {
                 wake_watch(&ctrl);
             } else {
-                emit(Event::Say("Không kết thúc được tiến trình".into()));
+                emit(Event::Say(t!("Không kết thúc được tiến trình", "Could not end process").into()));
             }
         });
     }

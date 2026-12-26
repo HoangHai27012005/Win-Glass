@@ -1,6 +1,7 @@
 //! Giao diện Sắp xếp file: trang `Page::Sort` trong bảng của pill (rộng 438 px)
 //! và trang Cài đặt → "Sắp xếp file" để quản lý luật, kéo đổi thứ tự và xem trước trực tiếp.
 
+use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, WARN, WHITE};
 use pilune_core::msg::Action;
 use pilune_core::settings::{self, Settings, Tab};
@@ -114,8 +115,8 @@ pub fn page_sort(cx: &Cx, max_h: f32) -> N {
     let sort = &cx.app.sort;
     let accent = cx.theme().accent;
 
-    let rules_btn = small_button("Luật", Action::Settings(settings::Do::Open(Tab::Sort)));
-    let header = sub_header_with("Sắp xếp", Some(rules_btn));
+    let rules_btn = small_button(t!("Luật", "Rules"), Action::Settings(settings::Do::Open(Tab::Sort)));
+    let header = sub_header_with(t!("Sắp xếp", "Sort"), Some(rules_btn));
 
     let (folder_bar, folder_bar_h) = folder_strip(cx, PAD_X);
 
@@ -163,7 +164,7 @@ pub fn page_sort(cx: &Cx, max_h: f32) -> N {
             virtual_plan_list(cx, body_h)
         }
     } else if sort.config.folders.is_empty() {
-        col([empty_state("Chưa có thư mục nào, bấm + để thêm")])
+        col([empty_state(t!("Chưa có thư mục nào, bấm + để thêm", "No folders. Click + to add one"))])
             .pad(PAD_X, 6.0, PAD_X, 6.0)
             .w(Len::Px(PANEL_W))
             .h(Len::Px(body_h))
@@ -244,13 +245,13 @@ fn folder_strip(cx: &Cx, pad: f32) -> (N, f32) {
             .hover(WHITE.alpha(0.15))
             .radius(9.0)
             .key(Key::at("sort-folder", idx), Motion::Slide)
-            .button(format!("Thư mục {name}"), act(Do::SelectFolder(idx)))
+            .button(tf!("Thư mục {name}", "Folder {name}"), act(Do::SelectFolder(idx)))
             .tip(&f.path);
         chips.push((chip, est_w));
     }
 
     let add_btn =
-        icon_button("f-add", 14.0, "Thêm thư mục", act(Do::PickFolder)).tip("Thêm thư mục");
+        icon_button("f-add", 14.0, t!("Thêm thư mục", "Add folder"), act(Do::PickFolder)).tip(t!("Thêm thư mục", "Add folder"));
     chips.push((add_btn, 28.0));
 
     // Tự xuống hàng nếu nhiều thư mục để không bao giờ tràn chiều ngang 438 px.
@@ -287,8 +288,8 @@ fn interrupted_banner(accent: Color, run: &HistoryEntry) -> N {
     let title_row = row([
         icon("f-warning", 16.0).color(WARN),
         col([
-            ellipsis("Lần xếp trước bị ngắt giữa chừng", 13.5, 600).color(WHITE),
-            ellipsis(format!("{fname} · {moved} file đã chuyển"), 12.0, 500).color(MUTED),
+            ellipsis(t!("Lần xếp trước bị ngắt giữa chừng", "Last sort was interrupted"), 13.5, 600).color(WHITE),
+            ellipsis(tf!("{fname} · {moved} file đã chuyển", "{fname} · {moved} files moved"), 12.0, 500).color(MUTED),
         ])
         .gap(1.0)
         .grow(),
@@ -296,23 +297,23 @@ fn interrupted_banner(accent: Color, run: &HistoryEntry) -> N {
     .gap(9.0)
     .align(Align::Center);
 
-    let rollback = row([text("Trả về chỗ cũ", 12.5, 600).color(BLACK)])
+    let rollback = row([text(t!("Trả về chỗ cũ", "Restore"), 12.5, 600).color(BLACK)])
         .h(Len::Px(28.0))
         .pad(11.0, 0.0, 11.0, 0.0)
         .center()
         .bg(accent)
         .hover(WHITE.alpha(0.15))
         .radius(8.0)
-        .button("Trả về chỗ cũ", act(Do::RecoverUndo(run.id.clone())));
+        .button(t!("Trả về chỗ cũ", "Restore"), act(Do::RecoverUndo(run.id.clone())));
 
-    let keep = row([text("Để nguyên", 12.5, 600).color(WHITE)])
+    let keep = row([text(t!("Để nguyên", "Keep"), 12.5, 600).color(WHITE)])
         .h(Len::Px(28.0))
         .pad(11.0, 0.0, 11.0, 0.0)
         .center()
         .bg(WHITE.alpha(0.12))
         .hover(WHITE.alpha(0.18))
         .radius(8.0)
-        .button("Để nguyên", act(Do::RecoverKeep(run.id.clone())));
+        .button(t!("Để nguyên", "Keep"), act(Do::RecoverKeep(run.id.clone())));
 
     col([title_row, row([rollback, keep]).gap(8.0)])
         .gap(8.0)
@@ -346,7 +347,7 @@ fn unsortable_view(err: &str, path: &str, body_h: f32) -> N {
     let mut kids = vec![
         row([
             icon("f-warning", 18.0).color(BAD),
-            ellipsis("Không thể sắp xếp thư mục này", 14.0, 600)
+            ellipsis(t!("Không thể sắp xếp thư mục này", "Cannot sort this folder"), 14.0, 600)
                 .color(WHITE)
                 .grow(),
         ])
@@ -357,7 +358,7 @@ fn unsortable_view(err: &str, path: &str, body_h: f32) -> N {
     if !path.is_empty() {
         kids.push(ellipsis(path, 12.0, 500).color(MUTED).tip(path));
     }
-    kids.push(row([small_button("Thử lại", act(Do::Scan))]).pad(0.0, 4.0, 0.0, 0.0));
+    kids.push(row([small_button(t!("Thử lại", "Retry"), act(Do::Scan))]).pad(0.0, 4.0, 0.0, 0.0));
     let card = col(kids)
         .gap(7.0)
         .pad(14.0, 13.0, 14.0, 13.0)
@@ -374,7 +375,7 @@ fn unsortable_view(err: &str, path: &str, body_h: f32) -> N {
 
 fn busy_view(cx: &Cx, accent: Color, progress: &str, body_h: f32) -> N {
     let label = if progress.is_empty() {
-        "Đang quét thư mục…"
+        t!("Đang quét thư mục…", "Scanning folder…")
     } else {
         progress
     };
@@ -402,14 +403,14 @@ fn done_view(cx: &Cx, accent: Color, done: &HistoryEntry, body_h: f32) -> N {
     let incomplete = !done.skipped.is_empty();
     let headline = if incomplete && count == 0 {
         if is_undo {
-            "Chưa thể hoàn tác".into()
+            t!("Chưa thể hoàn tác", "Cannot undo yet").into()
         } else {
-            "Chưa chuyển được file nào".into()
+            t!("Chưa chuyển được file nào", "No files moved").into()
         }
     } else if is_undo {
-        format!("Đã hoàn tác {count} file")
+        tf!("Đã hoàn tác {count} file", "Restored {count} files")
     } else {
-        format!("Đã chuyển {count} file")
+        tf!("Đã chuyển {count} file", "Moved {count} files")
     };
     let mut head_kids = vec![
         if incomplete {
@@ -420,11 +421,11 @@ fn done_view(cx: &Cx, accent: Color, done: &HistoryEntry, body_h: f32) -> N {
         ellipsis(&headline, 15.0, 600).color(accent).grow(),
     ];
     if !is_undo && count > 0 {
-        head_kids.push(small_button("Hoàn tác", act(Do::Undo(done.id.clone()))));
+        head_kids.push(small_button(t!("Hoàn tác", "Undo"), act(Do::Undo(done.id.clone()))));
     }
     let mut card_kids = vec![row(head_kids).gap(8.0).align(Align::Center)];
     if !done.skipped.is_empty() {
-        card_kids.push(text(format!("Bỏ qua {} file:", done.skipped.len()), 12.5, 600).color(WARN));
+        card_kids.push(text(tf!("Bỏ qua {} file:", "Skipped {} files:", done.skipped.len()), 12.5, 600).color(WARN));
         let mut reasons = std::collections::BTreeMap::new();
         for sk in &done.skipped {
             let group = reasons.entry(&sk.reason).or_insert((0, &sk.name));
@@ -434,13 +435,13 @@ fn done_view(cx: &Cx, accent: Color, done: &HistoryEntry, body_h: f32) -> N {
             let label = if n == 1 {
                 name.clone()
             } else {
-                format!("{n} file")
+                tf!("{n} file", "{n} files")
             };
             let msg = format!("{label} · {reason}");
             card_kids.push(ellipsis(&msg, 12., 500).color(MUTED).tip(&msg));
         }
     }
-    card_kids.push(row([small_button("Quét lại", act(Do::Scan))]).pad(0.0, 4.0, 0.0, 0.0));
+    card_kids.push(row([small_button(t!("Quét lại", "Rescan"), act(Do::Scan))]).pad(0.0, 4.0, 0.0, 0.0));
 
     let done_card = col(card_kids)
         .gap(6.0)
@@ -462,7 +463,7 @@ fn done_view(cx: &Cx, accent: Color, done: &HistoryEntry, body_h: f32) -> N {
 }
 
 fn empty_with_recent(cx: &Cx, body_h: f32) -> N {
-    let mut items = vec![empty_state("Thư mục gọn rồi, chưa có file cần xếp")];
+    let mut items = vec![empty_state(t!("Thư mục gọn rồi, chưa có file cần xếp", "All tidy. No files to sort"))];
     append_recent_nodes(cx, &mut items, INNER_W);
     col(items)
         .gap(4.0)
@@ -487,7 +488,7 @@ fn append_recent_nodes(cx: &Cx, out: &mut Vec<N>, row_w: f32) {
 fn recent_head_node(row_w: f32) -> N {
     row([
         icon("f-history", 14.0).color(MUTED),
-        text("Gần đây", 12.5, 600).color(MUTED),
+        text(t!("Gần đây", "Recent"), 12.5, 600).color(MUTED),
     ])
     .gap(6.0)
     .align(Align::Center)
@@ -505,12 +506,12 @@ fn recent_run_row(cx: &Cx, run: &HistoryEntry, row_w: f32) -> N {
     let sub = if ago.is_empty() { String::new() } else { ago };
 
     let right = if all_undone {
-        row([text("Đã hoàn tác", 12.0, 500).color(MUTED)])
+        row([text(t!("Đã hoàn tác", "Undone"), 12.0, 500).color(MUTED)])
             .h(Len::Px(28.0))
             .center()
             .pad(6.0, 0.0, 6.0, 0.0)
     } else {
-        small_button("Hoàn tác", act(Do::Undo(run.id.clone())))
+        small_button(t!("Hoàn tác", "Undo"), act(Do::Undo(run.id.clone())))
     };
 
     let info = if sub.is_empty() {
@@ -562,7 +563,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                     accent,
                     g.checked,
                     g.total,
-                    format!("Chọn nhóm {}", g.group),
+                    tf!("Chọn nhóm {}", "Select group {}", g.group),
                     act(Do::ToggleGroup(g.group.clone())),
                 );
                 let ic = if g.trash {
@@ -600,7 +601,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                 .radius(9.0)
                 .hover(WHITE.alpha(0.07))
                 .button(
-                    format!("Mở nhóm {}", g.group),
+                    tf!("Mở nhóm {}", "Open group {}", g.group),
                     act(Do::ToggleExpand(g.group.clone())),
                 );
 
@@ -620,7 +621,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                     accent,
                     usize::from(ticked),
                     1,
-                    format!("Chọn {}", item.source),
+                    tf!("Chọn {}", "Select {}", item.source),
                     act(Do::ToggleFile(item.id.clone())),
                 );
                 let ic = real_file_icon(cx, Some(&item.from), &item.source, item.is_dir, 17.0);
@@ -636,7 +637,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                             .find(|e| e.name == item.source)
                             .map(|e| explain_tooltip(&f.rules, e, now_unix))
                     })
-                    .unwrap_or_else(|| format!("Nhận bởi luật \"{}\"", item.rule_name));
+                    .unwrap_or_else(|| tf!("Nhận bởi luật \"{}\"", "Rule \"{}\"", item.rule_name));
 
                 let file_btn = row([
                     ic,
@@ -685,7 +686,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                 nodes.push(
                     row([
                         icon("f-document-multiple", 16.0).color(MUTED),
-                        ellipsis("Chưa có luật", 13.5, 600).color(MUTED).grow(),
+                        ellipsis(t!("Chưa có luật", "No rules"), 13.5, 600).color(MUTED).grow(),
                         digits("sort-unmatched-c", &count.to_string(), 12.5, 500, MUTED),
                         text("file", 12.5, 500).color(MUTED),
                         row([chev]).size(24.0, 28.0).center(),
@@ -698,7 +699,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                     .radius(9.0)
                     .hover(WHITE.alpha(0.07))
                     .button(
-                        "Chưa có luật",
+                        t!("Chưa có luật", "No rules"),
                         act(Do::ToggleExpand(UNMATCHED_GROUP.into())),
                     )
                     .key(Key::of("sort-unmatched-head"), Motion::Slide),
@@ -714,7 +715,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                             .find(|e| e.name == *name)
                             .map(|e| explain_tooltip(&f.rules, e, now_unix))
                     })
-                    .unwrap_or_else(|| "Chưa có luật nào khớp file này".into());
+                    .unwrap_or_else(|| t!("Chưa có luật nào khớp file này", "No rules match this file").into());
 
                 let info = row([ic, ellipsis(name, 13.0, 500).color(MUTED).grow()])
                     .gap(8.0)
@@ -734,7 +735,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                         }),
                     );
 
-                let mk = row([text("Tạo luật", 12.5, 600).color(WHITE)])
+                let mk = row([text(t!("Tạo luật", "New rule"), 12.5, 600).color(WHITE)])
                     .h(Len::Px(28.0))
                     .pad(10.0, 0.0, 10.0, 0.0)
                     .center()
@@ -742,7 +743,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                     .hover(WHITE.alpha(0.18))
                     .radius(8.0)
                     .button(
-                        format!("Tạo luật cho {name}"),
+                        tf!("Tạo luật cho {name}", "New rule for {name}"),
                         act(Do::CreateRuleFromFile(name.clone())),
                     );
 
@@ -763,7 +764,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                 nodes.push(
                     row([
                         icon("f-warning", 14.0).color(WARN),
-                        ellipsis(format!("Bỏ qua {count} file: {first_reason}"), 12.0, 500)
+                        ellipsis(tf!("Bỏ qua {count} file: {first_reason}", "Skipped {count} files: {first_reason}"), 12.0, 500)
                             .color(WARN)
                             .grow()
                             .tip(first_reason),
@@ -820,7 +821,7 @@ fn sort_footer(cx: &Cx) -> (N, f32) {
 
     let watch_row = if can_watch {
         row([
-            ellipsis("Tự xếp file mới", 13.5, 500).color(WHITE).grow(),
+            ellipsis(t!("Tự xếp file mới", "Auto-sort new files"), 13.5, 500).color(WHITE).grow(),
             switch(cx, "sort-watch", watch),
         ])
         .align(Align::Center)
@@ -829,16 +830,16 @@ fn sort_footer(cx: &Cx) -> (N, f32) {
         .pad(4.0, 0.0, 2.0, 0.0)
         .radius(9.0)
         .hover(WHITE.alpha(0.06))
-        .button("Tự xếp file mới", act(Do::SetWatch(sort.selected, !watch)))
+        .button(t!("Tự xếp file mới", "Auto-sort new files"), act(Do::SetWatch(sort.selected, !watch)))
     } else {
         space().size(INNER_W, 8.0)
     };
 
     let active = checked > 0 && !sort.busy && sort.error.is_none();
     let btn_label = if sort.busy {
-        "Đang xử lý…".into()
+        t!("Đang xử lý…", "Working…").into()
     } else {
-        format!("Chuyển {checked} file")
+        tf!("Chuyển {checked} file", "Move {checked} files")
     };
     let mut btn = row([text(&btn_label, 14.0, 600).color(if active { BLACK } else { MUTED })])
         .w(Len::Px(INNER_W))
@@ -894,20 +895,20 @@ fn file_context_menu(cx: &Cx, menu: &SortFileMenu, max_h: f32) -> N {
         .h(Len::Px(28.0))
         .pad(10.0, 0.0, 10.0, 0.0),
         sep,
-        item("f-open", "Mở", act(Do::OpenFile(menu.path.clone()))),
+        item("f-open", t!("Mở", "Open"), act(Do::OpenFile(menu.path.clone()))),
         item(
             "f-folder-open",
-            "Mở vị trí file",
+            t!("Mở vị trí file", "Open file location"),
             act(Do::RevealFile(menu.path.clone())),
         ),
         item(
             "f-eye-off",
-            "Để yên file này",
+            t!("Để yên file này", "Skip this file"),
             act(Do::IgnoreFile(menu.name.clone())),
         ),
         item(
             "f-sparkle",
-            "Tạo luật từ file này",
+            t!("Tạo luật từ file này", "Make rule from file"),
             act(Do::CreateRuleFromFile(menu.name.clone())),
         ),
     ])
@@ -992,7 +993,7 @@ fn option(cx: &Cx, label: &str, selected: bool, what: Do) -> N {
 fn rules(cx: &Cx, ed: Option<&RuleEditor>, height: f32) -> N {
     let s = &cx.app.sort;
     let folder = s.selected;
-    let mut items = vec![text("Luật ở trên được xét trước", 12.5, 500).color(MUTED)];
+    let mut items = vec![text(t!("Luật ở trên được xét trước", "Top rules run first"), 12.5, 500).color(MUTED)];
     if let Some(f) = s.current_folder() {
         for (index, r) in f.rules.iter().enumerate() {
             let id = s.rule_id_at(index);
@@ -1029,7 +1030,7 @@ fn rules(cx: &Cx, ed: Option<&RuleEditor>, height: f32) -> N {
                 .center()
                 .size(40., 36.)
                 .button(
-                    format!("Bật tắt {}", r.name),
+                    tf!("Bật tắt {}", "Toggle {}", r.name),
                     act(Do::ToggleRule { folder, index }),
                 );
             items.push(
@@ -1064,27 +1065,27 @@ fn rules(cx: &Cx, ed: Option<&RuleEditor>, height: f32) -> N {
 fn defaults(cx: &Cx) -> Vec<N> {
     let s = &cx.app.sort;
     let folder = s.selected;
-    let mut items = vec![text("Bộ luật có sẵn", 14., 600)];
+    let mut items = vec![text(t!("Bộ luật có sẵn", "Presets"), 14., 600)];
     for (label, desc, what) in [
         (
-            "Theo loại",
-            "Chia file vào 6 thư mục theo loại",
+            t!("Theo loại", "By type"),
+            t!("Chia file vào 6 thư mục theo loại", "Sort into 6 folders by type"),
             Do::ApplyPreset {
                 folder,
                 preset: Preset::ByKind,
             },
         ),
         (
-            "Theo tháng",
-            "Mỗi tháng một thư mục, ví dụ 2026-12",
+            t!("Theo tháng", "By month"),
+            t!("Mỗi tháng một thư mục, ví dụ 2026-12", "One folder per month, e.g. 2026-12"),
             Do::ApplyPreset {
                 folder,
                 preset: Preset::ByMonth,
             },
         ),
         (
-            "Bắt đầu lại",
-            "Xoá các luật của thư mục này",
+            t!("Bắt đầu lại", "Reset"),
+            t!("Xoá các luật của thư mục này", "Clear rules for this folder"),
             Do::ResetRules(folder),
         ),
     ] {
@@ -1107,18 +1108,18 @@ fn defaults(cx: &Cx) -> Vec<N> {
             .tip(desc),
         );
     }
-    items.push(text("Không đụng tới", 14., 600).pad(0., 12., 0., 0.));
+    items.push(text(t!("Không đụng tới", "Exclude"), 14., 600).pad(0., 12., 0., 0.));
     items.push(
         row([
             field(
                 cx,
                 Key::of("sort-ignore"),
                 &s.ignore_draft,
-                "Ví dụ *.bak",
+                t!("Ví dụ *.bak", "E.g. *.bak"),
                 s.ignore_turn,
                 |t| act(Do::IgnoreDraft(t)),
             ),
-            small_button("Thêm", act(Do::AddIgnore)),
+            small_button(t!("Thêm", "Add"), act(Do::AddIgnore)),
         ])
         .gap(6.),
     );
@@ -1129,7 +1130,7 @@ fn defaults(cx: &Cx) -> Vec<N> {
                 icon_button(
                     "f-dismiss",
                     13.,
-                    "Bỏ mẫu",
+                    t!("Bỏ mẫu", "Remove"),
                     act(Do::RemoveIgnore(pattern.clone())),
                 ),
             ])
@@ -1148,17 +1149,17 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
                 cx,
                 key("sort-name"),
                 &ed.name,
-                "Tên luật",
+                t!("Tên luật", "Rule name"),
                 ed.turn,
                 |t| act(Do::EditorName(t)),
             ),
-            small_button("Thôi", act(Do::CloseEditor)),
-            small_button("Lưu", act(Do::EditorSave)),
+            small_button(t!("Thôi", "Cancel"), act(Do::CloseEditor)),
+            small_button(t!("Lưu", "Save"), act(Do::EditorSave)),
         ])
         .gap(6.),
         row([
-            option(cx, "Khớp tất cả", !ed.any, Do::EditorAny(false)),
-            option(cx, "Khớp một", ed.any, Do::EditorAny(true)),
+            option(cx, t!("Khớp tất cả", "Match all"), !ed.any, Do::EditorAny(false)),
+            option(cx, t!("Khớp một", "Match any"), ed.any, Do::EditorAny(true)),
         ])
         .gap(6.),
     ];
@@ -1166,14 +1167,14 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
         let remove = icon_button(
             "f-dismiss",
             13.,
-            "Bỏ điều kiện",
+            t!("Bỏ điều kiện", "Remove condition"),
             act(Do::EditorRemoveCond(i)),
         );
         if c.preserved.is_some() {
             out.push(
                 row([
                     ellipsis(&c.value, 13., 500).grow().tip(&c.value),
-                    small_button("Mở file", act(Do::OpenConfigFile)),
+                    small_button(t!("Mở file", "Open file"), act(Do::OpenConfigFile)),
                     remove,
                 ])
                 .gap(5.),
@@ -1181,12 +1182,12 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
             continue;
         }
         let selector = small_button(c.field.label(), act(Do::EditorCondField(i, c.field.next())))
-            .tip("Đổi loại điều kiện");
+            .tip(t!("Đổi loại điều kiện", "Change condition"));
         let op = small_button(
             c.op.label(),
             act(Do::EditorCondOp(i, c.op.next_for(c.field))),
         )
-        .tip("Đổi phép so sánh");
+        .tip(t!("Đổi phép so sánh", "Change operator"));
         if c.field == CondField::Kind {
             let choices = FileKind::ALL.map(|k| {
                 option(
@@ -1202,10 +1203,10 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
             }
         } else {
             let hint = match c.field {
-                CondField::Age => "Số ngày",
+                CondField::Age => t!("Số ngày", "Days"),
                 CondField::Size => "10 MB",
-                CondField::From => "Tên miền",
-                _ => "Từ, cụm từ",
+                CondField::From => t!("Tên miền", "Domain"),
+                _ => t!("Từ, cụm từ", "Phrase"),
             };
             let value = if i == s.active_condition {
                 field(
@@ -1228,14 +1229,14 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
         }
     }
     out.push(row([small_button(
-        "Thêm điều kiện",
+        t!("Thêm điều kiện", "Add condition"),
         act(Do::EditorAddCond),
     )]));
     out.push(
         row([
-            text("Nơi đến", 13., 600),
-            option(cx, "Thư mục", !ed.trash, Do::EditorDestTrash(false)),
-            option(cx, "Thùng rác", ed.trash, Do::EditorDestTrash(true)),
+            text(t!("Nơi đến", "Destination"), 13., 600),
+            option(cx, t!("Thư mục", "Folder"), !ed.trash, Do::EditorDestTrash(false)),
+            option(cx, t!("Thùng rác", "Recycle bin"), ed.trash, Do::EditorDestTrash(true)),
         ])
         .gap(6.),
     );
@@ -1246,14 +1247,14 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
                     cx,
                     key("sort-dest"),
                     &ed.dest,
-                    "Tên hoặc đường dẫn",
+                    t!("Tên hoặc đường dẫn", "Name or path"),
                     ed.turn,
                     |t| act(Do::EditorDestText(t)),
                 ),
                 icon_button(
                     "f-folder-open",
                     15.,
-                    "Chọn thư mục",
+                    t!("Chọn thư mục", "Pick folder"),
                     act(Do::PickDestFolder),
                 ),
             ])
@@ -1280,8 +1281,7 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
     } else {
         out.push(
             ellipsis(
-                format!(
-                    "{} file trong {} khớp",
+                tf!("{} file trong {} khớp", "{} files match in {}",
                     live.matches.len(),
                     live.folder_name
                 ),
@@ -1294,7 +1294,7 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
         if live.shadowed > 0 {
             out.push(
                 text(
-                    format!("{} file đã khớp luật phía trên", live.shadowed),
+                    tf!("{} file đã khớp luật phía trên", "{} matched earlier rules", live.shadowed),
                     12.,
                     500,
                 )
@@ -1320,7 +1320,7 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
         if live.matches.len() > 20 {
             out.push(
                 text(
-                    format!("Và {} file khác", live.matches.len() - 20),
+                    tf!("Và {} file khác", "And {} more", live.matches.len() - 20),
                     12.,
                     500,
                 )
@@ -1331,7 +1331,7 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
     if let Some(index) = ed.index {
         out.push(
             row([small_button(
-                "Xoá luật",
+                t!("Xoá luật", "Delete rule"),
                 act(Do::RemoveRule {
                     folder: ed.folder,
                     index,
@@ -1351,7 +1351,7 @@ pub fn settings_page(cx: &Cx, _s: &Settings, body_h: f32) -> N {
             strip,
             space().grow(),
             small_button(
-                "Luật mới",
+                t!("Luật mới", "New rule"),
                 act(Do::EditRule {
                     folder: s.selected,
                     index: None,
@@ -1362,11 +1362,11 @@ pub fn settings_page(cx: &Cx, _s: &Settings, body_h: f32) -> N {
     ];
     let mut room = body_h - h - 24.;
     if let Some(b) = s.config.broken.first() {
-        let msg = format!("Dòng {} · {}", b.line, b.reason);
+        let msg = tf!("Dòng {} · {}", "Row {} · {}", b.line, b.reason);
         nodes.push(
             row([
                 ellipsis(&msg, 13., 500).color(WARN).grow().tip(&msg),
-                small_button("Mở file", act(Do::OpenConfigFile)),
+                small_button(t!("Mở file", "Open file"), act(Do::OpenConfigFile)),
             ])
             .gap(6.)
             .h(Len::Px(38.)),

@@ -72,8 +72,8 @@ pub fn face(app: &App, id: &str) -> Option<Face> {
     let n = list.len();
     if n == 0 {
         return Some(Face {
-            chip: vec![Bit::Text("Ca dao".into(), Tone::Muted)],
-            card: vec![Block::Note("Chưa có dữ liệu câu nói.".into())],
+            chip: vec![Bit::Text(crate::t!("Ca dao", "Folk verse").into(), Tone::Muted)],
+            card: vec![Block::Note(crate::t!("Chưa có dữ liệu câu nói.", "No quotes yet").into())],
         });
     }
 
@@ -89,11 +89,11 @@ pub fn face(app: &App, id: &str) -> Option<Face> {
         card: vec![
             Block::Note(q.text.clone()),
             Block::Lines(vec![
-                Line::new(&q.author, if offset == 0 { "Hôm nay" } else { "" }).tone(Tone::Muted),
+                Line::new(&q.author, if offset == 0 { crate::t!("Hôm nay", "Today") } else { "" }).tone(Tone::Muted),
             ]),
             Block::Buttons(vec![
-                Button::new("Câu khác", Action::Widget(WidgetDo::Quote(Do::Next))),
-                Button::new("Chép", Action::Copy(copy_text)),
+                Button::new(crate::t!("Câu khác", "Next"), Action::Widget(WidgetDo::Quote(Do::Next))),
+                Button::new(crate::t!("Chép", "Copy"), Action::Copy(copy_text)),
             ]),
         ],
     })

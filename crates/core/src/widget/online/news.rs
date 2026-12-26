@@ -19,28 +19,28 @@ pub fn is_web_url(url: &str) -> bool {
 pub fn face(app: &App) -> Face {
     if app.config.tin.nguon.is_empty() {
         return Face {
-            chip: vec![Bit::Text("Chưa có nguồn".into(), Tone::Muted)],
-            card: vec![Block::Note("Chưa có nguồn tin. Thêm địa chỉ RSS hoặc Atom trong Cài đặt.".into())],
+            chip: vec![Bit::Text(crate::t!("Chưa có nguồn", "No feeds").into(), Tone::Muted)],
+            card: vec![Block::Note(crate::t!("Chưa có nguồn tin. Thêm địa chỉ RSS hoặc Atom trong Cài đặt.", "Add RSS or Atom feeds in Settings.").into())],
         };
     }
     let st = &app.widgets.online;
     let Some(rep) = &st.news else {
         if let Some(err) = &st.news_err {
             return Face {
-                chip: vec![Bit::Text("Lỗi mạng".into(), Tone::Warn)],
-                card: vec![Block::Note(format!("Không đọc được tin tức ({err})."))],
+                chip: vec![Bit::Text(crate::t!("Lỗi mạng", "Network error").into(), Tone::Warn)],
+                card: vec![Block::Note(crate::tf!("Không đọc được tin tức ({err}).", "Could not load news ({err})"))],
             };
         }
         return Face {
-            chip: vec![Bit::Text("Đang đọc".into(), Tone::Muted)],
-            card: vec![Block::Note("Đang tải tin mới…".into())],
+            chip: vec![Bit::Text(crate::t!("Đang đọc", "Loading").into(), Tone::Muted)],
+            card: vec![Block::Note(crate::t!("Đang tải tin mới…", "Loading news…").into())],
         };
     };
 
     if rep.items.is_empty() {
         return Face {
-            chip: vec![Bit::Text("Chưa có tin".into(), Tone::Muted)],
-            card: vec![Block::Note("Không có tin nào từ các nguồn đã chọn.".into())],
+            chip: vec![Bit::Text(crate::t!("Chưa có tin", "No news").into(), Tone::Muted)],
+            card: vec![Block::Note(crate::t!("Không có tin nào từ các nguồn đã chọn.", "No news from selected feeds").into())],
         };
     }
 
@@ -66,9 +66,9 @@ pub fn face(app: &App) -> Face {
 
     let at = fmt::reset(&app.clock, rep.read_at);
     let note = if rep.stale {
-        format!("Mất mạng · giữ tin đọc lúc {at}")
+        crate::tf!("Mất mạng · giữ tin đọc lúc {at}", "Offline · as of {at}")
     } else {
-        format!("Đọc lúc {at}")
+        crate::tf!("Đọc lúc {at}", "As of {at}")
     };
 
     Face { chip, card: vec![Block::Lines(lines), Block::Note(note)] }

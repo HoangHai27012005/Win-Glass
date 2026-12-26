@@ -1,5 +1,6 @@
 //! Giao diện cửa sổ cài đặt Pilune, dựng bằng cây [`Node`] theo đúng phong cách cửa sổ Cài đặt.
 
+use pilune_core::{t, tf};
 use std::sync::Arc;
 
 use pilune_core::color::{BLACK, Color, MUTED, TILE, WARN, WHITE};
@@ -146,7 +147,7 @@ pub fn view(model: &Model, logo: &Pic) -> N {
             .radius(14.0)
             .bg(CHIP)
             .hover(CHIP_HOVER)
-            .button("Đóng", Action::Close)
+            .button(t!("Đóng", "Close"), Action::Close)
     };
     let top_bar = row([space(), close_btn])
         .w(Len::Px(SIZE.0))
@@ -158,11 +159,11 @@ pub fn view(model: &Model, logo: &Pic) -> N {
         Node::new(Kind::Space).size(1.0, 14.0),
         row([text("Pilune", 24.0, 600)]).center().w(Len::Px(W)),
         Node::new(Kind::Space).size(1.0, 6.0),
-        row([text("Thanh thay taskbar gọn nhẹ cho Windows 11", 14.0, 500).color(MUTED)])
+        row([text(t!("Thanh thay taskbar gọn nhẹ cho Windows 11", "A compact taskbar for Windows 11"), 14.0, 500).color(MUTED)])
             .center()
             .w(Len::Px(W)),
         Node::new(Kind::Space).size(1.0, 4.0),
-        row([text(format!("Phiên bản {}", model.version), 12.0, 500).color(WHITE.alpha(0.38))])
+        row([text(tf!("Phiên bản {}", "Version {}", model.version), 12.0, 500).color(WHITE.alpha(0.38))])
             .center()
             .w(Len::Px(W)),
     ])
@@ -173,8 +174,8 @@ pub fn view(model: &Model, logo: &Pic) -> N {
             let toggle = row([switch(model.autostart)])
                 .center()
                 .size(46.0, 30.0)
-                .button("Chạy cùng Windows", Action::ToggleAutostart);
-            row([text("Chạy cùng Windows", 14.0, 600).grow(), toggle])
+                .button(t!("Chạy cùng Windows", "Start with Windows"), Action::ToggleAutostart);
+            row([text(t!("Chạy cùng Windows", "Start with Windows"), 14.0, 600).grow(), toggle])
                 .gap(12.0)
                 .pad(16.0, 0.0, 14.0, 0.0)
                 .h(Len::Px(54.0))
@@ -183,7 +184,7 @@ pub fn view(model: &Model, logo: &Pic) -> N {
                 .radius(15.0)
         }
         Phase::Installing => {
-            let heading = if model.updating { "Đang cập nhật Pilune…" } else { "Đang cài đặt Pilune…" };
+            let heading = if model.updating { t!("Đang cập nhật Pilune…", "Updating Pilune…") } else { t!("Đang cài đặt Pilune…", "Installing Pilune…") };
             let bar = shape(
                 Shape::Bar { value: 0.62, color: ACCENT, track: WHITE.alpha(0.12) },
                 Len::Px(W - 32.0),
@@ -192,7 +193,7 @@ pub fn view(model: &Model, logo: &Pic) -> N {
             col([
                 text(heading, 14.0, 600),
                 Node::new(Kind::Space).size(1.0, 4.0),
-                text("Dừng bản cũ và chép file vào máy", 13.0, 500).color(MUTED),
+                text(t!("Dừng bản cũ và chép file vào máy", "Stopping Pilune and copying files"), 13.0, 500).color(MUTED),
                 Node::new(Kind::Space).size(1.0, 12.0),
                 bar,
             ])
@@ -204,8 +205,8 @@ pub fn view(model: &Model, logo: &Pic) -> N {
         Phase::Done => row([
             icon("f-checkmark-circle", 24.0).color(GOOD),
             col([
-                text("Đã cài xong", 14.0, 600),
-                text("Đang mở Pilune…", 13.0, 500).color(MUTED),
+                text(t!("Đã cài xong", "Installed"), 14.0, 600),
+                text(t!("Đang mở Pilune…", "Opening Pilune…"), 13.0, 500).color(MUTED),
             ])
             .gap(2.0)
             .grow(),
@@ -218,7 +219,7 @@ pub fn view(model: &Model, logo: &Pic) -> N {
         Phase::Error(err) => row([
             icon("f-error-circle", 22.0).color(WARN),
             col([
-                text("Cài đặt không thành công", 14.0, 600),
+                text(t!("Cài đặt không thành công", "Installation failed"), 14.0, 600),
                 multiline(err.clone(), 13.0, 500, 3, MUTED, W - 66.0),
             ])
             .gap(3.0)
@@ -234,7 +235,7 @@ pub fn view(model: &Model, logo: &Pic) -> N {
 
     let primary = match &model.phase {
         Phase::Ready => {
-            let label = if model.updating { "Cập nhật" } else { "Cài đặt" };
+            let label = if model.updating { t!("Cập nhật", "Update") } else { t!("Cài đặt", "Install") };
             row([text(label, 15.0, 600).color(BLACK)])
                 .size(W, 44.0)
                 .center()
@@ -243,29 +244,29 @@ pub fn view(model: &Model, logo: &Pic) -> N {
                 .radius(12.0)
                 .button(label, Action::Start)
         }
-        Phase::Installing => row([text("Đang cài", 15.0, 600).color(MUTED)])
+        Phase::Installing => row([text(t!("Đang cài", "Installing"), 15.0, 600).color(MUTED)])
             .size(W, 44.0)
             .center()
             .bg(WHITE.alpha(0.1))
             .radius(12.0),
-        Phase::Done => row([text("Xong", 15.0, 600).color(BLACK)])
+        Phase::Done => row([text(t!("Xong", "Done"), 15.0, 600).color(BLACK)])
             .size(W, 44.0)
             .center()
             .bg(ACCENT)
             .hover(WHITE.alpha(0.15))
             .radius(12.0)
-            .button("Xong", Action::Close),
-        Phase::Error(_) => row([text("Thử lại", 15.0, 600).color(BLACK)])
+            .button(t!("Xong", "Done"), Action::Close),
+        Phase::Error(_) => row([text(t!("Thử lại", "Retry"), 15.0, 600).color(BLACK)])
             .size(W, 44.0)
             .center()
             .bg(ACCENT)
             .hover(WHITE.alpha(0.15))
             .radius(12.0)
-            .button("Thử lại", Action::Start),
+            .button(t!("Thử lại", "Retry"), Action::Start),
     };
 
     let where_line = multiline(
-        format!("Cài vào {}", model.install_dir),
+        tf!("Cài vào {}", "Install to {}", model.install_dir),
         12.0,
         500,
         2,

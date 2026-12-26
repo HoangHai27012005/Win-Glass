@@ -1,5 +1,6 @@
 //! Bảng chính bung ra từ viên pill và các trang con.
 
+use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WHITE};
 use pilune_core::data::{
     Agent, AgentState, Media, MediaKey, Notice, Quota, QuotaKind, QuotaState, QuotaWindow,
@@ -334,9 +335,9 @@ fn home_weather(cx: &Cx) -> Node<Action> {
     let Some(w) = online::home_weather(cx.app) else {
         let city = cx.app.config.thoi_tiet.noi.trim();
         let sub = if cx.app.widgets.online.weather_err.is_some() {
-            "Không đọc được thời tiết"
+            t!("Không đọc được thời tiết", "Weather unavailable")
         } else {
-            "Đang đọc thời tiết…"
+            t!("Đang đọc thời tiết…", "Loading weather…")
         };
         let info = col([
             ellipsis(city, 16.0, 600).color(WHITE),
@@ -350,7 +351,7 @@ fn home_weather(cx: &Cx) -> Node<Action> {
             .bg(TILE)
             .hover(WHITE.alpha(0.13))
             .radius(17.0)
-            .button("Thời tiết", open);
+            .button(t!("Thời tiết", "Weather"), open);
     };
 
     let temp_style = TextStyle {
@@ -392,7 +393,7 @@ fn home_weather(cx: &Cx) -> Node<Action> {
         .bg(TILE)
         .hover(WHITE.alpha(0.13))
         .radius(17.0)
-        .button("Thời tiết", open)
+        .button(t!("Thời tiết", "Weather"), open)
 }
 
 fn make_home_add(s: String) -> Action {
@@ -410,11 +411,11 @@ fn home_today(cx: &Cx) -> Node<Action> {
         .center()
         .radius(8.0)
         .hover(WHITE.alpha(0.12))
-        .button("Mở thẻ Lịch", open_cal.clone());
+        .button(t!("Mở thẻ Lịch", "Open calendar"), open_cal.clone());
 
     let head = row([
         icon("k-calendar", 15.0),
-        text("Hôm nay", 14.0, 600).color(MUTED),
+        text(t!("Hôm nay", "Today"), 14.0, 600).color(MUTED),
         space(),
         expand,
     ])
@@ -473,7 +474,7 @@ fn home_today(cx: &Cx) -> Node<Action> {
                     .hover(WHITE.alpha(0.08))
                     .grow()
                     .button(
-                        format!("{}, {d}/{m}", names[i as usize]),
+                        t!(format!("{}, {d}/{m}", names[i as usize]), format!("{}, {} {d}", names[i as usize], super::month(m))),
                         Action::Widget(widget::Do::Time(time::Do::HomePickDay(y, m, d))),
                     ),
             );
@@ -483,12 +484,12 @@ fn home_today(cx: &Cx) -> Node<Action> {
         let picked_dn = time::day_number(picked.0, picked.1, picked.2);
         let list = days::events_on_day(&events, picked_dn);
         if list.is_empty() {
-            kids.push(row([text("Không có sự kiện", 13.0, 500).color(MUTED)]).pad(4.0, 0.0, 4.0, 0.0));
+            kids.push(row([text(t!("Không có sự kiện", "No events"), 13.0, 500).color(MUTED)]).pad(4.0, 0.0, 4.0, 0.0));
         } else {
             let mut rows_ev = Vec::with_capacity(list.len().min(3));
             for ev in list.iter().take(3) {
                 let time_str = if ev.all_day {
-                    "Cả ngày".to_string()
+                    t!("Cả ngày", "All day").to_string()
                 } else {
                     format!("{:02}:{:02}", ev.start_hm.0, ev.start_hm.1)
                 };
@@ -504,7 +505,7 @@ fn home_today(cx: &Cx) -> Node<Action> {
                             .hover(WHITE.alpha(0.14))
                             .center()
                             .button(
-                                format!("Xoá {}", ev.title),
+                                tf!("Xoá {}", "Delete {}", ev.title),
                                 Action::Widget(widget::Do::Time(time::Do::EventRemove(id))),
                             ),
                     );
@@ -522,19 +523,19 @@ fn home_today(cx: &Cx) -> Node<Action> {
             if list.len() > 3 {
                 let extra = list.len() - 3;
                 kids.push(
-                    row([text(format!("còn {extra} nữa"), 13.0, 500).color(MUTED)])
+                    row([text(tf!("còn {extra} nữa", "{extra} more"), 13.0, 500).color(MUTED)])
                         .h(Len::Px(28.0))
                         .pad(4.0, 0.0, 8.0, 0.0)
                         .radius(8.0)
                         .hover(WHITE.alpha(0.08))
-                        .button("Xem thêm trong Lịch", open_cal),
+                        .button(t!("Xem thêm trong Lịch", "See calendar"), open_cal),
                 );
             }
         }
     }
 
     let field = Node::new(Kind::Input {
-        hint: "Thêm: khám răng 15h, hoặc một việc".into(),
+        hint: t!("Thêm: khám răng 15h, hoặc một việc", "Add: dentist at 15:00, or a task").into(),
         style: TextStyle::new(14.0, 500),
         make: make_home_add,
         live: None,
@@ -651,14 +652,14 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
         info = info.h(Len::Px(60.75));
     }
 
-    let prev = media_ctl_btn("f-rewind", "Bài trước", MediaKey::Prev, media.can_prev);
+    let prev = media_ctl_btn("f-rewind", t!("Bài trước", "Previous"), MediaKey::Prev, media.can_prev);
     let toggle = media_ctl_btn(
         if media.playing { "f-pause" } else { "f-play" },
-        if media.playing { "Tạm dừng" } else { "Phát" },
+        if media.playing { t!("Tạm dừng", "Pause") } else { t!("Phát", "Play") },
         MediaKey::Toggle,
         true,
     );
-    let next = media_ctl_btn("f-fast-forward", "Bài sau", MediaKey::Next, media.can_next);
+    let next = media_ctl_btn("f-fast-forward", t!("Bài sau", "Next"), MediaKey::Next, media.can_next);
     let controls = row([prev, toggle, next]).gap(7.0);
 
     let left_group = row([cover, info]).gap(14.0);
@@ -694,7 +695,7 @@ fn seek_bar(cx: &Cx, media: &Media, frac: f32) -> Node<Action> {
         .drag(0, KNOB * 0.5, |_, at| Action::Seek((at * 1_000.0).round() as u16))
         .on(Gesture::Enter, Action::SeekNear(true))
         .on(Gesture::Leave, Action::SeekNear(false));
-    n.label = Some("Tua bài hát".into());
+    n.label = Some(t!("Tua bài hát", "Seek").into());
     n
 }
 
@@ -779,8 +780,8 @@ fn home_grid(cx: &Cx) -> Node<Action> {
     let shown: Vec<_> = cx.app.tiles().into_iter().filter_map(|id| Some((id, tile_span(cx, id)?))).collect();
     if shown.is_empty() {
         let edit = Action::Settings(settings::Do::Tiles(None));
-        let val = row([ellipsis("Bấm để chọn thứ muốn thấy ở đây", 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
-        return col([tile_frame("f-add", "Chưa có ô nào", None, val, "Thêm ô vào pill", edit)]);
+        let val = row([ellipsis(t!("Bấm để chọn thứ muốn thấy ở đây", "Choose what to show here"), 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
+        return col([tile_frame("f-add", t!("Chưa có ô nào", "No tiles yet"), None, val, t!("Thêm ô vào pill", "Add pill tile"), edit)]);
     }
     pack_tiles(shown, 10.0, |id, full| tile(cx, id, full))
 }
@@ -836,8 +837,8 @@ fn tile_widget(cx: &Cx, id: WidgetId) -> Node<Action> {
             row(parts.into_iter().flatten().collect::<Vec<_>>()).gap(7.0)
         }
         "github" => match cx.app.coding.days().last() {
-            Some(n) => row([ellipsis(format!("{n} hôm nay"), 16.0, 600).color(WHITE)]),
-            None => row([ellipsis("Mở để xem", 16.0, 500).color(MUTED)]),
+            Some(n) => row([ellipsis(tf!("{n} hôm nay", "{n} today"), 16.0, 600).color(WHITE)]),
+            None => row([ellipsis(t!("Mở để xem", "Open to view"), 16.0, 500).color(MUTED)]),
         },
         _ => super::widget::chip_bits(cx, id),
     };
@@ -883,11 +884,11 @@ fn tile_agents(agents: &[Agent]) -> Node<Action> {
     let running = agents.iter().filter(|a| a.state == AgentState::Running).count();
 
     let right = if waiting > 0 {
-        Some(format!("{waiting} chờ duyệt"))
+        Some(tf!("{waiting} chờ duyệt", "{waiting} pending"))
     } else if running > 0 {
-        Some(format!("{running} đang chạy"))
+        Some(tf!("{running} đang chạy", "{running} running"))
     } else if !agents.is_empty() {
-        Some(format!("{} vừa xong", agents.len()))
+        Some(tf!("{} vừa xong", "{} just finished", agents.len()))
     } else {
         None
     };
@@ -909,7 +910,7 @@ fn tile_agents(agents: &[Agent]) -> Node<Action> {
             }
             row(kids).gap(7.0).h(Len::Px(20.0))
         }
-        None => row([ellipsis("Chưa có agent nào", 16.0, 500).color(MUTED)]).h(Len::Px(20.0)),
+        None => row([ellipsis(t!("Chưa có agent nào", "No agents yet"), 16.0, 500).color(MUTED)]).h(Len::Px(20.0)),
     };
 
     tile_frame("f-bot", "Agent", right, val, "Agent", Action::Open(Place::Panel(Page::Agents)))
@@ -935,18 +936,18 @@ fn tool_name(tool: Tool) -> &'static str {
 
 fn window_name(kind: &QuotaKind) -> &str {
     match kind {
-        QuotaKind::FiveHours => "5 giờ",
-        QuotaKind::Week => "Tuần",
-        QuotaKind::ClaudeGptFiveHours => "Claude và GPT 5 giờ",
-        QuotaKind::ClaudeGptWeek => "Claude và GPT tuần",
+        QuotaKind::FiveHours => t!("5 giờ", "5h"),
+        QuotaKind::Week => t!("Tuần", "Week"),
+        QuotaKind::ClaudeGptFiveHours => t!("Claude và GPT 5 giờ", "Claude and GPT · 5h"),
+        QuotaKind::ClaudeGptWeek => t!("Claude và GPT tuần", "Claude and GPT · week"),
         QuotaKind::Other(s) => s.as_str(),
     }
 }
 
 fn short_window_name(kind: &QuotaKind) -> &str {
     match kind {
-        QuotaKind::FiveHours | QuotaKind::ClaudeGptFiveHours => "5 giờ",
-        QuotaKind::Week | QuotaKind::ClaudeGptWeek => "Tuần",
+        QuotaKind::FiveHours | QuotaKind::ClaudeGptFiveHours => t!("5 giờ", "5h"),
+        QuotaKind::Week | QuotaKind::ClaudeGptWeek => t!("Tuần", "Week"),
         QuotaKind::Other(s) => s.as_str(),
     }
 }
@@ -960,7 +961,7 @@ fn tile_quota(cx: &Cx, wide: bool) -> Node<Action> {
         };
         let mut kids = vec![
             tool_logo(q.tool, 16.0),
-            ellipsis(format!("Đã dùng {}%", w.used.min(100)), 16.0, 600)
+            ellipsis(tf!("Đã dùng {}%", "{}% used", w.used.min(100)), 16.0, 600)
                 .color(WHITE)
                 .grow(),
         ];
@@ -968,7 +969,7 @@ fn tile_quota(cx: &Cx, wide: bool) -> Node<Action> {
             && let Some(at) = w.resets_at
         {
             kids.push(
-                text(format!("làm mới lúc {}", fmt::reset(&cx.app.clock, at)), 14.0, 500)
+                text(tf!("làm mới lúc {}", "resets at {}", fmt::reset(&cx.app.clock, at)), 14.0, 500)
                     .color(MUTED),
             );
         }
@@ -976,8 +977,8 @@ fn tile_quota(cx: &Cx, wide: bool) -> Node<Action> {
     } else {
         let first = &cx.app.quotas[0];
         let msg = match first.state {
-            QuotaState::NotSignedIn => "Chưa đăng nhập",
-            _ => "Không đọc được",
+            QuotaState::NotSignedIn => t!("Chưa đăng nhập", "Signed out"),
+            _ => t!("Không đọc được", "Unavailable"),
         };
         (
             wide.then(|| tool_name(first.tool).into()),
@@ -987,35 +988,35 @@ fn tile_quota(cx: &Cx, wide: bool) -> Node<Action> {
 
     tile_frame(
         "f-data-usage",
-        "Hạn mức AI",
+        t!("Hạn mức AI", "AI usage"),
         right,
         val,
-        "Hạn mức AI",
+        t!("Hạn mức AI", "AI usage"),
         Action::Open(Place::Panel(Page::Quota)),
     )
 }
 
 fn tile_timer_idle() -> Node<Action> {
-    let val = row([ellipsis("Đặt một hẹn giờ", 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
-    tile_frame("f-timer", "Hẹn giờ", None, val, "Hẹn giờ", Action::Open(Place::Panel(Page::Timer)))
+    let val = row([ellipsis(t!("Đặt một hẹn giờ", "Set a timer"), 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
+    tile_frame("f-timer", t!("Hẹn giờ", "Timer"), None, val, t!("Hẹn giờ", "Timer"), Action::Open(Place::Panel(Page::Timer)))
 }
 
 fn tile_focus_idle() -> Node<Action> {
-    let val = row([ellipsis("Bắt đầu một phiên", 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
+    let val = row([ellipsis(t!("Bắt đầu một phiên", "Start a session"), 16.0, 500).color(MUTED)]).h(Len::Px(20.0));
     tile_frame(
         "f-weather-moon",
-        "Tập trung",
+        t!("Tập trung", "Focus"),
         None,
         val,
-        "Tập trung",
+        t!("Tập trung", "Focus"),
         Action::Open(Place::Panel(Page::Focus)),
     )
 }
 
 fn tile_running_timer(cx: &Cx, timer: &Timer) -> Node<Action> {
     let (ic, title, page) = match timer.kind {
-        TimerKind::Timer => ("f-timer", "Hẹn giờ", Page::Timer),
-        TimerKind::Focus => ("f-weather-moon", "Tập trung", Page::Focus),
+        TimerKind::Timer => ("f-timer", t!("Hẹn giờ", "Timer"), Page::Timer),
+        TimerKind::Focus => ("f-weather-moon", t!("Tập trung", "Focus"), Page::Focus),
     };
     let left = timer.ends_at.saturating_sub(cx.app.unix()).max(0) as u32;
     let val = digits_styled("home-timer", &fmt_mmss(left), TextStyle::new(16.0, 600), WHITE)
@@ -1028,14 +1029,14 @@ fn tile_running_timer(cx: &Cx, timer: &Timer) -> Node<Action> {
     // Dùng ô Space hai bên thay `pad` để tránh lỗi mất 1 ULP khi `Row` một con chữ `Fit` có `pad`.
     let stop_btn = row([
         Node::new(Kind::Space).size(8.0, 1.0),
-        text("Dừng", 14.0, 500).color(MUTED),
+        text(t!("Dừng", "Stop"), 14.0, 500).color(MUTED),
         Node::new(Kind::Space).size(14.0, 1.0),
     ])
     .h(Len::Px(28.0))
     .center()
     .radius(9.0)
     .hover(WHITE.alpha(0.10))
-    .button("Dừng", Action::StopTimer);
+    .button(t!("Dừng", "Stop"), Action::StopTimer);
     let stop_overlay = row([stop_btn])
         .w(Len::Fill(1.0))
         .h(Len::Px(TILE_H))
@@ -1051,25 +1052,25 @@ fn tile_todos(cx: &Cx) -> Node<Action> {
     let right = if open.is_empty() {
         None
     } else {
-        Some(format!("{} việc", open.len()))
+        Some(tf!("{} việc", "{} tasks", open.len()))
     };
     let val = match open.first() {
         Some(t) => row([ellipsis(&t.text, 16.0, 600).color(WHITE).grow()]).h(Len::Px(20.0)),
-        None => row([ellipsis("Chưa có việc nào", 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0)),
+        None => row([ellipsis(t!("Chưa có việc nào", "No tasks yet"), 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0)),
     };
     tile_frame(
         "f-checkmark-circle",
-        "Việc cần làm",
+        t!("Việc cần làm", "To-do"),
         right,
         val,
-        "Việc cần làm",
+        t!("Việc cần làm", "To-do"),
         Action::Open(Place::Panel(Page::Todos)),
     )
 }
 
 fn unread(cx: &Cx) -> Option<String> {
     let n = cx.app.unread();
-    (n > 0).then(|| format!("{n} mới"))
+    (n > 0).then(|| tf!("{n} mới", "{n} new"))
 }
 
 fn tile_notices(cx: &Cx) -> Node<Action> {
@@ -1086,15 +1087,15 @@ fn tile_notices(cx: &Cx) -> Node<Action> {
             row([ellipsis(line, 16.0, 600).color(WHITE).grow()]).h(Len::Px(20.0))
         }
         None => {
-            row([ellipsis("Không có thông báo", 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0))
+            row([ellipsis(t!("Không có thông báo", "No notifications"), 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0))
         }
     };
     tile_frame(
         "f-alert",
-        "Thông báo",
+        t!("Thông báo", "Notifications"),
         right,
         val,
-        "Thông báo",
+        t!("Thông báo", "Notifications"),
         Action::Open(Place::Panel(Page::Notices)),
     )
 }
@@ -1108,7 +1109,7 @@ pub(super) fn sub_header_with(title: &'static str, right: Option<Node<Action>>) 
         .hover(WHITE.alpha(0.18))
         .radius(14.0)
         .center()
-        .button("Quay lại", Action::Back);
+        .button(t!("Quay lại", "Back"), Action::Back);
 
     let mut kids = vec![back, ellipsis(title, 16.0, 600).color(WHITE)];
     if let Some(r) = right {
@@ -1164,7 +1165,7 @@ pub(super) fn empty_state(msg: &'static str) -> Node<Action> {
 }
 
 pub(super) fn short_ago(from: i64, now: i64) -> String {
-    fmt::ago(from, now).trim_end_matches(" trước").to_string()
+    fmt::ago(from, now).trim_end_matches(t!(" trước", " ago")).to_string()
 }
 
 // ---- Trang Agent ----
@@ -1177,15 +1178,15 @@ fn page_agents(cx: &Cx, max_h: f32) -> Node<Action> {
             .hover(WHITE.alpha(0.18))
             .radius(14.0)
             .center()
-            .button("Cài đặt báo trạng thái agent", Action::Open(Place::Panel(Page::Hooks)));
+            .button(t!("Cài đặt báo trạng thái agent", "Agent status settings"), Action::Open(Place::Panel(Page::Hooks)));
         sub_header_with("Agent", Some(gear))
     } else {
-        sub_header("Agent", Some("từ T3 Code".into()))
+        sub_header("Agent", Some(t!("từ T3 Code", "from T3 Code").into()))
     };
     let list = cx.app.agents.as_deref().unwrap_or(&[]);
 
     if list.is_empty() {
-        return sub_page("agents", header, vec![empty_state("Chưa có agent nào")], 2.0, max_h);
+        return sub_page("agents", header, vec![empty_state(t!("Chưa có agent nào", "No agents yet"))], 2.0, max_h);
     }
 
     let waiting: Vec<&Agent> = list
@@ -1215,7 +1216,7 @@ fn page_agents(cx: &Cx, max_h: f32) -> Node<Action> {
         if !items.is_empty() {
             items.push(Node::new(Kind::Space).size(1.0, 16.0));
         }
-        items.push(text("Đang chạy", 13.0, 600).color(MUTED));
+        items.push(text(t!("Đang chạy", "Running"), 13.0, 600).color(MUTED));
         items.push(Node::new(Kind::Space).size(1.0, 7.0));
         for a in running {
             items.push(agent_list_row(cx, a, short_ago(a.since, now)));
@@ -1226,7 +1227,7 @@ fn page_agents(cx: &Cx, max_h: f32) -> Node<Action> {
         if !items.is_empty() {
             items.push(Node::new(Kind::Space).size(1.0, 16.0));
         }
-        items.push(text("Vừa xong", 13.0, 600).color(MUTED));
+        items.push(text(t!("Vừa xong", "Just finished"), 13.0, 600).color(MUTED));
         items.push(Node::new(Kind::Space).size(1.0, 7.0));
         for a in done {
             items.push(agent_list_row(cx, a, fmt::ago(a.since, now)));
@@ -1238,8 +1239,8 @@ fn page_agents(cx: &Cx, max_h: f32) -> Node<Action> {
 
 fn agent_waiting_block(cx: &Cx, a: &Agent) -> Node<Action> {
     let reason = match a.state {
-        AgentState::WaitingInput => "đang hỏi bạn",
-        _ => "chờ bạn duyệt một lệnh",
+        AgentState::WaitingInput => t!("đang hỏi bạn", "needs input"),
+        _ => t!("chờ bạn duyệt một lệnh", "needs command approval"),
     };
     let sub = if a.project.is_empty() {
         reason.to_string()
@@ -1265,13 +1266,13 @@ fn agent_waiting_block(cx: &Cx, a: &Agent) -> Node<Action> {
     if !cx.app.config.t3code.enabled {
         return col([hero]).key(Key::at("agent", &a.id), Motion::Slide);
     }
-    let cta = row([text("Mở trong T3 Code", 14.0, 600).color(BLACK)])
+    let cta = row([text(t!("Mở trong T3 Code", "Open in T3 Code"), 14.0, 600).color(BLACK)])
         .h(Len::Px(36.0))
         .bg(cx.theme().accent)
         .hover(cx.theme().accent_light)
         .radius(12.0)
         .center()
-        .button("Mở trong T3 Code", Action::AgentClick(a.id.clone()));
+        .button(t!("Mở trong T3 Code", "Open in T3 Code"), Action::AgentClick(a.id.clone()));
 
     col([hero, Node::new(Kind::Space).size(1.0, 8.0), cta])
         .key(Key::at("agent", &a.id), Motion::Slide)
@@ -1280,9 +1281,9 @@ fn agent_waiting_block(cx: &Cx, a: &Agent) -> Node<Action> {
 fn agent_list_row(cx: &Cx, a: &Agent, time_str: String) -> Node<Action> {
     let (sub_text, sub_col) = if a.state == AgentState::Failed {
         let s = if a.project.is_empty() {
-            "Bị lỗi".to_string()
+            t!("Bị lỗi", "Failed").to_string()
         } else {
-            format!("{}, bị lỗi", single_line(&a.project))
+            tf!("{}, bị lỗi", "{}, failed", single_line(&a.project))
         };
         (s, BAD)
     } else {
@@ -1311,7 +1312,7 @@ fn agent_list_row(cx: &Cx, a: &Agent, time_str: String) -> Node<Action> {
 // ---- Trang Hạn mức AI ----
 
 fn page_quota(cx: &Cx, max_h: f32) -> Node<Action> {
-    let header = sub_header("Hạn mức AI", None);
+    let header = sub_header(t!("Hạn mức AI", "AI usage"), None);
     let items = super::quotas(cx);
     sub_page("quota", header, items, 2.0, max_h)
 }
@@ -1361,13 +1362,13 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
         TimerKind::Focus => make_focus_minutes,
     };
     let (slug, title, ic, presets, footer) = match kind {
-        TimerKind::Timer => ("timer", "Hẹn giờ", "f-timer", [5u32, 10, 25], None),
+        TimerKind::Timer => ("timer", t!("Hẹn giờ", "Timer"), "f-timer", [5u32, 10, 25], None),
         TimerKind::Focus => (
             "focus",
-            "Tập trung",
+            t!("Tập trung", "Focus"),
             "f-weather-moon",
             [25u32, 45, 60],
-            Some("Trong phiên, pill chỉ báo mã đăng nhập, hết giờ và agent chờ duyệt"),
+            Some(t!("Trong phiên, pill chỉ báo mã đăng nhập, hết giờ và agent chờ duyệt", "During focus, the pill only shows sign-in codes, timer alerts and agent requests")),
         ),
     };
 
@@ -1403,7 +1404,7 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
         };
         let center_text = col([
             digits_styled("timer-big", &fmt_mmss(left), big_style, WHITE),
-            text(format!("xong lúc {}", fmt::reset(&cx.app.clock, timer.ends_at)), 13.0, 500)
+            text(tf!("xong lúc {}", "ends at {}", fmt::reset(&cx.app.clock, timer.ends_at)), 13.0, 500)
                 .color(MUTED),
         ])
         .gap(2.0)
@@ -1412,13 +1413,13 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
         let dial = row([stack([ring, center_text]).size(148.0, 148.0).center()])
             .justify(Align::Center);
 
-        let stop = row([text("Dừng", 14.0, 600).color(WHITE)])
+        let stop = row([text(t!("Dừng", "Stop"), 14.0, 600).color(WHITE)])
             .h(Len::Px(36.0))
             .bg(WHITE.alpha(0.12))
             .hover(WHITE.alpha(0.18))
             .radius(12.0)
             .center()
-            .button("Dừng", Action::StopTimer);
+            .button(t!("Dừng", "Stop"), Action::StopTimer);
 
         return sub_page(
             slug,
@@ -1434,7 +1435,7 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
         .map(|m| {
             col([
                 text(m.to_string(), 20.0, 650).color(WHITE),
-                text("phút", 13.0, 600).color(MUTED),
+                text(t!("phút", "min"), 13.0, 600).color(MUTED),
             ])
             .gap(0.0)
             .center()
@@ -1443,14 +1444,14 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
             .bg(TILE)
             .hover(WHITE.alpha(0.14))
             .radius(17.0)
-            .button(format!("{m} phút"), Action::StartTimer(kind, m))
+            .button(tf!("{m} phút", "{m} min"), Action::StartTimer(kind, m))
         })
         .collect();
 
     let mut items = vec![
         row(preset_btns).gap(10.0),
         Node::new(Kind::Space).size(1.0, 10.0),
-        input_bar(ic, "Số phút khác", make_input),
+        input_bar(ic, t!("Số phút khác", "Custom minutes"), make_input),
     ];
 
     if let Some(note) = footer {
@@ -1468,11 +1469,11 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
 
 fn page_todos(cx: &Cx, max_h: f32) -> Node<Action> {
     let open = cx.app.saved.todos.iter().filter(|t| !t.done).count();
-    let right = if open > 0 { Some(format!("{open} việc")) } else { None };
-    let header = sub_header("Việc cần làm", right);
+    let right = if open > 0 { Some(tf!("{open} việc", "{open} tasks")) } else { None };
+    let header = sub_header(t!("Việc cần làm", "To-do"), right);
 
     let items: Vec<Node<Action>> = if cx.app.saved.todos.is_empty() {
-        vec![empty_state("Chưa có việc nào")]
+        vec![empty_state(t!("Chưa có việc nào", "No tasks yet"))]
     } else {
         cx.app
             .saved
@@ -1483,7 +1484,7 @@ fn page_todos(cx: &Cx, max_h: f32) -> Node<Action> {
     };
 
     let newest = cx.app.new_todo.map(|id| (Key::at("todo", id), id));
-    page_with_input("todos", header, items, newest, input_bar("f-add", "Thêm việc", Action::TodoAdd), max_h)
+    page_with_input("todos", header, items, newest, input_bar("f-add", t!("Thêm việc", "Add task"), Action::TodoAdd), max_h)
 }
 
 fn todo_row(cx: &Cx, todo: &Todo) -> Node<Action> {
@@ -1529,7 +1530,7 @@ fn todo_row(cx: &Cx, todo: &Todo) -> Node<Action> {
         .radius(8.0)
         .hover(WHITE.alpha(0.14))
         .center()
-        .button("Xoá việc", Action::TodoRemove(todo.id));
+        .button(t!("Xoá việc", "Delete task"), Action::TodoRemove(todo.id));
 
     row([toggle, del])
         .h(Len::Px(44.0))
@@ -1544,18 +1545,18 @@ fn todo_row(cx: &Cx, todo: &Todo) -> Node<Action> {
 
 fn page_notices(cx: &Cx, max_h: f32) -> Node<Action> {
     let right = unread(cx).map(|n| {
-        let read = super::small_button("Đã đọc tất cả", Action::NoticesRead);
+        let read = super::small_button(t!("Đã đọc tất cả", "Mark all read"), Action::NoticesRead);
         row([text(n, 14.0, 500).color(MUTED), read]).gap(10.0)
     });
-    let header = sub_header_with("Thông báo", right);
+    let header = sub_header_with(t!("Thông báo", "Notifications"), right);
 
     if cx.app.notices.is_empty() {
-        return sub_page("notices", header, vec![empty_state("Không có thông báo")], 2.0, max_h);
+        return sub_page("notices", header, vec![empty_state(t!("Không có thông báo", "No notifications"))], 2.0, max_h);
     }
 
     let now = cx.app.unix();
     let mut items: Vec<Node<Action>> = cx.app.notices.iter().map(|n| notice_row(cx, n, now)).collect();
-    let clear = row([super::small_button("Xoá tất cả", Action::NoticesClear)]).justify(Align::Center);
+    let clear = row([super::small_button(t!("Xoá tất cả", "Clear all"), Action::NoticesClear)]).justify(Align::Center);
     items.push(clear.w(Len::Fill(1.0)).pad(0.0, 10.0, 0.0, 0.0));
 
     sub_page("notices", header, items, 2.0, max_h)
@@ -1592,7 +1593,7 @@ fn notice_row(cx: &Cx, n: &Notice, now: i64) -> Node<Action> {
         .center()
         .radius(9.0)
         .hover(WHITE.alpha(0.14))
-        .button(format!("Đóng thông báo: {title}"), Action::NoticeClose(n.id));
+        .button(tf!("Đóng thông báo: {title}", "Dismiss: {title}"), Action::NoticeClose(n.id));
     let ago = ellipsis(short_ago(n.at, now), 13.0, 500).color(MUTED).max_w(110.0);
     row([icon_box, info, row([ago, close]).gap(4.0)])
     .gap(11.0)
@@ -1614,28 +1615,28 @@ fn tile_layouts(cx: &Cx) -> Node<Action> {
     let saved = &cx.app.saved.layouts;
     let val = match saved.last() {
         Some(l) => ellipsis(&l.name, 16.0, 600).color(WHITE).grow(),
-        None => ellipsis("Xếp cửa sổ", 16.0, 500).color(MUTED).grow(),
+        None => ellipsis(t!("Xếp cửa sổ", "Arrange windows"), 16.0, 500).color(MUTED).grow(),
     };
     tile_frame(
         "f-layout-column-two-split-right",
-        "Bố cục",
+        t!("Bố cục", "Layouts"),
         (saved.len() > 1).then(|| saved.len().to_string()),
         row([val]).h(Len::Px(20.0)),
-        "Bố cục cửa sổ",
+        t!("Bố cục cửa sổ", "Window layouts"),
         Action::Open(Place::Panel(Page::Layouts)),
     )
 }
 
 fn page_layouts(cx: &Cx, max_h: f32) -> Node<Action> {
     let undo = cx.app.layout.undo.then(|| {
-        row([text("Hoàn tác", 14.0, 500).color(WHITE)])
+        row([text(t!("Hoàn tác", "Undo"), 14.0, 500).color(WHITE)])
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
             .center()
             .radius(9.0)
             .bg(WHITE.alpha(0.12))
             .hover(WHITE.alpha(0.18))
-            .button("Đưa cửa sổ về chỗ cũ", Action::Layout(Do::Undo))
+            .button(t!("Đưa cửa sổ về chỗ cũ", "Restore positions"), Action::Layout(Do::Undo))
     });
     let ready = cx.app.windows_on(cx.monitor) > 0;
     let grids = Grid::ALL.map(|g| {
@@ -1652,8 +1653,8 @@ fn page_layouts(cx: &Cx, max_h: f32) -> Node<Action> {
 
     let mut items = vec![row(grids).gap(8.0), Node::new(Kind::Space).size(1.0, 14.0)];
     items.extend(cx.app.saved.layouts.iter().map(|l| layout_row(cx, l)));
-    let input = input_bar("f-add", "Đặt tên để nhớ chỗ các cửa sổ lúc này", |s| Action::Layout(Do::Save(s)));
-    page_with_input("layouts", sub_header_with("Bố cục cửa sổ", undo), items, None, input, max_h)
+    let input = input_bar("f-add", t!("Đặt tên để nhớ chỗ các cửa sổ lúc này", "Name this layout to save window positions"), |s| Action::Layout(Do::Save(s)));
+    page_with_input("layouts", sub_header_with(t!("Bố cục cửa sổ", "Window layouts"), undo), items, None, input, max_h)
 }
 
 /// Hình nhỏ của một kiểu xếp, tỉ lệ 16:10.
@@ -1692,7 +1693,7 @@ fn layout_row(cx: &Cx, l: &Layout) -> Node<Action> {
         .radius(8.0)
         .hover(WHITE.alpha(0.14))
         .center()
-        .button("Bỏ bố cục", Action::Layout(Do::Remove(l.id)));
+        .button(t!("Bỏ bố cục", "Remove layout"), Action::Layout(Do::Remove(l.id)));
     row([main, del])
         .h(Len::Px(44.0))
         .pad(12.0, 0.0, 8.0, 0.0)
@@ -1704,17 +1705,17 @@ fn layout_row(cx: &Cx, l: &Layout) -> Node<Action> {
 
 fn tile_shelf(cx: &Cx) -> Node<Action> {
     let items = &cx.app.shelf;
-    let right = (!items.is_empty()).then(|| format!("{} file", items.len()));
+    let right = (!items.is_empty()).then(|| tf!("{} file", "{} files", items.len()));
     let val = match items.first() {
         Some(f) => row([ellipsis(&f.name, 16.0, 600).color(WHITE).grow()]).h(Len::Px(20.0)),
-        None => row([ellipsis("Chưa có file nào", 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0)),
+        None => row([ellipsis(t!("Chưa có file nào", "No files yet"), 16.0, 500).color(MUTED).grow()]).h(Len::Px(20.0)),
     };
     tile_frame(
         "f-folder",
-        "Kệ file",
+        t!("Kệ file", "File shelf"),
         right,
         val,
-        "Kệ file",
+        t!("Kệ file", "File shelf"),
         Action::Open(Place::Panel(Page::Shelf)),
     )
 }
@@ -1724,22 +1725,22 @@ fn page_shelf(cx: &Cx, max_h: f32) -> Node<Action> {
     let clear = (!list.is_empty()).then(|| {
         row([
             Node::new(Kind::Space).size(4.0, 1.0),
-            text("Bỏ hết", 14.0, 500).color(MUTED),
+            text(t!("Bỏ hết", "Clear"), 14.0, 500).color(MUTED),
             Node::new(Kind::Space).size(4.0, 1.0),
         ])
         .h(Len::Px(28.0))
         .center()
         .radius(9.0)
         .hover(WHITE.alpha(0.10))
-        .button("Bỏ hết", Action::ShelfClear)
+        .button(t!("Bỏ hết", "Clear"), Action::ShelfClear)
     });
-    let header = sub_header_with("Kệ file", clear);
+    let header = sub_header_with(t!("Kệ file", "File shelf"), clear);
 
     if list.is_empty() {
         return sub_page(
             "shelf",
             header,
-            vec![empty_state("Kéo file thả vào pill để cất tạm ở đây")],
+            vec![empty_state(t!("Kéo file thả vào pill để cất tạm ở đây", "Drop files on the pill to keep them here"))],
             2.0,
             max_h,
         );
@@ -1757,7 +1758,7 @@ fn page_shelf(cx: &Cx, max_h: f32) -> Node<Action> {
     };
     items.push(
         Node::new(Kind::Text(
-            "Chỉ nhớ đường dẫn, không chép file. Kéo dòng ra ngoài để thả vào app khác".into(),
+            t!("Chỉ nhớ đường dẫn, không chép file. Kéo dòng ra ngoài để thả vào app khác", "Only paths are saved. Drag a row into another app to share the file").into(),
             foot_style,
         ))
         .color(MUTED),
@@ -1772,13 +1773,13 @@ fn page_shelf(cx: &Cx, max_h: f32) -> Node<Action> {
             .hover(WHITE.alpha(0.1)).button(label, action)
     };
     let mut actions = vec![
-        entry("f-open","Mở",Action::ShelfOpen(path.clone())),
-        entry("f-folder-open","Mở vị trí file",Action::ShelfReveal(path.clone())),
+        entry("f-open",t!("Mở", "Open"),Action::ShelfOpen(path.clone())),
+        entry("f-folder-open",t!("Mở vị trí file", "Open file location"),Action::ShelfReveal(path.clone())),
     ];
     if file.size.is_some() {
-        actions.push(entry("f-layer","Xếp theo luật",Action::Sort(pilune_core::sort::Do::SortShelfFile(path.clone()))));
+        actions.push(entry("f-layer",t!("Xếp theo luật", "Sort by rule"),Action::Sort(pilune_core::sort::Do::SortShelfFile(path.clone()))));
     }
-    actions.push(entry("f-dismiss","Bỏ khỏi kệ",Action::ShelfRemove(path.clone())));
+    actions.push(entry("f-dismiss",t!("Bỏ khỏi kệ", "Remove"),Action::ShelfRemove(path.clone())));
     let menu = col(actions).pad(6.,6.,6.,6.).w(Len::Px(194.)).radius(12.).bg(cx.theme().surface.menu);
     let close = space().w(Len::Fill(1.)).h(Len::Fill(1.))
         .on(Gesture::Click,Action::ShelfMenu(None)).on(Gesture::Right,Action::ShelfMenu(None));
@@ -1798,9 +1799,9 @@ fn shelf_row(item: &ShelfItem) -> Node<Action> {
 
     let sub = if !item.exists {
         if item.folder.is_empty() {
-            "Không còn trên máy".to_string()
+            t!("Không còn trên máy", "Missing").to_string()
         } else {
-            format!("Không còn · {}", item.folder)
+            tf!("Không còn · {}", "Missing · {}", item.folder)
         }
     } else if let Some(sz) = item.size {
         if item.folder.is_empty() {
@@ -1809,9 +1810,9 @@ fn shelf_row(item: &ShelfItem) -> Node<Action> {
             format!("{} · {}", fmt::bytes(sz), item.folder)
         }
     } else if item.folder.is_empty() {
-        "Thư mục".to_string()
+        t!("Thư mục", "Folder").to_string()
     } else {
-        format!("Thư mục · {}", item.folder)
+        tf!("Thư mục · {}", "Folder · {}", item.folder)
     };
 
     let info = col([
@@ -1836,8 +1837,8 @@ fn shelf_row(item: &ShelfItem) -> Node<Action> {
         .radius(8.0)
         .hover(WHITE.alpha(0.14))
         .center()
-        .button("Mở thư mục", Action::ShelfReveal(item.path.clone()))
-        .tip("Mở thư mục");
+        .button(t!("Mở thư mục", "Open folder"), Action::ShelfReveal(item.path.clone()))
+        .tip(t!("Mở thư mục", "Open folder"));
     if !item.exists {
         reveal = reveal.opacity(0.45);
     }
@@ -1847,8 +1848,8 @@ fn shelf_row(item: &ShelfItem) -> Node<Action> {
         .radius(8.0)
         .hover(WHITE.alpha(0.14))
         .center()
-        .button("Bỏ khỏi kệ", Action::ShelfRemove(item.path.clone()))
-        .tip("Bỏ khỏi kệ");
+        .button(t!("Bỏ khỏi kệ", "Remove"), Action::ShelfRemove(item.path.clone()))
+        .tip(t!("Bỏ khỏi kệ", "Remove"));
 
     row([main, reveal, del])
         .h(Len::Px(52.0))
@@ -1896,12 +1897,12 @@ fn context(cx: &Cx, a: &Agent) -> Option<Node<Action>> {
 /// Icon của một chỗ dọn. App nào có icon thật thì không tới đây.
 fn sweep_icon(name: &str, group: usize) -> &'static str {
     match name {
-        "File tạm của bạn" | "File tạm Windows" => "k-document-text",
-        "Ảnh thu nhỏ" => "k-image",
-        "Cache shader" => "k-gpu",
-        "Báo lỗi app" => "k-receipt",
-        "Thùng rác" => "f-delete",
-        "npm" | "Log npm" => "i-npm",
+        "File tạm của bạn" | "File tạm Windows" | "Your temp files" | "Windows temp files" => "k-document-text",
+        "Ảnh thu nhỏ" | "Thumbnails" => "k-image",
+        "Cache shader" | "Shader cache" => "k-gpu",
+        "Báo lỗi app" | "App error reports" => "k-receipt",
+        "Thùng rác" | "Recycle bin" => "f-delete",
+        "npm" | "Log npm" | "npm logs" => "i-npm",
         "pip" | "uv" => "i-python",
         "Cargo" => "m-rust",
         "Docker" => "i-docker",
@@ -1933,11 +1934,11 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
         }
     };
     let head = sub_header_with(
-        "Dọn máy",
+        t!("Dọn máy", "Clean up PC"),
         Some(if s.busy {
-            small_button("Dừng", act(Do::Stop))
+            small_button(t!("Dừng", "Stop"), act(Do::Stop))
         } else {
-            small_button("Quét lại", act(Do::Scan))
+            small_button(t!("Quét lại", "Rescan"), act(Do::Scan))
         }),
     );
     let selected = || s.rows.iter().filter(|r| r.checked(c));
@@ -1961,8 +1962,7 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
                 col([
                     bar,
                     text(
-                        format!(
-                            "Ổ {} còn {} · chọn dọn {}",
+                        tf!("Ổ {} còn {} · chọn dọn {}", "{} free: {} · selected: {}",
                             d.letter.trim_end_matches(':'),
                             bytes(d.free),
                             bytes(take)
@@ -1978,11 +1978,11 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
         }
     }
     if let Some((freed, kept)) = s.result {
-        list.push(text(format!("Đã dọn {}", bytes(freed)), 16., 600).color(accent));
+        list.push(text(tf!("Đã dọn {}", "Freed {}", bytes(freed)), 16., 600).color(accent));
         if kept > 0 {
             list.push(
                 text(
-                    format!("Giữ lại {} do đang dùng hoặc đã thay đổi", bytes(kept)),
+                    tf!("Giữ lại {} do đang dùng hoặc đã thay đổi", "Kept {} in use or changed", bytes(kept)),
                     13.,
                     400,
                 )
@@ -1991,25 +1991,25 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
         }
     } else if s.rows.is_empty() {
         list.push(empty_state(if s.busy {
-            "Đang quét…"
+            t!("Đang quét…", "Scanning…")
         } else if s.halted {
-            "Đã dừng quét"
+            t!("Đã dừng quét", "Scan stopped")
         } else {
-            "Không có gì để dọn"
+            t!("Không có gì để dọn", "Nothing to clean")
         }))
     }
     if s.error {
-        list.push(text("Không quét được phần quản trị", 13., 500).color(BAD))
+        list.push(text(t!("Không quét được phần quản trị", "Admin scan failed"), 13., 500).color(BAD))
     }
     if s.bin_changed {
-        list.push(text("Thùng rác đã thay đổi sau khi quét, hãy quét lại", 13., 500).color(BAD))
+        list.push(text(t!("Thùng rác đã thay đổi sau khi quét, hãy quét lại", "Recycle bin changed since the scan. Scan again"), 13., 500).color(BAD))
     }
     for (g, title) in [
         "Windows",
-        "Windows · Quản trị",
-        "Lập trình",
-        "Trình duyệt và ứng dụng",
-        "Dự án lâu không đụng",
+        t!("Windows · Quản trị", "Windows · Admin"),
+        t!("Lập trình", "Development"),
+        t!("Trình duyệt và ứng dụng", "Browsers and apps"),
+        t!("Dự án lâu không đụng", "Inactive projects"),
     ]
     .into_iter()
     .enumerate()
@@ -2019,8 +2019,8 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
             if g == 1 && !s.busy {
                 list.push(
                     row([
-                        text("Phần cần quyền quản trị", 13.5, 500).grow(),
-                        small_button("Quét", act(Do::Admin)),
+                        text(t!("Phần cần quyền quản trị", "Requires administrator rights"), 13.5, 500).grow(),
+                        small_button(t!("Quét", "Scan"), act(Do::Admin)),
                     ])
                     .align(Align::Center)
                     .pad(0., 8., 0., 8.),
@@ -2050,7 +2050,7 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
                 .gap(2.),
             ];
             parts.push(if r.pending {
-                text("đang quét", 12., 400).color(MUTED)
+                text(t!("đang quét", "scanning"), 12., 400).color(MUTED)
             } else {
                 text(bytes(r.bytes), 13., 500)
             });
@@ -2074,7 +2074,7 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
                     .center()
                     .radius(8.)
                     .hover(WHITE.alpha(0.1))
-                    .button("Chi tiết", act(Do::Details(r.id.clone())))
+                    .button(t!("Chi tiết", "Details"), act(Do::Details(r.id.clone())))
             });
             list.push(
                 row(cells)
@@ -2090,7 +2090,7 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
                         row([
                             ellipsis(tail.join(" › "), 12., 400).color(MUTED).grow().tip(p),
                             text(bytes(*n), 12., 500).color(MUTED),
-                            icon_button("f-folder-open", 14., "Mở thư mục", Action::FileOpen(p.clone())),
+                            icon_button("f-folder-open", 14., t!("Mở thư mục", "Open folder"), Action::FileOpen(p.clone())),
                         ])
                         .align(Align::Center)
                         .gap(8.)
@@ -2108,7 +2108,7 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
         .key(Key::at("panel-scroll", "sweep"), Motion::Slide);
     let footer = if s.cleaning {
         col([
-            text(format!("Đang dọn {}", s.progress), 14., 500),
+            text(tf!("Đang dọn {}", "Cleaning {}", s.progress), 14., 500),
             row([space().size(4.02 * s.fraction as f32, 5.).bg(accent)])
                 .grow()
                 .bg(TILE),
@@ -2116,11 +2116,11 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
         .gap(7.)
     } else {
         let label = if s.busy {
-            format!("Đang quét, đã thấy {}", bytes(s.rows.iter().map(|r| r.bytes).sum::<u64>()))
+            tf!("Đang quét, đã thấy {}", "Scanning, {} found", bytes(s.rows.iter().map(|r| r.bytes).sum::<u64>()))
         } else if s.until.is_some() {
-            format!("Bấm lần nữa để xoá hẳn {}", bytes(total))
+            tf!("Bấm lần nữa để xoá hẳn {}", "Press again to permanently delete {}", bytes(total))
         } else {
-            format!("Dọn {}", bytes(total))
+            tf!("Dọn {}", "Clean {}", bytes(total))
         };
         let b = row([text(&label, 14., 600).color(if total > 0 && !s.busy { BLACK } else { MUTED })])
             .grow()

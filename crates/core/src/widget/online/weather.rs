@@ -30,64 +30,64 @@ pub fn wmo_icon(code: u8, is_day: bool) -> &'static str {
 /// Mô tả ngắn bằng tiếng Việt cho mã WMO.
 pub fn wmo_label(code: u8) -> &'static str {
     match code {
-        0 => "Trời quang",
-        1 => "Ít mây",
-        2 => "Nhiều mây",
-        3 => "U ám",
-        45 => "Sương mù",
-        48 => "Sương mù băng",
-        51 => "Mưa phùn nhẹ",
-        53 => "Mưa phùn",
-        55 => "Mưa phùn dày",
-        56 | 57 => "Mưa phùn lạnh",
-        61 => "Mưa nhẹ",
-        63 => "Mưa vừa",
-        65 => "Mưa to",
-        66 | 67 => "Mưa đóng băng",
-        71 => "Tuyết nhẹ",
-        73 => "Tuyết rơi",
-        75 => "Tuyết dày",
-        77 => "Tuyết hạt",
-        80 => "Mưa rào nhẹ",
-        81 => "Mưa rào",
-        82 => "Mưa rào lớn",
-        85 => "Mưa tuyết nhẹ",
-        86 => "Mưa tuyết lớn",
-        95 => "Dông",
-        96 | 99 => "Dông kèm mưa đá",
-        _ => "Không rõ",
+        0 => crate::t!("Trời quang", "Clear"),
+        1 => crate::t!("Ít mây", "Mostly clear"),
+        2 => crate::t!("Nhiều mây", "Cloudy"),
+        3 => crate::t!("U ám", "Overcast"),
+        45 => crate::t!("Sương mù", "Fog"),
+        48 => crate::t!("Sương mù băng", "Rime fog"),
+        51 => crate::t!("Mưa phùn nhẹ", "Light drizzle"),
+        53 => crate::t!("Mưa phùn", "Drizzle"),
+        55 => crate::t!("Mưa phùn dày", "Heavy drizzle"),
+        56 | 57 => crate::t!("Mưa phùn lạnh", "Freezing drizzle"),
+        61 => crate::t!("Mưa nhẹ", "Light rain"),
+        63 => crate::t!("Mưa vừa", "Rain"),
+        65 => crate::t!("Mưa to", "Heavy rain"),
+        66 | 67 => crate::t!("Mưa đóng băng", "Freezing rain"),
+        71 => crate::t!("Tuyết nhẹ", "Light snow"),
+        73 => crate::t!("Tuyết rơi", "Snow"),
+        75 => crate::t!("Tuyết dày", "Heavy snow"),
+        77 => crate::t!("Tuyết hạt", "Snow grains"),
+        80 => crate::t!("Mưa rào nhẹ", "Light showers"),
+        81 => crate::t!("Mưa rào", "Showers"),
+        82 => crate::t!("Mưa rào lớn", "Heavy showers"),
+        85 => crate::t!("Mưa tuyết nhẹ", "Snow showers"),
+        86 => crate::t!("Mưa tuyết lớn", "Heavy snow showers"),
+        95 => crate::t!("Dông", "Thunder"),
+        96 | 99 => crate::t!("Dông kèm mưa đá", "Thunder and hail"),
+        _ => crate::t!("Không rõ", "Unknown"),
     }
 }
 
 /// Tên mức AQI kiểu Mỹ (US EPA) bằng tiếng Việt.
 pub fn aqi_level(aqi: u16) -> (&'static str, Tone) {
     match aqi {
-        0..=50 => ("Tốt", Tone::Good),
-        51..=100 => ("Trung bình", Tone::Warn),
-        101..=150 => ("Kém", Tone::Warn),
-        151..=200 => ("Xấu", Tone::Bad),
-        201..=300 => ("Rất xấu", Tone::Bad),
-        _ => ("Nguy hại", Tone::Bad),
+        0..=50 => (crate::t!("Tốt", "Good"), Tone::Good),
+        51..=100 => (crate::t!("Trung bình", "Moderate"), Tone::Warn),
+        101..=150 => (crate::t!("Kém", "Sensitive groups"), Tone::Warn),
+        151..=200 => (crate::t!("Xấu", "Unhealthy"), Tone::Bad),
+        201..=300 => (crate::t!("Rất xấu", "Very unhealthy"), Tone::Bad),
+        _ => (crate::t!("Nguy hại", "Hazardous"), Tone::Bad),
     }
 }
 
 fn wind_dir(deg: u16) -> &'static str {
     const DIRS: [&str; 8] = ["B", "ĐB", "Đ", "ĐN", "N", "TN", "T", "TB"];
     let idx = (((deg % 360) as f32 + 22.5) / 45.0).floor() as usize % 8;
-    DIRS[idx]
+    crate::t!(DIRS[idx], ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][idx])
 }
 
 fn uv_level(uv: f32) -> &'static str {
     if uv < 3.0 {
-        "thấp"
+        crate::t!("thấp", "low")
     } else if uv < 6.0 {
-        "vừa"
+        crate::t!("vừa", "moderate")
     } else if uv < 8.0 {
-        "cao"
+        crate::t!("cao", "high")
     } else if uv < 11.0 {
-        "rất cao"
+        crate::t!("rất cao", "very high")
     } else {
-        "cực cao"
+        crate::t!("cực cao", "extreme")
     }
 }
 
@@ -114,7 +114,7 @@ fn fmt_dec1(v: f32) -> String {
     if (r - r.round()).abs() < 0.05 {
         format!("{}", r.round() as i32)
     } else {
-        format!("{r:.1}").replace('.', ",")
+        format!("{r:.1}").replace('.', crate::t!(",", "."))
     }
 }
 
@@ -129,26 +129,26 @@ fn fmt_visibility(m: f32) -> String {
 fn day_title(day_unix: Unix, today_day: i64, utc_offset: i32) -> &'static str {
     let d = local_day(day_unix, utc_offset);
     if d == today_day {
-        return "Hôm nay";
+        return crate::t!("Hôm nay", "Today");
     }
     match time::weekday_of(d) {
-        0 => "Thứ 2",
-        1 => "Thứ 3",
-        2 => "Thứ 4",
-        3 => "Thứ 5",
-        4 => "Thứ 6",
-        5 => "Thứ 7",
-        _ => "Chủ nhật",
+        0 => crate::t!("Thứ 2", "Mon"),
+        1 => crate::t!("Thứ 3", "Tue"),
+        2 => crate::t!("Thứ 4", "Wed"),
+        3 => crate::t!("Thứ 5", "Thu"),
+        4 => crate::t!("Thứ 6", "Fri"),
+        5 => crate::t!("Thứ 7", "Sat"),
+        _ => crate::t!("Chủ nhật", "Sun"),
     }
 }
 
 fn read_note(app: &App, rep: &WeatherReport, city: Option<&str>) -> String {
     let at = fmt::reset(&app.clock, rep.read_at);
     match (city, rep.stale) {
-        (Some(noi), true) => format!("{noi} · mất mạng, đọc lúc {at}"),
-        (Some(noi), false) => format!("{noi} · đọc lúc {at}"),
-        (None, true) => format!("Mất mạng · giữ số đọc lúc {at}"),
-        (None, false) => format!("Đọc lúc {at}"),
+        (Some(noi), true) => crate::tf!("{noi} · mất mạng, đọc lúc {at}", "{noi} · offline, as of {at}"),
+        (Some(noi), false) => crate::tf!("{noi} · đọc lúc {at}", "{noi} · as of {at}"),
+        (None, true) => crate::tf!("Mất mạng · giữ số đọc lúc {at}", "Offline · as of {at}"),
+        (None, false) => crate::tf!("Đọc lúc {at}", "As of {at}"),
     }
 }
 
@@ -175,16 +175,16 @@ fn city_search_action(q: String) -> Action {
 }
 
 fn change_city_button() -> Block {
-    Block::Buttons(vec![Button::new("Đổi nơi", Action::Widget(WidgetDo::Online(Do::CityChange(true))))])
+    Block::Buttons(vec![Button::new(crate::t!("Đổi nơi", "Change location"), Action::Widget(WidgetDo::Online(Do::CityChange(true))))])
 }
 
 fn city_picker_card(app: &App, has_city: bool) -> Vec<Block> {
     let st = &app.widgets.online;
-    let mut card = vec![Block::Field(Field { hint: "Gõ tên thành phố, rồi Enter".into(), make: city_search_action })];
+    let mut card = vec![Block::Field(Field { hint: crate::t!("Gõ tên thành phố, rồi Enter", "Enter a city and press Enter").into(), make: city_search_action })];
     if st.city_searching {
-        card.push(Block::Note("Đang tìm thành phố…".into()));
+        card.push(Block::Note(crate::t!("Đang tìm thành phố…", "Finding cities…").into()));
     } else if let Some(err) = &st.city_err {
-        card.push(Block::Note(format!("Không tìm được: {err}")));
+        card.push(Block::Note(crate::tf!("Không tìm được: {err}", "Search failed: {err}")));
     } else if !st.city_hits.is_empty() {
         let lines = st
             .city_hits
@@ -202,12 +202,12 @@ fn city_picker_card(app: &App, has_city: bool) -> Vec<Block> {
             .collect();
         card.push(Block::Lines(lines));
     } else if st.city_searched {
-        card.push(Block::Note("Không tìm thấy nơi nào khớp.".into()));
+        card.push(Block::Note(crate::t!("Không tìm thấy nơi nào khớp.", "No matches").into()));
     } else if !has_city {
-        card.push(Block::Note("Chọn nơi để xem thời tiết, không khí và giờ mặt trời.".into()));
+        card.push(Block::Note(crate::t!("Chọn nơi để xem thời tiết, không khí và giờ mặt trời.", "Choose a location for weather, air and sun data.").into()));
     }
     if has_city {
-        card.push(Block::Buttons(vec![Button::new("Quay lại", Action::Widget(WidgetDo::Online(Do::CityChange(false))))]));
+        card.push(Block::Buttons(vec![Button::new(crate::t!("Quay lại", "Back"), Action::Widget(WidgetDo::Online(Do::CityChange(false))))]));
     }
     card
 }
@@ -223,13 +223,13 @@ fn missing_face(app: &App, empty_chip: &str) -> Face {
     }
     if let Some(err) = &st.weather_err {
         return Face {
-            chip: vec![Bit::Text("Lỗi mạng".into(), Tone::Warn)],
-            card: vec![Block::Note(format!("Không đọc được dữ liệu ({err}).")), change_city_button()],
+            chip: vec![Bit::Text(crate::t!("Lỗi mạng", "Network error").into(), Tone::Warn)],
+            card: vec![Block::Note(crate::tf!("Không đọc được dữ liệu ({err}).", "Could not load data ({err})")), change_city_button()],
         };
     }
     Face {
-        chip: vec![Bit::Text("Đang đọc".into(), Tone::Muted)],
-        card: vec![Block::Note(format!("Đang tải dữ liệu cho {}…", app.config.thoi_tiet.noi)), change_city_button()],
+        chip: vec![Bit::Text(crate::t!("Đang đọc", "Loading").into(), Tone::Muted)],
+        card: vec![Block::Note(crate::tf!("Đang tải dữ liệu cho {}…", "Loading data for {}…", app.config.thoi_tiet.noi)), change_city_button()],
     }
 }
 
@@ -237,18 +237,18 @@ pub fn weather_face(app: &App) -> Face {
     let st = &app.widgets.online;
     let noi = app.config.thoi_tiet.noi.trim();
     if noi.is_empty() || st.picking_city {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     }
     let Some(rep) = &st.weather else {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     };
     let Some(fc) = &rep.forecast else {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     };
 
     let chip = vec![Bit::Glyph(Glyph::Icon(wmo_icon(fc.code, fc.is_day))), Bit::Number(fmt_deg(fc.temp))];
     let tab = app.tab("thoi_tiet").min(2);
-    let tabs = ["Bây giờ", "Từng giờ", "Bảy ngày"]
+    let tabs = [crate::t!("Bây giờ", "Now"), crate::t!("Từng giờ", "Hourly"), crate::t!("Bảy ngày", "7 days")]
         .iter()
         .enumerate()
         .map(|(i, label)| Choice {
@@ -281,9 +281,9 @@ fn weather_now(card: &mut Vec<Block>, noi: &str, rep: &WeatherReport, fc: &Forec
         .map(|d| format!("{} / {}", fmt_deg(d.temp_max), fmt_deg(d.temp_min)))
         .unwrap_or_else(|| "—".into());
     card.push(Block::Tiles(vec![
-        Tile::new(fmt_deg(fc.feels_like), "Cảm giác"),
-        Tile::new(hi_lo, "Cao / thấp"),
-        Tile::new(format!("{}%", fc.rain_prob), "Khả năng mưa"),
+        Tile::new(fmt_deg(fc.feels_like), crate::t!("Cảm giác", "Feels like")),
+        Tile::new(hi_lo, crate::t!("Cao / thấp", "High / low")),
+        Tile::new(format!("{}%", fc.rain_prob), crate::t!("Khả năng mưa", "Rain chance")),
     ]));
 
     let strip: Vec<Cell> = fc
@@ -305,24 +305,24 @@ fn weather_now(card: &mut Vec<Block>, noi: &str, rep: &WeatherReport, fc: &Forec
         card.push(Block::Strip(strip));
     }
 
-    let mut wind = Tile::new(format!("{} km/h", fc.wind_speed.round() as u32), format!("Gió {}", wind_dir(fc.wind_dir)));
+    let mut wind = Tile::new(format!("{} km/h", fc.wind_speed.round() as u32), crate::tf!("Gió {}", "Wind {}", wind_dir(fc.wind_dir)));
     if fc.wind_gusts > fc.wind_speed + 3.0 {
-        wind = wind.note(format!("giật {}", fc.wind_gusts.round() as u32));
+        wind = wind.note(crate::tf!("giật {}", "gusts {}", fc.wind_gusts.round() as u32));
     }
     card.push(Block::Tiles(vec![
-        Tile::new(format!("{}%", fc.humidity), "Độ ẩm"),
+        Tile::new(format!("{}%", fc.humidity), crate::t!("Độ ẩm", "Humidity")),
         wind,
-        Tile::new(format!("{} hPa", fc.pressure.round() as u32), "Áp suất"),
-        Tile::new(fmt_visibility(fc.visibility_m), "Tầm nhìn"),
-        Tile::new(format!("{}%", fc.cloud_cover), "Mây che"),
-        Tile::new(fmt_dec1(fc.uv), "Tia UV").note(uv_level(fc.uv)),
+        Tile::new(format!("{} hPa", fc.pressure.round() as u32), crate::t!("Áp suất", "Pressure")),
+        Tile::new(fmt_visibility(fc.visibility_m), crate::t!("Tầm nhìn", "Visibility")),
+        Tile::new(format!("{}%", fc.cloud_cover), crate::t!("Mây che", "Clouds")),
+        Tile::new(fmt_dec1(fc.uv), crate::t!("Tia UV", "UV")).note(uv_level(fc.uv)),
     ]));
 }
 
 fn weather_hourly(card: &mut Vec<Block>, rep: &WeatherReport, fc: &Forecast) {
     let hours: Vec<_> = fc.hourly.iter().take(24).collect();
     if hours.is_empty() {
-        card.push(Block::Note("Chưa có dự báo từng giờ.".into()));
+        card.push(Block::Note(crate::t!("Chưa có dự báo từng giờ.", "No hourly forecast").into()));
         return;
     }
     let temps: Vec<f32> = hours.iter().map(|h| h.temp).collect();
@@ -330,7 +330,7 @@ fn weather_hourly(card: &mut Vec<Block>, rep: &WeatherReport, fc: &Forecast) {
     let max_t = temps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let labels = hour_labels(hours.len(), 5, |i| local_hm(hours[i].time, rep.utc_offset).0);
 
-    card.push(Block::Section(format!("Nhiệt độ 24 giờ · {} – {}", fmt_deg(min_t), fmt_deg(max_t))));
+    card.push(Block::Section(crate::tf!("Nhiệt độ 24 giờ · {} – {}", "24 hr temperature · {} – {}", fmt_deg(min_t), fmt_deg(max_t))));
     card.push(Block::Chart(Chart {
         points: normalize_series(&temps),
         bars: false,
@@ -341,14 +341,14 @@ fn weather_hourly(card: &mut Vec<Block>, rep: &WeatherReport, fc: &Forecast) {
 
     let rain: Vec<f32> = hours.iter().map(|h| f32::from(h.rain_prob) / 100.0).collect();
     let max_rain = hours.iter().map(|h| h.rain_prob).max().unwrap_or(0);
-    card.push(Block::Section(format!("Khả năng mưa · cao nhất {max_rain}%")));
+    card.push(Block::Section(crate::tf!("Khả năng mưa · cao nhất {max_rain}%", "Rain chance · peak {max_rain}%")));
     card.push(Block::Chart(Chart { points: rain, bars: true, labels, picked: None, actions: None }));
 }
 
 fn weather_daily(card: &mut Vec<Block>, rep: &WeatherReport, fc: &Forecast) {
     let days: &[DayWeather] = &fc.daily[..fc.daily.len().min(7)];
     if days.is_empty() {
-        card.push(Block::Note("Chưa có dự báo 7 ngày.".into()));
+        card.push(Block::Note(crate::t!("Chưa có dự báo 7 ngày.", "No 7-day forecast").into()));
         return;
     }
     let min_all = days.iter().map(|d| d.temp_min).fold(f32::INFINITY, f32::min);
@@ -379,13 +379,13 @@ pub fn air_face(app: &App) -> Face {
     let st = &app.widgets.online;
     let noi = app.config.thoi_tiet.noi.trim();
     if noi.is_empty() || st.picking_city {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     }
     let Some(rep) = &st.weather else {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     };
     let Some(air) = &rep.air else {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     };
 
     let (level, tone) = aqi_level(air.us_aqi);
@@ -407,14 +407,14 @@ pub fn air_face(app: &App) -> Face {
         let scale = f32::from(max_v.max(120));
         let points = slice.iter().map(|&(_, v)| f32::from(v) / scale).collect();
         let labels = hour_labels(slice.len(), 4, |i| local_hm(slice[i].0, rep.utc_offset).0);
-        card.push(Block::Section(format!("12 giờ tới · {min_v} – {max_v}")));
+        card.push(Block::Section(crate::tf!("12 giờ tới · {min_v} – {max_v}", "Next 12 hr · {min_v} – {max_v}")));
         card.push(Block::Chart(Chart { points, bars: true, labels, picked: None, actions: None }));
     }
 
     let footer = if rep.stale {
-        format!("Mất mạng · giữ số đọc lúc {at}")
+        crate::tf!("Mất mạng · giữ số đọc lúc {at}", "Offline · as of {at}")
     } else {
-        format!("Dưới 50 tốt, trên 100 kém · đọc lúc {at}")
+        crate::tf!("Dưới 50 tốt, trên 100 kém · đọc lúc {at}", "Under 50 good, over 100 poor · {at}")
     };
     card.push(Block::Note(footer));
     card.push(change_city_button());
@@ -426,12 +426,12 @@ fn air_pollutants(air: &AirQuality) -> Vec<Line> {
         Line::new(name, format!("{} µg/m³", fmt_dec1(v))).track(Track::Under((v / cap).clamp(0.0, 1.0)))
     };
     vec![
-        row("Bụi mịn PM2.5", air.pm2_5, 75.0),
-        row("Bụi thô PM10", air.pm10, 150.0),
-        row("Ozon (O₃)", air.ozone, 180.0),
-        row("Nitơ đioxit (NO₂)", air.no2, 200.0),
-        row("Lưu huỳnh đioxit (SO₂)", air.so2, 200.0),
-        row("Cacbon monoxit (CO)", air.co, 4_000.0),
+        row(crate::t!("Bụi mịn PM2.5", "Fine dust PM2.5"), air.pm2_5, 75.0),
+        row(crate::t!("Bụi thô PM10", "Coarse dust PM10"), air.pm10, 150.0),
+        row(crate::t!("Ozon (O₃)", "Ozone (O₃)"), air.ozone, 180.0),
+        row(crate::t!("Nitơ đioxit (NO₂)", "Nitrogen dioxide (NO₂)"), air.no2, 200.0),
+        row(crate::t!("Lưu huỳnh đioxit (SO₂)", "Sulfur dioxide (SO₂)"), air.so2, 200.0),
+        row(crate::t!("Cacbon monoxit (CO)", "Carbon monoxide (CO)"), air.co, 4_000.0),
     ]
 }
 
@@ -439,16 +439,16 @@ pub fn sun_face(app: &App) -> Face {
     let st = &app.widgets.online;
     let noi = app.config.thoi_tiet.noi.trim();
     if noi.is_empty() || st.picking_city {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     }
     let Some(rep) = &st.weather else {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     };
     let Some(fc) = &rep.forecast else {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     };
     if fc.daily.is_empty() {
-        return missing_face(app, "Chọn nơi");
+        return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     }
 
     let now = app.unix();
@@ -458,11 +458,11 @@ pub fn sun_face(app: &App) -> Face {
     let tomorrow = fc.daily.get(idx + 1);
 
     let (label, icon, next_at) = if now < today.sunrise {
-        ("Mọc", "k-w-sunrise", today.sunrise)
+        (crate::t!("Mọc", "Rise"), "k-w-sunrise", today.sunrise)
     } else if now < today.sunset {
-        ("Lặn", "k-w-sunset", today.sunset)
+        (crate::t!("Lặn", "Set"), "k-w-sunset", today.sunset)
     } else {
-        ("Mọc", "k-w-sunrise", tomorrow.map_or(today.sunrise + 86_400, |t| t.sunrise))
+        (crate::t!("Mọc", "Rise"), "k-w-sunrise", tomorrow.map_or(today.sunrise + 86_400, |t| t.sunrise))
     };
 
     let progress = if now < today.sunrise {
@@ -477,34 +477,34 @@ pub fn sun_face(app: &App) -> Face {
     let chip = vec![Bit::Glyph(Glyph::Icon(icon)), Bit::Text(label.into(), Tone::Muted), Bit::Number(next_hm.clone())];
 
     let day_len = (today.sunset - today.sunrise).max(0);
-    let day_text = format!("{}g {:02}p", day_len / 3_600, (day_len % 3_600) / 60);
+    let day_text = crate::tf!("{}g {:02}p", "{}h {:02}m", day_len / 3_600, (day_len % 3_600) / 60);
     let until_text = if next_at > now {
         format!("{label} sau {}", fmt::until(now, next_at))
     } else {
         label.into()
     };
 
-    let mut lines = vec![Line::new("Đỉnh trưa", fmt_hm((today.sunrise + today.sunset) / 2, rep.utc_offset))];
+    let mut lines = vec![Line::new(crate::t!("Đỉnh trưa", "Solar noon"), fmt_hm((today.sunrise + today.sunset) / 2, rep.utc_offset))];
     if let Some(tmr) = tomorrow {
         let diff = (tmr.sunset - tmr.sunrise) - day_len;
         let cmp = if diff.abs() < 5 {
-            "dài bằng hôm nay".into()
+            crate::t!("dài bằng hôm nay", "same as today").into()
         } else if diff.abs() < 60 {
-            format!("{} hơn {} giây", if diff > 0 { "dài" } else { "ngắn" }, diff.abs())
+            crate::tf!("{} hơn {} giây", "{1}s {0}", if diff > 0 { crate::t!("dài", "longer") } else { crate::t!("ngắn", "shorter") }, diff.abs())
         } else {
             let mins = (diff.abs() + 30) / 60;
-            format!("{} hơn {mins} phút", if diff > 0 { "dài" } else { "ngắn" })
+            crate::tf!("{} hơn {mins} phút", "{mins} min {}", if diff > 0 { crate::t!("dài", "longer") } else { crate::t!("ngắn", "shorter") })
         };
-        lines.push(Line::new("Ngày mai", cmp));
+        lines.push(Line::new(crate::t!("Ngày mai", "Tomorrow"), cmp));
     }
-    lines.push(Line::new("UV cao nhất", format!("{} · {}", fmt_dec1(today.uv_max), uv_level(today.uv_max))));
+    lines.push(Line::new(crate::t!("UV cao nhất", "Peak UV"), format!("{} · {}", fmt_dec1(today.uv_max), uv_level(today.uv_max))));
 
     let card = vec![
         Block::Hero(Hero::new(next_hm, until_text).mark(Mark::Arc(progress))),
         Block::Tiles(vec![
-            Tile::new(fmt_hm(today.sunrise, rep.utc_offset), "Mọc"),
-            Tile::new(fmt_hm(today.sunset, rep.utc_offset), "Lặn"),
-            Tile::new(day_text, "Ban ngày"),
+            Tile::new(fmt_hm(today.sunrise, rep.utc_offset), crate::t!("Mọc", "Rise")),
+            Tile::new(fmt_hm(today.sunset, rep.utc_offset), crate::t!("Lặn", "Set")),
+            Tile::new(day_text, crate::t!("Ban ngày", "Daylight")),
         ]),
         Block::Lines(lines),
         Block::Note(read_note(app, rep, Some(noi))),

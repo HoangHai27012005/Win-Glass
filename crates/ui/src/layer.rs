@@ -676,6 +676,7 @@ struct OwnedSurface {
 
 impl OwnedSurface {
     fn close(self, parent: &ContainerVisual) {
+        crate::painter::note_freed(self.phys_w as usize * self.phys_h as usize * 4);
         let _ = self.visual.StopAnimation(h!("Offset"));
         let _ = self.visual.StopAnimation(h!("Offset.X"));
         let _ = self.visual.StopAnimation(h!("Offset.Y"));

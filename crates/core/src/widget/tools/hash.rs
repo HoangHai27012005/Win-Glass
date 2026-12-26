@@ -196,7 +196,7 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, &'static str> {
         return Ok(Vec::new());
     }
     if !bytes.len().is_multiple_of(4) {
-        return Err("Độ dài Base64 phải là bội số của 4");
+        return Err(crate::t!("Độ dài Base64 phải là bội số của 4", "Base64 length must be divisible by 4"));
     }
     decode_b64_bytes(bytes, false)
 }
@@ -208,7 +208,7 @@ pub fn base64url_decode(input: &str) -> Result<Vec<u8>, &'static str> {
         return Ok(Vec::new());
     }
     if bytes.len() % 4 == 1 {
-        return Err("Độ dài Base64url không hợp lệ");
+        return Err(crate::t!("Độ dài Base64url không hợp lệ", "Invalid Base64url length"));
     }
     decode_b64_bytes(bytes, true)
 }
@@ -230,17 +230,17 @@ fn decode_b64_bytes(bytes: &[u8], url_safe: bool) -> Result<Vec<u8>, &'static st
     // Bỏ dấu `=` chỉ ở cuối chuỗi.
     let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
     if pad > 2 || (pad > 0 && !bytes.len().is_multiple_of(4)) {
-        return Err("Đệm '=' không hợp lệ");
+        return Err(crate::t!("Đệm '=' không hợp lệ", "Invalid '=' padding"));
     }
     let body = &bytes[..bytes.len() - pad];
     if body.len() % 4 == 1 {
-        return Err("Độ dài Base64 không hợp lệ");
+        return Err(crate::t!("Độ dài Base64 không hợp lệ", "Invalid Base64 length"));
     }
     let mut out = Vec::with_capacity(body.len() * 3 / 4);
     for chunk in body.chunks(4) {
         let mut v = [0u8; 4];
         for (i, &b) in chunk.iter().enumerate() {
-            v[i] = val(b).ok_or("Ký tự không hợp lệ trong Base64")?;
+            v[i] = val(b).ok_or(crate::t!("Ký tự không hợp lệ trong Base64", "Invalid Base64 character"))?;
         }
         match chunk.len() {
             4 => {
@@ -250,18 +250,18 @@ fn decode_b64_bytes(bytes: &[u8], url_safe: bool) -> Result<Vec<u8>, &'static st
             }
             3 => {
                 if v[2] & 0x03 != 0 {
-                    return Err("Bit đệm không bằng 0");
+                    return Err(crate::t!("Bit đệm không bằng 0", "Nonzero padding bits"));
                 }
                 out.push((v[0] << 2) | (v[1] >> 4));
                 out.push((v[1] << 4) | (v[2] >> 2));
             }
             2 => {
                 if v[1] & 0x0f != 0 {
-                    return Err("Bit đệm không bằng 0");
+                    return Err(crate::t!("Bit đệm không bằng 0", "Nonzero padding bits"));
                 }
                 out.push((v[0] << 2) | (v[1] >> 4));
             }
-            _ => return Err("Độ dài Base64 không hợp lệ"),
+            _ => return Err(crate::t!("Độ dài Base64 không hợp lệ", "Invalid Base64 length")),
         }
     }
     Ok(out)
@@ -291,10 +291,10 @@ pub fn url_decode(input: &str) -> Result<String, &'static str> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             if i + 2 >= bytes.len() {
-                return Err("Thiếu chữ số hex sau '%'");
+                return Err(crate::t!("Thiếu chữ số hex sau '%'", "Missing hex digit after '%'"));
             }
-            let hi = hex_nibble(bytes[i + 1]).ok_or("Mã phần trăm không hợp lệ")?;
-            let lo = hex_nibble(bytes[i + 2]).ok_or("Mã phần trăm không hợp lệ")?;
+            let hi = hex_nibble(bytes[i + 1]).ok_or(crate::t!("Mã phần trăm không hợp lệ", "Invalid percent escape"))?;
+            let lo = hex_nibble(bytes[i + 2]).ok_or(crate::t!("Mã phần trăm không hợp lệ", "Invalid percent escape"))?;
             out.push((hi << 4) | lo);
             i += 3;
         } else {
@@ -302,7 +302,7 @@ pub fn url_decode(input: &str) -> Result<String, &'static str> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| "Chuỗi giải mã không phải UTF-8 hợp lệ")
+    String::from_utf8(out).map_err(|_| crate::t!("Chuỗi giải mã không phải UTF-8 hợp lệ", "Decoded text is not valid UTF-8"))
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {

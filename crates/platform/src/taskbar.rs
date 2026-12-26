@@ -1,5 +1,6 @@
 //! Ẩn taskbar của Windows an toàn, giữ chỗ ở mép trên và bản canh chừng luôn trả lại taskbar.
 
+use pilune_core::{t, tf};
 use std::cell::{Cell, RefCell};
 use std::env;
 use std::ffi::{OsString, c_void};
@@ -260,8 +261,8 @@ fn exe_name_from_path(path: &str) -> Option<String> {
 
 fn busy_reason(app: Option<&str>) -> String {
     match app {
-        Some(name) if !name.is_empty() => format!("{name} đang giữ chỗ taskbar"),
-        _ => "Một thanh khác đang giữ chỗ taskbar".to_string(),
+        Some(name) if !name.is_empty() => tf!("{name} đang giữ chỗ taskbar", "{name} holds the taskbar space"),
+        _ => t!("Một thanh khác đang giữ chỗ taskbar", "Another bar holds the taskbar space").to_string(),
     }
 }
 
@@ -361,7 +362,7 @@ fn acquire_mutex(name: PCWSTR, timeout_ms: u32) -> Result<Option<MutexGuard>, St
     match wait {
         WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(MutexGuard(handle))),
         WAIT_TIMEOUT => Ok(None),
-        _ => Err("WaitForSingleObject thất bại".into()),
+        _ => Err(t!("WaitForSingleObject thất bại", "WaitForSingleObject failed").into()),
     }
 }
 
@@ -527,7 +528,7 @@ fn monitors() -> Result<Vec<MONITORINFO>, String> {
             .map_err(|e| format!("EnumDisplayMonitors: {e}"))?;
     }
     if list.is_empty() {
-        return Err("Không tìm thấy màn hình nào".into());
+        return Err(t!("Không tìm thấy màn hình nào", "No display found").into());
     }
     list.sort_by_key(|m| (m.rcMonitor.left, m.rcMonitor.top));
     Ok(list)
@@ -548,7 +549,7 @@ fn set_auto(on: bool) -> Result<(), String> {
         let primary_hwnd = taskbars()?
             .into_iter()
             .find(|&h| is_tray(h, true))
-            .ok_or_else(|| "Không tìm thấy taskbar của Windows".to_string())?;
+            .ok_or_else(|| t!("Không tìm thấy taskbar của Windows", "Windows taskbar not found").to_string())?;
         let mut d = APPBARDATA {
             hWnd: primary_hwnd,
             lParam: LPARAM(if on { ABS_AUTOHIDE as isize } else { 0 }),
@@ -863,7 +864,7 @@ impl Drop for ExplorerHook {
 fn watch_explorer() -> Result<ExplorerHook, String> {
     let bars = taskbars()?;
     let pid = primary_explorer_pid(&bars)
-        .ok_or_else(|| "Không tìm thấy taskbar của Windows".to_string())?;
+        .ok_or_else(|| t!("Không tìm thấy taskbar của Windows", "Windows taskbar not found").to_string())?;
     install_hook(pid)
 }
 
@@ -881,7 +882,7 @@ fn install_hook(pid: u32) -> Result<ExplorerHook, String> {
         )
     };
     if hook.0.is_null() {
-        return Err("SetWinEventHook thất bại".into());
+        return Err(t!("SetWinEventHook thất bại", "SetWinEventHook failed").into());
     }
     let process = if pid != 0 {
         // SAFETY: Chỉ xin quyền chờ tiến trình Explorer kết thúc; OwnedHandle tự đóng khi gỡ hook.
@@ -924,7 +925,7 @@ impl Held {
         let data = APPBARDATA { hWnd: hidden_window(strip(monitor, height))?, uCallbackMessage: APPBAR_MSG, ..Default::default() };
         let mut bar = Self { data, monitor, height };
         if shell(ABM_NEW, &mut bar.data) == 0 {
-            return Err(BarErr::Failed("ABM_NEW thất bại".into()));
+            return Err(BarErr::Failed(t!("ABM_NEW thất bại", "ABM_NEW failed").into()));
         }
         bar.place(monitor, height)?;
         Ok(bar)
@@ -935,7 +936,7 @@ impl Held {
         if shell(ABM_NEW, &mut self.data) == 0 {
             shell(ABM_REMOVE, &mut self.data);
             if shell(ABM_NEW, &mut self.data) == 0 {
-                return Err(BarErr::Failed("ABM_NEW thất bại".into()));
+                return Err(BarErr::Failed(t!("ABM_NEW thất bại", "ABM_NEW failed").into()));
             }
         }
         Ok(())
@@ -1104,9 +1105,9 @@ impl Keeper {
 
     fn ask(&mut self, line: &str) -> Result<HWND, BarErr> {
         if self.child.is_none() {
-            self.start().map_err(|e| BarErr::Failed(format!("tiến trình giữ chỗ: {e}")))?;
+            self.start().map_err(|e| BarErr::Failed(tf!("tiến trình giữ chỗ: {e}", "Bar helper: {e}")))?;
         }
-        let Some((child, tell, hear)) = &mut self.child else { return Err(BarErr::Failed("tiến trình giữ chỗ".into())) };
+        let Some((child, tell, hear)) = &mut self.child else { return Err(BarErr::Failed(t!("tiến trình giữ chỗ", "Bar helper").into())) };
         let start = Instant::now();
         let mut reply = None;
         if writeln!(tell, "{line}").and_then(|()| tell.flush()).is_ok() {
@@ -1123,7 +1124,7 @@ impl Keeper {
             let _ = child.kill();
             let _ = child.wait();
             self.child = None;
-            return Err(BarErr::Failed("tiến trình giữ chỗ không trả lời".into()));
+            return Err(BarErr::Failed(t!("tiến trình giữ chỗ không trả lời", "Bar helper unresponsive").into()));
         };
         match reply.split_once(' ') {
             Some(("ok", h)) => Ok(HWND(h.trim().parse::<isize>().unwrap_or(0) as _)),
@@ -1225,7 +1226,7 @@ fn ensure_bar_class() -> Result<(), String> {
     unsafe {
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
         if created == 0 {
-            return Err("RegisterWindowMessageW thất bại".into());
+            return Err(t!("RegisterWindowMessageW thất bại", "RegisterWindowMessageW failed").into());
         }
         CREATED_MSG.set(created);
         let inst = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -1236,7 +1237,7 @@ fn ensure_bar_class() -> Result<(), String> {
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-            return Err("RegisterClassW thất bại".into());
+            return Err(t!("RegisterClassW thất bại", "RegisterClassW failed").into());
         }
     }
     Ok(())
@@ -1379,7 +1380,7 @@ const RETRY_MS: u32 = 250;
 const RETRIES: u8 = 12;
 
 fn retry_warning(tries: u8, result: Result<(), Option<String>>) -> Option<String> {
-    (tries == 0).then(|| result.err().flatten().unwrap_or_else(|| "Không giữ được chỗ cho thanh".into()))
+    (tries == 0).then(|| result.err().flatten().unwrap_or_else(|| t!("Không giữ được chỗ cho thanh", "Cannot reserve bar space").into()))
 }
 
 impl Wanted {
@@ -1412,7 +1413,7 @@ fn open_guard_handles() -> Result<Option<(OwnedHandle, OwnedHandle)>, String> {
     };
     let pid: u32 = raw_pid
         .parse()
-        .map_err(|_| "PID tiến trình canh chừng không hợp lệ".to_string())?;
+        .map_err(|_| t!("PID tiến trình canh chừng không hợp lệ", "Invalid guard PID").to_string())?;
     if pid == 0 {
         return Ok(None);
     }
@@ -1429,7 +1430,7 @@ fn open_guard_handles() -> Result<Option<(OwnedHandle, OwnedHandle)>, String> {
         if WaitForSingleObject(parent.raw(), 0) != WAIT_TIMEOUT
             || WaitForSingleObject(stop.raw(), 0) != WAIT_TIMEOUT
         {
-            return Err("Phiên canh chừng đã dừng".into());
+            return Err(t!("Phiên canh chừng đã dừng", "Guard stopped").into());
         }
         Ok(Some((parent, stop)))
     }
@@ -1451,7 +1452,7 @@ fn run_hidden_thread(
     let worker_guard = match acquire_mutex(WORKER_NAME, 3000) {
         Ok(Some(g)) => g,
         Ok(None) => {
-            let _ = ready_tx.send(Err("Đang có phiên ẩn taskbar khác chạy".into()));
+            let _ = ready_tx.send(Err(t!("Đang có phiên ẩn taskbar khác chạy", "Another taskbar guard is running").into()));
             return;
         }
         Err(e) => {
@@ -1499,7 +1500,7 @@ fn run_hidden_thread(
         }
     };
     if !primary(&tb) {
-        let _ = ready_tx.send(Err("Không tìm thấy taskbar của Windows".into()));
+        let _ = ready_tx.send(Err(t!("Không tìm thấy taskbar của Windows", "Windows taskbar not found").into()));
         return;
     }
     // Ở mép dưới thì taskbar của Windows đang chiếm chỗ, nên chỉ biết có thanh khác hay không sau khi đã ẩn nó.
@@ -1534,7 +1535,7 @@ fn run_hidden_thread(
     let setup = (|| -> Result<(ExplorerHook, Vec<Bar>, HWND), String> {
         ensure_bar_class()?;
         // Nghe Explorer mở lại và vùng làm việc bị đổi.
-        let ear = hidden_window(RECT::default()).map_err(|_| "Không tạo được cửa sổ nghe Explorer".to_string())?;
+        let ear = hidden_window(RECT::default()).map_err(|_| t!("Không tạo được cửa sổ nghe Explorer", "Cannot create Explorer listener").to_string())?;
         let hook = watch_explorer()?;
         hide_all_taskbars();
         set_auto(true)?;
@@ -1808,7 +1809,7 @@ impl Hidden {
                     tx,
                 );
             })
-            .map_err(|e| format!("Không tạo được luồng ẩn taskbar: {e}"))?;
+            .map_err(|e| tf!("Không tạo được luồng ẩn taskbar: {e}", "Cannot start taskbar thread: {e}"))?;
 
         match rx.recv() {
             Ok(Ok(())) => Ok(Self {
@@ -1823,7 +1824,7 @@ impl Hidden {
             }
             Err(_) => {
                 let _ = handle.join();
-                Err("Luồng ẩn taskbar thoát bất ngờ".into())
+                Err(t!("Luồng ẩn taskbar thoát bất ngờ", "Taskbar thread stopped unexpectedly").into())
             }
         }
     }
@@ -1892,7 +1893,7 @@ fn guard_inner(bar_args: &[&str]) -> Result<u8, String> {
         let status = child.wait().map_err(|e| format!("wait: {e}"))?;
         if wait == WAIT_FAILED {
             let _ = restore_with_stats(&path, false);
-            return Err("WaitForMultipleObjects thất bại".into());
+            return Err(t!("WaitForMultipleObjects thất bại", "WaitForMultipleObjects failed").into());
         }
 
         restore_with_stats(&path, false)?;

@@ -1,5 +1,6 @@
 //! Luồng tải HTTP/HTTPS qua WinHTTP: bật HTTP/2 khi có, tối đa 10 chuyển hướng, không hạ cấp https xuống http.
 
+use pilune_core::{t, tf};
 use std::ffi::c_void;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,7 +85,7 @@ impl StreamResp {
         let started = Instant::now();
         loop {
             if cancel.load(Ordering::Acquire) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "đã dừng"));
+                return Err(io::Error::new(io::ErrorKind::Interrupted, t!("đã dừng", "Stopped")));
             }
             let mut avail = 0u32;
             // SAFETY: `self.req.0` đã nhận phản hồi hợp lệ; `avail` là con trỏ ghi hợp lệ.
@@ -92,10 +93,10 @@ impl StreamResp {
                 Ok(()) => {}
                 Err(e) if is_timeout(&e) => {
                     if cancel.load(Ordering::Acquire) {
-                        return Err(io::Error::new(io::ErrorKind::Interrupted, "đã dừng"));
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, t!("đã dừng", "Stopped")));
                     }
                     if started.elapsed() >= STALL_LIMIT {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "hết hạn nhận dữ liệu"));
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, t!("hết hạn nhận dữ liệu", "Read timed out")));
                     }
                     continue;
                 }
@@ -111,10 +112,10 @@ impl StreamResp {
                 Ok(()) => return Ok(got as usize),
                 Err(e) if is_timeout(&e) => {
                     if cancel.load(Ordering::Acquire) {
-                        return Err(io::Error::new(io::ErrorKind::Interrupted, "đã dừng"));
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, t!("đã dừng", "Stopped")));
                     }
                     if started.elapsed() >= STALL_LIMIT {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "hết hạn nhận dữ liệu"));
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, t!("hết hạn nhận dữ liệu", "Read timed out")));
                     }
                 }
                 Err(e) => return Err(io::Error::other(e.to_string())),
@@ -183,7 +184,7 @@ pub(crate) fn resolve_redirect_checked(cur: &ParsedUrl, loc: &str) -> io::Result
     if cur.secure && !next.secure {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "không cho phép chuyển hướng từ https xuống http",
+            t!("không cho phép chuyển hướng từ https xuống http", "HTTPS to HTTP redirect blocked"),
         ));
     }
     Ok(next)
@@ -250,7 +251,7 @@ pub fn probe_stream(url: &str, cancel: &AtomicBool) -> io::Result<(Probe, Option
             ));
         }
     }
-    Err(io::Error::other(format!("máy chủ trả mã HTTP {status}")))
+    Err(io::Error::other(tf!("máy chủ trả mã HTTP {status}", "HTTP {status}")))
 }
 
 pub fn open_stream(url: &str, range: Option<(u64, u64)>, cancel: &AtomicBool) -> io::Result<StreamResp> {
@@ -274,7 +275,7 @@ pub fn open_stream(url: &str, range: Option<(u64, u64)>, cancel: &AtomicBool) ->
 
     for hop in 0..=MAX_REDIRECTS {
         if cancel.load(Ordering::Acquire) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "đã dừng"));
+            return Err(io::Error::new(io::ErrorKind::Interrupted, t!("đã dừng", "Stopped")));
         }
         let host = wide(&cur.host);
         // SAFETY: `session.0` hợp lệ và `host` kết thúc NUL.
@@ -337,10 +338,10 @@ pub fn open_stream(url: &str, range: Option<(u64, u64)>, cancel: &AtomicBool) ->
         let status = query_status(req.0)?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
-                return Err(io::Error::other("quá 10 lần chuyển hướng"));
+                return Err(io::Error::other(t!("quá 10 lần chuyển hướng", "Over 10 redirects")));
             }
             let loc = query_text(req.0, WINHTTP_QUERY_LOCATION, None)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "chuyển hướng thiếu Location"))?;
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, t!("chuyển hướng thiếu Location", "Redirect missing Location")))?;
             cur = resolve_redirect_checked(&cur, &loc)?;
             continue;
         }
@@ -366,7 +367,7 @@ pub fn open_stream(url: &str, range: Option<(u64, u64)>, cancel: &AtomicBool) ->
             _session: session,
         });
     }
-    Err(io::Error::other("quá 10 lần chuyển hướng"))
+    Err(io::Error::other(t!("quá 10 lần chuyển hướng", "Over 10 redirects")))
 }
 
 fn wide(s: &str) -> Vec<u16> {

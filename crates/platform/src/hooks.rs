@@ -4,6 +4,7 @@ pub(crate) mod pipe;
 #[cfg(test)]
 mod tests;
 
+use pilune_core::t;
 use crate::{
     repos::find_in_path,
     worker::{PollHandle, Worker},
@@ -239,14 +240,14 @@ impl Hooks {
                     .ok();
                 if listener.is_none() {
                     emit(Event::Say(
-                        "Không mở được kênh nhận trạng thái agent.".into(),
+                        t!("Không mở được kênh nhận trạng thái agent.", "Cannot open agent status channel").into(),
                     ));
                 }
             }
             let mut st = state.lock().unwrap();
             if error {
                 emit(Event::Say(
-                    "Không đọc hoặc ghi được cấu hình hook. Hãy kiểm tra tệp JSON.".into(),
+                    t!("Không đọc hoặc ghi được cấu hình hook. Hãy kiểm tra tệp JSON.", "Cannot read or save hooks. Check the JSON file").into(),
                 ));
             }
             if st.last.is_none() || st.hooks != hooks || error {

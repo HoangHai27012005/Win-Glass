@@ -4,6 +4,7 @@
 
 mod view;
 
+use pilune_core::t;
 use std::cell::RefCell;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -105,6 +106,7 @@ fn run_silent() -> ExitCode {
     let Ok(target) = Target::real() else {
         return ExitCode::FAILURE;
     };
+    target.apply_language();
     match install::install(&target, embedded(), InstallOptions::default()) {
         Ok(warnings) => {
             if !warnings.is_empty() {
@@ -121,6 +123,7 @@ fn run_silent() -> ExitCode {
 
 fn run_gui() -> Result<(), String> {
     let target = Target::real()?;
+    target.apply_language();
     let updating = install::is_installed(&target);
     let autostart = if updating { autostart::enabled() } else { true };
     let model = Model {
@@ -136,7 +139,7 @@ fn run_gui() -> Result<(), String> {
     let queue = Arc::new(Queue::default());
     let win = {
         let q = queue.clone();
-        Win::window(&ui, "Cài đặt Pilune", move |input| q.push(Msg::Ui(input)))
+        Win::window(&ui, t!("Cài đặt Pilune", "Pilune setup"), move |input| q.push(Msg::Ui(input)))
             .map_err(|e| format!("Win::window: {e}"))?
     };
 
@@ -205,7 +208,7 @@ impl AppState {
                     // SAFETY: Chuỗi sống suốt lời gọi, cửa sổ thuộc luồng giao diện này.
                     unsafe {
                         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK};
-                        let _ = MessageBoxW(Some(self.host), &message, w!("Đã cài Pilune"), MB_OK);
+                        let _ = MessageBoxW(Some(self.host), &message, t!(w!("Đã cài Pilune"), w!("Pilune installed")), MB_OK);
                     }
                 }
                 Msg::Finished(Ok(_)) => {
@@ -305,6 +308,17 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_warning_follows_language() {
+        let tools = ["codex".to_owned()];
+        let vi = install::hook_warning(&tools);
+        pilune_core::lang::set_english(true);
+        let en = install::hook_warning(&tools);
+        pilune_core::lang::set_english(false);
+        assert!(en.starts_with("Could not update hooks for Codex"));
+        assert_eq!(install::hook_warning(&tools), vi);
+    }
 
     #[test]
     fn frame_matches_window_size_and_logo_is_drawn() {

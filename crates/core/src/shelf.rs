@@ -72,7 +72,7 @@ pub fn name_and_folder(path: &str) -> (String, String) {
 
 /// Câu phản hồi trên pill sau khi thả file.
 pub fn drop_feedback(count: usize) -> String {
-    format!("Đã cất {count} file")
+    crate::tf!("Đã cất {count} file", "Stored {count} files")
 }
 
 impl App {

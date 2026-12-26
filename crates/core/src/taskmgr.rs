@@ -51,11 +51,11 @@ impl Page {
 
     pub fn name(self) -> &'static str {
         match self {
-            Page::Processes => "Tiến trình",
-            Page::Performance => "Hiệu năng",
-            Page::History => "Lịch sử",
-            Page::Connections => "Kết nối",
-            Page::Startup => "Khởi động",
+            Page::Processes => crate::t!("Tiến trình", "Processes"),
+            Page::Performance => crate::t!("Hiệu năng", "Performance"),
+            Page::History => crate::t!("Lịch sử", "History"),
+            Page::Connections => crate::t!("Kết nối", "Connections"),
+            Page::Startup => crate::t!("Khởi động", "Startup"),
         }
     }
 }
@@ -77,9 +77,9 @@ impl ViewMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            ViewMode::Grouped => "Theo app",
-            ViewMode::Tree => "Cây",
-            ViewMode::Flat => "Danh sách",
+            ViewMode::Grouped => crate::t!("Theo app", "By app"),
+            ViewMode::Tree => crate::t!("Cây", "Tree"),
+            ViewMode::Flat => crate::t!("Danh sách", "List"),
         }
     }
 }
@@ -132,11 +132,11 @@ impl ProcPriority {
 
     pub fn label(self) -> &'static str {
         match self {
-            ProcPriority::Idle => "Thấp",
-            ProcPriority::BelowNormal => "Dưới thường",
-            ProcPriority::Normal => "Thường",
-            ProcPriority::AboveNormal => "Trên thường",
-            ProcPriority::High => "Cao",
+            ProcPriority::Idle => crate::t!("Thấp", "Low"),
+            ProcPriority::BelowNormal => crate::t!("Dưới thường", "Below normal"),
+            ProcPriority::Normal => crate::t!("Thường", "Normal"),
+            ProcPriority::AboveNormal => crate::t!("Trên thường", "Above normal"),
+            ProcPriority::High => crate::t!("Cao", "High"),
         }
     }
 }
@@ -462,15 +462,15 @@ pub enum ConnState {
 impl ConnState {
     pub fn label(self) -> &'static str {
         match self {
-            ConnState::Listen => "Đang nghe",
-            ConnState::Established => "Đang nối",
-            ConnState::SynSent => "Đang gọi",
-            ConnState::SynRcvd => "Đang nhận",
-            ConnState::FinWait | ConnState::Closing | ConnState::LastAck => "Đang đóng",
-            ConnState::CloseWait => "Chờ đóng",
-            ConnState::TimeWait => "Chờ xong",
-            ConnState::Closed => "Đã đóng",
-            ConnState::Udp => "Đang nghe",
+            ConnState::Listen => crate::t!("Đang nghe", "Listening"),
+            ConnState::Established => crate::t!("Đang nối", "Established"),
+            ConnState::SynSent => crate::t!("Đang gọi", "Connecting"),
+            ConnState::SynRcvd => crate::t!("Đang nhận", "Receiving"),
+            ConnState::FinWait | ConnState::Closing | ConnState::LastAck => crate::t!("Đang đóng", "Closing"),
+            ConnState::CloseWait => crate::t!("Chờ đóng", "Close wait"),
+            ConnState::TimeWait => crate::t!("Chờ xong", "Time wait"),
+            ConnState::Closed => crate::t!("Đã đóng", "Closed"),
+            ConnState::Udp => crate::t!("Đang nghe", "Listening"),
         }
     }
 
@@ -492,9 +492,9 @@ impl ConnFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            ConnFilter::All => "Tất cả",
-            ConnFilter::Listen => "Đang nghe",
-            ConnFilter::Established => "Đang nối",
+            ConnFilter::All => crate::t!("Tất cả", "All"),
+            ConnFilter::Listen => crate::t!("Đang nghe", "Listening"),
+            ConnFilter::Established => crate::t!("Đang nối", "Established"),
         }
     }
 }
@@ -585,13 +585,13 @@ pub enum StartupSource {
 impl StartupSource {
     pub fn label(self) -> &'static str {
         match self {
-            StartupSource::UserRun => "Registry (Người dùng)",
-            StartupSource::MachineRun => "Registry (Máy)",
-            StartupSource::MachineRun32 => "Registry (Máy 32-bit)",
-            StartupSource::UserFolder => "Thư mục Startup",
-            StartupSource::CommonFolder => "Thư mục Startup (Máy)",
-            StartupSource::StoreApp => "Ứng dụng Store",
-            StartupSource::ScheduledTask => "Tác vụ lên lịch",
+            StartupSource::UserRun => crate::t!("Registry (Người dùng)", "Registry (user)"),
+            StartupSource::MachineRun => crate::t!("Registry (Máy)", "Registry (machine)"),
+            StartupSource::MachineRun32 => crate::t!("Registry (Máy 32-bit)", "Registry (32-bit machine)"),
+            StartupSource::UserFolder => crate::t!("Thư mục Startup", "Startup folder"),
+            StartupSource::CommonFolder => crate::t!("Thư mục Startup (Máy)", "Startup folder (machine)"),
+            StartupSource::StoreApp => crate::t!("Ứng dụng Store", "Store apps"),
+            StartupSource::ScheduledTask => crate::t!("Tác vụ lên lịch", "Scheduled tasks"),
         }
     }
 }
@@ -613,9 +613,9 @@ impl StartupFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            StartupFilter::All => "Tất cả",
-            StartupFilter::Enabled => "Đang bật",
-            StartupFilter::Disabled => "Đang tắt",
+            StartupFilter::All => crate::t!("Tất cả", "All"),
+            StartupFilter::Enabled => crate::t!("Đang bật", "Enabled"),
+            StartupFilter::Disabled => crate::t!("Đang tắt", "Disabled"),
         }
     }
 }

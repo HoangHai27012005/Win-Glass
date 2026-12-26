@@ -18,19 +18,19 @@ pub enum Fix {
     Dedup,
 }
 
-pub const FIXES: [(Fix, &str); 11] = [
-    (Fix::JsonPretty, "Định dạng JSON"),
-    (Fix::JsonMin, "Nén JSON"),
-    (Fix::B64Decode, "Giải mã Base64"),
-    (Fix::B64Encode, "Mã hoá Base64"),
-    (Fix::UrlDecode, "Giải mã URL"),
-    (Fix::UrlEncode, "Mã hoá URL"),
-    (Fix::Squeeze, "Bỏ khoảng trắng thừa"),
-    (Fix::Upper, "Chữ hoa"),
-    (Fix::Lower, "Chữ thường"),
-    (Fix::Sort, "Sắp dòng"),
-    (Fix::Dedup, "Bỏ dòng trùng"),
-];
+pub const FIXES: crate::lang::Table<(Fix, &'static str)> = crate::lang::table!(label, [
+    (Fix::JsonPretty, label("Định dạng JSON", "Format JSON")),
+    (Fix::JsonMin, label("Nén JSON", "Minify JSON")),
+    (Fix::B64Decode, label("Giải mã Base64", "Decode Base64")),
+    (Fix::B64Encode, label("Mã hoá Base64", "Encode Base64")),
+    (Fix::UrlDecode, label("Giải mã URL", "Decode URL")),
+    (Fix::UrlEncode, label("Mã hoá URL", "Encode URL")),
+    (Fix::Squeeze, label("Bỏ khoảng trắng thừa", "Trim whitespace")),
+    (Fix::Upper, label("Chữ hoa", "Uppercase")),
+    (Fix::Lower, label("Chữ thường", "Lowercase")),
+    (Fix::Sort, label("Sắp dòng", "Sort lines")),
+    (Fix::Dedup, label("Bỏ dòng trùng", "Remove duplicates")),
+]);
 
 use std::collections::HashSet;
 
@@ -54,10 +54,10 @@ pub fn apply(fix: Fix, text: &str) -> Result<String, String> {
 
 fn format_json(text: &str, pretty: bool) -> Result<String, String> {
     if text.trim().is_empty() {
-        return Err("Không có dữ liệu JSON để xử lý.".into());
+        return Err(crate::t!("Không có dữ liệu JSON để xử lý.", "No JSON data").into());
     }
     serde_json::from_str::<serde::de::IgnoredAny>(text)
-        .map_err(|e| format!("JSON sai ở dòng {}, cột {}.", e.line(), e.column()))?;
+        .map_err(|e| crate::tf!("JSON sai ở dòng {}, cột {}.", "Invalid JSON at line {}, column {}", e.line(), e.column()))?;
 
     let mut out = String::with_capacity(text.len() + if pretty { text.len() / 2 } else { 0 });
     let mut chars = text.chars().peekable();
@@ -151,11 +151,11 @@ fn b64_decode(text: &str) -> Result<String, String> {
     }
     let pad = clean.iter().rev().take_while(|&&b| b == b'=').count();
     if pad > 2 || (pad > 0 && !clean.len().is_multiple_of(4)) {
-        return Err("Chuỗi Base64 sai dấu đệm '='.".into());
+        return Err(crate::t!("Chuỗi Base64 sai dấu đệm '='.", "Invalid Base64 padding '='").into());
     }
     let data = &clean[..clean.len() - pad];
     if data.is_empty() || data.len() % 4 == 1 || data.contains(&b'=') {
-        return Err("Chuỗi Base64 có độ dài hoặc vị trí '=' không hợp lệ.".into());
+        return Err(crate::t!("Chuỗi Base64 có độ dài hoặc vị trí '=' không hợp lệ.", "Invalid Base64 length or '=' position").into());
     }
     let val = |b: u8| -> Result<u8, String> {
         match b {
@@ -164,7 +164,7 @@ fn b64_decode(text: &str) -> Result<String, String> {
             b'0'..=b'9' => Ok(b - b'0' + 52),
             b'+' | b'-' => Ok(62),
             b'/' | b'_' => Ok(63),
-            _ => Err("Chuỗi Base64 chứa ký tự không hợp lệ.".into()),
+            _ => Err(crate::t!("Chuỗi Base64 chứa ký tự không hợp lệ.", "Invalid Base64 character").into()),
         }
     };
     let mut bytes = Vec::with_capacity(data.len() * 3 / 4);
@@ -181,7 +181,7 @@ fn b64_decode(text: &str) -> Result<String, String> {
             }
         }
     }
-    String::from_utf8(bytes).map_err(|_| "Dữ liệu Base64 giải mã ra không phải chữ UTF-8 hợp lệ.".into())
+    String::from_utf8(bytes).map_err(|_| crate::t!("Dữ liệu Base64 giải mã ra không phải chữ UTF-8 hợp lệ.", "Decoded Base64 is not valid UTF-8").into())
 }
 
 fn url_encode(text: &str) -> String {
@@ -209,10 +209,10 @@ fn url_decode(text: &str) -> Result<String, String> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let (Some(&a), Some(&b)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
-                return Err("Mã hoá URL bị cắt dở sau dấu '%'.".into());
+                return Err(crate::t!("Mã hoá URL bị cắt dở sau dấu '%'.", "Truncated URL escape after '%'").into());
             };
             let (Some(hi), Some(lo)) = (hex(a), hex(b)) else {
-                return Err("Mã hoá URL chứa ký tự thập lục phân không hợp lệ sau dấu '%'.".into());
+                return Err(crate::t!("Mã hoá URL chứa ký tự thập lục phân không hợp lệ sau dấu '%'.", "Invalid hex digit after '%'").into());
             };
             out.push((hi << 4) | lo);
             i += 3;
@@ -221,7 +221,7 @@ fn url_decode(text: &str) -> Result<String, String> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| "Chuỗi URL giải mã ra không phải chữ UTF-8 hợp lệ.".into())
+    String::from_utf8(out).map_err(|_| crate::t!("Chuỗi URL giải mã ra không phải chữ UTF-8 hợp lệ.", "Decoded URL is not valid UTF-8").into())
 }
 
 fn squeeze(text: &str) -> String {

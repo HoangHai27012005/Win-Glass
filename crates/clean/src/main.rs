@@ -15,7 +15,7 @@ use windows::{
             WindowsProgramming::DRIVE_FIXED,
         },
         UI::WindowsAndMessaging::{
-            GA_ROOT, GetAncestor, GetWindowThreadProcessId, IsWindow, PostMessageW, WM_CLOSE,
+            GA_ROOT, GetAncestor, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, WM_CLOSE,
         },
     },
     core::{BOOL, Error, PCWSTR, PWSTR, Result},
@@ -48,6 +48,7 @@ const CRITICAL_PROCESSES: &[&str] = &[
     "explorer.exe",
     "pilune.exe",
     "pilune-clean.exe",
+    "pilune-helper.exe",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,6 +249,19 @@ fn process_exe_path(h: HANDLE) -> Result<String> {
     Ok(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
+fn current() -> HANDLE {
+    // SAFETY: Handle giả của chính tiến trình, không cần đóng.
+    unsafe { GetCurrentProcess() }
+}
+
+fn same_user(process: HANDLE) -> Result<bool> {
+    let (me, other) = (pilune_platform::clean::owner(current())?, pilune_platform::clean::owner(process)?);
+    // SAFETY: Hai bộ đệm giữ TOKEN_USER và SID còn sống trong hàm này.
+    unsafe {
+        Ok(EqualSid((*me.as_ptr().cast::<TOKEN_USER>()).User.Sid, (*other.as_ptr().cast::<TOKEN_USER>()).User.Sid).is_ok())
+    }
+}
+
 fn close_window(hwnd_raw: usize, expected_pid: u32) -> Result<()> {
     let self_pid = std::process::id();
     let my_session = session_of(self_pid)?;
@@ -255,7 +269,8 @@ fn close_window(hwnd_raw: usize, expected_pid: u32) -> Result<()> {
     // SAFETY: Kiểm tra tính hợp lệ, cửa sổ gốc và PID hiện tại của HWND trước khi mở tiến trình.
     let (is_win, is_root, actual_pid) = unsafe {
         let is_win = IsWindow(Some(hwnd)).as_bool();
-        let is_root = is_win && GetAncestor(hwnd, GA_ROOT) == hwnd;
+        // Cửa sổ ẩn không phải thứ người dùng bấm đóng được.
+        let is_root = is_win && GetAncestor(hwnd, GA_ROOT) == hwnd && IsWindowVisible(hwnd).as_bool();
         let mut pid = 0u32;
         if is_win {
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -268,6 +283,10 @@ fn close_window(hwnd_raw: usize, expected_pid: u32) -> Result<()> {
     let target_session = session_of(expected_pid)?;
     // SAFETY: Mở tiến trình chỉ để kiểm tra danh tính và cờ tiến trình hệ thống trọng yếu.
     let proc_h = OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, expected_pid)? });
+    // Chỉ đóng app của chính người đang dùng, không đụng tới cửa sổ của Windows hay của tài khoản khác.
+    if !same_user(proc_h.0)? {
+        return Err(E_ACCESSDENIED.into());
+    }
     let critical = process_is_critical(proc_h.0)?;
     let exe = process_exe_path(proc_h.0)?;
     verify_close_policy(

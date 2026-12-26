@@ -1,5 +1,6 @@
 //! Nguồn tốc độ mạng, tổng đã nhận/gửi, IP trong mạng, router, DNS và tra địa chỉ ngoài khi bấm.
 
+use pilune_core::{t, tf};
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
@@ -86,22 +87,22 @@ pub(super) fn lookup_public_ip(worker: &Worker, emit: Emit) {
     worker.slow(move || {
         let res = match http::get(PUBLIC_IP_URL, PUBLIC_IP_LIMIT, PUBLIC_IP_TIMEOUT) {
             Ok(reply) if reply.status == 200 => parse_ipwho(&reply.body),
-            Ok(reply) => Err(format!("Máy chủ ipwho.is trả mã {}", reply.status)),
-            Err(_) => Err("Không kết nối được tới ipwho.is".into()),
+            Ok(reply) => Err(tf!("Máy chủ ipwho.is trả mã {}", "ipwho.is returned {}", reply.status)),
+            Err(_) => Err(t!("Không kết nối được tới ipwho.is", "Cannot reach ipwho.is").into()),
         };
         emit(Event::Widget(WidgetData::Machine(Data::PublicIp(res))));
     });
 }
 
 fn parse_ipwho(body: &[u8]) -> Result<PublicIp, String> {
-    let v: Value = serde_json::from_slice(body).map_err(|_| "Phản hồi từ ipwho.is không hợp lệ".to_string())?;
+    let v: Value = serde_json::from_slice(body).map_err(|_| t!("Phản hồi từ ipwho.is không hợp lệ", "Invalid ipwho.is response").to_string())?;
     if v["success"].as_bool() != Some(true) {
-        let msg = v["message"].as_str().unwrap_or("Không lấy được địa chỉ ngoài");
+        let msg = v["message"].as_str().unwrap_or(t!("Không lấy được địa chỉ ngoài", "No external IP"));
         return Err(msg.to_string());
     }
     let ip = v["ip"].as_str().unwrap_or_default().trim().to_string();
     if ip.is_empty() {
-        return Err("Không thấy địa chỉ IP trong phản hồi".into());
+        return Err(t!("Không thấy địa chỉ IP trong phản hồi", "No IP in response").into());
     }
     let isp = v["connection"]["isp"]
         .as_str()

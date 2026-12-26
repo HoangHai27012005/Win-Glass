@@ -357,19 +357,19 @@ enum BoolOrTemplate {
 impl Spec {
     pub fn parse(id: &str, toml: &str) -> Result<Self, String> {
         let src = toml.strip_prefix('\u{feff}').unwrap_or(toml);
-        let raw: RawSpec = toml_edit::de::from_str(src).map_err(|_| "plugin.toml không hợp lệ".to_string())?;
+        let raw: RawSpec = toml_edit::de::from_str(src).map_err(|_| crate::t!("plugin.toml không hợp lệ", "invalid plugin.toml").to_string())?;
         let name = raw.ten.trim().to_string();
         if name.is_empty() {
-            return Err("thiếu tên plugin".into());
+            return Err(crate::t!("thiếu tên plugin", "missing plugin name").into());
         }
         if raw.hoi.is_empty() && raw.lenh.is_empty() {
-            return Err("thiếu nguồn dữ liệu (hoi hoặc lenh)".into());
+            return Err(crate::t!("thiếu nguồn dữ liệu (hoi hoặc lenh)", "missing source (hoi or lenh)").into());
         }
         if !raw.hoi.is_empty() && !raw.lenh.is_empty() {
-            return Err("chỉ chọn một trong hai: hoi hoặc lenh".into());
+            return Err(crate::t!("chỉ chọn một trong hai: hoi hoặc lenh", "choose either hoi or lenh").into());
         }
         if !raw.lenh.is_empty() && raw.lenh[0].trim().is_empty() {
-            return Err("lệnh chạy không hợp lệ".into());
+            return Err(crate::t!("lệnh chạy không hợp lệ", "invalid command").into());
         }
 
         let mut fields = Vec::with_capacity(raw.o.len());
@@ -379,13 +379,13 @@ impl Spec {
         for f in raw.o {
             let key = f.khoa.trim().to_string();
             if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-                return Err("tên ô cấu hình không hợp lệ".into());
+                return Err(crate::t!("tên ô cấu hình không hợp lệ", "invalid setting name").into());
             }
             if !seen_keys.insert(key.clone()) {
-                return Err("trùng tên ô cấu hình".into());
+                return Err(crate::t!("trùng tên ô cấu hình", "duplicate setting name").into());
             }
             if f.bi_mat && f.la_ten_mien {
-                return Err("ô bí mật không được làm tên miền".into());
+                return Err(crate::t!("ô bí mật không được làm tên miền", "a secret cannot be a domain").into());
             }
             if f.bi_mat {
                 secret_keys.insert(key.clone());
@@ -407,11 +407,11 @@ impl Spec {
         // Ô bí mật và {google.token} chỉ được xuất hiện trong dau, than và url của [[hoi]].
         for arg in &raw.lenh {
             if uses_any_secret(arg, &secret_keys) {
-                return Err("ô bí mật không được đặt trong lệnh".into());
+                return Err(crate::t!("ô bí mật không được đặt trong lệnh", "secrets cannot appear in commands").into());
             }
         }
         if bar_uses_secret(&raw.thanh, &secret_keys) || blocks_use_secret(&raw.the, &secret_keys) {
-            return Err("ô bí mật chỉ dùng được trong dau, than và url".into());
+            return Err(crate::t!("ô bí mật chỉ dùng được trong dau, than và url", "use secrets only in dau, than and url").into());
         }
 
         let login = raw.dang_nhap;
@@ -421,16 +421,16 @@ impl Spec {
                 || (!l.tai_nguyen.is_empty() && !fixed_https(&l.tai_nguyen))
                 || l.quyen.iter().any(|s| s.is_empty() || s.contains(char::is_whitespace) || s.contains(char::is_control)))
         {
-            return Err("đăng nhập cần ô bí mật và máy chủ HTTPS cố định".into());
+            return Err(crate::t!("đăng nhập cần ô bí mật và máy chủ HTTPS cố định", "sign-in needs a secret and a fixed HTTPS host").into());
         }
         let google = match raw.google {
             Some(g) => {
                 if !raw.lenh.is_empty() {
-                    return Err("đăng nhập Google chỉ dùng với hoi".into());
+                    return Err(crate::t!("đăng nhập Google chỉ dùng với hoi", "Google sign-in requires hoi").into());
                 }
                 let key_field = g.khoa.trim().to_string();
                 if key_field.is_empty() || !secret_keys.contains(&key_field) {
-                    return Err("ô khoá Google phải là một ô bi_mat = true".into());
+                    return Err(crate::t!("ô khoá Google phải là một ô bi_mat = true", "Google key needs bi_mat = true").into());
                 }
                 let scopes: Vec<String> = g
                     .quyen
@@ -441,7 +441,7 @@ impl Spec {
                 if scopes.is_empty()
                     || scopes.iter().any(|s| s.chars().any(|c| c.is_whitespace() || c.is_control()))
                 {
-                    return Err("quyền Google không hợp lệ".into());
+                    return Err(crate::t!("quyền Google không hợp lệ", "invalid Google scope").into());
                 }
                 Some(GoogleSpec { key_field, scopes })
             }
@@ -453,17 +453,17 @@ impl Spec {
         for k in raw.nho {
             let kname = k.ten.trim().to_string();
             if kname.is_empty() || !kname.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-                return Err("tên mục nhớ không hợp lệ".into());
+                return Err(crate::t!("tên mục nhớ không hợp lệ", "invalid stored field name").into());
             }
             if !seen_keeps.insert(kname.clone()) {
-                return Err("trùng tên mục nhớ".into());
+                return Err(crate::t!("trùng tên mục nhớ", "duplicate stored field").into());
             }
             let val = k.gia_tri.trim().to_string();
             if val.is_empty() {
-                return Err("mục nhớ thiếu gia_tri".into());
+                return Err(crate::t!("mục nhớ thiếu gia_tri", "missing gia_tri").into());
             }
             if uses_any_secret(&val, &secret_keys) || expr_uses_secret(&val, &secret_keys) {
-                return Err("ô bí mật không được đặt trong nho".into());
+                return Err(crate::t!("ô bí mật không được đặt trong nho", "secrets are not allowed in nho").into());
             }
             keeps.push(KeepSpec { name: kname, value: val });
         }
@@ -477,12 +477,12 @@ impl Spec {
                     || !matches!(r.cong_cu.as_str(), "datafast_analytics_overview" | "datafast_analytics_timeseries" | "datafast_websites_list")
                     || r.mang.is_some() || google.is_some()
                 {
-                    return Err("công cụ MCP chưa được phép đọc".into());
+                    return Err(crate::t!("công cụ MCP chưa được phép đọc", "MCP tool not allowed to read").into());
                 }
                 let rest_fallback = !r.url.is_empty();
                 if rest_fallback {
                     if !r.url.starts_with("https://datafa.st/") {
-                        return Err("địa chỉ dự phòng MCP phải cùng máy chủ".into());
+                        return Err(crate::t!("địa chỉ dự phòng MCP phải cùng máy chủ", "MCP fallback must use the same host").into());
                     }
                 } else {
                     r.url = url.clone();
@@ -497,30 +497,30 @@ impl Spec {
             let rname = r.ten.trim().to_string();
             // Hai bước trùng tên thì mỗi lần chỉ được chạy một, nên cả hai phải có điều kiện.
             if rname.is_empty() || (!seen_req.insert(rname.clone()) && r.neu.is_none()) {
-                return Err("tên bước hỏi mạng không hợp lệ".into());
+                return Err(crate::t!("tên bước hỏi mạng không hợp lệ", "invalid request step name").into());
             }
             let host_rule = validate_url_template(&r.url, &domain_keys, &secret_keys)?;
             if login.is_some() && !matches!(&host_rule, HostRule::Fixed { secure: true, .. }) {
-                return Err("chỉ gửi token đăng nhập tới địa chỉ HTTPS cố định".into());
+                return Err(crate::t!("chỉ gửi token đăng nhập tới địa chỉ HTTPS cố định", "only send login tokens to a fixed HTTPS URL").into());
             }
             if google.is_some() && !matches!(&host_rule, HostRule::Fixed { secure: true, authority }
                 if authority.eq_ignore_ascii_case("searchconsole.googleapis.com")
                     || authority.eq_ignore_ascii_case("analyticsdata.googleapis.com"))
             {
-                return Err("chỉ gửi token Google tới Search Console hoặc Analytics".into());
+                return Err(crate::t!("chỉ gửi token Google tới Search Console hoặc Analytics", "only send Google tokens to Search Console or Analytics").into());
             }
             let method = if r.cach.trim().is_empty() {
                 "GET".to_string()
             } else {
                 let m = r.cach.trim().to_ascii_uppercase();
                 if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD") {
-                    return Err("phương thức HTTP không hỗ trợ".into());
+                    return Err(crate::t!("phương thức HTTP không hỗ trợ", "unsupported HTTP method").into());
                 }
                 m
             };
             for k in r.dau.keys() {
                 if !is_valid_header_name(k) {
-                    return Err("tên tiêu đề HTTP không hợp lệ".into());
+                    return Err(crate::t!("tên tiêu đề HTTP không hợp lệ", "invalid HTTP header name").into());
                 }
             }
             requests.push(RequestSpec {
@@ -540,7 +540,7 @@ impl Spec {
         }
 
         if raw.trang_khoa.as_deref().is_some_and(|url| !fixed_https(url)) {
-            return Err("trang lấy khoá phải là HTTPS cố định".into());
+            return Err(crate::t!("trang lấy khoá phải là HTTPS cố định", "key page must use a fixed HTTPS URL").into());
         }
         let help = if is_safe_action_url(raw.huong_dan.trim()) {
             raw.huong_dan.trim().to_string()
@@ -735,7 +735,7 @@ impl Spec {
         google_token: Option<&str>,
         now: Now,
     ) -> Result<Option<PreparedRequest>, String> {
-        let req = self.requests.get(index).ok_or_else(|| "bước hỏi mạng không tồn tại".to_string())?;
+        let req = self.requests.get(index).ok_or_else(|| crate::t!("bước hỏi mạng không tồn tại", "unknown request step").to_string())?;
         let root = Value::Object(self.request_root(prev, cfg, secrets, google_token, now));
         if let Some(cond) = &req.cond
             && render_template(cond, &root, None, now).trim().is_empty()
@@ -775,7 +775,7 @@ impl Spec {
         if !(2..=MAX_PAGES).contains(&page_num) {
             return Ok(None);
         }
-        let req = self.requests.get(index).ok_or_else(|| "bước hỏi mạng không tồn tại".to_string())?;
+        let req = self.requests.get(index).ok_or_else(|| crate::t!("bước hỏi mạng không tồn tại", "unknown request step").to_string())?;
         let Some(more_tpl) = &req.page_more else {
             return Ok(None);
         };
@@ -829,7 +829,7 @@ impl Spec {
         for (k, v) in &req.headers {
             let expanded = render_template(v, root, None, now);
             if expanded.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-                return Err("tiêu đề HTTP chứa ký tự không hợp lệ".into());
+                return Err(crate::t!("tiêu đề HTTP chứa ký tự không hợp lệ", "invalid HTTP header character").into());
             }
             headers.push((k.clone(), expanded));
         }
@@ -901,7 +901,7 @@ impl Spec {
     pub fn render_json(&self, entries: &[(&str, &str)], cfg: &BTreeMap<String, String>, now: Now) -> Result<Face, String> {
         let mut data = Map::new();
         for &(name, json_src) in entries {
-            let val: Value = serde_json::from_str(json_src).map_err(|_| "JSON không hợp lệ".to_string())?;
+            let val: Value = serde_json::from_str(json_src).map_err(|_| crate::t!("JSON không hợp lệ", "invalid JSON").to_string())?;
             data.insert(name.to_string(), val);
         }
         Ok(self.render(&data, cfg, now))
@@ -1044,15 +1044,15 @@ pub fn merge_page(merged: &mut Value, next_page: &Value, array_path: &str) -> us
 
 fn split_url_parts(url: &str) -> Result<(&str, &str, &str), String> {
     if url.is_empty() || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return Err("địa chỉ không hợp lệ".into());
+        return Err(crate::t!("địa chỉ không hợp lệ", "invalid URL").into());
     }
-    let (scheme, rest) = url.split_once("://").ok_or_else(|| "địa chỉ thiếu giao thức".to_string())?;
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| crate::t!("địa chỉ thiếu giao thức", "missing URL scheme").to_string())?;
     let (authority, tail) = match rest.find(['/', '?', '#']) {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, ""),
     };
     if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
-        return Err("tên miền không hợp lệ".into());
+        return Err(crate::t!("tên miền không hợp lệ", "invalid domain").into());
     }
     Ok((scheme, authority, tail))
 }
@@ -1064,20 +1064,20 @@ fn validate_url_template(
 ) -> Result<HostRule, String> {
     let (scheme, authority, _tail) = split_url_parts(url)?;
     if scheme.contains('{') || scheme.contains('}') {
-        return Err("giao thức phải viết sẵn".into());
+        return Err(crate::t!("giao thức phải viết sẵn", "use a fixed scheme").into());
     }
     if scheme.eq_ignore_ascii_case("http") {
         if authority.contains('{') || authority.contains('}') || !is_localhost_authority(authority) {
-            return Err("chỉ cho phép https hoặc http://localhost".into());
+            return Err(crate::t!("chỉ cho phép https hoặc http://localhost", "only HTTPS or http://localhost allowed").into());
         }
         return Ok(HostRule::Fixed { secure: false, authority: authority.to_string() });
     }
     if !scheme.eq_ignore_ascii_case("https") {
-        return Err("chỉ cho phép https hoặc http://localhost".into());
+        return Err(crate::t!("chỉ cho phép https hoặc http://localhost", "only HTTPS or http://localhost allowed").into());
     }
     if !authority.contains('{') && !authority.contains('}') {
         if !is_valid_host_authority(authority) {
-            return Err("tên miền không hợp lệ".into());
+            return Err(crate::t!("tên miền không hợp lệ", "invalid domain").into());
         }
         return Ok(HostRule::Fixed { secure: true, authority: authority.to_string() });
     }
@@ -1087,25 +1087,25 @@ fn validate_url_template(
     while i < bytes.len() {
         if bytes[i] == b'{' {
             let Some(rel_end) = authority[i + 1..].find('}') else {
-                return Err("tên miền có ngoặc không khớp".into());
+                return Err(crate::t!("tên miền có ngoặc không khớp", "unmatched domain braces").into());
             };
             let expr = &authority[i + 1..i + 1 + rel_end];
             let Some(key) = expr.strip_prefix("o.") else {
-                return Err("tên miền phải viết sẵn hoặc lấy từ ô la_ten_mien".into());
+                return Err(crate::t!("tên miền phải viết sẵn hoặc lấy từ ô la_ten_mien", "use a fixed domain or a la_ten_mien field").into());
             };
             if secret_keys.contains(key) || !domain_keys.contains(key) {
-                return Err("tên miền phải viết sẵn hoặc lấy từ ô la_ten_mien".into());
+                return Err(crate::t!("tên miền phải viết sẵn hoặc lấy từ ô la_ten_mien", "use a fixed domain or a la_ten_mien field").into());
             }
             found = true;
             i += rel_end + 2;
         } else if bytes[i] == b'}' {
-            return Err("tên miền có ngoặc không khớp".into());
+            return Err(crate::t!("tên miền có ngoặc không khớp", "unmatched domain braces").into());
         } else {
             i += 1;
         }
     }
     if !found {
-        return Err("tên miền không hợp lệ".into());
+        return Err(crate::t!("tên miền không hợp lệ", "invalid domain").into());
     }
     Ok(HostRule::DomainField { template: authority.to_string() })
 }
@@ -1140,7 +1140,7 @@ fn expand_request_url(req: &RequestSpec, root: &Value, append: Option<&str>, now
         HostRule::DomainField { template } => {
             let expanded = render_template(template, root, None, now).trim().to_string();
             if !is_valid_host_authority(&expanded) {
-                return Err("tên miền cấu hình không hợp lệ".into());
+                return Err(crate::t!("tên miền cấu hình không hợp lệ", "invalid configured domain").into());
             }
             (true, expanded)
         }
@@ -1150,7 +1150,7 @@ fn expand_request_url(req: &RequestSpec, root: &Value, append: Option<&str>, now
         expanded_tail.push_str(extra);
     }
     if !expanded_tail.is_empty() && !expanded_tail.starts_with(['/', '?', '#']) {
-        return Err("đường dẫn không hợp lệ".into());
+        return Err(crate::t!("đường dẫn không hợp lệ", "invalid path").into());
     }
     let full = format!("{}://{authority}{expanded_tail}", if secure { "https" } else { scheme });
     // Kiểm tra lại địa chỉ sau khi thay mẫu và nối phân trang: tên miền không được thay đổi.
@@ -1161,7 +1161,7 @@ fn expand_request_url(req: &RequestSpec, root: &Value, append: Option<&str>, now
         final_scheme.eq_ignore_ascii_case("http") && is_localhost_authority(final_auth)
     };
     if !scheme_ok || !final_auth.eq_ignore_ascii_case(&authority) {
-        return Err("địa chỉ sau khi điền ô không khớp tên miền".into());
+        return Err(crate::t!("địa chỉ sau khi điền ô không khớp tên miền", "resolved URL does not match domain").into());
     }
     Ok(full)
 }
@@ -1300,14 +1300,14 @@ pub fn sanitize_error(reason: &str, secrets: &[&str]) -> String {
     let mut out = reason.replace(['\r', '\n'], " ");
     for secret in secrets {
         if secret.len() >= 3 {
-            out = out.replace(secret, "[đã ẩn]");
+            out = out.replace(secret, crate::t!("[đã ẩn]", "[hidden]"));
         }
     }
     while let Some(pos) = find_url_start(&out) {
         let end = out[pos..]
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>'))
             .map_or(out.len(), |i| pos + i);
-        out.replace_range(pos..end, "[địa chỉ]");
+        out.replace_range(pos..end, crate::t!("[địa chỉ]", "[URL]"));
     }
     let trimmed = out.trim();
     if trimmed.chars().count() > 140 {
@@ -1792,9 +1792,9 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
         "luc" => parse_timestamp(&val).map_or(Value::Null, |ts| Value::String(fmt::ago(ts, now.unix))),
         "ngay" => parse_ymd(&val, now.tz).map_or(Value::Null, |(y, m, d)| {
             let s = if arg.is_some_and(|a| a.trim() == "nam") {
-                format!("{d}/{m}/{y}")
+                crate::t!(format!("{d}/{m}/{y}"), format!("{} {d}, {y}", fmt::month(m)))
             } else {
-                format!("{d}/{m}")
+                crate::t!(format!("{d}/{m}"), format!("{} {d}", fmt::month(m)))
             };
             Value::String(s)
         }),
@@ -1996,35 +1996,23 @@ fn format_vi(v: f64, decimals: usize) -> String {
         Some((i, f)) => (i, Some(f)),
         None => (fixed.as_str(), None),
     };
-    let grouped = group_thousands(int_part);
+    let grouped = fmt::group_thousands(int_part);
     let mut out = String::new();
     if neg {
         out.push('-');
     }
     out.push_str(&grouped);
     if let Some(f) = frac_part {
-        out.push(',');
+        out.push(crate::t!(',', '.'));
         out.push_str(f);
     }
     out
 }
 
-fn group_thousands(digits: &str) -> String {
-    let len = digits.len();
-    let mut out = String::with_capacity(len + len / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (len - i).is_multiple_of(3) {
-            out.push('.');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 fn trim_decimal(s: &str) -> String {
-    if let Some((i, f)) = s.split_once(',') {
+    if let Some((i, f)) = s.split_once(crate::t!(',', '.')) {
         let f = f.trim_end_matches('0');
-        if f.is_empty() { i.to_string() } else { format!("{i},{f}") }
+        if f.is_empty() { i.to_string() } else { crate::tf!("{i},{f}", "{i}.{f}") }
     } else {
         s.to_string()
     }
@@ -2061,7 +2049,7 @@ fn format_compact(v: f64) -> String {
     } else {
         trim_decimal(&format_vi(scaled, 1))
     };
-    format!("{num}{}", TIERS[tier].1)
+    format!("{num}{}", crate::t!(TIERS[tier].1, ["K", "M", "B"][tier]))
 }
 
 fn format_money(v: f64, code: &str) -> String {

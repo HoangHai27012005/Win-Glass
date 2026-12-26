@@ -15,18 +15,18 @@ const TB: u64 = 1 << 40;
 pub fn until(from: Unix, to: Unix) -> String {
     let diff = to.saturating_sub(from);
     if diff <= 0 {
-        return "0 phút".into();
+        return crate::t!("0 phút", "0 min").into();
     }
     if diff >= DAY {
-        return format!("{} ngày", diff / DAY);
+        return crate::tf!("{} ngày", "{}d", diff / DAY);
     }
     let mins = (diff / MINUTE).max(1);
     let h = mins / 60;
     let m = mins % 60;
     match (h, m) {
-        (0, m) => format!("{m} phút"),
-        (h, 0) => format!("{h} giờ"),
-        (h, m) => format!("{h} giờ {m} phút"),
+        (0, m) => crate::tf!("{m} phút", "{m} min"),
+        (h, 0) => crate::tf!("{h} giờ", "{h} hr"),
+        (h, m) => crate::tf!("{h} giờ {m} phút", "{h} hr {m} min"),
     }
 }
 
@@ -34,15 +34,15 @@ pub fn until(from: Unix, to: Unix) -> String {
 pub fn ago(from: Unix, now: Unix) -> String {
     let diff = now.saturating_sub(from);
     if diff < MINUTE {
-        "vừa xong".into()
+        crate::t!("vừa xong", "just now").into()
     } else if diff < HOUR {
-        format!("{} phút trước", diff / MINUTE)
+        crate::tf!("{} phút trước", "{} min ago", diff / MINUTE)
     } else if diff < DAY {
-        format!("{} giờ trước", diff / HOUR)
+        crate::tf!("{} giờ trước", "{} hr ago", diff / HOUR)
     } else if diff < 2 * DAY {
-        "hôm qua".into()
+        crate::t!("hôm qua", "yesterday").into()
     } else {
-        format!("{} ngày trước", diff / DAY)
+        crate::tf!("{} ngày trước", "{}d ago", diff / DAY)
     }
 }
 
@@ -67,9 +67,9 @@ pub fn reset(now: &Clock, at: Unix) -> String {
 /// Dung lượng bộ nhớ dùng dấu phẩy thập phân, ví dụ `"1,9 GB"`, `"860 MB"`.
 pub fn bytes(n: u64) -> String {
     if n >= TB {
-        format!("{:.1} TB", n as f64 / TB as f64).replace('.', ",")
+        format!("{:.1} TB", n as f64 / TB as f64).replace('.', crate::t!(",", "."))
     } else if n >= GB {
-        format!("{:.1} GB", n as f64 / GB as f64).replace('.', ",")
+        format!("{:.1} GB", n as f64 / GB as f64).replace('.', crate::t!(",", "."))
     } else if n >= MB {
         format!("{} MB", (n + MB / 2) / MB)
     } else if n >= KB {
@@ -82,18 +82,26 @@ pub fn bytes(n: u64) -> String {
 /// Thứ viết thường trong câu (`0` là thứ 2, `6` là chủ nhật).
 pub fn weekday(i: u8) -> &'static str {
     match i % 7 {
-        0 => "thứ 2",
-        1 => "thứ 3",
-        2 => "thứ 4",
-        3 => "thứ 5",
-        4 => "thứ 6",
-        5 => "thứ 7",
-        _ => "chủ nhật",
+        0 => crate::t!("thứ 2", "Mon"),
+        1 => crate::t!("thứ 3", "Tue"),
+        2 => crate::t!("thứ 4", "Wed"),
+        3 => crate::t!("thứ 5", "Thu"),
+        4 => crate::t!("thứ 6", "Fri"),
+        5 => crate::t!("thứ 7", "Sat"),
+        _ => crate::t!("chủ nhật", "Sun"),
     }
+}
+
+pub fn month(m: u8) -> &'static str {
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        .get(usize::from(m.wrapping_sub(1))).copied().unwrap_or("")
 }
 
 /// Ngày đầy đủ đầu dòng, ví dụ `"Thứ 5, 24 tháng 12"`.
 pub fn date(c: &Clock) -> String {
+    if crate::lang::english() {
+        return format!("{}, {} {}", weekday(c.weekday), month(c.month), c.day);
+    }
     let w = match c.weekday % 7 {
         0 => "Thứ 2",
         1 => "Thứ 3",
@@ -109,9 +117,22 @@ pub fn date(c: &Clock) -> String {
 /// Lời chào theo giờ địa phương: sáng từ 4, trưa từ 11, chiều từ 13, tối từ 18.
 pub fn greeting(hour: u8) -> &'static str {
     match hour {
-        4..=10 => "Chào buổi sáng",
-        11..=12 => "Chào buổi trưa",
-        13..=17 => "Chào buổi chiều",
-        _ => "Chào buổi tối",
+        4..=10 => crate::t!("Chào buổi sáng", "Good morning"),
+        11..=12 => crate::t!("Chào buổi trưa", "Good afternoon"),
+        13..=17 => crate::t!("Chào buổi chiều", "Good afternoon"),
+        _ => crate::t!("Chào buổi tối", "Good evening"),
     }
+}
+
+/// Tách nhóm hàng nghìn cho phần nguyên của số đã định dạng.
+pub(crate) fn group_thousands(digits: &str) -> String {
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(crate::t!('.', ','));
+        }
+        out.push(ch);
+    }
+    out
 }

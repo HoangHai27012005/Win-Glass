@@ -1,5 +1,6 @@
 //! Nguồn tỷ giá tiền tệ từ jsDelivr (`@fawazahmed0/currency-api`).
 
+use pilune_core::{t, tf};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -254,7 +255,7 @@ fn get_ok(url: &str) -> Result<Vec<u8>, String> {
     if (200..=299).contains(&reply.status) {
         Ok(reply.body)
     } else {
-        Err(format!("mã HTTP {}", reply.status))
+        Err(tf!("mã HTTP {}", "HTTP {}", reply.status))
     }
 }
 
@@ -295,13 +296,13 @@ fn parse_iso_day(iso: &str) -> Option<i64> {
 
 pub fn parse_currency(base: &str, bytes: &[u8], keep: &[String]) -> Result<(String, BTreeMap<String, f64>), String> {
     let v: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| "dữ liệu tỷ giá không hợp lệ".to_string())?;
+        serde_json::from_slice(bytes).map_err(|_| t!("dữ liệu tỷ giá không hợp lệ", "Invalid exchange rates").to_string())?;
     let date = v.get("date").and_then(|d| d.as_str()).unwrap_or("").to_string();
     let base_low = base.to_ascii_lowercase();
     let table = v
         .get(&base_low)
         .and_then(|o| o.as_object())
-        .ok_or_else(|| "thiếu bảng tỷ giá".to_string())?;
+        .ok_or_else(|| t!("thiếu bảng tỷ giá", "Rates missing").to_string())?;
 
     let mut rates = BTreeMap::new();
     let base_up = base_low.to_ascii_uppercase();

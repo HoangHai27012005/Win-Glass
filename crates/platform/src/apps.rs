@@ -1,5 +1,6 @@
 //! Theo dõi ứng dụng đang mở, cửa sổ, toàn màn hình theo từng màn hình và thao tác cửa sổ.
 
+use pilune_core::t;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -1277,14 +1278,14 @@ impl Drop for OwnedPidl {
 pub fn launch(id: &str) -> io::Result<()> {
     let id = id.trim();
     if id.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "id rỗng"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, t!("id rỗng", "Empty ID")));
     }
     let _com = ComGuard::init();
 
     let links = if looks_like_path(id) { vec![] } else { shortcuts() };
     let link = shortcut_for(&links, id);
     if link.is_none() && links.iter().any(|l| l.aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id))) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "không xác định được hồ sơ"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, t!("không xác định được hồ sơ", "Profile unknown")));
     }
     let id = link.map_or(id, |l| l.path.as_str());
     if looks_like_path(id) {
@@ -1292,7 +1293,7 @@ pub fn launch(id: &str) -> io::Result<()> {
         if !path.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "không tìm thấy file chạy",
+                t!("không tìm thấy file chạy", "Executable missing"),
             ));
         }
         let file_w = encode_wide_nul(id);
@@ -2182,7 +2183,7 @@ fn visible_bounds(hwnd: HWND) -> Option<Rect> {
 static EXCLUSIVE: AtomicIsize = AtomicIsize::new(0);
 
 /// App đang dùng có chiếm trọn màn hình của nó không. Gọi được từ hook bàn phím.
-pub(crate) fn foreground_is_fullscreen() -> bool {
+pub fn foreground_is_fullscreen() -> bool {
     // SAFETY: Chỉ đọc cửa sổ ở trước và màn hình của nó.
     let (h, desktop, shell) = unsafe { (GetForegroundWindow(), GetDesktopWindow(), GetShellWindow()) };
     let Some(mut p) = probe_window(h, &[], desktop, shell, true) else { return false };

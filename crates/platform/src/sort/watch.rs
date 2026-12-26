@@ -1,5 +1,6 @@
 //! Theo dõi nhiều thư mục trên một luồng duy nhất bằng `ReadDirectoryChangesW` bất đồng bộ, không hỏi vòng.
 
+use pilune_core::{t, tf};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -669,7 +670,7 @@ impl WatchHandle {
             if opened.len() >= MAX_WATCHED_FOLDERS {
                 emit(Event::Sort(Batch::WatchNotice {
                     folder: f.path,
-                    message: Some("Đã đạt giới hạn 63 thư mục theo dõi cùng lúc".into()),
+                    message: Some(t!("Đã đạt giới hạn 63 thư mục theo dõi cùng lúc", "Limit of 63 watched folders reached").into()),
                 }));
                 continue;
             }
@@ -689,7 +690,7 @@ impl WatchHandle {
                 Err(e) => {
                     emit(Event::Sort(Batch::WatchNotice {
                         folder: f.path,
-                        message: Some(format!("Không mở được theo dõi thư mục: {e}")),
+                        message: Some(tf!("Không mở được theo dõi thư mục: {e}", "Cannot watch folder: {e}")),
                     }));
                     continue;
                 }
@@ -768,7 +769,7 @@ fn run_loop(
             if let Err(e) = folders[i].io.arm() {
                 (ctx.emit)(Event::Sort(Batch::WatchNotice {
                     folder: folders[i].folder.path.clone(),
-                    message: Some(format!("Mất theo dõi thư mục: {e}")),
+                    message: Some(tf!("Mất theo dõi thư mục: {e}", "Watch stopped: {e}")),
                 }));
                 folders.remove(i);
             } else {
@@ -819,7 +820,7 @@ fn run_loop(
                 Err(e) => {
                     (ctx.emit)(Event::Sort(Batch::WatchNotice {
                         folder: folders[idx].folder.path.clone(),
-                        message: Some(format!("Mất theo dõi thư mục: {e}")),
+                        message: Some(tf!("Mất theo dõi thư mục: {e}", "Watch stopped: {e}")),
                     }));
                     folders.remove(idx);
                     continue;

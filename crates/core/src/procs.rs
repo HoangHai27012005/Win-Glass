@@ -38,8 +38,8 @@ impl ProcGroup {
 
     pub fn label(self) -> &'static str {
         match self {
-            ProcGroup::Apps => "Ứng dụng",
-            ProcGroup::Background => "Chạy nền",
+            ProcGroup::Apps => crate::t!("Ứng dụng", "Apps"),
+            ProcGroup::Background => crate::t!("Chạy nền", "Background"),
             ProcGroup::Windows => "Windows",
         }
     }

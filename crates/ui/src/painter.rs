@@ -45,6 +45,18 @@ use windows::core::Interface;
 
 /// Bỏ một lúc chừng này bố cục chữ thì đáng trả bộ nhớ về cho Windows.
 const MANY_SHAPES: usize = 40;
+/// Hoặc khi các mặt vẽ đã bỏ cộng lại chừng này byte. Thanh đổi con số mỗi giây cũng bỏ mặt vẽ nhỏ, phải lâu mới tới ngưỡng.
+const MUCH_FREED: usize = 4 << 20;
+
+thread_local! {
+    /// Số byte mặt vẽ đã bỏ kể từ lần dọn trước.
+    static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Ghi nhận một mặt vẽ vừa bỏ. WARP giữ lại bộ nhớ của nó tới khi được bảo dọn.
+pub(crate) fn note_freed(bytes: usize) {
+    FREED.with(|f| f.set(f.get() + bytes));
+}
 
 const FEATURE_LEVELS: &[D3D_FEATURE_LEVEL] = &[
     D3D_FEATURE_LEVEL_11_1,
@@ -178,12 +190,14 @@ impl WarpPainter {
         })
     }
 
-    /// Bỏ những bố cục chữ không dùng tới suốt `age`. Khi vừa bỏ nhiều, tức là một thẻ hay bảng đã đóng, thì trả luôn
-    /// bộ nhớ tạm của DXGI/WARP. Đừng gọi thêm `ID2D1Device::ClearResources`: lần vẽ sau nó tạo lại gấp ba.
-    pub fn trim(&self, age: Duration) {
-        if crate::text::forget_unused(age) < MANY_SHAPES {
-            return;
+    /// Bỏ những bố cục chữ không dùng tới suốt `age`. Khi vừa bỏ nhiều chữ hoặc nhiều mặt vẽ, tức là một thẻ hay bảng đã
+    /// đóng, thì trả luôn bộ nhớ tạm của DXGI/WARP. Đừng gọi thêm `ID2D1Device::ClearResources`: lần vẽ sau nó tạo lại gấp ba.
+    pub fn trim(&self, age: Duration) -> bool {
+        let shapes = crate::text::forget_unused(age);
+        if shapes < MANY_SHAPES && FREED.get() < MUCH_FREED {
+            return false;
         }
+        FREED.set(0);
         if let Ok(dxgi3) = self.d3d_device.cast::<IDXGIDevice3>() {
             // SAFETY: `dxgi3` lấy trực tiếp từ `self.d3d_device` đang sống.
             unsafe {
@@ -191,6 +205,7 @@ impl WarpPainter {
             }
         }
         release_heap();
+        true
     }
 
     /// Tạo mặt vẽ Composition cỡ `(ceil(w*scale) + 2*pad_px, ceil(h*scale) + 2*pad_px)` rồi vẽ thẳng Direct2D.

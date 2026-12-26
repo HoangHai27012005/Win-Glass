@@ -1,5 +1,6 @@
 //! Plugin: đọc thư mục `%APPDATA%\Pilune\plugin` và các plugin kèm sẵn, chạy những cái đang nằm trên thanh.
 
+use pilune_core::{t, tf};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -240,7 +241,7 @@ impl Plugins {
     pub fn start(_worker: &Worker, folder: PathBuf, config: &Config, emit: Emit, log: Log) -> Self {
         let reader: SecretReader = Arc::new(secrets::get);
         let writer: SecretWriter = Arc::new(|owner, key, value| {
-            secrets::set(owner, key, value).map_err(|_| "không lưu được khoá vào Credential Manager".to_string())
+            secrets::set(owner, key, value).map_err(|_| t!("không lưu được khoá vào Credential Manager", "Could not save key in Credential Manager").to_string())
         });
         Self::start_with_store(folder, default_history_dir(), config, emit, log, reader, writer, true)
     }
@@ -486,7 +487,7 @@ fn run_loop(
                     crate::worker::aside(move || {
                         let Some((_, flow)) = account(&spec, &owner) else { return };
                         let result = if action == Account::Login {
-                            flow.login(&cancel, |url| crate::system::open_url(url).map_err(|_| "Không mở được trình duyệt"))
+                            flow.login(&cancel, |url| crate::system::open_url(url).map_err(|_| t!("Không mở được trình duyệt", "Could not open browser")))
                         } else {
                             flow.logout()
                         };
@@ -571,7 +572,7 @@ fn run_loop(
                     let secs = secrets_for(&e.spec, &e.owner, &read_secret);
                     let (_, needs_setup) = e.spec.effective_fields(cfg, &secs);
                     if needs_setup {
-                        if e.state != PluginState::NeedsSetup && !matches!(&e.state, PluginState::Failed(msg) if msg == crate::oauth::AGAIN) {
+                        if e.state != PluginState::NeedsSetup && !matches!(&e.state, PluginState::Failed(msg) if crate::oauth::needs_login(msg)) {
                             e.state = PluginState::NeedsSetup;
                             changed = true;
                         }
@@ -675,7 +676,7 @@ fn run_loop(
                         secret_refs.push(tok);
                     }
                     let short = plugin::sanitize_error(&raw_reason, &secret_refs);
-                    let short = if short.is_empty() { "không đọc được dữ liệu".into() } else { short };
+                    let short = if short.is_empty() { t!("không đọc được dữ liệu", "Could not read data").into() } else { short };
                     e.errors = e.errors.saturating_add(1);
                     let wait = plugin::next_delay(e.spec.interval, e.errors);
                     e.next_run = Some(finished + Duration::from_secs(wait));
@@ -974,7 +975,7 @@ fn load_history(dir: &Path, id: &str, expected_sig: u64) -> History {
 
 fn save_history(dir: &Path, id: &str, hist: &History) -> io::Result<()> {
     let Some(path) = history_file(dir, id) else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "tên plugin không hợp lệ"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, t!("tên plugin không hợp lệ", "Invalid plugin name")));
     };
     fs::create_dir_all(dir)?;
     let bytes = serde_json::to_vec(hist).map_err(io::Error::other)?;
@@ -1056,41 +1057,41 @@ fn decode_png(bytes: &[u8]) -> Option<Pic> {
 
 // ---- Thực thi plugin: HTTP hoặc lệnh ngoài ----
 
-const MCP_ERROR: &str = "Không đọc được dữ liệu MCP";
+fn mcp_error() -> &'static str { t!("Không đọc được dữ liệu MCP", "Could not read MCP data") }
 
 fn rpc_result(body: &[u8], id: u32) -> Result<Value, String> {
     let response = |mut v: Value| {
         if v["jsonrpc"] != "2.0" || v["id"] != id || v.get("error").is_some() || !v["result"].is_object() {
-            return Err(MCP_ERROR.into());
+            return Err(mcp_error().into());
         }
         Ok(v["result"].take())
     };
     if let Ok(v) = serde_json::from_slice(body) {
         return response(v);
     }
-    let text = std::str::from_utf8(body).map_err(|_| MCP_ERROR)?.replace("\r\n", "\n");
+    let text = std::str::from_utf8(body).map_err(|_| mcp_error())?.replace("\r\n", "\n");
     // Chỉ nhận sự kiện đã kết thúc bằng một dòng trống.
     for event in text.split_inclusive("\n\n").filter(|s| s.ends_with("\n\n")) {
         let data = event.lines().filter_map(|l| l.strip_prefix("data:")).collect::<Vec<_>>().join("\n");
         if data.is_empty() {
             continue;
         }
-        let v: Value = serde_json::from_str(&data).map_err(|_| MCP_ERROR)?;
+        let v: Value = serde_json::from_str(&data).map_err(|_| mcp_error())?;
         if v["id"] == id {
             return response(v);
         }
     }
-    Err(MCP_ERROR.into())
+    Err(mcp_error().into())
 }
 
 fn mcp_value(result: &Value) -> Result<Value, String> {
     if result["isError"] == true {
-        return Err("Công cụ MCP không đọc được số liệu".into());
+        return Err(t!("Công cụ MCP không đọc được số liệu", "MCP tool could not read data").into());
     }
     if let Some(v) = result.get("structuredContent").filter(|v| !v.is_null()) {
         return Ok(v.clone());
     }
-    serde_json::from_str(result["content"][0]["text"].as_str().ok_or(MCP_ERROR)?).map_err(|_| MCP_ERROR.into())
+    serde_json::from_str(result["content"][0]["text"].as_str().ok_or(mcp_error())?).map_err(|_| mcp_error().into())
 }
 
 fn fetch_mcp(req: &PreparedRequest, call: &plugin::McpCall) -> Result<Value, String> {
@@ -1101,9 +1102,9 @@ fn fetch_mcp(req: &PreparedRequest, call: &plugin::McpCall) -> Result<Value, Str
     }
     let send = |headers: &[(&str, &str)], body: Value| {
         let r = http::send("POST", &call.url, headers, Some(body.to_string().as_bytes()), HTTP_LIMIT, HTTP_TIMEOUT, Redirects::Never)
-            .map_err(|_| MCP_ERROR)?;
+            .map_err(|_| mcp_error())?;
         if !(200..300).contains(&r.status) {
-            return Err(MCP_ERROR);
+            return Err(mcp_error());
         }
         Ok(r)
     };
@@ -1111,9 +1112,9 @@ fn fetch_mcp(req: &PreparedRequest, call: &plugin::McpCall) -> Result<Value, Str
         "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Pilune","version":env!("CARGO_PKG_VERSION")}
     }}))?;
     let info = rpc_result(&init.body, 1)?;
-    let version = info["protocolVersion"].as_str().ok_or(MCP_ERROR)?;
+    let version = info["protocolVersion"].as_str().ok_or(mcp_error())?;
     if !matches!(version, "2025-11-25" | "2025-06-18" | "2025-03-26") {
-        return Err(MCP_ERROR.into());
+        return Err(mcp_error().into());
     }
     headers.push(("MCP-Protocol-Version", version));
     if let Some(session) = init.mcp_session.as_deref() {
@@ -1137,10 +1138,10 @@ fn fetch_json(req: &PreparedRequest) -> Result<Value, String> {
         redirects,
     )
     .map_err(|e| match e.kind() {
-        io::ErrorKind::TimedOut => "hết thời gian chờ".to_string(),
-        io::ErrorKind::PermissionDenied => "chuyển hướng sang tên miền khác".to_string(),
-        io::ErrorKind::InvalidData => "phản hồi vượt quá 4 MB".to_string(),
-        _ => "không kết nối được".to_string(),
+        io::ErrorKind::TimedOut => t!("hết thời gian chờ", "Timed out").to_string(),
+        io::ErrorKind::PermissionDenied => t!("chuyển hướng sang tên miền khác", "Cross-domain redirect").to_string(),
+        io::ErrorKind::InvalidData => t!("phản hồi vượt quá 4 MB", "Response over 4 MB").to_string(),
+        _ => t!("không kết nối được", "Connection failed").to_string(),
     })?;
     if !(200..300).contains(&reply.status) {
         // Meta/Instagram trả HTTP 400 kèm OAuthException khi access token sai hoặc hết hạn.
@@ -1150,17 +1151,17 @@ fn fetch_json(req: &PreparedRequest) -> Result<Value, String> {
                 .and_then(|e| e.get("type").and_then(Value::as_str))
                 .is_some_and(|t| t == "OAuthException")
         {
-            return Err("khoá không hợp lệ hoặc bị từ chối".into());
+            return Err(t!("khoá không hợp lệ hoặc bị từ chối", "Invalid or rejected key").into());
         }
         return Err(match reply.status {
-            401 | 403 => "khoá không hợp lệ hoặc bị từ chối".into(),
-            400 | 422 => format!("thông tin đã điền không đúng (HTTP {})", reply.status),
-            404 => "không tìm thấy, xem lại tên đã điền (HTTP 404)".into(),
-            429 => "vượt giới hạn gọi API (HTTP 429)".into(),
-            code => format!("máy chủ trả lỗi HTTP {code}"),
+            401 | 403 => t!("khoá không hợp lệ hoặc bị từ chối", "Invalid or rejected key").into(),
+            400 | 422 => tf!("thông tin đã điền không đúng (HTTP {})", "Invalid input (HTTP {})", reply.status),
+            404 => t!("không tìm thấy, xem lại tên đã điền (HTTP 404)", "Not found. Check the name (HTTP 404)").into(),
+            429 => t!("vượt giới hạn gọi API (HTTP 429)", "API rate limit (HTTP 429)").into(),
+            code => tf!("máy chủ trả lỗi HTTP {code}", "Server error HTTP {code}"),
         });
     }
-    serde_json::from_slice::<Value>(&reply.body).map_err(|_| "phản hồi không phải JSON".to_string())
+    serde_json::from_slice::<Value>(&reply.body).map_err(|_| t!("phản hồi không phải JSON", "Invalid JSON response").to_string())
 }
 
 #[cfg(test)]
@@ -1200,7 +1201,7 @@ fn execute_plugin_with(
 ) -> (Result<(Face, History), String>, Option<google::CachedToken>) {
     let token_str = if let Some(g) = &spec.google {
         let Some(raw) = secrets.get(&g.key_field).filter(|s| !s.is_empty()) else {
-            return (Err("thiếu khoá JSON của Google".into()), None);
+            return (Err(t!("thiếu khoá JSON của Google", "Google JSON key missing").into()), None);
         };
         if signed_in {
             Some(raw.clone())
@@ -1223,7 +1224,7 @@ fn execute_plugin_with(
         Ok(d) => d,
         Err(e) => {
             // Token bị từ chối thì bỏ cache trong RAM để lần sau xin token mới.
-            if e.contains("từ chối") {
+            if matches!(e.as_str(), "khoá không hợp lệ hoặc bị từ chối" | "Invalid or rejected key") {
                 google_cache = None;
             }
             let cleaned = match token_str.as_deref() {
@@ -1255,7 +1256,7 @@ fn collect_data(
 ) -> Result<Map<String, Value>, String> {
     let now = local_now();
     if !spec.command.is_empty() {
-        let cwd = dir.ok_or_else(|| "plugin lệnh phải nằm trong thư mục riêng".to_string())?;
+        let cwd = dir.ok_or_else(|| t!("plugin lệnh phải nằm trong thư mục riêng", "Command plugin needs its own folder").to_string())?;
         let env = spec.env_vars(cfg, secrets);
         let value = run_command_with_timeout(cwd, &spec.command, &env, CMD_TIMEOUT)?;
         let mut data = Map::new();
@@ -1333,8 +1334,8 @@ fn run_command_with_timeout(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Result<Value, String> {
-    let (program, args) = cmd.split_first().ok_or_else(|| "lệnh trống".to_string())?;
-    let job = crate::quota::job().ok_or_else(|| "không tạo được nhóm tiến trình".to_string())?;
+    let (program, args) = cmd.split_first().ok_or_else(|| t!("lệnh trống", "Empty command").to_string())?;
+    let job = crate::quota::job().ok_or_else(|| t!("không tạo được nhóm tiến trình", "Could not create process group").to_string())?;
     let mut command = Command::new(resolve_program(dir, program));
     command
         .args(args)
@@ -1346,14 +1347,14 @@ fn run_command_with_timeout(
     for (k, v) in env {
         command.env(k, v);
     }
-    let mut child = command.spawn().map_err(|_| "không chạy được lệnh".to_string())?;
+    let mut child = command.spawn().map_err(|_| t!("không chạy được lệnh", "Command failed").to_string())?;
     let start = Instant::now();
     if crate::quota::attach(&job, &child).is_none() {
         let _ = child.kill();
         let _ = child.wait();
-        return Err("không gắn được giới hạn cho lệnh".into());
+        return Err(t!("không gắn được giới hạn cho lệnh", "Could not limit command").into());
     }
-    let stdout = child.stdout.take().ok_or_else(|| "không đọc được đầu ra lệnh".to_string())?;
+    let stdout = child.stdout.take().ok_or_else(|| t!("không đọc được đầu ra lệnh", "Cannot read command output").to_string())?;
     let (tx, rx) = mpsc::sync_channel(1);
     let reader = thread::spawn(move || {
         let mut buf = Vec::new();
@@ -1368,19 +1369,19 @@ fn run_command_with_timeout(
             drop(job);
             let _ = child.wait();
             let _ = reader.join();
-            return Err("kết quả lệnh vượt quá 1 MB".into());
+            return Err(t!("kết quả lệnh vượt quá 1 MB", "Output over 1 MB").into());
         }
         Ok(Err(_)) => {
             drop(job);
             let _ = child.wait();
             let _ = reader.join();
-            return Err("không đọc được đầu ra lệnh".into());
+            return Err(t!("không đọc được đầu ra lệnh", "Cannot read command output").into());
         }
         Err(_) => {
             drop(job);
             let _ = child.wait();
             let _ = reader.join();
-            return Err("lệnh chạy quá giờ".into());
+            return Err(t!("lệnh chạy quá giờ", "Command timed out").into());
         }
     };
 
@@ -1396,12 +1397,12 @@ fn run_command_with_timeout(
     let _ = child.wait();
     let _ = reader.join();
     let Some(status) = status else {
-        return Err("lệnh chạy quá giờ".into());
+        return Err(t!("lệnh chạy quá giờ", "Command timed out").into());
     };
     if !status.success() {
-        return Err("lệnh trả mã lỗi".into());
+        return Err(t!("lệnh trả mã lỗi", "Command failed").into());
     }
-    serde_json::from_slice::<Value>(&bytes).map_err(|_| "kết quả lệnh không phải JSON".to_string())
+    serde_json::from_slice::<Value>(&bytes).map_err(|_| t!("kết quả lệnh không phải JSON", "Output is not JSON").to_string())
 }
 
 // ---- Theo dõi thư mục plugin đổi ----

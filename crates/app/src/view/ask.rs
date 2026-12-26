@@ -1,3 +1,4 @@
+use pilune_core::t;
 use super::{Cx, math};
 use pilune_core::{
     ask::{Block, Do, Span},
@@ -109,7 +110,7 @@ fn render(cx: &Cx, b: &Block, w: f32) -> N {
         .justify(Align::End),
         Block::Code(s) => row([
             words(s, Font::Code, 13., 400).grow(),
-            button("Chép", Do::Copy(s.clone())),
+            button(t!("Chép", "Copy"), Do::Copy(s.clone())),
         ])
         .align(Align::Start)
         .pad(12., 9., 8., 9.)
@@ -155,9 +156,9 @@ pub fn panel(cx: &Cx) -> N {
     };
     let title = row([
         icon("k-bot-sparkle", 20.).color(theme.accent_light),
-        text("Hỏi AI", 16., 700),
+        text(t!("Hỏi AI", "Ask AI"), 16., 700),
         text(name, 13., 500).color(MUTED).grow(),
-        button("Cuộc mới", Do::New),
+        button(t!("Cuộc mới", "New chat"), Do::New),
     ])
     .gap(10.);
     let mut children = CACHE.with_borrow_mut(|cache| {
@@ -183,8 +184,8 @@ pub fn panel(cx: &Cx) -> N {
         children.push(
             col([
                 icon("k-bot-sparkle", 30.).color(theme.accent_light),
-                text("Bạn muốn hỏi gì?", 19., 650),
-                text("Nhập câu hỏi bên dưới để bắt đầu.", 14., 450).color(MUTED),
+                text(t!("Bạn muốn hỏi gì?", "What would you like to ask?"), 19., 650),
+                text(t!("Nhập câu hỏi bên dưới để bắt đầu.", "Type a question below to start."), 14., 450).color(MUTED),
             ])
             .gap(9.)
             .center()
@@ -195,7 +196,7 @@ pub fn panel(cx: &Cx) -> N {
         children.push(words(err, Font::Normal, 14., 500).color(BAD))
     }
     if c.busy {
-        children.push(text("Đang trả lời…", 13., 500).color(MUTED))
+        children.push(text(t!("Đang trả lời…", "Replying…"), 13., 500).color(MUTED))
     }
     let end = Key::of("chat-end");
     children.push(row([]).size(1., 1.).key(end, Motion::Jump));
@@ -211,7 +212,7 @@ pub fn panel(cx: &Cx) -> N {
         follow_end: true,
     });
     let field = Node::new(Kind::Input {
-        hint: "Nhập câu hỏi…".into(),
+        hint: t!("Nhập câu hỏi…", "Ask a question…").into(),
         style: TextStyle {
             lines: 3,
             ..TextStyle::new(14., 450)
@@ -230,9 +231,9 @@ pub fn panel(cx: &Cx) -> N {
     .h(Len::Px(54.))
     .key(Key::of("chat-draft"), Motion::Jump);
     let send = if c.busy {
-        button("Dừng", Do::Stop)
+        button(t!("Dừng", "Stop"), Do::Stop)
     } else {
-        button("Gửi", Do::Send).bg(theme.accent.alpha(0.45))
+        button(t!("Gửi", "Send"), Do::Send).bg(theme.accent.alpha(0.45))
     };
     let input = row([field, send])
         .gap(10.)
@@ -244,9 +245,9 @@ pub fn panel(cx: &Cx) -> N {
         body,
         input,
         row([
-            text("Enter để gửi", 12., 500),
+            text(t!("Enter để gửi", "Enter to send"), 12., 500),
             space(),
-            text("Shift+Enter để xuống dòng", 12., 500),
+            text(t!("Shift+Enter để xuống dòng", "Shift+Enter for a new line"), 12., 500),
         ])
         .color(MUTED),
     ])

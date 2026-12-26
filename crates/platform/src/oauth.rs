@@ -1,4 +1,5 @@
 //! Đăng nhập trên trình duyệt hệ thống. Không chuyển lỗi mạng hay phản hồi thô lên giao diện.
+use pilune_core::t;
 use crate::{
     google::{base64url_encode, sha256},
     http::{self, Redirects, percent_encode},
@@ -18,9 +19,13 @@ use std::{
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 
 type Result<T> = std::result::Result<T, &'static str>;
-const BAD: &str = "Máy chủ đăng nhập trả lời không hợp lệ";
-pub(crate) const AGAIN: &str = "Phiên đã hết hạn, bạn hãy đăng nhập lại";
-const CANCEL: &str = "Đã huỷ đăng nhập";
+fn bad() -> &'static str { t!("Máy chủ đăng nhập trả lời không hợp lệ", "Invalid sign-in response") }
+pub(crate) fn needs_login(msg: &str) -> bool {
+    matches!(msg, "Phiên đã hết hạn, bạn hãy đăng nhập lại" | "Session expired. Sign in again")
+}
+
+fn again() -> &'static str { t!("Phiên đã hết hạn, bạn hãy đăng nhập lại", "Session expired. Sign in again") }
+fn login_cancelled() -> &'static str { t!("Đã huỷ đăng nhập", "Sign-in cancelled") }
 static LOCK: Mutex<()> = Mutex::new(());
 type SendRequest<'a> = dyn Fn(&str, Option<(&str, &str)>) -> Result<Value> + Sync + 'a;
 pub fn request(url: &str, body: Option<(&str, &str)>) -> Result<Value> {
@@ -34,15 +39,15 @@ pub fn request(url: &str, body: Option<(&str, &str)>) -> Result<Value> {
         Duration::from_secs(15),
         Redirects::Never,
     )
-    .map_err(|_| "Không kết nối được máy chủ đăng nhập")?;
+    .map_err(|_| t!("Không kết nối được máy chủ đăng nhập", "Could not reach sign-in server"))?;
     if (200..300).contains(&r.status) && r.body.is_empty() {
         return Ok(Value::Null);
     }
-    let v: Value = serde_json::from_slice(&r.body).map_err(|_| BAD)?;
+    let v: Value = serde_json::from_slice(&r.body).map_err(|_| bad())?;
     match r.status {
         200..=299 => Ok(v),
         400 if v["error"] == "invalid_grant" => Ok(json!({"error":"invalid_grant"})),
-        _ => Err(BAD),
+        _ => Err(bad()),
     }
 }
 fn random() -> Result<String> {
@@ -50,7 +55,7 @@ fn random() -> Result<String> {
     // SAFETY: Windows ghi đúng độ dài vùng đệm, dùng bộ sinh số của hệ thống.
     unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
         .ok()
-        .map_err(|_| "Không tạo được số ngẫu nhiên")?;
+        .map_err(|_| t!("Không tạo được số ngẫu nhiên", "Random number failed"))?;
     Ok(base64url_encode(&bytes))
 }
 fn form(fields: &[(&str, &str)]) -> String {
@@ -102,7 +107,7 @@ fn callback(raw: &str, host: &str, state: &str, issuer: &str) -> Option<Result<S
         return None;
     }
     if q.contains_key("error") {
-        return Some(Err("Bạn đã từ chối đăng nhập"));
+        return Some(Err(t!("Bạn đã từ chối đăng nhập", "Sign-in denied")));
     }
     Some(Ok(q.remove("code").filter(|s| !s.is_empty())?))
 }
@@ -130,11 +135,11 @@ fn wait(
     cancel: &AtomicBool,
     end: Instant,
 ) -> Result<(String, TcpStream)> {
-    let host = listener.local_addr().map_err(|_| BAD)?.to_string();
-    listener.set_nonblocking(true).map_err(|_| BAD)?;
+    let host = listener.local_addr().map_err(|_| bad())?.to_string();
+    listener.set_nonblocking(true).map_err(|_| bad())?;
     while Instant::now() < end {
         if cancel.load(Ordering::Acquire) {
-            return Err(CANCEL);
+            return Err(login_cancelled());
         }
         let mut s = match listener.accept() {
             Ok((s, _)) => s,
@@ -142,11 +147,11 @@ fn wait(
                 std::thread::sleep(Duration::from_millis(80));
                 continue;
             }
-            Err(_) => return Err(BAD),
+            Err(_) => return Err(bad()),
         };
-        s.set_nonblocking(false).map_err(|_| BAD)?;
+        s.set_nonblocking(false).map_err(|_| bad())?;
         s.set_write_timeout(Some(Duration::from_secs(1)))
-            .map_err(|_| BAD)?;
+            .map_err(|_| bad())?;
         match read_request(&mut s, end.min(Instant::now() + Duration::from_secs(2)))
             .and_then(|r| callback(&r, &host, state, issuer))
         {
@@ -160,7 +165,7 @@ fn wait(
             }
         }
     }
-    Err("Đã hết 5 phút chờ đăng nhập")
+    Err(t!("Đã hết 5 phút chờ đăng nhập", "Sign-in timed out after 5 min"))
 }
 fn page(s: &mut TcpStream, msg: &str) {
     let _ = write!(
@@ -178,7 +183,7 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key]
         .as_str()
         .filter(|s| !s.is_empty() && !s.contains(char::is_control))
-        .ok_or(BAD)
+        .ok_or(bad())
 }
 #[derive(Deserialize)]
 struct Server {
@@ -194,7 +199,7 @@ fn https(url: &str) -> bool {
         && http::parse_url(url).is_ok()
 }
 fn metadata(v: &Value, issuer: &str) -> Result<Server> {
-    let m: Server = serde_json::from_value(v.clone()).map_err(|_| BAD)?;
+    let m: Server = serde_json::from_value(v.clone()).map_err(|_| bad())?;
     if m.issuer != issuer
         || ![
             Some(&m.authorization_endpoint),
@@ -206,7 +211,7 @@ fn metadata(v: &Value, issuer: &str) -> Result<Server> {
         .flatten()
         .all(|s| https(s))
     {
-        return Err(BAD);
+        return Err(bad());
     }
     Ok(m)
 }
@@ -260,9 +265,9 @@ impl<'a> Flow<'a> {
             || self.issuer.contains('?')
             || (!self.resource.is_empty() && !https(self.resource))
         {
-            return Err(BAD);
+            return Err(bad());
         }
-        let rest = self.issuer.strip_prefix("https://").ok_or(BAD)?;
+        let rest = self.issuer.strip_prefix("https://").ok_or(bad())?;
         let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
         let url = if self.desktop.is_some() {
             format!("{}/.well-known/openid-configuration", self.issuer)
@@ -283,14 +288,14 @@ impl<'a> Flow<'a> {
         (s.binding == self.binding).then_some(s)
     }
     fn save(&self, s: &Saved) -> Result<()> {
-        let raw = serde_json::to_string(s).map_err(|_| BAD)?;
+        let raw = serde_json::to_string(s).map_err(|_| bad())?;
         self.write(&raw)
     }
     fn write(&self, raw: &str) -> Result<()> {
         #[cfg(not(test))]
         {
             crate::secrets::set("dang-nhap", self.key, raw)
-                .map_err(|_| "Không cập nhật được thông tin đăng nhập trên Windows")
+                .map_err(|_| t!("Không cập nhật được thông tin đăng nhập trên Windows", "Could not update Windows credentials"))
         }
         #[cfg(test)]
         {
@@ -323,24 +328,24 @@ impl<'a> Flow<'a> {
             s.access.clear();
             s.refresh.clear();
             self.save(s)?;
-            return Err(AGAIN);
+            return Err(again());
         }
         s.access = field(&v, "access_token")?.into();
         if v.get("refresh_token").is_some() {
             s.refresh = field(&v, "refresh_token")?.into()
         }
         s.until = match v.get("expires_in") {
-            Some(n) => now().saturating_add(n.as_u64().ok_or(BAD)?),
+            Some(n) => now().saturating_add(n.as_u64().ok_or(bad())?),
             None => u64::MAX,
         };
         self.save(s)?;
         Ok(s.access.clone())
     }
     pub fn access(&self) -> Result<String> {
-        let _guard = LOCK.lock().map_err(|_| BAD)?;
-        let mut s = self.load().ok_or(AGAIN)?;
+        let _guard = LOCK.lock().map_err(|_| bad())?;
+        let mut s = self.load().ok_or(again())?;
         if s.access.is_empty() {
-            return Err(AGAIN);
+            return Err(again());
         }
         if s.until > now() + 60 {
             return Ok(s.access);
@@ -348,7 +353,7 @@ impl<'a> Flow<'a> {
         if s.refresh.is_empty() {
             s.access.clear();
             self.save(&s)?;
-            return Err(AGAIN);
+            return Err(again());
         }
         let m = self.discover()?;
         let mut args = vec![
@@ -362,7 +367,7 @@ impl<'a> Flow<'a> {
         self.store_token(&mut s, v)
     }
     pub fn logout(&self) -> Result<()> {
-        let _guard = LOCK.lock().map_err(|_| BAD)?;
+        let _guard = LOCK.lock().map_err(|_| bad())?;
         if let Some(s) = self.load() {
             let revoked = self.discover().and_then(|m| {
                 if let Some(url) = m.revocation_endpoint {
@@ -382,7 +387,7 @@ impl<'a> Flow<'a> {
                 Ok(())
             });
             self.write("")?;
-            revoked.map_err(|_| "Đã xoá trên máy, hãy kiểm tra quyền trên dịch vụ")?;
+            revoked.map_err(|_| t!("Đã xoá trên máy, hãy kiểm tra quyền trên dịch vụ", "Removed locally. Check service permissions"))?;
         }
         Ok(())
     }
@@ -391,15 +396,15 @@ impl<'a> Flow<'a> {
         let mut s = self.load().unwrap_or_default();
         let listener = TcpListener::bind(("127.0.0.1", s.port))
             .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
-            .map_err(|_| "Không mở được cổng đăng nhập")?;
-        let addr = listener.local_addr().map_err(|_| BAD)?;
+            .map_err(|_| t!("Không mở được cổng đăng nhập", "Could not open login port"))?;
+        let addr = listener.local_addr().map_err(|_| bad())?;
         let uri = format!("http://{addr}/xong");
         if let Some(id) = self.desktop {
             s.id = id.into()
         } else if s.id.is_empty() || s.port != addr.port() {
             let data = json!({"client_name":"Pilune","redirect_uris":[uri],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"]});
             let v = (self.send)(
-                m.registration_endpoint.as_deref().ok_or(BAD)?,
+                m.registration_endpoint.as_deref().ok_or(bad())?,
                 Some(("application/json", &data.to_string())),
             )?;
             s.id = field(&v, "client_id")?.into();
@@ -413,7 +418,7 @@ impl<'a> Flow<'a> {
         }
         let state = random()?;
         let verifier = random()?;
-        let challenge = base64url_encode(&sha256(verifier.as_bytes()).ok_or(BAD)?);
+        let challenge = base64url_encode(&sha256(verifier.as_bytes()).ok_or(bad())?);
         let scope = self.scopes.join(" ");
         let mut fields = vec![
             ("response_type", "code"),
@@ -436,7 +441,7 @@ impl<'a> Flow<'a> {
             '?'
         };
         if cancel.load(Ordering::Acquire) {
-            return Err(CANCEL);
+            return Err(login_cancelled());
         }
         open(&format!(
             "{}{sep}{}",
@@ -460,9 +465,9 @@ impl<'a> Flow<'a> {
             args.push(("resource", self.resource))
         }
         let result = self.post(&s, &m.token_endpoint, args).and_then(|v| {
-            let _guard = LOCK.lock().map_err(|_| BAD)?;
+            let _guard = LOCK.lock().map_err(|_| bad())?;
             if cancel.load(Ordering::Acquire) {
-                return Err(CANCEL);
+                return Err(login_cancelled());
             }
             s.refresh.clear();
             // Dấu phiên riêng để không trộn lịch sử hai lần đăng nhập.
@@ -473,7 +478,7 @@ impl<'a> Flow<'a> {
             &mut socket,
             result
                 .err()
-                .unwrap_or("Đã đăng nhập, bạn đóng trang này được rồi"),
+                .unwrap_or(t!("Đã đăng nhập, bạn đóng trang này được rồi", "Signed in. You can close this page")),
         );
         result
     }
@@ -549,7 +554,7 @@ mod tests {
         let flow = Flow::new("mock", "https://example.org", &[], "", "scope", None, &mock);
         for _ in 0..2 {
             assert!(
-                flow.login(&AtomicBool::new(false), |_| Err(CANCEL))
+                flow.login(&AtomicBool::new(false), |_| Err(login_cancelled()))
                     .is_err()
             );
             assert!(!flow.connected());

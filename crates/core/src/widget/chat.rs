@@ -151,8 +151,8 @@ fn chat_face(app: &App) -> Face {
         .collect();
     if matched.is_empty() {
         return Face {
-            chip: vec![Bit::Text("Chưa có tin".into(), Tone::Muted)],
-            card: vec![Block::Note("Chưa có tin nào".into())],
+            chip: vec![Bit::Text(crate::t!("Chưa có tin", "No messages").into(), Tone::Muted)],
+            card: vec![Block::Note(crate::t!("Chưa có tin nào", "No messages yet").into())],
         };
     }
 

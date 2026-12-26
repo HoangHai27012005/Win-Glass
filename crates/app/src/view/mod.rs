@@ -255,3 +255,8 @@ pub(crate) fn digits(prefix: &str, s: &str, size: f32, weight: u32, color: Color
         .collect();
     row(nodes).gap(0.0)
 }
+
+pub(super) fn month(m: u8) -> &'static str {
+    ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        .get(usize::from(m)).copied().unwrap_or("")
+}

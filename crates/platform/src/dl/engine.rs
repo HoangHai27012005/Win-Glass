@@ -1,6 +1,7 @@
 //! Động cơ tải file nhiều kết nối: tự tăng kết nối 4..=16, chia việc lại, ghi thẳng vào `.pilune-tai`,
 //! lưu trạng thái mỗi 2 giây và tải lại từ đầu khi file trên máy chủ thay đổi.
 
+use pilune_core::{t, tf};
 use std::fs::{self, File};
 #[cfg(test)]
 use std::fs::OpenOptions;
@@ -191,7 +192,7 @@ impl Shared {
             if fake_free < needed {
                 return Err(io::Error::new(
                     io::ErrorKind::StorageFull,
-                    "Không đủ dung lượng trống trên ổ đĩa",
+                    t!("Không đủ dung lượng trống trên ổ đĩa", "Not enough disk space"),
                 ));
             }
             return Ok(());
@@ -264,22 +265,22 @@ impl Job {
         let reg = lookup_download(&cfg.registry_file(), &state_path).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Lượt tải không có trong kho xác thực của Pilune",
+                t!("Lượt tải không có trong kho xác thực của Pilune", "Download missing from Pilune records"),
             )
         })?;
         let saved = reg.progress(&state_path)?;
         let part_path = part_path_from_state(&state_path)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "đường dẫn trạng thái sai"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, t!("đường dẫn trạng thái sai", "Invalid state path")))?;
         if !part_path.to_string_lossy().eq_ignore_ascii_case(&reg.part_path) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Đường dẫn file dở không khớp kho xác thực",
+                t!("Đường dẫn file dở không khớp kho xác thực", "Partial file does not match record"),
             ));
         }
         let part_file = Arc::new(open_verified_part(&part_path, reg.part_id)?);
         let dir = state_path
             .parent()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "thiếu thư mục đích"))?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, t!("thiếu thư mục đích", "No target folder")))?
             .to_path_buf();
         let done = saved.done_bytes();
         let seg_count = saved.segments.len();
@@ -408,7 +409,7 @@ fn allocate_part_path(
         }
         return Ok((part, st, Arc::new(part_file), part_id, state_id));
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "không tạo được file tạm"))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, t!("không tạo được file tạm", "Cannot create temp file")))
 }
 
 fn is_strong_etag(etag: &str) -> bool {
@@ -597,7 +598,7 @@ fn run_job(shared: &Arc<Shared>, mut resumed: Option<SavedState>) {
             RunOutcome::Restart => {
                 restarts += 1;
                 if restarts > MAX_RESTARTS {
-                    fail(shared, "File trên máy chủ thay đổi liên tục");
+                    fail(shared, t!("File trên máy chủ thay đổi liên tục", "Server file keeps changing"));
                     return;
                 }
                 shared.abort_workers.store(false, Ordering::Release);
@@ -800,11 +801,11 @@ fn run_ranged(shared: &Arc<Shared>, part_file: &Arc<File>) -> RunOutcome {
         && actual_len == total
     {
         if let Err(e) = part_file.sync_all() {
-            return RunOutcome::Failed(format!("Không đồng bộ được dữ liệu ra ổ đĩa: {e}"));
+            return RunOutcome::Failed(tf!("Không đồng bộ được dữ liệu ra ổ đĩa: {e}", "Cannot sync to disk: {e}"));
         }
         RunOutcome::Done
     } else {
-        RunOutcome::Failed("Chưa tải đủ dữ liệu".into())
+        RunOutcome::Failed(t!("Chưa tải đủ dữ liệu", "Download incomplete").into())
     }
 }
 
@@ -915,12 +916,12 @@ fn worker_loop(shared: &Shared, file: &File) {
 
             let Some(cr) = resp.content_range else {
                 release_segment(shared, seg_idx);
-                set_worker_error(shared, "Phản hồi 206 thiếu Content-Range");
+                set_worker_error(shared, t!("Phản hồi 206 thiếu Content-Range", "206 missing Content-Range"));
                 return;
             };
             if cr.start != cursor {
                 release_segment(shared, seg_idx);
-                set_worker_error(shared, "Content-Range trả về lệch vị trí");
+                set_worker_error(shared, t!("Content-Range trả về lệch vị trí", "Wrong Content-Range offset"));
                 return;
             }
 
@@ -929,7 +930,7 @@ fn worker_loop(shared: &Shared, file: &File) {
                 && cl != expected_resp_len
             {
                 release_segment(shared, seg_idx);
-                set_worker_error(shared, "Content-Length không khớp Content-Range");
+                set_worker_error(shared, t!("Content-Length không khớp Content-Range", "Content-Length and Content-Range differ"));
                 return;
             }
 
@@ -998,7 +999,7 @@ fn worker_loop(shared: &Shared, file: &File) {
             }
             if retries > MAX_RETRIES {
                 release_segment(shared, seg_idx);
-                set_worker_error(shared, "Kết nối bị ngắt giữa chừng nhiều lần");
+                set_worker_error(shared, t!("Kết nối bị ngắt giữa chừng nhiều lần", "Connection keeps dropping"));
                 return;
             }
             thread::sleep(Duration::from_millis(80 * retries as u64));
@@ -1011,7 +1012,7 @@ fn write_all_at(file: &File, mut data: &[u8], mut offset: u64) -> io::Result<()>
     while !data.is_empty() {
         let written = file.seek_write(data, offset)?;
         if written == 0 {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "không ghi được ra ổ đĩa"));
+            return Err(io::Error::new(io::ErrorKind::WriteZero, t!("không ghi được ra ổ đĩa", "Disk write failed")));
         }
         data = &data[written..];
         offset += written as u64;
@@ -1039,7 +1040,7 @@ fn run_single_inner(shared: &Arc<Shared>, file: &File, existing: Option<net::Str
         },
     };
     if resp.status != 200 {
-        return RunOutcome::Failed(format!("máy chủ trả mã HTTP {}", resp.status));
+        return RunOutcome::Failed(tf!("máy chủ trả mã HTTP {}", "HTTP {}", resp.status));
     }
     let expected = resp.content_length;
     if let Some(total) = expected {
@@ -1066,7 +1067,7 @@ fn run_single_inner(shared: &Arc<Shared>, file: &File, existing: Option<net::Str
                 if let Some(exp) = expected
                     && offset.saturating_add(n as u64) > exp
                 {
-                    return RunOutcome::Failed("Máy chủ gửi thừa dữ liệu so với Content-Length".into());
+                    return RunOutcome::Failed(t!("Máy chủ gửi thừa dữ liệu so với Content-Length", "Data exceeds Content-Length").into());
                 }
                 if let Err(e) = write_all_at(file, &buf[..n], offset) {
                     return RunOutcome::Failed(e.to_string());
@@ -1096,10 +1097,10 @@ fn run_single_inner(shared: &Arc<Shared>, file: &File, existing: Option<net::Str
     if let Some(exp) = expected
         && offset != exp
     {
-        return RunOutcome::Failed(format!("Thiếu dữ liệu so với Content-Length ({offset}/{exp})"));
+        return RunOutcome::Failed(tf!("Thiếu dữ liệu so với Content-Length ({offset}/{exp})", "Short of Content-Length ({offset}/{exp})"));
     }
     if let Err(e) = file.sync_all() {
-        return RunOutcome::Failed(format!("Không đồng bộ được dữ liệu ra ổ đĩa: {e}"));
+        return RunOutcome::Failed(tf!("Không đồng bộ được dữ liệu ra ổ đĩa: {e}", "Cannot sync to disk: {e}"));
     }
     if expected.is_none() {
         shared.state.lock().unwrap().total = Some(offset);
@@ -1127,7 +1128,7 @@ fn finalize_done(shared: &Shared) {
         )
     };
     let Some(pf) = part_file else {
-        fail(shared, "Thiếu handle file tạm để hoàn tất");
+        fail(shared, t!("Thiếu handle file tạm để hoàn tất", "Missing temporary file handle"));
         return;
     };
     if let Err(e) = pf.sync_all() {

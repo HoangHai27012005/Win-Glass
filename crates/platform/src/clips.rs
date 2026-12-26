@@ -1,5 +1,6 @@
 //! Kho tạm: 30 mục vừa chép giữ trong RAM (tổng ảnh tối đa 32 MB), tối đa 50 mục chữ đã ghim mã hoá DPAPI.
 
+use pilune_core::{t, tf};
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -352,7 +353,7 @@ impl Store {
                 if pinned && save(self).is_err() {
                     self.undo_remove();
                     self.undo = previous;
-                    return Err(PIN_ERROR);
+                    return Err(pin_error());
                 }
                 Ok(true)
             }
@@ -362,7 +363,7 @@ impl Store {
                 let Some(pinned) = self.undo_remove() else { return Ok(false) };
                 if pinned && save(self).is_err() {
                     self.remove(id);
-                    return Err(PIN_ERROR);
+                    return Err(pin_error());
                 }
                 Ok(true)
             }
@@ -376,7 +377,7 @@ impl Store {
             // Chỉ đẩy mục cũ khỏi kho sau khi đã lưu thành công.
             if save(self).is_err() {
                 self.pinned.insert(pos, e);
-                return Err(PIN_ERROR);
+                return Err(pin_error());
             }
             e.clip.pinned = false;
             while self.non_image_recent_bytes().saturating_add(e.bytes) > MAX_TOTAL_BYTES {
@@ -390,17 +391,17 @@ impl Store {
             return Ok(false);
         }
         let Some(pos) = self.recent.iter().position(|e| e.clip.id == id) else {
-            return Err("Mục không còn trong kho");
+            return Err(t!("Mục không còn trong kho", "Item no longer in Clipboard"));
         };
         if !matches!(self.recent[pos].payload, Payload::Text(_)) {
-            return Err("Chỉ ghim được đoạn chữ");
+            return Err(t!("Chỉ ghim được đoạn chữ", "Only text can be pinned"));
         }
         if self.pinned.iter().any(|e| e.payload == self.recent[pos].payload) {
             self.recent.remove(pos);
             return Ok(true);
         }
         if self.pinned.len() >= MAX_PINNED {
-            return Err("Tối đa 50 mục ghim");
+            return Err(t!("Tối đa 50 mục ghim", "Pin up to 50 items"));
         }
         let mut e = self.recent.remove(pos).unwrap();
         e.clip.pinned = true;
@@ -409,7 +410,7 @@ impl Store {
             let mut e = self.pinned.pop().unwrap();
             e.clip.pinned = false;
             self.recent.insert(pos, e);
-            return Err(PIN_ERROR);
+            return Err(pin_error());
         }
         Ok(true)
     }
@@ -555,7 +556,7 @@ fn describe(payload: &Payload) -> Option<(ClipKind, String)> {
             let (k, l) = classify(s);
             (!l.is_empty()).then_some((k, l))
         }
-        Payload::Image { w, h, .. } => Some((ClipKind::Image(*w, *h), format!("Ảnh {w} × {h}"))),
+        Payload::Image { w, h, .. } => Some((ClipKind::Image(*w, *h), tf!("Ảnh {w} × {h}", "Image {w} × {h}"))),
         Payload::Files(paths) => {
             let first = paths.first()?;
             let name = Path::new(first)
@@ -565,7 +566,7 @@ fn describe(payload: &Payload) -> Option<(ClipKind, String)> {
             let raw = if paths.len() == 1 {
                 name
             } else {
-                format!("{name} và {} file khác", paths.len() - 1)
+                tf!("{name} và {} file khác", "{name} and {} more", paths.len() - 1)
             };
             Some((ClipKind::Files(paths.len() as u32), one_line(&raw, MAX_LINE_CHARS)))
         }
@@ -630,7 +631,7 @@ fn dpapi_unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-const PIN_ERROR: &str = "Không lưu được mục đã ghim";
+fn pin_error() -> &'static str { t!("Không lưu được mục đã ghim", "Could not save pinned items") }
 
 enum PinLoad {
     Ready { loaded: usize, disk: Option<Vec<u8>> },
@@ -644,7 +645,7 @@ fn save_pins(
     last_disk: &mut Option<Vec<u8>>,
 ) -> std::io::Result<()> {
     if !writable {
-        return Err(std::io::Error::other("Không đọc được kho ghim lúc mở, tạm khoá ghi"));
+        return Err(std::io::Error::other(t!("Không đọc được kho ghim lúc mở, tạm khoá ghi", "Could not load pins. Saving disabled")));
     }
     let _lock = crate::files::lock_store(path)?;
     let disk_now = match fs::read(path) {
@@ -653,7 +654,7 @@ fn save_pins(
         Err(e) => return Err(e),
     };
     if disk_now != *last_disk {
-        return Err(std::io::Error::other("Kho ghim đã thay đổi ở phiên khác"));
+        return Err(std::io::Error::other(t!("Kho ghim đã thay đổi ở phiên khác", "Pins changed in another session")));
     }
     let pins = store.export_pins();
     if pins.is_empty() {
@@ -670,7 +671,7 @@ fn save_pins(
         }
     }
     let json = serde_json::to_vec(&pins).map_err(std::io::Error::other)?;
-    let cipher = dpapi_protect(&json).ok_or_else(|| std::io::Error::other("Không mã hoá được danh sách ghim"))?;
+    let cipher = dpapi_protect(&json).ok_or_else(|| std::io::Error::other(t!("Không mã hoá được danh sách ghim", "Could not encrypt pins")))?;
     crate::files::write_atomic(path, &cipher)?;
     *last_disk = Some(cipher);
     Ok(())
@@ -1068,7 +1069,7 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                                         if let Some(h) = target_hwnd
                                             && !send_ctrl_v(h, seq)
                                         {
-                                            events.push((r.emit.clone(), Event::Say("Đã chép".into())));
+                                            events.push((r.emit.clone(), Event::Say(t!("Đã chép", "Copied").into())));
                                         }
                                     }
                                     PastePlan::AdminCopyOnly => {
@@ -1078,11 +1079,11 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                                         }
                                         events.push((
                                             r.emit.clone(),
-                                            Event::Say("Đã chép, bấm Ctrl+V để dán".into()),
+                                            Event::Say(t!("Đã chép, bấm Ctrl+V để dán", "Copied. Press Ctrl+V to paste").into()),
                                         ));
                                     }
                                     PastePlan::CopyOnly => {
-                                        events.push((r.emit.clone(), Event::Say("Đã chép".into())));
+                                        events.push((r.emit.clone(), Event::Say(t!("Đã chép", "Copied").into())));
                                     }
                                 }
                             }

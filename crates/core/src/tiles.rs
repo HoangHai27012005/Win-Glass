@@ -33,7 +33,7 @@ impl App {
     /// Mọi thứ thêm được vào bảng chính mà chưa có trong đó. Hình nền và hàng app chỉ hợp với thanh.
     pub fn spare_tiles(&self) -> Vec<WidgetId> {
         let used = self.tiles();
-        let own = widget::PILL_ONLY.iter().chain(widget::ALL).map(|i| i.id);
+        let own = widget::PILL_ONLY.iter().chain(widget::ALL.iter()).map(|i| i.id);
         own.chain(self.widgets.plugins.iter().map(|p| p.id))
             .filter(|id| !matches!(*id, "hinh_nen" | "ung_dung") && !used.contains(id))
             .collect()

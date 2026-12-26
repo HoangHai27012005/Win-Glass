@@ -81,13 +81,13 @@ pub fn contrast_ratio(a: Color, b: Color) -> f64 {
 }
 
 fn contrast_line(name: &str, ratio: f64) -> Line {
-    let ratio_txt = format!("{ratio:.2}").trim_end_matches('0').trim_end_matches('.').replace('.', ",");
+    let ratio_txt = format!("{ratio:.2}").trim_end_matches('0').trim_end_matches('.').replace('.', crate::t!(",", "."));
     let (verdict, tone) = if ratio >= 4.5 {
-        ("Đạt AA", Tone::Good)
+        (crate::t!("Đạt AA", "AA pass"), Tone::Good)
     } else if ratio >= 3.0 {
-        ("AA chữ lớn", Tone::Warn)
+        (crate::t!("AA chữ lớn", "AA large"), Tone::Warn)
     } else {
-        ("Chưa đạt AA", Tone::Bad)
+        (crate::t!("Chưa đạt AA", "AA fail"), Tone::Bad)
     };
     Line::new(name, format!("{ratio_txt}:1 · {verdict}")).tone(tone)
 }
@@ -95,14 +95,14 @@ fn contrast_line(name: &str, ratio: f64) -> Line {
 pub fn face(app: &App) -> Face {
     let saved = &app.saved.widgets.tools.colors;
     let pick_btn = Block::Buttons(vec![
-        Button::new("Lấy màu", Action::Widget(WidgetDo::Tools(Do::PickColor))).main(),
+        Button::new(crate::t!("Lấy màu", "Pick color"), Action::Widget(WidgetDo::Tools(Do::PickColor))).main(),
     ]);
     let Some(&latest) = saved.first() else {
         return Face {
             chip: vec![],
             card: vec![
                 pick_btn,
-                Block::Note("Chưa lấy màu nào. Bấm nút trên rồi chọn một điểm trên màn hình.".into()),
+                Block::Note(crate::t!("Chưa lấy màu nào. Bấm nút trên rồi chọn một điểm trên màn hình.", "Click above, then pick a color on your screen.").into()),
             ],
         };
     };
@@ -125,15 +125,15 @@ pub fn face(app: &App) -> Face {
     ];
 
     let contrast = vec![
-        contrast_line("Với trắng", contrast_ratio(current, WHITE)),
-        contrast_line("Với đen", contrast_ratio(current, BLACK)),
+        contrast_line(crate::t!("Với trắng", "On white"), contrast_ratio(current, WHITE)),
+        contrast_line(crate::t!("Với đen", "On black"), contrast_ratio(current, BLACK)),
     ];
 
     let mut card = vec![
-        Block::Hero(Hero::new(hex_s, "Bấm dòng để chép").mark(Mark::Glyph(Glyph::Swatch(current)))),
+        Block::Hero(Hero::new(hex_s, crate::t!("Bấm dòng để chép", "Click to copy")).mark(Mark::Glyph(Glyph::Swatch(current)))),
         pick_btn,
         Block::Lines(formats),
-        Block::Section("Độ tương phản".into()),
+        Block::Section(crate::t!("Độ tương phản", "Contrast").into()),
         Block::Lines(contrast),
     ];
 
@@ -144,7 +144,7 @@ pub fn face(app: &App) -> Face {
             .enumerate()
             .map(|(i, &rgb)| {
                 let c = Color::rgb(rgb);
-                let mut l = Line::new(hex(c), if i == idx { "đang chọn" } else { "" })
+                let mut l = Line::new(hex(c), if i == idx { crate::t!("đang chọn", "picking") } else { "" })
                     .mark(Glyph::Swatch(c))
                     .action(Action::Widget(WidgetDo::Tools(Do::ColorSelect(i))));
                 if i == idx {
@@ -153,7 +153,7 @@ pub fn face(app: &App) -> Face {
                 l
             })
             .collect();
-        card.push(Block::Section("Gần đây".into()));
+        card.push(Block::Section(crate::t!("Gần đây", "Recent").into()));
         card.push(Block::Lines(recent));
     }
 

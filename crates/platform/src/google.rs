@@ -1,5 +1,6 @@
 //! Đăng nhập Google bằng tài khoản dịch vụ: đọc khoá PEM PKCS#8, ký JWT RS256 bằng CNG, đổi lấy access token và giữ trong RAM.
 
+use pilune_core::{t, tf};
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -68,7 +69,7 @@ impl CachedToken {
 pub fn prepare_secret(input: &str) -> Result<String, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("thiếu khoá JSON của Google".into());
+        return Err(t!("thiếu khoá JSON của Google", "Missing Google JSON key").into());
     }
     let json_text = if trimmed.starts_with('{') {
         trimmed.to_string()
@@ -79,21 +80,21 @@ pub fn prepare_secret(input: &str) -> Result<String, String> {
             .unwrap_or(trimmed)
             .trim();
         let path = Path::new(raw_path);
-        let meta = fs::metadata(path).map_err(|_| "không đọc được file khoá JSON".to_string())?;
+        let meta = fs::metadata(path).map_err(|_| t!("không đọc được file khoá JSON", "Cannot read JSON key").to_string())?;
         if !meta.is_file() {
-            return Err("đường dẫn khoá JSON không phải file".into());
+            return Err(t!("đường dẫn khoá JSON không phải file", "Key path is not a file").into());
         }
         if meta.len() == 0 || meta.len() > MAX_FILE_BYTES {
-            return Err("file khoá JSON quá lớn hoặc rỗng".into());
+            return Err(t!("file khoá JSON quá lớn hoặc rỗng", "JSON key too large or empty").into());
         }
-        fs::read_to_string(path).map_err(|_| "không đọc được file khoá JSON".to_string())?
+        fs::read_to_string(path).map_err(|_| t!("không đọc được file khoá JSON", "Cannot read JSON key").to_string())?
     };
 
     let account = parse_service_account(&json_text)?;
-    let compact = serde_json::to_string(&account).map_err(|_| "không đóng gói được khoá JSON".to_string())?;
+    let compact = serde_json::to_string(&account).map_err(|_| t!("không đóng gói được khoá JSON", "Cannot pack JSON key").to_string())?;
     if compact.len() > CRED_MAX_BYTES {
         return Err(
-            "khoá JSON vượt quá giới hạn 2.560 byte của Credential Manager, hãy dùng khoá RSA 2048 bit".into(),
+            t!("khoá JSON vượt quá giới hạn 2.560 byte của Credential Manager, hãy dùng khoá RSA 2048 bit", "Key exceeds Credential Manager's 2,560-byte limit. Use a 2048-bit RSA key").into(),
         );
     }
     Ok(compact)
@@ -102,14 +103,14 @@ pub fn prepare_secret(input: &str) -> Result<String, String> {
 /// Đọc và kiểm tra `client_email` cùng `private_key` dạng PEM PKCS#8 từ chuỗi JSON (bỏ qua mọi trường khác).
 pub fn parse_service_account(raw: &str) -> Result<ServiceAccount, String> {
     let parsed: ServiceAccount =
-        serde_json::from_str(raw.trim()).map_err(|_| "khoá JSON không hợp lệ, thiếu client_email hoặc private_key".to_string())?;
+        serde_json::from_str(raw.trim()).map_err(|_| t!("khoá JSON không hợp lệ, thiếu client_email hoặc private_key", "JSON key missing client_email or private_key").to_string())?;
     let email = parsed.client_email.trim().to_string();
     if email.is_empty() || !email.contains('@') || email.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("client_email trong khoá JSON không hợp lệ".into());
+        return Err(t!("client_email trong khoá JSON không hợp lệ", "Invalid client_email in key").into());
     }
     let key = parsed.private_key.replace("\r\n", "\n").trim().to_string();
     if key.is_empty() {
-        return Err("thiếu private_key trong khoá JSON".into());
+        return Err(t!("thiếu private_key trong khoá JSON", "Missing private_key").into());
     }
     let mut blob = pem_to_bcrypt_rsa_private(&key)?;
     blob.fill(0);
@@ -119,7 +120,7 @@ pub fn parse_service_account(raw: &str) -> Result<ServiceAccount, String> {
 /// Ký JWT RS256 cho tài khoản dịch vụ Google bằng Windows CNG.
 pub fn sign_jwt(account: &ServiceAccount, scopes: &[String], now_unix: i64) -> Result<String, String> {
     if scopes.is_empty() {
-        return Err("thiếu quyền Google".into());
+        return Err(t!("thiếu quyền Google", "Missing Google scope").into());
     }
     let header_b64 = base64url_encode(br#"{"alg":"RS256","typ":"JWT"}"#);
     let claims = serde_json::json!({
@@ -129,7 +130,7 @@ pub fn sign_jwt(account: &ServiceAccount, scopes: &[String], now_unix: i64) -> R
         "iat": now_unix,
         "exp": now_unix + 3_600,
     });
-    let claims_bytes = serde_json::to_vec(&claims).map_err(|_| "không tạo được nội dung JWT".to_string())?;
+    let claims_bytes = serde_json::to_vec(&claims).map_err(|_| t!("không tạo được nội dung JWT", "Cannot create JWT payload").to_string())?;
     let signing_input = format!("{header_b64}.{}", base64url_encode(&claims_bytes));
     let sig = sign_rs256(&account.private_key, signing_input.as_bytes())?;
     Ok(format!("{signing_input}.{}", base64url_encode(&sig)))
@@ -171,22 +172,22 @@ fn exchange_at(url: &str, jwt: &str, sig: u64) -> Result<(String, CachedToken), 
         Redirects::SameHost,
     )
     .map_err(|e| match e.kind() {
-        std::io::ErrorKind::TimedOut => "hết thời gian chờ khi đăng nhập Google".to_string(),
-        std::io::ErrorKind::PermissionDenied => "chuyển hướng bất thường khi đăng nhập Google".to_string(),
-        _ => "không kết nối được tới máy chủ đăng nhập Google".to_string(),
+        std::io::ErrorKind::TimedOut => t!("hết thời gian chờ khi đăng nhập Google", "Google sign-in timed out").to_string(),
+        std::io::ErrorKind::PermissionDenied => t!("chuyển hướng bất thường khi đăng nhập Google", "Unexpected Google redirect").to_string(),
+        _ => t!("không kết nối được tới máy chủ đăng nhập Google", "Cannot reach Google sign-in").to_string(),
     })?;
     if !(200..300).contains(&reply.status) {
         return Err(match reply.status {
-            400 | 401 | 403 => "tài khoản dịch vụ Google không hợp lệ hoặc bị từ chối".into(),
-            code => format!("không lấy được token Google (HTTP {code})"),
+            400 | 401 | 403 => t!("tài khoản dịch vụ Google không hợp lệ hoặc bị từ chối", "Invalid or rejected Google service account").into(),
+            code => tf!("không lấy được token Google (HTTP {code})", "Google token failed (HTTP {code})"),
         });
     }
-    let json: Value = serde_json::from_slice(&reply.body).map_err(|_| "phản hồi đăng nhập Google không hợp lệ".to_string())?;
+    let json: Value = serde_json::from_slice(&reply.body).map_err(|_| t!("phản hồi đăng nhập Google không hợp lệ", "Invalid Google login response").to_string())?;
     let token = json
         .get("access_token")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Google không trả về access_token".to_string())?
+        .ok_or_else(|| t!("Google không trả về access_token", "Google omitted access_token").to_string())?
         .to_string();
     let expires_in = json.get("expires_in").and_then(Value::as_u64).unwrap_or(3_600).clamp(60, 86_400);
     let cached = CachedToken {
@@ -226,7 +227,7 @@ pub(crate) fn sha256(input: &[u8]) -> Option<[u8; 32]> {
 }
 
 fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
-    let digest = sha256(input).ok_or("không băm được SHA-256 bằng CNG")?;
+    let digest = sha256(input).ok_or(t!("không băm được SHA-256 bằng CNG", "CNG SHA-256 failed"))?;
     let mut blob = pem_to_bcrypt_rsa_private(pem)?;
 
     let mut alg_raw = BCRYPT_ALG_HANDLE::default();
@@ -236,7 +237,7 @@ fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
     };
     if !alg_st.is_ok() {
         blob.fill(0);
-        return Err("không mở được CNG RSA".into());
+        return Err(t!("không mở được CNG RSA", "Cannot open CNG RSA").into());
     }
     let alg = AlgGuard(alg_raw);
 
@@ -245,7 +246,7 @@ fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
     let import_st = unsafe { BCryptImportKeyPair(alg.0, None, BCRYPT_RSAPRIVATE_BLOB, &mut key_raw, &blob, 0) };
     blob.fill(0);
     if !import_st.is_ok() {
-        return Err("không nạp được khoá RSA vào CNG".into());
+        return Err(t!("không nạp được khoá RSA vào CNG", "Cannot import RSA key").into());
     }
     let key = KeyGuard(key_raw);
 
@@ -256,7 +257,7 @@ fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
         BCryptSignHash(key.0, Some((&raw const pad).cast()), &digest, None, &mut sig_len, BCRYPT_PAD_PKCS1)
     };
     if !sz_st.is_ok() || sig_len == 0 {
-        return Err("không tính được kích thước chữ ký JWT".into());
+        return Err(t!("không tính được kích thước chữ ký JWT", "Cannot size JWT signature").into());
     }
 
     let mut sig = vec![0u8; sig_len as usize];
@@ -272,7 +273,7 @@ fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
         )
     };
     if !sign_st.is_ok() {
-        return Err("không ký được JWT RS256".into());
+        return Err(t!("không ký được JWT RS256", "Cannot sign RS256 JWT").into());
     }
     sig.truncate(sig_len as usize);
     Ok(sig)
@@ -287,12 +288,12 @@ fn pem_to_bcrypt_rsa_private(pem: &str) -> Result<Vec<u8>, String> {
     let mut r = DerReader::new(pkcs1);
     let seq = r.expect_tag(0x30)?;
     if !r.is_empty() {
-        return Err("khoá RSA có dữ liệu thừa".into());
+        return Err(t!("khoá RSA có dữ liệu thừa", "Extra RSA key data").into());
     }
     let mut inner = DerReader::new(seq);
     let version = inner.expect_uint()?;
     if version != [0] {
-        return Err("chỉ hỗ trợ khoá RSA 2 số nguyên tố".into());
+        return Err(t!("chỉ hỗ trợ khoá RSA 2 số nguyên tố", "Use a two-prime RSA key").into());
     }
     let n = inner.expect_uint()?;
     let e = inner.expect_uint()?;
@@ -301,10 +302,10 @@ fn pem_to_bcrypt_rsa_private(pem: &str) -> Result<Vec<u8>, String> {
     let q = inner.expect_uint()?;
 
     if n.len() < 64 || e.is_empty() || p.is_empty() || q.is_empty() {
-        return Err("khoá RSA quá ngắn hoặc không hợp lệ".into());
+        return Err(t!("khoá RSA quá ngắn hoặc không hợp lệ", "Short or invalid RSA key").into());
     }
     let bit_len = u32::try_from(n.len().saturating_mul(8))
-        .map_err(|_| "khoá RSA không hợp lệ".to_string())?;
+        .map_err(|_| t!("khoá RSA không hợp lệ", "Invalid RSA key").to_string())?;
     let mut blob = Vec::with_capacity(24 + e.len() + n.len() + p.len() + q.len());
     // Định dạng BCRYPT_RSAKEY_BLOB (Magic, BitLength, cbPublicExp, cbModulus, cbPrime1, cbPrime2) rồi e, n, p, q.
     for word in [
@@ -328,18 +329,18 @@ fn unwrap_pkcs8_rsa(der: &[u8]) -> Result<&[u8], String> {
     let mut r = DerReader::new(der);
     let seq = r.expect_tag(0x30)?;
     if !r.is_empty() {
-        return Err("khoá PKCS#8 có dữ liệu thừa".into());
+        return Err(t!("khoá PKCS#8 có dữ liệu thừa", "Extra PKCS#8 data").into());
     }
     let mut inner = DerReader::new(seq);
     let version = inner.expect_uint()?;
     if version != [0] && version != [1] {
-        return Err("phiên bản PKCS#8 không hỗ trợ".into());
+        return Err(t!("phiên bản PKCS#8 không hỗ trợ", "Unsupported PKCS#8").into());
     }
     let alg_seq = inner.expect_tag(0x30)?;
     let mut alg_r = DerReader::new(alg_seq);
     let oid = alg_r.expect_tag(0x06)?;
     if oid != RSA_OID {
-        return Err("khoá không phải RSA".into());
+        return Err(t!("khoá không phải RSA", "Not an RSA key").into());
     }
     inner.expect_tag(0x04)
 }
@@ -353,13 +354,13 @@ fn decode_pem(pem: &str) -> Result<(Vec<u8>, bool), String> {
         if let Some(start) = pem.find(begin) {
             let rest = &pem[start + begin.len()..];
             let Some(stop) = rest.find(end) else {
-                return Err("khoá PEM thiếu phần kết thúc".into());
+                return Err(t!("khoá PEM thiếu phần kết thúc", "Missing PEM footer").into());
             };
             let der = base64_decode(&rest[..stop])?;
             return Ok((der, is_pkcs8));
         }
     }
-    Err("private_key phải ở dạng PEM PKCS#8".into())
+    Err(t!("private_key phải ở dạng PEM PKCS#8", "Use PEM PKCS#8 for private_key").into())
 }
 
 struct DerReader<'a>(&'a [u8]);
@@ -374,7 +375,7 @@ impl<'a> DerReader<'a> {
     }
 
     fn take_byte(&mut self) -> Result<u8, String> {
-        let (&b, rest) = self.0.split_first().ok_or_else(|| "khoá DER bị cụt".to_string())?;
+        let (&b, rest) = self.0.split_first().ok_or_else(|| t!("khoá DER bị cụt", "Truncated DER").to_string())?;
         self.0 = rest;
         Ok(b)
     }
@@ -382,7 +383,7 @@ impl<'a> DerReader<'a> {
     fn expect_tag(&mut self, expected: u8) -> Result<&'a [u8], String> {
         let tag = self.take_byte()?;
         if tag != expected {
-            return Err("cấu trúc DER của khoá không hợp lệ".into());
+            return Err(t!("cấu trúc DER của khoá không hợp lệ", "Invalid DER structure").into());
         }
         let first_len = self.take_byte()?;
         let len: usize = if first_len < 0x80 {
@@ -390,7 +391,7 @@ impl<'a> DerReader<'a> {
         } else {
             let count = usize::from(first_len & 0x7f);
             if count == 0 || count > 4 {
-                return Err("độ dài DER không hợp lệ".into());
+                return Err(t!("độ dài DER không hợp lệ", "Invalid DER length").into());
             }
             let mut n = 0usize;
             for _ in 0..count {
@@ -399,7 +400,7 @@ impl<'a> DerReader<'a> {
             n
         };
         if len > self.0.len() {
-            return Err("khoá DER bị cụt".into());
+            return Err(t!("khoá DER bị cụt", "Truncated DER").into());
         }
         let (body, rest) = self.0.split_at(len);
         self.0 = rest;
@@ -409,7 +410,7 @@ impl<'a> DerReader<'a> {
     fn expect_uint(&mut self) -> Result<&'a [u8], String> {
         let bytes = self.expect_tag(0x02)?;
         if bytes.is_empty() || bytes[0] >= 0x80 {
-            return Err("số nguyên RSA trong khoá không hợp lệ".into());
+            return Err(t!("số nguyên RSA trong khoá không hợp lệ", "Invalid RSA integer").into());
         }
         let first_nz = bytes.iter().position(|&b| b != 0);
         Ok(match first_nz {
@@ -441,7 +442,7 @@ pub(crate) fn base64url_encode(input: &[u8]) -> String {
 fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.is_empty() || !clean.len().is_multiple_of(4) {
-        return Err("Base64 của khoá PEM không hợp lệ".into());
+        return Err(t!("Base64 của khoá PEM không hợp lệ", "Invalid PEM Base64").into());
     }
     let val = |b: u8| -> Option<u8> {
         match b {
@@ -457,24 +458,24 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(chunks.len() * 3);
     for (idx, chunk) in chunks.iter().enumerate() {
         let last = idx + 1 == chunks.len();
-        let a = val(chunk[0]).ok_or_else(|| "Base64 của khoá PEM không hợp lệ".to_string())?;
-        let b = val(chunk[1]).ok_or_else(|| "Base64 của khoá PEM không hợp lệ".to_string())?;
+        let a = val(chunk[0]).ok_or_else(|| t!("Base64 của khoá PEM không hợp lệ", "Invalid PEM Base64").to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| t!("Base64 của khoá PEM không hợp lệ", "Invalid PEM Base64").to_string())?;
         out.push((a << 2) | (b >> 4));
         if chunk[2] == b'=' {
             if !last || chunk[3] != b'=' {
-                return Err("Base64 của khoá PEM không hợp lệ".into());
+                return Err(t!("Base64 của khoá PEM không hợp lệ", "Invalid PEM Base64").into());
             }
             break;
         }
-        let c = val(chunk[2]).ok_or_else(|| "Base64 của khoá PEM không hợp lệ".to_string())?;
+        let c = val(chunk[2]).ok_or_else(|| t!("Base64 của khoá PEM không hợp lệ", "Invalid PEM Base64").to_string())?;
         out.push((b << 4) | (c >> 2));
         if chunk[3] == b'=' {
             if !last {
-                return Err("Base64 của khoá PEM không hợp lệ".into());
+                return Err(t!("Base64 của khoá PEM không hợp lệ", "Invalid PEM Base64").into());
             }
             break;
         }
-        let d = val(chunk[3]).ok_or_else(|| "Base64 của khoá PEM không hợp lệ".to_string())?;
+        let d = val(chunk[3]).ok_or_else(|| t!("Base64 của khoá PEM không hợp lệ", "Invalid PEM Base64").to_string())?;
         out.push((c << 6) | d);
     }
     Ok(out)

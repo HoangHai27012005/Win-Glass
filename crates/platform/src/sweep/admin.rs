@@ -1,3 +1,4 @@
+use pilune_core::t;
 use super::*;
 use std::{
     fs::{File, OpenOptions},
@@ -20,18 +21,20 @@ use windows::{
     },
     core::{HSTRING, w},
 };
-const TABLE: [(&str, &str); 10] = [
-    ("Update Cleanup", "Bản cập nhật cũ"),
-    ("Delivery Optimization Files", "Tệp tối ưu tải xuống"),
-    ("Previous Installations", "Bản Windows trước"),
-    ("Temporary Setup Files", "File cài đặt tạm"),
-    ("Upgrade Discarded Files", "File bỏ sau nâng cấp"),
-    ("Windows Upgrade Log Files", "Nhật ký nâng cấp"),
-    ("Setup Log Files", "Nhật ký cài đặt"),
-    ("System error memory dump files", "Bản ghi bộ nhớ lỗi"),
-    ("System error minidump files", "Bản ghi lỗi nhỏ"),
-    ("", "File tạm Windows"),
-];
+fn table() -> [(&'static str, &'static str); 10] {
+    [
+        ("Update Cleanup", t!("Bản cập nhật cũ", "Old updates")),
+        ("Delivery Optimization Files", t!("Tệp tối ưu tải xuống", "Delivery optimization")),
+        ("Previous Installations", t!("Bản Windows trước", "Previous Windows")),
+        ("Temporary Setup Files", t!("File cài đặt tạm", "Setup temp files")),
+        ("Upgrade Discarded Files", t!("File bỏ sau nâng cấp", "Upgrade leftovers")),
+        ("Windows Upgrade Log Files", t!("Nhật ký nâng cấp", "Upgrade logs")),
+        ("Setup Log Files", t!("Nhật ký cài đặt", "Setup logs")),
+        ("System error memory dump files", t!("Bản ghi bộ nhớ lỗi", "Crash dumps")),
+        ("System error minidump files", t!("Bản ghi lỗi nhỏ", "Minidumps")),
+        ("", t!("File tạm Windows", "Windows temp files")),
+    ]
+}
 fn path(id: &str) -> Option<String> {
     (id.len() == 32 && id.bytes().all(|x| x.is_ascii_hexdigit()))
         .then(|| format!(r"\\.\pipe\Pilune-Sweep-{id}"))
@@ -141,7 +144,7 @@ impl Link {
         Some(Self(f, sizes))
     }
     pub fn rows(&self) -> Vec<Row> {
-        TABLE
+        table()
             .iter()
             .enumerate()
             .map(|(i, (_, name))| Row {
@@ -149,9 +152,9 @@ impl Link {
                 name: (*name).into(),
                 group: 1,
                 note: if i == 2 {
-                    "Mất hẳn · Không quay về bản Windows trước được nữa"
+                    t!("Mất hẳn · Không quay về bản Windows trước được nữa", "Permanent · Cannot restore previous Windows")
                 } else {
-                    "Mất hẳn · Cần quyền quản trị"
+                    t!("Mất hẳn · Cần quyền quản trị", "Permanent · Administrator rights needed")
                 }
                 .into(),
                 bytes: self.1[i],
@@ -221,7 +224,7 @@ pub fn serve(name: &str, pid: &str) -> Option<()> {
             }
             r.bytes
         } else {
-            volume::run(TABLE[i].0, delete, &c)
+            volume::run(table()[i].0, delete, &c)
         }
     };
     let sizes = std::array::from_fn(|i| run(i, false));

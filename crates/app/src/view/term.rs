@@ -1,3 +1,4 @@
+use pilune_core::t;
 use pilune_core::{
     color::{MUTED, Theme, WARN, WHITE},
     term::{Cmd, State, Tabs},
@@ -143,11 +144,11 @@ pub(crate) fn frame(
         .align(Align::Center)
         .grow()
         .h(Len::Px(30.))
-        .button("Chọn tab", Cmd::Select(t.id));
+        .button(t!("Chọn tab", "Select tab"), Cmd::Select(t.id));
         let close = text("×", 15., 500)
             .size(26., 30.)
             .center()
-            .button("Đóng tab", Cmd::Close);
+            .button(t!("Đóng tab", "Close tab"), Cmd::Close);
         let mut group = vec![label];
         if active {
             group.push(close);
@@ -172,11 +173,11 @@ pub(crate) fn frame(
         text("+", 18., 500)
             .center()
             .size(32., 32.)
-            .button("Thêm tab", Cmd::New),
+            .button(t!("Thêm tab", "New tab"), Cmd::New),
     );
     buttons.push(space().grow());
     buttons.push(
-        text(if tabs.pinned { "Bỏ ghim" } else { "Ghim" }, 12., 500)
+        text(if tabs.pinned { t!("Bỏ ghim", "Unpin") } else { t!("Ghim", "Pin") }, 12., 500)
             .center()
             .size(62., 32.)
             .color(if tabs.pinned {
@@ -184,7 +185,7 @@ pub(crate) fn frame(
             } else {
                 MUTED
             })
-            .button("Ghim terminal", Cmd::Pin),
+            .button(t!("Ghim terminal", "Pin terminal"), Cmd::Pin),
     );
     let head = row(buttons).size(r.w - 24., 32.).align(Align::Center);
     let body = col([head, grid::grid(rows, r.w - 24., h)])

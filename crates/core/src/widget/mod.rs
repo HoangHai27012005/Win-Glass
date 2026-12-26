@@ -316,13 +316,17 @@ impl Group {
         [Group::Code, Group::Machine, Group::Time, Group::Weather, Group::Work, Group::Online];
 
     pub fn name(self) -> &'static str {
+        self.localized(crate::lang::english())
+    }
+
+    pub(crate) fn localized(self, english: bool) -> &'static str {
         match self {
-            Group::Code => "Viết code",
-            Group::Machine => "Máy tính",
-            Group::Time => "Ngày giờ",
-            Group::Weather => "Thời tiết",
-            Group::Work => "Công việc",
-            Group::Online => "Trên mạng",
+            Group::Code => if english { "Code" } else { "Viết code" },
+            Group::Machine => if english { "PC" } else { "Máy tính" },
+            Group::Time => if english { "Date and time" } else { "Ngày giờ" },
+            Group::Weather => if english { "Weather" } else { "Thời tiết" },
+            Group::Work => if english { "Work" } else { "Công việc" },
+            Group::Online => if english { "Online" } else { "Trên mạng" },
         }
     }
 }
@@ -356,72 +360,72 @@ impl Info {
 }
 
 /// Sáu cụm đầu có phần vẽ riêng, còn lại vẽ bằng [`Face`].
-pub static ALL: &[Info] = &[
-    info("hinh_nen", "Hình nền", Group::Work, "k-image", "Đổi hình nền từng màn hình").net("openaccess-api.clevelandart.org, wallhaven.cc và máy chủ ảnh của hai trang này"),
-    info("du_an", "Dự án", Group::Code, "k-branch", "Nhánh và file chưa commit của repo đang làm"),
-    info("may_tinh", "Máy tính", Group::Machine, "k-cpu", "CPU, GPU, RAM đang chạy thế nào và nút dọn RAM"),
-    info("han_muc", "Hạn mức AI", Group::Code, "k-bot-sparkle", "Claude, Codex và Antigravity còn bao nhiêu"),
-    info("ung_dung", "Ứng dụng", Group::Work, "k-apps", "App ghim và app đang mở"),
-    info("github", "GitHub", Group::Code, "m-github", "PR, review và CI của bạn").net("api.github.com, qua lệnh gh"),
-    info("cong_dev", "Cổng dev", Group::Code, "f-plug-connected", "Server đang chạy trên máy và container").page(Page::Ports),
-    info("server", "Server", Group::Code, "f-server", "Các địa chỉ đang theo dõi còn sống không")
+pub static ALL: crate::lang::Table<Info> = crate::lang::table!(label, [
+    info("hinh_nen", label("Hình nền", "Wallpaper"), Group::Work, "k-image", label("Đổi hình nền từng màn hình", "Change wallpaper on each display")).net(label("openaccess-api.clevelandart.org, wallhaven.cc và máy chủ ảnh của hai trang này", "openaccess-api.clevelandart.org, wallhaven.cc and their image servers")),
+    info("du_an", label("Dự án", "Projects"), Group::Code, "k-branch", label("Nhánh và file chưa commit của repo đang làm", "Current branch and uncommitted files")),
+    info("may_tinh", label("Máy tính", "PC"), Group::Machine, "k-cpu", label("CPU, GPU, RAM đang chạy thế nào và nút dọn RAM", "CPU, GPU and RAM usage. Free up RAM")),
+    info("han_muc", label("Hạn mức AI", "AI usage"), Group::Code, "k-bot-sparkle", label("Claude, Codex và Antigravity còn bao nhiêu", "Remaining Claude, Codex and Antigravity usage")),
+    info("ung_dung", label("Ứng dụng", "Apps"), Group::Work, "k-apps", label("App ghim và app đang mở", "Pinned and open apps")),
+    info("github", "GitHub", Group::Code, "m-github", label("PR, review và CI của bạn", "Your PRs, reviews and CI")).net(label("api.github.com, qua lệnh gh", "api.github.com via gh")),
+    info("cong_dev", label("Cổng dev", "Dev ports"), Group::Code, "f-plug-connected", label("Server đang chạy trên máy và container", "Local servers and containers")).page(Page::Ports),
+    info("server", label("Server", "Servers"), Group::Code, "f-server", label("Các địa chỉ đang theo dõi còn sống không", "Check if your sites are up"))
         .page(Page::Sites)
-        .net("các địa chỉ bạn thêm"),
-    info("thoi_gian_code", "Thời gian code", Group::Code, "f-code", "Hôm nay viết code bao lâu").page(Page::Code),
-    info("do_nghe", "Đồ nghề", Group::Code, "k-wrench-screwdriver", "JSON, Base64, URL, băm, UUID, giờ Unix, hệ cơ số"),
-    info("mau_sac", "Lấy màu", Group::Code, "k-paint-brush", "Lấy màu ở bất kỳ đâu trên màn hình rồi chép mã"),
-    info("mang", "Mạng", Group::Machine, "k-data-trending", "Tốc độ tải và địa chỉ IP").net("ipwho.is, khi bấm xem địa chỉ ngoài"),
-    info("ping", "Độ trễ", Group::Machine, "k-heart", "Mạng phản hồi nhanh hay chậm").net("1.1.1.1"),
-    info("don_may", "Dọn máy", Group::Machine, "f-broom", "Quét file rác trên ổ đĩa").page(Page::Sweep),
-    info("o_dia", "Ổ đĩa", Group::Machine, "f-hard-drive", "Còn trống bao nhiêu, đang đọc ghi thế nào"),
-    info("thung_rac", "Thùng rác", Group::Machine, "f-delete", "Mở và dọn thùng rác"),
-    info("pin", "Pin", Group::Machine, "f-battery-8", "Mức pin, công suất và độ chai"),
-    info("pin_thiet_bi", "Pin thiết bị", Group::Machine, "k-headphones", "Tai nghe, chuột và bàn phím không dây"),
-    info("may_chay", "Máy chạy được", Group::Machine, "k-history", "Từ lúc bật máy tới giờ"),
-    info("thoi_gian_may", "Thời gian dùng máy", Group::Machine, "k-data-line", "Hôm nay dùng app nào bao lâu"),
-    info("nut_nhanh", "Nút nhanh", Group::Machine, "k-lightbulb", "Chụp màn hình, hiện desktop, bàn phím ảo và các việc hay làm"),
-    info("lich", "Lịch", Group::Time, "k-calendar", "Lịch tháng có âm lịch, sự kiện từ Google hoặc Outlook").net("địa chỉ lịch bạn thêm"),
-    info("gio_the_gioi", "Giờ thế giới", Group::Time, "k-globe", "Giờ ở các thành phố khác"),
-    info("hen_gio", "Hẹn giờ", Group::Time, "k-clock", "Đếm lùi rồi kêu").page(Page::Timer),
-    info("tap_trung", "Tập trung", Group::Time, "f-beaker", "25 phút làm việc không bị báo tin").page(Page::Focus),
-    info("bam_gio", "Bấm giờ", Group::Time, "k-clock-alarm", "Đo thời gian và ghi từng vòng"),
-    info("dem_nguoc", "Đếm ngược", Group::Time, "k-calendar-clock", "Còn bao nhiêu ngày tới một ngày"),
-    info("nghi", "Nghỉ mắt", Group::Time, "f-drink-coffee", "Nhắc đứng dậy sau một lúc ngồi máy"),
-    info("tien_do", "Ngày, tháng, năm", Group::Time, "k-data-pie", "Hôm nay, tháng này và năm nay đã qua bao nhiêu"),
-    info("thoi_tiet", "Thời tiết", Group::Weather, "k-w-partly-cloudy-day", "Bây giờ, từng giờ và bảy ngày tới")
-        .net("api.open-meteo.com, geocoding-api.open-meteo.com khi tìm nơi"),
-    info("khong_khi", "Không khí", Group::Weather, "k-w-wind", "Chỉ số AQI và từng chất").net("air-quality-api.open-meteo.com"),
-    info("mat_troi", "Mặt trời", Group::Weather, "k-w-sunrise", "Giờ mọc, giờ lặn và tia UV").net("api.open-meteo.com"),
-    info("mat_trang", "Mặt trăng", Group::Weather, "k-w-moon-waxing-crescent", "Trăng đêm nay và rằm sắp tới"),
-    info("viec", "Việc cần làm", Group::Work, "f-task-list-square-ltr", "Việc chưa xong").page(Page::Todos),
-    info("ghi_chu", "Ghi chú", Group::Work, "k-document-text", "Vài dòng để đó, bấm vào là chép"),
-    info("kho_tam", "Kho tạm", Group::Work, "k-clipboard", "30 thứ vừa chép").page(Page::Clips),
-    info("ke", "Kệ file", Group::Work, "f-folder", "File thả vào pill, để đó dùng sau").page(Page::Shelf),
-    info("sap_xep", "Sắp xếp file", Group::Work, "f-layer", "Sắp xếp file vào thư mục theo luật").page(Page::Sort),
-    info("chup", "Ảnh chụp", Group::Work, "f-screenshot", "Chụp màn hình, vẽ, lấy chữ và 20 ảnh gần nhất"),
-    info("tai_xuong", "Tải xuống", Group::Work, "f-arrow-download", "Tải nhiều kết nối, tạm dừng và nối tiếp, dùng chung với hyperdownload")
-        .net("các địa chỉ bạn tải"),
-    info("doi_don_vi", "Đổi đơn vị", Group::Work, "f-scales", "Dài, nặng, dung lượng, nhiệt độ và hơn thế"),
-    info("cau_noi", "Mỗi ngày một câu", Group::Work, "f-sparkle", "Ca dao, tục ngữ và danh ngôn mỗi ngày"),
-    info("tien_te", "Tỷ giá", Group::Online, "k-coin-multiple", "Đổi tiền, có đồng Việt Nam").net("cdn.jsdelivr.net"),
-    info("tin_tuc", "Tin tức", Group::Online, "k-news", "Tin mới từ các trang RSS bạn chọn").net("các trang bạn chọn"),
-    info("thu", "Thư", Group::Online, "k-mail", "Số thư chưa đọc và thư mới nhất qua IMAP")
-        .net("máy chủ IMAP của hòm thư đã thêm"),
-    info("tin_nhan", "Tin nhắn", Group::Online, "f-chat", "Tin mới từ Zalo, Messenger, WhatsApp, Telegram và các app chat"),
-];
+        .net(label("các địa chỉ bạn thêm", "sites you add")),
+    info("thoi_gian_code", label("Thời gian code", "Coding time"), Group::Code, "f-code", label("Hôm nay viết code bao lâu", "Time spent coding today")).page(Page::Code),
+    info("do_nghe", label("Đồ nghề", "Tools"), Group::Code, "k-wrench-screwdriver", label("JSON, Base64, URL, băm, UUID, giờ Unix, hệ cơ số", "JSON, Base64, URL, hashes, UUID, Unix time and bases")),
+    info("mau_sac", label("Lấy màu", "Color picker"), Group::Code, "k-paint-brush", label("Lấy màu ở bất kỳ đâu trên màn hình rồi chép mã", "Pick a screen color and copy its code")),
+    info("mang", label("Mạng", "Network"), Group::Machine, "k-data-trending", label("Tốc độ tải và địa chỉ IP", "Transfer speed and IP address")).net(label("ipwho.is, khi bấm xem địa chỉ ngoài", "ipwho.is when you check your public IP")),
+    info("ping", label("Độ trễ", "Latency"), Group::Machine, "k-heart", label("Mạng phản hồi nhanh hay chậm", "Network response time")).net("1.1.1.1"),
+    info("don_may", label("Dọn máy", "Clean up PC"), Group::Machine, "f-broom", label("Quét file rác trên ổ đĩa", "Scan for junk files")).page(Page::Sweep),
+    info("o_dia", label("Ổ đĩa", "Drives"), Group::Machine, "f-hard-drive", label("Còn trống bao nhiêu, đang đọc ghi thế nào", "Free space and read/write speeds")),
+    info("thung_rac", label("Thùng rác", "Recycle bin"), Group::Machine, "f-delete", label("Mở và dọn thùng rác", "Open or empty the recycle bin")),
+    info("pin", label("Pin", "Battery"), Group::Machine, "f-battery-8", label("Mức pin, công suất và độ chai", "Charge, power and wear")),
+    info("pin_thiet_bi", label("Pin thiết bị", "Device batteries"), Group::Machine, "k-headphones", label("Tai nghe, chuột và bàn phím không dây", "Wireless headphones, mice and keyboards")),
+    info("may_chay", label("Máy chạy được", "Uptime"), Group::Machine, "k-history", label("Từ lúc bật máy tới giờ", "Time since startup")),
+    info("thoi_gian_may", label("Thời gian dùng máy", "Screen time"), Group::Machine, "k-data-line", label("Hôm nay dùng app nào bao lâu", "Time spent in each app today")),
+    info("nut_nhanh", label("Nút nhanh", "Shortcuts"), Group::Machine, "k-lightbulb", label("Chụp màn hình, hiện desktop, bàn phím ảo và các việc hay làm", "Screenshots, desktop, on-screen keyboard and more")),
+    info("lich", label("Lịch", "Calendar"), Group::Time, "k-calendar", label("Lịch tháng có âm lịch, sự kiện từ Google hoặc Outlook", "Lunar dates and events from Google or Outlook")).net(label("địa chỉ lịch bạn thêm", "calendar URLs you add")),
+    info("gio_the_gioi", label("Giờ thế giới", "World clock"), Group::Time, "k-globe", label("Giờ ở các thành phố khác", "Time in other cities")),
+    info("hen_gio", label("Hẹn giờ", "Timer"), Group::Time, "k-clock", label("Đếm lùi rồi kêu", "Count down and ring")).page(Page::Timer),
+    info("tap_trung", label("Tập trung", "Focus timer"), Group::Time, "f-beaker", label("25 phút làm việc không bị báo tin", "Mute notifications for 25 minutes")).page(Page::Focus),
+    info("bam_gio", label("Bấm giờ", "Stopwatch"), Group::Time, "k-clock-alarm", label("Đo thời gian và ghi từng vòng", "Track time and laps")),
+    info("dem_nguoc", label("Đếm ngược", "Countdown"), Group::Time, "k-calendar-clock", label("Còn bao nhiêu ngày tới một ngày", "Days until a date")),
+    info("nghi", label("Nghỉ mắt", "Eye breaks"), Group::Time, "f-drink-coffee", label("Nhắc đứng dậy sau một lúc ngồi máy", "Reminders to stand up and move")),
+    info("tien_do", label("Ngày, tháng, năm", "Time progress"), Group::Time, "k-data-pie", label("Hôm nay, tháng này và năm nay đã qua bao nhiêu", "How much of the day, month and year has passed")),
+    info("thoi_tiet", label("Thời tiết", "Weather"), Group::Weather, "k-w-partly-cloudy-day", label("Bây giờ, từng giờ và bảy ngày tới", "Now, hourly and the next seven days"))
+        .net(label("api.open-meteo.com, geocoding-api.open-meteo.com khi tìm nơi", "api.open-meteo.com, geocoding-api.open-meteo.com for location search")),
+    info("khong_khi", label("Không khí", "Air quality"), Group::Weather, "k-w-wind", label("Chỉ số AQI và từng chất", "AQI and pollutants")).net("air-quality-api.open-meteo.com"),
+    info("mat_troi", label("Mặt trời", "Sun"), Group::Weather, "k-w-sunrise", label("Giờ mọc, giờ lặn và tia UV", "Sunrise, sunset and UV")).net("api.open-meteo.com"),
+    info("mat_trang", label("Mặt trăng", "Moon"), Group::Weather, "k-w-moon-waxing-crescent", label("Trăng đêm nay và rằm sắp tới", "Tonight’s moon and the next full moon")),
+    info("viec", label("Việc cần làm", "To-do"), Group::Work, "f-task-list-square-ltr", label("Việc chưa xong", "Open tasks")).page(Page::Todos),
+    info("ghi_chu", label("Ghi chú", "Notes"), Group::Work, "k-document-text", label("Vài dòng để đó, bấm vào là chép", "Click a note to copy it")),
+    info("kho_tam", label("Kho tạm", "Clipboard"), Group::Work, "k-clipboard", label("30 thứ vừa chép", "Last 30 items")).page(Page::Clips),
+    info("ke", label("Kệ file", "File shelf"), Group::Work, "f-folder", label("File thả vào pill, để đó dùng sau", "Drop files on the pill for later")).page(Page::Shelf),
+    info("sap_xep", label("Sắp xếp file", "Sort files"), Group::Work, "f-layer", label("Sắp xếp file vào thư mục theo luật", "Move files into folders by rule")).page(Page::Sort),
+    info("chup", label("Ảnh chụp", "Screenshots"), Group::Work, "f-screenshot", label("Chụp màn hình, vẽ, lấy chữ và 20 ảnh gần nhất", "Capture, draw, extract text and see recent shots")),
+    info("tai_xuong", label("Tải xuống", "Downloads"), Group::Work, "f-arrow-download", label("Tải nhiều kết nối, tạm dừng và nối tiếp, dùng chung với hyperdownload", "Parallel downloads, pause and resume with hyperdownload"))
+        .net(label("các địa chỉ bạn tải", "download URLs")),
+    info("doi_don_vi", label("Đổi đơn vị", "Unit converter"), Group::Work, "f-scales", label("Dài, nặng, dung lượng, nhiệt độ và hơn thế", "Length, weight, storage, temperature and more")),
+    info("cau_noi", label("Mỗi ngày một câu", "Daily quote"), Group::Work, "f-sparkle", label("Ca dao, tục ngữ và danh ngôn mỗi ngày", "A proverb or quote each day")),
+    info("tien_te", label("Tỷ giá", "Exchange rates"), Group::Online, "k-coin-multiple", label("Đổi tiền, có đồng Việt Nam", "Convert currencies including VND")).net("cdn.jsdelivr.net"),
+    info("tin_tuc", label("Tin tức", "News"), Group::Online, "k-news", label("Tin mới từ các trang RSS bạn chọn", "Latest stories from your RSS feeds")).net(label("các trang bạn chọn", "feeds you choose")),
+    info("thu", label("Thư", "Mail"), Group::Online, "k-mail", label("Số thư chưa đọc và thư mới nhất qua IMAP", "Unread count and latest mail via IMAP"))
+        .net(label("máy chủ IMAP của hòm thư đã thêm", "IMAP servers for your accounts")),
+    info("tin_nhan", label("Tin nhắn", "Messages"), Group::Online, "f-chat", label("Tin mới từ Zalo, Messenger, WhatsApp, Telegram và các app chat", "New messages from Zalo, Messenger, WhatsApp, Telegram and more")),
+]);
 
 pub fn find(id: &str) -> Option<&'static Info> {
     ALL.iter().find(|i| i.id == id)
 }
 
 /// Các ô chỉ có trong bảng chính của pill, không đặt lên thanh được.
-pub static PILL_ONLY: &[Info] = &[
-    info("nhac", "Nhạc đang phát", Group::Work, "f-play", "Bìa, tên bài và nút chuyển bài, khi có nhạc"),
-    info("agent", "Agent", Group::Code, "f-bot", "Agent đang chạy và agent chờ bạn duyệt").page(Page::Agents),
-    info("thong_bao", "Thông báo", Group::Work, "f-alert", "Thông báo mới từ các app").page(Page::Notices),
-    info("bo_cuc", "Bố cục", Group::Work, "f-layout-column-two-split-right", "Xếp cửa sổ và mở lại bố cục đã lưu")
+pub static PILL_ONLY: crate::lang::Table<Info> = crate::lang::table!(label, [
+    info("nhac", label("Nhạc đang phát", "Now playing"), Group::Work, "f-play", label("Bìa, tên bài và nút chuyển bài, khi có nhạc", "Cover art, song title and playback controls")),
+    info("agent", label("Agent", "Agents"), Group::Code, "f-bot", label("Agent đang chạy và agent chờ bạn duyệt", "Running agents and pending approvals")).page(Page::Agents),
+    info("thong_bao", label("Thông báo", "Notifications"), Group::Work, "f-alert", label("Thông báo mới từ các app", "New app notifications")).page(Page::Notices),
+    info("bo_cuc", label("Bố cục", "Layouts"), Group::Work, "f-layout-column-two-split-right", label("Xếp cửa sổ và mở lại bố cục đã lưu", "Arrange windows and restore saved layouts"))
         .page(Page::Layouts),
-];
+]);
 
 /// Như [`find`], tính cả các ô chỉ có trong pill.
 pub fn find_tile(id: &str) -> Option<&'static Info> {
@@ -605,16 +609,16 @@ impl App {
         };
         let chip = match id {
             "cong_dev" => match self.coding.ports.as_slice() {
-                [] => vec![muted("không có".into())],
+                [] => vec![muted(crate::t!("không có", "none").into())],
                 [one] => vec![Bit::Number(one.port.to_string()), muted(one.name.clone())],
-                many => vec![Bit::Number(many.len().to_string()), muted("cổng".into())],
+                many => vec![Bit::Number(many.len().to_string()), muted(crate::t!("cổng", "ports").into())],
             },
             "server" => {
                 let sites = &self.coding.sites;
                 let dots = sites.iter().take(6).map(|s| if s.down.is_some() { Tone::Bad } else { Tone::Good });
                 let up = sites.iter().filter(|s| s.down.is_none()).count();
                 if sites.is_empty() {
-                    vec![muted("chưa có".into())]
+                    vec![muted(crate::t!("chưa có", "none yet").into())]
                 } else {
                     vec![Bit::Number(format!("{up}/{}", sites.len())), Bit::Dots(dots.collect())]
                 }
@@ -629,7 +633,7 @@ impl App {
                 let mut todo = self.saved.todos.iter().filter(|t| !t.done);
                 match todo.next() {
                     Some(first) => vec![Bit::Number((1 + todo.count()).to_string()), muted(first.text.clone())],
-                    None => vec![muted("xong hết".into())],
+                    None => vec![muted(crate::t!("xong hết", "all done").into())],
                 }
             }
             "kho_tam" => vec![Bit::Number(self.coding.clips.len().to_string())],
@@ -637,7 +641,7 @@ impl App {
             "sap_xep" => {
                 let n = self.sort.pending_total();
                 if n > 0 {
-                    vec![Bit::Number(n.to_string()), muted("file chờ xếp".into())]
+                    vec![Bit::Number(n.to_string()), muted(crate::t!("file chờ xếp", "pending").into())]
                 } else {
                     vec![]
                 }

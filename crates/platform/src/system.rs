@@ -1,4 +1,5 @@
 //! Lệnh hệ thống và yêu cầu giữ máy thức.
+use pilune_core::t;
 use pilune_core::msg::Sys;
 use std::sync::Mutex;
 use windows::Win32::{
@@ -14,6 +15,12 @@ use windows::Win32::{
     },
 };
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
+
+/// Người dùng có tiếng Việt trong danh sách ngôn ngữ của Windows, kể cả khi Windows hiện tiếng Anh.
+pub fn speaks_vietnamese() -> bool {
+    windows::System::UserProfile::GlobalizationPreferences::Languages()
+        .is_ok_and(|list| list.into_iter().any(|tag| tag.to_string_lossy().starts_with("vi")))
+}
 
 fn launch(target: &str, admin: bool) -> Result<()> {
     let file = HSTRING::from(target);
@@ -177,7 +184,7 @@ fn clear_request(raw: usize) {
 fn create_request() -> Option<usize> {
     // SAFETY: Windows sao chép lý do khi tạo. Nếu thiếu một yêu cầu thì đóng handle ngay.
     unsafe {
-        let mut reason = crate::icons::encode_wide_nul("Pilune đang giữ máy thức");
+        let mut reason = crate::icons::encode_wide_nul(t!("Pilune đang giữ máy thức", "Pilune is keeping this PC awake"));
         let context = REASON_CONTEXT {
             Version: POWER_REQUEST_CONTEXT_VERSION,
             Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,

@@ -1,4 +1,5 @@
 //! Cấu hình chuyển vùng, trạng thái và nhật ký riêng từng máy.
+use pilune_core::{t, tf};
 use pilune_core::{
     config::{self, Config, Edit},
     data::Saved,
@@ -119,7 +120,7 @@ pub(crate) fn quarantine_unique(path: &Path) -> io::Result<PathBuf> {
             Err(e) => return Err(io::Error::other(format!("MoveFileExW: {e}"))),
         }
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "Không tạo được tên sao lưu file hỏng duy nhất"))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, t!("Không tạo được tên sao lưu file hỏng duy nhất", "No unique backup name for damaged file")))
 }
 
 fn create_unique_backup(dir: &Path, stem: &str, ext: &str, try_base_first: bool) -> io::Result<(PathBuf, File)> {
@@ -138,7 +139,7 @@ fn create_unique_backup(dir: &Path, stem: &str, ext: &str, try_base_first: bool)
             Err(e) => return Err(e),
         }
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "Không tạo được tên file sao lưu duy nhất"))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, t!("Không tạo được tên file sao lưu duy nhất", "No unique backup name")))
 }
 
 fn file_identity(path: &Path) -> Option<(u32, u32, u32)> {
@@ -293,7 +294,7 @@ impl Files {
                     for edit in batch {
                         match output.edit(|_| edit.clone()) {
                             Some(new) => changed |= new,
-                            None => (output.emit)(Event::Say("Không lưu được cấu hình".into())),
+                            None => (output.emit)(Event::Say(t!("Không lưu được cấu hình", "Could not save settings").into())),
                         }
                     }
                 }
@@ -412,12 +413,12 @@ pub fn pick_export_file() -> Option<PathBuf> {
     unsafe {
         let dialog: IFileSaveDialog =
             CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let _ = dialog.SetTitle(w!("Xuất cấu hình Pilune"));
+        let _ = dialog.SetTitle(t!(w!("Xuất cấu hình Pilune"), w!("Export Pilune settings")));
         if let Ok(opts) = dialog.GetOptions() {
             let _ = dialog.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
         }
         let specs = [COMDLG_FILTERSPEC {
-            pszName: w!("Cấu hình Pilune (*.pilune)"),
+            pszName: t!(w!("Cấu hình Pilune (*.pilune)"), w!("Pilune settings (*.pilune)")),
             pszSpec: w!("*.pilune"),
         }];
         let _ = dialog.SetFileTypes(&specs);
@@ -439,12 +440,12 @@ pub fn pick_import_file() -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let _ = dialog.SetTitle(w!("Nhập cấu hình Pilune"));
+        let _ = dialog.SetTitle(t!(w!("Nhập cấu hình Pilune"), w!("Import Pilune settings")));
         if let Ok(opts) = dialog.GetOptions() {
             let _ = dialog.SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
         }
         let specs = [COMDLG_FILTERSPEC {
-            pszName: w!("Cấu hình Pilune (*.pilune)"),
+            pszName: t!(w!("Cấu hình Pilune (*.pilune)"), w!("Pilune settings (*.pilune)")),
             pszSpec: w!("*.pilune"),
         }];
         let _ = dialog.SetFileTypes(&specs);
@@ -520,30 +521,30 @@ impl Shared {
 
     fn export_to(&self, dest: &Path) -> Result<config::ExportReport, String> {
         let _guard = self.current.lock().unwrap();
-        let src = fs::read_to_string(&self.path).map_err(|e| format!("Không đọc được file cấu hình: {e}"))?;
+        let src = fs::read_to_string(&self.path).map_err(|e| tf!("Không đọc được file cấu hình: {e}", "Could not read settings: {e}"))?;
         let report = config::export_portable(&src)?;
-        write_atomic(dest, report.toml.as_bytes()).map_err(|e| format!("Không ghi được file xuất: {e}"))?;
+        write_atomic(dest, report.toml.as_bytes()).map_err(|e| tf!("Không ghi được file xuất: {e}", "Could not export file: {e}"))?;
         Ok(report)
     }
 
     fn import_from(&self, src: &Path) -> Result<Config, String> {
-        let text = fs::read_to_string(src).map_err(|e| format!("Không đọc được file nhập: {e}"))?;
+        let text = fs::read_to_string(src).map_err(|e| tf!("Không đọc được file nhập: {e}", "Could not read import file: {e}"))?;
         if text.trim().is_empty() {
-            return Err("File cấu hình trống.".into());
+            return Err(t!("File cấu hình trống.", "Empty settings file").into());
         }
         let cfg = parse(&text)?;
         let mut current = self.current.lock().unwrap();
         let _lock = lock_store(&self.path)
-            .map_err(|e| format!("Không khoá được file cấu hình trước khi nhập: {e}"))?;
+            .map_err(|e| tf!("Không khoá được file cấu hình trước khi nhập: {e}", "Could not lock settings for import: {e}"))?;
         if self.path.exists() {
             let old_bytes = fs::read(&self.path)
-                .map_err(|e| format!("Không đọc được bản cấu hình cũ để sao lưu: {e}"))?;
+                .map_err(|e| tf!("Không đọc được bản cấu hình cũ để sao lưu: {e}", "Could not read settings for backup: {e}"))?;
             let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
             let default_backup = dir.join("config.truoc-khi-nhap.toml");
             let try_default = !same_file_id(src, &default_backup);
             let (backup_path, mut backup_file) =
                 create_unique_backup(dir, "config.truoc-khi-nhap", "toml", try_default)
-                    .map_err(|e| format!("Không tạo được file sao lưu bản cũ: {e}"))?;
+                    .map_err(|e| tf!("Không tạo được file sao lưu bản cũ: {e}", "Could not create backup: {e}"))?;
             let backup_res = (|| -> io::Result<()> {
                 backup_file.write_all(&old_bytes)?;
                 backup_file.sync_all()
@@ -551,11 +552,11 @@ impl Shared {
             if let Err(e) = backup_res {
                 drop(backup_file);
                 let _ = fs::remove_file(&backup_path);
-                return Err(format!("Không ghi được bản sao lưu cấu hình cũ: {e}"));
+                return Err(tf!("Không ghi được bản sao lưu cấu hình cũ: {e}", "Could not back up settings: {e}"));
             }
         }
         replace(&self.path, text.as_bytes(), None)
-            .map_err(|e| format!("Không ghi được file cấu hình mới: {e}"))?;
+            .map_err(|e| tf!("Không ghi được file cấu hình mới: {e}", "Could not save new settings: {e}"))?;
         *current = cfg.clone();
         drop(_lock);
         drop(current);
@@ -645,7 +646,7 @@ fn replace(path: &Path, bytes: &[u8], expected: Option<&str>) -> io::Result<()> 
         }
     }
     let Some((tmp, mut file)) = created else {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Không tạo được file tạm duy nhất"));
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, t!("Không tạo được file tạm duy nhất", "No unique temporary file name")));
     };
     let result = (|| {
         file.write_all(bytes)?;
@@ -654,7 +655,7 @@ fn replace(path: &Path, bytes: &[u8], expected: Option<&str>) -> io::Result<()> 
         if let Some(src) = expected
             && fs::read_to_string(path)? != src
         {
-            return Err(io::Error::other("Cấu hình vừa thay đổi"));
+            return Err(io::Error::other(t!("Cấu hình vừa thay đổi", "Settings just changed")));
         }
         fs::rename(&tmp, path)
     })();
@@ -719,7 +720,7 @@ pub(crate) fn separate_store(path: &Path, emit: &Emit) -> io::Result<PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("json");
     let (new, _) = create_unique_backup(path.parent().unwrap_or(Path::new(".")), &format!("{stem}.moi"), ext, false)?;
-    emit(Event::Say(format!("Không đọc được {stem}, ghi riêng vào {}", new.file_name().unwrap_or_default().to_string_lossy())));
+    emit(Event::Say(tf!("Không đọc được {stem}, ghi riêng vào {}", "Could not read {stem}, saved to {}", new.file_name().unwrap_or_default().to_string_lossy())));
     Ok(new)
 }
 
@@ -771,7 +772,7 @@ fn write_state(
                 *unsaved = Some(before);
                 if !*notified_error {
                     *notified_error = true;
-                    (data.emit)(Event::Say("Không lưu được trạng thái, sẽ thử lại".into()));
+                    (data.emit)(Event::Say(t!("Không lưu được trạng thái, sẽ thử lại", "Save failed. Retrying").into()));
                 }
             }
         }

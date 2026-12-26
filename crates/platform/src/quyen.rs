@@ -31,7 +31,7 @@ use windows::{
 };
 
 /// Đổi khi giao thức hoặc trợ thủ đổi. Bản đã cài khác số này thì từ chối, Pilune nhắc bật lại công tắc để cập nhật.
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const WANT: u8 = 0;
 const FRONT: u8 = 1;
 const CLOSE: u8 = 2;
@@ -41,6 +41,7 @@ const KEY: u8 = 1;
 const DONE: u8 = 2;
 /// Pilune im quá lâu thì trợ thủ trả hết phím cho Windows rồi thoát.
 const SILENCE: Duration = Duration::from_millis(1500);
+const REST: Duration = Duration::from_secs(5);
 
 /// Việc nhờ trợ thủ làm.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,6 +255,12 @@ fn nudge() {
 fn acl(sid: &str) -> String {
     format!("D:P(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)")
 }
+fn owner(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: Chỉ lấy PID, cửa sổ có thể vừa đóng.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
 fn session(pid: u32) -> io::Result<u32> {
     let mut id = 0;
     // SAFETY: Windows ghi mã phiên vào biến cục bộ.
@@ -411,11 +418,19 @@ pub fn serve(run: impl Fn(Ask) -> bool + Send + 'static) -> io::Result<()> {
     }
     let _event = ForegroundEvent::listen()?;
     // Việc chạy lần lượt ở luồng riêng, vì dọn RAM có thể mất nhiều giây mà nhịp phím thì không được chờ.
-    let (jobs, queue) = mpsc::channel::<Ask>();
+    let (jobs, queue) = mpsc::sync_channel::<Ask>(8);
     let out = file.try_clone()?;
     thread::spawn(move || {
+        let mut cleaned: Option<(Instant, Vec<u8>)> = None;
         for ask in queue {
-            let _ = (&out).write(&[DONE, run(ask) as u8]);
+            // Vừa dọn xong đúng các vùng đó thì coi như đã dọn, để không ai gọi dồn làm máy khựng.
+            let fresh = matches!(&ask, Ask::Zones(z) if cleaned.as_ref().is_some_and(|(at, old)| old == z && at.elapsed() < REST));
+            let zones = if let Ask::Zones(z) = &ask { Some(z.clone()) } else { None };
+            let ok = fresh || run(ask);
+            if let Some(z) = zones && !fresh {
+                cleaned = Some((Instant::now(), z));
+            }
+            tell(&out, [DONE, ok as u8]);
         }
     });
     listen(&file, pid, &jobs)
@@ -432,7 +447,19 @@ fn poll<'a>(file: &File, buf: &'a mut [u8; 32]) -> io::Result<Option<&'a [u8]>> 
     }
 }
 
-fn listen(file: &File, pid: u32, jobs: &mpsc::Sender<Ask>) -> io::Result<()> {
+/// Gửi một tin về Pilune. Pipe đang đầy thì chờ một chút. Vẫn không gửi được thì thoát hẳn, vì mất một tin là hai bên lệch nhau.
+fn tell(out: &File, msg: [u8; 2]) {
+    let mut out = out;
+    for _ in 0..50 {
+        match out.write(&msg) {
+            Ok(2) | Err(_) => return,
+            Ok(_) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    std::process::exit(1);
+}
+
+fn listen(file: &File, pid: u32, jobs: &mpsc::SyncSender<Ask>) -> io::Result<()> {
     let mut last = Instant::now();
     let mut want: Option<Want> = None;
     let mut keys = None;
@@ -440,11 +467,12 @@ fn listen(file: &File, pid: u32, jobs: &mpsc::Sender<Ask>) -> io::Result<()> {
     let mut current = HWND::default();
     let mut high = false;
     let mut health = UiHealth::new(0, 0);
+    let choosing = Arc::new(AtomicBool::new(false));
     loop {
         while let Some(packet) = poll(file, &mut [0; 32])? {
             match Packet::parse(packet).ok_or(io::ErrorKind::InvalidData)? {
                 Packet::Front(id) => front(id),
-                Packet::Do(ask) => jobs.send(ask).map_err(io::Error::other)?,
+                Packet::Do(ask) => jobs.try_send(ask).map_err(io::Error::other)?,
                 Packet::Want(next) => {
                     if want != Some(next) {
                         keys.take();
@@ -460,7 +488,9 @@ fn listen(file: &File, pid: u32, jobs: &mpsc::Sender<Ask>) -> io::Result<()> {
         }
         // SAFETY: Chỉ đọc handle hiện hành, kiểm tra lại trước mỗi lần xử lý.
         let hwnd = unsafe { GetForegroundWindow() };
-        if hwnd != current {
+        // Bảng Alt+Tab của Pilune vừa lên trước thì vẫn giữ phím tới khi thả Alt, không thì chẳng ai biết lúc nào chọn xong.
+        let ours = choosing.load(Ordering::Acquire) && owner(hwnd) == pid;
+        if hwnd != current && !ours {
             keys.take();
             current = hwnd;
             high = fg.check(hwnd) == Some(true);
@@ -472,17 +502,23 @@ fn listen(file: &File, pid: u32, jobs: &mpsc::Sender<Ask>) -> io::Result<()> {
         {
             health = UiHealth::for_helper(hwnd.0 as isize);
             let out = file.try_clone()?;
+            let choosing = choosing.clone();
             keys = Some(Keys::start_with_health(
                 w,
                 Some(health.clone()),
                 move |hot| {
+                    match hot {
+                        Hot::Switch { .. } => choosing.store(true, Ordering::Release),
+                        Hot::Commit | Hot::Cancel => choosing.store(false, Ordering::Release),
+                        _ => {}
+                    }
                     if let Some(code) = hot_code(hot) {
                         nudge();
                         // SAFETY: Chỉ nhường tiêu điểm cho PID đầu kia của pipe.
                         unsafe {
                             let _ = AllowSetForegroundWindow(pid);
                         }
-                        let _ = (&out).write(&[KEY, code]);
+                        tell(&out, [KEY, code]);
                     }
                 },
             )?);
@@ -776,7 +812,11 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
             if !high {
                 fails = 0;
             }
-            if !self.asks.is_empty() || high && self.want.any() && fails < 3 {
+            let wanted = !self.asks.is_empty() || high && self.want.any() && fails < 3;
+            if wanted && !self.ui_answers() {
+                self.asks.clear();
+                fails = 3;
+            } else if wanted {
                 let start = Instant::now();
                 let stop = self.stop.clone();
                 let end = crate::clean::start_helper().and_then(|()| self.talk(connect(&stop)?));
@@ -791,7 +831,7 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
                     Err(_) => {
                         // Đã chạy tốt một lúc rồi mới đứt thì tính lại từ đầu.
                         fails = if start.elapsed() > Duration::from_secs(10) { 1 } else { fails + 1 };
-                        if fails == 3 {
+                        if fails == 3 && !self.stop.load(Ordering::Acquire) {
                             (self.status)(false);
                         }
                     }
@@ -808,6 +848,14 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
                 return;
             }
         }
+    }
+
+    /// Giao diện đang treo thì không mở trợ thủ, để mọi phím vẫn là của Windows.
+    fn ui_answers(&self) -> bool {
+        (0..20).any(|_| {
+            self.health.heartbeat();
+            self.health.just_ponged() || { thread::sleep(Duration::from_millis(25)); false }
+        })
     }
 
     /// Xử lý hàng đợi tin. Trả `true` khi được bảo dừng.
@@ -831,15 +879,14 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
         let mut waiting = VecDeque::new();
         // Giao diện phải trả lời sau lúc nối thì mới gửi nhịp đầu tiên: nó đang treo thì không được giữ phím của Windows.
         let mut beat = if self.health.just_ponged() { 0 } else { self.health.heartbeat() };
-        let mut busy = Instant::now();
-        let mut linked = false;
+        let start = Instant::now();
+        let mut busy = start;
+        let (mut linked, mut changed, mut told) = (false, false, false);
         loop {
-            if self.pump() {
+            if self.pump() || self.stop.load(Ordering::Acquire) {
                 return Ok(true);
             }
-            if self.inbox() {
-                beat = 0;
-            }
+            changed |= self.inbox();
             while let Some(code) = read.take()? {
                 match code {
                     (KEY, n) => {
@@ -859,15 +906,20 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
                 }
             }
             let pong = self.health.heartbeat();
-            if pong != beat {
+            if pong != beat || changed && self.health.just_ponged() {
+                changed = false;
                 let volume = self.want.volume && crate::status::has_audio_output();
                 send(&file, &Packet::Want(Want { volume, ..self.want }).bytes())?;
                 beat = pong;
                 if !linked {
                     linked = true;
                     *self.link.lock().unwrap() = Some(file.clone());
-                    (self.status)(true);
                 }
+            }
+            // Trợ thủ khác phiên bản thì thoát ngay, nên còn nối sau hai giây mới coi là chạy được.
+            if linked && !told && start.elapsed() > Duration::from_secs(2) {
+                told = true;
+                (self.status)(true);
             }
             if linked {
                 while let Some((ask, reply)) = self.asks.pop_front() {
@@ -978,7 +1030,7 @@ mod tests {
         // Bỏ giữa lúc còn lần đọc đang chờ phải huỷ sạch, không treo.
         drop(read);
         // Việc được chuyển đi, còn nối thì chờ hết một nhịp sống, đứt thì thoát ngay.
-        let (jobs, queue) = mpsc::channel();
+        let (jobs, queue) = mpsc::sync_channel(1);
         send(&client, &Packet::Do(Ask::Close(5, 6)).bytes()).unwrap();
         let started = Instant::now();
         assert_eq!(listen(&server, std::process::id(), &jobs).unwrap_err().kind(), io::ErrorKind::TimedOut);
@@ -1019,7 +1071,6 @@ mod tests {
         });
         let id = ids.recv().unwrap();
         let wait = Duration::from_secs(3);
-        assert_eq!(ups.recv_timeout(wait), Ok(true));
         let next = || (0..600).find_map(|_| {
             thread::sleep(Duration::from_millis(5));
             poll(&server, &mut [0; 32]).unwrap().map(|b| Packet::parse(b).unwrap())
@@ -1043,6 +1094,7 @@ mod tests {
         server.write_all(&[KEY, hot_code(Hot::Clips).unwrap()]).unwrap();
         assert_eq!(hots.recv_timeout(wait), Ok(Hot::Clips));
         assert!(at.elapsed() < Duration::from_millis(100), "phím phải tới ngay");
+        assert_eq!(ups.recv_timeout(wait), Ok(true));
         // SAFETY: Luồng còn chạy.
         unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)).unwrap() };
         assert!(client.join().unwrap().unwrap());

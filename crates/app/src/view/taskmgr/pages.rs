@@ -1,6 +1,7 @@
 //! Ba trang mở rộng của Trình quản lý tác vụ: Lịch sử, Kết nối và Khởi động.
 //! Tái sử dụng chung kiểu vẽ, bảng ảo, thanh cuộn, ô tìm kiếm và menu chuột phải từ `view/taskmgr.rs`.
 
+use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, TILE2, WARN, WHITE};
 use pilune_core::data::{Clock, Unix};
 use pilune_core::fmt;
@@ -50,7 +51,9 @@ fn format_local_time(ts: Unix, offset_secs: i64, show_date: bool) -> String {
     let m = (rem % 3_600) / 60;
     if show_date {
         let (_, mon, day) = date_of(dn);
-        format!("{day:02}/{mon:02} {h:02}:{m:02}")
+        let month = crate::view::month(mon);
+        let wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][pilune_core::widget::time::weekday_of(dn) as usize];
+        tf!("{day:02}/{mon:02} {h:02}:{m:02}", "{wd}, {month} {day} {h:02}:{m:02}")
     } else {
         format!("{h:02}:{m:02}")
     }
@@ -58,14 +61,14 @@ fn format_local_time(ts: Unix, offset_secs: i64, show_date: bool) -> String {
 
 fn format_gap_duration(mins: u16) -> String {
     if mins == 0 {
-        return "Vừa ghi nhận".into();
+        return t!("Vừa ghi nhận", "Just recorded").into();
     }
     if mins < 60 {
-        return format!("{mins} phút");
+        return tf!("{mins} phút", "{mins} min");
     }
     let h = mins / 60;
     let m = mins % 60;
-    if m == 0 { format!("{h} giờ") } else { format!("{h} giờ {m} phút") }
+    if m == 0 { tf!("{h} giờ", "{h}h") } else { tf!("{h} giờ {m} phút", "{h}h {m}m") }
 }
 
 fn format_metric_total(rec: &HistoryRecord, metric: HistoryMetric) -> String {
@@ -75,7 +78,7 @@ fn format_metric_total(rec: &HistoryRecord, metric: HistoryMetric) -> String {
         HistoryMetric::Disk => rate_text(u64::from(rec.disk_kbs).saturating_mul(1024)),
         HistoryMetric::Gpu => rec
             .gpu_x10
-            .map_or_else(|| "Không có".into(), |v| pct1(f32::from(v) / 10.0)),
+            .map_or_else(|| t!("Không có", "None").into(), |v| pct1(f32::from(v) / 10.0)),
     }
 }
 
@@ -152,7 +155,7 @@ fn search_field(
                 .center()
                 .radius(7.0)
                 .hover(HOVER)
-                .button("Xoá tìm kiếm", clear_act),
+                .button(t!("Xoá tìm kiếm", "Clear search"), clear_act),
         );
     }
     row(parts)
@@ -193,10 +196,10 @@ pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
     };
     let mut bar_parts = vec![range_seg, space()];
     if !recording_on {
-        bar_parts.push(mini_badge("Đang tắt ghi lịch sử", WARN, WARN.alpha(0.16)));
+        bar_parts.push(mini_badge(t!("Đang tắt ghi lịch sử", "History off"), WARN, WARN.alpha(0.16)));
     }
-    bar_parts.push(legend_dot(WARN, "Máy ngủ"));
-    bar_parts.push(legend_dot(BAD, "Tắt máy"));
+    bar_parts.push(legend_dot(WARN, t!("Máy ngủ", "Asleep")));
+    bar_parts.push(legend_dot(BAD, t!("Tắt máy", "Shut down")));
     let top_bar = row(bar_parts).gap(10.0).w(Len::Px(inner_w)).h(Len::Px(34.0));
 
     let anchor_now = tm
@@ -208,13 +211,13 @@ pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
 
     if slice.is_empty() {
         let sub = if recording_on {
-            "Pilune ghi một mẫu mỗi phút và tự gộp khung 10 phút sau 24 giờ. Sau phút đầu tiên, biểu đồ sẽ hiện ở đây."
+            t!("Pilune ghi một mẫu mỗi phút và tự gộp khung 10 phút sau 24 giờ. Sau phút đầu tiên, biểu đồ sẽ hiện ở đây.", "Pilune samples every minute and combines samples into 10-minute intervals after 24 hours. The chart appears after a minute.")
         } else {
-            "Ghi lịch sử đang tắt trong Cài đặt → Riêng tư. Bật lại mục này để theo dõi CPU, RAM, ổ đĩa và GPU."
+            t!("Ghi lịch sử đang tắt trong Cài đặt → Riêng tư. Bật lại mục này để theo dõi CPU, RAM, ổ đĩa và GPU.", "Enable history in Settings → Privacy to track CPU, RAM, disk and GPU.")
         };
         let empty = col([
             icon("f-history", 28.0).color(MUTED),
-            text("Chưa có dữ liệu lịch sử", 15.0, 600).color(WHITE),
+            text(t!("Chưa có dữ liệu lịch sử", "No history yet"), 15.0, 600).color(WHITE),
             Node::new(Kind::Text(sub.into(), TextStyle { lines: 3, line: 1.4, ..TextStyle::new(13.0, 500) }))
                 .color(MUTED)
                 .justify(Align::Center)
@@ -300,11 +303,11 @@ pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
             let peak_sub = match m {
                 HistoryMetric::Disk => {
                     let p = series.iter().copied().fold(0.0f32, f32::max);
-                    format!("Đỉnh {}", rate_text((p.round() as u64).saturating_mul(1024)))
+                    tf!("Đỉnh {}", "Peak {}", rate_text((p.round() as u64).saturating_mul(1024)))
                 }
                 _ => {
                     let p = series.iter().copied().fold(0.0f32, f32::max);
-                    format!("Đỉnh {}", pct1(p))
+                    tf!("Đỉnh {}", "Peak {}", pct1(p))
                 }
             };
             col([
@@ -431,8 +434,8 @@ fn history_interactive_chart(
         }
         let tip_time = format_local_time(picked.ts, offset_secs, show_date);
         let tip = match picked.kind {
-            SampleKind::Sleep => format!("Máy ngủ lúc {tip_time}"),
-            SampleKind::Shutdown => format!("Tắt máy lúc {tip_time}"),
+            SampleKind::Sleep => tf!("Máy ngủ lúc {tip_time}", "Asleep at {tip_time}"),
+            SampleKind::Shutdown => tf!("Tắt máy lúc {tip_time}", "Shutdown at {tip_time}"),
             SampleKind::Normal => {
                 format!("{tip_time} · {} {}", metric.label(), format_metric_total(picked, metric))
             }
@@ -471,7 +474,7 @@ fn history_interactive_chart(
 
     let head_row = row([
         text(
-            format!("{} theo {} · Bấm vào mốc để xem 5 app đứng đầu", metric.label(), range.label()),
+            tf!("{} theo {} · Bấm vào mốc để xem 5 app đứng đầu", "{} by {} · Click a point for the top 5 apps", metric.label(), range.label()),
             11.5,
             500,
         )
@@ -517,14 +520,14 @@ fn history_top_panel(
             SampleKind::Sleep => (
                 "f-sleep",
                 WARN,
-                format!("Máy ngủ lúc {time_s} ({})", format_gap_duration(rec.span_mins)),
-                "Không ghi số liệu ứng dụng trong lúc máy đang ngủ.",
+                tf!("Máy ngủ lúc {time_s} ({})", "Asleep at {time_s} ({})", format_gap_duration(rec.span_mins)),
+                t!("Không ghi số liệu ứng dụng trong lúc máy đang ngủ.", "App data is not recorded during sleep."),
             ),
             SampleKind::Shutdown => (
                 "f-power",
                 BAD,
-                format!("Tắt máy lúc {time_s} ({})", format_gap_duration(rec.span_mins)),
-                "Máy tắt hoặc khởi động lại trong khoảng thời gian này.",
+                tf!("Tắt máy lúc {time_s} ({})", "Shutdown at {time_s} ({})", format_gap_duration(rec.span_mins)),
+                t!("Máy tắt hoặc khởi động lại trong khoảng thời gian này.", "The PC shut down or restarted during this time."),
             ),
             SampleKind::Normal => unreachable!(),
         };
@@ -540,15 +543,14 @@ fn history_top_panel(
     }
 
     let span_note = if rec.span_mins >= 10 {
-        format!(" · Trung bình {} phút", rec.span_mins)
+        tf!(" · Trung bình {} phút", " · {} min average", rec.span_mins)
     } else {
         String::new()
     };
     let gpu_s = rec
         .gpu_x10
         .map_or_else(|| "0%".into(), |v| pct1(f32::from(v) / 10.0));
-    let totals = format!(
-        "CPU {} · RAM {} · Ổ đĩa {} · GPU {}",
+    let totals = tf!("CPU {} · RAM {} · Ổ đĩa {} · GPU {}", "CPU {} · RAM {} · Disk {} · GPU {}",
         pct1(f32::from(rec.cpu_x10) / 10.0),
         pct1(f32::from(rec.ram_pct_x10) / 10.0),
         rate_text(u64::from(rec.disk_kbs).saturating_mul(1024)),
@@ -556,7 +558,7 @@ fn history_top_panel(
     );
     let head = row([
         ellipsis(
-            format!("Top 5 {} lúc {time_s}{span_note}", tm.history_metric.label()),
+            tf!("Top 5 {} lúc {time_s}{span_note}", "Top 5 {} at {time_s}{span_note}", tm.history_metric.label()),
             13.5,
             600,
         )
@@ -570,7 +572,7 @@ fn history_top_panel(
     let mut rows: Vec<N> = Vec::with_capacity(apps.len().max(1));
     if apps.is_empty() {
         rows.push(
-            row([text("Không có ứng dụng nào dùng đáng kể ở thời điểm này", 13.0, 500).color(MUTED)])
+            row([text(t!("Không có ứng dụng nào dùng đáng kể ở thời điểm này", "No significant app activity at this time"), 13.0, 500).color(MUTED)])
                 .h(Len::Px(30.0)),
         );
     } else {
@@ -639,7 +641,7 @@ pub(super) fn connections_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h
         Do::ConnFilter,
     );
     let search = search_field(
-        "Tìm cổng, địa chỉ, tên miền hoặc tên app (Ctrl+F)",
+        t!("Tìm cổng, địa chỉ, tên miền hoặc tên app (Ctrl+F)", "Find port, address, domain or app (Ctrl+F)"),
         &tm.conn_query,
         tm.conn_query_turn,
         |s| act(Do::ConnQuery(s)),
@@ -676,15 +678,15 @@ pub(super) fn connections_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h
             .pad(6.0, 0.0, 4.0, 0.0)
             .radius(7.0)
             .hover(HOVER)
-            .button(format!("Xếp theo {label}"), act(Do::ConnSort(c)))
+            .button(tf!("Xếp theo {label}", "Sort by {label}"), act(Do::ConnSort(c)))
     };
 
     let header = row([
-        sort_btn(ConnSortCol::App, "Ứng dụng", Len::Fill(1.0)),
-        sort_btn(ConnSortCol::Proto, "Loại", Len::Px(proto_w)),
-        sort_btn(ConnSortCol::Local, "Địa chỉ máy", Len::Px(local_w)),
-        sort_btn(ConnSortCol::Remote, "Địa chỉ bên kia", Len::Px(remote_w)),
-        sort_btn(ConnSortCol::State, "Trạng thái", Len::Px(state_w)),
+        sort_btn(ConnSortCol::App, t!("Ứng dụng", "Apps"), Len::Fill(1.0)),
+        sort_btn(ConnSortCol::Proto, t!("Loại", "Type"), Len::Px(proto_w)),
+        sort_btn(ConnSortCol::Local, t!("Địa chỉ máy", "Local address"), Len::Px(local_w)),
+        sort_btn(ConnSortCol::Remote, t!("Địa chỉ bên kia", "Remote address"), Len::Px(remote_w)),
+        sort_btn(ConnSortCol::State, t!("Trạng thái", "Status"), Len::Px(state_w)),
     ])
     .gap(2.0)
     .w(Len::Px(row_w))
@@ -699,15 +701,15 @@ pub(super) fn connections_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h
     let mut row_nodes = Vec::with_capacity(vw.end.saturating_sub(vw.start) + 1);
     if !tm.conn_loaded {
         row_nodes.push(
-            row([text("Đang đọc kết nối TCP và UDP…", 13.0, 500).color(MUTED)])
+            row([text(t!("Đang đọc kết nối TCP và UDP…", "Loading TCP and UDP…"), 13.0, 500).color(MUTED)])
                 .h(Len::Px(ROW_H))
                 .pad(10.0, 0.0, 10.0, 0.0),
         );
     } else if visible.is_empty() {
         let msg = if tm.connections.is_empty() {
-            "Chưa có kết nối nào"
+            t!("Chưa có kết nối nào", "No connections yet")
         } else {
-            "Không có kết nối phù hợp"
+            t!("Không có kết nối phù hợp", "No matching connections")
         };
         row_nodes.push(
             row([text(msg, 13.0, 500).color(MUTED)])
@@ -795,8 +797,8 @@ fn conn_row(
     } else {
         match tm.dns_cache.get(&c.remote_addr) {
             Some(DnsLookup::Resolved(host)) => format!("{host}:{}", c.remote_port),
-            Some(DnsLookup::Pending) => format!("{} (đang tra…)", c.remote_endpoint()),
-            Some(DnsLookup::NotFound) => format!("{} (không tên)", c.remote_endpoint()),
+            Some(DnsLookup::Pending) => tf!("{} (đang tra…)", "{} (lookup…)", c.remote_endpoint()),
+            Some(DnsLookup::NotFound) => tf!("{} (không tên)", "{} (unnamed)", c.remote_endpoint()),
             None => c.remote_endpoint(),
         }
     };
@@ -849,7 +851,7 @@ pub(super) fn conn_context_menu_overlay(
     if can_kill_proc(c.pid, tm.self_pid, c.critical, &c.exe) {
         items.push(menu_item(
             "f-error-circle",
-            "Kết thúc tiến trình",
+            t!("Kết thúc tiến trình", "End process"),
             BAD,
             None,
             act(Do::ConnKill(c.id)),
@@ -859,7 +861,7 @@ pub(super) fn conn_context_menu_overlay(
     if c.state == ConnState::Listen && c.local_port > 0 {
         items.push(menu_item(
             "f-open",
-            &format!("Mở http://localhost:{}", c.local_port),
+            &tf!("Mở http://localhost:{}", "Open http://localhost:{}", c.local_port),
             WHITE,
             None,
             act(Do::ConnOpenLocalhost(c.local_port)),
@@ -867,7 +869,7 @@ pub(super) fn conn_context_menu_overlay(
     }
     items.push(menu_item(
         "f-copy",
-        "Chép địa chỉ của máy",
+        t!("Chép địa chỉ của máy", "Copy local address"),
         WHITE,
         None,
         act(Do::ConnCopyAddr(c.local_endpoint())),
@@ -875,14 +877,14 @@ pub(super) fn conn_context_menu_overlay(
     if c.has_remote() {
         items.push(menu_item(
             "f-copy",
-            "Chép địa chỉ bên kia",
+            t!("Chép địa chỉ bên kia", "Copy remote address"),
             WHITE,
             None,
             act(Do::ConnCopyAddr(c.remote_endpoint())),
         ));
         items.push(menu_item(
             "f-globe",
-            "Tra tên",
+            t!("Tra tên", "Resolve"),
             WHITE,
             None,
             act(Do::ConnResolve(c.remote_addr.clone())),
@@ -931,7 +933,7 @@ pub(super) fn startup_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
         Do::StartupFilter,
     );
     let search = search_field(
-        "Tìm tên ứng dụng hoặc nơi khai báo (Ctrl+F)",
+        t!("Tìm tên ứng dụng hoặc nơi khai báo (Ctrl+F)", "Find app or source (Ctrl+F)"),
         &tm.startup_query,
         tm.startup_query_turn,
         |s| act(Do::StartupQuery(s)),
@@ -943,8 +945,8 @@ pub(super) fn startup_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
         .bg(CHIP)
         .hover(CHIP_HOVER)
         .radius(9.0)
-        .button("Làm mới", act(Do::StartupRefresh))
-        .tip("Đọc lại danh sách khởi động");
+        .button(t!("Làm mới", "Refresh"), act(Do::StartupRefresh))
+        .tip(t!("Đọc lại danh sách khởi động", "Reload startup list"));
 
     let toolbar = row([filter_seg, search, refresh])
         .gap(8.0)
@@ -956,15 +958,15 @@ pub(super) fn startup_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
     let open_w = 34.0;
 
     let header = row([
-        row([text("Ứng dụng", 12.5, 600).color(MUTED)])
+        row([text(t!("Ứng dụng", "Apps"), 12.5, 600).color(MUTED)])
             .w(Len::Fill(1.0))
             .h(Len::Px(30.0))
             .pad(8.0, 0.0, 4.0, 0.0),
-        row([text("Nơi khai báo", 12.5, 600).color(MUTED)])
+        row([text(t!("Nơi khai báo", "Source"), 12.5, 600).color(MUTED)])
             .w(Len::Px(src_w))
             .h(Len::Px(30.0))
             .pad(4.0, 0.0, 4.0, 0.0),
-        row([text("Trạng thái", 12.5, 600).color(MUTED)])
+        row([text(t!("Trạng thái", "Status"), 12.5, 600).color(MUTED)])
             .w(Len::Px(status_w))
             .h(Len::Px(30.0))
             .pad(4.0, 0.0, 4.0, 0.0),
@@ -983,15 +985,15 @@ pub(super) fn startup_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
     let mut row_nodes = Vec::with_capacity(vw.end.saturating_sub(vw.start) + 1);
     if !tm.startup_loaded {
         row_nodes.push(
-            row([text("Đang đọc danh sách khởi động cùng Windows…", 13.0, 500).color(MUTED)])
+            row([text(t!("Đang đọc danh sách khởi động cùng Windows…", "Loading startup items…"), 13.0, 500).color(MUTED)])
                 .h(Len::Px(ROW_H))
                 .pad(10.0, 0.0, 10.0, 0.0),
         );
     } else if visible.is_empty() {
         let msg = if tm.startup.is_empty() {
-            "Chưa có mục khởi động nào"
+            t!("Chưa có mục khởi động nào", "No startup items")
         } else {
-            "Không có mục phù hợp"
+            t!("Không có mục phù hợp", "No matches")
         };
         row_nodes.push(
             row([text(msg, 13.0, 500).color(MUTED)])
@@ -1050,7 +1052,7 @@ fn startup_row(
     };
     let mut left_parts = vec![img, ellipsis(&s.name, 13.0, 500).grow()];
     if s.missing {
-        left_parts.push(mini_badge("File không còn", WARN, WARN.alpha(0.18)));
+        left_parts.push(mini_badge(t!("File không còn", "Missing file"), WARN, WARN.alpha(0.18)));
     }
     let name_cell = row(left_parts)
         .gap(7.0)
@@ -1072,7 +1074,7 @@ fn startup_row(
     let busy = tm.startup_busy.contains(&s.id);
     let status_cell = if s.policy_locked {
         row([mini_badge(
-            if s.enabled { "Bật (chính sách)" } else { "Tắt (chính sách)" },
+            if s.enabled { t!("Bật (chính sách)", "On (policy)") } else { t!("Tắt (chính sách)", "Off (policy)") },
             MUTED,
             WHITE.alpha(0.08),
         )])
@@ -1081,16 +1083,16 @@ fn startup_row(
         .pad(4.0, 0.0, 4.0, 0.0)
     } else {
         let (lbl, fg, bg) = if busy {
-            ("Đang đổi…", MUTED, CHIP)
+            (t!("Đang đổi…", "Changing…"), MUTED, CHIP)
         } else if s.enabled {
-            ("Đang bật", OK, OK.alpha(0.18))
+            (t!("Đang bật", "On"), OK, OK.alpha(0.18))
         } else {
-            ("Đang tắt", MUTED, CHIP)
+            (t!("Đang tắt", "Off"), MUTED, CHIP)
         };
         let btn_label = if s.enabled {
-            format!("Tắt {}", s.name)
+            tf!("Tắt {}", "Disable {}", s.name)
         } else {
-            format!("Bật {}", s.name)
+            tf!("Bật {}", "Enable {}", s.name)
         };
         let btn = row([
             blank(Len::Px(7.0), 7.0)
@@ -1106,9 +1108,9 @@ fn startup_row(
         .radius(8.0)
         .button(btn_label, act(Do::StartupToggle(s.id.clone())))
         .tip(if s.needs_admin {
-            "Cần quyền quản trị (qua pilune-clean)"
+            t!("Cần quyền quản trị (qua pilune-clean)", "Needs administrator rights (pilune-clean)")
         } else {
-            "Bật hoặc tắt chạy cùng Windows"
+            t!("Bật hoặc tắt chạy cùng Windows", "Toggle startup with Windows")
         });
         row([btn])
             .w(Len::Px(status_w))
@@ -1122,8 +1124,8 @@ fn startup_row(
             .center()
             .radius(7.0)
             .hover(CHIP_HOVER)
-            .button(format!("Mở vị trí file {}", s.name), act(Do::Reveal(s.path.clone())))
-            .tip("Mở vị trí file")
+            .button(tf!("Mở vị trí file {}", "Open location of {}", s.name), act(Do::Reveal(s.path.clone())))
+            .tip(t!("Mở vị trí file", "Open file location"))
     } else {
         blank(Len::Px(28.0), 28.0)
     };
@@ -1157,7 +1159,7 @@ pub(super) fn startup_context_menu_overlay(
     if !s.policy_locked {
         items.push(menu_item(
             if s.enabled { "f-pause" } else { "f-play" },
-            if s.enabled { "Tắt khởi động cùng Windows" } else { "Bật khởi động cùng Windows" },
+            if s.enabled { t!("Tắt khởi động cùng Windows", "Disable startup") } else { t!("Bật khởi động cùng Windows", "Enable startup") },
             WHITE,
             None,
             act(Do::StartupToggle(s.id.clone())),
@@ -1166,7 +1168,7 @@ pub(super) fn startup_context_menu_overlay(
     if !s.path.is_empty() && !s.missing {
         items.push(menu_item(
             "f-folder-open",
-            "Mở vị trí file",
+            t!("Mở vị trí file", "Open file location"),
             WHITE,
             None,
             act(Do::Reveal(s.path.clone())),

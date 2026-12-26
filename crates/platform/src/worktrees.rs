@@ -1,4 +1,5 @@
 //! Đọc và thay đổi worktree ở luồng nền.
+use pilune_core::t;
 use crate::{
     repos::{find_in_path, is_remote_or_wsl, run_hidden_with_timeout, tree_status},
     worker,
@@ -51,7 +52,7 @@ fn list(exe: &Path, root: &Path) -> Option<Vec<Worktree>> {
             let path = fields.next()?.strip_prefix("worktree ")?.to_owned();
             let mut row = Worktree {
                 path,
-                block: (i == 0).then(|| "Thư mục chính".into()),
+                block: (i == 0).then(|| t!("Thư mục chính", "Main worktree").into()),
                 ..Default::default()
             };
             for field in fields {
@@ -62,15 +63,15 @@ fn list(exe: &Path, root: &Path) -> Option<Vec<Worktree>> {
                     row.branch = branch.into()
                 }
                 if field == "locked" || field.starts_with("locked ") {
-                    row.block = Some("Đang khoá".into())
+                    row.block = Some(t!("Đang khoá", "Locked").into())
                 }
                 if field.starts_with("prunable ") {
-                    row.block = Some("Thiếu thư mục".into())
+                    row.block = Some(t!("Thiếu thư mục", "Folder missing").into())
                 }
             }
             if row.branch.is_empty() {
-                row.branch = "HEAD tách rời".into();
-                row.block = Some("Không có nhánh".into())
+                row.branch = t!("HEAD tách rời", "Detached HEAD").into();
+                row.block = Some(t!("Không có nhánh", "No branch").into())
             }
             Some(row)
         })
@@ -140,14 +141,14 @@ fn check(exe: &Path, root: &Path, row: &mut Worktree, main: Option<&str>, active
         || !path.is_dir()
         || fs::symlink_metadata(path).map_or(true, |m| m.file_attributes() & 0x400 != 0)
     {
-        return Some("Không đọc được thư mục");
+        return Some(t!("Không đọc được thư mục", "Cannot read folder"));
     }
     if let Some((n, t)) = tree_status(exe, path) {
         row.dirty = Some(n);
         row.changed = t
     }
     let Some(main) = main else {
-        return Some("Chưa rõ nhánh chính");
+        return Some(t!("Chưa rõ nhánh chính", "Unknown main branch"));
     };
     if let Some(delta) = git(
         exe,
@@ -160,23 +161,23 @@ fn check(exe: &Path, root: &Path, row: &mut Worktree, main: Option<&str>, active
         row.merged = a == 0 && format!("refs/heads/{}", row.branch) != main;
     }
     if format!("refs/heads/{}", row.branch) == main {
-        return Some("Nhánh chính");
+        return Some(t!("Nhánh chính", "Main branch"));
     }
     if row.block.is_some() {
         return None;
     }
     if row.dirty != Some(0) {
         return Some(if row.dirty.is_none() {
-            "Chưa kiểm tra được file"
+            t!("Chưa kiểm tra được file", "Files unchecked")
         } else {
-            "Có file chưa commit"
+            t!("Có file chưa commit", "Uncommitted files")
         });
     }
     if active.iter().any(|p| inside(p, path)) {
-        return Some("Có tiến trình hoặc agent đang chạy");
+        return Some(t!("Có tiến trình hoặc agent đang chạy", "Process or agent running"));
     }
     if git(exe, path, &["stash", "list", "-1", "--format=%H"]).is_none_or(|s| !s.is_empty()) {
-        return Some("Chưa xác nhận sạch stash");
+        return Some(t!("Chưa xác nhận sạch stash", "Stash not verified"));
     }
     if !row.merged
         && git(
@@ -193,7 +194,7 @@ fn check(exe: &Path, root: &Path, row: &mut Worktree, main: Option<&str>, active
         )
         .is_none_or(|s| s.trim().is_empty())
     {
-        return Some("Chưa gộp hoặc chưa xác nhận đã đẩy");
+        return Some(t!("Chưa gộp hoặc chưa xác nhận đã đẩy", "Merge or push unverified"));
     }
     None
 }
@@ -313,7 +314,7 @@ impl Browser {
             };
             if dirs.is_none() {
                 for r in &mut rows {
-                    r.block.get_or_insert("Chưa kiểm tra được tiến trình".into());
+                    r.block.get_or_insert(t!("Chưa kiểm tra được tiến trình", "Processes unchecked").into());
                 }
             }
             let paths: Vec<_> = rows

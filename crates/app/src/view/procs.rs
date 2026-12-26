@@ -2,6 +2,7 @@
 //! ô tìm, chọn cột xếp (CPU/RAM/GPU), 3 nhóm Ứng dụng / Chạy nền / Windows, gộp con,
 //! khung chi tiết ngay dưới dòng đã bấm, và chế độ xem "File đang bị giữ".
 
+use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, TILE2, WARN, WHITE};
 use pilune_core::data::Unix;
 use pilune_core::fmt;
@@ -32,7 +33,7 @@ fn decimal1(v: f32) -> String {
         return "0%".into();
     }
     let s = format!("{v:.1}");
-    let clean = s.strip_suffix(".0").map_or_else(|| s.replace('.', ","), str::to_string);
+    let clean = s.strip_suffix(".0").map_or_else(|| s.replace('.', t!(",", ".")), str::to_string);
     format!("{clean}%")
 }
 
@@ -46,31 +47,31 @@ fn metric_text(cpu: f32, ram: u64, gpu: f32, sort: ProcSort) -> String {
 
 fn uptime_text(now_unix: Unix, started_unix: Unix) -> String {
     if started_unix <= 0 || now_unix <= 0 {
-        return "Không rõ".into();
+        return t!("Không rõ", "Unknown").into();
     }
     let secs = now_unix.saturating_sub(started_unix);
     if secs < 60 {
-        return format!("{secs} giây");
+        return tf!("{secs} giây", "{secs}s");
     }
     let mins = secs / 60;
     if mins < 60 {
-        return format!("{mins} phút");
+        return tf!("{mins} phút", "{mins} min");
     }
     let hours = mins / 60;
     let rem_m = mins % 60;
     if hours < 24 {
         return if rem_m == 0 {
-            format!("{hours} giờ")
+            tf!("{hours} giờ", "{hours}h")
         } else {
-            format!("{hours} giờ {rem_m} phút")
+            tf!("{hours} giờ {rem_m} phút", "{hours}h {rem_m}m")
         };
     }
     let days = hours / 24;
     let rem_h = hours % 24;
     if rem_h == 0 {
-        format!("{days} ngày")
+        tf!("{days} ngày", "{days}d")
     } else {
-        format!("{days} ngày {rem_h} giờ")
+        tf!("{days} ngày {rem_h} giờ", "{days}d {rem_h}h")
     }
 }
 
@@ -82,7 +83,7 @@ pub(super) fn body(cx: &Cx) -> Node<Action> {
         kids.push(
             row([
                 icon("f-document", 15.0).color(cx.theme().accent),
-                text("Thả file vào đây để xem app đang giữ", 13.0, 600),
+                text(t!("Thả file vào đây để xem app đang giữ", "Drop a file to see which app holds it"), 13.0, 600),
             ])
             .h(Len::Px(34.0))
             .gap(8.0)
@@ -105,7 +106,7 @@ pub(super) fn body(cx: &Cx) -> Node<Action> {
 fn search_bar(cx: &Cx) -> Node<Action> {
     let p = &cx.app.procs;
     let field = Node::new(Kind::Input {
-        hint: "Tìm tên hoặc dán đường dẫn file".into(),
+        hint: t!("Tìm tên hoặc dán đường dẫn file", "Find a name or paste a path").into(),
         style: TextStyle::new(13.5, 500),
         make: |s| Action::Procs(Do::Query(s)),
         live: Some(Live {
@@ -129,7 +130,7 @@ fn search_bar(cx: &Cx) -> Node<Action> {
                 .center()
                 .radius(8.0)
                 .hover(HOVER)
-                .button("Xoá ô tìm", Action::Procs(Do::ClearQuery)),
+                .button(t!("Xoá ô tìm", "Clear search"), Action::Procs(Do::ClearQuery)),
         );
     }
     let bar = row(items)
@@ -145,8 +146,8 @@ fn search_bar(cx: &Cx) -> Node<Action> {
         .bg(TILE2)
         .hover(WHITE.alpha(0.12))
         .radius(11.0)
-        .button("Mở rộng", Action::TaskMgr(pilune_core::taskmgr::Do::OpenFromCard))
-        .tip("Mở cửa sổ Trình quản lý tác vụ");
+        .button(t!("Mở rộng", "Extend"), Action::TaskMgr(pilune_core::taskmgr::Do::OpenFromCard))
+        .tip(t!("Mở cửa sổ Trình quản lý tác vụ", "Open task manager"));
     row([bar, expand_btn]).gap(6.0)
 }
 
@@ -193,12 +194,12 @@ fn process_list(cx: &Cx) -> Node<Action> {
     let p = &cx.app.procs;
     let mut rows_ui: Vec<Node<Action>> = Vec::new();
     if !p.loaded {
-        rows_ui.push(note("Đang đọc danh sách tiến trình…").pad(4.0, 12.0, 0.0, 12.0));
+        rows_ui.push(note(t!("Đang đọc danh sách tiến trình…", "Loading processes…")).pad(4.0, 12.0, 0.0, 12.0));
     } else {
         let groups = p.visible_groups();
         let any = groups.iter().any(|(_, list)| !list.is_empty());
         if !any {
-            rows_ui.push(note("Không có tiến trình phù hợp").pad(4.0, 12.0, 0.0, 12.0));
+            rows_ui.push(note(t!("Không có tiến trình phù hợp", "No matching processes")).pad(4.0, 12.0, 0.0, 12.0));
         } else {
             let mut first_group = true;
             for (group, list) in groups {
@@ -273,7 +274,7 @@ fn push_proc_row(cx: &Cx, r: &ProcRow, out: &mut Vec<Node<Action>>) {
                 .bg(WHITE.alpha(0.08))
                 .hover(WHITE.alpha(0.15))
                 .radius(8.0)
-                .button("Mở tiến trình con", Action::Procs(Do::ToggleExpand(key))),
+                .button(t!("Mở tiến trình con", "Show child processes"), Action::Procs(Do::ToggleExpand(key))),
             ),
         );
     }
@@ -356,7 +357,7 @@ fn detail_box(cx: &Cx, entry: &ProcEntry, group_count: usize, ram: u64, threads:
     let key = entry.key;
     let uptime = uptime_text(cx.app.unix(), entry.started_unix);
     let short_path = if entry.path.is_empty() {
-        "Không đọc được đường dẫn".to_string()
+        t!("Không đọc được đường dẫn", "Path unavailable").to_string()
     } else {
         shorten_home(&entry.path, Some(&cx.app.home_dir))
     };
@@ -365,7 +366,7 @@ fn detail_box(cx: &Cx, entry: &ProcEntry, group_count: usize, ram: u64, threads:
         row([text(k, 13.0, 500).color(MUTED), space(), text(v, 13.0, 600)]).gap(6.0)
     };
     let ram_label = if group_count > 1 {
-        format!("{} ({group_count} tiến trình)", fmt::bytes(ram))
+        tf!("{} ({group_count} tiến trình)", "{} ({group_count} processes)", fmt::bytes(ram))
     } else {
         fmt::bytes(ram)
     };
@@ -373,7 +374,7 @@ fn detail_box(cx: &Cx, entry: &ProcEntry, group_count: usize, ram: u64, threads:
     let mut actions: Vec<Node<Action>> = Vec::new();
     if entry.can_kill {
         let confirming = p.is_confirming(key);
-        let label = if confirming { "Bấm lần nữa" } else { "Kết thúc" };
+        let label = if confirming { t!("Bấm lần nữa", "Press again") } else { t!("Kết thúc", "End") };
         let (bg, fg) = if confirming { (BAD, WHITE) } else { (BAD.alpha(0.16), BAD) };
         actions.push(
             track_list(
@@ -396,7 +397,7 @@ fn detail_box(cx: &Cx, entry: &ProcEntry, group_count: usize, ram: u64, threads:
             track_list(
                 row([
                     icon("f-leaf-two", 13.0).color(if eco_on { OK } else { MUTED }),
-                    text("Tiết kiệm", 13.0, 600).color(fg),
+                    text(t!("Tiết kiệm", "Saver"), 13.0, 600).color(fg),
                 ])
                 .h(Len::Px(30.0))
                 .gap(5.0)
@@ -405,7 +406,7 @@ fn detail_box(cx: &Cx, entry: &ProcEntry, group_count: usize, ram: u64, threads:
                 .bg(bg)
                 .hover(WHITE.alpha(0.16))
                 .radius(9.0)
-                .button("Tiết kiệm", Action::Procs(Do::Eco(key, !eco_on))),
+                .button(t!("Tiết kiệm", "Saver"), Action::Procs(Do::Eco(key, !eco_on))),
             ),
         );
     }
@@ -415,7 +416,7 @@ fn detail_box(cx: &Cx, entry: &ProcEntry, group_count: usize, ram: u64, threads:
             track_list(
                 row([
                     icon("f-folder-open", 13.0).color(MUTED),
-                    text("Mở vị trí file", 13.0, 600),
+                    text(t!("Mở vị trí file", "Open file location"), 13.0, 600),
                 ])
                 .h(Len::Px(30.0))
                 .gap(5.0)
@@ -424,7 +425,7 @@ fn detail_box(cx: &Cx, entry: &ProcEntry, group_count: usize, ram: u64, threads:
                 .bg(CHIP)
                 .hover(WHITE.alpha(0.16))
                 .radius(9.0)
-                .button("Mở vị trí file", Action::Procs(Do::Reveal(entry.path.clone()))),
+                .button(t!("Mở vị trí file", "Open file location"), Action::Procs(Do::Reveal(entry.path.clone()))),
             ),
         );
     }
@@ -437,9 +438,9 @@ fn detail_box(cx: &Cx, entry: &ProcEntry, group_count: usize, ram: u64, threads:
 
     let mut kids = vec![
         kv("PID", key.pid.to_string()),
-        kv("Thời gian chạy", uptime),
+        kv(t!("Thời gian chạy", "Uptime"), uptime),
         kv("RAM", ram_label),
-        kv("Số luồng", threads.to_string()),
+        kv(t!("Số luồng", "Threads"), threads.to_string()),
         path_node.pad(0.0, 2.0, 0.0, 2.0),
     ];
     if !actions.is_empty() {
@@ -470,7 +471,7 @@ fn file_lock_view(cx: &Cx) -> Node<Action> {
     let header = row([
         icon("f-lock-closed", 15.0).color(cx.theme().accent),
         col([
-            text("File đang bị giữ", 13.5, 600),
+            text(t!("File đang bị giữ", "Locked file"), 13.5, 600),
             ellipsis(short, 13.0, 500).color(MUTED),
         ])
         .gap(2.0)
@@ -480,7 +481,7 @@ fn file_lock_view(cx: &Cx) -> Node<Action> {
             .center()
             .radius(8.0)
             .hover(HOVER)
-            .button("Đóng", Action::Procs(Do::CloseLock)),
+            .button(t!("Đóng", "Close"), Action::Procs(Do::CloseLock)),
     ])
     .gap(8.0)
     .pad(10.0, 8.0, 6.0, 8.0)
@@ -491,14 +492,14 @@ fn file_lock_view(cx: &Cx) -> Node<Action> {
     match &p.file_lock {
         FileLockState::Idle => {}
         FileLockState::Loading(_) => {
-            body_items.push(note("Đang kiểm tra app nào đang giữ file…").pad(4.0, 6.0, 0.0, 6.0));
+            body_items.push(note(t!("Đang kiểm tra app nào đang giữ file…", "Checking which app holds this file…")).pad(4.0, 6.0, 0.0, 6.0));
         }
         FileLockState::NotFound(_) => {
-            body_items.push(note("Không tìm thấy file tại đường dẫn này").pad(4.0, 6.0, 0.0, 6.0));
+            body_items.push(note(t!("Không tìm thấy file tại đường dẫn này", "File not found at this path")).pad(4.0, 6.0, 0.0, 6.0));
         }
         FileLockState::TimedOut(_) => {
             body_items.push(
-                text("Quá thời gian kiểm tra đường dẫn mạng", 13.0, 500)
+                text(t!("Quá thời gian kiểm tra đường dẫn mạng", "Network path check timed out"), 13.0, 500)
                     .color(WARN)
                     .pad(4.0, 6.0, 0.0, 6.0),
             );
@@ -508,7 +509,7 @@ fn file_lock_view(cx: &Cx) -> Node<Action> {
         }
         FileLockState::Done { lockers, .. } => {
             if lockers.is_empty() {
-                body_items.push(note("Không có app nào đang giữ file này").pad(4.0, 6.0, 0.0, 6.0));
+                body_items.push(note(t!("Không có app nào đang giữ file này", "No app holds this file")).pad(4.0, 6.0, 0.0, 6.0));
             } else {
                 let mut rows_ui = Vec::new();
                 for entry in lockers {

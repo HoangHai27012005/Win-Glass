@@ -1,5 +1,6 @@
 //! Sổ giao dịch chống mất điện trong `%LOCALAPPDATA%\Pilune\sap-xep\`, `FlushFileBuffers` ở bước ghi ý định và sau từng file.
 
+use pilune_core::t;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
@@ -124,7 +125,7 @@ impl JournalWriter {
     }
 
     pub(crate) fn check(&self) -> io::Result<()> {
-        if self.failed { return Err(io::Error::other("Lỗi ghi sổ, dừng giao dịch")); }
+        if self.failed { return Err(io::Error::other(t!("Lỗi ghi sổ, dừng giao dịch", "Journal error. Stopped"))); }
         Ok(())
     }
 
@@ -247,7 +248,7 @@ pub(crate) fn parse_journal_reader<R: BufRead>(reader: R, file_path: PathBuf) ->
         status = RunStatus::Pending;
         skipped.push(Skipped {
             name: meta.id.clone(),
-            reason: "Sổ giao dịch có dòng hỏng trước khi chốt, cần đối soát thủ công".into(),
+            reason: t!("Sổ giao dịch có dòng hỏng trước khi chốt, cần đối soát thủ công", "Invalid record before journal closed. Check manually").into(),
         });
     }
     Some(ParsedRun {

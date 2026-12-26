@@ -1,5 +1,6 @@
 //! Game Steam đã cài: đọc `libraryfolders.vdf`, `appmanifest_*.acf`, icon và chạy bằng `steam://rungameid/`.
 
+use pilune_core::t;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -80,7 +81,7 @@ pub fn app_id(id: &str) -> Option<&str> {
 /// Chạy game Steam bằng giao thức `steam://rungameid/<appid>`.
 pub fn launch(appid: &str) -> io::Result<()> {
     if appid.is_empty() || !appid.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "appid Steam không hợp lệ"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, t!("appid Steam không hợp lệ", "Invalid Steam app ID")));
     }
     let _com = ComGuard::init();
     let uri = encode_wide_nul(&format!("steam://rungameid/{appid}"));

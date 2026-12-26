@@ -1,0 +1,71 @@
+name: Windows
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy
+      - uses: Swatinem/rust-cache@bc2d2e71bd35c5549942babaa51a89c586b981d1 # v2.8.1
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --locked check licenses
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test without an interactive desktop or physical devices
+        shell: pwsh
+        run: |
+          $skip = @(
+            # Desktop focus, hit testing, composition, capture and monitor layout
+            'non_activating_window_preserves_foreground'
+            'v37_focus_on_private_desktop'
+            'v38_start_focus_on_private_desktop'
+            'perf_minute'
+            'glass_blur_brush_builds_and_attaches_to_rounded_frame'
+            'set_glass_blur_updates_ui_and_clears_frame_cache'
+            'live_windows_filter_tool_owned_and_detect_fullscreen_and_flash'
+            'windows_go_into_the_grid_and_back'
+            'grid_only_remembers_filled_cells'
+            'a_burst_of_clicks_ends_where_the_user_wants_and_stays_maximized'
+            'a_known_window_lands_on_its_icon_and_others_keep_the_taskbars_answer'
+            'reads_a_square_around_a_point_and_its_middle'
+            'wgc_captures_test_owned_window_and_excludes_pilune_windows'
+            'screens_returns_valid_displays'
+            'reads_every_screen_once'
+            'hidden_host_shares_window_coalesces_wallpaper_300ms_and_cleans_up'
+            # Windows 11 shell, Store apps, Explorer pins and indexed search
+            'list_has_settings_and_ids_match_open_windows'
+            'extracts_real_icons_for_windows_settings_and_tools'
+            'verb_resolves_location_for_win32_and_store_without_opening_windows'
+            'parts_of_windows_have_the_icon_windows_shows'
+            'taskbar_pins_reads_unique_nonempty_ids'
+            'start_pins_returns_only_known_unique_ids'
+            'icon_of_system_exe_and_aumid_returns_valid_pic'
+            'measures_windows_search_timing_without_printing_paths'
+            # Audio endpoints, wireless radios, USB, power and battery
+            'peak_reads_valid_range_and_releases_after_idle'
+            'reads_sound_and_power_without_changes'
+            'windows_accepts_the_device_query'
+            'reads_radios_without_hanging'
+            'reads_the_connected_network'
+            'windows_lists_usb_nodes_and_their_names'
+            'real_receivers_are_listed_right_after_start'
+            'reads_real_windows_power_plans_read_only'
+            'reads_system_battery_state'
+          )
+          $filters = foreach ($test in $skip) { '--skip'; $test }
+          cargo test --workspace -- @filters

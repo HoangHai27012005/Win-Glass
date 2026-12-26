@@ -1,3 +1,4 @@
+use pilune_core::{t, tf};
 use super::*;
 use crate::repos::{find_in_path, git_dir_of, run_hidden_with_timeout};
 use std::{
@@ -253,8 +254,18 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
                 Kind::Project(p, _) => format!("repo:{}", p.display()),
                 _ => name.into(),
             };
+            // Giữ nguyên id và tên thư mục dự án khi đổi ngôn ngữ.
+            let name = match (group, name) {
+                (0, "File tạm của bạn") => t!("File tạm của bạn", "Your temp files"),
+                (0, "Ảnh thu nhỏ") => t!("Ảnh thu nhỏ", "Thumbnails"),
+                (0, "Cache shader") => t!("Cache shader", "Shader cache"),
+                (0, "Báo lỗi app") => t!("Báo lỗi app", "App error reports"),
+                (0, "Thùng rác") => t!("Thùng rác", "Recycle bin"),
+                (2, "Log npm") => t!("Log npm", "npm logs"),
+                _ => name,
+            };
             let note = if !exe.is_empty() && running(exe) {
-                format!("{note} · Đóng {name} để dọn được nhiều hơn")
+                tf!("{note} · Đóng {name} để dọn được nhiều hơn", "{note} · Close {name} to remove more")
             } else {
                 note.to_owned()
             };
@@ -281,7 +292,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             "File tạm của bạn",
             0,
             true,
-            "An toàn · Cũ hơn 24 giờ",
+            t!("An toàn · Cũ hơn 24 giờ", "Safe · Over 24 hours old"),
             vec![temp],
             Kind::Files,
             "",
@@ -291,7 +302,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
         "Ảnh thu nhỏ",
         0,
         true,
-        "An toàn · Windows tạo lại",
+        t!("An toàn · Windows tạo lại", "Safe · Windows rebuilds"),
         vec![],
         Kind::Handler("Thumbnail Cache"),
         "",
@@ -300,7 +311,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
         "Cache shader",
         0,
         true,
-        "An toàn · Đồ hoạ",
+        t!("An toàn · Đồ hoạ", "Safe · Graphics"),
         ["NVIDIA/DXCache", "NVIDIA/GLCache", "AMD/DxCache"]
             .map(|x| l.join(x))
             .into(),
@@ -311,7 +322,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
         "Báo lỗi app",
         0,
         true,
-        "Mất hẳn · Bản ghi sự cố",
+        t!("Mất hẳn · Bản ghi sự cố", "Permanent · Crash logs"),
         vec![l.join("CrashDumps")],
         Kind::Handler("Windows Error Reporting Files"),
         "",
@@ -320,7 +331,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
         "Thùng rác",
         0,
         false,
-        "Mất hẳn · Tất cả ổ đĩa",
+        t!("Mất hẳn · Tất cả ổ đĩa", "Permanent · All drives"),
         vec![],
         Kind::Bin(None),
         "",
@@ -334,7 +345,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
         .or_else(|| setting(&a.join("pip/pip.ini"), "cache-dir"))
         .or_else(|| setting(&h.join("pip/pip.ini"), "cache-dir"))
         .unwrap_or(l.join("pip/Cache"));
-    let tool = "Tải lại · Cache công cụ";
+    let tool = t!("Tải lại · Cache công cụ", "Download again · Tool cache");
     if npm.join("_cacache/index-v5").is_dir() {
         add(
             "npm",
@@ -349,7 +360,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             "Log npm",
             2,
             true,
-            "An toàn · Nhật ký",
+            t!("An toàn · Nhật ký", "Safe · Logs"),
             vec![npm.join("_logs")],
             Kind::Files,
             "",
@@ -443,7 +454,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             add(name, 2, false, tool, dirs, Kind::Files, "")
         }
     }
-    let cache = "An toàn · App tạo lại";
+    let cache = t!("An toàn · App tạo lại", "Safe · App rebuilds");
     let mut offline_targets: Vec<(PathBuf, &'static str)> = vec![];
     // Chỉ các thư mục cache thuần của nhân Chromium. Cookie, phiên đăng nhập, Local Storage và CacheStorage không nằm ở mục chọn sẵn.
     let mut collect_chromium = |p: PathBuf, exe: &'static str| {
@@ -494,7 +505,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             &format!("JetBrains {brand}"),
             2,
             true,
-            "An toàn · Bản cũ",
+            t!("An toàn · Bản cũ", "Safe · Old versions"),
             v.into_iter()
                 .flat_map(|(_, p)| [p.join("caches"), p.join("log")])
                 .collect(),
@@ -507,7 +518,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             "Docker",
             2,
             false,
-            "Tải lại · Build cache",
+            t!("Tải lại · Build cache", "Download again · Build cache"),
             vec![],
             Kind::Docker,
             "",
@@ -650,7 +661,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             &p.file_name().unwrap_or_default().to_string_lossy(),
             4,
             false,
-            "Tải lại · Thư mục build",
+            t!("Tải lại · Thư mục build", "Download again · Build folders"),
             paths,
             Kind::Project(p.clone(), cfg.ngay_du_an),
             "",
@@ -673,10 +684,10 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             jobs.push(Job {
                 row: Row {
                     id: "Dữ liệu ngoại tuyến của trang web".into(),
-                    name: "Dữ liệu ngoại tuyến của trang web".into(),
+                    name: t!("Dữ liệu ngoại tuyến của trang web", "Offline site data").into(),
                     group: 3,
                     default: false,
-                    note: "Có thể mất dữ liệu ngoại tuyến của trang web · Đóng trình duyệt trước khi dọn"
+                    note: t!("Có thể mất dữ liệu ngoại tuyến của trang web · Đóng trình duyệt trước khi dọn", "May delete offline site data · Close browser before cleanup")
                         .into(),
                     pending: true,
                     ..Row::default()

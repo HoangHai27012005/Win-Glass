@@ -8,6 +8,7 @@ pub(crate) mod watch;
 #[cfg(test)]
 mod tests;
 
+use pilune_core::{t, tf};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -105,7 +106,7 @@ impl Session {
                     if let Err(e) = flush_sort_config(&path, &save_lock, &pending) {
                         emit(Event::Sort(Batch::Error {
                             generation: 0,
-                            message: format!("Không lưu được luật sắp xếp: {e}"),
+                            message: tf!("Không lưu được luật sắp xếp: {e}", "Cannot save sort rules: {e}"),
                         }));
                     }
                 });
@@ -156,13 +157,13 @@ impl Session {
             }
             Ask::PickFolder => {
                 crate::worker::aside(move || {
-                    let picked = pick_folder_dialog("Chọn thư mục cần sắp xếp");
+                    let picked = pick_folder_dialog(t!("Chọn thư mục cần sắp xếp", "Choose a folder to sort"));
                     emit(Event::Sort(Batch::PickedFolder(picked)));
                 });
             }
             Ask::PickDestFolder => {
                 crate::worker::aside(move || {
-                    let picked = pick_folder_dialog("Chọn thư mục đích");
+                    let picked = pick_folder_dialog(t!("Chọn thư mục đích", "Choose target folder"));
                     emit(Event::Sort(Batch::PickedDestFolder(picked)));
                 });
             }
@@ -186,7 +187,7 @@ impl Session {
                     let Some(parent) = p.parent() else {
                         emit(Event::Sort(Batch::ShelfSorted {
                             path,
-                            message: "Không xác định được thư mục chứa file".into(),
+                            message: t!("Không xác định được thư mục chứa file", "Cannot find parent folder").into(),
                             entry: None,
                             history: None,
                         }));
@@ -195,7 +196,7 @@ impl Session {
                     let Some(file_name) = p.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
                         emit(Event::Sort(Batch::ShelfSorted {
                             path,
-                            message: "Tên file không hợp lệ".into(),
+                            message: t!("Tên file không hợp lệ", "Invalid filename").into(),
                             entry: None,
                             history: None,
                         }));
@@ -245,7 +246,7 @@ impl Session {
                     if ids.is_empty() {
                         emit(Event::Sort(Batch::ShelfSorted {
                             path,
-                            message: "Không có luật nào khớp file này".into(),
+                            message: t!("Không có luật nào khớp file này", "No rule matches this file").into(),
                             entry: None,
                             history: None,
                         }));
@@ -440,7 +441,7 @@ fn load_config(path: &Path) -> SortConfig {
             broken: vec![BrokenRule {
                 folder: None,
                 line: 0,
-                reason: format!("Không đọc được sap-xep.toml: {e}"),
+                reason: tf!("Không đọc được sap-xep.toml: {e}", "Cannot read sap-xep.toml: {e}"),
                 raw: String::new(),
             }],
         },

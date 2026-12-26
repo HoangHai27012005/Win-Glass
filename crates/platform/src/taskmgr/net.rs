@@ -3,6 +3,7 @@
 //! Tuyệt đối không tra DNS tự động khi đọc bảng (tra DNS sẽ gửi địa chỉ ra mạng);
 //! chỉ gọi `GetNameInfoW` khi người dùng bấm "Tra tên".
 
+use pilune_core::t;
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -88,7 +89,7 @@ fn make_entry(
     let info = procs.get(&pid);
     let (start, app, exe, icon, critical) = match info {
         Some(p) => (p.start, p.app.clone(), p.exe.clone(), p.icon.clone(), p.critical),
-        None if pid == 0 => (0, "Hệ thống (Idle)".into(), "System".into(), None, true),
+        None if pid == 0 => (0, t!("Hệ thống (Idle)", "System (Idle)").into(), "System".into(), None, true),
         None if pid == 4 => (0, "System".into(), "System".into(), None, true),
         None => (0, format!("PID {pid}"), String::new(), None, false),
     };

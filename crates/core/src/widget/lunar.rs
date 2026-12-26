@@ -38,9 +38,9 @@ impl LunarDate {
     /// Nhãn gọn dạng `"17/11 âm"` (thêm `" nhuận"` khi rơi vào tháng nhuận).
     pub fn short_label(self) -> String {
         if self.leap {
-            format!("{}/{} nhuận âm", self.day, self.month)
+            crate::tf!("{}/{} nhuận âm", "lunar {1}/{0} (leap)", self.day, self.month)
         } else {
-            format!("{}/{} âm", self.day, self.month)
+            crate::tf!("{}/{} âm", "lunar {1}/{0}", self.day, self.month)
         }
     }
 }
@@ -231,14 +231,14 @@ pub fn day_can_chi(year: i32, month: u8, day: u8) -> String {
 /// Tên ngày âm đầy đủ gồm ngày, tháng, năm can chi, ngày can chi.
 pub fn full_description(year: i32, month: u8, day: u8, lunar: LunarDate) -> String {
     let month_name = match (lunar.month, lunar.leap) {
-        (1, false) => "tháng Giêng".to_string(),
-        (12, false) => "tháng Chạp".to_string(),
-        (m, true) => format!("tháng {m} nhuận"),
-        (m, false) => format!("tháng {m}"),
+        (1, false) => crate::t!("tháng Giêng", "month 1").to_string(),
+        (12, false) => crate::t!("tháng Chạp", "month 12").to_string(),
+        (m, true) => crate::tf!("tháng {m} nhuận", "leap month {m}"),
+        (m, false) => crate::tf!("tháng {m}", "month {m}"),
     };
-    let day_prefix = if lunar.day <= 10 { format!("Mùng {}", lunar.day) } else { format!("Ngày {}", lunar.day) };
-    format!(
-        "{day_prefix} {month_name}, năm {} · ngày {}",
+    let day_prefix = if lunar.day <= 10 { crate::tf!("Mùng {}", "Day {}", lunar.day) } else { crate::tf!("Ngày {}", "Day {}", lunar.day) };
+    crate::tf!(
+        "{day_prefix} {month_name}, năm {} · ngày {}", "{day_prefix}, {month_name}, year {} · day {}",
         year_can_chi(lunar.year),
         day_can_chi(year, month, day),
     )
@@ -248,31 +248,31 @@ pub fn full_description(year: i32, month: u8, day: u8, lunar: LunarDate) -> Stri
 pub fn holidays(year: i32, month: u8, day: u8, lunar: LunarDate) -> Vec<&'static str> {
     let mut out = Vec::new();
     match (month, day) {
-        (1, 1) => out.push("Tết Dương lịch"),
-        (4, 30) => out.push("Ngày Giải phóng miền Nam"),
-        (5, 1) => out.push("Quốc tế Lao động"),
-        (9, 2) => out.push("Quốc khánh"),
+        (1, 1) => out.push(crate::t!("Tết Dương lịch", "New Year’s Day")),
+        (4, 30) => out.push(crate::t!("Ngày Giải phóng miền Nam", "Reunification Day")),
+        (5, 1) => out.push(crate::t!("Quốc tế Lao động", "Labour Day")),
+        (9, 2) => out.push(crate::t!("Quốc khánh", "National Day")),
         _ => {}
     }
     if !lunar.leap {
         match (lunar.month, lunar.day) {
-            (1, 1) => out.push("Tết Nguyên Đán"),
-            (1, 2) => out.push("Mùng 2 Tết"),
-            (1, 3) => out.push("Mùng 3 Tết"),
-            (1, 15) => out.push("Rằm tháng Giêng"),
-            (3, 3) => out.push("Tết Hàn Thực"),
-            (3, 10) => out.push("Giỗ Tổ Hùng Vương"),
-            (4, 15) => out.push("Lễ Phật Đản"),
-            (5, 5) => out.push("Tết Đoan Ngọ"),
-            (7, 15) => out.push("Lễ Vu Lan"),
-            (8, 15) => out.push("Tết Trung Thu"),
-            (12, 23) => out.push("Ông Công Ông Táo"),
+            (1, 1) => out.push(crate::t!("Tết Nguyên Đán", "Lunar New Year")),
+            (1, 2) => out.push(crate::t!("Mùng 2 Tết", "Tet, day 2")),
+            (1, 3) => out.push(crate::t!("Mùng 3 Tết", "Tet, day 3")),
+            (1, 15) => out.push(crate::t!("Rằm tháng Giêng", "First full moon")),
+            (3, 3) => out.push(crate::t!("Tết Hàn Thực", "Cold Food Festival")),
+            (3, 10) => out.push(crate::t!("Giỗ Tổ Hùng Vương", "Hung Kings’ Day")),
+            (4, 15) => out.push(crate::t!("Lễ Phật Đản", "Buddha’s Birthday")),
+            (5, 5) => out.push(crate::t!("Tết Đoan Ngọ", "Dragon Boat Festival")),
+            (7, 15) => out.push(crate::t!("Lễ Vu Lan", "Vu Lan Festival")),
+            (8, 15) => out.push(crate::t!("Tết Trung Thu", "Mid-Autumn Festival")),
+            (12, 23) => out.push(crate::t!("Ông Công Ông Táo", "Kitchen Gods’ Day")),
             (12, 29 | 30) => {
                 // Ngày cuối tháng Chạp (29 nếu tháng thiếu, 30 nếu tháng đủ) là Giao thừa.
                 let (ny, nm, nd) = date_of(day_number(year, month, day) + 1);
                 let next = from_solar(ny, nm, nd);
                 if next.month == 1 && next.day == 1 && !next.leap {
-                    out.push("Giao thừa");
+                    out.push(crate::t!("Giao thừa", "Lunar New Year’s Eve"));
                 }
             }
             _ => {}
@@ -310,21 +310,21 @@ pub fn moon_phase(year: i32, month: u8, day: u8) -> MoonPhase {
     let illumination = (50.0 * (1.0 - (2.0 * PI * phase).cos())).round().clamp(0.0, 100.0) as u8;
     // Tám pha rộng bằng nhau, mỗi pha lấy mốc chính của nó làm giữa.
     let (name, icon) = if !(0.0625..0.9375).contains(&phase) {
-        ("Trăng mới", "k-w-moon-new")
+        (crate::t!("Trăng mới", "New moon"), "k-w-moon-new")
     } else if phase < 0.1875 {
-        ("Trăng lưỡi liềm", "k-w-moon-waxing-crescent")
+        (crate::t!("Trăng lưỡi liềm", "Waxing crescent"), "k-w-moon-waxing-crescent")
     } else if phase < 0.3125 {
-        ("Bán nguyệt đầu", "k-w-moon-first-quarter")
+        (crate::t!("Bán nguyệt đầu", "First quarter"), "k-w-moon-first-quarter")
     } else if phase < 0.4375 {
-        ("Trăng khuyết đầu", "k-w-moon-waxing-gibbous")
+        (crate::t!("Trăng khuyết đầu", "Waxing gibbous"), "k-w-moon-waxing-gibbous")
     } else if phase < 0.5625 {
-        ("Trăng tròn", "k-w-moon-full")
+        (crate::t!("Trăng tròn", "Full moon"), "k-w-moon-full")
     } else if phase < 0.6875 {
-        ("Trăng khuyết cuối", "k-w-moon-waning-gibbous")
+        (crate::t!("Trăng khuyết cuối", "Waning gibbous"), "k-w-moon-waning-gibbous")
     } else if phase < 0.8125 {
-        ("Bán nguyệt cuối", "k-w-moon-last-quarter")
+        (crate::t!("Bán nguyệt cuối", "Last quarter"), "k-w-moon-last-quarter")
     } else {
-        ("Trăng tàn", "k-w-moon-waning-crescent")
+        (crate::t!("Trăng tàn", "Waning crescent"), "k-w-moon-waning-crescent")
     };
     MoonPhase { name, icon, illumination, age_days: age }
 }

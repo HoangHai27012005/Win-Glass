@@ -1,4 +1,5 @@
 //! Chỉ tạo luồng khi gửi. Luồng điều phối giữ Job để dừng được cả khi stdout đang chờ.
+use pilune_core::t;
 use crate::{http, quota, secrets, worker};
 use pilune_core::{
     ask::{Request, Update},
@@ -25,30 +26,30 @@ type Result<T> = std::result::Result<T, &'static str>;
 const LIMIT: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(120);
 const TICK: Duration = Duration::from_millis(50);
-const NETWORK: &str = "Chưa nhận được phản hồi, hãy kiểm tra mạng rồi thử lại.";
-const LOGIN: &str = "Hãy đăng nhập lại hoặc kiểm tra khoá API.";
-const QUOTA: &str = "Đã hết hạn mức, bạn thử lại sau nhé.";
-const FAILED: &str = "Không thể trả lời, hãy kiểm tra đăng nhập và cấu hình AI.";
-const LONG: &str = "Câu trả lời quá dài nên đã dừng.";
+fn network() -> &'static str { t!("Chưa nhận được phản hồi, hãy kiểm tra mạng rồi thử lại.", "No reply. Check your connection and try again") }
+fn login() -> &'static str { t!("Hãy đăng nhập lại hoặc kiểm tra khoá API.", "Sign in again or check your API key") }
+fn quota_error() -> &'static str { t!("Đã hết hạn mức, bạn thử lại sau nhé.", "Usage limit reached. Try later") }
+fn failed() -> &'static str { t!("Không thể trả lời, hãy kiểm tra đăng nhập và cấu hình AI.", "Check your sign-in and AI settings") }
+fn long() -> &'static str { t!("Câu trả lời quá dài nên đã dừng.", "Reply too long. Stopped") }
 fn reason(raw: &str) -> &'static str {
     let s = raw.to_ascii_lowercase();
     if ["quota", "rate_limit", "rate limit", "usage limit", "429"]
         .iter()
         .any(|t| s.contains(t))
     {
-        QUOTA
+        quota_error()
     } else if ["auth", "login", "log in", "sign in", "401", "403"]
         .iter()
         .any(|t| s.contains(t))
     {
-        LOGIN
+        login()
     } else if ["network", "connect", "timeout"]
         .iter()
         .any(|t| s.contains(t))
     {
-        NETWORK
+        network()
     } else {
-        FAILED
+        failed()
     }
 }
 
@@ -62,17 +63,17 @@ impl Decoder {
     fn feed(&mut self, buf: &[u8], out: &mut impl FnMut(&str)) -> Result<()> {
         self.bytes += buf.len();
         if self.bytes > LIMIT {
-            return Err(LONG);
+            return Err(long());
         }
         for part in buf.split_inclusive(|b| *b == b'\n') {
             self.line.extend_from_slice(part);
             if !part.ends_with(b"\n") {
                 continue;
             }
-            let line = std::str::from_utf8(&self.line).map_err(|_| FAILED)?.trim();
+            let line = std::str::from_utf8(&self.line).map_err(|_| failed())?.trim();
             let data = line.strip_prefix("data:").unwrap_or(line).trim();
             if data.starts_with('{') {
-                let v: Value = serde_json::from_str(data).map_err(|_| FAILED)?;
+                let v: Value = serde_json::from_str(data).map_err(|_| failed())?;
                 let kind = v["type"].as_str().unwrap_or("");
                 if matches!(kind, "error" | "turn.failed")
                     || v["is_error"] == true
@@ -124,7 +125,7 @@ pub fn start(c: ChatConfig, req: Request, emit: Emit) -> Run {
         };
         let mut feed = |b: &[u8]| {
             if stop.load(Ordering::Acquire) {
-                return Err(FAILED);
+                return Err(failed());
             }
             decoder.feed(b, &mut |s| {
                 total += s.len();
@@ -133,7 +134,7 @@ pub fn start(c: ChatConfig, req: Request, emit: Emit) -> Run {
                 }
             })?;
             if total > 65536 {
-                return Err(LONG);
+                return Err(long());
             }
             // Codex exec có thể chỉ xuất một item.completed cho toàn bộ tin.
             if c.nguon == Provider::Codex && pending.len() > 100 {
@@ -142,7 +143,7 @@ pub fn start(c: ChatConfig, req: Request, emit: Emit) -> Run {
                 while let Some((at, _)) = rest.char_indices().nth(chunk) {
                     std::thread::sleep(TICK.saturating_sub(last.elapsed()));
                     if stop.load(Ordering::Acquire) {
-                        return Err(FAILED);
+                        return Err(failed());
                     }
                     send(rest[..at].into(), false, None);
                     last = Instant::now();
@@ -166,7 +167,7 @@ pub fn start(c: ChatConfig, req: Request, emit: Emit) -> Run {
             send(
                 pending,
                 true,
-                result.err().or((!decoder.seen).then_some(FAILED)),
+                result.err().or((!decoder.seen).then_some(failed())),
             )
         }
     });
@@ -181,9 +182,9 @@ fn messages(req: &Request) -> Vec<Value> {
 }
 fn api(c: &ChatConfig, req: &Request, feed: &mut impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
     if !http::parse_url(&c.dia_chi).is_ok_and(|u| u.secure) || c.model.trim().is_empty() {
-        return Err("Hãy nhập địa chỉ HTTPS đầy đủ và tên model trong Cài đặt.");
+        return Err(t!("Hãy nhập địa chỉ HTTPS đầy đủ và tên model trong Cài đặt.", "Enter a full HTTPS URL and model in Settings"));
     }
-    let key = secrets::get("tro_chuyen", &c.dia_chi).ok_or(LOGIN)?;
+    let key = secrets::get("tro_chuyen", &c.dia_chi).ok_or(login())?;
     let token = format!("Bearer {key}");
     let mut headers = vec![
         ("Content-Type", "application/json"),
@@ -217,12 +218,12 @@ fn api(c: &ChatConfig, req: &Request, feed: &mut impl FnMut(&[u8]) -> Result<()>
             Ok(())
         },
     )
-    .map_err(|_| err.unwrap_or(NETWORK))?;
+    .map_err(|_| err.unwrap_or(network()))?;
     match reply.status {
         200 => Ok(()),
-        401 | 403 => Err(LOGIN),
-        429 => Err(QUOTA),
-        _ => Err(FAILED),
+        401 | 403 => Err(login()),
+        429 => Err(quota_error()),
+        _ => Err(failed()),
     }
 }
 
@@ -288,10 +289,10 @@ fn cli(
             ],
         )
     };
-    let path = quota::find(tool).ok_or("Không tìm thấy chương trình AI đã chọn trên máy.")?;
-    let dir = quota::empty_dir().ok_or(FAILED)?;
+    let path = quota::find(tool).ok_or(t!("Không tìm thấy chương trình AI đã chọn trên máy.", "Selected AI tool not found"))?;
+    let dir = quota::empty_dir().ok_or(failed())?;
     let result = (|| {
-        let job = quota::job().ok_or(FAILED)?;
+        let job = quota::job().ok_or(failed())?;
         let mut child = Command::new(path)
             .args(args)
             .current_dir(&dir)
@@ -303,14 +304,14 @@ fn cli(
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| FAILED)?;
+            .map_err(|_| failed())?;
         if quota::attach(&job, &child).is_none() {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(FAILED);
+            return Err(failed());
         }
-        let mut stdin = child.stdin.take().ok_or(FAILED)?;
-        let mut stdout = child.stdout.take().ok_or(FAILED)?;
+        let mut stdin = child.stdin.take().ok_or(failed())?;
+        let mut stdout = child.stdout.take().ok_or(failed())?;
         let input = format!(
             "Answer the last user message in this JSON conversation. Do not use tools.\n{}",
             Value::Array(messages(req))
@@ -330,14 +331,14 @@ fn cli(
         let start = Instant::now();
         loop {
             if stop.load(Ordering::Acquire) || start.elapsed() >= TIMEOUT {
-                return Err(NETWORK);
+                return Err(network());
             }
             match rx.recv_timeout(TICK) {
                 Ok(bytes) => feed(&bytes)?,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
-                        return status.success().then_some(()).ok_or(FAILED);
+                    if let Some(status) = child.try_wait().map_err(|_| failed())? {
+                        return status.success().then_some(()).ok_or(failed());
                     }
                     std::thread::sleep(TICK);
                 }

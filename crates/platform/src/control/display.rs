@@ -1,5 +1,6 @@
 //! Độ sáng, tần số quét, cách ghép màn hình và nền tối.
 
+use pilune_core::tf;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -377,7 +378,7 @@ impl Shared {
                 write.and_then(|v| (self.driver)(&screen, internal, Some(v), &mut max))
             };
             if delta != 0 && let Some(v) = result {
-                (self.emit)(Event::WheelResult(Ok(format!("Độ sáng {v}%"))));
+                (self.emit)(Event::WheelResult(Ok(tf!("Độ sáng {v}%", "Brightness {v}%"))));
             }
 
             let ev = {

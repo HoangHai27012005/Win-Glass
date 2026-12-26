@@ -31,10 +31,10 @@ impl Grid {
 
     pub fn name(self) -> &'static str {
         match self {
-            Grid::Halves => "Hai cột",
-            Grid::Thirds => "Ba cột",
-            Grid::Main => "Một lớn hai nhỏ",
-            Grid::Quarters => "Bốn ô",
+            Grid::Halves => crate::t!("Hai cột", "Two columns"),
+            Grid::Thirds => crate::t!("Ba cột", "Three columns"),
+            Grid::Main => crate::t!("Một lớn hai nhỏ", "One large, two small"),
+            Grid::Quarters => crate::t!("Bốn ô", "Grid"),
         }
     }
 
@@ -202,13 +202,13 @@ impl App {
             Do::Save(name) => {
                 let ids: Vec<WindowId> = shown(&self.apps).into_iter().map(|w| w.1).collect();
                 let name = name.trim();
-                let free = || (1..).map(|i| format!("Bố cục {i}")).find(|n| self.saved.layouts.iter().all(|l| l.name != *n));
+                let free = || (1..).map(|i| crate::tf!("Bố cục {i}", "Layout {i}")).find(|n| self.saved.layouts.iter().all(|l| l.name != *n));
                 let name = if name.is_empty() { free().unwrap_or_default() } else { name.chars().take(40).collect() };
                 if ids.is_empty() || (self.saved.layouts.len() >= MAX_LAYOUTS && self.saved.layouts.iter().all(|l| l.name != name)) {
                     let why = if ids.is_empty() {
-                        "Chưa có cửa sổ nào để nhớ"
+                        crate::t!("Chưa có cửa sổ nào để nhớ", "No windows to save")
                     } else {
-                        "Đã đủ 12 bố cục, bỏ bớt một cái"
+                        crate::t!("Đã đủ 12 bố cục, bỏ bớt một cái", "Limit of 12 layouts. Remove one first.")
                     };
                     self.state.pill.show_said(now, why.into(), FEEDBACK_MS);
                     return;
@@ -261,7 +261,7 @@ impl App {
             }
         }
         fx.push(Effect::Save(Box::new(self.saved.clone())));
-        self.state.pill.show_said(now, "Đã nhớ bố cục".into(), FEEDBACK_MS);
+        self.state.pill.show_said(now, crate::t!("Đã nhớ bố cục", "Layout saved").into(), FEEDBACK_MS);
     }
 
     /// Danh sách cửa sổ vừa đổi: app đang chờ hiện ra thì đưa vào chỗ của nó.

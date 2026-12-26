@@ -1,5 +1,6 @@
 //! Alt+Tab.
 
+use pilune_core::{t, tf};
 use pilune_core::color::{MUTED, WHITE};
 use pilune_core::data::{AppEntry, AppWindow, WindowId};
 use pilune_core::msg::Action;
@@ -37,7 +38,7 @@ pub fn switch(cx: &Cx, max_w: f32) -> Node<Action> {
     let grid_w = cols as f32 * (cell_w + GAP) - GAP;
 
     let body = if count == 0 {
-        row([text("Không có cửa sổ nào khớp", 14.0, 500).color(MUTED)]).center().h(Len::Px(120.0))
+        row([text(t!("Không có cửa sổ nào khớp", "No matching windows"), 14.0, 500).color(MUTED)]).center().h(Len::Px(120.0))
     } else {
         let mut cells: Vec<_> = s
             .windows
@@ -49,14 +50,14 @@ pub fn switch(cx: &Cx, max_w: f32) -> Node<Action> {
             let on = s.picked == 1;
             let desktop = col([
                 row([icon("f-desktop", 58.0)]).center().size(shot_w, shot_h).bg(cx.theme().surface.shot).radius(12.0),
-                row([text("Màn hình nền", 14.0, 600)]).center().h(Len::Px(CAPTION_H)),
+                row([text(t!("Màn hình nền", "Desktop"), 14.0, 600)]).center().h(Len::Px(CAPTION_H)),
             ])
             .gap(9.0)
             .size(cell_w, cell_h)
             .pad(INSET, INSET, INSET, 0.0)
             .opacity(if on { 1.0 } else { 0.5 })
             .key(Key::of("switch-desktop"), Motion::Slide)
-            .button("Màn hình nền", Action::SwitchDesktop);
+            .button(t!("Màn hình nền", "Desktop"), Action::SwitchDesktop);
             cells.push(desktop);
         }
         let grid = col(cells.chunks(cols).map(|line| row(line.to_vec()).gap(GAP)).collect::<Vec<_>>())
@@ -127,13 +128,13 @@ fn cell(cx: &Cx, (app, window): (&AppEntry, &AppWindow), on: bool, w: f32, h: f3
         let close = row([icon("f-dismiss", 14.0)])
             .size(28., 28.).center().radius(9.).bg(cx.theme().deep).hover(WHITE.alpha(0.15))
             .on(Gesture::Enter, enter.clone()).on(Gesture::Leave, leave.clone())
-            .button("Đóng cửa sổ", Action::WindowClose(window.id));
+            .button(t!("Đóng cửa sổ", "Close window"), Action::WindowClose(window.id));
         stack([shot, row([close]).pad(w - 33., 5., 0., 0.)]).size(w, h)
     } else {
         shot
     };
     let name = if window.title.trim().is_empty() { &app.name } else { &window.title };
-    let sub = if window.minimized { format!("{}, thu nhỏ", app.name) } else { app.name.clone() };
+    let sub = if window.minimized { tf!("{}, thu nhỏ", "{}, minimized", app.name) } else { app.name.clone() };
     let caption = row([
         image(24.0),
         col([ellipsis(name, 14.0, 600), ellipsis(sub, 13.0, 500).color(MUTED)]).grow(),
@@ -159,7 +160,7 @@ fn hint(s: &Switch) -> Node<Action> {
     };
     let word = |s: &str| text(s, 14.0, 500);
     let filter = if s.filter.is_empty() {
-        word("Gõ để tìm cửa sổ").grow()
+        word(t!("Gõ để tìm cửa sổ", "Type to find a window")).grow()
     } else {
         ellipsis(&s.filter, 14.0, 600).color(WHITE).grow()
     };
@@ -167,11 +168,11 @@ fn hint(s: &Switch) -> Node<Action> {
         row([icon("f-search", 16.0)]).pad(0.0, 0.0, 4.0, 0.0),
         filter,
         key("Tab"),
-        word("tiếp"),
+        word(t!("tiếp", "next")),
         key("1–9"),
-        word("nhảy tới"),
+        word(t!("nhảy tới", "jump to")),
         key("Del"),
-        word("đóng"),
+        word(t!("đóng", "close")),
     ])
     .h(Len::Px(35.0))
     .gap(7.0)

@@ -1,5 +1,6 @@
 //! Lưu trạng thái `.pilune-tai.json`, chia phần tải và kiểm tra chỗ trống ổ đĩa.
 
+use pilune_core::t;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -113,7 +114,7 @@ pub fn open_part_no_follow(path: &Path, create_new: bool) -> io::Result<(File, F
     if is_reparse_meta(&meta) || !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "File tải dở là liên kết hoặc không phải tệp thường",
+            t!("File tải dở là liên kết hoặc không phải tệp thường", "Partial file is a link or not a regular file"),
         ));
     }
     let id = file_id_of(&file)?;
@@ -126,7 +127,7 @@ pub fn open_verified_part(path: &Path, expected: FileId) -> io::Result<File> {
     if id != expected {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "File tải dở đã bị thay thế bằng tệp khác",
+            t!("File tải dở đã bị thay thế bằng tệp khác", "Partial file replaced"),
         ));
     }
     Ok(file)
@@ -157,7 +158,7 @@ pub fn read_verified_state(path: &Path, expected: FileId) -> io::Result<SavedSta
     if is_reparse_meta(&m) || !m.is_file() || file_id_of(&f)? != expected {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "File trạng thái tải xuống đã bị thay thế hoặc là liên kết",
+            t!("File trạng thái tải xuống đã bị thay thế hoặc là liên kết", "Download state replaced or linked"),
         ));
     }
     let mut bytes = Vec::new();
@@ -242,7 +243,7 @@ impl RegisteredDownload {
     pub fn progress(&self, path: &Path) -> io::Result<SavedState> {
         if let Some(saved) = &self.checkpoint {
             if !check_file_id_no_follow(path, self.state_id) {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Tệp trạng thái đã đổi"));
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, t!("Tệp trạng thái đã đổi", "State file changed")));
             }
             validate_segments(&saved.segments, saved.total)?;
             return Ok(saved.clone());
@@ -329,14 +330,14 @@ pub fn save_atomic(path: &Path, state: &SavedState) -> io::Result<FileId> {
 pub fn validate_segments(segments: &[Segment], total: Option<u64>) -> io::Result<()> {
     for seg in segments {
         if seg.start > seg.cursor || seg.cursor > seg.end {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "đoạn trạng thái không hợp lệ"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, t!("đoạn trạng thái không hợp lệ", "Invalid range")));
         }
         if let Some(total) = total
             && seg.end > total
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "đoạn trạng thái vượt tổng dung lượng",
+                t!("đoạn trạng thái vượt tổng dung lượng", "Range exceeds total size"),
             ));
         }
     }
@@ -346,27 +347,27 @@ pub fn validate_segments(segments: &[Segment], total: Option<u64>) -> io::Result
     let Some(total) = total else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "có danh sách đoạn nhưng thiếu tổng dung lượng",
+            t!("có danh sách đoạn nhưng thiếu tổng dung lượng", "Ranges without total size"),
         ));
     };
     if total == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "file 0 byte không được có đoạn"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, t!("file 0 byte không được có đoạn", "Ranges on empty file")));
     }
     let mut ranges: Vec<(u64, u64)> = segments.iter().map(|s| (s.start, s.end)).collect();
     ranges.sort_unstable();
     if ranges[0].0 != 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "đoạn không phủ từ byte đầu"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, t!("đoạn không phủ từ byte đầu", "Ranges must start at zero")));
     }
     for w in ranges.windows(2) {
         if w[0].1 != w[1].0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "các đoạn chồng lấn hoặc có khoảng trống",
+                t!("các đoạn chồng lấn hoặc có khoảng trống", "Ranges overlap or leave gaps"),
             ));
         }
     }
     if ranges.last().unwrap().1 != total {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "đoạn không phủ đủ tổng dung lượng"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, t!("đoạn không phủ đủ tổng dung lượng", "Ranges do not cover file")));
     }
     Ok(())
 }
@@ -375,7 +376,7 @@ fn parse_and_validate(bytes: &[u8]) -> io::Result<SavedState> {
     let state: SavedState =
         serde_json::from_slice(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if state.version != STATE_VERSION {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "phiên bản trạng thái không hỗ trợ"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, t!("phiên bản trạng thái không hỗ trợ", "Unsupported state version")));
     }
     validate_segments(&state.segments, state.total)?;
     Ok(state)
@@ -386,7 +387,7 @@ pub fn load(path: &Path) -> io::Result<SavedState> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path)?;
     let meta = f.metadata()?;
     if is_reparse_meta(&meta) || !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
-        return Err(io::Error::other("Tệp trạng thái không hợp lệ"));
+        return Err(io::Error::other(t!("Tệp trạng thái không hợp lệ", "Invalid state file")));
     }
     read_verified_state(path, file_id_of(&f)?)
 }
@@ -412,7 +413,7 @@ pub fn ensure_disk_space(dir: &Path, needed: u64) -> io::Result<()> {
     if free < needed {
         return Err(io::Error::new(
             io::ErrorKind::StorageFull,
-            "Không đủ dung lượng trống trên ổ đĩa",
+            t!("Không đủ dung lượng trống trên ổ đĩa", "Not enough disk space"),
         ));
     }
     Ok(())

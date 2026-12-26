@@ -136,7 +136,7 @@ unsafe extern "system" fn fullscreen(hwnd: HWND, param: LPARAM) -> BOOL {
         BOOL(1)
     }
 }
-fn owner(process: HANDLE) -> Result<Vec<usize>> {
+pub fn owner(process: HANDLE) -> Result<Vec<usize>> {
     // SAFETY: Vùng nhớ căn hàng con trỏ chứa TOKEN_USER cùng SID; giữ nguyên địa chỉ khi trả Vec.
     unsafe {
         let mut token = HANDLE::default();
@@ -301,12 +301,12 @@ pub fn close_windows(list: &[(isize, u32)], admin: Option<&Handle>) -> Option<&'
         match closed {
             Ok(()) => {}
             Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return None,
-            Err(_) => return Some("Không đóng được app chạy bằng quyền quản trị"),
+            Err(_) => return Some(pilune_core::t!("Không đóng được app chạy bằng quyền quản trị", "Could not close the elevated app")),
         }
         let start = std::time::Instant::now();
         while crate::apps::is_open(w, pid) {
             if start.elapsed() > Duration::from_secs(8) {
-                return Some("App chưa đóng, có thể đang chờ bạn trả lời");
+                return Some(pilune_core::t!("App chưa đóng, có thể đang chờ bạn trả lời", "Still open. The app may be waiting for your answer"));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -542,7 +542,9 @@ fn own_image() -> io::Result<std::fs::File> {
             windows::Win32::System::ProcessStatus::GetMappedFileNameW(GetCurrentProcess(), base.0, &mut loaded) as usize,
         )
     };
-    if a == 0 || a >= opened.len() || b == 0 || opened[..a] != loaded[..b] {
+    // Windows giữ tên lúc nạp y như bên gọi viết, có thể khác hoa thường.
+    let same = |x: &[u16], y: &[u16]| String::from_utf16_lossy(x).to_lowercase() == String::from_utf16_lossy(y).to_lowercase();
+    if a == 0 || a >= opened.len() || b == 0 || !same(&opened[..a], &loaded[..b]) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(file)
@@ -597,12 +599,14 @@ fn remove_running(path: &Path) -> io::Result<()> {
 
 pub fn setup_helper(enable: bool, caller: &str) -> io::Result<()> {
     use std::os::windows::fs::MetadataExt;
-    let sid = crate::hooks::pipe::user()?;
-    if !crate::clips::is_self_elevated() || sid != caller {
+    // Quản trị viên khác duyệt hộ thì tác vụ sẽ mang quyền sai người, nên không cài. Gỡ thì ai có quyền cũng gỡ được.
+    let valid = caller.starts_with("S-1-") && caller.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'S' | b'-'));
+    if !crate::clips::is_self_elevated() || !valid || enable && crate::hooks::pipe::user()? != caller {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    let sid = caller.to_owned();
     // Giữ file của chính mình ngay từ đầu, trước mọi việc có thể kéo dài.
-    let src = own_image()?;
+    let src = if enable { Some(own_image()?) } else { None };
     // Bật lại hay cập nhật cũng gỡ bản cũ trước, để tác vụ và file luôn do lần này tạo ra.
     com(|| {
         // SAFETY: Chỉ xoá tác vụ do Pilune đăng ký. Chưa có thì thôi.
@@ -628,12 +632,9 @@ pub fn setup_helper(enable: bool, caller: &str) -> io::Result<()> {
         checked_installed()?;
         remove_running(&path)?;
     }
-    if !enable {
-        return Ok(());
-    }
+    let Some(mut src) = src else { return Ok(()) };
 
     // Không ghi đè liên kết. Tệp mới thừa hưởng ACL của thư mục.
-    let mut src = src;
     let mut dst = std::fs::File::create_new(&path)?;
     let result = (|| -> io::Result<()> {
         std::io::copy(&mut src, &mut dst)?;

@@ -1,5 +1,6 @@
 //! Cổng đang mở trên máy và container Docker.
 
+use pilune_core::{t, tf};
 use std::{
     collections::{HashMap, HashSet, VecDeque}, ffi::c_void, io::{Read, Write},
     mem::{MaybeUninit, offset_of, size_of}, net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
@@ -105,7 +106,7 @@ impl Dev {
         self.worker.slow(move || {
             let Some(arc) = weak.upgrade() else { return };
             let Some(meta) = arc.lock().unwrap().known_ports.get(&(port, pid)).cloned() else {
-                return emit(Event::Say(format!("Không tắt được cổng {port}")));
+                return emit(Event::Say(tf!("Không tắt được cổng {port}", "Could not close port {port}")));
             };
             let holds = |p| tcp_listeners().iter().any(|l| l.port == port && l.pid == p);
             let ok = if meta.docker {
@@ -114,7 +115,7 @@ impl Dev {
             } else {
                 kill_verified(pid, meta.start, holds)
             };
-            if !ok { return emit(Event::Say(format!("Không tắt được cổng {port}"))); }
+            if !ok { return emit(Event::Say(tf!("Không tắt được cổng {port}", "Could not close port {port}"))); }
             refresh_ports(&arc, &emit);
             if meta.docker { refresh_docker(&arc, &emit); }
         });
@@ -125,7 +126,7 @@ impl Dev {
         self.worker.slow(move || {
             let Some(arc) = weak.upgrade() else { return };
             if !docker_action(&id, run) {
-                emit(Event::Say(if run { "Không bật được container" } else { "Không dừng được container" }.into()));
+                emit(Event::Say(if run { t!("Không bật được container", "Could not start container") } else { t!("Không dừng được container", "Could not stop container") }.into()));
             }
             refresh_docker(&arc, &emit);
             if arc.lock().unwrap().ports_poll.is_some() { refresh_ports(&arc, &emit); }
@@ -196,7 +197,7 @@ fn refresh_ports(arc: &Arc<Mutex<State>>, emit: &Emit) {
         let key = (l.port, l.pid, info.start);
         let mut place = place;
         if !docker && forgotten(&snapshot, &mut parents, l.pid, info.start) {
-            place = "Agent để quên".into();
+            place = t!("Agent để quên", "Idle agent").into();
         }
         active.insert(key);
         let web = !db && *web_cache.entry(key).or_insert_with(|| probe_http(l.port, l.v4, l.v6));

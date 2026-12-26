@@ -1,5 +1,6 @@
 //! Đổi `HICON` / `HBITMAP` sang `Pic` (BGRA nhân sẵn alpha) và lấy icon thật của ứng dụng.
 
+use pilune_core::t;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
@@ -579,9 +580,9 @@ pub(crate) fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
     let expected = (bmp.w as usize)
         .checked_mul(bmp.h as usize)
         .and_then(|n| n.checked_mul(4))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "kích thước ảnh tràn"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, t!("kích thước ảnh tràn", "Image size overflow")))?;
     if bmp.w == 0 || bmp.h == 0 || bmp.px.len() < expected {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ảnh rỗng"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, t!("ảnh rỗng", "Empty image")));
     }
     let mut straight = Vec::with_capacity(expected);
     for c in bmp.px[..expected].as_chunks::<4>().0 {
@@ -600,7 +601,7 @@ pub(crate) fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
     // SAFETY: COM STA đã khởi tạo; ghi khung 32bppBGRA vào memory stream bằng WIC PNG encoder rồi đọc lại byte.
     unsafe {
         let stream = SHCreateMemStream(None)
-            .ok_or_else(|| io::Error::other("không tạo được luồng nhớ"))?;
+            .ok_or_else(|| io::Error::other(t!("không tạo được luồng nhớ", "Could not create memory stream")))?;
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
@@ -615,7 +616,7 @@ pub(crate) fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
         encoder
             .CreateNewFrame(&mut frame, &mut props)
             .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
-        let frame = frame.ok_or_else(|| io::Error::other("thiếu khung PNG"))?;
+        let frame = frame.ok_or_else(|| io::Error::other(t!("thiếu khung PNG", "Missing PNG frame")))?;
         frame
             .Initialize(props.as_ref())
             .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
@@ -627,7 +628,7 @@ pub(crate) fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
             .SetPixelFormat(&mut fmt)
             .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
         if fmt != GUID_WICPixelFormat32bppBGRA {
-            return Err(io::Error::other("bộ mã hoá PNG không nhận định dạng 32bppBGRA"));
+            return Err(io::Error::other(t!("bộ mã hoá PNG không nhận định dạng 32bppBGRA", "PNG encoder rejected 32bppBGRA")));
         }
         frame
             .WritePixels(bmp.h, bmp.w * 4, &straight)
@@ -643,7 +644,7 @@ pub(crate) fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
         stream
             .Seek(0, STREAM_SEEK_END, Some(&mut end))
             .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
-        let total = usize::try_from(end).map_err(|_| io::Error::other("ảnh PNG quá lớn"))?;
+        let total = usize::try_from(end).map_err(|_| io::Error::other(t!("ảnh PNG quá lớn", "PNG too large")))?;
         stream
             .Seek(0, STREAM_SEEK_SET, None)
             .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
@@ -654,7 +655,7 @@ pub(crate) fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
             let want = (total - offset).min(u32::MAX as usize) as u32;
             let hr = stream.Read(out[offset..].as_mut_ptr().cast(), want, Some(&mut got));
             if hr.is_err() || got == 0 {
-                return Err(io::Error::other("không đọc đủ dữ liệu PNG"));
+                return Err(io::Error::other(t!("không đọc đủ dữ liệu PNG", "Incomplete PNG data")));
             }
             offset += got as usize;
         }
@@ -676,14 +677,14 @@ pub fn pick_icon_file() -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let _ = dialog.SetTitle(w!("Chọn icon"));
+        let _ = dialog.SetTitle(t!(w!("Chọn icon"), w!("Choose icon")));
         if let Ok(opts) = dialog.GetOptions() {
             let _ = dialog.SetOptions(
                 opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NODEREFERENCELINKS,
             );
         }
         let specs = [COMDLG_FILTERSPEC {
-            pszName: w!("Icon và ứng dụng (*.png; *.ico; *.exe; *.lnk)"),
+            pszName: t!(w!("Icon và ứng dụng (*.png; *.ico; *.exe; *.lnk)"), w!("Icons and apps (*.png; *.ico; *.exe; *.lnk)")),
             pszSpec: w!("*.png;*.ico;*.exe;*.lnk"),
         }];
         let _ = dialog.SetFileTypes(&specs);
@@ -699,7 +700,7 @@ pub fn pick_icon_file() -> Option<PathBuf> {
 /// Đọc icon từ `.png`, `.ico`, `.exe` hoặc `.lnk`, chép dạng PNG đặt tên theo mã băm vào `icon_dir`.
 pub fn import_custom_icon(src: &Path, icon_dir: &Path) -> io::Result<(String, Pic)> {
     if !src.is_file() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "không thấy file icon"));
+        return Err(io::Error::new(io::ErrorKind::NotFound, t!("không thấy file icon", "Icon file missing")));
     }
     let ext = src
         .extension()
@@ -708,7 +709,7 @@ pub fn import_custom_icon(src: &Path, icon_dir: &Path) -> io::Result<(String, Pi
         .unwrap_or_default();
     let src_str = src
         .to_str()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "đường dẫn không hợp lệ"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, t!("đường dẫn không hợp lệ", "Invalid path")))?;
     let pic = match ext.as_str() {
         "png" => decode_wic_file(src, CUSTOM_ICON_MAX_PX),
         "ico" => {
@@ -729,11 +730,11 @@ pub fn import_custom_icon(src: &Path, icon_dir: &Path) -> io::Result<(String, Pi
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "chỉ nhận file .png, .ico, .exe hoặc .lnk",
+                t!("chỉ nhận file .png, .ico, .exe hoặc .lnk", "Use .png, .ico, .exe or .lnk"),
             ));
         }
     }
-    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "không đọc được hình từ file đã chọn"))?;
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, t!("không đọc được hình từ file đã chọn", "Could not read selected image")))?;
 
     let png = encode_png_wic(&pic.0)?;
     let filename = format!("{:016x}.png", fnv1a_64(&png));

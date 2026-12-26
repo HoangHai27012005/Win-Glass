@@ -7,6 +7,7 @@ default-members = ["crates/core", "crates/platform", "crates/ui", "crates/app", 
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "GPL-3.0-or-later"
 
 # Features của windows khai chung một chỗ: tập features giống nhau với mọi `-p`, nên crate nặng nhất này chỉ phải
 # biên dịch một lần (mỗi lần tốn 4–5 GB RAM) thay vì một lần cho mỗi cách chọn crate.
@@ -14,7 +15,7 @@ publish = false
 windows = { version = "0.101.0", features = [
     "ApplicationModel", "Devices_Bluetooth", "Devices_Bluetooth_GenericAttributeProfile",
     "Devices_Enumeration", "Devices_Radios", "Foundation", "Foundation_Collections", "Foundation_Numerics",
-    "Globalization", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Graphics_Effects",
+    "Globalization", "System_UserProfile", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Graphics_Effects",
     "Graphics_Imaging", "Media_Control", "Media_Core", "Media_Ocr", "Media_Playback", "Networking", "Networking_Connectivity", "Networking_Sockets",
     "Security_Cryptography_Certificates", "Storage", "Storage_Streams", "System",
     "UI", "UI_Composition", "UI_Composition_Desktop", "UI_Notifications_Management", "Wdk_Graphics_Direct3D",
