@@ -123,6 +123,19 @@ impl Store {
             || self.fallback.iter().any(|f| f.entry.key == stable_key)
     }
 
+    // Đổi hình hoặc chú thích không làm thay đổi nơi nhận cú nhấp.
+    pub fn targets_change(&self, m: &IconMsg) -> bool {
+        if m.op != Op::Modify {
+            return m.op != Op::SetFocus;
+        }
+        let Some(old) = self.live.iter().find(|e| e.msg.key == m.key).map(|e| &e.msg) else {
+            return true;
+        };
+        m.hwnd != old.hwnd || m.uid != old.uid
+            || m.callback.is_some_and(|cb| Some(cb) != old.callback)
+            || m.hidden.is_some_and(|hidden| hidden != old.hidden.unwrap_or(false))
+    }
+
     /// Áp dụng một tin `Shell_NotifyIconW`. Trả `true` khi danh sách hiển thị đổi và cần gửi `Event::Tray`.
     pub fn apply(
         &mut self,

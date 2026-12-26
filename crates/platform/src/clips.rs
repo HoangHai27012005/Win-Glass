@@ -761,7 +761,7 @@ fn is_token_elevated(token: HANDLE) -> Option<bool> {
     Some(elev.TokenIsElevated != 0)
 }
 
-fn is_self_elevated() -> bool {
+pub(crate) fn is_self_elevated() -> bool {
     let mut token = HANDLE::default();
     // SAFETY: Mở token của chính tiến trình hiện tại chỉ để đọc quyền nâng cao rồi đóng ngay.
     let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_ok() };
@@ -1072,9 +1072,13 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                                         }
                                     }
                                     PastePlan::AdminCopyOnly => {
+                                        if let Some(h) = target_hwnd {
+                                            // SAFETY: Chỉ trả tiêu điểm về cửa sổ đích, không gửi phím.
+                                            unsafe { let _ = SetForegroundWindow(h); }
+                                        }
                                         events.push((
                                             r.emit.clone(),
-                                            Event::Say("Cửa sổ quản trị, chỉ đã chép".into()),
+                                            Event::Say("Đã chép, bấm Ctrl+V để dán".into()),
                                         ));
                                     }
                                     PastePlan::CopyOnly => {

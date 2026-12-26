@@ -30,6 +30,7 @@ pub struct Config {
     pub ung_dung: AppsConfig,
     pub start: StartConfig,
     pub terminal: TerminalConfig,
+    pub quyen: RightsConfig,
     pub phim: KeysConfig,
     pub chup: SnapConfig,
     pub tro_chuyen: ChatConfig,
@@ -1049,6 +1050,22 @@ impl Default for StartConfig {
 }
 
 /// Phím tắt bổ sung của Pilune.
+/// Một công tắc cho mọi việc cần quyền quản trị. Tắt thì Windows hỏi quyền từng lần.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RightsConfig {
+    pub quan_tri: bool,
+}
+
+impl RightsConfig {
+    /// Chỉ lưu khi Windows đã cho phép cài hoặc gỡ trợ thủ.
+    pub fn change(&mut self, enable: bool, approved: bool) -> Option<Edit> {
+        if !approved { return None; }
+        self.quan_tri = enable;
+        Some(Edit::Put("quyen".into(), "quan_tri".into(), Value::Bool(enable)))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct KeysConfig {
@@ -1128,6 +1145,7 @@ pub struct CleanConfig {
     /// Tên file exe không bị dọn.
     pub loai_tru: Vec<String>,
     pub tu_don: bool,
+    /// Khoá cũ, nay là `[quyen] quan_tri`. Giữ lại để đọc được file cấu hình đang có.
     pub khong_hoi_quyen: bool,
     /// Đặt chế độ tiết kiệm cho Start, Tìm kiếm và Widgets của Windows khi Pilune đang ẩn taskbar.
     pub windows_nam_im: bool,
@@ -1438,6 +1456,11 @@ cong_cu = []
 # Địa chỉ tìm trên web, {} là từ khoá.
 web = \"https://www.google.com/search?q={}\"
 
+[quyen]
+# Phím tắt trong game chạy quyền quản trị, đóng app quản trị và dọn RAM sâu mà không hỏi lại.
+# Bật từ Cài đặt để Windows hỏi quyền cài trợ thủ.
+quan_tri = false
+
 [phim]
 # Chặn Win riêng lẻ khi ứng dụng đang dùng chiếm toàn màn hình.
 tat_win_khi_choi_game = false
@@ -1499,8 +1522,6 @@ vung = [1, 2, 3, 6, 7, 8]
 loai_tru = []
 # Tự dọn khi RAM vượt 90% (luôn bỏ qua vùng 4 và 5).
 tu_don = false
-# Tạo tác vụ Windows chạy sẵn quyền quản trị để không hỏi UAC mỗi lần dọn.
-khong_hoi_quyen = false
 # Đặt chế độ tiết kiệm cho Start, Tìm kiếm và Widgets của Windows khi Pilune đang ẩn taskbar.
 windows_nam_im = false
 
@@ -1950,6 +1971,18 @@ mod tests {
         assert!(!parse("").unwrap().phim.tat_win_khi_choi_game);
         assert!(parse("[phim]\ntat_win_khi_choi_game = true").unwrap().phim.tat_win_khi_choi_game);
         assert!(DEFAULT.contains("tat_win_khi_choi_game = false"));
+    }
+
+    #[test]
+    fn admin_switch_stays_off_on_denial() {
+        let mut config = parse("").unwrap().quyen;
+        assert!(!config.quan_tri);
+        assert!(parse("[quyen]\nquan_tri = true").unwrap().quyen.quan_tri);
+        assert!(parse("[don_ram]\nkhong_hoi_quyen = true").is_ok(), "file cấu hình cũ vẫn phải đọc được");
+        assert!(config.change(true, false).is_none());
+        assert!(!config.quan_tri);
+        assert!(config.change(true, true).is_some());
+        assert!(config.quan_tri);
     }
 
     #[test]

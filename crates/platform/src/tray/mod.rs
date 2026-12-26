@@ -204,6 +204,27 @@ mod tests {
     }
 
     #[test]
+    fn perf_targets() {
+        let mut store = Store::default();
+        let mut m = parse_icon(&sample()).unwrap();
+        m.op = Op::Add;
+        store.apply(m.clone(), None, |_| meta("test.exe"));
+        m.op = Op::Modify;
+        let mut rebuilds = 0;
+        for i in 0..60 {
+            m.tip = Some(i.to_string());
+            if i == 30 {
+                m.callback = Some(9999);
+            }
+            rebuilds += usize::from(store.targets_change(&m));
+            store.apply(m.clone(), None, |_| meta("test.exe"));
+        }
+        assert_eq!(rebuilds, 1);
+        m.hidden = Some(true);
+        assert!(store.targets_change(&m));
+    }
+
+    #[test]
     fn lifecycle() {
         let mut s = Store::default();
         let msg = |op| IconMsg { op, ..parse_icon(&sample()).unwrap() };

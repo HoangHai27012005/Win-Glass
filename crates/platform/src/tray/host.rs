@@ -1094,9 +1094,10 @@ fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
                 let op = msg.op;
                 let first = op == Op::Add && !st.store.contains(&msg.key);
                 let win_dir = st.win_dir.clone();
+                let targets_change = st.store.targets_change(&msg);
                 let changed = st.store.apply(msg, bmp, |hw| proc_meta_for_hwnd(hw, &win_dir));
                 result = icon_reply(result, first && changed);
-                if changed || matches!(op, Op::Add | Op::Modify | Op::Delete | Op::SetVersion) {
+                if targets_change {
                     sync_targets(st);
                 }
                 if changed {

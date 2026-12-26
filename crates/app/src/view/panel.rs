@@ -255,18 +255,17 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     const OVERFLOW: f32 = 32.0;
     let glow_top = (HOME_HEADER_H - OVERFLOW).max(0.0);
     let glow_h = 71.0 + OVERFLOW * 2.0;
-    let bg = if let Some(art) = cx.art {
-        surface(
+    // Bìa động và ảnh mờ khác loại lớp vẽ nên phải khác khoá, không thì lớp cũ bị giữ lại.
+    let (bg, key) = if let Some(art) = cx.art {
+        (surface(
             pilune_ui::Surface::backdrop(art.id, art.brush.clone()).with_preview(art.preview.clone()),
             PANEL_W,
             glow_h,
-        )
+        ), Key::at("media-art-bg", art.id))
     } else {
-        space().fill(Fill::Pic(blurred_cover(media.cover.as_ref()?))).opacity(0.20)
-    }
-    .w(Len::Fill(1.0))
-    .h(Len::Px(glow_h))
-    .key(Key::of("media-art-bg"), Motion::Slide);
+        (space().fill(Fill::Pic(blurred_cover(media.cover.as_ref()?))).opacity(0.20), Key::of("media-art-still"))
+    };
+    let bg = bg.w(Len::Fill(1.0)).h(Len::Px(glow_h)).key(key, Motion::Slide);
     Some(
         col([Node::new(Kind::Space).size(1.0, glow_top), bg])
             .w(Len::Fill(1.0))

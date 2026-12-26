@@ -1,6 +1,6 @@
 //! Trạng thái phiên khi không dùng T3 Code.
 mod config;
-mod pipe;
+pub(crate) mod pipe;
 #[cfg(test)]
 mod tests;
 

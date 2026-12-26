@@ -80,11 +80,33 @@ fn times() -> Option<(u64, u64)> {
 }
 
 // GPU Engine, bộ đếm 2: cộng thời gian từng engine theo đơn vị 100 ns.
+#[derive(Default)]
+struct EngineTimes {
+    active: HashMap<u32, u64>,
+    // Phần lớn engine bằng 0. Chỉ tra danh sách này khi bộ đếm bắt đầu tăng.
+    zero: Vec<u32>,
+}
+impl EngineTimes {
+    fn insert(&mut self, id: u32, v: u64) {
+        if v == 0 {
+            self.zero.push(id);
+        } else {
+            self.active.insert(id, v);
+        }
+    }
+    fn get(&self, id: &u32) -> Option<&u64> {
+        self.active.get(id).or_else(|| self.zero.contains(id).then_some(&0))
+    }
+    fn clear(&mut self) {
+        self.active.clear();
+        self.zero.clear();
+    }
+}
 struct Engines {
     query: usize,
     buf: Vec<u64>,
-    prev: HashMap<u32, u64>,
-    next: HashMap<u32, u64>,
+    prev: EngineTimes,
+    next: EngineTimes,
     time: Option<u64>,
 }
 impl Drop for Engines {
@@ -123,8 +145,8 @@ impl Engines {
             let this = Self {
                 query: q.0 as usize,
                 buf: vec![0; 16384],
-                prev: HashMap::new(),
-                next: HashMap::new(),
+                prev: EngineTimes::default(),
+                next: EngineTimes::default(),
                 time: None,
             };
             if PerfAddCounters(q, (&raw mut request).cast(), size_of::<Request>() as u32) != 0
@@ -175,7 +197,6 @@ impl Engines {
         }
         words = words.get(3..)?;
         self.next.clear();
-        self.next.reserve(count as usize);
         let mut sums = HashMap::<&[u16], u64>::new();
         for _ in 0..count {
             // PERF_INSTANCE_HEADER gồm kích thước và ID, sau tên là PERF_COUNTER_DATA.
@@ -188,7 +209,7 @@ impl Engines {
             }
             let value = *data.get(1)?;
             let id = (header >> 32) as u32;
-            if let Some(&old) = self.prev.get(&id)
+            if value > 0 && let Some(&old) = self.prev.get(&id)
                 && value > old
             {
                 // SAFETY: u64 căn hàng cho u16, đọc đúng số byte trong tên, không thay đổi bộ đệm.
@@ -811,6 +832,32 @@ fn perf_known() {
     trim_known(&mut known, ["1".into(), "8".into()].into_iter());
     assert_eq!(known.len(), 2);
     assert!(known.contains_key("1") && known.contains_key("8"));
+}
+
+#[test]
+#[ignore]
+fn perf_poll_machine() {
+    let mut reader = Reader {
+        emit: Arc::new(|_| {}), watch: Arc::new(Mutex::new(Watch::default())),
+        start: Instant::now(), previous: None, last: None, engines: None,
+        cards: Vec::new(), known: Known::new(),
+    };
+    crate::worker::measure_poll("machine", 30, 360, || reader.tick());
+}
+
+#[test]
+fn perf_poll_zero() {
+    let mut times = EngineTimes::default();
+    for id in 0..500 {
+        times.insert(id, 0);
+    }
+    times.insert(550, 42);
+    assert_eq!(times.get(&300), Some(&0));
+    assert_eq!(times.get(&550), Some(&42));
+    assert_eq!(times.get(&501), None);
+    assert_eq!(times.active.len(), 1);
+    times.clear();
+    assert_eq!(times.get(&300), None);
 }
 
 #[cfg(test)]

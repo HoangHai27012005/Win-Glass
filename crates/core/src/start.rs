@@ -79,6 +79,15 @@ pub enum Cell {
 }
 
 impl Start {
+    fn cell_key<'a>(&'a self, cell: &'a Cell) -> (std::mem::Discriminant<Cell>, &'a str) {
+        let key = match cell {
+            Cell::App(id) => id,
+            Cell::Repo(i) => &self.repos[*i].path,
+            Cell::File(i) => &self.recent[*i].path,
+        };
+        (std::mem::discriminant(cell), key)
+    }
+
     pub fn is_hidden(&self, id: &str) -> bool {
         self.hidden.iter().any(|h| h == id)
     }
@@ -496,6 +505,14 @@ impl App {
     /// Tính lại app ghim và đồng bộ danh sách ẩn, chế độ chỉ hiện app ghim từ cấu hình.
     /// App đã gỡ hoặc đang ẩn thì không hiện, nhưng vẫn giữ trong cấu hình để cài lại hay hiện lại là có.
     pub(crate) fn start_pins(&mut self) {
+        self.sync_pins();
+        if !self.start.found.is_empty() {
+            self.start_find();
+            self.start.picked = (!self.start.found.is_empty()).then(|| self.start.picked.unwrap_or(0).min(self.start.found.len() - 1));
+        }
+    }
+
+    fn sync_pins(&mut self) {
         self.start.hidden = self.config.start.an.clone();
         self.start.pinned_only = self.config.start.chi_ghim;
         let hidden = &self.start.hidden;
@@ -504,10 +521,6 @@ impl App {
                 && (self.start.apps.is_empty() || self.start.apps.iter().any(|a| a.id == *id))
         };
         self.start.pinned = self.config.start.ghim.iter().flatten().filter(|id| known(id)).cloned().collect();
-        if !self.start.found.is_empty() {
-            self.start_find();
-            self.start.picked = (!self.start.found.is_empty()).then(|| self.start.picked.unwrap_or(0).min(self.start.found.len() - 1));
-        }
     }
 
     fn load_icons(&mut self, ids: Vec<String>, fx: &mut Vec<Effect>) {
@@ -518,13 +531,21 @@ impl App {
     }
 
     pub(crate) fn start_event(&mut self, ev: Event, fx: &mut Vec<Effect>) {
+        // Dữ liệu đến muộn có thể đẩy ô khác vào vị trí đang chọn.
+        let kept = self.start.picked.filter(|_| self.start.found.is_empty()
+            && matches!(ev, Event::Installed(_) | Event::Repos(_) | Event::Recent(_)))
+            .and_then(|i| {
+                let list = cells(&self.start);
+                let (kind, key) = self.start.cell_key(&list.get(i)?.2);
+                Some((kind, key.to_owned()))
+            });
         match ev {
             Event::Installed(mut apps) => {
                 sort(&mut apps);
                 let installed: HashSet<_> = apps.iter().map(|a| a.id.as_str()).collect();
                 self.start.icons.retain(|id, _| installed.contains(id.as_str()));
                 self.start.apps = apps;
-                self.start_pins();
+                self.sync_pins();
                 // Icon của app vừa cập nhật có thể đã đổi.
                 self.start.asked.clear();
                 if self.start_open() {
@@ -557,6 +578,11 @@ impl App {
                 self.start_refind(fx);
             }
             _ => {}
+        }
+        if let Some((kind, key)) = kept {
+            self.start.picked = cells(&self.start).iter().position(|(_, _, cell)| {
+                self.start.cell_key(cell) == (kind, key.as_str())
+            });
         }
     }
 
@@ -751,6 +777,31 @@ mod tests {
         // Một chữ thì chưa tìm file.
         act(&mut app, 600, Action::StartType("d".into()));
         assert!(!app.on(900, Msg::Event(Event::Wake)).iter().any(|e| matches!(e, Effect::FindFiles(..))));
+    }
+
+    #[test]
+    fn installed_refresh_keeps_the_selected_search_result() {
+        let mut app = app(1080);
+        act(&mut app, 0, Action::StartButton);
+        act(&mut app, 1, Action::StartType("a".into()));
+        act(&mut app, 2, Action::StartNav(Nav::Down));
+        assert_eq!(app.start.found[app.start.picked.unwrap()], Found::App("a2".into()));
+        app.on(3, Msg::Event(Event::Installed(["A2", "A3"].map(installed).into())));
+        assert_eq!(app.start.found[app.start.picked.unwrap()], Found::App("a2".into()));
+    }
+
+    #[test]
+    fn home_selection_tracks_the_target_when_sources_change() {
+        let mut app = app(1080);
+        act(&mut app, 0, Action::StartButton);
+        assert_eq!(nav(&mut app, &[Nav::Down, Nav::Right]), Some(Cell::App("a2".into())));
+        app.on(1, Msg::Event(Event::Installed(["A2", "A3"].map(installed).into())));
+        assert_eq!(nav(&mut app, &[]), Some(Cell::App("a2".into())));
+        assert_eq!(nav(&mut app, &[Nav::Down]), Some(Cell::Repo(0)));
+        app.on(2, Msg::Event(Event::Repos(["r2", "r1"].map(repo).into())));
+        assert_eq!(nav(&mut app, &[]), Some(Cell::Repo(1)));
+        app.on(3, Msg::Event(Event::Repos(vec![repo("r2")])));
+        assert_eq!(app.start.picked, None);
     }
 
     #[test]

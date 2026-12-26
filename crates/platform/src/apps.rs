@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use pilune_core::data::{AppEntry, AppWindow, MonitorId, Pic, Rect, WindowId};
 use pilune_core::msg::{Emit, Event};
 use windows::Win32::Foundation::{
-    CloseHandle, E_ACCESSDENIED, ERROR_ACCESS_DENIED, ERROR_SUCCESS, FILETIME, HANDLE, HWND,
+    CloseHandle, E_ACCESSDENIED, ERROR_ACCESS_DENIED, ERROR_CANCELLED, ERROR_SUCCESS, FILETIME, HANDLE, HWND,
     LPARAM, LRESULT, MAX_PATH, POINT, RECT, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
@@ -254,8 +254,14 @@ impl Apps {
         let host = helper_hwnd.0 as isize;
         let alive = inner.borrow().alive.clone();
         let mut previous = None;
+        let mut changes = LinkChanges::default();
         let links = worker.every(5, move || {
             ensure_worker_com();
+            if let Some(dir) = taskbar_pinned_dir().and_then(|d| d.parent().map(Path::to_owned))
+                && !changes.due(&dir)
+            {
+                return;
+            }
             let files = link_files();
             let changed = previous.as_ref().is_some_and(|old| old != &files);
             previous = Some(files);
@@ -1019,6 +1025,17 @@ pub fn minimize(w: WindowId) {
     ask(w, false);
 }
 
+/// Cửa sổ còn hiện và vẫn của tiến trình đó.
+pub(crate) fn is_open(w: WindowId, pid: u32) -> bool {
+    let hwnd = HWND(w as *mut c_void);
+    let mut owner = 0u32;
+    // SAFETY: Chỉ đọc trạng thái; cửa sổ đã mất thì các hàm trả về 0.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut owner));
+        owner == pid && IsWindowVisible(hwnd).as_bool()
+    }
+}
+
 /// Gửi `WM_CLOSE` tới cửa sổ. Nếu bị từ chối quyền (app đang chạy bằng quyền quản trị) thì trả về PID
 /// để tầng gọi nhờ `pilune-clean` đóng thay.
 pub fn close(w: WindowId) -> Option<u32> {
@@ -1197,7 +1214,8 @@ fn terminate_pid_if_matches(pid: u32, expected_start: u64) -> io::Result<bool> {
 
 /// Buộc tắt các tiến trình đang giữ `windows`, kiểm tra lại PID, giờ khởi động và danh sách bảo vệ
 /// (`explorer.exe`, thư mục Windows) ngay trước khi tắt. Bị từ chối quyền thì nhờ `pilune-clean`.
-pub fn force_kill(windows: &[WindowId]) {
+/// Trả về `false` khi còn cửa sổ chưa tắt được, trừ khi người dùng không cấp quyền.
+pub fn force_kill(windows: &[WindowId]) -> bool {
     let win_dir = windows_directory();
     let self_pid = std::process::id();
     let mut targets: Vec<(u32, u64)> = Vec::new();
@@ -1218,7 +1236,7 @@ pub fn force_kill(windows: &[WindowId]) {
         targets.push((pid, start));
     }
 
-    for (pid, start) in targets {
+    for &(pid, start) in &targets {
         // Kiểm tra lại trước lúc tắt rằng tiến trình vẫn thuộc vùng cho phép và vẫn giữ một trong các cửa sổ.
         let still_owns = windows
             .iter()
@@ -1234,11 +1252,14 @@ pub fn force_kill(windows: &[WindowId]) {
             Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32)
                 || e.raw_os_error() == Some(E_ACCESSDENIED.0) =>
             {
-                let _ = crate::clean::force_kill(pid, start);
+                if crate::clean::force_kill(pid, start).is_err_and(|e| e.code() == ERROR_CANCELLED.to_hresult()) {
+                    return true;
+                }
             }
             Err(_) => {}
         }
     }
+    !windows.iter().any(|&w| targets.iter().any(|&(pid, _)| is_open(w, pid)))
 }
 
 struct OwnedPidl(*mut ITEMIDLIST);
@@ -1598,6 +1619,60 @@ fn shortcut_for<'a>(links: &'a [Shortcut], id: &str) -> Option<&'a Shortcut> {
 
 fn shortcut_key(links: &[Shortcut], link: &Shortcut) -> String {
     link.aumid.as_ref().filter(|id| shortcut_for(links,id).is_some()).unwrap_or(&link.path).clone()
+}
+
+#[derive(Default)]
+struct LinkChanges(Option<usize>);
+
+impl Drop for LinkChanges {
+    fn drop(&mut self) {
+        if let Some(raw) = self.0 {
+            // SAFETY: Chỉ đóng handle thông báo do due tạo, đúng một lần.
+            unsafe { let _ = windows::Win32::Storage::FileSystem::FindCloseChangeNotification(HANDLE(raw as _)); }
+        }
+    }
+}
+
+impl LinkChanges {
+    fn due(&mut self, dir: &Path) -> bool {
+        use windows::Win32::{Foundation::WAIT_TIMEOUT, Storage::FileSystem::*};
+        if let Some(raw) = self.0 {
+            let h = HANDLE(raw as _);
+            // SAFETY: Handle còn sống, không chờ trên luồng nền. Đăng ký lại trước khi quét.
+            unsafe {
+                if WaitForSingleObject(h, 0) == WAIT_TIMEOUT {
+                    return false;
+                }
+                if FindNextChangeNotification(h).is_ok() {
+                    return true;
+                }
+            }
+            *self = Self::default();
+        }
+        let path = windows::core::HSTRING::from(dir.as_os_str());
+        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
+            | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+        // SAFETY: Đường dẫn UTF-16 sống suốt lời gọi, Drop giữ trách nhiệm đóng handle.
+        self.0 = unsafe { FindFirstChangeNotificationW(&path, true, filter) }.ok().map(|h| h.0 as usize);
+        true
+    }
+}
+
+#[test]
+fn perf_poll_links() {
+    let dir = std::env::temp_dir().join(format!("pilune-links-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut watch = LinkChanges::default();
+    let first = watch.due(&dir);
+    let same = watch.due(&dir);
+    let path = dir.join("test.lnk");
+    std::fs::write(&path, []).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let changed = watch.due(&dir);
+    drop(watch);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert!(first && !same && changed);
 }
 
 fn link_files() -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
@@ -2643,6 +2718,17 @@ fn perf_meta() {
     trim_meta(&mut meta, &HashSet::from(["7", "9"]));
     assert_eq!(meta.len(), 3);
     assert!(meta.contains_key("pending") && meta.contains_key("7") && meta.contains_key("9"));
+}
+
+#[test]
+#[ignore]
+fn perf_poll_apps() {
+    crate::worker::measure_poll("links", 6, 300, link_files);
+    let mut changes = LinkChanges::default();
+    crate::worker::measure_poll("watch", 6, 10000, || {
+        let dir = taskbar_pinned_dir().unwrap();
+        changes.due(dir.parent().unwrap()).then(link_files)
+    });
 }
 
 #[cfg(test)]

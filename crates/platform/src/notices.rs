@@ -217,6 +217,19 @@ struct NoticeState {
     raw: Vec<Notice>,
 }
 
+#[test]
+fn perf_timeout() {
+    let early = (1..=60_000).filter(|&us| wait_ms(Duration::from_micros(us)) * 1000 < us as u32).count();
+    assert_eq!(early, 0);
+    assert_eq!(wait_ms(Duration::ZERO), 0);
+    assert_eq!(wait_ms(Duration::from_millis(60)), 60);
+}
+
+fn wait_ms(left: Duration) -> u32 {
+    // Làm tròn lên để phần lẻ cuối không biến thành vòng chờ bận.
+    left.as_nanos().div_ceil(1_000_000).min(u128::from(INFINITE - 1)) as u32
+}
+
 fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
     // Khai báo `_ro` trước để thả hết đối tượng WinRT/COM trước khi gọi `RoUninitialize`.
     let Some(_ro) = RoGuard::init() else {
@@ -301,10 +314,7 @@ fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
             pending_read_at = Some(pending_read_at.map_or(t, |old| old.min(t)));
         }
         let timeout = match pending_read_at {
-            Some(deadline) => deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(u32::MAX as u128) as u32,
+            Some(deadline) => wait_ms(deadline.saturating_duration_since(Instant::now())),
             None => INFINITE,
         };
 
@@ -1047,6 +1057,13 @@ impl NoticeTracker {
         self.last_list.retain(|n| n.id != id);
         (self.last_list.len() != before).then(|| self.last_list.clone())
     }
+}
+
+#[test]
+#[ignore]
+fn perf_poll_notices() {
+    let wal = wal_path().unwrap();
+    crate::worker::measure_poll("wal", 30, 10000, || read_wal_stamp(&wal));
 }
 
 #[cfg(test)]

@@ -389,6 +389,8 @@ pub struct App {
     pub app_kill_confirm: Option<String>,
     /// Vừa có lệnh mở cửa sổ Cài đặt: đưa nó lên trước dù nó đang nằm dưới app khác. `app` xoá khi đã làm.
     pub settings_up: bool,
+    /// Đã bật nhận phím trong app quản trị nhưng không mở được trợ thủ.
+    pub admin_keys_failed: bool,
     /// Vừa có lệnh mở cửa sổ Trình quản lý tác vụ: đưa lên trước.
     pub taskmgr_up: bool,
     pub(crate) state: State,
@@ -554,6 +556,7 @@ impl App {
             menu_no_kill: false,
             app_kill_confirm: None,
             settings_up: false,
+            admin_keys_failed: false,
             taskmgr_up: false,
             state: State {
                 pill: PillBox::default(),
@@ -677,6 +680,11 @@ impl App {
             }
             Msg::Event(Event::Monitors(list)) => {
                 self.on_monitors(list, &mut fx);
+                self.advance_timers(now, &mut fx);
+            }
+            Msg::Event(Event::Media(media)) => {
+                // Hủy lệnh tua của bài cũ trước khi xét hạn gửi.
+                self.on_media(now, media);
                 self.advance_timers(now, &mut fx);
             }
             Msg::Event(ev) => {
@@ -1413,13 +1421,19 @@ impl App {
         if self.open.as_ref().is_some_and(|o| o.monitor >= count) {
             self.set_open(None, fx);
         }
-        if self.state.pill_hovered.is_some_and(|m| m >= count) {
+        self.clear_hidden_hover(|m| m >= count);
+    }
+
+    // Khi thanh biến mất, Windows không còn báo chuột rời pill.
+    fn clear_hidden_hover(&mut self, hidden: impl Fn(MonitorId) -> bool) {
+        if self.state.pill_hovered.is_some_and(&hidden) {
             self.state.pill_hovered = None;
+            self.state.pill.resume_active(self.now);
         }
-        if self.state.hover_open.is_some_and(|(m, _)| m >= count) {
+        if self.state.hover_open.is_some_and(|(m, _)| hidden(m)) {
             self.state.hover_open = None;
         }
-        if self.state.bar_near.is_some_and(|m| m >= count) {
+        if self.state.bar_near.is_some_and(hidden) {
             self.state.bar_near = None;
         }
     }
@@ -1432,11 +1446,8 @@ impl App {
             return;
         }
         self.fullscreen[mon] = on;
-        // Cửa sổ thanh bị giấu đi thì không còn báo chuột rời.
-        for near in [&mut self.state.bar_near, &mut self.state.pill_hovered] {
-            if on && *near == Some(mon) {
-                *near = None;
-            }
+        if on {
+            self.clear_hidden_hover(|m| m == mon);
         }
         if on && self.open.as_ref().is_some_and(|o| o.monitor == mon) {
             self.set_open(None, fx);
@@ -1705,7 +1716,7 @@ impl App {
                 }
             }
             Event::MediaApps(ids) => self.media_apps = ids,
-            Event::Media(m) => self.on_media(now, m),
+            Event::Media(_) => {}
             Event::Contexts(data) => self.contexts = data,
             Event::TreeCounts(paths, counts) => {
                 if self.trees.projects == paths {
@@ -1814,9 +1825,11 @@ impl App {
     }
 
     fn on_media(&mut self, now: Ms, mut media: Option<Media>) {
-        let same = matches!((&media, &self.media), (Some(a), Some(b)) if a.title == b.title && a.artist == b.artist);
+        let same = matches!((&media, &self.media), (Some(a), Some(b))
+            if a.can_seek && a.length == b.length && a.title == b.title && a.artist == b.artist);
         if !same {
             self.state.seek_send = None;
+            self.state.seek_hold = 0;
         } else if (self.seeking() || now < self.state.seek_hold)
             && let (Some(new), Some(old)) = (&mut media, &self.media)
         {
@@ -2100,9 +2113,7 @@ impl App {
             Action::AppClose(id) => {
                 self.state.app_cycle = None;
                 if let Some(entry) = self.apps.iter().find(|a| a.id == id) {
-                    for w in &entry.windows {
-                        fx.push(Effect::CloseWindow(w.id));
-                    }
+                    fx.push(Effect::CloseApp(entry.windows.iter().map(|w| w.id).collect()));
                 }
                 if matches!(
                     &self.open,
@@ -2842,7 +2853,7 @@ impl App {
         use crate::config::NoticeScreen;
         match self.config.thanh.tin_tren {
             NoticeScreen::TatCa => true,
-            NoticeScreen::Chinh => monitor == 0,
+            NoticeScreen::Chinh => monitor == self.first_bar(),
             NoticeScreen::DangDung => self.apps.iter().flat_map(|a| &a.windows)
                 .find(|w| w.active && self.bar_enabled(w.monitor)).map_or_else(|| self.first_bar(), |w| w.monitor) == monitor,
         }
@@ -4136,6 +4147,31 @@ mod tests {
     // ---- Rê chuột ----
 
     #[test]
+    fn hidden_pill_releases_paused_news_and_cancels_hover() {
+        for unplug in [false, true] {
+            let mut app = mk_app();
+            let hide = || if unplug {
+                Event::Monitors(vec![mk_app().monitors[0].clone()])
+            } else {
+                Event::Fullscreen(1, true)
+            };
+            app.on(0, Msg::Event(Event::Notice(mk_notice(1, "Test", "A", "B"))));
+            app.on(1_000, Msg::Do(1, Action::PillEnter));
+            app.on(2_000, Msg::Event(hide()));
+            app.on(6_999, Msg::Event(Event::Wake));
+            assert!(matches!(app.pill, Pill::Notice(_)));
+            app.on(7_000, Msg::Event(Event::Wake));
+            assert_eq!(app.pill, Pill::Date);
+
+            let mut app = mk_app();
+            app.on(0, Msg::Do(1, Action::PillEnter));
+            app.on(100, Msg::Event(hide()));
+            app.on(300, Msg::Event(Event::Wake));
+            assert_eq!(app.open, None);
+        }
+    }
+
+    #[test]
     fn hover_opens_at_250_and_cancels_on_early_leave() {
         let mut app = mk_app();
         let fx = app.on(0, Msg::Do(0, Action::PillEnter));
@@ -4266,6 +4302,23 @@ mod tests {
         // Bấm thì vẫn mở bảng chính.
         app.on(500, Msg::Do(0, Action::PillClick));
         assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Panel(Page::Home)));
+    }
+
+    #[test]
+    fn seek_is_cancelled_if_media_changes_at_the_deadline() {
+        for next in [
+            None,
+            Some(Media { title: "Khác".into(), ..mk_media(true) }),
+            Some(Media { can_seek: false, ..mk_media(true) }),
+            Some(Media { length: 30_000, ..mk_media(true) }),
+        ] {
+            let mut app = mk_app();
+            app.on(0, Msg::Event(Event::Media(Some(mk_media(true)))));
+            app.on(10, Msg::Do(0, Action::Seek(900)));
+            let fx = app.on(10 + SEEK_DELAY_MS, Msg::Event(Event::Media(next)));
+            assert!(!fx.iter().any(|e| matches!(e, Effect::Seek(_))));
+            assert!(!app.seeking());
+        }
     }
 
     #[test]
@@ -5151,6 +5204,7 @@ mod tests {
         app.config.dock.giua_dong = true;
         assert!(app.on(2, press).contains(&Effect::CloseWindow(22)));
         assert!(app.on(3, Msg::Do(0, Action::WindowClose(11))).contains(&Effect::CloseWindow(11)));
+        assert!(app.on(4, Msg::Do(0, Action::AppClose("multi".into()))).contains(&Effect::CloseApp(vec![11, 22])));
     }
 
     #[test]

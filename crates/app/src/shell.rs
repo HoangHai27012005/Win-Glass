@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use pilune_core::app::{App, EdgePeek, Open, Pill};
 use pilune_core::config::{Config, Edit, FullscreenBar, MotionFeel, SnapTool};
@@ -137,7 +138,11 @@ struct TaskMgrUi {
 #[path = "term.rs"]
 mod term;
 
+const ADMIN_HINT: &str = "Game này chạy quyền quản trị nên Windows giữ Alt+Tab";
+
 enum Item {
+    AdminSetup(bool, bool),
+    AdminStatus(bool),
     Term(term::Event),
     Shells(Vec<String>),
     MailSaved(Result<(), &'static str>),
@@ -206,6 +211,10 @@ struct Monitor {
 /// Các nguồn dữ liệu. Thứ tự khai báo là thứ tự dừng: trả phím và khay trước, taskbar sau cùng.
 struct Sources {
     keys: Option<Keys>,
+    admin: Option<pilune_platform::quyen::Client>,
+    admin_busy: bool,
+    admin_game: Option<MonitorId>,
+    admin_notified: bool,
     tray: Option<Tray>,
     _status: Status,
     wallpaper: Wallpaper,
@@ -394,6 +403,12 @@ fn start(opt: Options) -> windows::core::Result<()> {
         .flatten();
     let t3 = config.t3code.enabled.then(|| T3::start(&worker, emit.clone())).flatten();
     let src = Sources {
+        admin: (opt.take_over && !opt.check && config.quyen.quan_tri)
+            .then(|| admin_keys(&queue, &config, hidden.is_some(), &ui_health))
+            .flatten(),
+        admin_busy: false,
+        admin_game: None,
+        admin_notified: false,
         keys,
         tray,
         _status: Status::start(&worker, emit.clone()),
@@ -697,12 +712,55 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
     }
 }
 
+/// Phím trợ thủ quyền quản trị vừa báo.
+static ADMIN_KEY: Mutex<Option<(Hot, Instant)>> = Mutex::new(None);
+
+/// Giữ Win+V trong game: lần đầu tới từ trợ thủ, bảng Pilune lên trước, rồi những lần lặp tới hook thường. Đó không phải
+/// lần bấm mới, nhận thì bảng vừa mở lại đóng.
+fn repeats(last: &mut Option<(Hot, Instant)>, key: Hot, now: Instant) -> bool {
+    if matches!(key, Hot::Switch { .. } | Hot::VolumeUp | Hot::VolumeDown | Hot::VolumeMute | Hot::Commit | Hot::Cancel) {
+        return false;
+    }
+    let same = last.is_some_and(|(k, at)| k == key && now.saturating_duration_since(at) < Duration::from_millis(600));
+    *last = same.then_some((key, now));
+    same
+}
+
+#[test]
+fn held_admin_key_does_not_toggle_twice() {
+    let at = Instant::now();
+    let ms = |n| at + Duration::from_millis(n);
+    let mut last = Some((Hot::Clips, at));
+    assert!(repeats(&mut last, Hot::Clips, ms(500)) && repeats(&mut last, Hot::Clips, ms(900)));
+    assert!(!repeats(&mut last, Hot::Clips, ms(1600)), "nhả rồi bấm lại là lần mới");
+    let mut last = Some((Hot::Clips, at));
+    assert!(!repeats(&mut last, Hot::Win, ms(100)));
+    let mut last = Some((Hot::Switch { back: false }, at));
+    assert!(!repeats(&mut last, Hot::Switch { back: false }, ms(30)));
+}
+
+fn admin_keys(queue: &Arc<Queue>, c: &Config, hidden: bool, health: &UiHealth) -> Option<pilune_platform::quyen::Client> {
+    let (keys, status) = (queue.clone(), queue.clone());
+    pilune_platform::quyen::Client::start(
+        keys_want(c, hidden),
+        health.clone(),
+        move |key| {
+            *ADMIN_KEY.lock().unwrap() = Some((key, Instant::now()));
+            keys.push(Item::Msg(Msg::Do(0, Action::Hot(key))));
+        },
+        move |running| status.push(Item::AdminStatus(running)),
+    )
+    .ok()
+}
+
 fn hot_keys(queue: &Arc<Queue>, config: &Config, hidden: bool, health: &UiHealth) -> std::io::Result<Keys> {
     let queue = queue.clone();
     let want = keys_want(config, hidden);
     // Màn hình thật được điền lúc lấy khỏi hàng đợi.
     Keys::start_with_health(want, Some(health.clone()), move |key| {
-        queue.push(Item::Msg(Msg::Do(0, Action::Hot(key))))
+        if !repeats(&mut ADMIN_KEY.lock().unwrap(), key, Instant::now()) {
+            queue.push(Item::Msg(Msg::Do(0, Action::Hot(key))));
+        }
     })
 }
 
@@ -783,6 +841,8 @@ impl Shell {
             let old_sample = self.app.sample;
             let old_visibility = (self.app.bar_up, self.app.tucked, self.app.open.is_some());
             let only_samples = items.iter().all(|item| matches!(item, Item::Msg(Msg::Event(Event::Sample(_)))));
+            let old_face = items.iter().all(|item| matches!(item, Item::Msg(Msg::Event(Event::Tray(_) | Event::Agents(_)))))
+                .then(|| tray_agent_face(&self.app));
             let only_term = items.iter().all(|item| matches!(item, Item::Term(_)));
             let mut effects = Vec::new();
             for item in items {
@@ -793,6 +853,22 @@ impl Shell {
                     self.sync_glass();
                 }
                 match item {
+                    Item::AdminSetup(enable, ok) => {
+                        self.src.admin_busy = false;
+                        let change = self.app.config.quyen.change(enable, ok);
+                        self.sync_admin();
+                        if let Some(edit) = change {
+                            self.files.edit(&edit);
+                        } else {
+                            self.feed(Msg::Event(Event::Say("Chưa đổi được. Hãy duyệt quyền bằng cùng tài khoản.".into())), &mut effects);
+                        }
+                    }
+                    Item::AdminStatus(running) => {
+                        self.app.admin_keys_failed = !running && self.src.admin.is_some();
+                        if !running && self.app.config.quyen.quan_tri {
+                            self.files.log("phim", "Không nối được trợ thủ phím");
+                        }
+                    }
                     Item::Shells(list) => self.app.terminal_shells = Some(list),
                     Item::Term(e) => self.term_event(e),
                     Item::MailSaved(result) => {
@@ -894,6 +970,11 @@ impl Shell {
             let redraw = blur_changed
                 || if only_glass {
                     old_glass != (self.app.glass_block, self.app.power_saver)
+                } else if let Some(old) = old_face
+                    && effects.is_empty()
+                    && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
+                {
+                    tray_agent_dirty(&self.app, old)
                 } else if only_samples
                     && effects.is_empty()
                     && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
@@ -912,7 +993,54 @@ impl Shell {
         }
     }
 
+    fn sync_admin(&mut self) {
+        self.app.admin_keys_failed = false;
+        self.src.admin = None;
+        if self.opt.take_over && !self.opt.check && self.app.config.quyen.quan_tri {
+            self.src.admin = admin_keys(&self.queue, &self.app.config, self.src.hidden.is_some(), &self.ui_health);
+        }
+    }
+
+    /// App quản trị đang ở trước thì Windows không cho Pilune tự đổi cửa sổ, nên nhờ trợ thủ phím.
+    fn claim(&self, hwnd: HWND) {
+        // SAFETY: Chỉ đọc cửa sổ đang ở trước.
+        if let Some(client) = &self.src.admin && unsafe { GetForegroundWindow() } != hwnd {
+            client.front(hwnd.0 as isize);
+        }
+    }
+
     fn feed(&mut self, msg: Msg, effects: &mut Vec<Effect>) {
+        if let Msg::Do(_, Action::Settings(settings::Do::Put(section, key, pilune_core::config::Value::Bool(enable)))) = &msg
+            && section == "quyen" && key == "quan_tri"
+        {
+            if !self.src.admin_busy && self.opt.take_over && !self.opt.check {
+                self.src.admin_busy = true;
+                // Ngắt trợ thủ đang chạy để file của nó gỡ được.
+                self.src.admin = None;
+                let queue = self.queue.clone();
+                let enable = *enable;
+                self.worker.slow(move || {
+                    let ok = clean::helper().and_then(|exe| clean::configure_helper(enable, &exe)).is_ok();
+                    queue.push(Item::AdminSetup(enable, ok));
+                });
+            }
+            return;
+        }
+        if !self.src.admin_notified && !self.app.config.quyen.quan_tri
+            && let Msg::Event(Event::Fullscreen(i, full)) = &msg
+        {
+            if *full && pilune_platform::quyen::foreground_high() {
+                self.src.admin_game = Some(*i);
+            } else if !full && self.src.admin_game == Some(*i) {
+                self.src.admin_notified = true;
+                (self.emit)(Event::Say(ADMIN_HINT.into()));
+            }
+        }
+        let msg = match msg {
+            Msg::Do(m, Action::PillClick) if matches!(&self.app.pill, Pill::Said(s) if s == ADMIN_HINT) =>
+                Msg::Do(m, Action::Settings(settings::Do::Open(settings::Tab::Start))),
+            msg => msg,
+        };
         let msg = match msg {
             Msg::Do(MonitorId::MAX, action) => Msg::Do(self.pop_on.unwrap_or(0), action),
             msg => msg,
@@ -1078,8 +1206,12 @@ impl Shell {
             }
             self.term_config_changed();
         }
+        if old.quyen.quan_tri != self.app.config.quyen.quan_tri {
+            self.sync_admin();
+        }
         let c = &self.app.config;
         if keys_want(c, hidden) != keys_want(old, hidden) && self.opt.take_over {
+            if let Some(client) = &self.src.admin { client.update(keys_want(c, hidden)); }
             self.src.keys = None;
             self.src.keys = hot_keys(&self.queue, c, hidden, &self.ui_health)
                 .map_err(|e| self.files.log("phim", &e.to_string()))
@@ -1350,9 +1482,10 @@ impl Shell {
             self.move_typing();
         }
         // Nhận chữ ngay khi Start hiện, trước khi dựng thanh trên từng màn hình.
-        if let Some(i) = start_first(self.app.open.as_ref(), self.typing) {
+        if let Some(i) = start_first(self.app.open.as_ref(), self.typing).filter(|&i| i < self.monitors.len()) {
             self.render_pill(i);
-            show(&self.monitors[i].pill, true);
+            let pill = &self.monitors[i].pill;
+            if !show(pill, true) { raise(pill); }
             self.move_typing();
         }
         // Giữ bộ phát cũ tới sau `render_pill` để mọi lớp Composition tách khỏi brush trước khi đóng.
@@ -1403,8 +1536,14 @@ impl Shell {
                 }
             }
             let m = &self.monitors[i];
-            show(&m.bar, on);
-            show(&m.pill, pill_on);
+            // Thanh vừa hiện lên đầu nhóm: đưa pill và bảng đang mở trở lại trên thanh, không thì chúng mất chuột.
+            if show(&m.bar, on) {
+                raise(&m.pill);
+                raise(&self.pop);
+            }
+            if !show(&m.pill, pill_on) && raise_pill(i, typing, self.typing) {
+                raise(&m.pill);
+            }
         }
         if !to_pop { self.render_pop(); }
         self.render_switch();
@@ -1514,7 +1653,8 @@ impl Shell {
             (65.0 * max_scale).ceil().max(130.0)
         };
         if let Some(p) = &mut self.art_player {
-            if p.path() == path {
+            // Đang dừng thì giữ khung hiện có, khi phát lại mới mở đúng cỡ.
+            if p.path() == path && (!media.playing || p.same_size(surface_px)) {
                 p.set_playing(media.playing);
                 return None;
             }
@@ -1703,6 +1843,7 @@ impl Shell {
         }
         if std::mem::take(&mut self.app.settings_up) && !self.opt.check {
             win.bring();
+            self.claim(win.hwnd());
         }
     }
 
@@ -1814,6 +1955,7 @@ impl Shell {
         }
         if bringing && !self.opt.check {
             win.bring();
+            self.claim(win.hwnd());
         }
     }
 
@@ -2061,6 +2203,7 @@ impl Shell {
                 && let Some(m) = self.monitors.get(mon)
             {
                 m.pill.focus();
+                self.claim(m.pill.hwnd());
             }
             self.clips_focus = now;
         }
@@ -2089,8 +2232,14 @@ impl Shell {
                     self.focus_back = front;
                 }
                 match role {
-                    Role::Pop(_) => self.pop.focus(),
-                    Role::Pill(i) => self.monitors[i].pill.focus(),
+                    Role::Pop(_) => {
+                        self.pop.focus();
+                        self.claim(self.pop.hwnd());
+                    }
+                    Role::Pill(i) => {
+                        self.monitors[i].pill.focus();
+                        self.claim(self.monitors[i].pill.hwnd());
+                    }
                     Role::Settings | Role::TaskMgr => {}
                 }
             }
@@ -2100,6 +2249,7 @@ impl Shell {
                 unsafe {
                     let _ = SetForegroundWindow(self.focus_back);
                 }
+                self.claim(self.focus_back);
             }
             None => {}
         }
@@ -2342,16 +2492,17 @@ impl Shell {
             Effect::Wake(at) => {
                 self.timer(TIMER_WAKE, at.map(|at| at.saturating_sub(now()).clamp(10, 86_400_000) as u32));
             }
-            Effect::Activate(w) => apps::activate(w),
-            Effect::Minimize(w) => apps::minimize(w),
-            Effect::CloseWindow(w) => {
-                if let Some(pid) = apps::close(w) {
-                    let admin_task = self.app.config.don_ram.khong_hoi_quyen;
-                    self.worker.slow(move || {
-                        let _ = clean::close_window(w, pid, admin_task);
-                    });
+            Effect::Activate(w) => {
+                // Đang rời một bảng của Pilune thì trả tiêu điểm cho cửa sổ vừa chọn, không phải cửa sổ cũ.
+                if self.typing.is_some() {
+                    self.focus_back = HWND(w as _);
                 }
+                self.claim(HWND(w as _));
+                apps::activate(w);
             }
+            Effect::Minimize(w) => apps::minimize(w),
+            Effect::CloseWindow(w) => self.close_windows(&[w]),
+            Effect::CloseApp(windows) => self.close_windows(&windows),
             Effect::InspectAppMenu(app_id, windows) => {
                 let emit = self.emit.clone();
                 self.worker.run(move || {
@@ -2359,7 +2510,14 @@ impl Shell {
                     emit(Event::AppMenuStatus { app_id, hung, can_kill });
                 });
             }
-            Effect::ForceKillApp(_, windows) => self.worker.slow(move || apps::force_kill(&windows)),
+            Effect::ForceKillApp(_, windows) => {
+                let emit = self.emit.clone();
+                self.worker.slow(move || {
+                    if !apps::force_kill(&windows) {
+                        emit(Event::Say("Không tắt được app này".into()));
+                    }
+                });
+            }
             Effect::PickAppIcon(app_id) => {
                 let icon_dir = self.files.local().join("icon");
                 let emit = self.emit.clone();
@@ -2759,7 +2917,8 @@ impl Shell {
             Effect::Clean(zones) => {
                 let c = self.app.config.don_ram.clone();
                 let emit = self.emit.clone();
-                self.worker.slow(move || clean::clean(&zones, &c.loai_tru, c.khong_hoi_quyen, emit));
+                let helper = self.src.admin.as_ref().map(|c| c.handle());
+                self.worker.slow(move || clean::clean(&zones, &c.loai_tru, helper.as_ref(), emit));
             }
             Effect::Chime => status::chime(),
             Effect::Save(saved) => self.files.save(&saved),
@@ -2821,6 +2980,7 @@ impl Shell {
         self.sync_quiet_windows();
         if self.opt.take_over {
             let hidden = self.src.hidden.is_some();
+            if let Some(client) = &self.src.admin { client.update(keys_want(&self.app.config, hidden)); }
             self.src.keys = None;
             self.src.keys = hot_keys(&self.queue, &self.app.config, hidden, &self.ui_health)
                 .map_err(|e| self.files.log("phim", &e.to_string()))
@@ -2841,6 +3001,21 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    /// Đóng các cửa sổ. Cửa sổ của app chạy bằng quyền quản trị thì nhờ `pilune-clean`, không đóng được thì báo.
+    fn close_windows(&self, windows: &[WindowId]) {
+        let admin: Vec<_> = windows.iter().filter_map(|&w| Some((w, apps::close(w)?))).collect();
+        if admin.is_empty() {
+            return;
+        }
+        let helper = self.src.admin.as_ref().map(|c| c.handle());
+        let emit = self.emit.clone();
+        self.worker.slow(move || {
+            if let Some(why) = clean::close_windows(&admin, helper.as_ref()) {
+                emit(Event::Say(why.into()));
+            }
+        });
     }
 
     fn timer(&self, id: usize, after: Option<u32>) {
@@ -2894,10 +3069,21 @@ impl Shell {
     }
 }
 
+fn raise_pill(i: MonitorId, want: Option<Role>, had: Option<Role>) -> bool {
+    want == Some(Role::Pill(i)) && want != had
+}
+
 fn start_first(open: Option<&Open>, typing: Option<Role>) -> Option<MonitorId> {
     let open = open?;
     (matches!(open.place, Place::Start) && typing != Some(Role::Pill(open.monitor)))
         .then_some(open.monitor)
+}
+
+#[test]
+fn admin_raise_only_on_panel_entry() {
+    assert!(raise_pill(0, Some(Role::Pill(0)), None));
+    assert!(!raise_pill(0, Some(Role::Pill(0)), Some(Role::Pill(0))));
+    assert!(!raise_pill(1, Some(Role::Pill(0)), None));
 }
 
 #[test]
@@ -2960,15 +3146,21 @@ fn v38_start_focus_on_private_desktop() {
 }
 
 /// Hiện hay ẩn. Cửa sổ vừa hiện phải tự lên trên các cửa sổ luôn-ở-trên khác.
-fn show(win: &Win<Action>, on: bool) {
-    let was = win.is_visible();
+/// Trả về `true` khi cửa sổ vừa chuyển từ ẩn sang hiện.
+fn show(win: &Win<Action>, on: bool) -> bool {
+    let shown = on && !win.is_visible();
     win.visible(on);
-    if on && !was {
-        // SAFETY: Cửa sổ của chính luồng này. `HWND_TOPMOST` đặt nhóm, `HWND_TOP` đưa lên đầu nhóm.
-        unsafe {
-            for after in [HWND_TOPMOST, HWND_TOP] {
-                let _ = SetWindowPos(win.hwnd(), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
+    if shown {
+        raise(win);
+    }
+    shown
+}
+
+fn raise(win: &Win<Action>) {
+    // SAFETY: Cửa sổ của chính luồng này. `HWND_TOPMOST` đặt nhóm, `HWND_TOP` đưa lên đầu nhóm.
+    unsafe {
+        for after in [HWND_TOPMOST, HWND_TOP] {
+            let _ = SetWindowPos(win.hwnd(), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 }
@@ -3249,6 +3441,108 @@ fn sample_dirty(app: &App, old: pilune_core::data::Sample, visible: bool) -> boo
                 _ => old.cpu != new.cpu,
             }
         })
+}
+
+// Khi đóng bảng chỉ icon ghim và mũi tên khay xuất hiện trên thanh.
+type TrayAgentFace = (Vec<pilune_core::data::TrayIcon>, bool, Pill, bool, Option<u64>);
+
+fn tray_agent_face(app: &App) -> TrayAgentFace {
+    (app.tray_pinned.clone(), app.tray_hidden.is_empty(), app.pill.clone(), app.waiting, app.terminal_alert)
+}
+
+fn tray_agent_dirty(app: &App, (pins, empty, pill, waiting, alert): TrayAgentFace) -> bool {
+    app.open.is_some() || app.settings.is_some() || app.sorting.is_some()
+        || pins != app.tray_pinned || empty != app.tray_hidden.is_empty() || pill != app.pill
+        || waiting != app.waiting || alert != app.terminal_alert
+}
+
+#[test]
+fn perf_terminal_alert() {
+    let mut app = App::new(Config::default(), Default::default());
+    let old = tray_agent_face(&app);
+    app.terminal_alert = Some(7);
+    assert!(tray_agent_dirty(&app, old));
+}
+
+#[test]
+fn perf_minute() {
+    use pilune_core::{data::{Bitmap, Pic}, lyrics, msg::Card, sample};
+    use windows::{Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop}, core::HSTRING};
+    let name = HSTRING::from(format!("PiluneMinute{}", std::process::id()));
+    // SAFETY: Luồng thử chưa có HWND, desktop riêng tồn tại tới khi tiến trình thoát.
+    unsafe {
+        let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+    }
+    let ui = Ui::new().unwrap();
+    let wins = [(); 3].map(|_| Win::new(&ui, false, |_| {}).unwrap());
+    let mut prev = [(); 3].map(|_| Vec::new());
+    let mut app = sample::app(&|_| Pic(Arc::new(Bitmap { w: 1, h: 1, px: vec![255; 4] })));
+    let mut tray = app.tray_hidden.clone();
+    let mut agents = app.agents.clone().unwrap();
+    let key = lyrics::track_key(app.media.as_ref().unwrap()).unwrap();
+    let start = app.now;
+    let mut totals = [[0; 5]; 6];
+    let mut skipped = [0; 6];
+    for sec in 1..=60 {
+        let mut sample = app.sample;
+        sample.cpu = (sec % 40) as u8;
+        sample.ram.used += 1024;
+        tray[0].tip = sec.to_string();
+        let mut events = vec![(1, Msg::Event(Event::Tray(tray.clone())))];
+        if sec % 2 == 0 {
+            events.insert(0, (0, Msg::Event(Event::Sample(sample))));
+        }
+        if sec % 5 == 0 {
+            agents[0].title = sec.to_string();
+            events.push((2, Msg::Event(Event::Agents(Some(agents.clone())))));
+        }
+        if sec == 1 {
+            events.push((3, Msg::Event(Event::Lyrics(key.clone(), Some(lyrics::parse_lrc("[00:01]A\n[00:12]B"))))));
+        }
+        if sec == 60 {
+            let mut clock = app.clock;
+            clock.unix += 60;
+            clock.minute += 1;
+            events.push((4, Msg::Event(Event::Clock(clock))));
+        }
+        if sec == 55 {
+            events.push((5, Msg::Do(0, Action::Open(Place::Card(Card::Tray)))));
+        }
+        for (kind, msg) in events {
+            let old = app.sample;
+            let tray_before = matches!(kind, 1 | 2).then(|| tray_agent_face(&app));
+            let effects = app.on(start + sec * 1000, msg);
+            let skip = effects.is_empty() && tray_before.is_some_and(|face| !tray_agent_dirty(&app, face));
+            if kind == 0 && effects.is_empty() && !sample_dirty(&app, old, true) {
+                continue;
+            }
+            if skip {
+                // Dựng đối chứng trong bài thử để phát hiện bỏ sót thay đổi.
+                skipped[kind] += 1;
+                let cx = Cx::new(&app, 0, ui.ink());
+                assert!(prev[0] == frames::bar(&cx, 1920.).0);
+                assert!(prev[1] == frames::pill(&cx, 1920.));
+                continue;
+            }
+            let row = &mut totals[kind];
+            row[0] += 1;
+            let cx = Cx::new(&app, 0, ui.ink());
+            let pop = app.open.as_ref().and_then(|o| frames::pop(&cx, &o.place, 1920., RectF::default()));
+            for (i, next) in [frames::bar(&cx, 1920.).0, frames::pill(&cx, 1920.), pop.into_iter().collect()].into_iter().enumerate() {
+                row[i + 1] += usize::from(i != 2 || app.open.is_some());
+                if prev[i] != next {
+                    wins[i].set(next.clone());
+                    prev[i] = next;
+                    row[4] += 1;
+                }
+            }
+        }
+    }
+    eprintln!("render/bar/pill/pop/set {totals:?} skipped {skipped:?}");
+    assert_eq!(totals[1][3], 5);
+    assert!(totals[1][0] < 10);
+    assert!(totals[2][0] < 3);
 }
 
 #[test]

@@ -203,7 +203,7 @@ fn hello_settings_tab_renders_with_all_first_run_items() {
         "Menu nhanh",
         "Control Center",
         "Khay hệ thống",
-        "Với game chạy quyền quản trị, Windows có thể xử lý phím tắt thay Pilune.",
+        "Quyền quản trị",
         "Tắt phím Win khi chơi game",
         "Phím âm lượng hiện trên pill",
     ] {

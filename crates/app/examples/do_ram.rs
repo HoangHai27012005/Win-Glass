@@ -158,6 +158,40 @@ fn main() {
     let mut tm = taskmgr::TaskMgrState::default();
     let mut cfg = settings::Settings::default();
     let only = std::env::args().nth(1);
+    if let Some(page @ ("Bar" | "Look")) = only.as_deref() {
+        cfg.tab = if page == "Bar" { settings::Tab::Bar } else { settings::Tab::Look };
+        measure(page, 0, &mut pics);
+        win.set(vec![frames::settings(&Cx::new(&app, 0, ui.ink()), &cfg)]);
+        pump();
+        std::thread::sleep(Duration::from_millis(450));
+        pump();
+        measure(page, 1, &mut pics);
+        let initial = win.layer_bytes();
+        println!("layer {page} {initial}");
+        // Đi hết trang trên desktop ẩn, không phát phím hoặc sự kiện chuột.
+        use pilune_ui::node::{Kind, Reveal};
+        let mut frame = frames::settings(&Cx::new(&app, 0, ui.ink()), &cfg);
+        let Kind::Row(cols) = &frame.content.kind else { unreachable!() };
+        let Kind::Col(main) = &cols[1].kind else { unreachable!() };
+        let body = main.last().unwrap();
+        assert!(body.scroll);
+        let Kind::Col(groups) = &body.kind else { unreachable!() };
+        let keys: Vec<_> = groups.iter().filter_map(|g| g.key).collect();
+        assert!(keys.len() > 1);
+        let mut peak = initial;
+        for (turn, &key) in keys.iter().chain(keys.iter().rev()).enumerate() {
+            let Kind::Row(cols) = &mut frame.content.kind else { unreachable!() };
+            let Kind::Col(main) = &mut cols[1].kind else { unreachable!() };
+            main.last_mut().unwrap().reveal = Some(Reveal {
+                key, turn: turn as u32, top: true, follow_end: false,
+            });
+            win.set(vec![frame.clone()]);
+            pump();
+            peak = peak.max(win.layer_bytes());
+        }
+        println!("scroll {page} {} {peak} {}", keys.len() * 2, win.layer_bytes());
+        return;
+    }
     for stage in [
         "cửa_sổ",
         "bìa",

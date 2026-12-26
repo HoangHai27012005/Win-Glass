@@ -75,6 +75,7 @@ pub struct ArtPlayer {
     _job: Option<OwnedHandle>,
     stdin: Option<ChildStdin>,
     path: PathBuf,
+    side: i32,
     playing: bool,
     seq: u64,
     pending: Arc<Mutex<Option<(u64, usize)>>>,
@@ -215,6 +216,7 @@ impl ArtPlayer {
             _job: job,
             stdin: Some(stdin),
             path: path.to_path_buf(),
+            side,
             playing,
             seq: 1,
             pending,
@@ -226,6 +228,10 @@ impl ArtPlayer {
         })
     }
 
+    pub fn same_size(&self, surface_px: f32) -> bool {
+        self.side == clamp_side(surface_px)
+    }
+
     /// Chuyển sang file khác trên cùng tiến trình phụ đang chạy (tránh mở tiến trình mới).
     pub fn switch(&mut self, path: &Path, surface_px: f32, playing: bool) -> bool {
         if self.failed() {
@@ -233,9 +239,10 @@ impl ArtPlayer {
         }
         self.seq = self.seq.saturating_add(1);
         self.path = path.to_path_buf();
+        self.side = clamp_side(surface_px);
         self.playing = playing;
         self.close_surface();
-        let cmd = format_open_cmd(self.seq, clamp_side(surface_px), playing, path);
+        let cmd = format_open_cmd(self.seq, self.side, playing, path);
         self.send_line(&cmd)
     }
 

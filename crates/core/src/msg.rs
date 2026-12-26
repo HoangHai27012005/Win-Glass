@@ -643,6 +643,8 @@ pub enum Effect {
     Activate(WindowId),
     Minimize(WindowId),
     CloseWindow(WindowId),
+    /// Đóng mọi cửa sổ của một app.
+    CloseApp(Vec<WindowId>),
     /// Hỏi `IsHungAppWindow` và quyền buộc tắt cho các cửa sổ của app đang mở menu.
     InspectAppMenu(String, Vec<WindowId>),
     /// Tắt các tiến trình đang giữ cửa sổ của app này.

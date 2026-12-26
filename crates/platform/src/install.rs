@@ -279,6 +279,12 @@ pub fn hook_warning(tools: &[String]) -> String {
 
 /// Trả về tên các công cụ còn lỗi hook.
 pub fn uninstall(target: &Target, opts: UninstallOptions) -> Result<Vec<String>, String> {
+    // Hỏi quyền trước khi dừng Pilune: không được duyệt thì mọi thứ còn nguyên.
+    if target.restore_taskbar && crate::clean::helper_installed() {
+        crate::clean::configure_helper(false, &target.install_dir.join(CLEAN_EXE_NAME))
+            .map_err(|_| "Cần bạn đồng ý cấp quyền để gỡ trợ thủ phím. Hãy thử gỡ lại.".to_owned())?;
+    }
+
     // Dừng Pilune và trả taskbar.
     stop_running(target, opts.stop_timeout)?;
 

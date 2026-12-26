@@ -73,16 +73,10 @@ fn main() -> ExitCode {
     let detail = match args.as_slice() {
         [] => false,
         [arg] if arg == "--detail" => true,
-        [arg] if arg == "--enable-admin-task" => {
-            return match pilune_platform::clean::enable_admin_task() {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(_) => ExitCode::FAILURE,
-            };
-        }
         [arg]
             if matches!(
                 arg.as_str(),
-                "--manual-zone1" | "--manual-uac" | "--manual-task"
+                "--manual-zone1" | "--manual-uac"
             ) =>
         {
             use pilune_core::data::Zone;
@@ -94,7 +88,7 @@ fn main() -> ExitCode {
             pilune_platform::clean::clean(
                 &zones,
                 &[],
-                arg == "--manual-task",
+                None,
                 Arc::new(move |e| {
                     if let Event::Cleaned(c) = e {
                         let _ = tx.send(c);

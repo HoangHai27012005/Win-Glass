@@ -33,6 +33,7 @@ pub struct UiHealth {
     last_pong: Arc<AtomicU64>,
     ping_hwnd: isize,
     ping_msg: u32,
+    foreground: Option<isize>,
 }
 
 impl UiHealth {
@@ -41,6 +42,7 @@ impl UiHealth {
             last_pong: Arc::new(AtomicU64::new(now())),
             ping_hwnd,
             ping_msg,
+            foreground: None,
         }
     }
 
@@ -50,7 +52,12 @@ impl UiHealth {
             last_pong: Arc::new(AtomicU64::new(last_pong)),
             ping_hwnd: 0,
             ping_msg: 0,
+            foreground: None,
         }
+    }
+
+    pub(crate) fn for_helper(hwnd: isize) -> Self {
+        Self { foreground: Some(hwnd), ..Self::new(0, 0) }
     }
 
     pub fn pong(&self) {
@@ -58,7 +65,19 @@ impl UiHealth {
     }
 
     pub fn alive_at(&self, at_ms: u64) -> bool {
-        at_ms.saturating_sub(self.last_pong.load(Ordering::Acquire)) <= UI_ALIVE_MS
+        // Trợ thủ nhận nhịp sống qua pipe, chậm hơn một nhịp.
+        let limit = if self.foreground.is_some() { UI_ALIVE_MS * 3 / 2 } else { UI_ALIVE_MS };
+        at_ms.saturating_sub(self.last_pong.load(Ordering::Acquire)) <= limit
+    }
+
+    /// Giao diện vừa trả lời, chưa cần hỏi lại.
+    pub(crate) fn just_ponged(&self) -> bool {
+        now().saturating_sub(self.last_pong.load(Ordering::Acquire)) < UI_PING_GAP_MS
+    }
+
+    pub(crate) fn heartbeat(&self) -> u64 {
+        self.maybe_ping(now());
+        self.last_pong.load(Ordering::Acquire)
     }
 
     fn maybe_ping(&self, at_ms: u64) {
@@ -691,6 +710,12 @@ fn handle(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
             return PASS;
         }
         let at = now();
+        if let Some(h) = &s.health && let Some(hwnd) = h.foreground {
+            // SAFETY: So sánh với cửa sổ đã kiểm tra quyền, không truy cập bộ nhớ của app.
+            if !h.alive_at(at) || unsafe { GetForegroundWindow() }.0 as isize != hwnd {
+                return PASS;
+            }
+        }
         if down
             && s.machine.want.ctrl_shift_esc
             && matches!(vk, VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_SHIFT | VK_LSHIFT | VK_RSHIFT)
@@ -711,9 +736,10 @@ fn handle(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
             at,
             mods,
             crate::apps::foreground_is_fullscreen,
-            crate::status::has_audio_output,
+            // Trợ thủ quyền quản trị không theo dõi loa, Pilune đã xét trước khi gửi cấu hình sang.
+            || health.is_some_and(|h| h.foreground.is_some()) || crate::status::has_audio_output(),
             || health.is_some_and(|h| h.alive_at(at)),
-            || letter(k),
+            || if health.is_some_and(|h| h.foreground.is_some()) { None } else { letter(k) },
         );
         // Báo ngay, vì phím mới có thể bị trả lại ở dưới.
         if out.commit {

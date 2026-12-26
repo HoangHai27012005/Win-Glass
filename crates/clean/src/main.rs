@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 use std::ffi::c_void;
+use pilune_platform::quyen::Ask;
 use std::process::ExitCode;
 use windows::{
     Win32::{
@@ -99,19 +100,6 @@ fn parse_command(args: &[&str]) -> Result<Command> {
         }
         _ => Err(E_INVALIDARG.into()),
     }
-}
-
-/// `--tac-vu` đứng đầu khi được gọi qua tác vụ đã lên lịch. Tác vụ đó không hỏi quyền và chương trình nào cũng gọi được,
-/// nên không cho buộc tắt.
-fn dispatch(args: &[&str], mut run: impl FnMut(Command) -> Result<()>) -> Result<()> {
-    let cmd = match args {
-        ["--tac-vu", rest @ ..] => match parse_command(rest)? {
-            Command::Kill { .. } => return Err(E_ACCESSDENIED.into()),
-            cmd => cmd,
-        },
-        _ => parse_command(args)?,
-    };
-    run(cmd)
 }
 
 fn is_in_windows_dir(exe: &str, windows_dir: &str) -> bool {
@@ -351,10 +339,15 @@ fn kill_process(pid: u32, expected_start: u64) -> Result<()> {
 }
 
 fn isolate() -> Result<()> {
-    // SAFETY: Chạy trước khi tạo luồng; cả hai chuỗi đều kết thúc bằng NUL.
+    // SAFETY: Chạy trước khi tạo luồng; bảng biến do Windows cấp, trả lại ngay sau khi chép.
     unsafe {
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)?;
-        SetEnvironmentStringsW(PCWSTR([0, 0].as_ptr())).ok()?;
+        // Không tin biến môi trường phía gọi đặt: thay bằng bộ biến của hệ thống. Windows từ chối bảng rỗng.
+        let mut env = std::ptr::null_mut();
+        CreateEnvironmentBlock(&mut env, None, false)?;
+        let set = SetEnvironmentStringsW(PCWSTR(env.cast())).ok();
+        let _ = DestroyEnvironmentBlock(env);
+        set?;
         let mut dir = [0; 32768];
         let n = GetSystemDirectoryW(Some(&mut dir)) as usize;
         if n == 0 || n >= dir.len() {
@@ -479,6 +472,23 @@ fn main() -> ExitCode {
     let Some(strs) = raw.iter().map(|s| s.to_str()).collect::<Option<Vec<&str>>>() else {
         return ExitCode::FAILURE;
     };
+    if strs.as_slice() == ["--quyen"] {
+        return match pilune_platform::quyen::serve(|ask| match ask {
+            Ask::Close(hwnd, pid) => close_window(hwnd as usize, pid).is_ok(),
+            Ask::Zones(zones) => zones.into_iter().all(|z| run(z).is_ok()),
+        }) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => ExitCode::from(3),
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
+    if let [mode @ ("--quyen-cai" | "--quyen-go"), sid] = strs.as_slice() {
+        return if pilune_platform::clean::setup_helper(*mode == "--quyen-cai", sid).is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if let ["--don-may", name, pid] = strs.as_slice() {
         return if pilune_platform::sweep::admin::serve(name, pid).is_some() {
             ExitCode::SUCCESS
@@ -493,17 +503,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    if dispatch(&strs, |cmd| match cmd {
-        Command::Zones(zones) => {
-            for z in zones {
-                run(z)?;
-            }
-            Ok(())
-        }
+    let done = parse_command(&strs).and_then(|cmd| match cmd {
+        Command::Zones(zones) => zones.into_iter().try_for_each(run),
         Command::Close { hwnd, pid } => close_window(hwnd, pid),
         Command::Kill { pid, start } => kill_process(pid, start),
-    })
-    .is_ok()
+    });
+    if done.is_ok()
     {
         ExitCode::SUCCESS
     } else {
@@ -561,31 +566,13 @@ mod tests {
             vec!["--tac-vu", "--tac-vu", "2"],
             vec!["2", "--tac-vu"],
         ] {
-            assert!(dispatch(&args, |_| panic!("không được chạy")).is_err(), "phải từ chối {args:?}");
+            assert!(parse_command(&args).is_err(), "phải từ chối {args:?}");
         }
     }
 
     #[test]
     fn ordered_and_valid_close_and_kill_commands() {
-        let mut ran = vec![];
-        for args in [&["--tac-vu", "3,2"][..], &["--tac-vu", "--dong", "65536", "4321"]] {
-            dispatch(args, |cmd| {
-                ran.push(cmd);
-                Ok(())
-            })
-            .unwrap();
-        }
-        assert_eq!(ran, [Command::Zones(vec![2, 3]), Command::Close { hwnd: 65536, pid: 4321 }]);
-
-        let mut seen = vec![];
-        dispatch(&["8,2,6"], |cmd| {
-            let Command::Zones(z) = cmd else { panic!("sai lệnh") };
-            seen = z;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(seen, [2, 6, 8]);
-
+        assert_eq!(parse_command(&["8,2,6"]).unwrap(), Command::Zones(vec![2, 6, 8]));
         assert_eq!(
             parse_command(&["--dong", "65536", "4321"]).unwrap(),
             Command::Close { hwnd: 65536, pid: 4321 }

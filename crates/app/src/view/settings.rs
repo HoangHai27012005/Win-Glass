@@ -121,6 +121,16 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
         let mut rows = if searching { search_results(cx, &s.find) } else { body(cx, s) };
         let highlighted = !searching
             && s.highlight.as_deref().is_some_and(|target| apply_highlight(&mut rows, target, theme.accent));
+        // Lớp riêng từng nhóm để Composition chỉ vẽ trước một khung nhìn khi cuộn.
+        if !searching && matches!(s.tab, Tab::Bar | Tab::Look) {
+            let prefix = format!("settings-group/{page}");
+            for (i, row) in rows.iter_mut().enumerate() {
+                if row.key.is_none() {
+                    row.key = Some(Key::at(&prefix, i));
+                    row.motion = Motion::Jump;
+                }
+            }
+        }
         let body = col(rows)
             .pad(PAD, 2.0, PAD, PAD)
             .w(Len::Px(win_w - SIDE_W))
@@ -474,6 +484,23 @@ fn setting(name: &str, sub: &str, right: N) -> N {
     line(vec![words(name, sub), right]).h(Len::Px(h))
 }
 
+/// Một công tắc quyền quản trị, hiện ở những trang có việc cần nó.
+fn admin_switch(cx: &Cx) -> N {
+    let on = cx.app.config.quyen.quan_tri;
+    toggle(
+        cx,
+        "Quyền quản trị",
+        if on && cx.app.admin_keys_failed {
+            "Trợ thủ chưa chạy được, hãy tắt rồi bật lại"
+        } else {
+            "Dùng phím tắt trong game, đóng app quản trị, dọn RAM sâu. Windows hỏi một lần"
+        },
+        on,
+        "quyen",
+        "quan_tri",
+    )
+}
+
 fn onoff(cx: &Cx, name: &str, on: bool, a: Action) -> N {
     row([switch(cx, &format!("settings/{name}"), on)]).center().size(46.0, 30.0).button(name, a)
 }
@@ -511,9 +538,13 @@ fn monitor_options(cx: &Cx, s: &Settings) -> Option<N> {
         (on, put("thanh", key, Value::List(next)))
     };
     let (on, change) = toggle_item("an_man", &b.an_man, "");
+    // Luôn còn ít nhất một thanh, nên màn hình cuối cùng có thanh thì hiện Bật và không tắt được.
+    let last = cx.app.has_bar(i) && !(0..monitors.len()).any(|j| j != i && cx.app.has_bar(j));
     let title = format!("Màn hình {} có thanh", i + 1);
     if i == 0 || b.man_phu {
-        rows.push(setting(&title, "", onoff(cx, &title, on, change)));
+        let note = if last { "Cần ít nhất một màn hình có thanh" } else { "" };
+        let change = if last && on { put("thanh", "an_man", Value::List(b.an_man.clone())) } else { change };
+        rows.push(setting(&title, note, onoff(cx, &title, on || last, change)));
     }
     if cx.app.has_bar(i) {
         let mut chips = vec![];
@@ -2922,7 +2953,7 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
         group(
             "Phím tắt",
             vec![
-                note("Với game chạy quyền quản trị, Windows có thể xử lý phím tắt thay Pilune.").pad(16.0, 8.0, 16.0, 6.0),
+                admin_switch(cx),
                 key_row(cx, &["Win"], "Start", "Tắt thì mở Start của Windows", c.phim_win, "start", "phim_win"),
                 toggle(
                     cx,
@@ -3350,14 +3381,7 @@ fn memory(cx: &Cx, s: &Settings) -> Vec<N> {
             "Dọn RAM",
             vec![
                 setting("Tự dọn khi RAM vượt 90%", "Luôn bỏ qua hai vùng dễ làm khựng máy", onoff(cx, "Tự dọn", c.tu_don, Action::AutoClean(!c.tu_don))),
-                toggle(
-                    cx,
-                    "Không hỏi quyền mỗi lần dọn",
-                    "Tạo một tác vụ Windows chạy sẵn quyền quản trị",
-                    c.khong_hoi_quyen,
-                    "don_ram",
-                    "khong_hoi_quyen",
-                ),
+                admin_switch(cx),
                 toggle(
                     cx,
                     "Cho phần Windows đã thay nằm im",

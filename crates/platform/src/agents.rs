@@ -129,6 +129,7 @@ fn read(path: &Path) -> rusqlite::Result<Vec<Agent>> {
 }
 
 fn query(db: &Connection) -> rusqlite::Result<Vec<Agent>> {
+    // Dấu + giữ thứ tự kết quả nhưng cho SQLite chọn chỉ mục các phiên chưa lưu trữ.
     let mut stmt = db.prepare("
     WITH pending AS (
         SELECT thread_id,kind,created_at,
@@ -149,7 +150,7 @@ fn query(db: &Connection) -> rusqlite::Result<Vec<Agent>> {
     WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND
         (p.kind IS NOT NULL OR r.status='running' OR
          (r.status IN ('completed','failed') AND unixepoch(r.completed_at)>=unixepoch()-1800))
-    ORDER BY t.thread_id")?;
+    ORDER BY +t.thread_id")?;
     stmt.query_map([], |r| {
         let (tool, name) = display(&r.get::<_, String>(3)?, &r.get::<_, String>(4)?);
         let state = match r.get::<_, String>(6)?.as_str() {
@@ -241,4 +242,14 @@ fn unchanged_agents_are_read_less_often_and_a_change_resets_the_pace() {
     while !pace.due() {}
     pace.read(true);
     assert!(pace.due(), "vừa đổi thì đọc lại ngay nhịp sau");
+}
+
+
+#[test]
+#[ignore]
+fn perf_poll_agents() {
+    let db = env::home_dir().unwrap().join(".t3/userdata/statev2.sqlite");
+    let wal = db.with_file_name("statev2.sqlite-wal");
+    crate::worker::measure_poll("stamp", 30, 2000, || (stamp(&db), stamp(&wal)));
+    crate::worker::measure_poll("agents", 10, 50, || read(&db).unwrap());
 }

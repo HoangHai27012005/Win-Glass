@@ -3,6 +3,10 @@ fn main() {
     // Giới hạn DLL phụ thuộc ngay khi Windows nạp ảnh PE, trước cả main.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bin=pilune-clean=/DEPENDENTLOADFLAG:0x800");
-        println!("cargo:rustc-link-arg-bin=pilune-clean={}/pilune-clean.res", env!("CARGO_MANIFEST_DIR"));
+        let dir = env!("CARGO_MANIFEST_DIR");
+        println!("cargo:rustc-link-arg-bin=pilune-clean={dir}/pilune-clean.res");
+        // Có manifest nhúng thì Windows không đọc file `.manifest` đặt cạnh, chỗ người khác có thể chèn DLL lạ.
+        println!("cargo:rustc-link-arg-bin=pilune-clean=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bin=pilune-clean=/MANIFESTINPUT:{dir}/../setup/setup.manifest");
     }
 }

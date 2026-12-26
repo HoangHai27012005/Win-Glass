@@ -997,6 +997,24 @@ fn expand_rrule(
                 }
                 let mut days = Vec::new();
                 for &m in &months {
+                    // Không có BYMONTH thì 1MO, -1FR... đếm từ đầu/cuối năm.
+                    if rule.bymonth.is_empty() && rule.byday.iter().any(|(n, _)| n.is_some()) {
+                        let first = day_number(y, 1, 1);
+                        let last = day_number(y, 12, 31);
+                        for d in 1..=days_in(y, m) {
+                            let day = day_number(y, m, d);
+                            if rule.byday.iter().any(|&(nth, wd)| {
+                                wd == weekday_of(day) && match nth {
+                                    None => true,
+                                    Some(n) if n > 0 => (day - first) / 7 + 1 == i64::from(n),
+                                    Some(n) => (last - day) / 7 + 1 == -i64::from(n),
+                                }
+                            }) && (rule.bymonthday.is_empty() || matches_monthday(y, m, d, &rule.bymonthday)) {
+                                days.push(day);
+                            }
+                        }
+                        continue;
+                    }
                     let matched = days_matching_in_month(y, m, start.day, &rule.byday, &rule.bymonthday);
                     days.extend(matched.into_iter().map(|d| day_number(y,m,d)));
                 }
@@ -1083,6 +1101,13 @@ fn days_matching_in_month(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yearly_weekday_without_month_counts_across_the_year() {
+        let day = day_number(2026, 1, 5);
+        let events = parse_and_expand_fixed("BEGIN:VEVENT\nDTSTART:20260105T090000\nRRULE:FREQ=YEARLY;BYDAY=1MO;COUNT=2\nEND:VEVENT", "", day, 0);
+        assert_eq!(events.iter().map(|e| e.start_day).collect::<Vec<_>>(), [day, day_number(2027, 1, 4)]);
+    }
 
     #[test]
     fn select_by_period_before_cutoff() {

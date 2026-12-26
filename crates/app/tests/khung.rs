@@ -731,6 +731,12 @@ tin_tren = "dang_dung"
     assert!(app.slots_on(2).iter().any(|s| s.running()));
     assert!(app.notice_on(2));
     assert!(!app.notice_on(0));
+    // Màn hình chính không có thanh thì thông báo hiện ở màn hình đầu tiên có thanh.
+    app.config.thanh.tin_tren = pilune_core::config::NoticeScreen::Chinh;
+    app.monitors = vec![app.monitors[0].clone(); 3];
+    app.config.thanh.an_man = vec!["1".into(), "2".into()];
+    assert!(!app.notice_on(0) && !app.notice_on(1) && app.notice_on(2));
+    app.config.thanh.an_man = vec!["2".into()];
     if let Some(dir) = std::env::var_os("PILUNE_31") {
         for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
             app.config.thanh.vi_tri = edge;

@@ -204,6 +204,20 @@ fn every_cluster_on_the_bar_opens_something_when_clicked() {
 }
 
 #[test]
+fn phim_admin_settings() {
+    use pilune_core::settings::{Settings, Tab};
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let s = Settings { tab: Tab::Start, ..Default::default() };
+    for (on, name) in [(false, "phim-tat"), (true, "phim-chua-chay")] {
+        app.config.quyen.quan_tri = on;
+        app.admin_keys_failed = on;
+        let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        look(name, &ink, &f.content.fill(f.fill));
+    }
+}
+
+#[test]
 fn the_bar_page_shows_what_is_picked_found_and_hidden() {
     use pilune_core::msg::{Msg, Sorted};
     use pilune_core::settings::{Do, Tab, code};
@@ -300,5 +314,29 @@ fn every_settings_page_fits_its_window() {
             let laid = look(&format!("cai-dat-{tab:?}{}", plugin.unwrap_or("")), &ink, &n);
             assert_eq!((laid.rect.w, laid.rect.h), view::settings::SIZE, "{tab:?}");
         }
+    }
+}
+
+#[test]
+fn long_settings_pages_split_offscreen_groups() {
+    use pilune_core::settings::{Settings, Tab};
+    let ink = Ink::new().unwrap();
+    let app = app(&ink);
+    for tab in [Tab::Bar, Tab::Look] {
+        let s = Settings { tab, ..Settings::default() };
+        let n = view::settings::settings(&Cx::new(&app, 0, &ink), &s);
+        let laid = layout(&ink, &n, 1200., 3000.);
+        let mut far = 0;
+        walk(&n, &laid, &mut |node, l| {
+            if node.scroll && let Kind::Col(rows) = &node.kind {
+                for (row, pos) in rows.iter().zip(&l.kids) {
+                    if pos.rect.y >= l.rect.y + 2. * l.rect.h {
+                        assert!(row.key.is_some(), "{tab:?}");
+                        far += 1;
+                    }
+                }
+            }
+        });
+        assert!(far > 0, "{tab:?}");
     }
 }

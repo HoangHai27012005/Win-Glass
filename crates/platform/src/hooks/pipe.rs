@@ -24,7 +24,7 @@ pub(super) fn name() -> Result<String> {
     Ok(format!(r"\\.\pipe\pilune-{}", user()?))
 }
 #[cfg(test)]
-pub(super) fn test_name(label: &str) -> String {
+pub(crate) fn test_name(label: &str) -> String {
     format!("{}-{}-{label}", name().unwrap(), std::process::id())
 }
 
@@ -39,7 +39,7 @@ fn sid_string(sid: PSID) -> Result<String> {
     }
 }
 
-fn user() -> Result<String> {
+pub(crate) fn user() -> Result<String> {
     let mut token = HANDLE::default();
     let mut buf = [0usize; 32];
     let mut len = 0;

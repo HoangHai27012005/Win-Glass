@@ -1,4 +1,5 @@
 //! Dọn phần thuộc người dùng trước khi xin quyền cho các vùng hệ thống.
+use crate::quyen::{Ask, Handle};
 use pilune_core::{
     data::{Cleaned, Zone},
     msg::{Emit, Event},
@@ -228,7 +229,7 @@ fn trim(skip: &[String]) -> Result<bool> {
     }
 }
 
-pub(crate) fn helper() -> io::Result<PathBuf> {
+pub fn helper() -> io::Result<PathBuf> {
     Ok(std::env::current_exe()?.with_file_name("pilune-clean.exe"))
 }
 fn wide(p: &Path) -> Vec<u16> {
@@ -268,7 +269,6 @@ fn elevate(path: &Path, args: &str) -> Result<()> {
     }
 }
 
-const TASK: &str = "Pilune Clean";
 fn scheduler() -> Result<(ITaskService, ITaskFolder)> {
     // SAFETY: COM đã khởi tạo; các VARIANT rỗng chọn máy và tài khoản hiện tại.
     unsafe {
@@ -279,48 +279,48 @@ fn scheduler() -> Result<(ITaskService, ITaskFolder)> {
         Ok((service, folder))
     }
 }
-fn scheduled(args: &str) -> Result<()> {
-    // SAFETY: Task chỉ nhận danh sách số do clean tạo; tất cả interface cùng apartment.
-    unsafe {
-        let (_, folder) = scheduler()?;
-        let task = folder.GetTask(&BSTR::from(TASK))?;
-        let running = task.Run(&VARIANT::from(args))?;
-        static CLOCK: std::sync::OnceLock<crate::worker::Worker> = std::sync::OnceLock::new();
-        let worker = CLOCK.get_or_init(crate::worker::Worker::start);
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let _poll = worker.every(1, move || {
-            let _ = tx.try_send(());
-        });
-        while rx.recv().is_ok() {
-            if running.Refresh().is_err()
-                || !matches!(running.State()?, TASK_STATE_RUNNING | TASK_STATE_QUEUED)
-            {
-                break;
-            }
-        }
-        if task.LastTaskResult()? != 0 {
-            return Err(E_FAIL.into());
-        }
-        Ok(())
-    }
+/// Hỏi quyền rồi chạy `pilune-clean` một lần.
+fn run_helper(args: &str) -> Result<()> {
+    let path = helper().map_err(|_| Error::from(E_FAIL))?;
+    com(|| elevate(&path, args))
 }
 
-fn run_helper(args: &str, admin_task: bool) -> Result<()> {
-    if admin_task {
-        com(|| scheduled(args))
-    } else {
-        let path = helper().map_err(|_| Error::from(E_FAIL))?;
-        com(|| elevate(&path, args))
+/// Đóng lần lượt các cửa sổ (kèm PID) chạy bằng quyền quản trị rồi chờ chúng đóng thật.
+/// Trả về câu cần báo khi không đóng được. Người dùng từ chối cấp quyền thì thôi, không báo.
+/// Có trợ thủ quyền quản trị thì nhờ nó, không thì Windows hỏi quyền.
+pub fn close_windows(list: &[(isize, u32)], admin: Option<&Handle>) -> Option<&'static str> {
+    for &(w, pid) in list {
+        // Đóng cửa sổ trước có thể đã kéo theo cả app, khỏi hỏi quyền thêm lần nữa.
+        if !crate::apps::is_open(w, pid) {
+            continue;
+        }
+        let closed = match admin.and_then(|a| a.ask(Ask::Close(w, pid))) {
+            Some(ok) => ok.then_some(()).ok_or_else(|| E_ACCESSDENIED.into()),
+            None => close_window(w, pid),
+        };
+        match closed {
+            Ok(()) => {}
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return None,
+            Err(_) => return Some("Không đóng được app chạy bằng quyền quản trị"),
+        }
+        let start = std::time::Instant::now();
+        while crate::apps::is_open(w, pid) {
+            if start.elapsed() > Duration::from_secs(8) {
+                return Some("App chưa đóng, có thể đang chờ bạn trả lời");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
+    None
 }
 
 /// Nhờ `pilune-clean` gửi `WM_CLOSE` tới cửa sổ chạy bằng quyền quản trị.
-pub fn close_window(hwnd: isize, pid: u32, admin_task: bool) -> Result<()> {
+fn close_window(hwnd: isize, pid: u32) -> Result<()> {
     if hwnd == 0 || pid <= 4 || pid == std::process::id() {
         return Err(E_INVALIDARG.into());
     }
     let args = format!("--dong {} {}", hwnd as usize, pid);
-    run_helper(&args, admin_task)
+    run_helper(&args)
 }
 
 /// Nhờ `pilune-clean` buộc tắt tiến trình chạy bằng quyền quản trị sau khi khớp PID và giờ khởi động. Luôn hỏi quyền.
@@ -328,10 +328,10 @@ pub fn force_kill(pid: u32, start: u64) -> Result<()> {
     if pid <= 4 || pid == std::process::id() || start == 0 {
         return Err(E_INVALIDARG.into());
     }
-    run_helper(&format!("--tat {pid} {start}"), false)
+    run_helper(&format!("--tat {pid} {start}"))
 }
 
-pub fn clean(zones: &[Zone], skip: &[String], admin_task: bool, emit: Emit) {
+pub fn clean(zones: &[Zone], skip: &[String], admin: Option<&Handle>, emit: Emit) {
     static GENERATION: AtomicU64 = AtomicU64::new(0);
     let id = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let used = || crate::machine::ram().map(|r| r.used as i64);
@@ -340,14 +340,12 @@ pub fn clean(zones: &[Zone], skip: &[String], admin_task: bool, emit: Emit) {
     if zones.contains(&Zone::AppMemory) {
         outcome.record(com(|| trim(skip)).unwrap_or(false));
     }
-    let args = Zone::ALL
-        .into_iter()
-        .filter(|z| z.needs_admin() && zones.contains(z))
-        .map(|z| (z as u8).to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    if !args.is_empty() {
-        outcome.record(run_helper(&args, admin_task).is_ok());
+    let deep: Vec<u8> =
+        Zone::ALL.into_iter().filter(|z| z.needs_admin() && zones.contains(z)).map(|z| z as u8).collect();
+    if !deep.is_empty() {
+        outcome.record(admin.and_then(|a| a.ask(Ask::Zones(deep.clone()))).unwrap_or_else(|| {
+            run_helper(&deep.iter().map(u8::to_string).collect::<Vec<_>>().join(",")).is_ok()
+        }));
     }
     if !outcome.done {
         emit(Event::CleanFailed);
@@ -449,9 +447,7 @@ fn protected_path(path: &Path) -> Result<()> {
     }
 }
 
-fn checked_helper() -> io::Result<PathBuf> {
-    use std::os::windows::fs::MetadataExt;
-    let exe = helper()?;
+fn program_files() -> io::Result<PathBuf> {
     // SAFETY: Lấy thư mục hệ thống của Windows, không tin biến môi trường của bên gọi.
     let root = unsafe {
         let path = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)?;
@@ -459,6 +455,12 @@ fn checked_helper() -> io::Result<PathBuf> {
         CoTaskMemFree(Some(path.0.cast()));
         PathBuf::from(value.map_err(io::Error::other)?)
     };
+    Ok(root)
+}
+
+fn checked_path(exe: PathBuf) -> io::Result<PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+    let root = program_files()?;
     let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
     if !exe.starts_with(&root)
         || !exe.is_file()
@@ -486,37 +488,190 @@ fn checked_helper() -> io::Result<PathBuf> {
     Ok(exe)
 }
 
-pub fn enable_admin_task() -> io::Result<()> {
-    let exe = checked_helper()?;
+/// Mỗi tài khoản một tác vụ, để nhiều người dùng chung máy không ghi đè lên nhau.
+fn task_name(sid: &str) -> BSTR {
+    BSTR::from(format!("Pilune Helper {sid}"))
+}
+
+pub(crate) fn installed_path() -> io::Result<PathBuf> {
+    Ok(program_files()?.join("Pilune Helper").join("pilune-helper.exe"))
+}
+
+pub(crate) fn checked_installed() -> io::Result<PathBuf> {
+    checked_path(installed_path()?)
+}
+
+/// Cài hoặc gỡ trợ thủ phím, Windows hỏi quyền một lần. `helper` là `pilune-clean.exe` dùng để làm việc đó.
+pub fn configure_helper(enable: bool, helper: &Path) -> io::Result<()> {
+    let mode = if enable { "--quyen-cai" } else { "--quyen-go" };
+    let sid = crate::hooks::pipe::user()?;
+    com(|| elevate(helper, &format!("{mode} {sid}")))?;
+    Ok(())
+}
+
+pub(crate) fn start_helper() -> io::Result<()> {
+    checked_installed()?;
+    let name = task_name(&crate::hooks::pipe::user()?);
     com(|| {
-        // SAFETY: Chỉ đăng ký tác vụ mới cho người đăng nhập hiện tại, không trigger, không chạy thử.
-        unsafe {
-            let (service, folder) = scheduler()?;
-            let task = service.NewTask(0)?;
-            let principal = task.Principal()?;
-            principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST)?;
-            principal.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN)?;
-            let settings = task.Settings()?;
-            settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE)?;
-            settings.SetStopIfGoingOnBatteries(VARIANT_FALSE)?;
-            let action: IExecAction = task.Actions()?.Create(TASK_ACTION_EXEC)?.cast()?;
-            action.SetPath(&BSTR::from(exe.to_str().ok_or(E_INVALIDARG)?))?;
-            // `--tac-vu` để pilune-clean từ chối buộc tắt: tác vụ này không hỏi quyền, chương trình nào cũng gọi được.
-            action.SetArguments(&BSTR::from("--tac-vu $(Arg0)"))?;
-            let v = VARIANT::default();
-            folder.RegisterTaskDefinition(
-                &BSTR::from(TASK),
-                &task,
-                TASK_CREATE.0,
-                &v,
-                &v,
-                TASK_LOGON_INTERACTIVE_TOKEN,
-                &v,
-            )?;
-            Ok(())
-        }
+        // SAFETY: Tác vụ cố định, không truyền tham số.
+        unsafe { scheduler()?.1.GetTask(&name)?.Run(&VARIANT::default()).map(|_| ()) }
     })?;
     Ok(())
+}
+
+pub(crate) fn helper_installed() -> bool {
+    let Ok(name) = crate::hooks::pipe::user().map(|sid| task_name(&sid)) else { return false };
+    com(|| {
+        // SAFETY: Chỉ tra tác vụ cố định trong apartment hiện tại.
+        unsafe { scheduler()?.1.GetTask(&name).map(|_| ()) }
+    }).is_ok()
+}
+
+/// Mở file của chính chương trình đang chạy và giữ nó, không cho ghi, đổi tên hay xoá.
+/// Thư mục người dùng thì chương trình nào cũng ghi được: file có thể bị đổi tên rồi thay bằng file khác ngay khi đang chạy,
+/// nên phải đối chiếu file vừa mở với file mà Windows đã nạp vào bộ nhớ.
+fn own_image() -> io::Result<std::fs::File> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    let file = std::fs::File::options().read(true).share_mode(FILE_SHARE_READ.0).open(std::env::current_exe()?)?;
+    let (mut opened, mut loaded) = (vec![0u16; 32768], vec![0u16; 32768]);
+    // SAFETY: Hai bộ đệm sống suốt lời gọi, handle và module là của chính tiến trình này.
+    let (a, b) = unsafe {
+        let base = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
+        (
+            GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut opened, VOLUME_NAME_NT) as usize,
+            windows::Win32::System::ProcessStatus::GetMappedFileNameW(GetCurrentProcess(), base.0, &mut loaded) as usize,
+        )
+    };
+    if a == 0 || a >= opened.len() || b == 0 || opened[..a] != loaded[..b] {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
+}
+
+#[test]
+fn own_image_refuses_a_swapped_file() {
+    use std::{fs, process::Command};
+    if let Some(dir) = std::env::var_os("PILUNE_TEST_IMAGE").map(PathBuf::from) {
+        assert!(own_image().is_ok());
+        fs::write(dir.join("chay"), []).unwrap();
+        while !dir.join("tiep").exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(own_image().is_err(), "file đã bị tráo mà vẫn nhận");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pilune-trao-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let exe = dir.join("a.exe");
+    fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    let mut child = Command::new(&exe)
+        .args(["--exact", "clean::own_image_refuses_a_swapped_file"])
+        .env("PILUNE_TEST_IMAGE", &dir)
+        .spawn()
+        .unwrap();
+    while !dir.join("chay").exists() && child.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fs::rename(&exe, dir.join("b.exe")).unwrap();
+    fs::write(&exe, b"file khac").unwrap();
+    fs::write(dir.join("tiep"), []).unwrap();
+    let ok = child.wait().unwrap().success();
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(ok);
+}
+
+/// Xoá file chương trình. Trợ thủ còn đang chạy thì đổi tên để nhường chỗ, Windows xoá nốt khi khởi động lại.
+fn remove_running(path: &Path) -> io::Result<()> {
+    for _ in 0..20 {
+        if std::fs::remove_file(path).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let old = path.with_extension(format!("cu-{}", std::process::id()));
+    std::fs::rename(path, &old)?;
+    // SAFETY: Đường dẫn nằm trong thư mục chỉ quản trị ghi được, không có đích đổi tên.
+    unsafe { MoveFileExW(PCWSTR(wide(&old).as_ptr()), None, MOVEFILE_DELAY_UNTIL_REBOOT)? };
+    Ok(())
+}
+
+pub fn setup_helper(enable: bool, caller: &str) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    let sid = crate::hooks::pipe::user()?;
+    if !crate::clips::is_self_elevated() || sid != caller {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    // Giữ file của chính mình ngay từ đầu, trước mọi việc có thể kéo dài.
+    let src = own_image()?;
+    // Bật lại hay cập nhật cũng gỡ bản cũ trước, để tác vụ và file luôn do lần này tạo ra.
+    com(|| {
+        // SAFETY: Chỉ xoá tác vụ do Pilune đăng ký. Chưa có thì thôi.
+        match unsafe { scheduler()?.1.DeleteTask(&task_name(&sid), 0) } {
+            Err(e) if e.code() != ERROR_FILE_NOT_FOUND.to_hresult() => Err(e),
+            _ => Ok(()),
+        }
+    })?;
+    let path = installed_path()?;
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    protected_path(&program_files()?)?;
+    if !dir.try_exists()? {
+        if !enable {
+            return Ok(());
+        }
+        std::fs::create_dir(dir)?;
+    }
+    if std::fs::symlink_metadata(dir)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    protected_path(dir)?;
+    if path.try_exists()? {
+        checked_installed()?;
+        remove_running(&path)?;
+    }
+    if !enable {
+        return Ok(());
+    }
+
+    // Không ghi đè liên kết. Tệp mới thừa hưởng ACL của thư mục.
+    let mut src = src;
+    let mut dst = std::fs::File::create_new(&path)?;
+    let result = (|| -> io::Result<()> {
+        std::io::copy(&mut src, &mut dst)?;
+        drop(dst);
+        let exe = checked_installed()?;
+        com(|| {
+            // SAFETY: Không trigger, không biến thay thế, chỉ dùng SID vừa đối chiếu.
+            unsafe {
+                let (service, folder) = scheduler()?;
+                let task = service.NewTask(0)?;
+                let principal = task.Principal()?;
+                principal.SetUserId(&BSTR::from(sid.as_str()))?;
+                principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST)?;
+                principal.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN)?;
+                let settings = task.Settings()?;
+                settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE)?;
+                settings.SetStopIfGoingOnBatteries(VARIANT_FALSE)?;
+                settings.SetExecutionTimeLimit(&BSTR::from("PT0S"))?;
+                // Trợ thủ cũ có thể còn đang thoát, bản mới tự chờ tới lượt.
+                settings.SetMultipleInstances(TASK_INSTANCES_PARALLEL)?;
+                settings.SetPriority(4)?;
+                let action: IExecAction = task.Actions()?.Create(TASK_ACTION_EXEC)?.cast()?;
+                action.SetPath(&BSTR::from(exe.to_str().ok_or(E_INVALIDARG)?))?;
+                action.SetArguments(&BSTR::from("--quyen"))?;
+                let v = VARIANT::default();
+                let acl = format!("D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;{sid})");
+                folder.RegisterTaskDefinition(&task_name(&sid), &task,
+                    TASK_CREATE.0 | TASK_DONT_ADD_PRINCIPAL_ACE.0,
+                    &VARIANT::from(sid.as_str()), &v, TASK_LOGON_INTERACTIVE_TOKEN, &VARIANT::from(acl.as_str()))?;
+                Ok(())
+            }
+        })?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -533,9 +688,9 @@ mod tests {
         assert!(!skip_process(4, "b.exe", &protected, &[]));
         assert!(!allow_auto(["MemReduct.exe"]));
         assert!(allow_auto(["other.exe"]));
-        assert!(close_window(0, 100, false).is_err());
-        assert!(close_window(10, 4, false).is_err());
-        assert!(close_window(10, std::process::id(), false).is_err());
+        assert!(close_window(0, 100).is_err());
+        assert!(close_window(10, 4).is_err());
+        assert!(close_window(10, std::process::id()).is_err());
         assert!(force_kill(4, 100).is_err());
         assert!(force_kill(std::process::id(), 100).is_err());
         assert!(force_kill(100, 0).is_err());
@@ -556,4 +711,9 @@ mod regression {
         ok.record(true);
         assert!(ok.done && !ok.failed);
     }
+}
+
+#[test]
+fn helper_refuses_unprotected_executable() {
+    assert!(checked_path(std::env::current_exe().unwrap()).is_err());
 }

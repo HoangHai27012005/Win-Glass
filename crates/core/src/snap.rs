@@ -53,7 +53,7 @@ pub fn parse_shortcut(text: &str) -> Option<Shortcut> {
         }
     }
     let (code, standalone_ok) = vk?;
-    if !standalone_ok && !(ctrl || alt || shift || win) {
+    if !standalone_ok && !(ctrl || alt || win) {
         return None;
     }
     Some(Shortcut { ctrl, alt, shift, win, vk: code })

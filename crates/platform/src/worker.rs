@@ -157,6 +157,38 @@ fn run_slow(s: &Shared) {
 }
 
 #[cfg(test)]
+pub(crate) fn measure_poll<T>(name: &str, per_min: u64, n: u64, mut job: impl FnMut() -> T) {
+    use windows::Win32::{Foundation::FILETIME, System::{Threading::{GetCurrentThread, GetThreadTimes}, WindowsProgramming::QueryThreadCycleTime}};
+    let read = || {
+        let mut k = FILETIME::default();
+        let mut u = FILETIME::default();
+        let mut cycles = 0;
+        // SAFETY: Chỉ đo luồng thử hiện tại, mọi đầu ra còn sống tới hết lời gọi.
+        unsafe {
+            let h = GetCurrentThread();
+            GetThreadTimes(h, &mut FILETIME::default(), &mut FILETIME::default(), &mut k, &mut u).unwrap();
+            QueryThreadCycleTime(h, &mut cycles).unwrap();
+        }
+        let ticks = |v: FILETIME| (u64::from(v.dwHighDateTime) << 32) | u64::from(v.dwLowDateTime);
+        (ticks(k) + ticks(u), cycles)
+    };
+    std::hint::black_box(job());
+    let (t, c) = read();
+    for _ in 0..n {
+        std::hint::black_box(job());
+    }
+    let (end, cycles) = read();
+    let ns = (end - t) * 100 / n;
+    eprintln!("{name}: {ns} ns x {per_min} = {} ns/min, {} cycles/call", ns * per_min, (cycles - c) / n);
+}
+
+#[test]
+#[ignore]
+fn perf_poll_idle() {
+    measure_poll("idle", 2, 100000, crate::idle::still_ms);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
