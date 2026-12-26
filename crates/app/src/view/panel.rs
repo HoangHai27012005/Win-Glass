@@ -178,9 +178,9 @@ fn panel_shell_with(
 }
 
 fn full_art(cx: &Cx) -> bool {
-    (cx.app.page_index() == 0 || cx.app.tile_page("nhac") == Some(cx.app.page_index()))
+    (cx.app.lyrics_open() || cx.app.page_index() == 0 || cx.app.tile_page("nhac") == Some(cx.app.page_index()))
         && cx.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang
-        && cx.app.media.as_ref().is_some_and(|m| m.cover.is_some() || cx.art.is_some())
+        && (cx.app.current_cover().is_some() || cx.art.is_some())
 }
 
 /// Độ đậm lớp phủ ở đầu, giữa và cuối bảng. Bìa tối thì phủ nhẹ để thấy ảnh, bìa sáng thì đủ đậm để chữ trắng luôn đọc
@@ -226,7 +226,7 @@ fn blurred_cover(pic: &pilune_core::data::Pic) -> pilune_core::data::Pic {
 
 fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     use pilune_core::config::AlbumBackground;
-    let media = cx.app.media.as_ref()?;
+    let cover = cx.app.current_cover();
     if cx.app.config.nhac.nen_nhac == AlbumBackground::Tat {
         return None;
     }
@@ -235,7 +235,7 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     if full {
         let mut layers = Vec::new();
         let mut scrim = [0.60, 0.68, 0.84];
-        if let Some(pic) = &media.cover {
+        if let Some(pic) = cover {
             let bg = blurred_cover(pic);
             scrim = cover_scrim(&bg);
             let key = Key::at("home-still", std::sync::Arc::as_ptr(&bg.0) as usize);
@@ -244,20 +244,20 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
         if let Some(art) = cx.art {
             layers.push(fill(surface(art.clone(), PANEL_W, 1.0)).key(Key::at("home-video", art.id), Motion::Slide));
             // Bìa động có khung sáng hơn bìa tĩnh.
-            scrim = scrim.map(|a| (a + 0.08).min(0.84));
+            scrim = scrim.map(|a| (a + 0.08).clamp(0.60, 0.84));
         }
         layers.push(fill(space()).fill(Fill::Fade(vec![
             (0.0, BLACK.alpha(scrim[0])), (0.42, BLACK.alpha(scrim[1])), (1.0, BLACK.alpha(scrim[2])),
-        ])).key(Key::of("home-scrim"), Motion::Slide));
+        ])).key(Key::of("home-scrim"), Motion::PageBackdrop));
         return Some(fill(stack(layers)));
     }
     // Chỉ bật quầng cố định đầu bảng khi ô Nhạc đứng đầu danh sách ô đang hiện.
     let first = cx.app.tiles().into_iter().find(|id| tile_span(cx, id).is_some());
-    if first != Some("nhac") {
+    if !cx.app.lyrics_open() && first != Some("nhac") {
         return None;
     }
     const OVERFLOW: f32 = 32.0;
-    let glow_top = (home_header_h(cx) - OVERFLOW).max(0.0);
+    let glow_top = (if cx.app.lyrics_open() { HOME_HEADER_H } else { home_header_h(cx) } - OVERFLOW).max(0.0);
     let glow_h = 71.0 + OVERFLOW * 2.0;
     // Bìa động và ảnh mờ khác loại lớp vẽ nên phải khác khoá, không thì lớp cũ bị giữ lại.
     let (bg, key) = if let Some(art) = cx.art {
@@ -267,9 +267,9 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
             glow_h,
         ), Key::at("media-art-bg", art.id))
     } else {
-        (space().fill(Fill::Pic(blurred_cover(media.cover.as_ref()?))).opacity(0.20), Key::of("media-art-still"))
+        (space().fill(Fill::Pic(blurred_cover(cover?))).opacity(0.20), Key::of("media-art-still"))
     };
-    let bg = bg.w(Len::Fill(1.0)).h(Len::Px(glow_h)).key(key, Motion::Slide);
+    let bg = bg.w(Len::Fill(1.0)).h(Len::Px(glow_h)).key(key, Motion::PageBackdrop);
     Some(
         col([Node::new(Kind::Space).size(1.0, glow_top), bg])
             .w(Len::Fill(1.0))
@@ -286,7 +286,7 @@ fn wrap_panel(cx: &Cx, page: Page, content: Node<Action>, max_h: f32) -> Node<Ac
     let page_node = content
         .w(Len::Px(PANEL_W))
         .key(Key::at("panel-page", page_slug(page)), page_motion);
-    let aura = if page == Page::Home { home_art_aura(cx) } else { None };
+    let aura = if matches!(page, Page::Home | Page::Lyrics) { home_art_aura(cx) } else { None };
     let root = panel_shell_with(cx, page_node, aura, PANEL_W, max_h, 1.0, !cx.glass())
         .key(Key::of("panel"), Motion::Slide);
     if page == Page::Clips && cx.app.coding.clip_ui.preview.is_some() {
@@ -663,12 +663,14 @@ pub(super) fn home_header(cx: &Cx) -> Node<Action> {
         .gap(10.0)
 }
 
-fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
-    let cover_base = match &media.cover {
+pub(super) fn home_media(cx: &Cx, media: &Media, lyrics: bool) -> Node<Action> {
+    let cover_base = match cx.app.current_cover() {
         Some(p) => pic(p, 65.0, 65.0).radius(14.0),
         None => Node::new(Kind::Space).size(65.0, 65.0).bg(TILE).radius(14.0),
     };
-    let cover = if let Some(art) = cx.art {
+    // Giữ nguyên lớp ảnh dưới video trong suốt 300 ms chuyển cảnh.
+    let mut layers = vec![cover_base];
+    if let Some(art) = cx.art {
         let anim = surface(
             pilune_ui::Surface::cover(art.id, art.brush.clone()).with_preview(art.preview.clone()),
             65.0,
@@ -676,10 +678,9 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
         )
         .radius(14.0)
         .key(Key::at("media-art-cover", art.id), Motion::Slide);
-        stack([cover_base, anim]).size(65.0, 65.0)
-    } else {
-        cover_base
-    };
+        layers.push(anim);
+    }
+    let cover = stack(layers).size(65.0, 65.0);
 
     let mut info_kids = vec![
         ellipsis(&media.title, 16.0, 600).color(WHITE),
@@ -687,14 +688,14 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
     ];
 
     if media.length > 0 {
-        let elapsed = if media.playing {
-            media.position.saturating_add(cx.app.now.saturating_sub(media.at))
-        } else {
-            media.position
-        }
-        .min(media.length);
-        let frac = (elapsed as f32 / media.length as f32).clamp(0.0, 1.0);
-        let seek_bar = seek_bar(cx, media, frac, None);
+        let elapsed = pilune_core::lyrics::media_position(media, cx.app.now);
+        let frac = elapsed as f32 / media.length as f32;
+        let remaining = lyrics.then(|| {
+            if media.playing && super::lyrics::animating(cx) && !cx.app.seeking() {
+                (media.length - elapsed).min(u32::MAX as u64) as u32
+            } else { 0 }
+        });
+        let seek_bar = seek_bar(cx, media, frac, remaining);
 
         let seek = row([
             text(fmt_mmss((elapsed / 1_000) as u32), 13.0, 500).color(MUTED),
@@ -722,10 +723,12 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
     let next = media_ctl_btn("f-fast-forward", t!("Bài sau", "Next"), MediaKey::Next, media.can_next);
     let controls = row([prev, toggle, next]).gap(7.0);
 
-    let lyrics = super::icon_button("f-mic", 15., t!("Lời bài hát", "Lyrics"), Action::Open(Place::Panel(Page::Lyrics)))
-        .radius(14.).bg(BLACK.alpha(0.72)).color(WHITE);
-    let badge = row([lyrics]).size(65., 65.).justify(Align::End).align(Align::End);
-    let cover = stack([cover, badge]).size(65., 65.);
+    let cover = if lyrics { cover } else {
+        let button = super::icon_button("f-mic", 15., t!("Lời bài hát", "Lyrics"), Action::Open(Place::Panel(Page::Lyrics)))
+            .radius(14.).bg(BLACK.alpha(0.72)).color(WHITE);
+        let badge = row([button]).size(65., 65.).justify(Align::End).align(Align::End);
+        stack([cover, badge]).size(65., 65.)
+    };
     let left_group = row([cover, info]).gap(14.0);
     // `.now` cao 65 px + margin-bottom 16 px, trong đó 10 px là khoảng cách giữa các ô.
     row([left_group, space(), controls])
@@ -863,7 +866,7 @@ pub(super) const TILES: u64 = 2;
 pub(super) fn tile_body(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
     let app = cx.app;
     match (id, &app.saved.timer) {
-        ("nhac", _) => app.media.as_ref().map_or_else(space, |m| home_media(cx, m)),
+        ("nhac", _) => app.media.as_ref().map_or_else(space, |m| home_media(cx, m, false)),
         ("thoi_tiet", _) => home_weather(cx),
         ("lich", _) => home_today(cx),
         ("agent", _) => app.agents.as_ref().map_or_else(coding::tile_agent_setup, |a| tile_agents(a)),
@@ -906,7 +909,7 @@ fn tile_widget(cx: &Cx, id: WidgetId) -> Node<Action> {
             let parts = [part("CPU", s.cpu), part("RAM", s.ram.percent().min(100))];
             row(parts.into_iter().flatten().collect::<Vec<_>>()).gap(7.0)
         }
-        "github" => match cx.app.coding.days().last() {
+        "github" => match cx.app.coding.days(&cx.app.clock).last() {
             Some(n) => row([ellipsis(tf!("{n} hôm nay", "{n} today"), 16.0, 600).color(WHITE)]),
             None => row([ellipsis(t!("Mở để xem", "Open to view"), 16.0, 500).color(MUTED)]),
         },

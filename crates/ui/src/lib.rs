@@ -7,6 +7,8 @@ pub mod hit;
 pub mod icons;
 pub mod layer;
 pub mod layout;
+#[cfg(feature = "measure")]
+pub mod measure;
 #[cfg(any(test, feature = "mau"))]
 pub mod mau;
 pub mod node;

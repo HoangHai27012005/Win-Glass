@@ -102,7 +102,7 @@ pub enum Event {
     /// `None` khi máy không có `gh`.
     GitHub(Option<GitHub>),
     /// Commit mỗi ngày của người dùng trong các dự án trên máy, phần tử cuối là hôm nay.
-    Commits(Vec<u32>),
+    Commits(crate::data::LocalCommits),
     Ports(Vec<Port>),
     /// `None` khi Docker không chạy.
     Containers(Option<Vec<Container>>),
@@ -142,6 +142,8 @@ pub enum Event {
     LyricsFailed(TrackKey),
     /// Kết quả tải bìa album động cho một bài (đường dẫn file `.mp4` cục bộ, hoặc `None`).
     Artwork(ArtKey, Option<String>),
+    /// Bìa vuông từ cùng kết quả tìm album, khi trình phát không có ảnh đủ nét.
+    ArtworkStill(ArtKey, Pic),
     /// Tai nghe hoặc loa Bluetooth vừa kết nối.
     Headset(Headset),
     /// Các file đang được trình duyệt tải về. Trống khi không còn file nào đang lớn dần.

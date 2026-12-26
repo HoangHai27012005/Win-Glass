@@ -174,10 +174,14 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Đọc trước ở luồng nền trong lúc giao diện khởi tạo.
+    pub fn cached(dir: &Path) -> Option<Vec<Installed>> {
+        load_apps(&dir.join("apps.json")).filter(|list| !list.is_empty())
+    }
+
     /// Gửi ngay danh sách đã nhớ trong `dir\apps.json`, rồi đọc lại ở luồng nền. Sau đó chỉ đọc lại khi Windows báo
     /// có app cài thêm hoặc gỡ đi.
-    pub fn start(worker: &Worker, dir: PathBuf, emit: Emit) -> Self {
-        let cached = load_apps(&dir.join("apps.json")).filter(|list| !list.is_empty());
+    pub fn start(worker: &Worker, dir: PathBuf, cached: Option<Vec<Installed>>, emit: Emit) -> Self {
         if let Some(list) = cached.clone() {
             emit(Event::Installed(list));
         }
@@ -1794,6 +1798,9 @@ fn unix_now() -> Unix {
 }
 
 #[cfg(test)]
+pub(crate) mod measure_shell;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
@@ -2118,6 +2125,7 @@ mod tests {
         let catalog = Catalog::start(
             &worker,
             dir.0.clone(),
+            Catalog::cached(&dir.0),
             Arc::new(move |ev| {
                 let _ = tx.send(ev);
             }),
@@ -2274,6 +2282,7 @@ mod tests {
         let catalog = Catalog::start(
             &worker,
             dir.0.clone(),
+            Catalog::cached(&dir.0),
             Arc::new(move |ev| {
                 let _ = tx.send(ev);
             }),
@@ -2447,4 +2456,19 @@ mod tests {
             limit_ms
         );
     }
+}
+
+#[test]
+#[ignore = "Đo riêng, chỉ đọc danh mục đã lưu"]
+fn perf_startup_catalog() {
+    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Pilune/apps.json");
+    let read = || {
+        let apps = load_apps(&path).expect("Cần danh mục đã lưu");
+        std::hint::black_box(apps.clone());
+        apps
+    };
+    let start = std::time::Instant::now();
+    let n = read().len();
+    eprintln!("Danh mục {n} mục, lần đầu {:?}", start.elapsed());
+    crate::worker::measure_poll("Danh mục", 1, 100, read);
 }

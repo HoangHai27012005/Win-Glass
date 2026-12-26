@@ -51,6 +51,7 @@ pub struct Target<A> {
     pub sort: Option<Sort<A>>,
     pub label: Option<String>,
     pub tip: bool,
+    pub instant_tip: bool,
     pub is_input: bool,
     pub input_layer_key: Option<Key>,
     pub input_hint: Option<String>,
@@ -252,6 +253,7 @@ fn collect<A: Clone>(
             sort: n.sort.clone(),
             label: n.label.clone(),
             tip: n.tip,
+            instant_tip: n.instant_tip,
             is_input,
             input_layer_key,
             input_hint,
@@ -332,6 +334,7 @@ pub fn at<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> 
             }
             continue;
         }
+        if t.instant_tip { continue; }
         let exp = expanded_rect(t.rect);
         if rect_contains(exp, x, y) {
             let cx = t.rect.x + t.rect.w * 0.5;

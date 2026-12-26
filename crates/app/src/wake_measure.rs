@@ -15,6 +15,51 @@ fn fixture() -> App {
 }
 
 #[test]
+fn sample_updates_only_the_machine_at_the_same_width() {
+    let mut app = fixture();
+    app.config.may_tinh.hien = vec!["cpu".into()];
+    app.sample.cpu = 11;
+    let ui = Ui::new().unwrap();
+    let win = Win::new(&ui, false, |_| {}).unwrap();
+    let mut cache = frames::bar(&Cx::new(&app, 0, ui.ink()), 1920.).0;
+    win.set(cache.clone());
+    for cpu in [34, 9, 67, 100] {
+        app.sample.cpu = cpu;
+        let cx = Cx::new(&app, 0, ui.ink());
+        let updated = frames::update_machine(&cx, 1920., &win, &mut cache);
+        assert_eq!(updated, cpu != 100);
+        if updated {
+            assert!(cache == frames::bar(&cx, 1920.).0);
+        }
+    }
+}
+
+#[test]
+fn lyrics_yield_to_another_deadline() {
+    use pilune_core::lyrics;
+    let mut app = fixture();
+    app.config.nhac.loi = true;
+    let mut media = app.media.take().unwrap();
+    media.position = 0;
+    let key = lyrics::track_key(&media).unwrap();
+    app.on(0, Msg::Event(Event::Media(Some(media))));
+    app.on(
+        0,
+        Msg::Event(Event::Lyrics(
+            key,
+            Some(lyrics::parse_lrc("[00:00]A\n[00:01]B")),
+        )),
+    );
+    let first = QuietBatch::begin(&app).unwrap();
+    app.config.dong_ho.giay = true;
+    let both = QuietBatch::begin(&app).unwrap();
+    let fx = app.on(1000, Msg::Event(Event::Wake));
+    assert_eq!(first.lyric_only(&app, &fx), Some(true));
+    assert_eq!(both.lyric_only(&app, &fx), None);
+    assert_eq!(app.current_lyric(), Some("B"));
+}
+
+#[test]
 fn wave_only_where_media_is_drawn() {
     let mut app = fixture();
     assert!(wave_visible(&app, 0, true));

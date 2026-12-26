@@ -82,6 +82,10 @@ fn put(format: u32, bytes: &[u8]) -> io::Result<()> {
 
 /// Mở file bằng app mặc định. Loại file chưa có app mặc định thì mở bằng Notepad.
 pub fn open_file(path: &Path) {
+    if crate::apps::is_shortcut(path) {
+        let _ = crate::apps::launch_shortcut(path);
+        return;
+    }
     let file = HSTRING::from(path);
     // SAFETY: Các chuỗi sống hết lời gọi. Trả về trên 32 là đã mở.
     unsafe {
@@ -121,4 +125,13 @@ mod tests {
         assert_eq!(name.trim(), name);
         assert!(!name.contains(['\n', '\0']));
     }
+}
+
+#[test]
+#[ignore = "Đo riêng, không in tên"]
+fn perf_startup_name() {
+    let start = std::time::Instant::now();
+    std::hint::black_box(display_name());
+    eprintln!("Tên lần đầu {:?}", start.elapsed());
+    crate::worker::measure_poll("Tên", 1, 100, display_name);
 }

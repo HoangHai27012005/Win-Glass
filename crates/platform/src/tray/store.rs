@@ -56,6 +56,7 @@ struct LiveEntry {
     meta: ProcMeta,
     msg: IconMsg,
     pic: Option<Pic>,
+    fingerprint: Option<u64>,
 }
 
 struct StoredFallback {
@@ -136,11 +137,23 @@ impl Store {
             || m.hidden.is_some_and(|hidden| hidden != old.hidden.unwrap_or(false))
     }
 
-    /// Áp dụng một tin `Shell_NotifyIconW`. Trả `true` khi danh sách hiển thị đổi và cần gửi `Event::Tray`.
+    pub fn fingerprint(&self, key: &IconKey) -> Option<u64> {
+        self.live.iter().find(|e| &e.msg.key == key)?.fingerprint
+    }
+
+    #[cfg(test)]
     pub fn apply(
+        &mut self, m: IconMsg, bmp: Option<Bitmap>, proc_of: impl Fn(isize) -> ProcMeta,
+    ) -> bool {
+        self.apply_icon(m, bmp, None, proc_of)
+    }
+
+    /// Áp dụng một tin khay. Chỉ gửi Event::Tray khi danh sách hiển thị đổi.
+    pub fn apply_icon(
         &mut self,
         mut m: IconMsg,
         bmp: Option<Bitmap>,
+        fingerprint: Option<u64>,
         proc_of: impl Fn(isize) -> ProcMeta,
     ) -> bool {
         if let IconKey::Guid(g) = m.key
@@ -184,7 +197,7 @@ impl Store {
             };
             let id = reused_id.unwrap_or_else(|| self.alloc_id());
             let show = visible(&m);
-            self.live.push(LiveEntry { id, stable_key, meta, msg: m, pic });
+            self.live.push(LiveEntry { id, stable_key, meta, msg: m, pic, fingerprint });
             return show || replaced_fallback;
         };
 
@@ -227,6 +240,7 @@ impl Store {
                 let mut icon_changed = false;
                 let next_pic = if m.icon.is_some() {
                     if let Some(new_bmp) = bmp {
+                        old.fingerprint = fingerprint;
                         if same_bitmap(&old.pic, &new_bmp) {
                             old.pic.clone()
                         } else {
@@ -234,6 +248,7 @@ impl Store {
                             Some(Pic(Arc::new(new_bmp)))
                         }
                     } else if m.icon == Some(0) {
+                        old.fingerprint = None;
                         icon_changed = old.pic.is_some();
                         None
                     } else {

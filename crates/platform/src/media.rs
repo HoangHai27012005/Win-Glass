@@ -19,7 +19,7 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 /// Cửa sổ gộp các sự kiện nhạc tới dồn liên tiếp.
 const COALESCE: Duration = Duration::from_millis(150);
 /// Sai lệch vị trí tối thiểu để phát lại `Event::Media` khi nhạc đang phát.
-const POSITION_DRIFT_MS: Ms = 1_500;
+const POSITION_DRIFT_MS: Ms = 300;
 /// App nhạc cần chừng này để nhảy tới chỗ vừa tua rồi mới báo số mới.
 const SETTLE_MS: Ms = 1_000;
 /// Giới hạn dung lượng ảnh bìa tải vào RAM để tránh app gửi luồng quá lớn.
@@ -641,7 +641,8 @@ fn max_cover_px() -> u32 {
         .flatten()
         .map(|s| s.info.scale)
         .fold(1.0_f32, f32::max);
-    (65.0 * scale).round().max(65.0) as u32
+    // Giữ ít nhất 2× cho ô bìa 65 px, WIC không phóng to ảnh gốc nhỏ.
+    (65.0 * scale).ceil().max(130.0) as u32
 }
 
 fn now_tick_ms() -> Ms {
@@ -665,7 +666,8 @@ fn resolve_position(
     let mut pos = raw_pos_ms;
     if playing && last_updated_ft > 0 {
         let delta_ms = (i128::from(now_ft) - i128::from(last_updated_ft)) / 10_000;
-        let adjusted = (i128::from(raw_pos_ms) + delta_ms).max(0);
+        // Mốc hệ thống có thể đi trước đồng hồ vừa đọc. Không kéo lời lùi theo sai số này.
+        let adjusted = i128::from(raw_pos_ms) + delta_ms.max(0);
         pos = adjusted.min(i128::from(Ms::MAX)) as Ms;
     }
     if length > 0 { pos.min(length) } else { pos }
@@ -698,7 +700,8 @@ struct MediaState {
     refresh_apps: bool,
     other_players: Vec<PlaybackWatch>,
     emitted: Option<Media>,
-    track_key: Option<(String, String, String)>,
+    /// App, tên bài, ca sĩ, album. Album có thể đổi sau tên bài một nhịp.
+    track_key: Option<(String, String, String, String)>,
     cover: Option<Pic>,
     /// Vừa bảo app nhạc nhảy chỗ: trước lúc này thì số nó báo có thể còn là chỗ cũ.
     settle: Option<Ms>,
@@ -732,21 +735,25 @@ impl MediaState {
             return self.emitted.take().map(|_| None);
         };
 
-        let key = (r.app_id, r.title.clone(), r.artist.clone());
+        let key = (r.app_id, r.title.clone(), r.artist.clone(), r.album.clone());
         let same_track = self.track_key.as_ref() == Some(&key);
         if !same_track {
+            // Không có ca sĩ thì tên album chung chưa đủ để coi là cùng bìa.
+            let same_album = !r.album.is_empty() && !r.artist.is_empty()
+                && self.track_key.as_ref().is_some_and(|k| (&k.0, &k.2, &k.3) == (&key.0, &key.2, &key.3));
             self.track_key = Some(key);
-            self.cover = if r.has_cover {
-                fetch_cover().and_then(|bytes| decode(&bytes, cover_px))
-            } else {
-                None
-            };
-        } else if self.cover.is_none() && r.has_cover {
+            if !same_album {
+                self.cover = None;
+            }
+        }
+        if self.cover.is_none() && r.has_cover {
             // Cùng bài nhưng bìa tới trễ hơn tên bài: giải mã rồi gửi lại.
             self.cover = fetch_cover().and_then(|bytes| decode(&bytes, cover_px));
         }
 
-        let settling = same_track && self.settling(now_tick).is_some_and(|left| left > 0);
+        let settling = same_track
+            && self.emitted.as_ref().is_some_and(|p| p.length == r.length)
+            && self.settling(now_tick).is_some_and(|left| left > 0);
         if !settling {
             self.settle = None;
         }
@@ -939,6 +946,38 @@ mod tests {
     }
 
     #[test]
+    fn cover_follows_an_album_that_changes_late_or_has_no_artist() {
+        let mut st = MediaState::default();
+        let mut fetched = 0;
+        let mut tell = |title: &str, artist: &str, album: &str| {
+            let raw = RawMedia { artist: artist.into(), album: album.into(), ..sample_raw(title, 0, 0, true) };
+            st.apply(Some(raw), 0, 0, 65, || { fetched += 1; Some(vec![1]) }, counting_decode);
+            fetched
+        };
+        assert_eq!(tell("Một", "A", "Cũ"), 1);
+        // Tên bài đổi trước, album đổi sau một nhịp.
+        assert_eq!(tell("Hai", "A", "Cũ"), 1);
+        assert_eq!(tell("Hai", "A", "Mới"), 2);
+        assert_eq!(tell("Ba", "", "Chung"), 3);
+        assert_eq!(tell("Bốn", "", "Chung"), 4);
+    }
+
+    #[test]
+    fn new_track_in_same_album_keeps_static_cover() {
+        let mut state = MediaState::default();
+        let track = |title| RawMedia {
+            album: "Album".into(),
+            ..sample_raw(title, 0, 0, true)
+        };
+        let a = state.apply(Some(track("A")), 1, 0, 130, || Some(vec![1]), counting_decode)
+            .flatten().unwrap();
+        let b = state.apply(Some(track("B")), 2, 0, 130, || panic!("đọc lại ảnh"), counting_decode)
+            .flatten().unwrap();
+        assert!(a.cover.is_some());
+        assert_eq!(a.cover, b.cover);
+    }
+
+    #[test]
     fn position_change_same_track_does_not_redecode_cover() {
         DECODE_COUNT.with(|c| c.set(0));
         let mut state = MediaState::default();
@@ -993,7 +1032,7 @@ mod tests {
         assert_eq!(first.position, 12_000);
         assert_eq!(first.at, 50_000);
 
-        // 1 giây sau, vị trí trôi đúng theo thời gian (lệch 200 ms < 1500 ms) -> không gửi lại Event::Media.
+        // 1 giây sau, vị trí trôi đúng theo thời gian (lệch 200 ms < 300 ms) -> không gửi lại Event::Media.
         let drift_small = state.apply(
             Some(sample_raw("Bài C", 13_200, ft0 + 10_000_000, false)),
             51_000,
@@ -1004,7 +1043,12 @@ mod tests {
         );
         assert!(drift_small.is_none());
 
-        // Tua lệch >= 1,5 giây -> phải gửi lại Event::Media.
+        // Tua ngắn cũng có thể sang câu khác.
+        let short = state.apply(Some(sample_raw("Bài C", 13_600, ft0 + 10_000_000, false)),
+            51_000, ft0 + 10_000_000, 65, || None, counting_decode).flatten().unwrap();
+        assert_eq!(short.position, 13_600);
+        assert_eq!(resolve_position(10_000, ft0 + 8_000_000, ft0, true, 60_000), 10_000);
+
         let jumped = state
             .apply(
                 Some(sample_raw("Bài C", 45_000, ft0 + 20_000_000, false)),

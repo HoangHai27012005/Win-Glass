@@ -78,7 +78,7 @@ pub struct ArtPlayer {
     side: i32,
     playing: bool,
     seq: u64,
-    pending: Arc<Mutex<Option<(u64, usize)>>>,
+    pending: Arc<Mutex<Option<(u64, OwnedHandle)>>>,
     failed: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
     last_stat: Arc<Mutex<Option<String>>>,
@@ -95,16 +95,39 @@ impl ArtPlayer {
         playing: bool,
         on_state: impl Fn() + Send + Sync + 'static,
     ) -> windows::core::Result<Self> {
+        Self::spawn(Some(path), surface_px, playing, on_state)
+    }
+
+    /// Khởi tạo D3D và Media Foundation trong lúc chờ tải MP4. Chưa mở nguồn nào.
+    pub fn prepare(on_state: impl Fn() + Send + Sync + 'static) -> windows::core::Result<Self> {
+        Self::spawn(None, 130.0, false, on_state)
+    }
+
+    fn spawn(
+        path: Option<&Path>,
+        surface_px: f32,
+        playing: bool,
+        on_state: impl Fn() + Send + Sync + 'static,
+    ) -> windows::core::Result<Self> {
         let exe = std::env::current_exe().map_err(|e| {
             windows::core::Error::new(HRESULT(0x8000_4005u32 as i32), format!("current_exe: {e}"))
         })?;
         let side = clamp_side(surface_px);
         let trace = std::env::var_os("PILUNE_ART_TRACE").is_some();
-        let mut child = Command::new(exe)
-            .arg(WORKER_ARG)
-            .arg(side.to_string())
-            .arg(u8::from(playing).to_string())
-            .arg(path)
+        let mut cmd = Command::new(exe);
+        #[cfg(test)]
+        if path.is_none() {
+            cmd.args(["--ignored", "--nocapture", "artwork::tests::decoder_probe_child"])
+                .env("PILUNE_TEST_ART_CHILD", "1");
+        } else {
+            cmd.arg(WORKER_ARG);
+        }
+        #[cfg(not(test))]
+        cmd.arg(WORKER_ARG);
+        if let Some(path) = path {
+            cmd.arg(side.to_string()).arg(u8::from(playing).to_string()).arg(path);
+        }
+        let mut child = cmd
             .env_remove(GUARD_PID_ENV)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
@@ -170,16 +193,10 @@ impl ArtPlayer {
                         };
                         match dup {
                             Ok(()) if !local.is_invalid() && !local.0.is_null() => {
-                                let prev = pending_t
-                                    .lock()
-                                    .ok()
-                                    .and_then(|mut g| g.replace((seq, local.0 as usize)));
-                                if let Some((_, old_raw)) = prev {
-                                    // SAFETY: `old_raw` là handle cũ đã nhân bản vào tiến trình này nhưng chưa kịp dùng.
-                                    unsafe {
-                                        let _ = CloseHandle(HANDLE(old_raw as *mut c_void));
-                                    }
-                                }
+                                // SAFETY: DuplicateHandle vừa tạo bản sao thuộc tiến trình này.
+                                // Tự đóng cả khi luồng đọc nhận khung muộn sau khi bảng đã bỏ bộ phát.
+                                let owned = unsafe { OwnedHandle::from_raw_handle(local.0) };
+                                *pending_t.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, owned));
                                 cb();
                             }
                             Ok(()) => {
@@ -215,10 +232,10 @@ impl ArtPlayer {
             child,
             _job: job,
             stdin: Some(stdin),
-            path: path.to_path_buf(),
+            path: path.map(Path::to_path_buf).unwrap_or_default(),
             side,
             playing,
-            seq: 1,
+            seq: u64::from(path.is_some()),
             pending,
             failed,
             last_error,
@@ -253,14 +270,10 @@ impl ArtPlayer {
         let Some((seq, raw_h)) = taken else {
             return false;
         };
-        let local_h = HANDLE(raw_h as *mut c_void);
         if seq != self.seq {
-            // SAFETY: `local_h` là handle cũ thuộc phiên mở trước, đóng để không rò handle.
-            unsafe {
-                let _ = CloseHandle(local_h);
-            }
             return false;
         }
+        let local_h = HANDLE(raw_h.as_raw_handle());
         let created = (|| -> windows::core::Result<(ICompositionSurface, CompositionSurfaceBrush)> {
             let interop: ICompositorInterop = comp.cast()?;
             // SAFETY: `local_h` là handle DirectComposition hợp lệ đã nhân bản sang tiến trình hiện tại.
@@ -270,10 +283,6 @@ impl ArtPlayer {
             brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::Linear)?;
             Ok((surface, brush))
         })();
-        // SAFETY: `CreateCompositionSurfaceForHandle` đã giữ tham chiếu nhân riêng; luôn đóng `local_h`.
-        unsafe {
-            let _ = CloseHandle(local_h);
-        }
         match created {
             Ok((surface, brush)) => {
                 self.close_surface();
@@ -395,12 +404,6 @@ impl Drop for ArtPlayer {
             let _ = stdin.flush();
         }
         self.close_surface();
-        if let Some((_, raw_h)) = self.pending.lock().ok().and_then(|mut g| g.take()) {
-            // SAFETY: đóng handle đã nhân bản nhưng chưa kịp tiêu thụ trước khi huỷ.
-            unsafe {
-                let _ = CloseHandle(HANDLE(raw_h as *mut c_void));
-            }
-        }
         let deadline = Instant::now() + Duration::from_millis(200);
         loop {
             match self.child.try_wait() {
@@ -1336,6 +1339,28 @@ mod tests {
         assert!(matches!(parse_worker_cmd("quit"), Some(WorkerCmd::Quit)));
         assert_eq!(parse_ready_line("ready 3 4096"), Some((3, 4096)));
         assert_eq!(parse_ready_line("err 3 bad"), None);
+    }
+
+    #[test]
+    #[ignore = "khởi tạo Media Foundation thật, không mở file hoặc cửa sổ"]
+    fn prepared_worker_exits_when_released() {
+        use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let mut player = ArtPlayer::prepare(|| {}).unwrap();
+        let process = dup_current_handle(HANDLE(player.child.as_raw_handle())).unwrap();
+        player.request_stat();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while player.last_stat().is_none() && Instant::now() < deadline && !player.failed() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.last_stat().is_some());
+        // SAFETY: Bản sao handle tiến trình thuộc bài thử, còn sống sau khi bỏ bộ phát.
+        let state = || unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) };
+        assert_eq!(state(), WAIT_TIMEOUT);
+        let start = Instant::now();
+        drop(player);
+        assert_eq!(state(), WAIT_OBJECT_0);
+        eprintln!("Trả bộ giải mã mất {} ms", start.elapsed().as_millis());
     }
 
     #[test]

@@ -126,6 +126,8 @@ fn mockup_home_pages_match() {
 
     // Ảnh mẫu Đợt 1 chưa có thẻ Hôm nay: tắt `hom_nay` riêng khi đối chiếu ảnh mẫu cũ.
     let mut app_nha = sample_app(&ink);
+    // Ba ảnh mốc có đúng một trang, không có dải chấm lật trang.
+    app_nha.config.pill.trang.clear();
     app_nha.config.pill.hom_nay = false;
     // Ảnh đối chiếu cũ dùng nền theo chủ đề.
     app_nha.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::Tat;
@@ -133,12 +135,14 @@ fn mockup_home_pages_match() {
 
     // bang-nhaimlang: không có nhạc.
     let mut app_im = sample_app(&ink);
+    app_im.config.pill.trang.clear();
     app_im.config.pill.hom_nay = false;
     app_im.media = None;
     check_panel(&ink, &app_im, Page::Home, "bang-nhaimlang");
 
     // bang-nhagio: đang chạy hẹn giờ còn 0:48.
     let mut app_gio = sample_app(&ink);
+    app_gio.config.pill.trang.clear();
     app_gio.config.pill.hom_nay = false;
     // Ảnh đối chiếu cũ dùng nền theo chủ đề.
     app_gio.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::Tat;

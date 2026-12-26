@@ -36,7 +36,7 @@ use windows::Win32::Graphics::Imaging::{
     WICDecodeMetadataCacheOnLoad,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -1080,6 +1080,7 @@ fn draw_shape(ink: &Ink, rt: &ID2D1RenderTarget, shape: &Shape, r: RectF, radius
 
 /// Giải mã ảnh từ file bằng WIC về PBGRA32, thu nhỏ cho lọt trong `max` (giữ tỉ lệ, không phóng to).
 pub fn load(path: &Path, max: (u32, u32)) -> windows::core::Result<Pic> {
+    let _com = Com::init();
     let factory = wic()?;
     let wide = HSTRING::from(path);
     // SAFETY: Đường dẫn là chuỗi hợp lệ suốt lời gọi.
@@ -1092,6 +1093,7 @@ pub fn load(path: &Path, max: (u32, u32)) -> windows::core::Result<Pic> {
 
 /// Giải mã ảnh bìa đã nằm trong bộ nhớ, thu nhỏ vừa đủ phủ kín ô vuông cạnh `side`.
 pub fn load_cover(bytes: &[u8], side: u32) -> Option<Pic> {
+    let _com = Com::init();
     let factory = wic().ok()?;
     // SAFETY: Stream đọc thẳng `bytes`, và chỉ được dùng tới khi hàm này trả về.
     let decoder = unsafe {
@@ -1102,12 +1104,28 @@ pub fn load_cover(bytes: &[u8], side: u32) -> Option<Pic> {
     decode(&factory, &decoder, |w, h| f64::from(side) / w.min(h)).ok()
 }
 
-fn wic() -> windows::core::Result<IWICImagingFactory> {
-    // SAFETY: Đảm bảo COM đã khởi tạo trên luồng hiện tại rồi tạo WIC trong tiến trình.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+/// COM trên luồng hiện tại, trả lại đúng một lần. Khai báo trước các đối tượng WIC để được thả sau chúng.
+struct Com(bool);
+
+impl Com {
+    fn init() -> Self {
+        // SAFETY: Luồng đã ở chế độ COM khác thì hàm báo lỗi và không cần trả lại.
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
     }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: Cân với lần khởi tạo thành công trên chính luồng này.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn wic() -> windows::core::Result<IWICImagingFactory> {
+    // SAFETY: Bên gọi giữ `Com` cho tới khi dùng xong WIC.
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
 
 /// Khung hình đầu tiên, thu nhỏ bằng Fant theo tỉ lệ `shrink(rộng, cao)`. Tỉ lệ trên 1 thì giữ cỡ gốc.

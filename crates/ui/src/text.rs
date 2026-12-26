@@ -498,6 +498,8 @@ fn make_layout(
     style: TextStyle,
     dw_max_w: f32,
 ) -> windows::core::Result<IDWriteTextLayout> {
+    #[cfg(feature = "measure")]
+    let _span = crate::measure::span("DirectWrite");
     // SAFETY: Tạo IDWriteTextLayout hợp lệ từ format3 đã cấu hình và áp trục weight/tnum/letter-spacing.
     unsafe {
         let layout = eng

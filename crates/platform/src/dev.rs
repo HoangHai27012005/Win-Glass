@@ -78,7 +78,7 @@ impl Dev {
             st.agent_poll = None;
         } else if st.agent_poll.is_none() {
             let weak = Arc::downgrade(&self.state);
-            st.agent_poll = Some(self.worker.every(5, move || {
+            st.agent_poll = Some(self.worker.on_bar(5, move || {
                 let Some(state) = weak.upgrade() else { return };
                 if state.lock().unwrap().ports_poll.is_some() {
                     return;
@@ -587,32 +587,17 @@ fn parse_timestamp(s: &str) -> Option<Unix> {
 }
 
 
+#[test]
+#[ignore]
+fn perf_poll_parents() {
+    crate::worker::measure_poll("cha", 6, 60, processes);
+    crate::worker::measure_poll("NT", 6, 60, || crate::procs::query_system_processes(&mut Vec::new()).unwrap());
+    crate::worker::measure_poll("TCP", 6, 100, tcp_listeners);
+}
+
 fn processes() -> Option<HashMap<u32, (u32, String)>> {
-    let mut rows = HashMap::new();
-    // SAFETY: Snapshot còn sống trong vòng lặp, cấu trúc có đúng kích thước.
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
-        let _snap = OwnedHandle::from_raw_handle(snap.0);
-        let mut e = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        Process32FirstW(snap, &mut e).ok()?;
-        loop {
-            let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            rows.insert(
-                e.th32ProcessID,
-                (
-                    e.th32ParentProcessID,
-                    norm_exe(&String::from_utf16_lossy(&e.szExeFile[..end])),
-                ),
-            );
-            if Process32NextW(snap, &mut e).is_err() {
-                break;
-            }
-        }
-    }
-    Some(rows)
+    Some(crate::process_names::list().ok()?.into_iter()
+        .map(|p| (p.pid, (p.parent, norm_exe(&p.name)))).collect())
 }
 
 pub(crate) fn process_dirs() -> Option<Vec<std::path::PathBuf>> {

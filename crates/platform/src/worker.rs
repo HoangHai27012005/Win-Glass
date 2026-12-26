@@ -11,6 +11,7 @@ type Job = Box<dyn FnOnce() + Send>;
 
 struct Poll {
     job: Weak<Mutex<dyn FnMut() + Send>>,
+    bar_only: bool,
     every: u32,
     left: u32,
 }
@@ -22,6 +23,8 @@ struct State {
     slow: VecDeque<Job>,
     slow_running: bool,
     paused: bool,
+    bar_hidden: bool,
+    refresh_bar: bool,
     closed: bool,
 }
 
@@ -90,9 +93,21 @@ impl Worker {
     /// Chạy `job` ngay lần đầu, rồi lặp lại sau mỗi `every` nhịp 2 giây.
     #[must_use]
     pub fn every(&self, every: u32, job: impl FnMut() + Send + 'static) -> PollHandle {
+        self.register(every, false, job)
+    }
+
+    /// Chỉ lấy số liệu khi còn thấy thanh. Các việc như tải file và nhắc lịch
+    /// vẫn chạy khi chơi game, trừ lúc máy khoá hoặc tắt màn hình.
+    #[must_use]
+    pub(crate) fn on_bar(&self, every: u32, job: impl FnMut() + Send + 'static) -> PollHandle {
+        self.register(every, true, job)
+    }
+
+    fn register(&self, every: u32, bar_only: bool, job: impl FnMut() + Send + 'static) -> PollHandle {
         let h: Arc<Mutex<dyn FnMut() + Send>> = Arc::new(Mutex::new(job));
         self.0.queue.state.lock().unwrap().polls.push(Poll {
             job: Arc::downgrade(&h),
+            bar_only,
             every: every.max(1),
             left: 0,
         });
@@ -104,6 +119,15 @@ impl Worker {
     pub fn pause(&self, on: bool) {
         self.0.queue.state.lock().unwrap().paused = on;
         self.0.queue.wake.notify_one();
+    }
+
+    pub fn hide_bar(&self, hidden: bool) {
+        let mut st = self.0.queue.state.lock().unwrap();
+        if st.bar_hidden != hidden {
+            st.bar_hidden = hidden;
+            st.refresh_bar = !hidden;
+            self.0.queue.wake.notify_one();
+        }
     }
 }
 
@@ -118,9 +142,16 @@ fn run(s: &Shared) {
             }
             if st.closed { return; }
             // Việc lặp mới thêm chạy ngay, không chờ hết nhịp.
-            if !st.paused && !st.polls.is_empty() {
+            if st.refresh_bar {
+                for p in &mut st.polls {
+                    if p.bar_only { p.left = 0; }
+                }
+                st.refresh_bar = false;
+            }
+            let enabled = |p: &Poll| !p.bar_only || !st.bar_hidden;
+            if !st.paused && st.polls.iter().any(enabled) {
                 let now = Instant::now();
-                if now >= next || st.polls.iter().any(|p| p.left == 0) {
+                if now >= next || st.polls.iter().any(|p| p.left == 0 && enabled(p)) {
                     break;
                 }
                 st = s.wake.wait_timeout(st, next - now).unwrap().0;
@@ -138,9 +169,11 @@ fn run(s: &Shared) {
             next = Instant::now() + TICK;
         }
         // Lấy ra khỏi khoá để việc lặp gọi lại `Worker` được.
+        let bar_hidden = st.bar_hidden;
         let mut polls = std::mem::take(&mut st.polls);
         drop(st);
         for p in &mut polls {
+            if bar_hidden && p.bar_only { continue; }
             if p.left > 0 && ticked {
                 p.left -= 1;
             }
@@ -189,12 +222,14 @@ pub(crate) fn measure_poll<T>(name: &str, per_min: u64, n: u64, mut job: impl Fn
     };
     std::hint::black_box(job());
     let (t, c) = read();
+    let start = Instant::now();
     for _ in 0..n {
         std::hint::black_box(job());
     }
+    let elapsed = start.elapsed();
     let (end, cycles) = read();
     let ns = (end - t) * 100 / n;
-    eprintln!("{name}: {ns} ns x {per_min} = {} ns/min, {} cycles/call", ns * per_min, (cycles - c) / n);
+    eprintln!("{name}: {n} lượt / {elapsed:?}, {ns} ns CPU x {per_min} = {} ns/min, {} cycles/call", ns * per_min, (cycles - c) / n);
 }
 
 #[test]
@@ -228,6 +263,26 @@ mod tests {
             assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn hidden_bar_sleeps_until_revealed_without_blocking_background_work() {
+        let w = Worker::start();
+        w.hide_bar(true);
+        let (tx, rx) = mpsc::channel();
+        let other = tx.clone();
+        let _bar = w.on_bar(30, move || tx.send("bar").unwrap());
+        let _background = w.every(30, move || other.send("other").unwrap());
+        assert_eq!(rx.recv_timeout(TICK).unwrap(), "other");
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+        w.hide_bar(false);
+        assert_eq!(rx.recv_timeout(TICK).unwrap(), "bar");
+        w.pause(true);
+        w.hide_bar(true);
+        w.hide_bar(false);
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+        w.pause(false);
+        assert_eq!(rx.recv_timeout(TICK).unwrap(), "bar");
     }
 
     #[test]
@@ -265,4 +320,15 @@ mod tests {
         w.run(move || tx.send(()).unwrap());
         rx.recv_timeout(Duration::from_millis(300)).unwrap();
     }
+}
+
+#[test]
+#[ignore = "Đo chi phí xếp việc như hạn mức, không gọi dịch vụ"]
+fn perf_startup_slow() {
+    let worker = Worker::start();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let start = Instant::now();
+    worker.slow(move || tx.send(()).unwrap());
+    eprintln!("Xếp việc chậm {:?}", start.elapsed());
+    rx.recv().unwrap();
 }

@@ -1274,6 +1274,56 @@ impl Drop for OwnedPidl {
     }
 }
 
+pub const SHORTCUT_ARG: &str = "--mo-loi-tat";
+
+pub(crate) fn is_shortcut(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+}
+
+/// Khi mở .lnk, phần mở rộng của Shell có thể giữ cả menu của đích đến
+/// sau khi STA đã thoát. Chỉ tiến trình ngắn hạn mới nạp các menu đó.
+pub(crate) fn launch_shortcut(path: &Path) -> io::Result<()> {
+    use std::process::Command;
+    let status = Command::new(std::env::current_exe()?)
+        .arg(SHORTCUT_ARG).arg(std::path::absolute(path)?).status()?;
+    if status.success() { Ok(()) } else {
+        Err(io::Error::other(t!("Không mở được lối tắt", "Could not open shortcut")))
+    }
+}
+
+/// Điểm vào riêng, không phân giải lại ID và không gọi lại launch.
+pub fn open_shortcut(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() || !is_shortcut(path) || !path.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let _com = ComGuard::init();
+    open_path(path, true)
+}
+
+fn open_path(path: &Path, synchronous: bool) -> io::Result<()> {
+    use windows::{core::HSTRING, Win32::UI::Shell::SEE_MASK_NOASYNC};
+    let file = HSTRING::from(path);
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).map(HSTRING::from);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI | if synchronous { SEE_MASK_NOASYNC } else { 0 },
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+        nShow: if cfg!(test) { 0 } else { SW_SHOWNORMAL.0 },
+        ..Default::default()
+    };
+    // SAFETY: Cả hai chuỗi còn sống tới khi Shell nhận lệnh. Không lấy handle con.
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| io::Error::from_raw_os_error(e.code().0))
+}
+
+#[test]
+fn shortcut_entry_rejects_other_targets() {
+    assert!(is_shortcut(Path::new("hồ sơ.LNK")));
+    assert!(open_shortcut(Path::new("relative.lnk")).is_err());
+    assert!(open_shortcut(&std::env::current_exe().unwrap()).is_err());
+}
+
 /// Mở app theo AppUserModelID qua `shell:AppsFolder`, hoặc đường dẫn exe.
 pub fn launch(id: &str) -> io::Result<()> {
     let id = id.trim();
@@ -1296,26 +1346,7 @@ pub fn launch(id: &str) -> io::Result<()> {
                 t!("không tìm thấy file chạy", "Executable missing"),
             ));
         }
-        let file_w = encode_wide_nul(id);
-        let dir_w = path
-            .parent()
-            .and_then(|p| p.to_str())
-            .filter(|s| !s.is_empty())
-            .map(encode_wide_nul);
-        let mut sei = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_FLAG_NO_UI,
-            lpVerb: w!("open"),
-            lpFile: PCWSTR(file_w.as_ptr()),
-            lpDirectory: dir_w
-                .as_ref()
-                .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
-            nShow: SW_SHOWNORMAL.0,
-            ..Default::default()
-        };
-        // SAFETY: sei đã gán đúng cbSize và mọi con trỏ UTF-16 sống suốt lời gọi ShellExecuteExW.
-        return unsafe { ShellExecuteExW(&mut sei) }
-            .map_err(|e| io::Error::from_raw_os_error(e.code().0));
+        return if is_shortcut(path) { launch_shortcut(path) } else { open_path(path, false) };
     }
 
     // AppUserModelID: ưu tiên mở mục trong shell:AppsFolder bằng PIDL, dự phòng ApplicationActivationManager.
@@ -2181,6 +2212,45 @@ fn visible_bounds(hwnd: HWND) -> Option<Rect> {
 
 // Không gọi Shell trên luồng hook. Chỉ dùng kết quả D3D của chính HWND đang ở trước.
 static EXCLUSIVE: AtomicIsize = AtomicIsize::new(0);
+
+/// Hỏi đúng đầu ra của cửa sổ trước khi hiện bảng. Không gọi từ hook bàn phím.
+pub fn exclusive_foreground() -> Option<HWND> {
+    use windows::Wdk::Graphics::Direct3D::*;
+    use windows::Win32::Foundation::{STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE, STATUS_SUCCESS};
+    use windows::Win32::Graphics::Gdi::MONITORINFOEXW;
+
+    // SAFETY: Chỉ đọc cửa sổ đang ở trước và tên thiết bị của màn hình chứa nó.
+    let h = unsafe { GetForegroundWindow() };
+    if h.is_invalid() || !foreground_is_fullscreen() { return None; }
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: MONITORINFOEXW bắt đầu bằng MONITORINFO. Đóng đúng adapter vừa mở, không đổi chế độ.
+    let owned = unsafe {
+        let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let mut adapter = D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME::default();
+        if GetMonitorInfoW(mon, (&raw mut info).cast()).as_bool() {
+            adapter.DeviceName = info.szDevice;
+            if D3DKMTOpenAdapterFromGdiDisplayName(&mut adapter).is_ok() {
+                let status = D3DKMTCheckVidPnExclusiveOwnership(&D3DKMT_CHECKVIDPNEXCLUSIVEOWNERSHIP {
+                    hAdapter: adapter.hAdapter,
+                    VidPnSourceId: adapter.VidPnSourceId,
+                });
+                let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: adapter.hAdapter });
+                Some(status)
+            } else { None }
+        } else { None }
+    };
+    // Khi trình điều khiển không trả lời, dùng tín hiệu D3D của Shell.
+    // SAFETY: Chỉ truy vấn, kiểm tra lại vì người dùng có thể vừa chuyển sang app khác.
+    unsafe {
+        let exclusive = match owned {
+            Some(STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE) => true,
+            Some(STATUS_SUCCESS) => false,
+            _ => SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN),
+        };
+        (exclusive && GetForegroundWindow() == h).then_some(h)
+    }
+}
 
 /// App đang dùng có chiếm trọn màn hình của nó không. Gọi được từ hook bàn phím.
 pub fn foreground_is_fullscreen() -> bool {

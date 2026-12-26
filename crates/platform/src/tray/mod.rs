@@ -1,5 +1,6 @@
 //! Khay hệ thống thật của Windows trên luồng riêng.
 
+mod appbar;
 mod click;
 pub(crate) mod host;
 mod menu;
@@ -9,6 +10,7 @@ mod store;
 use pilune_core::data::{Rect, TrayClick, TrayId};
 use pilune_core::msg::Emit;
 
+pub use appbar::counts;
 pub use menu::{MenuWatch, Step, front};
 
 /// Mã dành riêng cho ô mũi tên mở khay ẩn khi gọi [`Tray::place`].
@@ -25,6 +27,11 @@ impl Tray {
     #[doc(hidden)]
     pub fn start_for_test(emit: Emit, fake_explorer_pid: u32) -> Result<Self, String> {
         host::Host::start(emit, Some(fake_explorer_pid)).map(Self)
+    }
+
+    /// Vẫn chuyển tin cho Explorer và giữ hình mới nhất trong lúc ẩn.
+    pub fn pause(&self, on: bool) {
+        self.0.pause(on);
     }
 
     pub fn click(&self, id: TrayId, c: TrayClick, at: Rect) {
@@ -408,6 +415,30 @@ mod tests {
         assert!(changed);
         let pic3 = s.snapshot()[0].icon.clone().unwrap();
         assert_ne!(pic1, pic3);
+    }
+
+    #[test]
+    fn ime_repeats_skip_scaling_but_switches_and_dpi_refresh_immediately() {
+        let make = |c| make_test_hicon(32, 32, &solid_bmp(32, 32, c).px, &[0; 128]);
+        let v = make([0, 0, 255, 255]);
+        let e = make([255, 0, 0, 255]);
+        let mut store = Store::default();
+        let mut msg = parse_icon(&sample()).unwrap();
+        let mut updates = Vec::new();
+        for (icon, size) in [(v, 20), (v, 20), (e, 20), (v, 20), (v, 24)] {
+            let mut hash = store.fingerprint(&msg.key);
+            let bmp = super::host::read_icon(icon, size, &mut hash);
+            let converted = bmp.is_some();
+            let changed = store.apply_icon(msg.clone(), bmp, hash, |_| meta("UniKey.exe"));
+            updates.push((converted, changed));
+            msg.op = Op::Modify;
+        }
+        // SAFETY: Chỉ huỷ hai icon do bài thử tạo.
+        unsafe { DestroyIcon(v).unwrap(); DestroyIcon(e).unwrap(); }
+        assert_eq!(updates, [(true, true), (false, false), (true, true), (true, true), (true, true)]);
+        msg.icon = Some(0);
+        assert!(store.apply(msg.clone(), None, |_| unreachable!()));
+        assert_eq!(store.fingerprint(&msg.key), None);
     }
 
     #[test]

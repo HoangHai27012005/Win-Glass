@@ -69,7 +69,8 @@ fn frame(id: Key, rect: RectF, content: Node<Action>) -> Frame<Action> {
 /// Khi bật kính mờ, đổi nền đặc thành `Fill::Glass` phủ màu tối của theme theo ba thanh kéo kính mờ
 /// (mặc định 0,62–0,68 để chữ trắng luôn đạt tương phản >= 4,5 kể cả trên nền trắng hoàn toàn phía sau).
 pub fn glass_fill(cx: &Cx, fill: Fill) -> Fill {
-    if !cx.glass() || is_clear(&fill) {
+    // Tránh yêu cầu DWM lấy mẫu nền game khi vừa chuyển từ independent flip sang ghép hình.
+    if !cx.glass() || is_clear(&fill) || cx.app.fullscreen.get(cx.monitor) == Some(&true) {
         return fill;
     }
     let t = cx.theme();
@@ -272,20 +273,9 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
             frame(Key::of("dock"), rect, icons.h(Len::Px(rect.h)).follow(follow))
         });
         let away = carried.is_some_and(|s| s.away && s.id == c.id());
-        let slide = off_edge(cx, rect);
-        frames.push(decorate(
-            cx,
-            Frame {
-                fill: glass_fill(cx, fill),
-                radius: [radius; 4],
-                shadow: if cx.notch() { Shadow::None } else { bar_shadow(cx) },
-                opacity: if away { 0.5 } else { 1.0 },
-                from: slide,
-                into: slide,
-                ..frame(cluster_key(c), rect, content)
-            },
-            !cx.notch(),
-        ));
+        let mut f = cluster_frame(cx, c, rect, content, fill, radius);
+        if away { f.opacity = 0.5; }
+        frames.push(f);
         frames.extend(dock.map(|d| Frame { opacity: if away { 0.5 } else { 1.0 }, from: off_edge(cx, d.rect), into: off_edge(cx, d.rect), ..d }));
     }
     if bar.goc_desktop && !tucked {
@@ -306,6 +296,40 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         }
     }
     (frames, places)
+}
+
+fn cluster_frame(cx: &Cx, c: Cluster, rect: RectF, content: Node<Action>, fill: Fill, radius: f32) -> Frame<Action> {
+    let slide = off_edge(cx, rect);
+    decorate(cx, Frame {
+        fill: glass_fill(cx, fill),
+        radius: [radius; 4],
+        shadow: if cx.notch() { Shadow::None } else { bar_shadow(cx) },
+        from: slide,
+        into: slide,
+        ..frame(cluster_key(c), rect, content)
+    }, !cx.notch())
+}
+
+/// Nếu cụm đổi bề rộng (ví dụ CPU lên 100%) thì cần tính lại cả hàng.
+pub(crate) fn update_machine(cx: &Cx, screen_w: f32, bar: &pilune_ui::Win<Action>, cache: &mut [Frame<Action>]) -> bool {
+    let c = Cluster::Machine;
+    if !cx.app.cluster_enabled(cx.monitor, c.id()) || cx.app.bar_tucked(cx.monitor) {
+        return true;
+    }
+    let Some(old) = cache.iter_mut().find(|f| f.id == cluster_key(c)) else { return false };
+    let mut content = view::cluster(cx, c);
+    if layout(cx.ink, &content, screen_w, old.rect.h).rect.w != old.rect.w {
+        return false;
+    }
+    let (fill, radius) = lift(&mut content);
+    let mut next = cluster_frame(cx, c, old.rect, content, fill, radius);
+    next.enter.clone_from(&old.enter);
+    next.leave.clone_from(&old.leave);
+    if *old != next {
+        if !bar.replace_fixed(next.clone()) { return false; }
+        *old = next;
+    }
+    true
 }
 
 /// Chỗ cho pill hiện lời bài hát. Các cụm hai bên to nhỏ vài pixel theo số liệu, nên chỉ đổi khi không còn đủ chỗ

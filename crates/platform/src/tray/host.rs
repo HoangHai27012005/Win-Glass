@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicIsize, Ordering}};
+use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicBool, AtomicIsize, Ordering}};
 use std::time::{Duration, Instant};
 use std::thread::{self, JoinHandle};
 
@@ -27,9 +27,6 @@ use windows::Win32::System::Com::{
     CoTaskMemFree,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
@@ -54,12 +51,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, RemovePropW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_ERRORONEXIT,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW,
-    SetCoalescableTimer, SetPropW, SetTimer, SetWindowPos, UnregisterClassW, WM_CLOSE, WM_COMMAND,
+    SetCoalescableTimer, SetPropW, SetTimer, SetWindowPos, UnregisterClassW, WM_CLOSE, WM_COMMAND, WM_SETTINGCHANGE,
     WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
 
+use super::appbar::{self, Seen, seen};
 use super::click::{
     can_kill_process, focus_pid_window, kill_process_verified, launch_fallback_path,
     process_start_time, send_live_click, should_open_fallback, windows_dir,
@@ -289,8 +287,15 @@ fn downscale_area(src: &Bitmap, dst_w: u32, dst_h: u32) -> Bitmap {
     Bitmap { w: dst_w, h: dst_h, px: out }
 }
 
-/// Đọc pixel gốc của `HICON`, dựng kênh alpha từ mặt nạ cho icon kiểu cũ, nhân sẵn alpha và đặt vào ô `slot`.
+#[cfg(test)]
 pub fn hicon_to_bitmap(hicon: HICON, slot: u32) -> Option<Bitmap> {
+    read_icon(hicon, slot, &mut None)
+}
+
+/// HICON có thể được dùng lại. So pixel và cỡ ô trước bước nhân alpha và thu nhỏ.
+pub(super) fn read_icon(hicon: HICON, slot: u32, fingerprint: &mut Option<u64>) -> Option<Bitmap> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let previous = fingerprint.take();
     if hicon.is_invalid() {
         return None;
     }
@@ -336,6 +341,13 @@ pub fn hicon_to_bitmap(hicon: HICON, slot: u32) -> Option<Bitmap> {
 
         let has_alpha = color.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
         if has_alpha {
+            let mut hash = DefaultHasher::new();
+            (slot, w, h).hash(&mut hash);
+            hash.write(&color);
+            *fingerprint = Some(hash.finish());
+            if previous == *fingerprint {
+                return None;
+            }
             for p in color.as_chunks_mut::<4>().0 {
                 *p = premul_pixel(p[0], p[1], p[2], p[3]);
             }
@@ -413,7 +425,8 @@ pub fn hicon_to_bitmap(hicon: HICON, slot: u32) -> Option<Bitmap> {
         return None;
     };
 
-    Some(fit_to_slot(&raw, slot))
+    // Với ảnh kiểu cũ, mặt nạ cũng có thể đổi nên luôn đọc và ghép đủ hai lớp.
+    if raw.w == slot && raw.h == slot { Some(raw) } else { Some(fit_to_slot(&raw, slot)) }
 }
 
 /// Giải mã mảng byte PNG (từ `IconSnapshot` của Windows) bằng WIC sang BGRA nhân sẵn alpha ở cỡ `slot`.
@@ -675,26 +688,8 @@ fn query_process_full_path(pid: u32) -> Option<String> {
 }
 
 fn snapshot_exe_for_pid(target_pid: u32) -> Option<String> {
-    // SAFETY: Chụp danh sách tiến trình bằng ToolHelp rồi đóng handle ngay sau khi tìm thấy.
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
-        let mut pe = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut found = None;
-        if Process32FirstW(snap, &mut pe).is_ok() {
-            loop {
-                if pe.th32ProcessID == target_pid {
-                    let end = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
-                    found = Some(String::from_utf16_lossy(&pe.szExeFile[..end]).to_ascii_lowercase());
-                    break;
-                }
-                if Process32NextW(snap, &mut pe).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = CloseHandle(snap);
-        found
-    }
+    crate::process_names::list().ok()?.into_iter()
+        .find(|p| p.pid == target_pid).map(|p| p.name.to_ascii_lowercase())
 }
 
 fn proc_meta_for_hwnd(hwnd: isize, win_dir: &str) -> ProcMeta {
@@ -725,30 +720,13 @@ struct RunningProc {
 
 fn running_processes() -> Vec<RunningProc> {
     let self_pid = std::process::id();
-    let mut list = Vec::new();
-    // SAFETY: Duyệt danh sách tiến trình bằng ToolHelp và đóng handle trước khi trả về.
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return list;
-        };
-        let mut pe = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        if Process32FirstW(snap, &mut pe).is_ok() {
-            loop {
-                let pid = pe.th32ProcessID;
-                if pid != 0 && pid != self_pid {
-                    let end = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
-                    let exe_lower = String::from_utf16_lossy(&pe.szExeFile[..end]).to_ascii_lowercase();
-                    let full_lower = query_process_full_path(pid).map(|s| s.to_ascii_lowercase());
-                    list.push(RunningProc { pid, exe_lower, full_lower });
-                }
-                if Process32NextW(snap, &mut pe).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = CloseHandle(snap);
-    }
-    list
+    crate::process_names::list().unwrap_or_default().into_iter()
+        .filter(|p| p.pid != 0 && p.pid != self_pid)
+        .map(|p| RunningProc {
+            pid: p.pid,
+            exe_lower: p.name.to_ascii_lowercase(),
+            full_lower: query_process_full_path(p.pid).map(|s| s.to_ascii_lowercase()),
+        }).collect()
 }
 
 pub(super) fn process_alive(pid: u32) -> bool {
@@ -883,6 +861,8 @@ struct HostState {
     dirty: bool,
     emit_armed: bool,
     check_ticks: u32,
+    paused: Arc<AtomicBool>,
+    appbar: appbar::Cache,
     targets: Arc<Mutex<HashMap<TrayId, ClickTarget>>>,
     placed: Arc<Mutex<HashMap<TrayId, Rect>>>,
     launch_queue: Arc<Mutex<VecDeque<String>>>,
@@ -913,6 +893,33 @@ fn is_explorer(h: HWND, fake_explorer: Option<u32>) -> bool {
         return expected == id;
     }
     query_process_full_path(id).is_some_and(|p| exe_basename(&p) == "explorer.exe")
+}
+
+#[test]
+#[ignore]
+fn perf_poll_tray() {
+    use crate::worker::measure_poll;
+    use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION, GetDesktopWindow};
+    // SAFETY: Chỉ mượn icon chung và HWND desktop, không đăng ký cửa sổ hay chuyển tin.
+    let (icon, desktop) = unsafe { (LoadIconW(None, IDI_APPLICATION).unwrap(), GetDesktopWindow()) };
+    measure_poll("kiểm khay", 60, 10000, || {
+        let top = first_tray();
+        // SAFETY: Chỉ đọc thuộc tính và kiểm tra HWND.
+        unsafe {
+            let band = IsWindow(Some(HWND(GetPropW(desktop, TASKBAND).0)));
+            for _ in 0..20 { let _ = std::hint::black_box(IsWindow(Some(desktop))); }
+            (top, band)
+        }
+    });
+    measure_poll("kiểm PID", 12, 5000, || process_alive(std::process::id()));
+    measure_poll("icon lặp", 60, 3000, || hicon_to_bitmap(icon, 20).unwrap());
+    let mut fingerprint = None;
+    let mut conversions = 0;
+    measure_poll("icon có băm", 60, 3000, || {
+        conversions += usize::from(read_icon(icon, 20, &mut fingerprint).is_some());
+    });
+    eprintln!("số lần chuyển đổi kể cả làm nóng: {conversions}");
+    measure_poll("dự phòng PID", 1, 30, || snapshot_exe_for_pid(std::process::id()));
 }
 
 fn first_tray() -> Option<HWND> {
@@ -959,7 +966,8 @@ fn bring_front(h: HWND) -> Result<(), String> {
     Ok(())
 }
 
-fn forward_sync(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> isize {
+/// `None` khi Explorer không trả lời kịp.
+fn forward_sync(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
     let mut result = 0usize;
     // SAFETY: Tham số số nguyên hoặc `WM_COPYDATA` còn sống suốt lời gọi đồng bộ, quá 1 giây thì bỏ.
     unsafe {
@@ -974,9 +982,9 @@ fn forward_sync(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> isize {
         )
         .0 == 0
         {
-            0
+            None
         } else {
-            result as isize
+            Some(result as isize)
         }
     }
 }
@@ -995,13 +1003,14 @@ fn ensure_target(h: HWND, st: &mut HostState) -> Option<HWND> {
 fn retarget(h: HWND, st: &mut HostState) -> Option<HWND> {
     let t = find_explorer(st.fake_explorer);
     st.target = t.map(|t| (t, pid_of(t)));
+    st.appbar.clear();
     let _ = refresh_taskband(h, t);
     t
 }
 
 fn schedule_emit(h: HWND, st: &mut HostState) {
     st.dirty = true;
-    if !st.emit_armed {
+    if !st.emit_armed && !st.paused.load(Ordering::Acquire) {
         // SAFETY: Đặt hẹn giờ 30 ms một lần trên cửa sổ do luồng này sở hữu để gộp các tin tới dồn.
         if unsafe { SetTimer(Some(h), TIMER_EMIT, EMIT_COALESCE_MS, None) } != 0 {
             st.emit_armed = true;
@@ -1061,11 +1070,30 @@ fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
         }
     }
 
+    let ask = (dw_data == 0).then(|| appbar::Ask::parse(bytes)).flatten();
+    seen(match dw_data { 0 => Seen::Ask, 1 => Seen::Icon, _ => Seen::Other });
+    if let Some(ask) = &ask
+        && let Some(result) = STATE.with_borrow(|slot| slot.as_ref()?.appbar.get(ask))
+    {
+        seen(Seen::Hit);
+        return LRESULT(result);
+    }
+
     let icon_msg = if dw_data == 1 { parse_icon(bytes) } else { None };
 
     // Lấy target trước khi gửi sang Explorer (không giữ borrow RefCell trong lúc SendMessageTimeoutW).
     let target = STATE.with_borrow_mut(|slot| slot.as_mut().and_then(|st| ensure_target(h, st)));
-    let mut result = target.map_or(0, |t| forward_sync(t, WM_COPYDATA, w, l));
+    let answer = target.and_then(|t| forward_sync(t, WM_COPYDATA, w, l));
+    let mut result = answer.unwrap_or(0);
+    if dw_data == 0 {
+        STATE.with_borrow_mut(|slot| if let Some(st) = slot {
+            match (&ask, answer) {
+                (Some(ask), Some(result)) => st.appbar.put(ask, result),
+                // Lệnh lạ hoặc Explorer không trả lời: không biết thanh còn như cũ không.
+                _ => st.appbar.clear(),
+            }
+        });
+    }
 
     if let Some(msg) = icon_msg {
         // Taskbar gốc cũng không biết icon này thì tin sửa là vô nghĩa, app sẽ tự gửi tin thêm mới.
@@ -1074,16 +1102,16 @@ fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
             && STATE.with_borrow(|slot| slot.as_ref().is_some_and(|st| !st.store.contains(&msg.key)));
         let ignored = unknown || matches!(msg.key, IconKey::Guid(g) if is_ignored_guid(g));
         if !ignored {
-            let (need_bmp, slot_px) = STATE.with_borrow(|slot| {
+            let (need_bmp, slot_px, mut fingerprint) = STATE.with_borrow(|slot| {
                 let Some(st) = slot.as_ref() else {
-                    return (false, 20);
+                    return (false, 20, None);
                 };
                 let need = msg.icon.is_some_and(|raw| raw != 0)
                     && matches!(msg.op, Op::Add | Op::Modify);
-                (need, st.slot_px)
+                (need, st.slot_px, st.store.fingerprint(&msg.key))
             });
             let bmp = if need_bmp {
-                msg.icon.and_then(|raw| hicon_to_bitmap(HICON(raw as _), slot_px))
+                msg.icon.and_then(|raw| read_icon(HICON(raw as _), slot_px, &mut fingerprint))
             } else {
                 None
             };
@@ -1093,9 +1121,8 @@ fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
                 };
                 let op = msg.op;
                 let first = op == Op::Add && !st.store.contains(&msg.key);
-                let win_dir = st.win_dir.clone();
                 let targets_change = st.store.targets_change(&msg);
-                let changed = st.store.apply(msg, bmp, |hw| proc_meta_for_hwnd(hw, &win_dir));
+                let changed = st.store.apply_icon(msg, bmp, fingerprint, |hw| proc_meta_for_hwnd(hw, &st.win_dir));
                 result = icon_reply(result, first && changed);
                 if targets_change {
                     sync_targets(st);
@@ -1112,6 +1139,7 @@ fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
 
 unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if m == WM_COMMAND || (WM_USER..=0xBFFF).contains(&m) {
+        seen(Seen::Forward);
         let target = STATE.with_borrow_mut(|slot| slot.as_mut().and_then(|st| ensure_target(h, st)));
         let Some(t) = target else {
             return LRESULT(0);
@@ -1123,7 +1151,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 return LRESULT(0);
             }
         }
-        return LRESULT(forward_sync(t, m, w, l));
+        return LRESULT(forward_sync(t, m, w, l).unwrap_or(0));
     }
 
     if m == WM_COPYDATA {
@@ -1181,6 +1209,14 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
     if is_recheck {
         STATE.with_borrow_mut(|slot| {
             if let Some(st) = slot.as_mut() {
+                // SAFETY: Chỉ luồng sở hữu cửa sổ đặt và dừng bộ hẹn của nó.
+                unsafe {
+                    if st.paused.load(Ordering::Acquire) {
+                        let _ = KillTimer(Some(h), TIMER_CHECK);
+                        return;
+                    }
+                    let _ = SetCoalescableTimer(Some(h), TIMER_CHECK, 1_000, None, 100);
+                }
                 let dropped = st.store.drop_dead(
                     |v| {
                         // SAFETY: Chỉ kiểm tra cửa sổ còn tồn tại.
@@ -1190,6 +1226,8 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 );
                 if dropped {
                     sync_targets(st);
+                }
+                if dropped || st.dirty {
                     schedule_emit(h, st);
                 }
             }
@@ -1216,9 +1254,15 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             STATE.with_borrow_mut(|slot| {
                 if let Some(st) = slot.as_mut() {
                     st.slot_px = next_px;
+                    st.appbar.clear();
                 }
             });
             LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            STATE.with_borrow_mut(|slot| if let Some(st) = slot { st.appbar.clear(); });
+            // SAFETY: Chuyển nguyên tham số cho Windows.
+            unsafe { DefWindowProcW(h, m, w, l) }
         }
         WM_TIMER => {
             if w.0 == TIMER_EMIT {
@@ -1229,7 +1273,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 let pending = STATE.with_borrow_mut(|slot| {
                     let st = slot.as_mut()?;
                     st.emit_armed = false;
-                    if !st.dirty {
+                    if !st.dirty || st.paused.load(Ordering::Acquire) {
                         return None;
                     }
                     st.dirty = false;
@@ -1378,6 +1422,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 // 0 đang chờ Explorer, -1 đã huỷ, còn lại là HWND của khay.
 pub struct Host {
     hwnd: Arc<AtomicIsize>,
+    paused: Arc<AtomicBool>,
     launch_msg: u32,
     recheck_msg: u32,
     win_dir: String,
@@ -1400,6 +1445,8 @@ impl Host {
         let (tx, rx) = mpsc::sync_channel(1);
         let hwnd = Arc::new(AtomicIsize::new(0));
         let endpoint = hwnd.clone();
+        let paused = Arc::new(AtomicBool::new(false));
+        let pause_flag = paused.clone();
 
         let t_targets = targets.clone();
         let t_placed = placed.clone();
@@ -1408,7 +1455,7 @@ impl Host {
 
         let thread = thread::Builder::new()
             .name("khay".into())
-            .spawn(move || run_thread(emit, fake_explorer, t_win_dir, t_targets, t_placed, t_launch, (tx, endpoint)))
+            .spawn(move || run_thread(emit, fake_explorer, t_win_dir, t_targets, t_placed, t_launch, (tx, endpoint, pause_flag)))
             .map_err(|e| format!("Không tạo được luồng khay: {e}"))?;
 
         let (launch_msg, resume_msg, recheck_msg) = rx
@@ -1429,6 +1476,7 @@ impl Host {
 
         Ok(Self {
             hwnd,
+            paused,
             launch_msg,
             recheck_msg,
             win_dir,
@@ -1438,6 +1486,15 @@ impl Host {
             _resume: resume,
             thread: Some(thread),
         })
+    }
+
+    pub fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::Release);
+        let h = self.hwnd.load(Ordering::Acquire);
+        if h != 0 && h != -1 {
+            // SAFETY: Chỉ báo luồng khay đọc lại cờ, không truyền con trỏ.
+            unsafe { let _ = PostMessageW(Some(HWND(h as _)), self.recheck_msg, WPARAM(0), LPARAM(0)); }
+        }
     }
 
     pub fn click(&self, id: TrayId, c: TrayClick, at: Rect) {
@@ -1558,7 +1615,7 @@ fn run_thread(
     targets: Arc<Mutex<HashMap<TrayId, ClickTarget>>>,
     placed: Arc<Mutex<HashMap<TrayId, Rect>>>,
     launch_queue: Arc<Mutex<VecDeque<String>>>,
-    (ready, endpoint): (Ready, Arc<AtomicIsize>),
+    (ready, endpoint, paused): (Ready, Arc<AtomicIsize>, Arc<AtomicBool>),
 ) {
     let _com = crate::icons::ComGuard::init();
     // SAFETY: Chỉ đặt DPI cho luồng khay để lấy đúng pixel vật lý, không đổi cài đặt tiến trình.
@@ -1663,6 +1720,8 @@ fn run_thread(
                     dirty: false,
                     emit_armed: false,
                     check_ticks: 0,
+                    paused: paused.clone(),
+                    appbar: Default::default(),
                     targets,
                     placed,
                     launch_queue,
@@ -1686,6 +1745,9 @@ fn run_thread(
             }
             if let Some(tx) = ready.take() {
                 let _ = tx.send(Ok(messages));
+            }
+            if paused.load(Ordering::Acquire) {
+                let _ = KillTimer(Some(h), TIMER_CHECK);
             }
             Ok((h, instance))
         }

@@ -63,7 +63,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow,
-    GetWindowRect, HWND_TOP, HWND_TOPMOST, IsIconic, KillTimer, PBT_APMRESUMEAUTOMATIC,
+    GetWindowRect, HWND_TOP, IsIconic, KillTimer, PBT_APMRESUMEAUTOMATIC,
     PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
     RegisterClassExW, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetForegroundWindow, SetTimer, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_APP,
@@ -98,6 +98,8 @@ const TIMER_TRAY: usize = 7;
 const TIMER_HOP: usize = 8;
 const TIMER_TASKMGR_VIS: usize = 9;
 const TIMER_ART_IDLE: usize = 10;
+const TIMER_SWITCH: usize = 11;
+const TIMER_DISPLAY: usize = 12;
 /// Đóng bảng quá 10 giây thì bỏ hẳn bộ phát bìa động để trả RAM.
 const ART_IDLE_MS: u32 = 10_000;
 /// Chu kỳ kiểm tra cửa sổ Trình quản lý tác vụ có bị thu nhỏ hay che kín không (chỉ chạy khi cửa sổ đang mở).
@@ -164,8 +166,10 @@ enum Item {
     WantKeys(Role),
     TaskMgrFocusSearch,
     ScreensChanged,
+    DisplaySettled,
     GlassCheck,
     ArtReady,
+    ArtLoading(pilune_core::artwork::ArtKey),
 }
 
 /// Hàng đợi từ mọi luồng về luồng giao diện. Nhiều tin dồn lại chỉ gửi một thông điệp Windows.
@@ -212,6 +216,7 @@ struct Monitor {
     pill_frames: Vec<Frame<Action>>,
     lyric_room: f32,
     fs_peek: EdgePeek,
+    wait_for_display: bool,
 }
 
 /// Các nguồn dữ liệu. Thứ tự khai báo là thứ tự dừng: trả phím và khay trước, taskbar sau cùng.
@@ -278,6 +283,7 @@ const JUMP_MS: Ms = 620;
 
 struct Shell {
     next_ram: Ms,
+    bar_asleep: bool,
     term: term::Terminal,
     app: App,
     src: Sources,
@@ -300,8 +306,9 @@ struct Shell {
     switch: Win<Action>,
     /// Cửa sổ toàn màn hình đã nhường chỗ cho bảng Alt+Tab, để trả lại khi huỷ chọn.
     switch_back: Option<HWND>,
-    /// Lượt này có lệnh chuyển sang cửa sổ khác.
-    switching: bool,
+    /// Đợi luồng kích hoạt chuyển tiêu điểm trước khi ẩn bảng đang ở trước.
+    switch_wait: Option<Instant>,
+    screens_pending: bool,
     switch_frames: Vec<Frame<Action>>,
     /// Cửa sổ Cài đặt, chỉ tạo khi mở lần đầu rồi dùng lại.
     settings: Option<Win<Action>>,
@@ -339,12 +346,62 @@ struct Shell {
     fs_edge_on: bool,
     art_player: Option<ArtPlayer>,
     art_surface_id: u64,
-    art_idle_on: bool,
+    art_idle: ArtIdle,
+    art_loading: Option<pilune_core::artwork::ArtKey>,
     /// File `.mp4` gần nhất phát lỗi, tránh mở lặp lại ở mỗi khung hình.
     art_failed_path: Option<std::path::PathBuf>,
     hops: Vec<Hop>,
     opt: Options,
     check: Option<Check>,
+}
+
+/// Giữ dấu album sau khi trả bộ giải mã để lần vẽ sau không mở lại.
+#[derive(Default)]
+struct ArtIdle {
+    prepared: Option<std::path::PathBuf>,
+    deadline: Option<u64>,
+}
+
+impl ArtIdle {
+    fn activate(&mut self, path: &std::path::Path, panel_open: bool, playing: bool, has_player: bool, at: u64) -> bool {
+        let changed = self.prepared.as_deref() != Some(path);
+        if !panel_open && !has_player && (!changed || !playing) {
+            return false;
+        }
+        if changed {
+            self.prepared = Some(path.to_path_buf());
+        }
+        if panel_open {
+            self.deadline = None;
+        } else if changed || self.deadline.is_none() {
+            self.deadline = Some(at + u64::from(ART_IDLE_MS));
+        }
+        true
+    }
+
+    fn expired(&self, at: u64) -> bool {
+        self.deadline.is_some_and(|d| at >= d)
+    }
+}
+
+#[test]
+fn art_idle_releases_once_and_only_reopens_on_demand() {
+    let path = std::path::Path::new("album.mp4");
+    let mut idle = ArtIdle::default();
+    assert!(idle.activate(path, false, true, false, 0));
+    assert!(idle.activate(path, false, true, true, 9_000));
+    assert!(!idle.expired(9_999));
+    assert!(idle.expired(10_000));
+    idle.deadline.take();
+    assert!(!idle.activate(path, false, true, false, 11_000));
+    assert!(idle.activate(path, true, true, false, 12_000));
+    assert!(idle.activate(path, false, true, true, 13_000));
+    assert!(idle.activate(path, true, true, true, 22_999));
+    assert!(!idle.expired(23_000));
+    assert!(idle.activate(path, false, true, true, 24_000));
+    assert!(idle.activate(std::path::Path::new("other.mp4"), false, true, true, 29_000));
+    assert!(!idle.expired(34_000));
+    assert!(idle.expired(39_000));
 }
 
 fn now() -> u64 {
@@ -378,10 +435,21 @@ fn start(opt: Options) -> windows::core::Result<()> {
         let queue = queue.clone();
         Arc::new(move |ev| queue.push(Item::Msg(Msg::Event(ev))))
     };
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("bar");
+    let worker = Worker::start();
+    // Đọc trong lúc dựng UI, vẫn có đủ dữ liệu trước khi nhận lệnh mở Start.
+    let (send, ready) = std::sync::mpsc::channel();
+    worker.run(move || {
+        let _ = send.send((Catalog::cached(&Files::local_dir()), desktop::display_name()));
+    });
     let ui = Ui::new()?;
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("Ui");
     let host = host_window()?;
     let raw_screens = screens::screens()?;
-    let worker = Worker::start();
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("màn hình");
     let (files, mut config, saved) = Files::open(emit.clone());
     let license = files.local().join("giay-phep.txt");
     worker.run(move || {
@@ -395,6 +463,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
     apply_look_ui(&ui, &config);
     let screens = scale_screens(&raw_screens, &config);
 
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("cấu hình");
     // Ẩn taskbar trước rồi mới nhận khay, để icon khay không nháy trên taskbar cũ.
     let hidden = opt.take_over.then(|| Hidden::start(&with_bar(&screens, &config), &frames::reserved(&config), emit.clone()));
     let hidden = match hidden {
@@ -405,6 +475,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
         }
         other => other.and_then(Result::ok),
     };
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("vùng thanh");
     let ui_health = UiHealth::new(host.0 as isize, WM_UI_PING);
     let log = |what: &str, e: String| files.log(what, &e);
     let tray = opt.take_over.then(|| Tray::start(emit.clone()).map_err(|e| log("khay", e)).ok()).flatten();
@@ -412,7 +484,10 @@ fn start(opt: Options) -> windows::core::Result<()> {
         .take_over
         .then(|| hot_keys(&queue, &config, hidden.is_some(), &ui_health).map_err(|e| log("phim", e.to_string())).ok())
         .flatten();
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("khay và phím");
     let t3 = config.t3code.enabled.then(|| T3::start(&worker, emit.clone())).flatten();
+    let (cached, name) = ready.recv().unwrap_or_else(|_| (Catalog::cached(files.local()), desktop::display_name()));
     let src = Sources {
         admin: (opt.take_over && !opt.check && config.quyen.quan_tri)
             .then(|| admin_keys(&queue, &config, hidden.is_some(), &ui_health))
@@ -441,7 +516,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         sessions: pilune_platform::tokens::SessionWatch::start(&worker, emit.clone()),
         trees: Default::default(),
         t3,
-        catalog: Catalog::start(&worker, files.local().into(), emit.clone()),
+        catalog: Catalog::start(&worker, files.local().into(), cached, emit.clone()),
         repos: Repos::start(&worker, config.start.du_an.clone(), emit.clone()),
         finder: Finder::start(emit.clone()),
         control: ControlCenter::start(&worker, &screens, emit.clone()),
@@ -487,6 +562,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
     }
     src.quotas.refresh(Why::Idle);
 
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("nguồn dữ liệu");
     let pop = {
         let queue = queue.clone();
         Win::new(&ui, true, move |input| {
@@ -501,6 +578,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
         let queue = queue.clone();
         Win::new(&ui, false, move |input| queue.push(item(input, Role::Pop(MonitorId::MAX), MonitorId::MAX)))?
     };
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("cửa sổ phụ");
     let mut app = App::new(config, saved);
     let mut decimal = [0u16; 4];
     // SAFETY: Tên null chọn vùng người dùng, Windows chỉ ghi trong lát cắt được truyền.
@@ -513,7 +592,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     if let Ok(text) = std::fs::read_to_string(&themes_path) {
         app.custom_themes = pilune_core::look::parse_custom_themes(&text);
     }
-    app.name = desktop::display_name();
+    app.name = name;
     app.home_dir = std::env::var("USERPROFILE").unwrap_or_default();
     app.taskbar_shown = src.hidden.is_none();
     app.autostart = autostart::enabled();
@@ -528,8 +607,11 @@ fn start(opt: Options) -> windows::core::Result<()> {
         app.settings_up = true;
     }
     src.repos.count_commits(app.config.github.bat);
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("App");
     let mut shell = Shell {
         next_ram: now() + 60_000,
+        bar_asleep: false,
         term: Default::default(),
         app,
         src,
@@ -548,7 +630,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
         pop_frames: Vec::new(),
         switch,
         switch_back: None,
-        switching: false,
+        switch_wait: None,
+        screens_pending: false,
         switch_frames: Vec::new(),
         settings: None,
         settings_frames: Vec::new(),
@@ -576,7 +659,8 @@ fn start(opt: Options) -> windows::core::Result<()> {
         fs_edge_on: false,
         art_player: None,
         art_surface_id: 0,
-        art_idle_on: false,
+        art_idle: ArtIdle::default(),
+        art_loading: None,
         art_failed_path: None,
         hops: Vec::new(),
         opt,
@@ -584,7 +668,11 @@ fn start(opt: Options) -> windows::core::Result<()> {
     };
     let mut effects = Vec::new();
     shell.set_screens(screens, &mut effects)?;
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("cửa sổ thanh");
     shell.render();
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("đã gọi hiện thanh");
     for effect in effects {
         shell.perform(effect);
     }
@@ -849,6 +937,7 @@ impl Shell {
             self.worker.slow(move || {
                 let bytes = raw.and_then(|rx| rx.recv_timeout(std::time::Duration::from_millis(100)).ok()).unwrap_or(0);
                 log("ram", &crate::ram::line(pics, bytes, layers, text));
+                log("khay", &format!("{:?}", pilune_platform::tray::counts()));
             });
         }
         loop {
@@ -864,12 +953,14 @@ impl Shell {
             let old_sample = self.app.sample;
             let old_visibility = (self.app.bar_up, self.app.tucked, self.app.open.is_some());
             let only_samples = items.iter().all(|item| matches!(item, Item::Msg(Msg::Event(Event::Sample(_)))));
+            let quiet = items.iter().all(|item| matches!(item, Item::Msg(Msg::Event(Event::Sample(_) | Event::Wake))))
+                .then(|| QuietBatch::begin(&self.app)).flatten();
             let old_face = items.iter().all(|item| matches!(item, Item::Msg(Msg::Event(Event::Tray(_) | Event::Agents(_)))))
                 .then(|| tray_agent_face(&self.app));
             let only_term = items.iter().all(|item| matches!(item, Item::Term(_)));
             let mut effects = Vec::new();
             for item in items {
-                if matches!(&item, Item::GlassCheck | Item::ScreensChanged
+                if matches!(&item, Item::GlassCheck
                     | Item::Msg(Msg::Event(Event::Battery(_) | Event::ReducedMotion(_) | Event::Config(_))))
                     && glass.request()
                 {
@@ -974,7 +1065,20 @@ impl Shell {
                         }
                     }
                     Item::ScreensChanged => {
-                        if let Ok(raw) = screens::screens() {
+                        self.screens_pending = true;
+                        self.timer(TIMER_DISPLAY, Some(200));
+                    }
+                    Item::DisplaySettled => {
+                        if self.app.switch.is_some() || self.switch_wait.is_some() {
+                            self.timer(TIMER_DISPLAY, Some(200));
+                            continue;
+                        }
+                        for m in &mut self.monitors { m.wait_for_display = false; }
+                        if std::mem::take(&mut self.screens_pending)
+                            && let Ok(raw) = screens::screens()
+                            && raw != self.raw_screens
+                        {
+                            self.sync_glass();
                             self.raw_screens = raw;
                             let screens = scale_screens(&self.raw_screens, &self.app.config);
                             if let Err(e) = self.set_screens(screens, &mut effects) {
@@ -984,6 +1088,11 @@ impl Shell {
                     }
                     Item::GlassCheck => {}
                     Item::ArtReady => {}
+                    Item::ArtLoading(key) => {
+                        if self.app.artwork.is_pending(&key) {
+                            self.art_loading = Some(key);
+                        }
+                    }
                 }
             }
             // Dựng lại trước, để thẻ trả quyền gõ rồi mới đưa cửa sổ khác lên.
@@ -1006,8 +1115,27 @@ impl Shell {
                     !only_term || alert != self.app.terminal_alert
                 };
             if redraw && (!was_away || !self.app.away) {
-                self.switching = effects.iter().any(|e| matches!(e, Effect::Activate(_) | Effect::Minimize(_)));
-                self.render();
+                if self.switch_back.is_some() && self.app.switch.is_none() {
+                    if effects.iter().any(|e| matches!(e, Effect::Activate(_))) {
+                        self.switch_wait = Some(Instant::now());
+                        self.timer(TIMER_SWITCH, Some(16));
+                    } else if effects.iter().any(|e| matches!(e, Effect::Minimize(_))) {
+                        self.switch_back = None;
+                        self.switch.takes_keys(false);
+                    }
+                }
+                if !blur_changed && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
+                    && let Some(lyrics) = quiet.and_then(|q| q.lyric_only(&self.app, &effects))
+                    && (old_sample == self.app.sample || self.refresh_sample())
+                {
+                    if lyrics {
+                        for i in 0..self.monitors.len() {
+                            if self.bar_visible(i) && !self.app.pill_tucked(i) { self.render_pill(i); }
+                        }
+                    }
+                } else {
+                    self.render();
+                }
             }
             for effect in effects {
                 self.perform(effect);
@@ -1032,6 +1160,13 @@ impl Shell {
     }
 
     fn feed(&mut self, msg: Msg, effects: &mut Vec<Effect>) {
+        if let Msg::Event(Event::Fullscreen(i, false)) = &msg
+            && self.app.fullscreen.get(*i) == Some(&true)
+            && let Some(m) = self.monitors.get_mut(*i)
+        {
+            m.wait_for_display = true;
+            self.timer(TIMER_DISPLAY, Some(200));
+        }
         if let Msg::Do(_, Action::Settings(settings::Do::Put(section, key, pilune_core::config::Value::Bool(enable)))) = &msg
             && section == "quyen" && key == "quan_tri"
         {
@@ -1366,6 +1501,7 @@ impl Shell {
                     pill_frames: Vec::new(),
                     lyric_room: LYRIC_W,
                     fs_peek: EdgePeek::default(),
+                    wait_for_display: false,
                 });
             }
             let m = &mut self.monitors[i];
@@ -1430,7 +1566,7 @@ impl Shell {
     }
 
     fn bar_visible(&self, i: usize) -> bool {
-        if !self.app.has_bar(i) {
+        if !self.app.has_bar(i) || self.monitors.get(i).is_some_and(|m| m.wait_for_display) {
             return false;
         }
         let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
@@ -1439,6 +1575,17 @@ impl Shell {
     }
 
     fn set_fs_edge(&mut self) {
+        // Task Manager và Cài đặt là cửa sổ riêng, vẫn cần số liệu khi mọi thanh bị che.
+        let open = self.app.open.is_some() || self.app.settings.is_some() || self.app.taskmgr.is_some();
+        let asleep = bar_asleep(self.app.away, open,
+            (0..self.monitors.len()).any(|i| self.bar_visible(i)));
+        if self.bar_asleep != asleep {
+            self.bar_asleep = asleep;
+            self.worker.hide_bar(asleep);
+            self.src.notices.pause(asleep);
+            self.src.plugins.pause(asleep);
+            if let Some(tray) = &self.src.tray { tray.pause(asleep); }
+        }
         let cham_mep = self.app.config.thanh.toan_man_hinh == FullscreenBar::ChamMep;
         for (i, m) in self.monitors.iter_mut().enumerate() {
             let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
@@ -1508,6 +1655,17 @@ impl Shell {
         }
     }
 
+    fn refresh_sample(&mut self) -> bool {
+        for i in 0..self.monitors.len() {
+            if !self.bar_visible(i) { continue; }
+            let w = self.logical_width(i);
+            let m = &mut self.monitors[i];
+            let cx = Cx::new(&self.app, i, self.ui.ink());
+            if !frames::update_machine(&cx, w, &m.bar, &mut m.bar_frames) { return false; }
+        }
+        true
+    }
+
     fn render_once(&mut self) {
         self.set_fs_edge();
         // Trả tiêu điểm trước khi ẩn cửa sổ, lúc Windows vẫn biết bảng nào đang ở trước.
@@ -1560,6 +1718,7 @@ impl Shell {
             } else {
                 let m = &mut self.monitors[i];
                 if !m.bar_frames.is_empty() {
+                    m.bar.visible(false);
                     m.bar_frames.clear();
                     m.bar.set(Vec::new());
                 }
@@ -1571,6 +1730,7 @@ impl Shell {
             } else {
                 let m = &mut self.monitors[i];
                 if !m.pill_frames.is_empty() {
+                    m.pill.visible(false);
                     m.pill_frames.clear();
                     m.pill.set(Vec::new());
                 }
@@ -1578,8 +1738,8 @@ impl Shell {
             let m = &self.monitors[i];
             // Thanh vừa hiện lên đầu nhóm: đưa pill và bảng đang mở trở lại trên thanh, không thì chúng mất chuột.
             if show(&m.bar, on) {
-                raise(&m.pill);
-                raise(&self.pop);
+                if m.pill.is_visible() { raise(&m.pill); }
+                if self.pop.is_visible() { raise(&self.pop); }
             }
             if !show(&m.pill, pill_on) && raise_pill(i, typing, self.typing) {
                 raise(&m.pill);
@@ -1589,9 +1749,10 @@ impl Shell {
         self.render_switch();
         self.render_settings();
         self.render_taskmgr();
+        let entering = self.typing != typing;
         self.move_typing();
         self.focus_password();
-        self.focus_clips();
+        self.focus_clips(entering);
         self.place_tray();
         self.place_landing();
         self.set_wave();
@@ -1625,8 +1786,9 @@ impl Shell {
     }
 
     fn render_pill(&mut self, i: MonitorId) {
+        self.monitors[i].pill.compact_overlay(self.app.fullscreen.get(i) == Some(&true));
         let count = if self.home_open(i) { self.app.config.pill.trang.len() + 1 } else { 0 };
-        if self.monitors[i].pill.paging(self.app.page_index(), count, |n| Action::Settings(settings::Do::PillPage(n))) {
+        if self.monitors[i].pill.paging_motion(self.app.page_index(), count, |n| Action::Settings(settings::Do::PillPage(n)), self.app.config.thanh.truot != 0) {
             return;
         }
         let art_surf = self.art_surface_for(i);
@@ -1652,7 +1814,7 @@ impl Shell {
         }
         let open_home = matches!(
             self.app.open,
-            Some(Open { monitor: m, place: Place::Panel(pilune_core::msg::Page::Home), .. }) if m == monitor
+            Some(Open { monitor: m, place: Place::Panel(pilune_core::msg::Page::Home | pilune_core::msg::Page::Lyrics), .. }) if m == monitor
         );
         if !open_home {
             return None;
@@ -1667,29 +1829,37 @@ impl Shell {
             return self.take_art_player();
         }
         let panel_open = match self.app.open {
-            Some(Open { monitor, place: Place::Panel(pilune_core::msg::Page::Home), .. }) => {
-                self.bar_visible(monitor) && ((self.app.page_index() == 0 && self.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang)
+            Some(Open { monitor, place: Place::Panel(pilune_core::msg::Page::Home | pilune_core::msg::Page::Lyrics), .. }) => {
+                self.bar_visible(monitor) && (self.app.lyrics_open() || (self.app.page_index() == 0 && self.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang)
                     || self.app.tiles().contains(&"nhac"))
             }
             _ => false,
         };
         let (Some(media), Some(path_str)) = (&self.app.media, self.app.current_artwork()) else {
-            return self.take_art_player();
-        };
-        let path = std::path::Path::new(path_str);
-        if !panel_open {
-            if let Some(p) = &mut self.art_player {
-                p.set_playing(false);
-                if !self.art_idle_on {
-                    self.art_idle_on = true;
-                    self.timer(TIMER_ART_IDLE, Some(ART_IDLE_MS));
+            self.art_idle.prepared = None;
+            if panel_open && self.art_loading.as_ref().is_some_and(|k| self.app.artwork.is_pending(k)) {
+                if self.art_player.is_none() {
+                    let queue = self.queue.clone();
+                    if let Ok(player) = ArtPlayer::prepare(move || queue.push(Item::ArtReady)) {
+                        self.art_player = Some(player);
+                        self.art_idle.deadline = Some(now() + u64::from(ART_IDLE_MS));
+                        self.timer(TIMER_ART_IDLE, Some(ART_IDLE_MS));
+                        return None;
+                    }
+                } else if self.art_player.as_ref().is_some_and(|p| p.path().as_os_str().is_empty() && !p.failed()) {
+                    return None;
                 }
             }
+            return self.take_art_player();
+        };
+        self.art_loading = None;
+        let path = std::path::Path::new(path_str);
+        let old_deadline = self.art_idle.deadline;
+        if !self.art_idle.activate(path, panel_open, media.playing, self.art_player.is_some(), now()) {
             return None;
         }
-        if self.art_idle_on {
-            self.art_idle_on = false;
-            self.timer(TIMER_ART_IDLE, None);
+        if self.art_idle.deadline != old_deadline {
+            self.timer(TIMER_ART_IDLE, self.art_idle.deadline.map(|_| ART_IDLE_MS));
         }
         if let Some(p) = &mut self.art_player
             && p.poll_ready(self.ui.compositor())
@@ -1721,7 +1891,8 @@ impl Shell {
         if let Some(p) = &mut self.art_player {
             // Đang dừng thì giữ khung hiện có, khi phát lại mới mở đúng cỡ.
             if p.path() == path && (!media.playing || p.same_size(surface_px)) {
-                p.set_playing(media.playing);
+                // Bảng đóng: chỉ chạy tới FIRSTFRAMEREADY, giữ khung đó tới lúc hết giờ nghỉ.
+                p.set_playing(media.playing && (panel_open || !p.ready()));
                 return None;
             }
             if !media.playing {
@@ -1754,8 +1925,8 @@ impl Shell {
     }
 
     fn take_art_player(&mut self) -> Option<ArtPlayer> {
-        if self.art_idle_on {
-            self.art_idle_on = false;
+        self.art_loading = None;
+        if self.art_idle.deadline.take().is_some() {
             self.timer(TIMER_ART_IDLE, None);
         }
         self.art_player.take()
@@ -1842,36 +2013,57 @@ impl Shell {
 
     fn render_switch(&mut self) {
         let on = self.app.visible_switch().map(|s| s.monitor).filter(|&i| i < self.monitors.len());
+        if let Some(since) = self.switch_wait {
+            // SW_HIDE khi bảng còn ở trước có thể làm Windows tự kích hoạt lại game.
+            // Không giữ bảng mãi nếu đích đã đóng hoặc từ chối nhận tiêu điểm.
+            // SAFETY: Chỉ đọc cửa sổ ở trước.
+            if on.is_none() && unsafe { GetForegroundWindow() } == self.switch.hwnd()
+                && since.elapsed() < Duration::from_millis(800)
+            {
+                return;
+            }
+            self.timer(TIMER_SWITCH, None);
+            self.switch_wait = None;
+            // Bấm Alt+Tab lại trong lúc chờ thì bảng vẫn giữ tiêu điểm thay game, huỷ còn phải trả về.
+            if on.is_none() {
+                self.switch_back = None;
+                self.switch.takes_keys(false);
+            }
+        }
+        if on.is_none() {
+            if let Some(back) = self.switch_back.take() {
+                self.switch.takes_keys(false);
+                // SAFETY: Trả tiêu điểm trước khi ẩn, chỉ khi bảng vẫn giữ tiêu điểm.
+                if unsafe { GetForegroundWindow() } == self.switch.hwnd() {
+                    // SAFETY: Windows bỏ qua nếu cửa sổ đã đóng.
+                    let _ = unsafe { SetForegroundWindow(back) };
+                    self.claim(back);
+                }
+            }
+            self.switch.visible(false);
+        }
         let frames = match on {
             Some(i) => vec![frames::switch(&self.cx(i), self.logical_width(i))],
             None => vec![],
         };
         if let Some(i) = on {
             let info = &self.monitors[i].screen.info;
+            self.switch.compact_overlay(self.app.fullscreen.contains(&true));
             self.switch.origin(info.rect.x, info.rect.y, info.scale);
         }
         if self.switch_frames != frames {
             self.switch_frames.clone_from(&frames);
             self.switch.set(frames);
         }
-        // Thả Alt là app được chọn phải thấy ngay, nên đóng không có chuyển động.
-        let shown = show(&self.switch, on.is_some());
-        // Game toàn màn hình có thể vẽ thẳng ra màn hình, che mọi cửa sổ nằm trên nó. Lấy tiêu điểm thì nó mới nhường,
-        // Alt+Tab của Windows cũng làm vậy.
-        if shown && !self.opt.check && apps::foreground_is_fullscreen() {
-            // SAFETY: Chỉ đọc cửa sổ đang ở trước.
-            self.switch_back = Some(unsafe { GetForegroundWindow() });
+        if on.is_none() || self.switch.is_visible() { return; }
+        // Phải hỏi trước khi đặt bảng lên trên. Game không viền chỉ cần DWM ghép bảng vào.
+        let back = if self.opt.check { None } else { apps::exclusive_foreground() };
+        show(&self.switch, true);
+        if let Some(back) = back {
+            self.switch_back = Some(back);
             self.switch.takes_keys(true);
             self.switch.focus();
             self.claim(self.switch.hwnd());
-        } else if on.is_none() && let Some(back) = self.switch_back.take() {
-            self.switch.takes_keys(false);
-            // Chọn cửa sổ khác thì nó tự lên trước ngay sau đây, trả về game chỉ làm màn hình chớp thêm.
-            if !self.switching {
-                // SAFETY: Cửa sổ có thể đã đóng, khi đó Windows bỏ qua.
-                let _ = unsafe { SetForegroundWindow(back) };
-                self.claim(back);
-            }
         }
     }
 
@@ -2274,7 +2466,7 @@ impl Shell {
     }
 
     /// Trang Kho tạm vừa mở (hoặc vừa đóng xem trước) thì ô tìm nhận phím ngay.
-    fn focus_clips(&mut self) {
+    fn focus_clips(&mut self, entering: bool) {
         let now = self.app.open.as_ref().and_then(|o| {
             (o.held
                 && o.place == Place::Panel(pilune_core::msg::Page::Clips)
@@ -2282,7 +2474,7 @@ impl Shell {
             .then_some(o.monitor)
         });
         if now != self.clips_focus {
-            if let Some(mon) = now
+            if !entering && let Some(mon) = now
                 && let Some(m) = self.monitors.get(mon)
             {
                 m.pill.focus();
@@ -2516,18 +2708,15 @@ impl Shell {
 
     /// Bốn cột theo độ lớn của tiếng đang phát. Mỗi cột một tỉ lệ khác nhau, xoay vòng để không lên xuống đều nhau.
     fn wave_tick(&mut self) {
-        const SHAPE: [f32; 7] = [0.55, 1.0, 0.7, 0.9, 0.45, 0.8, 0.6];
-        let level = status::peak().clamp(0.0, 1.0).sqrt();
         self.wave_step = self.wave_step.wrapping_add(1);
-        let target = std::array::from_fn(|i| {
-            let k = SHAPE[(self.wave_step * 3 + i * 2) % SHAPE.len()];
-            // Làm tròn theo pixel của cột cao 14 px, để lúc im tiếng thì không có gì phải vẽ lại.
-            ((0.15 + 0.85 * level * k) * 14.0).round() / 14.0
-        });
+        let target = wave_levels(self.wave_step, status::peak());
         if target != self.wave {
             self.wave = target;
+            let heights = wave_heights(target);
             for i in 0..self.monitors.len() {
-                if wave_visible(&self.app, i, self.bar_visible(i)) {
+                if wave_visible(&self.app, i, self.bar_visible(i))
+                    && !self.monitors[i].pill.centered_heights(Key::of("pill"), &heights)
+                {
                     self.render_pill(i);
                 }
             }
@@ -2905,7 +3094,13 @@ impl Shell {
             },
             Effect::RevealFile(path) => self.aside("ke-file", move || shelf::reveal(&path)),
             Effect::FetchLyrics(key) => self.src.lyrics.fetch(key),
-            Effect::FetchArtwork(key) => self.src.artwork.fetch(key),
+            Effect::FetchArtwork(key) => {
+                let small = self.app.current_cover().is_none_or(|p| p.0.w.min(p.0.h) < 130);
+                let queue = self.queue.clone();
+                self.src.artwork.fetch_with_still(key, small.then_some(pilune_ui::load_cover), move |key| {
+                    queue.push(Item::ArtLoading(key));
+                });
+            }
             Effect::KeepAwake(on) => system::keep_awake(on),
             Effect::Sys(what) => self.aside("he-thong", move || system::run(what)),
             Effect::SetVolume(v) => status::set_volume(v),
@@ -3126,7 +3321,20 @@ impl Shell {
             TIMER_TRAY => self.tray_menu_tick(),
             TIMER_HOP => self.hop_tick(),
             TIMER_TASKMGR_VIS => self.taskmgr_vis_tick(),
-            TIMER_ART_IDLE => self.drop_art_player(),
+            TIMER_ART_IDLE => {
+                let at = now();
+                if self.art_idle.expired(at) {
+                    self.drop_art_player();
+                } else if let Some(end) = self.art_idle.deadline {
+                    // Tin hẹn cũ có thể đã nằm trong hàng đợi khi đổi album.
+                    self.timer(TIMER_ART_IDLE, Some((end - at) as u32));
+                }
+            }
+            TIMER_SWITCH => self.render_switch(),
+            TIMER_DISPLAY => {
+                self.timer(TIMER_DISPLAY, None);
+                self.queue.push(Item::DisplaySettled);
+            }
             _ => {}
         }
     }
@@ -3232,11 +3440,9 @@ fn show(win: &Win<Action>, on: bool) -> bool {
 }
 
 fn raise(win: &Win<Action>) {
-    // SAFETY: Cửa sổ của chính luồng này. `HWND_TOPMOST` đặt nhóm, `HWND_TOP` đưa lên đầu nhóm.
+    // SAFETY: Các lớp phủ đã có WS_EX_TOPMOST từ lúc tạo. Chỉ đưa lên đầu nhóm một lần.
     unsafe {
-        for after in [HWND_TOPMOST, HWND_TOP] {
-            let _ = SetWindowPos(win.hwnd(), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
+        let _ = SetWindowPos(win.hwnd(), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
@@ -3498,6 +3704,40 @@ fn screens_changed(app: &mut App, new_ids: &[Option<usize>], effects: &mut Vec<E
     }
 }
 
+// Chỉ áp dụng cho Sample và Wake. Không đoán nguồn của Wake: nếu trùng
+// hạn khác (kể cả giây đồng hồ, hover và tự ẩn), dùng đường dựng đầy đủ.
+struct QuietBatch {
+    media: bool,
+    waiting: bool,
+    deadlines: [Option<Ms>; 2],
+}
+
+impl QuietBatch {
+    fn idle(app: &App) -> bool {
+        app.open.is_none() && app.settings.is_none() && app.taskmgr.is_none() && app.switch.is_none()
+            && app.sorting.is_none() && app.app_sorting.is_none() && app.dock.is_none() && !app.away
+            && matches!(app.pill, Pill::Date | Pill::Media(_))
+    }
+
+    fn begin(app: &App) -> Option<Self> {
+        Self::idle(app).then(|| Self {
+            media: matches!(app.pill, Pill::Media(_)),
+            waiting: app.waiting,
+            deadlines: app.wake_deadlines(app.now),
+        })
+    }
+
+    fn lyric_only(self, app: &App, effects: &[Effect]) -> Option<bool> {
+        let [lyric, other] = self.deadlines;
+        if !Self::idle(app) || self.media != matches!(app.pill, Pill::Media(_)) || self.waiting != app.waiting
+            || other.is_some_and(|at| at <= app.now) || effects.iter().any(|e| !matches!(e, Effect::Wake(_)))
+        {
+            return None;
+        }
+        Some(lyric.is_some_and(|at| at <= app.now))
+    }
+}
+
 fn sample_dirty(app: &App, old: pilune_core::data::Sample, visible: bool) -> bool {
     use pilune_core::msg::Tab;
     // Thẻ có đồ thị, còn bảng và Cài đặt có thể hiện cả số ngoài thanh.
@@ -3659,6 +3899,36 @@ fn perf_hidden() {
     assert!(layout_bar(true, true, true));
     assert!(layout_bar(false, false, true));
     assert!(layout_bar(true, false, false));
+}
+
+fn bar_asleep(away: bool, open: bool, any_visible: bool) -> bool {
+    away || (!open && !any_visible)
+}
+
+#[test]
+fn sleep_only_when_all_bars_covered_or_away() {
+    assert!(bar_asleep(true, true, true));
+    assert!(bar_asleep(false, false, false));
+    assert!(!bar_asleep(false, true, false));
+    assert!(!bar_asleep(false, false, true));
+}
+
+#[cfg(all(test, feature = "measure"))]
+#[path = "timings.rs"]
+mod timings;
+
+fn wave_heights(wave: [f32; 4]) -> [(Key, f32); 4] {
+    std::array::from_fn(|i| (Key::at("wave", i), view::pill::wave_height(wave[i])))
+}
+
+fn wave_levels(step: usize, peak: f32) -> [f32; 4] {
+    const SHAPE: [f32; 7] = [0.55, 1.0, 0.7, 0.9, 0.45, 0.8, 0.6];
+    let level = peak.clamp(0.0, 1.0).sqrt();
+    std::array::from_fn(|i| {
+        let k = SHAPE[(step * 3 + i * 2) % SHAPE.len()];
+        // Làm tròn theo pixel của cột cao 14 px, để lúc im tiếng thì không có gì phải vẽ lại.
+        ((0.15 + 0.85 * level * k) * 14.0).round() / 14.0
+    })
 }
 
 fn wave_visible(app: &App, i: MonitorId, bar: bool) -> bool {

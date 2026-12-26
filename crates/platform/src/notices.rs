@@ -5,7 +5,6 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,9 +33,6 @@ use windows::Win32::Storage::FileSystem::{
     GetFileAttributesExW, GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoCreateInstance};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
@@ -104,6 +100,8 @@ impl WakeEvent {
 
 struct Shared {
     stop: AtomicBool,
+    paused: AtomicBool,
+    resume: AtomicBool,
     wal_dirty: AtomicBool,
     host_attached: AtomicBool,
     reattach_due: AtomicBool,
@@ -129,6 +127,8 @@ impl Notices {
         };
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            resume: AtomicBool::new(false),
             wal_dirty: AtomicBool::new(false),
             host_attached: AtomicBool::new(false),
             reattach_due: AtomicBool::new(false),
@@ -146,6 +146,19 @@ impl Notices {
         Self {
             shared: Some(shared),
             thread: handle,
+        }
+    }
+
+    pub fn pause(&self, on: bool) {
+        if let Some(s) = &self.shared {
+            if on {
+                s.paused.store(true, Ordering::Release);
+            } else {
+                s.resume.store(true, Ordering::Release);
+                s.paused.store(false, Ordering::Release);
+                s.wal_dirty.store(true, Ordering::Release);
+                s.wake.signal();
+            }
         }
     }
 
@@ -272,7 +285,7 @@ fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
     let s_poll = shared.clone();
     let poll_wal = wal_file.clone();
     let mut detached_ticks = 0u32;
-    let _poll = worker.every(1, move || {
+    let _poll = worker.on_bar(1, move || {
         if s_poll.stop.load(Ordering::Acquire) {
             return;
         }
@@ -387,7 +400,7 @@ fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
                     DispatchMessageW(&msg);
                 }
             }
-            if CHANGED.replace(false) {
+            if CHANGED.replace(false) && !shared.paused.load(Ordering::Acquire) {
                 pending_read_at.get_or_insert_with(|| Instant::now() + COALESCE_WIN_EVENT);
             }
         } else if status != WAIT_TIMEOUT {
@@ -419,6 +432,12 @@ fn refresh(
     emit: &Emit,
 ) {
     state.retry_at = None;
+    if shared.paused.load(Ordering::Acquire) { return; }
+    if shared.resume.swap(false, Ordering::AcqRel) {
+        // Xem các tin trong lúc nghỉ là lịch sử, không bật lại hàng loạt trên pill.
+        state.tracker = NoticeTracker::default();
+        state.retry = 0;
+    }
     // Không bỏ qua thay đổi WAL xảy ra trong khi truy vấn hoặc tải icon.
     if let Some(stamp) = wal_file.and_then(read_wal_stamp) {
         *shared.last_wal.lock().unwrap() = Some(stamp);
@@ -474,7 +493,9 @@ fn refresh(
         let id = notice.id;
         // Chỉ đọc chữ và icon cho 30 mục mới nhất hoặc thông báo chưa từng thấy để tránh tốn CPU.
         if state.tracker.should_load(rank, id) {
-            fill_sender(&mut notice, &mut state.icons, wic, logo_px);
+            if !reuse_sender(&mut notice, &state.raw) {
+                fill_sender(&mut notice, &mut state.icons, wic, logo_px);
+            }
             if !notice.app_id.is_empty() {
                 live_ids.insert(notice.id, notice.app_id.clone());
             }
@@ -549,6 +570,15 @@ fn toast_lines(bytes: &[u8]) -> Vec<String> {
         .filter(|node| node.has_tag_name("text"))
         .map(|node| node.children().filter(|n| n.is_text()).filter_map(|n| n.text()).collect())
         .collect()
+}
+
+fn reuse_sender(n: &mut Notice, previous: &[Notice]) -> bool {
+    let Some(old) = previous.iter().take(MAX_NOTICES).find(|old| old.app_id == n.app_id) else {
+        return false;
+    };
+    n.app.clone_from(&old.app);
+    n.icon.clone_from(&old.icon);
+    true
 }
 
 fn fill_sender(n: &mut Notice, icons: &mut HashMap<String, Option<Pic>>, wic: Option<&IWICImagingFactory>, px: u32) {
@@ -872,62 +902,30 @@ fn host_matches(name: &str, session: impl FnOnce() -> Option<u32>, ours: u32) ->
     name.eq_ignore_ascii_case("ShellExperienceHost.exe") && session() == Some(ours)
 }
 
-fn attach_host() -> Result<Option<Host>> {
+fn host_pid() -> Result<Option<u32>> {
     let ours = session_of(std::process::id())?;
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: Snapshot tiến trình và `entry` đúng kích thước cho `Process32FirstW`/`Process32NextW`;
-    // hook ngoài tiến trình được gỡ trên chính luồng này khi `Owned` thả.
+    Ok(crate::process_names::list()?.into_iter()
+        .find(|p| p.pid != 0 && host_matches(&p.name, || session_of(p.pid).ok(), ours))
+        .map(|p| p.pid))
+}
+
+fn attach_host() -> Result<Option<Host>> {
+    let Some(pid) = host_pid()? else { return Ok(None) };
+    // SAFETY: Chỉ chờ tiến trình cùng phiên. Owned đóng handle và gỡ các hook trên luồng này.
     unsafe {
-        let snapshot = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
-        if Process32FirstW(*snapshot, &mut entry).is_err() {
-            return Ok(None);
-        }
-        loop {
-            let pid = entry.th32ProcessID;
-            let name = String::from_utf16_lossy(
-                entry
-                    .szExeFile
-                    .split(|c| *c == 0)
-                    .next()
-                    .unwrap_or_default(),
+        let process = Owned::new(OpenProcess(PROCESS_SYNCHRONIZE, false, pid)?);
+        let mut hooks = Vec::with_capacity(3);
+        for event in [EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_CREATE] {
+            let hook = SetWinEventHook(
+                event, event, None, Some(on_win_event), pid, 0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             );
-            if pid != 0 && host_matches(&name, || session_of(pid).ok(), ours) {
-                let Ok(proc_handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
-                    return Ok(None);
-                };
-                let process = Owned::new(proc_handle);
-                let mut hooks = Vec::with_capacity(3);
-                for event in [
-                    EVENT_OBJECT_SHOW,
-                    EVENT_OBJECT_UNCLOAKED,
-                    EVENT_OBJECT_CREATE,
-                ] {
-                    let hook = SetWinEventHook(
-                        event,
-                        event,
-                        None,
-                        Some(on_win_event),
-                        pid,
-                        0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                    );
-                    if hook.is_invalid() {
-                        return Ok(None);
-                    }
-                    hooks.push(Owned::new(hook));
-                }
-                return Ok(Some(Host {
-                    process,
-                    _hooks: hooks,
-                }));
-            }
-            if Process32NextW(*snapshot, &mut entry).is_err() {
+            if hook.is_invalid() {
                 return Ok(None);
             }
+            hooks.push(Owned::new(hook));
         }
+        Ok(Some(Host { process, _hooks: hooks }))
     }
 }
 
@@ -1062,8 +1060,18 @@ impl NoticeTracker {
 #[test]
 #[ignore]
 fn perf_poll_notices() {
+    crate::worker::measure_poll("tìm host", 6, 200, || host_pid().unwrap());
     let wal = wal_path().unwrap();
     crate::worker::measure_poll("wal", 30, 10000, || read_wal_stamp(&wal));
+    let mut db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE NotificationHandler(RecordId INTEGER PRIMARY KEY, PrimaryId TEXT);
+        INSERT INTO NotificationHandler VALUES(1,'app');
+        CREATE TABLE Notification(Id INTEGER PRIMARY KEY, ArrivalTime INTEGER, HandlerId INTEGER, PayloadType INTEGER, Payload BLOB);
+        WITH RECURSIVE n(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM n WHERE id<30)
+        INSERT INTO Notification SELECT id, id*10000000, 1, 1, CAST('<toast><visual><binding><text>abc</text></binding></visual></toast>' AS BLOB) FROM n;").unwrap();
+    let ids: Vec<_> = (1..=30).collect();
+    let tracker = NoticeTracker::default();
+    crate::worker::measure_poll("30 tin", 30, 500, || read_snapshot(&mut db, &ids, &tracker).unwrap());
 }
 
 #[cfg(test)]
@@ -1080,6 +1088,19 @@ mod tests {
             body: format!("Nội dung {id}"),
             at,
         }
+    }
+
+    #[test]
+    fn reuse_sender_does_not_reuse_content_or_other_apps() {
+        let old = [fake_notice(1, 1)];
+        let mut next = fake_notice(2, 2);
+        assert!(!reuse_sender(&mut next, &old));
+        next.app_id.clone_from(&old[0].app_id);
+        next.app.clear();
+        assert!(reuse_sender(&mut next, &old));
+        assert_eq!(next.app, old[0].app);
+        assert_eq!(next.body, "Nội dung 2");
+        assert_eq!(next.id, 2);
     }
 
     #[test]

@@ -3,14 +3,23 @@
 use std::process::ExitCode;
 
 use pilune::shell::{self, Options};
-use pilune_platform::{artwork, hooks, install, machine, taskbar};
+use pilune_platform::{apps, artwork, hooks, install, machine, taskbar};
 
 fn needs_guard(keep_taskbar: bool, guarded: bool) -> bool {
     !keep_taskbar && !guarded
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "measure")]
+    pilune_ui::measure::startup("main");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == apps::SHORTCUT_ARG) {
+        return if args.len() == 2 && apps::open_shortcut(args[1].as_ref()).is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let has = |flag: &str| args.iter().any(|a| a == flag);
     // Tiến trình đo của thẻ Máy tính: phải rẽ trước khi dựng bất cứ thứ gì.
     if has("--probe") {

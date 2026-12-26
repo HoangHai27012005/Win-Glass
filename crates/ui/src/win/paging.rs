@@ -3,6 +3,57 @@
 
 use super::*;
 
+pub(super) struct Pan<A> {
+    x: f32,
+    y: f32,
+    locked: bool,
+    make: fn(i32) -> A,
+}
+
+impl<A> Pan<A> {
+    pub(super) fn new(wheel: &crate::node::Wheel<A>, x: f32, y: f32) -> Option<Self> {
+        let crate::node::Wheel::Pan(make) = wheel else { return None };
+        Some(Self { x, y, locked: false, make: *make })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct WheelGesture {
+    last: Option<Instant>,
+    delta: i32,
+    consumed: bool,
+    reserved: bool,
+}
+
+impl WheelGesture {
+    pub(super) fn reserve(&mut self) {
+        self.last = Some(Instant::now());
+        self.reserved = true;
+    }
+
+    fn steps(&mut self, delta: i32, now: Instant) -> i32 {
+        if self.last.is_none_or(|t| now.duration_since(t).as_millis() > 220) {
+            *self = Self::default();
+        }
+        self.last = Some(now);
+        if self.reserved { return 0; }
+        if self.delta.signum() != delta.signum() {
+            self.delta = 0;
+            self.consumed = false;
+        }
+        // Một nấc cơ học luôn được tính. Đuôi quán tính của touchpad chỉ thuộc một lần vuốt.
+        if delta.abs() >= 120 {
+            self.delta = delta;
+            self.consumed = true;
+            return delta / 120;
+        }
+        if self.consumed { return 0; }
+        self.delta += delta;
+        self.consumed = self.delta.abs() >= 60;
+        if self.consumed { self.delta.signum() } else { 0 }
+    }
+}
+
 struct Press {
     x: f32,
     y: f32,
@@ -35,8 +86,8 @@ pub(super) struct Pages<A> {
     requested: Vec<usize>,
     neighbours: Vec<Neighbour<A>>,
     glide: Option<Glide>,
-    wheel: i32,
-    wheel_at: Instant,
+    animate: bool,
+    queued: Option<usize>,
 }
 
 fn step(index: usize, count: usize, next: bool) -> usize {
@@ -83,15 +134,21 @@ impl<A: PartialEq> Pages<A> {
 impl<A: Clone + PartialEq + 'static> Win<A> {
     /// Trong khi trượt, giữ nguyên cây và ảnh ngay cả khi đồng hồ hay nguồn dữ liệu vừa cập nhật.
     pub fn paging(&self, index: usize, count: usize, make: fn(usize) -> A) -> bool {
+        self.paging_motion(index, count, make, true)
+    }
+
+    pub fn paging_motion(&self, index: usize, count: usize, make: fn(usize) -> A, animate: bool) -> bool {
         let mut st = self.inner.state.borrow_mut();
-        if let Some(p) = &st.pages && (p.index, p.count) == (index, count) {
+        let animate = animate && !self.inner.ui.is_reduced_motion();
+        if let Some(p) = &mut st.pages && (p.index, p.count) == (index, count) {
+            p.animate = animate;
             return p.busy();
         }
         self.inner.reset_pages(&mut st);
         if count >= 2 && index < count {
             st.pages = Some(Pages {
                 index, count, make, press: None, moving: false, dx: 0.0,
-                requested: vec![], neighbours: vec![], glide: None, wheel: 0, wheel_at: Instant::now(),
+                requested: vec![], neighbours: vec![], glide: None, animate, queued: None,
             });
         }
         false
@@ -105,6 +162,12 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             || p.neighbours.iter().any(|n| n.index == index)
             || (p.busy() && !p.requested.contains(&index))
         {
+            return Ok(());
+        }
+        if !p.animate && !p.busy() {
+            let action = (p.make)(index);
+            drop(st);
+            self.inner.emit(vec![Input::Do(action)]);
             return Ok(());
         }
         let animate = !p.busy();
@@ -141,15 +204,23 @@ fn place<A>(st: &mut WinState<A>) {
     let dx = p.dx;
     let mut y = r.y;
     let mut height = r.h;
+    let mut shared = false;
     let _ = f.view.root.SetOffset(Vector3 { x: dx * scale, y: 0., z: 0. });
     for n in &p.neighbours {
         let sign = if n.index > p.index { 1.0 } else { -1.0 };
         let _ = n.view.root.SetOffset(Vector3 { x: (dx + sign * r.w) * scale, y: 0., z: 0. });
         if dx * sign < 0.0 {
+            shared = f.view.has_page_backdrop() && n.view.has_page_backdrop();
+            if shared { n.view.page_backdrop(0., n.frame.rect.h, false); }
             let t = dx.abs() / r.w;
             y += (n.frame.rect.y - r.y) * t;
             height += (n.frame.rect.h - r.h) * t;
         }
+    }
+    if shared {
+        f.view.page_backdrop(dx * scale, height, true);
+    } else {
+        f.view.page_backdrop(0., r.h, true);
     }
     let at = Vector3 { x: (r.x * scale).round(), y: (y * scale).round(), z: 0. };
     let size = Vector2 { x: (r.w * scale).round(), y: (height * scale).round() };
@@ -177,6 +248,20 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     pub(super) fn page_move(&self, st: &mut WinState<A>, x: f32, y: f32) -> Option<Vec<Input<A>>> {
+        if let Some(pan) = &mut st.pan {
+            let dy = y - pan.y;
+            if !pan.locked && dy.abs().max((x - pan.x).abs()) <= 8. { return Some(vec![]); }
+            if pan.locked || dy.abs() > (x - pan.x).abs() {
+                pan.locked = true;
+                let steps = (dy / 44.).trunc() as i32;
+                pan.y += steps as f32 * 44.;
+                let action = (steps != 0).then(|| Input::Do((pan.make)(steps)));
+                if let Some(p) = &mut st.pages { p.press = None; }
+                self.release_active_press(st);
+                return Some(action.into_iter().collect());
+            }
+            st.pan = None;
+        }
         let p = st.pages.as_mut()?;
         if p.glide.is_some() { return Some(vec![]); }
         let press = p.press.as_mut()?;
@@ -203,14 +288,14 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let dest = step(p.index, p.count, dx < 0.);
         p.dx = drag_offset(dx, width, dest == p.index);
         let mut out = vec![];
-        if dest != p.index && !p.requested.contains(&dest) {
+        if p.animate && dest != p.index && !p.requested.contains(&dest) {
             p.requested.push(dest);
             out.push(Input::PreparePage(dest));
         }
         if start {
             self.start_page(st);
         }
-        place(st);
+        if st.pages.as_ref()?.animate { place(st); }
         Some(out)
     }
 
@@ -229,6 +314,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     pub(super) fn cancel_page(&self, st: &mut WinState<A>) {
         if let Some(p) = &mut st.pages && p.busy() {
             p.press = None;
+            p.queued = None;
             let index = p.index;
             self.glide(st, index);
         }
@@ -247,7 +333,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let mut st = self.state.borrow_mut();
         let Some(p) = &mut st.pages else { return vec![] };
         let Some(g) = &p.glide else { return vec![] };
-        let t = if self.ui.is_reduced_motion() { 1.0 } else {
+        let t = if !p.animate || self.ui.is_reduced_motion() { 1.0 } else {
             (now.duration_since(g.start).as_secs_f32() / 0.20).min(1.0)
         };
         let (dest, make) = (g.dest, p.make);
@@ -266,12 +352,26 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             f.hit = hit::build_with_root(f.id, &f.frame.content, &f.laid, (r.x, r.y), scrolls);
             p.index = dest;
         }
-        let index = p.index;
-        self.reset_pages(&mut st);
+        let index = if p.animate { p.index } else { dest };
+        let queued = p.queued;
+        self.clear_page_layers(&mut st);
+        let p = st.pages.as_mut().unwrap();
+        p.press = None;
+        p.moving = false;
+        p.glide = None;
+        p.requested.clear();
+        p.queued = None;
+        p.index = index;
         st.kbd_focus = None;
         st.hovered_target = None;
         self.sync_hwnd_bounds(&mut st, true);
         let mut out = vec![Input::Do(make(index))];
+        if let Some(goal) = queued.filter(|&goal| goal != index) {
+            let p = st.pages.as_mut().unwrap();
+            let next = step(index, p.count, goal > index);
+            p.queued = (goal != next).then_some(goal);
+            out.push(Input::PreparePage(next));
+        }
         if (!st.tracking_mouse || !hit::rect_contains(st.frames[0].frame.rect, st.pointer.0, st.pointer.1))
             && let Some(a) = &st.frames[0].frame.leave {
             out.push(Input::Do(a.clone()));
@@ -281,6 +381,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     pub(super) fn reset_pages(&self, st: &mut WinState<A>) {
+        self.clear_page_layers(st);
+        st.pages = None;
+        st.page_wheel = WheelGesture::default();
+    }
+
+    fn clear_page_layers(&self, st: &mut WinState<A>) {
         let Some(p) = st.pages.as_mut() else { return };
         if p.busy() {
             // SAFETY: Hẹn giờ thuộc chính HWND này.
@@ -295,19 +401,41 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
             self.ui.schedule_trim();
         }
-        st.pages = None;
     }
 
     pub(super) fn page_wheel(&self, delta: i32) -> Vec<Input<A>> {
         let mut st = self.state.borrow_mut();
-        let Some(p) = &mut st.pages else { return vec![] };
-        if p.busy() { return vec![]; }
-        if p.wheel_at.elapsed().as_millis() > 220 || p.wheel.signum() != delta.signum() { p.wheel = 0; }
-        p.wheel_at = Instant::now();
-        p.wheel += delta;
-        if p.wheel.abs() < 60 { return vec![]; }
-        p.wheel = 0;
-        vec![Input::PreparePage(step(p.index, p.count, delta > 0))]
+        if st.pages.is_none() || st.frames.is_empty() || st.grip_drag.is_some() || st.active_press.is_some() {
+            return vec![];
+        }
+        let steps = st.page_wheel.steps(delta, Instant::now());
+        let p = st.pages.as_mut().unwrap();
+        if steps == 0 || p.press.is_some() { return vec![]; }
+        let from = p.queued.or_else(|| p.glide.as_ref().map(|g| g.dest)).unwrap_or(p.index);
+        let goal = from.saturating_add_signed(steps as isize).min(p.count - 1);
+        if let Some(g) = &p.glide {
+            if goal == from { return vec![]; }
+            if goal == p.index || p.neighbours.iter().any(|n| n.index == goal) {
+                p.queued = None;
+                self.glide(&mut st, goal);
+            } else {
+                p.queued = (goal != g.dest).then_some(goal);
+            }
+            return vec![];
+        }
+        if !p.animate {
+            return if goal == from { vec![] } else { vec![Input::Do((p.make)(goal))] };
+        }
+        if goal == from {
+            p.dx = -18. * steps.signum() as f32;
+            self.start_page(&mut st);
+            place(&mut st);
+            self.glide(&mut st, from);
+            return vec![];
+        }
+        let next = step(from, p.count, steps > 0);
+        p.queued = (goal != next).then_some(goal);
+        vec![Input::PreparePage(next)]
     }
 }
 
@@ -317,13 +445,16 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
     pub fn measure_swipe(&self, steps: usize, mut build: impl FnMut(usize) -> Frame<A>) -> (usize, usize, usize) {
         let mut st = self.inner.state.borrow_mut();
         let w = st.frames[0].frame.rect.w;
-        st.pages.as_mut().unwrap().press(w, 0.);
+        let pages = st.pages.as_mut().unwrap();
+        let back = pages.index + 1 == pages.count;
+        pages.press(if back { 0. } else { w }, 0.);
         drop(st);
         let paints = || crate::painter::PAINTS.with(|v| v.get());
         let before = paints();
         let mut trees = 0;
         for i in 1..=steps {
-            let x = w * (1. - 0.75 * i as f32 / steps as f32);
+            let offset = w * 0.75 * i as f32 / steps as f32;
+            let x = if back { offset } else { w - offset };
             let events = self.inner.page_move(&mut self.inner.state.borrow_mut(), x, 0.).unwrap();
             for event in events {
                 if let Input::PreparePage(page) = event {

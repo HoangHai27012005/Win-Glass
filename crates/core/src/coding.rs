@@ -104,7 +104,7 @@ pub struct Coding {
     pub project: Option<Project>,
     pub github: Option<GitHub>,
     /// Số commit mỗi ngày của người dùng trong các dự án trên máy, cũ nhất trước, phần tử cuối là hôm nay.
-    pub commits: Vec<u32>,
+    pub commits: crate::data::LocalCommits,
     pub ports: Vec<Port>,
     pub containers: Option<Vec<Container>>,
     pub sites: Vec<Site>,
@@ -131,11 +131,21 @@ pub(crate) struct Private {
 impl Coding {
     /// Số đóng góp mỗi ngày, phần tử cuối là hôm nay. GitHub bỏ qua kho riêng, nhánh phụ, và tính chậm tới một ngày,
     /// nên lấy số lớn hơn giữa GitHub và commit đếm được trên máy.
-    pub fn days(&self) -> Vec<u32> {
+    pub fn days(&self, clock: &Clock) -> Vec<u32> {
+        let today = day_number(clock);
         let hub = self.github.as_ref().map_or(&[][..], |g| &g.days);
-        let n = hub.len().max(self.commits.len());
-        let at = |v: &[u32], back: usize| v.len().checked_sub(back).map_or(0, |i| v[i]);
-        (1..=n).rev().map(|back| at(hub, back).max(at(&self.commits, back))).collect()
+        let local = &self.commits;
+        let last = self.github.as_ref().and_then(|g| g.last_day);
+        let at = |v: &[u32], end: Option<i64>, day| {
+            let i = v.len() as i64 - 1 + (day - end.unwrap_or(today));
+            v.get(i as usize).copied().unwrap_or(0)
+        };
+        // Qua nửa đêm, dữ liệu cũ vẫn nằm đúng ngày cho tới lần cập nhật tiếp theo.
+        let n = hub.len().max(local.days.len());
+        (0..n).rev().map(|back| {
+            let day = today - back as i64;
+            at(hub, last, day).max(at(&local.days, local.last_day, day))
+        }).collect()
     }
 
     /// Danh sách kho tạm đang hiện theo bộ lọc và ô tìm hiện tại.
@@ -662,7 +672,7 @@ mod tests {
     }
 
     fn github(mine: Vec<Pull>) -> Event {
-        Event::GitHub(Some(GitHub { state: GitHubState::Ok, read_at: 0, reviews: vec![], mine, days: vec![] }))
+        Event::GitHub(Some(GitHub { last_day: None, state: GitHubState::Ok, read_at: 0, reviews: vec![], mine, days: vec![] }))
     }
 
     fn site(url: &str, down: Option<Unix>) -> Site {
@@ -672,12 +682,17 @@ mod tests {
     #[test]
     fn todays_count_uses_local_commits_when_github_lags() {
         let mut app = app();
-        assert!(app.coding.days().is_empty());
-        app.on(1, Msg::Event(Event::Commits(vec![0, 40])));
-        assert_eq!(app.coding.days(), [0, 40]);
-        let hub = GitHub { state: GitHubState::Ok, read_at: 0, reviews: vec![], mine: vec![], days: vec![3, 7, 9, 0] };
+        assert!(app.coding.days(&app.clock).is_empty());
+        app.on(1, Msg::Event(Event::Commits(crate::data::LocalCommits { days: vec![0, 40], ..Default::default() })));
+        assert_eq!(app.coding.days(&app.clock), [0, 40]);
+        let hub = GitHub { last_day: None, state: GitHubState::Ok, read_at: 0, reviews: vec![], mine: vec![], days: vec![3, 7, 9, 0] };
         app.on(2, Msg::Event(Event::GitHub(Some(hub))));
-        assert_eq!(app.coding.days(), [3, 7, 9, 40]);
+        assert_eq!(app.coding.days(&app.clock), [3, 7, 9, 40]);
+        let last = Some(crate::widget::time::day_number(2026, 12, 31));
+        app.coding.github.as_mut().unwrap().last_day = last;
+        app.coding.commits.last_day = last;
+        let next = Clock { year: 2027, month: 1, day: 1, ..Clock::default() };
+        assert_eq!(app.coding.days(&next), [7, 9, 40, 0]);
     }
 
     #[test]

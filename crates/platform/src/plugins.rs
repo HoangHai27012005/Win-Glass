@@ -212,6 +212,7 @@ struct Shared {
     finished: Vec<(WidgetId, Option<&'static str>)>,
     checks: std::collections::VecDeque<PluginCheck>,
     pending_secrets: Vec<(String, String, String)>,
+    paused: bool,
     stopped: bool,
 }
 
@@ -308,6 +309,7 @@ impl Plugins {
                 finished: Vec::new(),
                 checks: Default::default(),
                 pending_secrets: Vec::new(),
+                paused: false,
                 stopped: false,
             }),
             Condvar::new(),
@@ -319,6 +321,11 @@ impl Plugins {
             .spawn(move || run_loop(s, emit, log, read_secret, write_secret, include_bundled))
             .expect("không tạo được luồng plugin");
         Self { shared, watcher, thread: Some(thread) }
+    }
+
+    pub fn pause(&self, on: bool) {
+        self.shared.0.lock().unwrap().paused = on;
+        self.shared.1.notify_one();
     }
 
     pub fn want(&mut self, on: &[WidgetId], open: Option<WidgetId>) {
@@ -596,7 +603,7 @@ fn run_loop(
                 let mut earliest: Option<Instant> = None;
 
                 for (idx, e) in entries.iter_mut().enumerate() {
-                    if e.busy.is_some() {
+                    if st.paused || e.busy.is_some() {
                         continue;
                     }
                     let is_open = st.open == Some(e.id);
@@ -2231,7 +2238,11 @@ gia_tri = "{{d.n|so}}"
 
         // Đưa vào want -> chạy ngay và trả về mặt có dữ liệu.
         let id = intern("local-demo");
+        plugins.pause(true);
         plugins.want(&[id], None);
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        plugins.pause(false);
         let ok_plug = loop {
             let list = rx.recv_timeout(Duration::from_secs(10)).unwrap();
             if matches!(list[0].state, PluginState::Ok(_)) {

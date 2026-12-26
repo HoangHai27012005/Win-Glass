@@ -6,10 +6,10 @@ use pilune_core::{
     sample,
 };
 use pilune_ui::{
-    Ink, Laid,
+    Ink, Laid, Surface,
     layer::{self, LayerOp},
     layout,
-    node::{Key, Motion, Node},
+    node::{Align, Key, Kind, Motion, Node, row, stack},
     paint, sample_pic, save_png,
 };
 
@@ -56,18 +56,24 @@ fn lyrics_gallery_and_clicks() {
     m.position = 0;
     m.at = 0;
     let key = track_key(m).unwrap();
+    app.config.pill.trang.clear();
     app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Lyrics))));
     for english in [false, true] {
         pilune_core::lang::set_english(english);
         let show = |app: &pilune_core::app::App, name: &str| {
             let n = view::panel(&Cx::new(app, 0, &ink), Page::Lyrics);
             let l = layout(&ink, &n, 438., 600.);
-            assert_eq!(l.rect.h, 510.);
+            let expected = match name {
+                "dung" => 170.,
+                "tim" | "trong" | "mang" | "tat" => 278.,
+                _ => 510.,
+            };
+            assert_eq!(l.rect.h, expected);
             check_buttons(name, &n, &l);
             let bitmap = paint(&ink, &n, &l, 1.);
             if name == "nua-cau" {
                 let peak = |left: usize| {
-                    (212..242)
+                    (265..295)
                         .flat_map(|y| (left..left + 56).map(move |x| (y * 438 + x) * 4))
                         .map(|i| bitmap.px[i + 2])
                         .max()
@@ -237,4 +243,253 @@ fn lyrics_entry_points_and_reduced_motion() {
     let tree = hit::build(&n, &l, (0., 0.), &Default::default());
     assert!(!tree.targets.iter().any(|t| matches!(t.gesture(Gesture::Click), Some(Action::Lyric(Do::Seek(..))))));
     assert!(!layer::extract(Key(0), &n, &l).layers.iter().any(|l| matches!(l.motion,Motion::Progress(t) if t>0)));
+}
+
+#[test]
+fn one_minute_of_lyrics_on_each_page() {
+    use pilune_core::msg::Event;
+    let ink = Ink::new().unwrap();
+    for page in [0, 1] {
+        let mut app = sample::app(&|name| sample_pic(&ink, name));
+        let m = app.media.as_mut().unwrap();
+        (m.at, m.position, m.length, m.playing) = (0, 0, 120_000, true);
+        let raw: String = (0..40).map(|i| format!("[{:02}:{:02}]Câu mẫu {i}\n", i / 20, i % 20 * 3)).collect();
+        app.lyrics.insert(track_key(m).unwrap(), Some(parse_lrc(&raw)));
+        app.pill_page = page;
+        app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
+        let mut old = layer::LayerTree::default();
+        let (mut builds, mut paints) = (0, 0);
+        let mut now = 0;
+        while now < 60_000 {
+            let n = view::panel(&Cx::new(&app, 0, &ink), Page::Home);
+            let new = layer::extract(Key::of("page"), &n, &layout(&ink, &n, 438., 1000.));
+            builds += usize::from(new.layers.iter().any(|l| l.key == Key::of("lyrics-viewport")));
+            paints += layer::diff(&old, &new).iter().filter(|op| matches!(op,
+                LayerOp::FadeIn { motion: Motion::Lyric(_), .. } | LayerOp::Repaint { motion: Motion::Lyric(_), .. }
+            )).count();
+            old = new;
+            let [lyrics, other] = app.wake_deadlines(now);
+            if page == 0 { assert_eq!(lyrics, None); }
+            let Some(next) = [lyrics, other].into_iter().flatten().min() else { break };
+            now = next.max(now + 1);
+            app.on(now, Msg::Event(Event::Wake));
+        }
+        println!("Trang {} trong 60 s, dựng lời {builds}, vẽ lớp câu {paints}", page + 1);
+        if page == 0 { assert_eq!((builds, paints), (0, 0)); }
+        else { assert!((20..=25).contains(&builds) && (20..=32).contains(&paints)); }
+    }
+}
+
+#[test]
+fn lyrics_on_light_and_dark_wallpapers() {
+    use pilune_core::{color, data::Bitmap};
+    let ink = Ink::new().unwrap();
+    for (tone, bgra) in [("sang", [242, 208, 171, 255]), ("toi", [45, 30, 23, 255])] {
+        let mut app = sample::app(&|name| sample_pic(&ink, name));
+        app.themes[0] = color::theme(&Bitmap { w: 4, h: 4, px: bgra.repeat(16) }, None);
+        app.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::CaBang;
+        app.config.pill.dang = pilune_core::config::Shape::Noi;
+        app.config.pill.o = ["nhac", "hen_gio", "tap_trung", "lich"].map(String::from).into();
+        let m = app.media.as_mut().unwrap();
+        m.cover = Some(sample_pic(&ink, if tone == "sang" { "bierstadt-nho" } else { "cover" }));
+        let art = Surface::cover(9, None).with_preview(m.cover.clone());
+        m.title = "Thành phố giấy".into();
+        m.artist = "Vòm Xanh".into();
+        (m.length, m.position, m.at) = (57000, 11500, 0);
+        app.lyrics.insert(track_key(m).unwrap(), Some(parse_lrc(SONG)));
+        app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Lyrics))));
+        assert_eq!(app.page_index(), 1);
+        assert!(!app.lyrics_from_media());
+        for name in ["phat", "dao", "dai", "tam-dung", "thuong", "tim", "chua-phat"] {
+            let m = app.media.as_mut().unwrap();
+            m.playing = name != "tam-dung";
+            m.position = match name { "dao" => 31_500, "dai" => 15_000, "phat" => 11_500, _ => 6_500 };
+            if name == "thuong" {
+                app.lyrics.insert(track_key(m).unwrap(), parse_plain("Dòng suối nhỏ\nMùa hè qua bến\nNắng đậu trên tay"));
+            }
+            if name == "tim" {
+                let key = track_key(app.media.as_ref().unwrap()).unwrap();
+                app.lyrics.retry(&key);
+                app.lyrics.request_if_needed(key);
+            }
+            if name == "chua-phat" { app.media = None; }
+            let mut cx = Cx::new(&app, 0, &ink);
+            cx.art = app.media.as_ref().map(|_| &art);
+            let n = view::panel(&cx, Page::Home);
+            let l = layout(&ink, &n, 438., 900.);
+            if name == "phat" {
+                app.pill_page = 0;
+                let mut cx = Cx::new(&app, 0, &ink);
+                cx.art = Some(&art);
+                let home = view::panel(&cx, Page::Home);
+                compare_pages(&ink, tone, home, n.clone());
+                app.pill_page = 1;
+            }
+            let tree = pilune_ui::hit::build(&n, &l, (0., 0.), &Default::default());
+            assert!(!tree.targets.iter().any(|t| t.on.iter().any(|(_, a)| a == &Action::Back)));
+            assert!(tree.targets.iter().any(|t| t.on.iter().any(|(_, a)| {
+                matches!(a, Action::Settings(pilune_core::settings::Do::PillPage(0)))
+            })));
+            for scale in [1., 1.5] {
+                if let Some(dir) = std::env::var_os("ANH_PILL") {
+                    let dir = std::path::Path::new(&dir);
+                    std::fs::create_dir_all(dir).unwrap();
+                    let file = dir.join(format!("loi-{name}-{tone}-{}.png", scale * 100.));
+                    save_png(&paint(&ink, &n, &l, scale), &file).unwrap();
+                }
+            }
+        }
+    }
+}
+
+// Dùng cùng nền phủ kín chiều cao nội suy. Chỉ dịch hai phần nội dung như lúc kéo trong Win.
+fn compare_pages(ink: &Ink, tone: &str, a: Node<Action>, b: Node<Action>) {
+    fn shift(l: &mut Laid, dx: f32) {
+        l.rect.x += dx;
+        for kid in &mut l.kids { shift(kid, dx); }
+    }
+    let w = view::PANEL_W;
+    let check = |n: &Node<Action>| {
+        let l = layout(ink, n, w, 900.);
+        let tree = layer::extract(Key::of("panel"), n, &l);
+        // Trên trang chính, toạ độ ô nhạc tính từ đầu vùng cuộn, dưới hàng tiêu đề.
+        let rect = |name| {
+            let find = |key| tree.layers.iter().find(|s| s.key == key).unwrap();
+            let layer = find(Key::at(name, 9));
+            let mut rect = layer.rect;
+            if let Some(parent) = layer.parent {
+                rect.x += find(parent).rect.x;
+                rect.y += find(parent).rect.y;
+            }
+            rect
+        };
+        assert_eq!(rect("home-video"), l.rect);
+        (l.rect.h, rect("media-art-cover"))
+    };
+    let (ha, ra) = check(&a);
+    let (hb, rb) = check(&b);
+    assert_eq!(ra, rb, "bìa nhỏ không dịch khi đổi trang");
+    let Some(dir) = std::env::var_os("ANH_PILL") else { return };
+    let dir = std::path::Path::new(&dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let h = (ha + hb) * 0.5;
+    let Kind::Stack(mut layers) = a.kind.clone() else { unreachable!() };
+    let Kind::Stack(mut right) = b.kind.clone() else { unreachable!() };
+    let left = layers.pop().unwrap();
+    let right = right.pop().unwrap();
+    assert_eq!(left.motion, Motion::PageBack);
+    let mut la = layout(ink, &left, w, ha);
+    let mut lb = layout(ink, &right, w, hb);
+    shift(&mut la, -w * 0.5);
+    shift(&mut lb, w * 0.5);
+    layers.extend([left, right]);
+    let middle = stack(layers).size(w, h).radius(view::PANEL_RAD);
+    let mut lm = layout(ink, &middle, w, h);
+    lm.kids.pop();
+    lm.kids.pop();
+    lm.kids.extend([la, lb]);
+    let pair = row([a, b]).align(Align::Start).gap(12.);
+    let lp = layout(ink, &pair, w * 2. + 12., 900.);
+    for scale in [1., 1.5] {
+        for (name, node, l) in [("hai-trang", &pair, &lp), ("giua-luot", &middle, &lm)] {
+            let file = dir.join(format!("loi-{name}-{tone}-{}.png", scale * 100.));
+            save_png(&paint(ink, node, l, scale), &file).unwrap();
+        }
+    }
+}
+
+#[test]
+fn lyrics_swipe_both_ways_with_scrolling_and_shared_art() {
+    use pilune::{frames, view::Cx};
+    use pilune_ui::{Ui, Win};
+    let ui = Ui::new().unwrap();
+    let ink = ui.ink();
+    let mut app = sample::app(&|name| sample_pic(ink, name));
+    app.monitors[0].rect.h = 460;
+    app.config.pill.o = ["nhac", "hen_gio", "tap_trung", "lich", "thong_bao", "viec"].map(String::from).into();
+    app.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::CaBang;
+    let m = app.media.as_ref().unwrap();
+    // Một nguồn Composition đổi độ sáng thay cho bộ giải mã và luồng nhạc thật.
+    let comp = ui.compositor();
+    let sprite = comp.CreateSpriteVisual().unwrap();
+    let mut size = sprite.Size().unwrap();
+    (size.x, size.y) = (64., 64.);
+    sprite.SetSize(size).unwrap();
+    sprite.SetBrush(&comp.CreateColorBrushWithColor(windows::UI::Color {
+        A: 255, R: 88, G: 120, B: 200,
+    }).unwrap()).unwrap();
+    let fade = comp.CreateScalarKeyFrameAnimation().unwrap();
+    fade.InsertKeyFrame(0., 0.4).unwrap();
+    fade.InsertKeyFrame(1., 1.).unwrap();
+    sprite.StartAnimation(windows::core::h!("Opacity"), &fade).unwrap();
+    let video = comp.CreateVisualSurface().unwrap();
+    video.SetSourceVisual(&sprite).unwrap();
+    video.SetSourceSize(size).unwrap();
+    let brush = comp.CreateSurfaceBrushWithSurface(&video).unwrap();
+    let art = Surface::cover(9, Some(brush.clone())).with_preview(m.cover.clone());
+    app.lyrics.insert(track_key(m).unwrap(), Some(parse_lrc(SONG)));
+    app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
+    let mut frame = |i| {
+        app.pill_page = i;
+        let cx = Cx { art: Some(&art), ..Cx::new(&app, 0, ink) };
+        frames::pill(&cx, 1920.).remove(0)
+    };
+    let win = Win::new(&ui, false, |_| {}).unwrap();
+    win.set(vec![frame(0)]);
+    win.paging(0, 2, |i| Action::Settings(pilune_core::settings::Do::PillPage(i)));
+    for dest in [1, 0] {
+        let (trees, paints, _) = win.measure_swipe(60, |i| { assert_eq!(i, dest); frame(i) });
+        println!("Trang {} qua 60 bước, dựng {trees}, vẽ {paints}", dest + 1);
+        assert_eq!(trees, 1);
+        assert!(brush.Surface().is_ok());
+    }
+    win.set(vec![]);
+}
+
+#[test]
+fn lyrics_contrast_and_interlude_on_bright_covers() {
+    use pilune_core::{color::WHITE, config::AlbumBackground, data::{Bitmap, Pic}};
+    use pilune_ui::surface::wcag_contrast;
+    let ink = Ink::new().unwrap();
+    let mut worst = f32::MAX;
+    for pixel in [[255; 4], [205, 247, 255, 255]] {
+        let pic = Pic(std::sync::Arc::new(Bitmap { w: 64, h: 64, px: pixel.repeat(64 * 64) }));
+        let art = Surface::cover(9, None).with_preview(Some(pic.clone()));
+        let mut app = sample::app(&|name| sample_pic(&ink, name));
+        app.config.nhac.nen_nhac = AlbumBackground::CaBang;
+        let m = app.media.as_mut().unwrap();
+        m.cover = Some(pic);
+        (m.length, m.position, m.at) = (57_000, 6_500, 0);
+        app.lyrics.insert(track_key(m).unwrap(), Some(parse_lrc(SONG)));
+        app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Lyrics))));
+        for surface in [None, Some(&art)] {
+            let cx = Cx { art: surface, ..Cx::new(&app, 0, &ink) };
+            let mut panel = view::panel(&cx, Page::Home);
+            let l = layout(&ink, &panel, view::PANEL_W, 900.);
+            let Kind::Stack(layers) = &mut panel.kind else { unreachable!() };
+            layers.last_mut().unwrap().opacity = 0.;
+            let bitmap = paint(&ink, &panel, &l, 1.);
+            for y in 145..510 {
+                for x in 20..418 {
+                    let i = ((y * bitmap.w + x) * 4) as usize;
+                    let px = &bitmap.px[i..];
+                    worst = worst.min(wcag_contrast(WHITE, (px[2], px[1], px[0])));
+                }
+            }
+        }
+        for playing in [true, false] {
+            let m = app.media.as_mut().unwrap();
+            m.position = 31_500;
+            m.playing = playing;
+            let n = view::panel(&Cx::new(&app, 0, &ink), Page::Home);
+            let l = layout(&ink, &n, view::PANEL_W, 900.);
+            let tree = layer::extract(Key::of("panel"), &n, &l);
+            let dots: Vec<_> = tree.layers.iter().filter(|s| matches!(s.motion, Motion::Interlude { .. })).collect();
+            assert_eq!(dots.len(), 3);
+            assert!(dots[0].opacity > dots[1].opacity && dots[1].opacity > dots[2].opacity);
+            assert_eq!(dots.iter().any(|s| matches!(s.motion, Motion::Interlude { duration: 1.., .. })), playing);
+        }
+    }
+    println!("Tương phản chữ trắng trên nền lời sáng nhất {worst:.2}:1");
+    assert!(worst >= 4.5);
 }

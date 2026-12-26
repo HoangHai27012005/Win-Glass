@@ -6,6 +6,7 @@ use std::path::Path;
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, TILE2, WARN, WHITE};
 use pilune_core::data::{Ci, GitHubState, Pull, Repo, Unix, Wall, WallTab, WallsState};
 use pilune_core::fmt;
+use pilune_core::widget::time::{date_of, day_number, weekday_of};
 use pilune_core::msg::{Action, Card, Place, RepoIn};
 use pilune_ui::node::{Align, Key, Len, Motion, Node, col, icon, pic, row, space, stack, text};
 
@@ -79,11 +80,15 @@ fn heat_top(vals: &[u32]) -> f32 {
     let mut busy: Vec<u32> = vals.iter().copied().filter(|v| *v > 0).collect();
     busy.sort_unstable();
     let (Some(most), Some(usual)) = (busy.last(), busy.get(busy.len() / 2)) else { return 1.0 };
-    (*most).min(usual * 4) as f32
+    (*most).min(usual.saturating_mul(4)) as f32
+}
+
+fn today_slot(weekday: u8) -> usize {
+    (HEAT_WEEKS - 1) * 7 + usize::from(weekday % 7)
 }
 
 fn heatmap_values(days: &[u32], weekday: u8) -> [u32; HEAT_WEEKS * 7] {
-    let today_slot = (HEAT_WEEKS - 1) * 7 + (weekday % 7) as usize;
+    let today_slot = today_slot(weekday);
     std::array::from_fn(|idx| {
         if idx > today_slot {
             return 0;
@@ -173,18 +178,18 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
 // ---- Thẻ GitHub ----
 
 pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
-    let days = cx.app.coding.days();
+    let days = cx.app.coding.days(&cx.app.clock);
     let Some(g) = cx.app.coding.github.as_ref().filter(|g| g.state != GitHubState::LoggedOut) else {
         // Chưa đăng nhập thì vẫn có số commit trên máy này.
         let (why, name, action) = match &cx.app.coding.github {
             Some(_) => (t!("Đăng nhập để xem PR và CI.", "Sign in to see PRs and CI."), t!("Đăng nhập GitHub", "Sign in to GitHub"), Action::GitHubLogin),
             None => (t!("Cài GitHub CLI rồi đăng nhập để xem PR và CI.", "Install GitHub CLI and sign in to see PRs and CI."), t!("Tải GitHub CLI", "Get GitHub CLI"), Action::Url("https://cli.github.com".into())),
         };
-        let mut out = vec![title("GitHub").pad(0.0, 0.0, 0.0, 12.0)];
+        let mut out = vec![title("GitHub").pad(0., 0., 0., 12.)];
         if !days.is_empty() {
             let today = days.last().copied().unwrap_or(0);
             out.push(text(tf!("{today} commit hôm nay trên máy này", "{today} local commits today"), 14.0, 600));
-            out.push(heat(cx, &days).pad(0.0, 12.0, 0.0, 12.0));
+            out.push(github_heat(cx, &days).pad(0.0, 12.0, 0.0, 12.0));
         }
         out.push(note(why));
         out.push(row([action_button(cx, name, true, Some(action)).pad(15.0, 0.0, 15.0, 0.0)]).pad(0.0, 12.0, 0.0, 0.0));
@@ -204,7 +209,7 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
                 .pad(0.0, 0.0, 0.0, 12.0),
         );
     } else {
-        out.push(title("GitHub").pad(0.0, 0.0, 0.0, 12.0));
+        out.push(title("GitHub").pad(0., 0., 0., 12.));
     }
 
     let today = days.last().copied().unwrap_or(0);
@@ -228,9 +233,9 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
         .gap(8.0),
     );
 
-    out.push(heat(cx, &days).pad(0.0, 12.0, 0.0, 0.0));
-    if today > g.days.last().copied().unwrap_or(0) {
-        out.push(text(t!("Gồm commit trên máy ở kho riêng và nhánh khác, GitHub không tính.", "Includes local commits in private repos and branches GitHub skips."), 12.0, 500).color(MUTED).pad(0.0, 8.0, 0.0, 0.0));
+    out.push(github_heat(cx, &days).pad(0.0, 12.0, 0.0, 0.0));
+    if cx.app.coding.commits.days.iter().any(|&v| v != 0) {
+        out.push(text(t!("Tính cả kho riêng và nhánh khác trên máy.", "Includes local private repos and other branches."), 12.0, 500).color(MUTED).pad(0.0, 8.0, 0.0, 0.0));
     }
 
     let now = cx.app.unix();
@@ -255,15 +260,73 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
 
 /// Ô đậm nhạt của 26 tuần gần nhất, số cuối là hôm nay.
 pub(super) fn heat(cx: &Cx, days: &[u32]) -> Node<Action> {
-    let vals = heatmap_values(days, cx.app.clock.weekday);
+    heat_grid(cx, days, false)
+}
+
+fn github_heat(cx: &Cx, days: &[u32]) -> Node<Action> {
+    let c = &cx.app.clock;
+    let start = day_number(c.year, c.month, c.day) - today_slot(c.weekday) as i64;
+    let mut labels = Vec::new();
+    let mut last = 0;
+    for week in 0..HEAT_WEEKS {
+        let (_, month, day) = date_of(start + week as i64 * 7);
+        // Cột thứ Hai đầu tiên của tháng. Bỏ nhãn sát mép hoặc quá gần nhãn trước.
+        if week != 0 && (day > 7 || week - last < 3 || week + 2 >= HEAT_WEEKS) { continue; }
+        let short = fmt::month(month);
+        let label = text(tf!("T{month}", "{short}"), 12., 500).color(MUTED);
+        let x = week as f32 * (HEAT_CELL + HEAT_GAP);
+        labels.push(row([label]).pad(x, 0., 0., 0.));
+        last = week;
+    }
+    col([stack(labels).size(350., 20.).key(Key::of("github-months"), Motion::Jump), heat_grid(cx, days, true)])
+}
+
+fn day_label(cx: &Cx, date: i64, n: u32) -> String {
+    let (y, m, d) = date_of(date);
+    let weekday = [
+        t!("Thứ Hai", "Monday"), t!("Thứ Ba", "Tuesday"), t!("Thứ Tư", "Wednesday"),
+        t!("Thứ Năm", "Thursday"), t!("Thứ Sáu", "Friday"), t!("Thứ Bảy", "Saturday"),
+        t!("Chủ nhật", "Sunday"),
+    ][weekday_of(date) as usize];
+    let count = match n {
+        0 => t!("Không có commit", "No commits").into(),
+        1 => "1 commit".to_owned(),
+        _ => tf!("{n} commit", "{n} commits"),
+    };
+    let month = fmt::month(m);
+    let mut label = tf!("{weekday}, {d:02}/{m:02}/{y} · {count}", "{weekday}, {month} {d}, {y} · {count}");
+    if let Some(top) = cx.app.coding.commits.top.get(&date) {
+        let names = top.iter().take(2).map(|(name, count)| {
+            let mut short: String = name.chars().take(12).collect();
+            if short.len() < name.len() { short.push('…'); }
+            format!("{short} ({count})")
+        }).collect::<Vec<_>>();
+        label.push('\n');
+        label.push_str(&names.join("  ·  "));
+    }
+    label
+}
+
+fn heat_grid(cx: &Cx, days: &[u32], github: bool) -> Node<Action> {
+    let clock = &cx.app.clock;
+    let today = day_number(clock.year, clock.month, clock.day);
+    let today_slot = today_slot(clock.weekday);
+    let vals = heatmap_values(days, clock.weekday);
     let top = heat_top(&vals);
     let accent = cx.theme().accent;
     let cols: Vec<Node<Action>> = (0..HEAT_WEEKS)
         .map(|w| {
             let cells: Vec<Node<Action>> = (0..7)
                 .map(|d| {
-                    let v = vals[w * 7 + d];
-                    blank(Len::Px(HEAT_CELL), HEAT_CELL).bg(mix_heat(accent, v as f32 / top)).radius(2.5)
+                    let i = w * 7 + d;
+                    let v = vals[i];
+                    let cell = blank(Len::Px(HEAT_CELL), HEAT_CELL).radius(2.5);
+                    if github && i > today_slot { return cell; }
+                    let cell = cell.bg(mix_heat(accent, v as f32 / top));
+                    if github {
+                        let date = today - (today_slot - i) as i64;
+                        cell.hover(WHITE.alpha(0.88)).instant_tip(day_label(cx, date, v))
+                    } else { cell }
                 })
                 .collect();
             col(cells).gap(HEAT_GAP)
@@ -478,7 +541,7 @@ pub(super) fn project_cluster(cx: &Cx) -> Node<Action> {
 
 pub(super) fn github_cluster(cx: &Cx) -> Node<Action> {
     let mut kids = vec![icon("m-github", 16.0).color(WHITE)];
-    let days = cx.app.coding.days();
+    let days = cx.app.coding.days(&cx.app.clock);
     if days.is_empty() {
         kids.push(text("GitHub", 14.5, 500).color(if cx.notch() { WHITE.alpha(0.82) } else { MUTED }));
     } else {

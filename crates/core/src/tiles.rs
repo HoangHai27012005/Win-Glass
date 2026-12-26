@@ -92,6 +92,7 @@ impl App {
         if pages.len() + 1 >= MAX_PAGES || (lyrics && pages.iter().any(|p| p.id == "loi")) {
             return;
         }
+        if lyrics { self.config.pill.bo_trang_loi = false; }
         pages.push(PillPage { id: if lyrics { "loi".into() } else { String::new() }, ..Default::default() });
         self.select_page(self.config.pill.trang.len());
         self.save_pages(None, fx);
@@ -121,7 +122,9 @@ impl App {
             }
             return;
         }
-        self.config.pill.trang.remove(page - 1);
+        if self.config.pill.trang.remove(page - 1).id == "loi" {
+            self.config.pill.bo_trang_loi = true;
+        }
         self.select_page(page);
         self.save_pages(Some(page - 1), fx);
     }
@@ -160,7 +163,7 @@ impl App {
     }
 
     fn save_tiles(&self, fx: &mut Vec<Effect>) {
-        if !self.config.pill.trang.is_empty() {
+        if self.config.pill.trang.iter().any(|p| p.id.is_empty()) {
             return self.save_pages(None, fx);
         }
         let list = Value::List(self.config.pill.o.clone());
@@ -266,6 +269,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new(Config::default(), Saved::default());
+        app.config.pill.trang.clear();
         app.config.pill.o = ["agent", "viec", "ke", "lich"].map(String::from).into();
         app
     }
@@ -291,7 +295,7 @@ mod tests {
         let src = "[pill]\no = ['viec'] # đầu\n[[pill.trang]]\nten = 'Máy' # tên\no = ['viec','mang','plugin-da-go']\n";
         let mut app = App::new(config::parse(src).unwrap(), Saved::default());
         assert_eq!(app.tiles(), ["viec"]);
-        run(&mut app, Do::PillPage(1));
+        run(&mut app, Do::PillPage(2));
         assert_eq!(app.tiles(), ["mang"]);
         assert!(!app.spare_tiles().contains(&"viec"));
         let mut fx = vec![];
@@ -306,6 +310,34 @@ mod tests {
         }
         assert_eq!(app.config.pill.trang.len(), 5);
         assert_eq!(app.config.pill.trang.iter().filter(|p| p.id == "loi").count(), 1);
+    }
+
+    #[test]
+    fn default_lyrics_migrate_once_respect_capacity_and_stay_deleted() {
+        for src in ["", "[pill]\n", config::DEFAULT] {
+            assert_eq!(config::parse(src).unwrap().pill.trang, Config::default().pill.trang);
+        }
+        let custom = "[[pill.trang]]\nten = 'Máy' # ghi chú\no = ['mang']\n";
+        let full = custom.repeat(MAX_PAGES - 1);
+        let pages = config::parse(&full).unwrap().pill.trang;
+        assert_eq!(pages.len(), MAX_PAGES - 1);
+        assert!(pages.iter().all(|p| p.ten == "Máy"));
+        let mut src = custom.to_string();
+        let mut app = App::new(config::parse(&src).unwrap(), Saved::default());
+        assert_eq!(app.config.pill.trang[0].id, "loi");
+        assert_eq!(app.config.pill.trang[1].ten, "Máy");
+        for action in [Do::PillPage(1), Do::DeletePage(false), Do::AddPage(true), Do::AddPage(true)] {
+            for effect in run(&mut app, action) {
+                if let Effect::EditConfig(e) = effect { src = config::edit(&src, &e).unwrap(); }
+            }
+            let cfg = config::parse(&src).unwrap();
+            assert_eq!(cfg.pill, app.config.pill);
+            assert!(src.contains("# ghi chú"));
+            app = App::new(cfg, Saved::default());
+            app.select_page(1);
+        }
+        assert_eq!(app.config.pill.trang.len(), 2);
+        assert_eq!(app.config.pill.trang[1].id, "loi");
     }
 
     #[test]
@@ -351,7 +383,8 @@ mod tests {
             run(&mut app, Do::PillPage(0));
             step(&mut app, "viec", Sorted::Start);
             step(&mut app, "viec", Sorted::Near(page_slot(1), false));
-            let fresh = Config::default();
+            let mut fresh = Config::default();
+            fresh.pill.trang.clear();
             app.on(50, Msg::Event(Event::Config(Box::new(fresh.clone()))));
             step(&mut app, "viec", Sorted::Away);
             let fx = step(&mut app, "viec", end);

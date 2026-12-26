@@ -124,7 +124,7 @@ pub(crate) fn stream(
     redirects: Redirects,
     receive: impl FnMut(u16, &[u8]) -> io::Result<()>,
 ) -> io::Result<Reply> {
-    stream_checked(method, url, headers, body, limit, timeout, redirects, None, receive)
+    stream_checked(&mut Session::open()?, method, url, headers, body, limit, timeout, redirects, None, receive)
 }
 
 /// GET một địa chỉ và kiểm tra cả URL đầu lẫn mọi đích chuyển hướng 3xx bằng `allow`.
@@ -135,14 +135,73 @@ pub fn get_allowed(
     timeout: Duration,
     allow: &dyn Fn(&str) -> bool,
 ) -> io::Result<Reply> {
-    if !allow(url) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, t!("tên miền không được phép", "Domain blocked")));
+    Session::open()?.get_allowed(url, headers, limit, timeout, allow, &|| false)
+}
+
+/// Một phiên cho một chuỗi yêu cầu đồng bộ. Đóng kết nối trước khi trả phiên.
+pub(crate) struct Session {
+    connection: Option<(ParsedUrl, HInternet)>,
+    session: HInternet,
+}
+
+impl Session {
+    pub(crate) fn open() -> io::Result<Self> {
+        let ua = wide(USER_AGENT);
+        // SAFETY: Chuỗi UTF-16 kết thúc NUL hợp lệ suốt lời gọi WinHttpOpen đồng bộ.
+        let session = HInternet(unsafe {
+            WinHttpOpen(
+                PCWSTR(ua.as_ptr()),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            )
+        });
+        if session.0.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { connection: None, session })
     }
-    stream_checked("GET", url, headers, None, limit, timeout, Redirects::SameHost, Some(allow), |_, _| Ok(()))
+
+    fn connect(&mut self, cur: &ParsedUrl) -> io::Result<&HInternet> {
+        if self.connection.as_ref().is_some_and(|(prev, _)| {
+            prev.secure == cur.secure && prev.port == cur.port && prev.host.eq_ignore_ascii_case(&cur.host)
+        }) {
+            return Ok(&self.connection.as_ref().unwrap().1);
+        }
+        let host = wide(&cur.host);
+        // SAFETY: `self.session.0` hợp lệ và `host` kết thúc bằng NUL.
+        let connect = HInternet(unsafe { WinHttpConnect(self.session.0, PCWSTR(host.as_ptr()), cur.port, 0) });
+        if connect.0.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(&self.connection.insert((cur.clone(), connect)).1)
+    }
+
+    pub(crate) fn get_allowed(
+        &mut self,
+        url: &str,
+        headers: &[(&str, &str)],
+        limit: usize,
+        timeout: Duration,
+        allow: &dyn Fn(&str) -> bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Reply> {
+        if !allow(url) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, t!("tên miền không được phép", "Domain blocked")));
+        }
+        stream_checked(self, "GET", url, headers, None, limit, timeout, Redirects::SameHost, Some(allow), |_, _| {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn stream_checked(
+    session: &mut Session,
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
@@ -170,32 +229,12 @@ fn stream_checked(
     }
     let deadline = Instant::now() + timeout;
 
-    let ua = wide(USER_AGENT);
-    // SAFETY: Chuỗi UTF-16 kết thúc NUL hợp lệ suốt lời gọi WinHttpOpen đồng bộ.
-    let session = HInternet(unsafe {
-        WinHttpOpen(
-            PCWSTR(ua.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        )
-    });
-    if session.0.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-
     let mut cur = orig.clone();
     let mut cur_method = method;
     let mut cur_body = body;
 
     for hop in 0..=MAX_REDIRECTS {
-        let host = wide(&cur.host);
-        // SAFETY: `session.0` hợp lệ và `host` kết thúc bằng NUL.
-        let connect = HInternet(unsafe { WinHttpConnect(session.0, PCWSTR(host.as_ptr()), cur.port, 0) });
-        if connect.0.is_null() {
-            return Err(io::Error::last_os_error());
-        }
+        let connect = session.connect(&cur)?;
 
         let verb = wide(cur_method);
         let target = wide(&cur.target);
@@ -272,6 +311,10 @@ fn stream_checked(
             let Some(loc) = query_text(req.0, WINHTTP_QUERY_LOCATION) else {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, t!("chuyển hướng thiếu địa chỉ", "Missing redirect URL")));
             };
+            #[cfg(test)]
+            if allow_redirect.is_some() {
+                eprintln!("  chuyển hướng {status} sau {} ms", timeout.saturating_sub(deadline.saturating_duration_since(Instant::now())).as_millis());
+            }
             let next = resolve_redirect(&cur, &loc)?;
             if let Some(allow) = allow_redirect {
                 if !allow(&next.to_url()) {

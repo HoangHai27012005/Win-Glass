@@ -52,7 +52,12 @@ impl LyricsSource {
         let base = self.base_url.clone();
         worker::aside(move || {
             let cancelled = || seq.load(Ordering::Relaxed) != ticket;
-            let result = lookup(&base, &key, cancelled);
+            if cancelled() { return; }
+            let result = if crate::artwork::is_metered_network() {
+                Err(io::Error::other("Mạng tính phí"))
+            } else {
+                lookup(&base, &key, cancelled)
+            };
             if !cancelled() {
                 emit(match result {
                     Ok(lyrics) => Event::Lyrics(key, lyrics),
@@ -126,7 +131,8 @@ fn lookup(base: &str, key: &TrackKey, cancelled: impl Fn() -> bool) -> io::Resul
         if best.as_ref().is_none_or(|(r, _)| rank < *r) {
             best = Some((rank, lyrics));
         }
-        !rank.0
+        // /get có thể trả bản thu khác. Chỉ dừng sớm khi khớp tới giây làm tròn.
+        !rank.0 && rank.1 <= 0.5
     };
     if key.duration_s > 0 {
         let reply = http_get(&format!("{base}/api/get?{query}&duration={}", key.duration_s))?;
@@ -239,6 +245,15 @@ mod tests {
         assert!(req1.starts_with("GET /api/get?"));
         assert!(req2.starts_with("GET /api/search?"));
         assert!(req2.contains("User-Agent: Pilune\r\n"));
+    }
+
+    #[test]
+    fn approximate_get_does_not_hide_a_better_synced_version() {
+        let key = TrackKey { title: "Song".into(), artist: "Band".into(), duration_s: 200 };
+        let near = r#"{"artistName":"Band","trackName":"Song","duration":202.5,"syncedLyrics":"[00:05]A"}"#;
+        let exact = r#"[{"artistName":"Band","trackName":"Song","duration":200,"syncedLyrics":"[00:02]B"}]"#;
+        let (url, _requests) = start_mock(vec![(200, near.into()), (200, exact.into())]);
+        assert_eq!(fetch_from(&url, &key, || false).unwrap().line_at(2000), Some("B"));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::CoverQuality;
-use crate::data::Media;
+use crate::data::{Media, Pic};
 use crate::search::bare;
 
 /// Số bài gần nhất nhớ trạng thái bìa động trong RAM.
@@ -21,6 +21,16 @@ pub struct ArtKey {
     pub album: String,
     pub title: String,
     pub quality: CoverQuality,
+}
+
+impl ArtKey {
+    /// Khi biết album, tên bài chỉ dùng để tìm dự phòng trên Apple.
+    fn same_cover(&self, other: &Self) -> bool {
+        self.quality == other.quality
+            && self.artist.eq_ignore_ascii_case(&other.artist)
+            && self.album.eq_ignore_ascii_case(&other.album)
+            && (!self.album.is_empty() || self.title == other.title)
+    }
 }
 
 /// Tạo khoá tìm bìa động từ thông tin bài đang phát. Cần có ca sĩ và ít nhất album hoặc tên bài.
@@ -771,11 +781,26 @@ pub fn is_valid_mp4(bytes: &[u8]) -> bool {
 pub struct ArtworkState {
     cache: VecDeque<(ArtKey, Option<String>)>,
     pending: Option<ArtKey>,
+    stills: VecDeque<(ArtKey, Pic)>,
 }
 
 impl ArtworkState {
+    pub fn is_pending(&self, key: &ArtKey) -> bool {
+        self.pending.as_ref().is_some_and(|k| k.same_cover(key))
+    }
+
+    pub fn still_of(&self, key: &ArtKey) -> Option<&Pic> {
+        self.stills.iter().find(|(k, _)| k.same_cover(key)).map(|(_, pic)| pic)
+    }
+
+    pub fn insert_still(&mut self, key: ArtKey, pic: Pic) {
+        self.stills.retain(|(k, _)| !k.same_cover(&key));
+        self.stills.push_front((key, pic));
+        self.stills.truncate(4);
+    }
+
     pub fn path_of(&self, key: &ArtKey) -> Option<&str> {
-        self.cache.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_deref())
+        self.cache.iter().find(|(k, _)| k.same_cover(key)).and_then(|(_, v)| v.as_deref())
     }
 
     /// Đồng bộ khoá mong muốn. Trả `Some(Some(k))` khi cần gọi tải mới, `Some(None)` khi cần huỷ yêu cầu đang chờ.
@@ -783,7 +808,7 @@ impl ArtworkState {
         let Some(key) = want else {
             return self.pending.take().map(|_| None);
         };
-        if let Some(pos) = self.cache.iter().position(|(k, _)| k == &key) {
+        if let Some(pos) = self.cache.iter().position(|(k, _)| k.same_cover(&key)) {
             if pos > 0
                 && let Some(entry) = self.cache.remove(pos)
             {
@@ -791,7 +816,7 @@ impl ArtworkState {
             }
             return self.pending.take().map(|_| None);
         }
-        if self.pending.as_ref() == Some(&key) {
+        if self.is_pending(&key) {
             return None;
         }
         self.pending = Some(key.clone());
@@ -799,10 +824,10 @@ impl ArtworkState {
     }
 
     pub fn insert(&mut self, key: ArtKey, path: Option<String>) {
-        if self.pending.as_ref() == Some(&key) {
+        if self.is_pending(&key) {
             self.pending = None;
         }
-        if let Some(pos) = self.cache.iter().position(|(k, _)| k == &key) {
+        if let Some(pos) = self.cache.iter().position(|(k, _)| k.same_cover(&key)) {
             self.cache.remove(pos);
         }
         self.cache.push_front((key, path));
@@ -811,6 +836,7 @@ impl ArtworkState {
 
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.stills.clear();
         self.pending = None;
     }
 }
@@ -1024,6 +1050,56 @@ clip_486-.mp4
         assert!(is_valid_mp4(&mp4));
         assert!(!is_valid_mp4(b"<html>not an mp4 file at all</html>"));
         assert!(!is_valid_mp4(b"\x00\x00\x00\x14ftyp"));
+    }
+
+    #[test]
+    fn same_album_keeps_pending_download_and_ready_surface() {
+        let mut state = ArtworkState::default();
+        let key = |album: &str, title: &str| {
+            art_key(&media("A", album, title, true), CoverQuality::Vua).unwrap()
+        };
+        let a = key("Album", "Một");
+        let b = key("Album", "Hai");
+        assert_eq!(state.sync(Some(a.clone())), Some(Some(a.clone())));
+        assert_eq!(state.sync(Some(b.clone())), None);
+        state.insert(a, Some("clip.mp4".into()));
+        assert_eq!(state.path_of(&b), Some("clip.mp4"));
+        assert_eq!(state.sync(Some(b.clone())), None);
+        for other in [
+            ArtKey { artist: "B".into(), ..b.clone() },
+            ArtKey { quality: CoverQuality::Net, ..b },
+            key("", "Một"),
+            key("", "Hai"),
+        ] {
+            assert_eq!(state.path_of(&other), None);
+            assert_eq!(state.sync(Some(other.clone())), Some(Some(other)));
+        }
+    }
+
+    #[test]
+    fn still_follows_album_and_respects_motion_settings() {
+        use crate::data::Bitmap;
+        let mut app = App::new(Config::default(), Saved::default());
+        let pic = |side: u32| Pic(std::sync::Arc::new(Bitmap {
+            w: side, h: side, px: vec![0; side as usize * side as usize * 4],
+        }));
+        let mut song = media("A", "Album", "Một", true);
+        let key = art_key(&song, CoverQuality::Vua).unwrap();
+        let small = pic(64);
+        let sharp = pic(196);
+        song.cover = Some(small.clone());
+        app.on(1, Msg::Event(Event::Media(Some(song.clone()))));
+        app.on(2, Msg::Event(Event::ArtworkStill(key, sharp.clone())));
+        assert_eq!(app.current_cover(), Some(&sharp));
+        song.title = "Hai".into();
+        app.on(3, Msg::Event(Event::Media(Some(song.clone()))));
+        assert_eq!(app.current_cover(), Some(&sharp));
+        app.reduced_motion = true;
+        assert_eq!(app.current_cover(), Some(&small));
+        app.reduced_motion = false;
+        song.album = "Khác".into();
+        app.on(4, Msg::Event(Event::Media(Some(song))));
+        assert_eq!(app.current_cover(), Some(&small));
     }
 
     #[test]

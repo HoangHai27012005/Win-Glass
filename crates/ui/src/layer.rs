@@ -429,6 +429,8 @@ fn hash_node_content<A>(
 
 /// Trích danh sách lớp từ cây nút đã bố cục.
 pub fn extract<A>(root_key: Key, node: &Node<A>, laid: &Laid) -> LayerTree {
+    #[cfg(feature = "measure")]
+    let _span = crate::measure::span("hash");
     let mut layers = Vec::new();
     let mut input_seq = 0usize;
     extract_rec(
@@ -531,6 +533,8 @@ fn rect_moved(a: RectF, b: RectF, motion: Motion) -> bool {
 /// So hai cây lớp: cùng khoá cùng nội dung khác chỗ -> chỉ `Move`; khác nội dung -> `Repaint` đúng lớp đó;
 /// mất khoá -> `FadeOut`; khoá mới -> `FadeIn`; không đổi -> rỗng.
 pub fn diff(old: &LayerTree, new: &LayerTree) -> Vec<LayerOp> {
+    #[cfg(feature = "measure")]
+    let _span = crate::measure::span("diff");
     let old_map: HashMap<Key, &LayerSpec> = old.layers.iter().map(|s| (s.key, s)).collect();
     let new_keys: HashSet<Key> = new.layers.iter().map(|s| s.key).collect();
     let mut ops = Vec::new();
@@ -1215,6 +1219,54 @@ pub(crate) struct LayerSet {
 }
 
 impl LayerSet {
+    /// Các cột trang trí không nhận chuột, đổi chiều cao quanh tâm mà không
+    /// thay đổi kích thước hàng. Cập nhật luôn mốc cho lần diff cây kế tiếp.
+    pub(crate) fn centered_heights(
+        &mut self,
+        comp: &Compositor,
+        heights: &[(Key, f32)],
+    ) -> windows::core::Result<bool> {
+        let now = Instant::now();
+        for &(key, h) in heights {
+            let Some(spec) = self.tree.layers.iter_mut().find(|s| s.key == key) else { return Ok(false) };
+            let Some(live) = self.layers.get_mut(&key) else { return Ok(false) };
+            if spec.motion != Motion::Jump || !matches!(live.body, LayerBody::Stretch(_)) {
+                return Ok(false);
+            }
+            let from = spec.rect;
+            let to = RectF { y: from.y + (from.h - h) * 0.5, h, ..from };
+            if rect_moved(from, to, spec.motion) {
+                Self::apply_move(comp, live, from, to, spec.motion, self.scale, false, now)?;
+                spec.rect = to;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Đặt nền trang nguồn theo khung nhìn, bù đúng độ trượt ngang của gốc.
+    /// Nền trang kề chỉ hiện sau khi thay gốc, tránh hai mép video gặp nhau.
+    pub(crate) fn page_backdrop(&self, x: f32, height: f32, visible: bool) {
+        let Some(last) = self.tree.layers.iter().position(|l| l.motion == Motion::PageBackdrop) else { return };
+        for spec in &self.tree.layers[..=last] {
+            let Some(live) = self.layers.get(&spec.key) else { continue };
+            let _ = live.holder.SetIsVisible(visible);
+            if visible {
+                let _ = live.holder.SetOffset(Vector3 {
+                    x: (spec.rect.x * self.scale).round() - x,
+                    y: (spec.rect.y * self.scale).round(), z: 0.,
+                });
+                if (spec.rect.h * self.scale - self.height_px).abs() < 2. {
+                    let y = height / spec.rect.h.max(1.);
+                    let _ = live.holder.SetScale(Vector3 { x: 1., y, z: 1. });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn has_page_backdrop(&self) -> bool {
+        self.tree.layers.iter().any(|l| l.motion == Motion::PageBackdrop)
+    }
+
     pub(crate) fn pixel_bytes(&self) -> usize {
         self.layers.values().chain(self.exiting.iter().map(|e| &e.layer)).map(|layer| {
             let LayerBody::Surface { current, fading, .. } = &layer.body else { return 0 };
@@ -1267,6 +1319,8 @@ impl LayerSet {
         initial: bool,
     ) -> windows::core::Result<bool> {
         let now = Instant::now();
+        #[cfg(feature = "measure")]
+        let _span = crate::measure::span("sync");
         let scale_changed = (self.scale - scale).abs() > 1e-4;
         self.scale = scale;
         self.width_px = (laid.rect.w * scale).ceil().max(1.0);
@@ -1446,7 +1500,14 @@ impl LayerSet {
         // 4. Cập nhật opacity và vị trí cuộn cho các lớp hiện tại.
         for spec in &new_tree.layers {
             if let Some(live) = self.layers.get_mut(&spec.key) {
-                if (live.opacity - spec.opacity).abs() > 1e-3 {
+                if let Motion::Interlude { delay, duration } = spec.motion {
+                    live.opacity = spec.opacity;
+                    jump_to(comp, &live.holder, h!("Opacity"), spec.opacity)?;
+                    if !reduced_motion && duration > 0 {
+                        start_scalar_fade(comp, &live.holder.cast()?, h!("Opacity"), Some(spec.opacity),
+                            1., duration.into(), delay.into());
+                    }
+                } else if (live.opacity - spec.opacity).abs() > 1e-3 {
                     live.opacity = spec.opacity;
                     if reduced_motion || spec.motion == Motion::Jump || initial {
                         let _ = jump_to(comp, &live.holder, h!("Opacity"), spec.opacity);
@@ -1619,6 +1680,14 @@ impl LayerSet {
             live.move_grip(y);
             live.scroll_px = y;
             live.glided = true;
+        }
+    }
+
+    pub(crate) fn hover_lyric(&self, comp: &Compositor, key: Key, on: bool) {
+        if let Some(live) = self.layers.get(&key)
+            && self.tree.layers.iter().any(|s| s.key == key && matches!(s.motion, Motion::Lyric(_)))
+        {
+            let _ = jump_to(comp, &live.holder, h!("Opacity"), if on { 1. } else { live.opacity });
         }
     }
 
@@ -2324,6 +2393,8 @@ impl LayerSet {
         reduced_motion: bool,
         now: Instant,
     ) -> windows::core::Result<()> {
+        #[cfg(feature = "measure")]
+        let _span = crate::measure::span("move");
         if let LayerBody::Stretch(sv) = &mut live.body {
             let l1 = (to.x * scale).round();
             let t1 = (to.y * scale).round();
@@ -2352,8 +2423,7 @@ impl LayerSet {
                         x: r1.max(prev_r) + 1.0,
                         y: b1.max(prev_b) + 1.0,
                     })?;
-                    sv.props.InsertScalar(h!("L"), l1)?;
-                    sv.props.InsertScalar(h!("R"), r1)?;
+                    // L và R là pixel nguyên, đã bằng đích trong nhánh này.
                     let anim_t = comp.CreateScalarKeyFrameAnimation()?;
                     anim_t.SetDuration(ticks_ms(100))?;
                     anim_t.InsertKeyFrame(1.0, t1)?;

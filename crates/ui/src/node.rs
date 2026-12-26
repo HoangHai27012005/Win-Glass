@@ -86,6 +86,10 @@ pub enum Motion {
     Lyric(u16),
     /// Thanh tiến độ chạy tuyến tính đến cuối, còn bao nhiêu mili giây (0 khi dừng).
     Progress(u32),
+    /// Lớp cuối của nền chung đứng yên phía dưới nội dung lật trang.
+    PageBackdrop,
+    /// Chấm nhạc dạo sáng dần sau khoảng chờ, đơn vị mili giây.
+    Interlude { delay: u32, duration: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -190,6 +194,8 @@ pub struct Live<A> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wheel<A> {
+    /// Kéo dọc theo từng dòng, nhường con lăn cho thao tác lật trang.
+    Pan(fn(i32) -> A),
     Plain(fn(i32) -> A),
     Named(String, fn(String, i32) -> A),
 }
@@ -296,6 +302,8 @@ pub struct Node<A> {
     /// Tên đọc cho công cụ hỗ trợ. Rê chuột 0,4 giây thì hiện tên này khi `tip` bật.
     pub label: Option<String>,
     pub tip: bool,
+    /// Chú giải tức thời chỉ nhận đúng vùng vẽ, dùng cho ô dữ liệu nhỏ sát nhau.
+    pub instant_tip: bool,
 }
 
 /// Cách hích một lớp, xem `Win::kick`.
@@ -414,6 +422,7 @@ impl<A> Node<A> {
             on_keys: None,
             label: None,
             tip: false,
+            instant_tip: false,
         }
     }
     pub fn size(self, w: f32, h: f32) -> Self {
@@ -500,6 +509,10 @@ impl<A> Node<A> {
     }
     pub fn on(mut self, g: Gesture, a: A) -> Self {
         self.on.push((g, a));
+        self
+    }
+    pub fn pan_lines(mut self, f: fn(i32) -> A) -> Self {
+        self.wheel = Some(Wheel::Pan(f));
         self
     }
     pub fn wheel(mut self, f: fn(i32) -> A) -> Self {
@@ -589,6 +602,10 @@ impl<A> Node<A> {
         self.on_keys = Some(f);
         self
     }
+    pub fn instant_tip(mut self, label: impl Into<String>) -> Self {
+        self.instant_tip = true;
+        self.tip(label)
+    }
     pub fn tip(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self.tip = true;
@@ -633,6 +650,7 @@ impl<A> Node<A> {
             on_keys,
             label,
             tip,
+            instant_tip,
         } = self;
         let kind = match kind {
             Kind::Row(kids) => Kind::Row(kids.into_iter().map(|c| c.shrink(k)).collect()),
@@ -690,6 +708,7 @@ impl<A> Node<A> {
             on_keys,
             label,
             tip,
+            instant_tip,
         }
     }
 
@@ -731,6 +750,7 @@ impl<A> Node<A> {
             on_keys: _,
             label: _,
             tip: _,
+            instant_tip: _,
         } = self;
         let (kind, color) = match kind {
             Kind::Row(kids) => (Kind::Row(kids.into_iter().map(Self::inert).collect()), color),
@@ -781,6 +801,7 @@ impl<A> Node<A> {
             on_keys: None,
             label: None,
             tip: false,
+            instant_tip: false,
         }
     }
 }

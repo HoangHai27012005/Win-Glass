@@ -258,6 +258,8 @@ impl WarpPainter {
         } else {
             1.0
         };
+        #[cfg(feature = "measure")]
+        let _span = crate::measure::span("paint");
         #[cfg(any(test, feature = "mau"))]
         PAINTS.set(PAINTS.get() + 1);
         let dpi = 96.0 * s;

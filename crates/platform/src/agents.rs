@@ -30,12 +30,17 @@ impl T3 {
         let mut last = None;
         let mut previous = None;
         let mut pace = Pace::default();
-        let poll = worker.every(1, move || {
+        let mut reader = Reader::default();
+        let poll = worker.on_bar(1, move || {
             let stamp = (stamp(&db), stamp(&wal));
-            if last == Some(stamp) || !pace.due() {
+            if last == Some(stamp) {
+                reader = Reader::default();
                 return;
             }
-            let rows = read(&db);
+            if !pace.due() {
+                return;
+            }
+            let rows = reader.read(&db);
             // Nếu SQLite đang bận, thử lại ở nhịp kế tiếp.
             if let Err(rusqlite::Error::SqliteFailure(e, _)) = &rows
                 && matches!(
@@ -122,15 +127,32 @@ fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
-fn read(path: &Path) -> rusqlite::Result<Vec<Agent>> {
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(Duration::from_millis(50))?;
-    query(&db)
+/// Dùng lại lược đồ khi T3 ghi liên tục. Không giữ giao dịch giữa hai nhịp.
+#[derive(Default)]
+struct Reader(Option<(Connection, std::time::Instant)>);
+
+impl Reader {
+    fn read(&mut self, path: &Path) -> rusqlite::Result<Vec<Agent>> {
+        let (db, since) = match self.0.take() {
+            Some(pair) if pair.1.elapsed() < Duration::from_secs(60) => pair,
+            _ => {
+                let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                db.busy_timeout(Duration::from_millis(50))?;
+                // Đủ giữ các trang chỉ mục và lượt mới nhất khi T3 đang ghi liên tục.
+                // Nhịp đầu tiên không có thay đổi sẽ trả cả kết nối lẫn bộ đệm.
+                db.pragma_update(None, "cache_size", -1024)?;
+                (db, std::time::Instant::now())
+            }
+        };
+        let rows = query(&db)?;
+        self.0 = Some((db, since));
+        Ok(rows)
+    }
 }
 
 fn query(db: &Connection) -> rusqlite::Result<Vec<Agent>> {
     // Dấu + giữ thứ tự kết quả nhưng cho SQLite chọn chỉ mục các phiên chưa lưu trữ.
-    let mut stmt = db.prepare("
+    let mut stmt = db.prepare_cached("
     WITH pending AS (
         SELECT thread_id,kind,created_at,
                row_number() OVER(PARTITION BY thread_id ORDER BY kind,created_at) AS pos
@@ -251,5 +273,31 @@ fn perf_poll_agents() {
     let db = env::home_dir().unwrap().join(".t3/userdata/statev2.sqlite");
     let wal = db.with_file_name("statev2.sqlite-wal");
     crate::worker::measure_poll("stamp", 30, 2000, || (stamp(&db), stamp(&wal)));
-    crate::worker::measure_poll("agents", 10, 50, || read(&db).unwrap());
+    crate::worker::measure_poll("mở lại", 10, 50, || Reader::default().read(&db).unwrap());
+    let mut reader = Reader::default();
+    crate::worker::measure_poll("dùng lại", 10, 50, || reader.read(&db).unwrap());
+}
+
+#[test]
+fn reader_sees_commits_and_releases_failed_connections() {
+    let path = env::temp_dir().join(format!("pilune-agents-{}.sqlite", std::process::id()));
+    assert!(!path.exists());
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch("CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id,kind,created_at,resolved_at);
+        CREATE TABLE orchestration_v2_projection_threads(thread_id,title,payload_json,project_id,archived_at,deleted_at);
+        CREATE TABLE orchestration_v2_projection_runs(thread_id,ordinal,provider,status,completed_at,requested_at);
+        CREATE TABLE projection_projects(project_id,title);
+        INSERT INTO orchestration_v2_projection_threads VALUES('a','a','{}',1,NULL,NULL);").unwrap();
+    let mut reader = Reader::default();
+    assert!(reader.read(&path).unwrap().is_empty());
+    let (db, since) = reader.0.as_ref().unwrap();
+    let since = *since;
+    assert!(db.is_autocommit() && db.execute("DELETE FROM projection_projects", []).is_err());
+    writer.execute_batch("INSERT INTO orchestration_v2_projection_runs VALUES('a',1,'codex','running',NULL,'2026-01-01');").unwrap();
+    assert_eq!(reader.read(&path).unwrap().len(), 1);
+    assert_eq!(reader.0.as_ref().unwrap().1, since);
+    writer.execute_batch("DROP TABLE projection_projects").unwrap();
+    assert!(reader.read(&path).is_err() && reader.0.is_none());
+    drop(writer);
+    fs::remove_file(path).unwrap();
 }

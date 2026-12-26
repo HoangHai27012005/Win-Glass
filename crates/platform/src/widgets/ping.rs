@@ -39,7 +39,7 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
     let emit = ctx.emit.clone();
     let alive_poll = alive.clone();
 
-    let poll = ctx.worker.every(EVERY_TICKS, move || {
+    let poll = ctx.worker.on_bar(EVERY_TICKS, move || {
         if !alive_poll.load(Ordering::Acquire) || in_flight.swap(true, Ordering::AcqRel) {
             return;
         }

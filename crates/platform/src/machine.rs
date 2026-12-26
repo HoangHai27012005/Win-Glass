@@ -202,16 +202,18 @@ impl Engines {
             // PERF_INSTANCE_HEADER gồm kích thước và ID, sau tên là PERF_COUNTER_DATA.
             let header = *words.first()?;
             let size = header as u32 as usize / 8;
-            let name = words.get(1..size)?;
-            let data = words.get(size..)?;
-            if *data.first()? as u32 != 8 {
+            let [counter, value, ..] = words.get(size..)? else { return None };
+            let stride = (*counter >> 32) as usize / 8;
+            if size == 0 || *counter as u32 != 8 || stride < 2 {
                 return None;
             }
-            let value = *data.get(1)?;
+            let value = *value;
             let id = (header >> 32) as u32;
             if value > 0 && let Some(&old) = self.prev.get(&id)
                 && value > old
             {
+                // Chỉ tách tên khi bộ đếm tăng. Phần lớn engine đang nghỉ.
+                let name = words.get(1..size)?;
                 // SAFETY: u64 căn hàng cho u16, đọc đúng số byte trong tên, không thay đổi bộ đệm.
                 let text = unsafe {
                     std::slice::from_raw_parts(name.as_ptr().cast::<u16>(), name.len() * 4)
@@ -225,7 +227,7 @@ impl Engines {
                 *sums.entry(key).or_default() += value - old;
             }
             self.next.insert(id, value);
-            words = data.get((*data.first()? >> 32) as usize / 8..)?;
+            words = words.get(size + stride..)?;
         }
         std::mem::swap(&mut self.prev, &mut self.next);
         percent(
@@ -538,7 +540,7 @@ impl Machine {
             known: Known::new(),
         }));
         let each = reader.clone();
-        let poll = worker.every(1, move || each.lock().unwrap().tick());
+        let poll = worker.on_bar(1, move || each.lock().unwrap().tick());
         Self { state, worker: worker.clone(), reader, _poll: poll }
     }
     pub fn watch(&self, tab: Option<Tab>) {

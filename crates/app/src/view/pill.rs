@@ -183,6 +183,10 @@ fn lyric(cx: &Cx, line: &str, room: f32, h: f32) -> Node<Action> {
     small(if fits(12.0) { 12.0 } else { 10.5 }, 2)
 }
 
+pub(crate) fn wave_height(level: f32) -> f32 {
+    (14.0 * level.clamp(0.0, 1.0)).max(2.0)
+}
+
 fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32, h: f32) -> Node<Action> {
     let theme = cx.theme();
     let cover = match &media.cover {
@@ -194,7 +198,7 @@ fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32, h: f32) -> Node<A
         .iter()
         .enumerate()
         .map(|(i, &level)| {
-            let bh = (14.0 * level.clamp(0.0, 1.0)).max(2.0);
+            let bh = wave_height(level);
             Node::new(Kind::Space)
                 .size(2.5, bh)
                 .bg(theme.accent_light)

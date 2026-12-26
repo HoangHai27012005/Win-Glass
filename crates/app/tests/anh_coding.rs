@@ -125,6 +125,8 @@ fn mockup_bang3_pages_match() {
 
     // Ảnh mẫu Đợt 3 chưa có thẻ Hôm nay: tắt `hom_nay` riêng khi đối chiếu ảnh mẫu cũ.
     let mut app_home = coding_app(&ink);
+    // Ảnh mốc chỉ có trang chính, chưa có dải chấm lật trang.
+    app_home.config.pill.trang.clear();
     app_home.config.pill.hom_nay = false;
     // Ảnh đối chiếu cũ dùng nền theo chủ đề.
     app_home.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::Tat;

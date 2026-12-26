@@ -676,7 +676,7 @@ impl SessionWatch {
         let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let queue = worker.clone();
         let watch = wanted.clone();
-        let poll = worker.every(1, move || {
+        let poll = worker.on_bar(1, move || {
             use std::sync::atomic::Ordering;
             if watch.lock().unwrap().is_empty() || busy.swap(true, Ordering::AcqRel) {
                 return;

@@ -717,7 +717,10 @@ fn default_giay_tin() -> u8 {
 #[serde(default, deny_unknown_fields)]
 pub struct PillConfig {
     pub ten: String,
+    #[serde(default)]
     pub trang: Vec<PillPage>,
+    /// Phân biệt người đã xoá trang lời với cấu hình cũ chưa có trang này.
+    pub bo_trang_loi: bool,
     pub dang: Shape,
     pub mo_bang: OpenBy,
     /// Mép màn hình của pill.
@@ -783,7 +786,8 @@ impl Default for PillConfig {
             giu_nhac: true,
             o: default_tiles(),
             ten: String::new(),
-            trang: Vec::new(),
+            trang: vec![PillPage { id: "loi".into(), ..Default::default() }],
+            bo_trang_loi: false,
             hom_nay: true,
             giay_tin: default_giay_tin(),
             tai_file: true,
@@ -1459,7 +1463,11 @@ tai_file = true
 # AppUserModelID hoặc tên app không hiện thông báo trên pill.
 bo_qua_app = []
 
-# Thêm tối đa 5 trang sau trang chính. Một ô chỉ nằm ở một trang.
+# Trang 2 mặc định hiện lời. Đặt bo_trang_loi = true để bỏ trang mặc định.
+# Tối đa 5 trang sau trang chính. Một ô chỉ nằm ở một trang.
+# [[pill.trang]]
+# id = \"loi\"
+#
 # [[pill.trang]]
 # ten = \"Máy tính\"
 # o = [\"may_tinh\", \"mang\", \"o_dia\"]
@@ -1657,6 +1665,11 @@ pub fn parse(text: &str) -> Result<Config, String> {
     cfg.pill.trang.truncate(MAX_PAGES - 1);
     let mut lyrics = false;
     cfg.pill.trang.retain(|p| p.id.is_empty() || (p.id == "loi" && !std::mem::replace(&mut lyrics, true)));
+    if lyrics {
+        cfg.pill.bo_trang_loi = false;
+    } else if !cfg.pill.bo_trang_loi && cfg.pill.trang.len() < MAX_PAGES - 1 {
+        cfg.pill.trang.insert(0, PillPage { id: "loi".into(), ..Default::default() });
+    }
     cfg.pill.giay_tin = cfg.pill.giay_tin.clamp(3, 15);
     cfg.giao_dien.kinh_mo = cfg.giao_dien.kinh_mo.min(100);
     cfg.giao_dien.kinh_phu = cfg.giao_dien.kinh_phu.min(100);
@@ -1694,6 +1707,22 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
             };
             update_tiles(pill, first);
             let mut tables = pill.remove("trang").and_then(|i| i.into_array_of_tables().ok()).unwrap_or_default();
+            // Khớp chỉ số với trang mặc định vừa chèn khi đọc file cũ, giữ ghi chú theo đúng trang.
+            let implicit = tables.len() < MAX_PAGES - 1
+                && pill.get("bo_trang_loi").and_then(toml_edit::Item::as_bool) != Some(true)
+                && !tables.iter().any(|t| t.get("id").and_then(toml_edit::Item::as_str) == Some("loi"));
+            if implicit {
+                let mut first = toml_edit::Table::new();
+                if let Some(pos) = tables.get(0).and_then(toml_edit::Table::position) {
+                    first.set_position(pos);
+                }
+                tables = std::iter::once(first).chain(tables).collect();
+            }
+            if pages.iter().any(|p| p.id == "loi") {
+                pill.remove("bo_trang_loi");
+            } else {
+                set_value(pill, "bo_trang_loi", true.into());
+            }
             if let Some(i) = *removed && i < tables.len() {
                 tables.remove(i);
             }

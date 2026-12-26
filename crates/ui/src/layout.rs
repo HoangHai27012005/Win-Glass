@@ -20,6 +20,8 @@ pub struct Laid {
 
 /// Đo từ dưới lên và chia phần thừa cho `Fill` từ trên xuống.
 pub fn layout<A>(_ink: &Ink, n: &Node<A>, max_w: f32, max_h: f32) -> Laid {
+    #[cfg(feature = "measure")]
+    let _span = crate::measure::span("layout");
     let (w, h) = measure(n, max_w.max(0.0), max_h.max(0.0), None, None);
     place(n, 0.0, 0.0, w, h)
 }

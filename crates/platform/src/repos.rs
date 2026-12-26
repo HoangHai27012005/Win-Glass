@@ -95,7 +95,7 @@ struct Commits {
     poll: Option<PollHandle>,
     running: bool,
     last: Option<Instant>,
-    sent: Option<Vec<u32>>,
+    sent: Option<pilune_core::data::LocalCommits>,
 }
 
 pub struct Repos {
@@ -410,12 +410,14 @@ fn trigger_commits(weak: &Weak<Mutex<State>>) {
 }
 
 /// Commit của người dùng theo ngày trên máy này, ở mọi nhánh, không tính commit gộp. Phần tử cuối là hôm nay.
-fn commit_days(git: &Path, repos: &[PathBuf], cancel: &dyn Fn() -> bool) -> Vec<u32> {
+fn commit_days(git: &Path, repos: &[PathBuf], cancel: &dyn Fn() -> bool) -> pilune_core::data::LocalCommits {
     // SAFETY: hàm chỉ trả giờ hiện tại, không nhận con trỏ.
     let t = unsafe { GetLocalTime() };
     let number = |y, m, d| pilune_core::widget::time::day_number(y, m, d);
     let today = number(i32::from(t.wYear), t.wMonth as u8, t.wDay as u8);
-    let mut days = vec![0u32; COMMIT_DAYS];
+    let mut stats = pilune_core::data::LocalCommits {
+        days: vec![0; COMMIT_DAYS], last_day: Some(today), ..Default::default()
+    };
     // Các worktree của một kho dùng chung lịch sử: mỗi kho chỉ đếm một lần, mỗi commit cũng vậy.
     let (mut stores, mut seen) = (HashSet::new(), HashSet::new());
     for repo in repos {
@@ -443,17 +445,26 @@ fn commit_days(git: &Path, repos: &[PathBuf], cancel: &dyn Fn() -> bool) -> Vec<
         ]) else {
             continue;
         };
+        let mut counts = [0_u32; COMMIT_DAYS];
         for line in String::from_utf8_lossy(&log.stdout).lines() {
             let mut p = line.split(' ');
             let (Some(id), Some(y), Some(m), Some(d)) = (p.next(), p.next(), p.next(), p.next()) else { continue };
             let (Ok(y), Ok(m), Ok(d)) = (y.parse(), m.parse(), d.parse()) else { continue };
             let back = today - number(y, m, d);
             if (0..COMMIT_DAYS as i64).contains(&back) && seen.insert(id.to_string()) {
-                days[COMMIT_DAYS - 1 - back as usize] += 1;
+                stats.days[COMMIT_DAYS - 1 - back as usize] += 1;
+                counts[back as usize] += 1;
             }
         }
+        let Some(name) = store.parent().and_then(Path::file_name) else { continue };
+        for (back, n) in counts.into_iter().enumerate().filter(|(_, n)| *n != 0) {
+            let top = stats.top.entry(today - back as i64).or_default();
+            top.push((name.to_string_lossy().into_owned(), n));
+            top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            top.truncate(2);
+        }
     }
-    days
+    stats
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2278,8 +2289,9 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         commit(&tree, "test@example.com", "now");
 
         let days = commit_days(&git, &[repo.clone(), tree, tmp.0.join("khong-co")], &|| false);
-        assert_eq!(days.len(), COMMIT_DAYS);
-        assert_eq!(days[COMMIT_DAYS - 3..], [1, 0, 2]);
+        assert_eq!(days.days.len(), COMMIT_DAYS);
+        assert_eq!(days.days[COMMIT_DAYS - 3..], [1, 0, 2]);
+        assert_eq!(days.top[&days.last_day.unwrap()], [("kho".into(), 2)]);
         clear_readonly(&tmp.0);
     }
 

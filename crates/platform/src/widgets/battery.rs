@@ -328,3 +328,10 @@ mod tests {
         }
     }
 }
+
+#[test]
+#[ignore = "Đo riêng nguồn dữ liệu khi nghỉ"]
+fn perf_poll_read_battery() {
+    let _com = crate::icons::ComGuard::init();
+    crate::worker::measure_poll("Pin", 6, 100, read_battery);
+}

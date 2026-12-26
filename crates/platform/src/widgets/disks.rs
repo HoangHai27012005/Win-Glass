@@ -45,7 +45,7 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
     let mut prev_perf: Option<(Instant, Vec<(u32, PerfRow)>)> = None;
     let mut last_act: Option<DiskActivity> = None;
 
-    let poll = ctx.worker.every(1, move || {
+    let poll = ctx.worker.on_bar(1, move || {
         let is_open = opened_poll.load(Ordering::Acquire);
         if tick == 0 || tick.is_multiple_of(DRIVE_TICKS) {
             let drives = read_drives();
@@ -267,4 +267,10 @@ mod tests {
         assert_eq!(act.write_bps, 1_000);
         assert!((act.busy - 20.0).abs() < 0.2, "busy = {}", act.busy);
     }
+}
+
+#[test]
+#[ignore = "Đo riêng chi phí đọc danh sách ổ"]
+fn perf_poll_drives() {
+    crate::worker::measure_poll("Ổ đĩa", 2, 500, read_drives);
 }

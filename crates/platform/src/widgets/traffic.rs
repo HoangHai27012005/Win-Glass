@@ -44,7 +44,7 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
     let mut known: Option<(u64, NetSample)> = None;
     let mut age = 0;
 
-    let poll = ctx.worker.every(1, move || {
+    let poll = ctx.worker.on_bar(1, move || {
         let now = Instant::now();
         age += 1;
         let quick = known.as_ref().filter(|_| age < ADAPTER_TICKS).and_then(|(luid, s)| {
@@ -317,5 +317,14 @@ mod tests {
             let (rx, tx) = read_counters(luid).unwrap();
             assert!(rx >= sample.rx_total && tx >= sample.tx_total);
         }
+    }
+}
+
+#[test]
+#[ignore = "Đo riêng chi phí lấy mẫu mạng"]
+fn perf_poll_traffic() {
+    crate::worker::measure_poll("Card mạng", 2, 100, read_adapter);
+    if let Some((luid, _)) = read_adapter() {
+        crate::worker::measure_poll("Lưu lượng", 28, 5000, || read_counters(luid));
     }
 }

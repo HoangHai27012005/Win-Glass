@@ -1750,6 +1750,19 @@ mod tests {
         assert!(!list_in_scope(&sb.scope).iter().find(|x| x.id == "hklm:run32:Legacy32").unwrap().enabled);
     }
 
+    #[test]
+    #[ignore]
+    fn measure_shell_handles_link() {
+        use crate::catalog::measure_shell::repeat;
+        let _com = crate::icons::ComGuard::init();
+        let path = std::env::temp_dir().join(format!("pilune-test-{}.lnk", std::process::id()));
+        assert!(!path.exists());
+        make_link(&path, &std::env::current_exe().unwrap());
+        repeat("startup", || read_link_command(&path).unwrap());
+        repeat("thuộc tính", || crate::apps::resolve_lnk_to_app_id(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+
     fn make_link(path: &Path, target: &Path) {
         // SAFETY: Chỉ tạo shortcut cho dữ liệu giả trong thư mục tạm của bài thử.
         unsafe {

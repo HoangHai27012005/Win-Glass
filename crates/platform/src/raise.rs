@@ -34,43 +34,54 @@ struct Wish {
     sent: Option<Instant>,
 }
 
-type Shared = Arc<(Mutex<Vec<Wish>>, Condvar)>;
+#[derive(Default)]
+struct Queue {
+    pending: Vec<Wish>,
+    running: bool,
+}
+
+type Shared = Arc<(Mutex<Queue>, Condvar)>;
 
 /// Người dùng muốn cửa sổ này lên trước (`show`) hay thu nhỏ. Không chờ app.
 pub fn ask(window: WindowId, show: bool) {
     static WISHES: OnceLock<Shared> = OnceLock::new();
-    let shared = WISHES.get_or_init(|| {
-        let shared = Shared::default();
+    let shared = WISHES.get_or_init(Shared::default);
+    let mut queue = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+    put(&mut queue.pending, window, show);
+    if queue.running {
+        shared.1.notify_one();
+    } else {
         let own = shared.clone();
-        let _ = thread::Builder::new().name("dua-cua-so".into()).spawn(move || run(&own, bring));
-        shared
-    });
-    put(shared, window, show);
+        queue.running = thread::Builder::new().name("dua-cua-so".into()).spawn(move || run(&own, bring)).is_ok();
+    }
 }
 
-fn put(shared: &Shared, window: WindowId, show: bool) {
-    let mut all = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+fn put(all: &mut Vec<Wish>, window: WindowId, show: bool) {
     all.retain(|w| w.window != window);
     all.push(Wish { window, show, since: Instant::now(), sent: None });
-    shared.1.notify_one();
 }
 
 fn run(shared: &Shared, bring: fn(HWND)) {
     let mut told: HashMap<WindowId, Instant> = HashMap::new();
     loop {
         let mut wish = {
-            let mut all = shared.0.lock().unwrap_or_else(|e| e.into_inner());
-            while all.is_empty() {
-                all = shared.1.wait(all).unwrap_or_else(|e| e.into_inner());
+            let all = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+            // Sau RECENT không còn lệnh nào cần đối chiếu. Hạ cờ ngay dưới
+            // khoá hàng đợi để cú bấm tới cùng lúc luôn có luồng xử lý.
+            let (mut all, _) = shared.1.wait_timeout_while(all, RECENT, |q| q.pending.is_empty())
+                .unwrap_or_else(|e| e.into_inner());
+            if all.pending.is_empty() {
+                all.running = false;
+                return;
             }
-            all.remove(0)
+            all.pending.remove(0)
         };
         told.retain(|_, at| at.elapsed() < RECENT);
         if !step(&mut wish, &mut told, bring) {
             let mut all = shared.0.lock().unwrap_or_else(|e| e.into_inner());
             // Có cú bấm mới cho cửa sổ này thì bỏ ý cũ.
-            if all.iter().all(|w| w.window != wish.window) {
-                all.push(wish);
+            if all.pending.iter().all(|w| w.window != wish.window) {
+                all.pending.push(wish);
             }
         }
     }
@@ -229,6 +240,10 @@ mod tests {
             unsafe { SetThreadDesktop(desk.0).unwrap() };
             run(&own, |_| {});
         });
+        let put = |shared: &Shared, window, show| {
+            put(&mut shared.0.lock().unwrap().pending, window, show);
+            shared.1.notify_one();
+        };
         let settle = |want: (bool, bool)| {
             let end = Instant::now() + Duration::from_secs(10);
             while state(window) != want && Instant::now() < end {
@@ -260,4 +275,19 @@ mod tests {
         put(&shared, window, true);
         settle((false, true));
     }
+}
+
+#[test]
+fn idle_thread_releases_queue() {
+    let shared = Shared::default();
+    shared.0.lock().unwrap().running = true;
+    let own = shared.clone();
+    let t = thread::spawn(move || run(&own, |_| {}));
+    let end = Instant::now() + RECENT + Duration::from_secs(4);
+    while !t.is_finished() {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(20));
+    }
+    t.join().unwrap();
+    assert!(!shared.0.lock().unwrap().running);
 }

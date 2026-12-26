@@ -89,7 +89,7 @@ impl Cluster {
         match self {
             Cluster::Quota => !visible_quotas(cx).is_empty(),
             Cluster::Project => cx.app.coding.project.is_some(),
-            Cluster::GitHub => cx.app.coding.github.is_some() || !cx.app.coding.commits.is_empty(),
+            Cluster::GitHub => cx.app.coding.github.is_some() || !cx.app.coding.commits.days.is_empty(),
             Cluster::Walls => cx.theme().thumb.is_some(),
             Cluster::Widget(id) => widget::has(cx, id),
             Cluster::Machine | Cluster::Apps | Cluster::Status => true,
@@ -338,8 +338,13 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
     let cx = &Cx { apps_cap: Some(cap), ..*cx };
     // Cụm nào có mặt là do lúc icon đứng yên quyết định. Xét theo lúc phóng to thì hàng app vừa chạm chuột đã mất chỗ.
     let mut out = still(&Cx { pointer: None, ..*cx }, screen_w, pill_w);
+    spread(cx, screen_w, &mut out, cx.pointer);
+    out
+}
+
+fn spread(cx: &Cx, screen_w: f32, out: &mut [(Cluster, RectF)], pointer: Option<f32>) {
     let apps = out.iter().find(|p| p.0 == Cluster::Apps).map(|p| p.1);
-    if let (Some(p), Some(apps)) = (cx.pointer, apps) {
+    if let (Some(p), Some(apps)) = (pointer, apps) {
         // Hàng app nở ra hai phía quanh chuột, các cụm cùng bên dạt theo.
         let most = zoom_most(cx);
         let (before, after) = (push(cx, p, most), push(cx, apps.w - 2.0 * apps_pad(cx) - p, most));
@@ -351,7 +356,6 @@ pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
             }
         }
     }
-    out
 }
 
 /// Cụm nào dạt theo khi hàng app nở ra: cùng bên pill với nó và không nằm cố định ở góc.
@@ -464,7 +468,6 @@ pub fn lyric_room(cx: &Cx, screen_w: f32) -> f32 {
         return LYRIC_ALONE_W.min((screen_w * 0.6).floor());
     }
     let status_in_corner = cx.app.side_of(settings::STATUS_ID).is_none();
-    let at = |pointer| bar(&Cx { pointer, ..*cx }, screen_w, LYRIC_W);
     let spare = |places: &[(Cluster, RectF)]| {
         let find = |c| places.iter().find(|p| p.0 == c).map(|p| p.1);
         let rest = || {
@@ -484,11 +487,15 @@ pub fn lyric_room(cx: &Cx, screen_w: f32) -> f32 {
         };
         (first - left).min(right - last)
     };
-    let calm = at(None);
+    let calm = bar(&Cx { pointer: None, ..*cx }, screen_w, LYRIC_W);
     let mut free = spare(&calm);
     if let Some(&(_, apps)) = calm.iter().find(|p| p.0 == Cluster::Apps) {
-        for x in [0.0, apps.w * 0.5, apps.w].map(Some) {
-            free = free.min(spare(&at(x)));
+        // Cùng hàng đứng yên, chỉ khác phần dạt theo vị trí chuột.
+        let mut moved = calm.clone();
+        for x in [0.0, apps.w * 0.5, apps.w] {
+            moved.copy_from_slice(&calm);
+            spread(cx, screen_w, &mut moved, Some(x));
+            free = free.min(spare(&moved));
         }
     }
     (LYRIC_W + 2.0 * free.max(0.0)).floor().min(LYRIC_MAX_W)

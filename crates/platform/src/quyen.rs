@@ -224,7 +224,7 @@ fn front(id: isize) {
     let mut pid = 0;
     // SAFETY: Chỉ đưa cửa sổ gốc đang hiện trong cùng phiên lên trước, không chờ app đích.
     unsafe {
-        if !IsWindow(Some(hwnd)).as_bool()
+        if GetForegroundWindow() == hwnd || !IsWindow(Some(hwnd)).as_bool()
             || !IsWindowVisible(hwnd).as_bool()
             || GetAncestor(hwnd, GA_ROOT) != hwnd
         {

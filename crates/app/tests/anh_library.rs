@@ -186,6 +186,20 @@ fn mockup_cards_bar_and_pills_match() {
     for (name, card, tol) in card_cases {
         let node = view::card(&cx, &card);
         let (laid, bmp) = draw(&ink, &node);
+        // Ảnh mốc Đợt 3 chưa có hàng nhãn tháng. Chỉ bỏ hàng mới khi so phần còn lại.
+        let mut bmp = bmp;
+        if card == Card::GitHub {
+            let mut band = None;
+            walk_laid(&node, &laid, &mut |n, l| {
+                if n.key == Some(pilune_ui::node::Key::of("github-months")) { band = Some(l.rect); }
+            });
+            let band = band.unwrap();
+            let stride = bmp.w as usize * 4;
+            let y = band.y.round() as usize;
+            assert_eq!(band.h, 20.);
+            bmp.px.drain(y * stride..(y + 20) * stride);
+            bmp.h -= 20;
+        }
         let res = compare_with(name, &bmp, tol);
         eprintln!("{name:15}: {:.2}x{:.2} {res:?}", laid.rect.w, laid.rect.h);
         if let Err(e) = res {
@@ -351,7 +365,7 @@ fn github_states_ci_dots_weekday_and_actions() {
         assert_eq!(bright_cells.len(), 1, "chỉ có đúng ô hôm nay sáng");
         let (x, y) = bright_cells[0];
         assert!((x - 354.45).abs() < 0.2, "hôm nay phải ở cột cuối, x={x}");
-        let expected_y = 113.75 + f32::from(wd) * (275.0 / 26.0 + 3.0);
+        let expected_y = 133.75 + f32::from(wd) * (275.0 / 26.0 + 3.0);
         assert!((y - expected_y).abs() < 0.3, "weekday={wd}: y={y}, kỳ vọng {expected_y}");
     }
 
@@ -359,11 +373,11 @@ fn github_states_ci_dots_weekday_and_actions() {
     app.coding.github.as_mut().unwrap().state = GitHubState::LoggedOut;
     let out = words(&view::card(&Cx::new(&app, 0, &ink), &Card::GitHub)).join("|");
     assert!(out.contains("Đăng nhập GitHub"), "{out}");
-    app.coding.commits = vec![2, 41];
+    app.coding.commits.days = vec![2, 41];
     let card = view::card(&Cx::new(&app, 0, &ink), &Card::GitHub);
     assert!(words(&card).join("|").contains("41 commit hôm nay trên máy này"));
     assert!(actions(&card).contains(&Action::GitHubLogin));
-    app.coding.commits.clear();
+    app.coding.commits.days.clear();
 
     // Unreadable: giữ số cũ kèm giờ đọc cuối (14:04).
     app.coding.github.as_mut().unwrap().state = GitHubState::Unreadable;
@@ -377,7 +391,7 @@ fn github_states_ci_dots_weekday_and_actions() {
     // Không có `gh` thì cụm vẫn đếm commit trên máy.
     let mut local = coding_app(&ink);
     local.coding.github = None;
-    local.coding.commits = vec![0, 5];
+    local.coding.commits.days = vec![0, 5];
     assert!(words(&view::cluster(&Cx::new(&local, 0, &ink), Cluster::GitHub)).join(" ").contains("5 hôm nay"));
 }
 
@@ -589,4 +603,61 @@ fn two_hundred_char_names_do_not_overflow() {
     });
     let bw = branch_w.expect("phải thấy chữ tên nhánh trong cụm Git");
     assert!(bw <= 120.01, "nhánh dài không bị cắt ở 120 px: {bw}");
+}
+
+#[test]
+fn github_hover_maps_local_dates_and_ignores_future_cells() {
+    use pilune_core::{color, widget::time::day_number};
+    use pilune_ui::{hit, node::{Align, space}, win::tip_layout};
+    let ink = Ink::new().unwrap();
+    for (tone, bgra) in [("sang", [242, 208, 171, 255]), ("toi", [45, 30, 23, 255])] {
+        let mut app = coding_app(&ink);
+        app.themes[0] = color::theme(&Bitmap { w: 4, h: 4, px: bgra.repeat(16) }, None);
+        let c = &mut app.clock;
+        (c.year, c.month, c.day, c.weekday) = (2027, 1, 1, 4);
+        let day = day_number(2026, 12, 22);
+        let hub = app.coding.github.as_mut().unwrap();
+        let len = hub.days.len();
+        hub.days[len - 11] = 5;
+        hub.days[len - 2] = 0;
+        app.coding.commits.days = vec![0; len];
+        app.coding.commits.days[len - 11] = 12;
+        app.coding.commits.days[len - 1] = 16;
+        app.coding.commits.top.insert(day, vec![("may-trang".into(), 8), ("gio-mua".into(), 4)]);
+        let node = view::card(&Cx::new(&app, 0, &ink), &Card::GitHub);
+        let laid = layout(&ink, &node, 440., 1200.);
+        let tree = hit::build(&node, &laid, (0., 0.), &Default::default());
+        let cells: Vec<_> = tree.targets.iter().filter(|t| t.instant_tip).collect();
+        assert_eq!(cells.len(), 25 * 7 + 5);
+        let chosen = cells[24 * 7 + 1];
+        let r = chosen.rect;
+        let label = chosen.label.as_deref().unwrap();
+        assert_eq!(label, "Thứ Ba, 22/12/2026 · 12 commit\nmay-trang (8)  ·  gio-mua (4)");
+        assert_eq!(hit::at(&tree, r.x + r.w / 2., r.y + r.h / 2.).unwrap().id, chosen.id);
+        assert_eq!(cells[25 * 7 + 3].label.as_deref(), Some("Thứ Năm, 31/12/2026 · Không có commit"));
+        let last = cells.last().unwrap();
+        assert_eq!(last.label.as_deref(), Some("Thứ Sáu, 01/01/2027 · 16 commit"));
+        let future = (last.rect.x + 5., last.rect.y + last.rect.h + 3. + 0.1);
+        assert!(!hit::at(&tree, future.0, future.1).is_some_and(|t| t.instant_tip));
+        let (tip, style) = tip_layout(label, r, laid.rect);
+        assert!(tip.x > 0. && tip.x + tip.w < laid.rect.w && tip.y + tip.h < laid.rect.h);
+        let highlight = space().size(r.w, r.h).bg(chosen.hover.unwrap()).radius(chosen.radius);
+        let detail = Node::new(Kind::Text(label.into(), style)).size(tip.w, tip.h)
+            .pad(10., 6., 10., 6.).align(Align::Start).color(color::WHITE).bg(Color::rgb(0x2b2b2e)).radius(10.);
+        let hovered = stack([
+            node.clone(), row([highlight]).pad(r.x, r.y, 0., 0.), row([detail]).pad(tip.x, tip.y, 0., 0.),
+        ]).size(laid.rect.w, laid.rect.h);
+        let overlay = layout(&ink, &hovered, 440., 1200.);
+        assert_eq!(laid.rect, overlay.rect);
+        for scale in [1., 1.5] {
+            if let Some(dir) = std::env::var_os("ANH_PILL") {
+                let dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                for (name, n, l) in [("thuong", &node, &laid), ("tro", &hovered, &overlay)] {
+                    let file = dir.join(format!("github-{name}-{tone}-{}.png", scale * 100.));
+                    save_png(&paint(&ink, n, l, scale), &file).unwrap();
+                }
+            }
+        }
+    }
 }

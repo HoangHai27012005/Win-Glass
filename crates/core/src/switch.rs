@@ -107,7 +107,10 @@ impl App {
             w.id == windows[0] && (w.active || (had_panel && !w.minimized))
         });
         let picked = if back && windows.len() > 1 { windows.len() - 1 } else { usize::from(using) };
-        let show_at = self.now.saturating_add(self.config.start.alt_tre.min(2000));
+        // Khi có game, cho cú bấm nhanh đi thẳng tới đích dù độ trễ thường đặt bằng 0.
+        // Con trỏ có thể ở màn hình khác với cửa sổ đang nhận phím.
+        let minimum = if self.fullscreen.contains(&true) { 100 } else { 0 };
+        let show_at = self.now.saturating_add(self.config.start.alt_tre.clamp(minimum, 2000));
         self.switch = Some(Switch { hover: None, monitor, windows, picked, filter: String::new(), show_at });
     }
 
@@ -197,6 +200,20 @@ mod tests {
 
     const NEXT: Hot = Hot::Switch { back: false };
     const PREV: Hot = Hot::Switch { back: true };
+
+    #[test]
+    fn quick_switch_in_game_never_shows_overlay() {
+        let mut app = app();
+        app.fullscreen = vec![true, false];
+        assert!(key(&mut app, NEXT).contains(&Effect::Wake(Some(101))));
+        assert!(app.visible_switch().is_none());
+        assert!(key(&mut app, Hot::Commit).contains(&Effect::Activate(3)));
+        app.on(101, Msg::Event(Event::Wake));
+        assert!(app.visible_switch().is_none());
+        key(&mut app, NEXT);
+        app.on(202, Msg::Event(Event::Wake));
+        assert!(app.visible_switch().is_some());
+    }
 
     #[test]
     fn bar_switch_filters_and_commits_before_showing() {

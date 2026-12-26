@@ -230,24 +230,32 @@ struct Shared {
     emit: Emit,
 }
 
+#[derive(Default)]
+struct ConfigQueue {
+    pending: Vec<Edit>,
+    writer: Option<JoinHandle<()>>,
+}
+
 pub struct Files {
     data: Arc<Shared>,
     config_created: bool,
     stop: Arc<OwnedHandle>,
     watcher: Option<JoinHandle<()>>,
     writer: Option<JoinHandle<()>>,
-    config_writer: Option<JoinHandle<()>>,
-    edits: Arc<Mutex<Vec<Edit>>>,
-    wake_edit: Option<mpsc::SyncSender<()>>,
+    edits: Arc<Mutex<ConfigQueue>>,
     tx: Option<mpsc::Sender<Saved>>,
 }
 
 impl Files {
+    pub fn local_dir() -> PathBuf {
+        folder(&FOLDERID_LocalAppData)
+    }
+
     pub fn open(emit: Emit) -> (Self, Config, Saved) {
         Self::open_in(
             emit,
             folder(&FOLDERID_RoamingAppData),
-            folder(&FOLDERID_LocalAppData),
+            Self::local_dir(),
         )
     }
 
@@ -278,31 +286,6 @@ impl Files {
         let writer = thread::spawn(move || {
             write_state(out, state, initial, state_writable, rx)
         });
-        let edits = Arc::new(Mutex::new(Vec::<Edit>::new()));
-        let queue = edits.clone();
-        let (wake_edit, requests) = mpsc::sync_channel(1);
-        let output = data.clone();
-        let config_writer = thread::spawn(move || {
-            while requests.recv().is_ok() {
-                // Chỉ báo bản mới khi đã ghi hết hàng chờ: báo giữa chừng thì bản cũ hơn đè mất thứ người dùng vừa đổi.
-                let mut changed = false;
-                loop {
-                    let batch = std::mem::take(&mut *queue.lock().unwrap());
-                    if batch.is_empty() {
-                        break;
-                    }
-                    for edit in batch {
-                        match output.edit(|_| edit.clone()) {
-                            Some(new) => changed |= new,
-                            None => (output.emit)(Event::Say(t!("Không lưu được cấu hình", "Could not save settings").into())),
-                        }
-                    }
-                }
-                if changed {
-                    output.tell();
-                }
-            }
-        });
         let stop = Arc::new(signal().expect("Không tạo được tín hiệu dừng"));
         let end = stop.clone();
         let input = data.clone();
@@ -323,9 +306,7 @@ impl Files {
                 stop,
                 watcher: Some(watcher),
                 writer: Some(writer),
-                config_writer: Some(config_writer),
-                edits,
-                wake_edit: Some(wake_edit),
+                edits: Arc::default(),
                 tx: Some(tx),
             },
             config,
@@ -361,13 +342,42 @@ impl Files {
     pub fn edit(&self, e: &Edit) {
         let mut queue = self.edits.lock().unwrap();
         // Mỗi lệnh chỉ sửa một phần cấu hình. Giữ lệnh mới nhất cho từng khoá.
-        queue.retain(|prev| match (prev, e) {
+        queue.pending.retain(|prev| match (prev, e) {
             (Edit::Put(a, b, _), Edit::Put(c, d, _)) => (a, b) != (c, d),
             (Edit::AppIcon(a, _), Edit::AppIcon(b, _)) => a != b,
             _ => std::mem::discriminant(prev) != std::mem::discriminant(e),
         });
-        queue.push(e.clone());
-        let _ = self.wake_edit.as_ref().unwrap().try_send(());
+        queue.pending.push(e.clone());
+        if queue.writer.is_some() {
+            return;
+        }
+        let edits = self.edits.clone();
+        let output = self.data.clone();
+        queue.writer = Some(thread::spawn(move || {
+            let mut changed = false;
+            loop {
+                let mut queue = edits.lock().unwrap();
+                if queue.pending.is_empty() {
+                    if changed {
+                        drop(queue);
+                        output.tell();
+                        changed = false;
+                        continue;
+                    }
+                    // Hạ cờ dưới cùng khoá với bên thêm lệnh để không bỏ sót lần sửa cuối.
+                    queue.writer = None;
+                    return;
+                }
+                let batch = std::mem::take(&mut queue.pending);
+                drop(queue);
+                for edit in batch {
+                    match output.edit(|_| edit.clone()) {
+                        Some(new) => changed |= new,
+                        None => (output.emit)(Event::Say(t!("Không lưu được cấu hình", "Could not save settings").into())),
+                    }
+                }
+            }
+        }));
     }
 
     pub(crate) fn editor(&self) -> impl FnOnce(&dyn Fn(&Config) -> Edit) -> bool + Send + 'static {
@@ -586,12 +596,12 @@ impl Shared {
 impl Drop for Files {
     fn drop(&mut self) {
         drop(self.tx.take());
-        drop(self.wake_edit.take());
+        let config_writer = self.edits.lock().unwrap().writer.take();
         // SAFETY: tín hiệu còn sống đến khi luồng theo dõi kết thúc.
         unsafe {
             let _ = SetEvent(HANDLE(self.stop.as_raw_handle()));
         }
-        for handle in [self.watcher.take(), self.writer.take(), self.config_writer.take()]
+        for handle in [self.watcher.take(), self.writer.take(), config_writer]
             .into_iter()
             .flatten()
         {
@@ -978,6 +988,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Đo riêng số luồng trong tiến trình thử"]
+    fn perf_startup_files() {
+        let start = Instant::now();
+        let stores: Vec<_> = (0..6).map(|_| Temp::new()).collect();
+        let files: Vec<_> = stores.iter().map(Temp::open).collect();
+        eprintln!("Mở sáu kho {:?}", start.elapsed());
+        std::hint::black_box(&files);
+        thread::sleep(Duration::from_secs(2));
+    }
+
+    #[test]
     fn create_burst_replace_and_edit() {
         let dir = Temp::new();
         let (f, c, _, rx) = dir.open();
@@ -1317,6 +1338,21 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
                 n.starts_with("config.truoc-khi-nhap-") && n.ends_with(".toml")
             });
         assert!(has_unique_backup, "bản cũ phải được lưu dưới tên sao lưu duy nhất");
+    }
+
+    #[test]
+    fn config_writer_restarts_after_draining() {
+        let dir = Temp::new();
+        let (f, _, _, _rx) = dir.open();
+        for enabled in [true, false, true] {
+            f.edit(&Edit::Put("t3code".into(), "enabled".into(), config::Value::Bool(enabled)));
+            let end = Instant::now() + Duration::from_secs(5);
+            while f.edits.lock().unwrap().writer.is_some() {
+                assert!(Instant::now() < end);
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(parse(&fs::read_to_string(f.config_path()).unwrap()).unwrap().t3code.enabled, enabled);
+        }
     }
 
     #[test]

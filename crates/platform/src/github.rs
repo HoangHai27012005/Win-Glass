@@ -43,7 +43,7 @@ query { \
       } } } } } \
     } } \
   } \
-  viewer { contributionsCollection { contributionCalendar { weeks { contributionDays { contributionCount } } } } } \
+  viewer { contributionsCollection { contributionCalendar { weeks { contributionDays { date contributionCount } } } } } \
 }";
 
 struct State {
@@ -168,7 +168,7 @@ fn apply_outcome(st: &mut State, outcome: FetchOutcome) -> Option<(Emit, GitHub)
                 read_at: 0,
                 reviews: vec![],
                 mine: vec![],
-                days: vec![],
+                days: vec![], last_day: None,
             }
         }
         FetchOutcome::Unreadable => {
@@ -181,7 +181,7 @@ fn apply_outcome(st: &mut State, outcome: FetchOutcome) -> Option<(Emit, GitHub)
                     read_at: 0,
                     reviews: vec![],
                     mine: vec![],
-                    days: vec![],
+                    days: vec![], last_day: None,
                 },
             }
         }
@@ -200,6 +200,7 @@ fn same_visible(a: &GitHub, b: &GitHub) -> bool {
         && a.reviews == b.reviews
         && a.mine == b.mine
         && a.days == b.days
+        && a.last_day == b.last_day
         && (a.state == GitHubState::Ok || a.read_at == b.read_at)
 }
 
@@ -296,24 +297,35 @@ fn parse_graphql(json: &str, now: Unix) -> FetchOutcome {
     let data = data.unwrap();
     let reviews = parse_pulls(data.get("reviews"));
     let mine = parse_pulls(data.get("mine"));
-    let mut days: Vec<u32> = data
-        .get("viewer")
+    let entries = data.get("viewer")
         .and_then(|v| v.pointer("/contributionsCollection/contributionCalendar/weeks"))
-        .and_then(Value::as_array)
-        .map(|weeks| {
-            weeks
-                .iter()
-                .filter_map(|w| w.get("contributionDays").and_then(Value::as_array))
-                .flatten()
-                .map(|d| d.get("contributionCount").and_then(Value::as_u64).unwrap_or(0) as u32)
-                .collect()
-        })
-        .unwrap_or_default();
-    if days.len() > MAX_CONTRIB_DAYS {
-        days.drain(..days.len() - MAX_CONTRIB_DAYS);
-    }
+        .and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|w| w.get("contributionDays").and_then(Value::as_array)).flatten();
+    let (days, last_day) = contribution_days(entries);
+    FetchOutcome::Ok(GitHub { state: GitHubState::Ok, read_at: now, reviews, mine, days, last_day })
+}
 
-    FetchOutcome::Ok(GitHub { state: GitHubState::Ok, read_at: now, reviews, mine, days })
+// GitHub trả ngày lịch chứ không phải mốc UTC. Không dịch ngày theo giờ chạy gh.
+fn contribution_days<'a>(entries: impl Iterator<Item = &'a Value>) -> (Vec<u32>, Option<i64>) {
+    use pilune_core::widget::time::{date_of, day_number};
+    let mut dated = Vec::new();
+    for entry in entries {
+        let Some(date) = entry["date"].as_str() else { continue };
+        let mut parts = date.split('-');
+        let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let (Ok(y), Ok(m), Ok(d)) = (y.parse(), m.parse(), d.parse()) else { continue };
+        let day = day_number(y, m, d);
+        if date_of(day) == (y, m, d) {
+            dated.push((day, entry["contributionCount"].as_u64().unwrap_or(0) as u32));
+        }
+    }
+    let Some(last) = dated.iter().map(|e| e.0).max() else { return (vec![], None) };
+    let first = dated.iter().map(|e| e.0).min().unwrap().max(last - MAX_CONTRIB_DAYS as i64 + 1);
+    let mut days = vec![0; (last - first + 1) as usize];
+    for (date, count) in dated {
+        if date >= first { days[(date - first) as usize] = count; }
+    }
+    (days, Some(last))
 }
 
 fn parse_pulls(search: Option<&Value>) -> Vec<Pull> {
@@ -419,10 +431,24 @@ mod tests {
     }
 
     #[test]
+    fn calendar_uses_explicit_dates_across_new_year() {
+        let entries = [
+            json!({"date":"2027-01-02","contributionCount":3}),
+            json!({"date":"2026-12-31","contributionCount":7}),
+        ];
+        let (days, end) = contribution_days(entries.iter());
+        assert_eq!(end, Some(pilune_core::widget::time::day_number(2027, 1, 2)));
+        assert_eq!(days, [7, 0, 3]);
+    }
+
+    #[test]
     fn parses_graphql_with_all_check_types_and_contributions() {
         let weeks: Vec<_> = (0..28u32)
             .map(|w| {
-                let days: Vec<_> = (0..7u32).map(|d| json!({ "contributionCount": w * 7 + d })).collect();
+                let days: Vec<_> = (0..7u32).map(|d| {
+                    let (y, m, day) = pilune_core::widget::time::date_of(i64::from(w * 7 + d));
+                    json!({ "date": format!("{y}-{m:02}-{day:02}"), "contributionCount": w * 7 + d })
+                }).collect();
                 json!({ "contributionDays": days })
             })
             .collect();
@@ -513,7 +539,7 @@ mod tests {
             last_ok: None,
             last_sent: None,
         };
-        let ok = GitHub { state: GitHubState::Ok, read_at: 1000, reviews: vec![], mine: vec![], days: vec![1, 2, 3] };
+        let ok = GitHub { state: GitHubState::Ok, read_at: 1000, reviews: vec![], mine: vec![], days: vec![1, 2, 3], last_day: None };
         assert!(apply_outcome(&mut st, FetchOutcome::Ok(ok.clone())).is_some());
         assert!(apply_outcome(&mut st, FetchOutcome::Ok(GitHub { read_at: 1300, ..ok })).is_none());
         let (_, unread) = apply_outcome(&mut st, FetchOutcome::Unreadable).expect("phải gửi Unreadable");

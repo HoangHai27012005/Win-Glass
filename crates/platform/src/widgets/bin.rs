@@ -211,3 +211,10 @@ mod tests {
         assert!(snapshot_bin().is_some(), "Liệt kê mục Thùng rác phải đọc được chỉ đọc");
     }
 }
+
+#[test]
+#[ignore = "Đo riêng nguồn dữ liệu khi nghỉ"]
+fn perf_poll_displayed_bin() {
+    let _com = crate::icons::ComGuard::init();
+    crate::worker::measure_poll("Thùng rác", 2, 30, displayed_bin);
+}

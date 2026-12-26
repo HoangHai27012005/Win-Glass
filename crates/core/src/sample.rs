@@ -87,7 +87,6 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = App::new(
         Config::default(),
         Saved {
-            lyric_offsets: Vec::new(),
             recovered: false,
             timer: None,
             todos: vec![
@@ -538,6 +537,7 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
             ],
         }),
         github: Some(GitHub {
+            last_day: None,
             state: GitHubState::Ok,
             read_at: NOW - 60,
             reviews: vec![pull(t!("du-an-web", "web-app"), 41, t!("Bo góc các ô trong bảng chính", "Round the cards in the main panel"), "feat/bo-goc", 12, Ci::Passed)],

@@ -484,7 +484,10 @@ mod tests {
     use super::*;
     use std::sync::Once;
     use windows::Win32::Foundation::{COLORREF, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::Graphics::Gdi::{BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, PAINTSTRUCT};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GdiFlush, PAINTSTRUCT,
+        RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+    };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::*;
     use windows::core::w;
@@ -509,7 +512,7 @@ mod tests {
                     RegisterClassExW(&wc);
                 });
                 let hwnd = CreateWindowExW(
-                    WS_EX_NOACTIVATE,
+                    WS_EX_NOACTIVATE | WS_EX_LAYERED,
                     w!("PiluneSnapTestWin"),
                     w!("PiluneSnapTest"),
                     WS_POPUP,
@@ -529,6 +532,9 @@ mod tests {
                 GetWindowRect(hwnd, &mut rect).unwrap();
                 assert!(rect.right < GetSystemMetrics(SM_XVIRTUALSCREEN));
                 assert!(rect.bottom < GetSystemMetrics(SM_YVIRTUALSCREEN));
+                // Giữ mặt vẽ riêng dù ngoài màn hình. Chỉ flush cửa sổ thường
+                // vẫn có thể cho khung đen khi DWM bỏ qua vùng bị khuất.
+                SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA).unwrap();
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 Self::pump();
                 win
@@ -574,8 +580,14 @@ mod tests {
     #[test]
     fn wgc_captures_test_owned_window_and_excludes_pilune_windows() {
         let win = TestWin::open(200, 140);
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        TestWin::pump();
+        // DWM có thể bỏ qua WM_PAINT ngoài màn hình. Buộc tô hết vùng khách
+        // và đẩy lệnh GDI trước khi xin khung đầu tiên, không đoán hạn bằng sleep.
+        // SAFETY: Chỉ yêu cầu vẽ đồng bộ trên HWND của luồng thử.
+        unsafe {
+            assert!(RedrawWindow(Some(win.0), None, None, RDW_INVALIDATE | RDW_UPDATENOW).as_bool());
+            assert!(GdiFlush().as_bool());
+            DwmFlush().unwrap();
+        }
 
         let id = win.0.0 as WindowId;
         let with_self = visible_windows(&[]);

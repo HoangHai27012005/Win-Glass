@@ -320,7 +320,6 @@ pub const LEAD: Ms = 280;
 pub enum LyricDo {
     Scroll(i32),
     Follow,
-    Adjust(i32),
     Menu(usize),
     Copy(bool),
     Seek(u64, usize),
@@ -329,7 +328,7 @@ pub enum LyricDo {
 }
 
 impl TrackKey {
-    /// Băm FNV ổn định để khỏi ghi tên bài và ca sĩ vào state.json.
+    /// Khoá cho lớp chữ và thao tác tua, tránh dùng câu của bài trước.
     pub fn id(&self) -> u64 {
         self.artist
             .bytes()
@@ -484,12 +483,45 @@ mod tests {
     }
 
     #[test]
+    fn home_prefetches_once_and_lyrics_open_as_a_swipeable_page() {
+        use crate::msg::{Action, Page, Place};
+        let mut app = App::new(Config::default(), Saved::default());
+        let open = |p| Msg::Do(0, Action::Open(Place::Panel(p)));
+        app.on(0, open(Page::Home));
+        let m = sample_media("Mây", 0, 0, true);
+        let key = track_key(&m).unwrap();
+        let fx = app.on(0, Msg::Event(Event::Media(Some(m.clone()))));
+        assert!(fx.contains(&Effect::FetchLyrics(key.clone())));
+        assert!(!app.on(1, Msg::Event(Event::Media(Some(m)))).contains(&Effect::FetchLyrics(key.clone())));
+        app.on(2, Msg::Event(Event::Lyrics(key, Some(parse_lrc("[00:03]A")))));
+        assert_eq!(app.wake_deadlines(2)[0], None);
+        app.on(3, open(Page::Lyrics));
+        assert_eq!(app.page_index(), 1);
+        assert!(!app.lyrics_from_media());
+        assert_eq!(app.wake_deadlines(3)[0], Some(3000 - LEAD));
+        app.on(4, Msg::Do(0, Action::Settings(crate::settings::Do::PillPage(0))));
+        assert_eq!(app.open.as_ref().unwrap().place, Place::Panel(Page::Home));
+        assert_eq!(app.wake_deadlines(4)[0], None);
+        app.on(3000, Msg::Do(0, Action::Dismiss));
+        app.on(3001, Msg::Do(0, Action::PillClick));
+        assert_eq!(app.page_index(), 1);
+        assert!(!app.lyrics_from_media());
+        app.config.pill.trang.clear();
+        app.on(3002, open(Page::Lyrics));
+        assert!(app.lyrics_from_media());
+        app.on(3003, Msg::Do(0, Action::Back));
+        assert_eq!(app.open.as_ref().unwrap().place, Place::Panel(Page::Home));
+    }
+
+    #[test]
     fn preview_scroll_starts_from_highlighted_line_in_both_views() {
         use crate::msg::{Action, Page, Place};
         for page in [Page::Home, Page::Lyrics] {
             let mut app = App::new(Config::default(), Saved::default());
             if page == Page::Home {
-                app.add_page(true, &mut vec![]);
+                app.select_page(1);
+            } else {
+                app.config.pill.trang.clear();
             }
             let m = sample_media("Gió", 0, 0, true);
             let key = track_key(&m).unwrap();
@@ -511,7 +543,14 @@ mod tests {
     }
 
     #[test]
-    fn follow_offsets_seek_and_track_changes() {
+    fn old_state_drops_manual_adjustments_and_keeps_other_fields() {
+        let saved: Saved = serde_json::from_str(r#"{"lyric_offsets":[[1,500]],"notices_read":45}"#).unwrap();
+        assert_eq!(saved.notices_read, 45);
+        assert!(serde_json::to_value(saved).unwrap().get("lyric_offsets").is_none());
+    }
+
+    #[test]
+    fn follow_seek_and_track_changes() {
         use crate::msg::{Action, Page, Place};
         let mut app = App::new(Config::default(), Saved::default());
         let m = sample_media("Phố giấy", 0, 0, true);
@@ -522,12 +561,7 @@ mod tests {
         let fx = app.on(0, Msg::Event(Event::Lyrics(key.clone(), Some(song))));
         assert!(fx.contains(&Effect::Wake(Some(1000 - LEAD))));
         let act = |d| Msg::Do(0, Action::Lyric(d));
-        app.on(200, act(LyricDo::Adjust(-500)));
-        assert_eq!(app.lyric_offset(&key), -500);
         app.on(1200, Msg::Event(Event::Wake));
-        assert_eq!(app.current_lyric(), None);
-        app.on(1300, act(LyricDo::Adjust(500)));
-        app.on(1400, act(LyricDo::Adjust(500)));
         assert_eq!(app.current_lyric(), Some("Gió"));
         app.on(1500, act(LyricDo::Scroll(-1)));
         assert_eq!(app.lyrics.preview, Some(1));
@@ -536,15 +570,13 @@ mod tests {
         app.on(6100, Msg::Event(Event::Wake));
         assert_eq!(app.lyrics.preview, None);
         app.on(6200, act(LyricDo::Seek(key.id(), 2)));
-        assert_eq!(app.media.as_ref().unwrap().position, 8500);
+        assert_eq!(app.media.as_ref().unwrap().position, 9000);
         app.on(6400, act(LyricDo::Seek(key.id(), 0)));
-        assert_eq!(app.media.as_ref().unwrap().position, 500);
+        assert_eq!(app.media.as_ref().unwrap().position, 1000);
         app.on(6800, act(LyricDo::Scroll(-2)));
         app.on(6900, Msg::Event(Event::Media(Some(sample_media("Gấp mây", 0, 6900, true)))));
         assert_eq!(app.lyrics.preview, None);
         assert_eq!(app.current_lyric(), None);
-        assert_eq!(app.lyric_offset(&track_key(app.media.as_ref().unwrap()).unwrap()), 0);
-        assert_eq!(App::new(Config::default(), app.saved).lyric_offset(&key), 500);
     }
 
     #[test]
