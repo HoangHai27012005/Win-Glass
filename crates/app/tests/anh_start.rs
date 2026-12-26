@@ -89,6 +89,7 @@ fn start_fits_a_small_screen() {
             name: format!("{}{i} {}", (b'A' + (i / 12) as u8) as char, "tên rất dài 🚀".repeat(16)),
             exe: String::new(),
             since: None,
+            loose: false,
         })
         .collect();
     s.repos[0].name = "r".repeat(200);
@@ -248,12 +249,14 @@ fn dot6_search_mixed_detail_and_pinned_only_render_cleanly() {
         name: "Display Hades".into(),
         exe: String::new(),
         since: None,
+        loose: false,
     });
     mixed.start.apps.push(Installed {
         id: "app-display-cal".into(),
         name: "DisplayCal".into(),
         exe: String::new(),
         since: None,
+        loose: false,
     });
     mixed.start.icons.insert("steam:1145360".into(), sample_pic(&ink, "t-steam"));
     mixed.start.icons.insert("app-display-cal".into(), sample_pic(&ink, "k-image"));

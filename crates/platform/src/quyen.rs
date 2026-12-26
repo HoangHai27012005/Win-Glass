@@ -308,7 +308,7 @@ fn pipe(sid: &str, path: &str) -> io::Result<File> {
     }
 }
 
-fn higher(h: HANDLE) -> Option<bool> {
+pub(crate) fn higher(h: HANDLE) -> Option<bool> {
     let mut t = HANDLE::default();
     let mut buf = [0usize; 32];
     let mut len = 0;

@@ -565,7 +565,7 @@ mod tests {
     const NOW: Unix = 1_798_095_900;
 
     fn app(name: &str) -> Installed {
-        Installed { id: bare(name).replace(' ', "-"), name: name.into(), exe: String::new(), since: None }
+        Installed { id: bare(name).replace(' ', "-"), name: name.into(), exe: String::new(), since: None, loose: false }
     }
 
     fn apps() -> Vec<Installed> {

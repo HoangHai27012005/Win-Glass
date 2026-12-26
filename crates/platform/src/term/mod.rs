@@ -1,3 +1,5 @@
+mod admin;
+pub use admin::serve_admin;
 mod pty;
 mod screen;
 pub use screen::*;
@@ -41,10 +43,21 @@ pub fn shell(name: &str) -> Option<String> {
         .then(|| format!("\"{}\"{args}", path.display()))
 }
 
+enum Input {
+    Data(String),
+    Resize(Size),
+    Timer,
+}
+
+enum Connection {
+    Local(pty::Pty),
+    Admin { _stop: admin::Stop },
+}
+
 pub struct Session {
     pub screen: Arc<Mutex<Screen>>,
-    writer: Sender<Option<String>>,
-    pty: pty::Pty,
+    writer: Sender<Input>,
+    connection: Connection,
 }
 impl Session {
     pub fn open(
@@ -53,8 +66,28 @@ impl Session {
         size: Size,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
-        let (pty, mut output, mut input) = pty::Pty::open(cmd, dir, size)?;
-        let (writer, rx) = mpsc::channel::<Option<String>>();
+        let (pty, output, mut input) = pty::Pty::open(cmd, dir, size)?;
+        Self::attach(
+            Connection::Local(pty),
+            output,
+            move |msg| {
+                if let Input::Data(s) = msg {
+                    input.write_all(s.as_bytes())?;
+                }
+                Ok(())
+            },
+            size,
+            wake,
+        )
+    }
+    fn attach(
+        connection: Connection,
+        mut output: impl Read + Send + 'static,
+        mut write: impl FnMut(Input) -> std::io::Result<()> + Send + 'static,
+        size: Size,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let (writer, rx) = mpsc::channel();
         let screen = Arc::new(Mutex::new(Screen::new(size)));
         let wake = Arc::new(wake);
         let output_state = screen.clone();
@@ -89,9 +122,7 @@ impl Session {
                 } else {
                     break;
                 };
-                if let Some(s) = msg
-                    && input.write_all(s.as_bytes()).is_err()
-                {
+                if write(msg).is_err() {
                     break;
                 }
             }
@@ -110,12 +141,12 @@ impl Session {
                 let deadline = s.parser.sync_timeout().sync_timeout();
                 drop(s);
                 if !reply.is_empty() {
-                    let _ = tx.send(Some(reply));
+                    let _ = tx.send(Input::Data(reply));
                 }
                 if deadline.is_none() {
                     wake();
                 } else if timer != deadline {
-                    let _ = tx.send(None);
+                    let _ = tx.send(Input::Timer);
                 }
                 timer = deadline;
             }
@@ -125,16 +156,24 @@ impl Session {
         Ok(Self {
             screen,
             writer,
-            pty,
+            connection,
         })
     }
     pub fn resize(&self, size: Size) -> Result<()> {
-        self.pty.resize(size)?;
+        match &self.connection {
+            Connection::Local(pty) => pty.resize(size)?,
+            Connection::Admin { .. } => {
+                admin::dimensions(size)?;
+                self.writer
+                    .send(Input::Resize(size))
+                    .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+            }
+        }
         self.screen.lock().unwrap().term.resize(size);
         Ok(())
     }
     pub fn write(&self, s: String) {
-        let _ = self.writer.send(Some(s));
+        let _ = self.writer.send(Input::Data(s));
     }
 }
 #[cfg(test)]

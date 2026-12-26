@@ -1383,7 +1383,7 @@ impl LayerSet {
                 }
                 let py = -(scrolls.get(&spec.key).copied().unwrap_or(0.0) * scale).round();
                 if spec.scroll && let Some(n) = node_refs.get(&spec.key) {
-                    let max = crate::hit::scroll_limit(n.laid, n.node.pad);
+                    let max = crate::hit::scroll_limit(n.node, n.laid);
                     if max > 0. && spec.rect.h > 22. {
                         let h = crate::hit::grip_height(spec.rect.h, max);
                         if live.grip.is_none() {

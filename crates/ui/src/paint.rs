@@ -238,7 +238,7 @@ fn draw_node<A>(
         }
         draw_kind(ink, rt, n, l, scale, color, skip_keyed);
         if !skip_keyed && n.scroll && r.h > 22. {
-            let max = crate::hit::scroll_limit(l, n.pad);
+            let max = crate::hit::scroll_limit(n, l);
             if max > 0. {
                 let grip = RectF { x: r.x + r.w - 6., y: r.y, w: 3., h: crate::hit::grip_height(r.h, max) };
                 draw_fill(rt, grip, 1.5, &Fill::Color(pilune_core::color::WHITE.alpha(0.15)), scale);

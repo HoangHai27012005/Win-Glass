@@ -532,6 +532,9 @@ pub struct Installed {
     pub exe: String,
     /// Lúc cài. `None` là đã có sẵn khi Pilune chạy lần đầu.
     pub since: Option<Unix>,
+    /// App chạy thẳng không có trong Start của Windows, như UniKey. Chỉ hiện khi tìm, không nằm trong lưới A–Z.
+    #[serde(default)]
+    pub loose: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -40,7 +40,7 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY,
     KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS,
     REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegEnumValueW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::TaskScheduler::{
@@ -51,7 +51,7 @@ use windows::Win32::System::TaskScheduler::{
 use windows::Win32::System::Threading::{GetProcessId, WaitForSingleObject};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{
-    FOLDERID_CommonStartup, FOLDERID_Startup, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    FOLDERID_CommonStartup, FOLDERID_LocalAppData, FOLDERID_Startup, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
     SLGP_RAWPATH, ShellLink,
 };
 use windows::core::{BSTR, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -204,6 +204,26 @@ pub fn extract_exe_path(
     trimmed.split_whitespace().next().map(str::to_string)
 }
 
+/// Chỉ kết luận mất file khi ổ đĩa hoặc thư mục chia sẻ vẫn truy cập được.
+fn gone_for_good(path: &str) -> bool {
+    let p = Path::new(path);
+    if !p.is_absolute() || path.contains(['%', '\u{fffd}', '"']) {
+        return false;
+    }
+    let Some(std::path::Component::Prefix(prefix)) = p.components().next() else { return false };
+    use std::path::Prefix::*;
+    if !matches!(prefix.kind(), Disk(_) | UNC(..) | VerbatimDisk(_) | VerbatimUNC(..)) {
+        return false;
+    }
+    let root = p.components().take(2).collect::<PathBuf>();
+    root.is_dir() && matches!(p.try_exists(), Ok(false))
+}
+
+fn missing_command(exe: &str) -> bool {
+    // Lệnh không có đuôi có thể được Windows tự nối .exe.
+    Path::new(exe).extension().is_some() && gone_for_good(exe)
+}
+
 fn resolve_command_target(cmd: &str) -> (String, bool) {
     let Some(mut exe) = extract_exe_path(cmd, expand_env_win32, |p| Path::new(p).exists()) else {
         return (String::new(), true);
@@ -291,7 +311,7 @@ fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
 fn open_key_read(root: HKEY, subkey: &str, extra_sam: REG_SAM_FLAGS) -> Option<RegKey> {
     let wsub = encode_wide_nul(subkey);
     let mut h = HKEY::default();
-    // SAFETY: Chỉ mở khoá registry chế độ chỉ đọc.
+    // SAFETY: Mở khoá đã có với quyền đọc và cờ bổ sung của nguồn tương ứng.
     let err = unsafe { RegOpenKeyExW(root, PCWSTR(wsub.as_ptr()), None, KEY_READ | extra_sam, &mut h) };
     (err == ERROR_SUCCESS).then_some(RegKey(h))
 }
@@ -320,10 +340,15 @@ fn create_key_write(root: HKEY, subkey: &str, extra_sam: REG_SAM_FLAGS) -> Resul
     }
 }
 
+/// Mọi giá trị chữ của một khoá thuộc người dùng.
+pub(crate) fn user_strings(subkey: &str) -> Vec<(String, String)> {
+    open_key_read(HKEY_CURRENT_USER, subkey, REG_SAM_FLAGS(0)).map_or_else(Vec::new, |key| enum_reg_strings(&key))
+}
+
 fn enum_reg_strings(key: &RegKey) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut idx = 0u32;
-    let mut name_buf = vec![0u16; 512];
+    let mut name_buf = vec![0u16; 16_384];
     let mut data_buf = vec![0u8; 4096];
     loop {
         let mut name_len = name_buf.len() as u32;
@@ -492,7 +517,7 @@ fn write_dword(key: &RegKey, value_name: &str, value: u32) -> Result<(), String>
     }
 }
 
-fn resolve_lnk_target(lnk_path: &Path) -> Option<String> {
+fn read_link_command(lnk_path: &Path) -> Option<(String, String)> {
     // SAFETY: Chỉ đọc đường dẫn đích của file `.lnk` qua `IShellLinkW::GetPath`, không gọi `Resolve`.
     unsafe {
         let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -502,16 +527,23 @@ fn resolve_lnk_target(lnk_path: &Path) -> Option<String> {
             let persist: IPersistFile = link.cast().ok()?;
             let wpath = encode_wide_nul(&lnk_path.to_string_lossy());
             persist.Load(PCWSTR(wpath.as_ptr()), STGM_READ).ok()?;
-            let mut buf = [0u16; 1024];
+            let mut buf = vec![0u16; 32_768];
             let mut fd = WIN32_FIND_DATAW::default();
             if link.GetPath(&mut buf, &mut fd, SLGP_RAWPATH.0 as u32).is_err()
                 && link.GetPath(&mut buf, &mut fd, 0).is_err()
             {
                 return None;
             }
-            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-            let s = expand_env_win32(&String::from_utf16_lossy(&buf[..end]));
-            (!s.is_empty()).then_some(s)
+            let end = buf.iter().position(|&c| c == 0)?;
+            let raw = String::from_utf16(&buf[..end]).ok()?;
+            if raw.is_empty() {
+                return None;
+            }
+            buf[0] = 0;
+            link.GetArguments(&mut buf).ok()?;
+            let end = buf.iter().position(|&c| c == 0)?;
+            let args = String::from_utf16(&buf[..end]).ok()?;
+            Some((expand_env_win32(&raw), format!("\"{raw}\" {args}")))
         })();
         if init_ok {
             CoUninitialize();
@@ -559,6 +591,7 @@ fn collect_run(
             row_id,
             name,
             source,
+            deletable: missing && missing_command(&exe_path),
             path: exe_path,
             icon,
             enabled,
@@ -608,16 +641,17 @@ fn collect_folder(
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
 
-        let (target_path, missing) = if is_lnk {
-            match resolve_lnk_target(&p) {
-                Some(t) => {
-                    let gone = !Path::new(&t).exists();
-                    (t, gone)
+        let (target_path, missing, deletable) = if is_lnk {
+            match read_link_command(&p) {
+                Some((target, _)) => {
+                    let missing = !Path::new(&target).exists();
+                    let deletable = missing && gone_for_good(&target);
+                    (target, missing, deletable)
                 }
-                None => (p.to_string_lossy().into_owned(), true),
+                None => (p.to_string_lossy().into_owned(), true, false),
             }
         } else {
-            (p.to_string_lossy().into_owned(), false)
+            (p.to_string_lossy().into_owned(), false, false)
         };
 
         let stem = p
@@ -642,6 +676,7 @@ fn collect_folder(
             row_id,
             name,
             source,
+            deletable,
             path: target_path,
             icon,
             enabled,
@@ -798,6 +833,7 @@ fn collect_store_apps(scope: &RegScope, out: &mut Vec<StartupItem>) {
                 enabled,
                 missing,
                 needs_admin: false,
+                deletable: false,
                 policy_locked,
             });
         }
@@ -826,6 +862,7 @@ struct RawLogonTask {
     task_path: String,
     name: String,
     exe_path: String,
+    command: Option<String>,
     missing: bool,
     enabled: bool,
     needs_admin: bool,
@@ -912,6 +949,7 @@ fn inspect_logon_task(task: &IRegisteredTask) -> Option<RawLogonTask> {
         }
 
         let mut exe_raw = String::new();
+        let mut command = None;
         if let Ok(actions) = def.Actions() {
             let mut acount = 0i32;
             if actions.Count(&mut acount).is_ok() {
@@ -925,6 +963,10 @@ fn inspect_logon_task(task: &IRegisteredTask) -> Option<RawLogonTask> {
                             let mut p = BSTR::new();
                             if exec.Path(&mut p).is_ok() {
                                 exe_raw = bstr_string(&p);
+                                let mut args = BSTR::new();
+                                if acount == 1 && exec.Arguments(&mut args).is_ok() {
+                                    command = Some(format!("\"{exe_raw}\" {}", bstr_string(&args)));
+                                }
                                 break;
                             }
                         }
@@ -936,7 +978,7 @@ fn inspect_logon_task(task: &IRegisteredTask) -> Option<RawLogonTask> {
         let (exe_path, missing) = if exe_raw.is_empty() {
             (String::new(), false)
         } else {
-            resolve_command_target(&exe_raw)
+            resolve_command_target(&format!("\"{}\"", exe_raw.trim_matches('"')))
         };
         let enabled = task.Enabled().ok()? != VARIANT_FALSE;
         let name = bstr_string(&task.Name().ok()?);
@@ -954,7 +996,7 @@ fn inspect_logon_task(task: &IRegisteredTask) -> Option<RawLogonTask> {
                 }
             }
         }
-        Some(RawLogonTask { task_path, name, exe_path, missing, enabled, needs_admin })
+        Some(RawLogonTask { task_path, name, exe_path, command, missing, enabled, needs_admin })
     }
 }
 
@@ -985,6 +1027,7 @@ fn collect_scheduled_tasks(out: &mut Vec<StartupItem>) {
             row_id,
             name: t.name,
             source: StartupSource::ScheduledTask,
+            deletable: t.missing && t.command.is_some() && missing_command(&t.exe_path),
             path: t.exe_path,
             icon,
             enabled: t.enabled,
@@ -1211,19 +1254,17 @@ fn read_fingerprints_over_pipe(f: &mut File, timeout: Duration) -> Option<Vec<u6
     Some(out)
 }
 
-fn client_request_toggle(f: &mut File, want_fp: u64, enable: bool, timeout: Duration) -> Result<(), String> {
-    let fps = read_fingerprints_over_pipe(f, timeout)
-        .ok_or_else(|| t!("Không nhận được danh sách khởi động từ tiến trình quyền quản trị", "No startup list from administrator helper").to_string())?;
+fn client_request(f: &mut File, fps: &[u64], want_fp: u64, flag: u8) -> Result<(), String> {
     let idx = fps
         .iter()
         .position(|&fp| fp == want_fp)
         .ok_or_else(|| t!("Mục khởi động đã thay đổi, hãy làm mới danh sách", "Startup entry changed. Refresh the list").to_string())?;
     let mut req = [0u8; 5];
     req[0..4].copy_from_slice(&(idx as u32).to_le_bytes());
-    req[4] = u8::from(enable);
+    req[4] = flag;
     f.write_all(&req)
         .map_err(|_| t!("Không gửi được mã số mục khởi động", "Cannot send startup ID").to_string())?;
-    wait_bytes(f, 1, timeout)
+    wait_bytes(f, 1, Duration::from_secs(10))
         .ok_or_else(|| t!("Quá thời gian chờ tiến trình quyền quản trị", "Administrator helper timed out").to_string())?;
     let mut ok_byte = [0u8; 1];
     f.read_exact(&mut ok_byte)
@@ -1236,7 +1277,11 @@ fn client_request_toggle(f: &mut File, want_fp: u64, enable: bool, timeout: Dura
 }
 
 fn toggle_via_admin_pipe(id: &str, enable: bool) -> Result<(), String> {
-    let want_fp = fnv1a_64(&[id]);
+    let (mut f, fps) = admin_session()?;
+    client_request(&mut f, &fps, fnv1a_64(&[id]), u8::from(enable))
+}
+
+fn admin_session() -> Result<(File, Vec<u64>), String> {
     let guid = {
         // SAFETY: Tạo GUID mới cho tên pipe một lần dùng.
         unsafe { windows::Win32::System::Com::CoCreateGuid() }
@@ -1264,7 +1309,9 @@ fn toggle_via_admin_pipe(id: &str, enable: bool) -> Result<(), String> {
     if !connected {
         return Err(t!("Không kết nối được với pilune-clean", "Cannot reach pilune-clean").into());
     }
-    client_request_toggle(&mut f, want_fp, enable, Duration::from_secs(10))
+    let fps = read_fingerprints_over_pipe(&mut f, Duration::from_secs(10))
+        .ok_or_else(|| t!("Không nhận được danh sách khởi động", "No startup list from helper").to_string())?;
+    Ok((f, fps))
 }
 
 fn serve_admin_with(name: &str, pid: &str, scope: &RegScope) -> Option<()> {
@@ -1286,19 +1333,181 @@ fn serve_admin_with(name: &str, pid: &str, scope: &RegScope) -> Option<()> {
     }
     f.write_all(&header).ok()?;
 
-    // Chỉ đọc 5 byte: `[index: u32, enable: u8]` — tuyệt đối không nhận đường dẫn khoá từ ngoài.
-    wait_bytes(&f, 5, Duration::from_secs(10))?;
-    let mut req = [0u8; 5];
-    f.read_exact(&mut req).ok()?;
-    let idx = u32::from_le_bytes([req[0], req[1], req[2], req[3]]) as usize;
-    let flag = req[4];
-    if idx >= targets.len() || flag > 1 {
-        let _ = f.write_all(&[0u8]);
+    // Chỉ nhận chỉ số và cờ. Mỗi phiên xoá xử lý tối đa một lượt danh sách.
+    for _ in 0..targets.len() {
+        if wait_bytes(&f, 5, Duration::from_secs(10)).is_none() {
+            break;
+        }
+        let mut req = [0u8; 5];
+        f.read_exact(&mut req).ok()?;
+        let idx = u32::from_le_bytes([req[0], req[1], req[2], req[3]]) as usize;
+        let flag = req[4];
+        let Some(target) = targets.get(idx).filter(|_| flag <= 2) else {
+            let _ = f.write_all(&[0]);
+            return None;
+        };
+        let ok = if flag == 2 {
+            delete_in_scope(scope, &target.id).is_ok()
+        } else {
+            apply_admin_target(scope, target, flag == 1).is_ok()
+        };
+        f.write_all(&[u8::from(ok)]).ok()?;
+        if flag != 2 {
+            return ok.then_some(());
+        }
+    }
+    Some(())
+}
+
+fn backup_dir(scope: &RegScope) -> Option<PathBuf> {
+    match scope {
+        RegScope::Real => Some(known_folder(&FOLDERID_LocalAppData)?.join("Pilune")),
+        #[cfg(test)]
+        RegScope::Test { user_folder, .. } => Some(user_folder.parent()?.join("backup")),
+    }
+}
+
+fn backup(scope: &RegScope, id: &str, name: &str, command: &str) -> std::io::Result<PathBuf> {
+    let dir = backup_dir(scope).ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(&dir)?;
+    let mut log = OpenOptions::new().create(true).append(true).open(dir.join("khoi-dong-da-xoa.txt"))?;
+    let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
+    log.write_all(format!("{}\t{}\t{}\n", clean(id), clean(name), clean(command)).as_bytes())?;
+    log.sync_data()?;
+    Ok(dir)
+}
+
+fn delete_run(scope: &RegScope, id: &str, name: &str, machine: bool, wow32: bool) -> Option<()> {
+    let (root, path, sam) = scope.resolve_key(machine, RUN_SUBKEY, wow32);
+    let key = open_key_read(root, &path, sam | KEY_SET_VALUE)?;
+    let read = || enum_reg_strings(&key).into_iter().find(|(n, _)| n == name).map(|(_, cmd)| cmd);
+    let cmd = read()?;
+    let (exe, missing) = resolve_command_target(&cmd);
+    if !missing || !missing_command(&exe) {
         return None;
     }
-    let ok = apply_admin_target(scope, &targets[idx], flag == 1).is_ok();
-    f.write_all(&[u8::from(ok)]).ok()?;
-    ok.then_some(())
+    let approved = if wow32 { APPROVED_RUN32 } else { APPROVED_RUN };
+    let (root, path, sam) = scope.resolve_key(machine, approved, false);
+    let mut h = HKEY::default();
+    // SAFETY: Chỉ mở khoá trạng thái tương ứng, không tạo khoá nếu chưa có.
+    let status = unsafe { RegOpenKeyExW(root, &HSTRING::from(path), None, sam | KEY_SET_VALUE, &mut h) };
+    let state = match status {
+        ERROR_SUCCESS => Some(RegKey(h)),
+        windows::Win32::Foundation::ERROR_FILE_NOT_FOUND => None,
+        _ => return None,
+    };
+    backup(scope, id, name, &cmd).ok()?;
+    if read()? != cmd || !gone_for_good(&exe) {
+        return None;
+    }
+    let value = HSTRING::from(name);
+    // SAFETY: Tên lấy từ chính khoá Run vừa đọc lại, cả hai handle còn hiệu lực.
+    unsafe {
+        RegDeleteValueW(key.0, &value).ok().ok()?;
+        if let Some(state) = state {
+            let result = RegDeleteValueW(state.0, &value);
+            if result != ERROR_SUCCESS && result != windows::Win32::Foundation::ERROR_FILE_NOT_FOUND {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+fn archive_link(scope: &RegScope, id: &str, folder: PathBuf, name: &str) -> Option<()> {
+    if Path::new(name).file_name()?.to_str()? != name || !name.to_ascii_lowercase().ends_with(".lnk") {
+        return None;
+    }
+    let link = folder.join(name);
+    if !link.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let (target, command) = read_link_command(&link)?;
+    if !gone_for_good(&target) {
+        return None;
+    }
+    let dir = backup(scope, id, name, &command).ok()?.join("khoi-dong-da-xoa");
+    std::fs::create_dir_all(&dir).ok()?;
+    let dest = dir.join(format!("{}-{name}", now_filetime()));
+    if read_link_command(&link)?.1 != command || !gone_for_good(&target) {
+        return None;
+    }
+    // SAFETY: Hai đường dẫn đầy đủ còn sống trong lời gọi. MoveFileW không ghi đè bản cũ.
+    unsafe { windows::Win32::Storage::FileSystem::MoveFileW(&HSTRING::from(link.as_path()), &HSTRING::from(dest.as_path())) }.ok()
+}
+
+fn delete_in_scope(scope: &RegScope, id: &str) -> windows::core::Result<()> {
+    let invalid = || windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+    if let Some(path) = id.strip_prefix("task:").filter(|_| scope.is_real()) {
+        let service = connect_scheduler().ok_or_else(invalid)?;
+        let (parent, name) = path.rsplit_once('\\').ok_or_else(invalid)?;
+        let parent = if parent.is_empty() { "\\" } else { parent };
+        // SAFETY: Chỉ xoá tác vụ đăng nhập vừa kiểm lại trong đúng thư mục Task Scheduler.
+        unsafe {
+            let folder = service.GetFolder(&BSTR::from(parent))?;
+            let name = BSTR::from(name);
+            let task = folder.GetTask(&name)?;
+            let info = inspect_logon_task(&task).ok_or_else(invalid)?;
+            let command = info.command.ok_or_else(invalid)?;
+            if info.task_path != path || !info.missing || !missing_command(&info.exe_path) {
+                return Err(invalid());
+            }
+            backup(scope, id, &info.name, &command).map_err(|_| invalid())?;
+            let current = inspect_logon_task(&folder.GetTask(&name)?).ok_or_else(invalid)?;
+            if current.command.as_ref() != Some(&command) || !gone_for_good(&current.exe_path) {
+                return Err(invalid());
+            }
+            return folder.DeleteTask(&name, 0);
+        }
+    }
+    let mut parts = id.splitn(3, ':');
+    let source = parts.next();
+    let kind = parts.next();
+    let name = parts.next().ok_or_else(invalid)?;
+    match (source, kind) {
+        (Some("hkcu"), Some("run")) => delete_run(scope, id, name, false, false),
+        (Some("hklm"), Some("run")) => delete_run(scope, id, name, true, false),
+        (Some("hklm"), Some("run32")) => delete_run(scope, id, name, true, true),
+        (Some("hkcu"), Some("folder")) => scope.user_startup_folder().and_then(|p| archive_link(scope, id, p, name)),
+        (Some("hklm"), Some("folder")) => scope.common_startup_folder().and_then(|p| archive_link(scope, id, p, name)),
+        _ => None,
+    }.ok_or_else(invalid)
+}
+
+/// Mỗi lô chỉ mở một phiên quản trị, kể cả khi nhiều tác vụ bị từ chối quyền.
+pub(super) fn delete_items(ids: &[String]) -> usize {
+    let mut admin = Vec::new();
+    let mut failed = 0;
+    // Nếu đã cần quyền cho mục của máy, xin quyền trước khi thay đổi bất kỳ mục nào.
+    let (local, others): (Vec<_>, Vec<_>) = ids.iter().partition(|id| id.starts_with("hkcu:"));
+    let machine = others.iter().any(|id| id.starts_with("hklm:"));
+    for id in others {
+        if machine {
+            admin.push(id);
+        } else if let Err(err) = delete_in_scope(&RegScope::Real, id) {
+            if id.starts_with("task:") && err.code() == windows::Win32::Foundation::E_ACCESSDENIED {
+                admin.push(id);
+            } else {
+                failed += 1;
+            }
+        }
+    }
+    if !admin.is_empty() {
+        let Ok((mut pipe, fps)) = admin_session() else {
+            return failed + admin.len() + local.len();
+        };
+        for id in admin {
+            if client_request(&mut pipe, &fps, fnv1a_64(&[id]), 2).is_err() {
+                failed += 1;
+            }
+        }
+    }
+    for id in local {
+        if delete_in_scope(&RegScope::Real, id).is_err() {
+            failed += 1;
+        }
+    }
+    failed
 }
 
 // ---- API công khai ----
@@ -1374,7 +1583,7 @@ pub fn toggle_item(id: &str, enable: bool) -> Result<(), String> {
 }
 
 /// Điểm vào chạy trong tiến trình `pilune-clean --khoi-dong <id> <pid>` có quyền quản trị.
-/// Tự đọc lại danh sách mục của máy, chỉ nhận chỉ số mục (u32) + cờ bật/tắt (u8), tuyệt đối không nhận đường dẫn khoá.
+/// Tự đọc lại danh sách mục của máy, chỉ nhận chỉ số mục (u32) + cờ tắt/bật/xoá (u8), tuyệt đối không nhận đường dẫn khoá.
 pub fn serve_admin(name: &str, pid: &str) -> Option<()> {
     serve_admin_with(name, pid, &RegScope::Real)
 }
@@ -1541,6 +1750,56 @@ mod tests {
         assert!(!list_in_scope(&sb.scope).iter().find(|x| x.id == "hklm:run32:Legacy32").unwrap().enabled);
     }
 
+    fn make_link(path: &Path, target: &Path) {
+        // SAFETY: Chỉ tạo shortcut cho dữ liệu giả trong thư mục tạm của bài thử.
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(target)).unwrap();
+            let persist: IPersistFile = link.cast().unwrap();
+            persist.Save(&HSTRING::from(path), true).unwrap();
+        }
+    }
+
+    #[test]
+    fn deletion_rechecks_run_and_links_and_requires_backup() {
+        let _com = crate::icons::ComGuard::init();
+        let sb = TestSandbox::new("delete");
+        let scope = &sb.scope;
+        let target = sb.dir.join("old tool.exe");
+        let command = format!("\"{}\" --open", target.display());
+        let folder = scope.user_startup_folder().unwrap();
+        let link = folder.join("old.lnk");
+        make_link(&link, &target);
+        std::fs::write(folder.join("bad.lnk"), b"bad").unwrap();
+        sb.put_sz(false, false, RUN_SUBKEY, "Old", &command);
+        write_approved(scope, false, APPROVED_RUN, "Old", false).unwrap();
+        let items = list_in_scope(scope);
+        assert_eq!(items.iter().filter(|s| s.deletable).count(), 2);
+        assert!(!gone_for_good(r"relative\app.exe"));
+        assert!(!gone_for_good(r"C:relative.exe"));
+        assert!(delete_in_scope(scope, "hkcu:folder:bad.lnk").is_err());
+        assert!(delete_in_scope(scope, "hkcu:folder:../old.lnk").is_err());
+        assert!(delete_in_scope(scope, "store:Locked:Task").is_err());
+        std::fs::write(&target, b"back").unwrap();
+        for id in ["hkcu:run:Old", "hkcu:folder:old.lnk"] {
+            assert!(delete_in_scope(scope, id).is_err());
+        }
+        std::fs::remove_file(&target).unwrap();
+        let backup = backup_dir(scope).unwrap();
+        std::fs::write(&backup, b"blocked").unwrap();
+        assert!(delete_in_scope(scope, "hkcu:run:Old").is_err());
+        std::fs::remove_file(&backup).unwrap();
+        delete_in_scope(scope, "hkcu:run:Old").unwrap();
+        delete_in_scope(scope, "hkcu:folder:old.lnk").unwrap();
+        assert!(!link.exists());
+        assert_eq!(std::fs::read_dir(backup.join("khoi-dong-da-xoa")).unwrap().count(), 1);
+        let log = std::fs::read_to_string(backup.join("khoi-dong-da-xoa.txt")).unwrap();
+        assert_eq!(log.lines().count(), 2);
+        assert!(log.contains(&command));
+        assert!(read_approved_map(scope, false, APPROVED_RUN).is_empty());
+        assert_eq!(list_in_scope(scope).len(), 1);
+    }
+
     #[test]
     fn admin_pipe_toggles_by_index_only_and_rejects_bad_peer_or_oob() {
         if let Ok(pipe_id) = std::env::var("PILUNE_STARTUP_TEST_PIPE") {
@@ -1564,6 +1823,12 @@ mod tests {
         sb.put_sz(true, false, RUN_SUBKEY, "AdminTool", r"C:\Windows\System32\cmd.exe");
         sb.put_sz(true, true, RUN_SUBKEY, "AdminTool32", r"C:\Windows\System32\cmd.exe");
         let common_dir = sb.scope.common_startup_folder().unwrap();
+        let _com = crate::icons::ComGuard::init();
+        let missing = sb.dir.join("missing.exe");
+        make_link(&common_dir.join("broken.lnk"), &missing);
+        sb.put_sz(true, false, RUN_SUBKEY, "Gone", missing.to_str().unwrap());
+        sb.put_sz(true, true, RUN_SUBKEY, "Gone32", missing.to_str().unwrap());
+        write_approved(&sb.scope, true, APPROVED_RUN32, "Gone32", false).unwrap();
 
         let guid = {
             // SAFETY: Tạo GUID dành riêng cho bài test pipe.
@@ -1589,11 +1854,18 @@ mod tests {
         assert!(!pipe_peer(&server, true, std::process::id()));
 
         let want_fp = fnv1a_64(&["hklm:run32:AdminTool32"]);
-        client_request_toggle(&mut server, want_fp, false, Duration::from_secs(5)).unwrap();
+        let fps = read_fingerprints_over_pipe(&mut server, Duration::from_secs(5)).unwrap();
+        assert!(client_request(&mut server, &fps, want_fp, 2).is_err());
+        for id in ["hklm:run:Gone", "hklm:run32:Gone32", "hklm:folder:broken.lnk"] {
+            client_request(&mut server, &fps, fnv1a_64(&[id]), 2).unwrap();
+        }
+        client_request(&mut server, &fps, want_fp, 0).unwrap();
         assert!(child.wait().unwrap().success());
 
         // Xác nhận chỉ đúng mục AdminTool32 bị tắt qua StartupApproved\Run32, AdminTool giữ nguyên bật.
         let items = list_in_scope(&sb.scope);
+        assert_eq!(items.len(), 2);
+        assert!(!read_approved_map(&sb.scope, true, APPROVED_RUN32).contains_key("gone32"));
         assert!(!items.iter().find(|x| x.id == "hklm:run32:AdminTool32").unwrap().enabled);
         assert!(items.iter().find(|x| x.id == "hklm:run:AdminTool").unwrap().enabled);
     }

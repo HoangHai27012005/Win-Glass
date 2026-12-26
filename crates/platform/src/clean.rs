@@ -447,7 +447,7 @@ fn protected_path(path: &Path) -> Result<()> {
     }
 }
 
-fn program_files() -> io::Result<PathBuf> {
+pub(crate) fn program_files() -> io::Result<PathBuf> {
     // SAFETY: Lấy thư mục hệ thống của Windows, không tin biến môi trường của bên gọi.
     let root = unsafe {
         let path = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)?;
@@ -458,7 +458,7 @@ fn program_files() -> io::Result<PathBuf> {
     Ok(root)
 }
 
-fn checked_path(exe: PathBuf) -> io::Result<PathBuf> {
+pub(crate) fn checked_path(exe: PathBuf) -> io::Result<PathBuf> {
     use std::os::windows::fs::MetadataExt;
     let root = program_files()?;
     let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
@@ -537,14 +537,16 @@ fn own_image() -> io::Result<std::fs::File> {
     // SAFETY: Hai bộ đệm sống suốt lời gọi, handle và module là của chính tiến trình này.
     let (a, b) = unsafe {
         let base = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
+        // Giữ cách viết 8.3 như tên ảnh đã nạp, không mở lại đường dẫn để đối chiếu.
+        let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(VOLUME_NAME_NT.0 | FILE_NAME_OPENED.0);
         (
-            GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut opened, VOLUME_NAME_NT) as usize,
+            GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut opened, flags) as usize,
             windows::Win32::System::ProcessStatus::GetMappedFileNameW(GetCurrentProcess(), base.0, &mut loaded) as usize,
         )
     };
     // Windows giữ tên lúc nạp y như bên gọi viết, có thể khác hoa thường.
     let same = |x: &[u16], y: &[u16]| String::from_utf16_lossy(x).to_lowercase() == String::from_utf16_lossy(y).to_lowercase();
-    if a == 0 || a >= opened.len() || b == 0 || !same(&opened[..a], &loaded[..b]) {
+    if a == 0 || a >= opened.len() || b == 0 || b >= loaded.len() || !same(&opened[..a], &loaded[..b]) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(file)
@@ -554,7 +556,7 @@ fn own_image() -> io::Result<std::fs::File> {
 fn own_image_refuses_a_swapped_file() {
     use std::{fs, process::Command};
     if let Some(dir) = std::env::var_os("PILUNE_TEST_IMAGE").map(PathBuf::from) {
-        assert!(own_image().is_ok());
+        own_image().unwrap();
         fs::write(dir.join("chay"), []).unwrap();
         while !dir.join("tiep").exists() {
             std::thread::sleep(Duration::from_millis(10));

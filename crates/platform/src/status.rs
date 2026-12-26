@@ -1642,13 +1642,13 @@ struct RegWatchCtx {
     on_change: Box<dyn Fn() + Send + Sync>,
 }
 
-struct RegWatch {
+pub(crate) struct RegWatch {
     ctx: Arc<RegWatchCtx>,
     wait_handle: RawHandle,
 }
 
 impl RegWatch {
-    fn start(
+    pub(crate) fn start(
         root: HKEY,
         subkey: &str,
         subtree: bool,
@@ -2557,7 +2557,7 @@ fn read_package_display_name(pfn: &str) -> Option<String> {
     None
 }
 
-fn read_reg_u32(root: HKEY, subkey: &str, value: &str) -> Option<u32> {
+pub(crate) fn read_reg_u32(root: HKEY, subkey: &str, value: &str) -> Option<u32> {
     let sub_w = wide(subkey);
     let val_w = wide(value);
     let mut out = 0u32;

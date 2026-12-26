@@ -22,6 +22,7 @@ fn frame_times() {
         name: format!("{} Ứng dụng số {i}", (b'A' + (i % 26) as u8) as char),
         exe: String::new(),
         since: None,
+        loose: false,
     });
     app.on(0, Msg::Event(Event::Installed(apps.collect())));
     let win: Win<Action> = Win::new(&ui, false, |_| {}).unwrap();

@@ -122,7 +122,8 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
                 (Some(col([model(cx, s), store])), MODEL_H + h)
             }
             Tab::Apps if !searching => {
-                let demo = Cx { apps_cap: Some(8), preview_width: Some(W), pointer: None, ..*cx };
+                // Thanh ở dưới thì ô app cao hơn hẳn để icon nở lên trên, tràn khỏi ô xem trước này.
+                let demo = Cx { apps_cap: Some(8), preview_width: Some(W), pointer: None, below: false, ..*cx };
                 let apps = super::cluster(&demo, super::Cluster::Apps).inert();
                 (Some(row([apps]).center().size(win_w - SIDE_W, 66.)), 66.)
             }
@@ -180,12 +181,12 @@ fn tab_icon(t: Tab) -> &'static str {
         Tab::Look => "k-paint-brush",
         Tab::Pill => "k-clock-alarm",
         Tab::Plugins => "k-puzzle-piece",
-        Tab::Apps => "k-document-text",
+        Tab::Apps => "k-apps",
         Tab::Start => "i-windows11",
         Tab::Ai => "k-bot-sparkle",
         Tab::Clock => "k-calendar",
         Tab::Memory => "k-ram",
-        Tab::Sort => "t-folder",
+        Tab::Sort => "k-document-text",
         Tab::Privacy => "k-shield-checkmark",
         Tab::About => "k-lightbulb",
     }
@@ -2932,6 +2933,7 @@ fn terminal(cx: &Cx, s: &Settings) -> N {
     });
     group("Terminal", vec![
         toggle(cx, t!("Terminal nhanh", "Quick terminal"), t!("Ẩn khung vẫn giữ lại phiên", "Keep session when hidden"), t.bat, "terminal", "bat"),
+        toggle(cx, t!("Luôn mở bằng quyền quản trị", "Always open as administrator"), t!("Windows hỏi quyền cho từng tab", "Windows asks for each tab"), t.quan_tri, "terminal", "quan_tri"),
         setting(t!("Dự án và Start", "Projects and Start"), "", segments(cx, t!("Mở terminal", "Open terminal"), &destinations)),
         editable(cx, s, t!("Phím mở", "Shortcut"), &t.phim, t!("Win và một chữ cái", "Win and a letter"), Slot::Text("terminal".into(), "phim".into())),
         setting(t!("Vỏ", "Shell"), "", segments(cx, t!("Vỏ terminal", "Terminal shell"), &shells)),
@@ -3639,5 +3641,47 @@ fn style_slider_and_search_at_both_edges() {
                 save_png(&paint(&ink, &node, &laid, pct as f32 / 100.), &path).unwrap();
             }
         }
+    }
+}
+
+#[test]
+fn terminal_pictures() {
+    use pilune_ui::{Ink, layout, paint, save_png, sample_pic};
+    let Some(dir) = std::env::var_os("RA") else { return };
+    // Đổi ngôn ngữ trong tiến trình thử riêng để không ảnh hưởng bài khác.
+    if std::env::var_os("PILUNE_TERM_PICTURES").is_none() {
+        assert!(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "view::settings::terminal_pictures"])
+            .env("PILUNE_TERM_PICTURES", "1").status().unwrap().success());
+        return;
+    }
+    let ink = Ink::new().unwrap();
+    let mut app = pilune_core::sample::app(&|name| sample_pic(&ink, name));
+    app.terminal_shells = Some(vec!["git-bash".into(), "wsl".into()]);
+    for en in [false, true] {
+        pilune_core::lang::set_english(en);
+        let cx = Cx::new(&app, 0, &ink);
+        let node = terminal(&cx, &Settings::default()).pad(20., 16., 20., 0.).bg(cx.theme().deep).color(WHITE);
+        let laid = layout(&ink, &node, W + 40., 900.);
+        let lang = t!("vi", "en");
+        save_png(&paint(&ink, &node, &laid, 1.), &std::path::Path::new(&dir).join(format!("settings-{lang}.png"))).unwrap();
+        // Cuộn khung nội dung đến nhóm Terminal, giữ nguyên đầu trang và thanh bên.
+        fn shift(node: &mut pilune_ui::Laid, dy: f32) {
+            node.rect.y += dy;
+            for child in &mut node.kids {
+                shift(child, dy);
+            }
+        }
+        let page = settings(&cx, &Settings { tab: Tab::Start, ..Default::default() });
+        let (w, h) = window_size(&cx);
+        let mut layout = layout(&ink, &page, w, h);
+        let body = &mut layout.kids[1].kids[1];
+        let dy = body.rect.y + 12. - body.kids[4].rect.y;
+        for group in &mut body.kids {
+            shift(group, dy);
+        }
+        let path = std::path::Path::new(&dir).join(format!("page-{lang}.png"));
+        save_png(&paint(&ink, &page, &layout, 1.), &path).unwrap();
+        super::term::tests::prompts_and_admin();
     }
 }

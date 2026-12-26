@@ -1,7 +1,7 @@
 use pilune_core::t;
 use pilune_core::{
-    color::{MUTED, Theme, WARN, WHITE},
-    term::{Cmd, State, Tabs},
+    color::{BLACK, MUTED, Theme, WARN, WHITE},
+    term::{Cmd, Question, State, Tabs},
 };
 use pilune_platform::term::{
     Screen,
@@ -103,6 +103,125 @@ pub(crate) fn update(rows: &mut Vec<Row>, s: &mut Screen, font: &str, size: f32,
     }
 }
 
+fn tab_name<'a>(title: &'a str, shell: &'static str) -> &'a str {
+    let value = title.trim().trim_matches('"');
+    let path = value
+        .split_once(": ")
+        .map_or(value, |(_, path)| path)
+        .trim_matches('"');
+    let executable = std::path::Path::new(path).is_absolute()
+        && (path.to_ascii_lowercase().contains(".exe")
+            || path.ends_with('…')
+            || path.ends_with("...")
+            || title.chars().count() == 64);
+    if value.is_empty()
+        || executable
+        || [
+            "cmd.exe",
+            "powershell.exe",
+            "pwsh.exe",
+            "bash.exe",
+            "wsl.exe",
+        ]
+        .iter()
+        .any(|s| value.eq_ignore_ascii_case(s))
+    {
+        shell
+    } else {
+        title
+    }
+}
+
+fn question(id: u64, q: &Question, theme: &Theme, r: RectF) -> Node<Cmd> {
+    let (title, yes) = match q {
+        Question::Close => (
+            t!(
+                "Dừng lệnh đang chạy và đóng tab?",
+                "Stop command and close tab?"
+            ),
+            t!("Đóng tab", "Close tab"),
+        ),
+        Question::Paste(_) => (
+            t!(
+                "Dán nhiều dòng có thể chạy lệnh ngay. Tiếp tục?",
+                "Pasting lines may run commands. Continue?"
+            ),
+            t!("Dán", "Paste"),
+        ),
+    };
+    let mut content = vec![text(title, 14., 600).color(WHITE)];
+    if let Question::Paste(s) = q {
+        let lines = s
+            .split(['\n', '\r'])
+            .filter(|s| !s.is_empty())
+            .take(3)
+            .map(|line| {
+                let mut preview: String = line
+                    .chars()
+                    .take(55)
+                    .map(|c| {
+                        if c.is_control()
+                            || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                        {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                if line.chars().nth(55).is_some() {
+                    preview.push('…');
+                }
+                text(preview, 12., 400).color(MUTED)
+            })
+            .collect::<Vec<_>>();
+        content.push(
+            col(lines)
+                .gap(2.)
+                .grow()
+                .pad(10., 6., 10., 6.)
+                .bg(BLACK.alpha(0.24))
+                .radius(6.),
+        );
+    }
+    let cancel = t!("Huỷ", "Cancel");
+    content.push(
+        row([
+            space().grow(),
+            text(format!("{cancel}  ·  Esc"), 12., 500)
+                .center()
+                .size(108., 32.)
+                .bg(WHITE.alpha(0.09))
+                .hover(WHITE.alpha(0.15))
+                .radius(7.)
+                .button(cancel, Cmd::Answer(id, false)),
+            text(format!("{yes}  ·  Enter"), 12., 600)
+                .center()
+                .size(136., 32.)
+                .bg(theme.accent_light)
+                .color(BLACK)
+                .hover(theme.accent)
+                .radius(7.)
+                .button(yes, Cmd::Answer(id, true)),
+        ])
+        .gap(8.)
+        .grow(),
+    );
+    let card = col(content)
+        .gap(12.)
+        .pad(16., 14., 16., 14.)
+        .w(Len::Px((r.w - 32.).min(440.)))
+        .bg(theme.surface.menu.alpha(1.))
+        .radius(12. * theme.surface.corners.factor())
+        .color(WHITE);
+    row([card])
+        .center()
+        .size(r.w, r.h - 42.)
+        .bg(BLACK.alpha(0.4))
+        .key(Key::of("term-question"), Motion::Jump)
+        .over()
+}
+
 pub(crate) fn frame(
     tabs: &Tabs,
     rows: &[Row],
@@ -112,14 +231,10 @@ pub(crate) fn frame(
     now: u64,
 ) -> Frame<Cmd> {
     let mut buttons = Vec::new();
-    let w = ((r.w - 140.) / tabs.list.len().max(1) as f32).clamp(48., 200.);
+    let w = ((r.w - 160.) / tabs.list.len().max(1) as f32).clamp(48., 200.);
     for t in &tabs.list {
         let active = t.id == tabs.active;
-        let name = if t.title.is_empty() {
-            "PowerShell"
-        } else {
-            &t.title
-        };
+        let name = tab_name(&t.title, t.shell);
         let (mark, color) = match t.state {
             Some(State::Busy) => (
                 ["◐", "◓", "◑", "◒"][(now / 140 % 4) as usize],
@@ -134,17 +249,30 @@ pub(crate) fn frame(
             ),
             None => ("", MUTED),
         };
-        let label = row([
-            text(mark, 12., 550).color(color),
+        let mut parts = Vec::new();
+        if t.admin {
+            parts.push(icon("f-shield-checkmark", 16.).color(theme.accent_light));
+        }
+        if !mark.is_empty() {
+            parts.push(text(mark, 12., 550).color(color));
+        }
+        parts.push(
             text(name, 12., 500)
-                .color(if active { WHITE } else { MUTED })
+                .color(if t.admin {
+                    theme.accent_light
+                } else if active {
+                    WHITE
+                } else {
+                    MUTED
+                })
                 .grow(),
-        ])
-        .gap(6.)
-        .align(Align::Center)
-        .grow()
-        .h(Len::Px(30.))
-        .button(t!("Chọn tab", "Select tab"), Cmd::Select(t.id));
+        );
+        let label = row(parts)
+            .gap(6.)
+            .align(Align::Center)
+            .grow()
+            .h(Len::Px(30.))
+            .button(t!("Chọn tab", "Select tab"), Cmd::Select(t.id));
         let close = text("×", 15., 500)
             .size(26., 30.)
             .center()
@@ -159,7 +287,9 @@ pub(crate) fn frame(
                 .pad(8., 0., 0., 0.)
                 .align(Align::Center)
                 .radius(8.)
-                .bg(if active {
+                .bg(if active && t.admin {
+                    theme.accent.alpha(0.22)
+                } else if active {
                     WHITE.alpha(0.09)
                 } else {
                     WHITE.alpha(0.)
@@ -175,17 +305,36 @@ pub(crate) fn frame(
             .size(32., 32.)
             .button(t!("Thêm tab", "New tab"), Cmd::New),
     );
+    let admin = t!("Tab quyền quản trị", "Administrator tab");
+    buttons.push(
+        row([icon("f-shield-checkmark", 18.)])
+            .center()
+            .size(32., 32.)
+            .color(theme.accent_light)
+            .radius(8.)
+            .hover(WHITE.alpha(0.09))
+            .button(admin, Cmd::Admin)
+            .tip(format!("{admin} · Ctrl+Shift+A")),
+    );
     buttons.push(space().grow());
     buttons.push(
-        text(if tabs.pinned { t!("Bỏ ghim", "Unpin") } else { t!("Ghim", "Pin") }, 12., 500)
-            .center()
-            .size(62., 32.)
-            .color(if tabs.pinned {
-                theme.accent_light
+        text(
+            if tabs.pinned {
+                t!("Bỏ ghim", "Unpin")
             } else {
-                MUTED
-            })
-            .button(t!("Ghim terminal", "Pin terminal"), Cmd::Pin),
+                t!("Ghim", "Pin")
+            },
+            12.,
+            500,
+        )
+        .center()
+        .size(62., 32.)
+        .color(if tabs.pinned {
+            theme.accent_light
+        } else {
+            MUTED
+        })
+        .button(t!("Ghim terminal", "Pin terminal"), Cmd::Pin),
     );
     let head = row(buttons).size(r.w - 24., 32.).align(Align::Center);
     let body = col([head, grid::grid(rows, r.w - 24., h)])
@@ -193,6 +342,13 @@ pub(crate) fn frame(
         .pad(12., 8., 12., 8.)
         .size(r.w, r.h)
         .color(WHITE);
+    let body = if let Some(q) = &tabs.question {
+        let overlay =
+            col([space().size(r.w, 42.), question(tabs.active, q, theme, r)]).size(r.w, r.h);
+        stack([body, overlay]).size(r.w, r.h)
+    } else {
+        body
+    };
     let from = RectF {
         y: r.y - 32.,
         h: 1.,
@@ -201,7 +357,11 @@ pub(crate) fn frame(
     let rad = crate::frames::scale_frame_radius(r, [16.; 4], theme.surface.corners.factor());
     let content = if theme.surface.thin_border {
         let border = shape(
-            Shape::Edge { width: 1.0, value: 1.0, color: WHITE.alpha(0.14) },
+            Shape::Edge {
+                width: 1.0,
+                value: 1.0,
+                color: WHITE.alpha(0.14),
+            },
             Len::Px(r.w),
             Len::Px(r.h),
         )
@@ -225,11 +385,76 @@ pub(crate) fn frame(
     }
 }
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use pilune_platform::term::{Session, Size};
     use pilune_ui::{Ink, layout, paint, save_png};
     use std::time::{Duration, Instant};
+    #[test]
+    fn titles() {
+        assert_eq!(
+            tab_name(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                "PowerShell"
+            ),
+            "PowerShell"
+        );
+        assert_eq!(
+            tab_name(r"Administrator: C:\WINDOWS\system32\cmd.exe", "cmd"),
+            "cmd"
+        );
+        assert_eq!(
+            tab_name(r"C:\WINDOWS\System32\Windo...", "PowerShell"),
+            "PowerShell"
+        );
+        assert_eq!(tab_name("Claude Code", "WSL"), "Claude Code");
+        let title = r"Claude Code: C:\demo";
+        assert_eq!(tab_name(title, "cmd"), title);
+        assert_eq!(tab_name("bash.exe", "Git Bash"), "Git Bash");
+    }
+    #[test]
+    pub(in crate::view) fn prompts_and_admin() {
+        use pilune_ui::hit;
+        let ink = Ink::new().unwrap();
+        let mut tabs = Tabs::default();
+        tabs.add(String::new());
+        let id = tabs.add(String::new());
+        let tab = tabs.get(id).unwrap();
+        tab.admin = true;
+        tab.title = "Claude Code".into();
+        let mut screen = Screen::new(Size(96, 10));
+        screen.feed(b"PS C:\\demo> cargo test\r\n\x1b[1;32m     Running\x1b[0m tests\r\n");
+        let mut rows = Vec::new();
+        update(&mut rows, &mut screen, "Cascadia Mono", 14., true);
+        let r = RectF {
+            x: 0.,
+            y: 0.,
+            w: 840.,
+            h: 256.,
+        };
+        for (name,q) in [("admin", None),("close",Some(Question::Close)),("paste",Some(Question::Paste("cd demo\r\ncargo test\r\ncargo clippy --workspace --all-targets -- -D warnings --verbose\r\nexit".into())))] {
+            tabs.question = q;
+            let f = frame(&tabs,&rows,&super::super::FALLBACK_THEME,r,20.,200);
+            let n = f.content.fill(f.fill).radius(16.);
+            let l = layout(&ink,&n,r.w,r.h);
+            let hits = hit::build(&n,&l,(0.,0.),&Default::default());
+            let check = |cmd| {
+                let target = hits.targets.iter().find(|t| t.on.iter().any(|(_,c)| *c==cmd)).unwrap();
+                let r = target.rect;
+                assert_eq!(hit::at(&hits,r.x+r.w/2.,r.y+r.h/2.).unwrap().on[0].1,cmd);
+            };
+            check(Cmd::Admin);
+            check(Cmd::Select(1));
+            if tabs.question.is_some() {
+                check(Cmd::Answer(id,true));
+                check(Cmd::Answer(id,false));
+            }
+            if let Ok(dir) = std::env::var("RA") {
+                let lang = t!("vi","en");
+                save_png(&paint(&ink,&n,&l,1.),&std::path::Path::new(&dir).join(format!("{name}-{lang}.png"))).unwrap();
+            }
+        }
+    }
     #[test]
     fn pictures() {
         let ink = Ink::new().unwrap();

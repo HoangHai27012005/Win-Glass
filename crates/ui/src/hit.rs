@@ -14,7 +14,12 @@ pub(crate) fn grip_height(h: f32, max: f32) -> f32 {
     (h * h / (h + max).max(1.)).max(22.).min(h)
 }
 
-pub(crate) fn scroll_limit(l: &Laid, pad: [f32; 4]) -> f32 {
+/// Quãng cuộn được của khung. Khung tự lo con lăn là danh sách ảo: chỉ cắt mép, không tự cuộn hay vẽ thanh cuộn.
+pub(crate) fn scroll_limit<A>(n: &Node<A>, l: &Laid) -> f32 {
+    if n.wheel.is_some() {
+        return 0.;
+    }
+    let pad = n.pad;
     let bottom = l.kids.iter().map(|k| k.rect.y + k.rect.h).fold(l.rect.y + pad[1], f32::max);
     (bottom - l.rect.y - l.rect.h + pad[3]).max(0.)
 }
@@ -184,6 +189,7 @@ fn collect<A: Clone>(
     if n.opacity <= 0.0 || l.rect.w <= 0.0 || l.rect.h <= 0.0 {
         return;
     }
+    let depth = if n.over { depth + 1000 } else { depth };
     let rect = RectF {
         x: l.rect.x + offset.0,
         y: l.rect.y + offset.1,
@@ -192,7 +198,7 @@ fn collect<A: Clone>(
     };
 
     let (scroll_key, scroll_max, scroll_y) = if n.scroll {
-        let max_scroll = scroll_limit(l, n.pad);
+        let max_scroll = scroll_limit(n, l);
         let sk = n.key;
         let cur = sk
             .and_then(|k| scrolls.get(&k).copied())
@@ -531,6 +537,27 @@ mod tests {
 
         let outer = at(&h, 4.0, 4.0).expect("phải trúng nút cha ở phần lề");
         assert_eq!(outer.on[0].1, "parent");
+    }
+
+    #[test]
+    fn a_virtual_list_has_no_second_scrollbar() {
+        let ink = Ink::new().unwrap();
+        let list = |n: Node<&'static str>| col([n.size(100.0, 400.0)]).h(Len::Px(100.0)).scroll().key(Key(7), Motion::Jump);
+        let own = list(Node::new(Kind::Space)).wheel(|_| "wheel");
+        let native = list(Node::new(Kind::Space));
+        assert_eq!(scroll_limit(&own, &layout(&ink, &own, 100.0, 100.0)), 0.0);
+        assert_eq!(scroll_limit(&native, &layout(&ink, &native, 100.0, 100.0)), 300.0);
+    }
+
+    #[test]
+    fn an_overlay_wins_over_deeper_rows_behind_it() {
+        let ink = Ink::new().unwrap();
+        let cell = || Node::new(Kind::Space).size(100.0, 40.0).button("dòng", "row");
+        let menu = || Node::new(Kind::Space).size(100.0, 40.0).button("menu", "menu");
+        let tree = stack([col([row([row([cell()])])]), stack([menu()]).over()]);
+        let laid = layout(&ink, &tree, 200.0, 200.0);
+        let h = build(&tree, &laid, (0.0, 0.0), &HashMap::new());
+        assert_eq!(at(&h, 50.0, 20.0).map(|t| t.on[0].1), Some("menu"));
     }
 
     #[test]

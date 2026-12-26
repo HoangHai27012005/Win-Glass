@@ -56,6 +56,7 @@ jobs:
             'start_pins_returns_only_known_unique_ids'
             'icon_of_system_exe_and_aumid_returns_valid_pic'
             'measures_windows_search_timing_without_printing_paths'
+            'system_index_accepts_escaped_query'
             # Audio endpoints, wireless radios, USB, power and battery
             'peak_reads_valid_range_and_releases_after_idle'
             'reads_sound_and_power_without_changes'

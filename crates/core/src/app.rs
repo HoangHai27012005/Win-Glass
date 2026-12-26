@@ -5616,7 +5616,7 @@ mod tests {
     fn app_group_handles_uninstalled_apps_and_keeps_autohide_bar_open() {
         use crate::config::AppGroup;
 
-        let installed = |id: &str| Installed { id: id.into(), name: id.into(), exe: id.into(), since: None };
+        let installed = |id: &str| Installed { id: id.into(), name: id.into(), exe: id.into(), since: None, loose: false };
         let mut cfg = Config::default();
         cfg.thanh.tu_an = crate::config::AutoHide::Luon;
         cfg.ung_dung.nhom = vec![

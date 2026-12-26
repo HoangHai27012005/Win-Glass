@@ -192,6 +192,16 @@ fn ensure_dpi_aware() {
 }
 
 fn ensure_dispatcher() -> windows::core::Result<()> {
+    // Mỗi bài thử chạy trên một luồng riêng. Giữ COM sống đến khi tiến trình thử
+    // kết thúc để factory WinRT dùng chung không mất hiệu lực giữa hai luồng.
+    #[cfg(test)]
+    {
+        static KEEP_COM: std::sync::Once = std::sync::Once::new();
+        KEEP_COM.call_once(|| {
+            // SAFETY: Tăng đúng một lần cho toàn bộ vòng đời tiến trình thử.
+            unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }.unwrap();
+        });
+    }
     ensure_dpi_aware();
     DISPATCHER.with(|slot| {
         if slot.borrow().is_some() {
@@ -8223,11 +8233,13 @@ mod tests {
         std::fs::write(&tmp, b"ke file").unwrap();
         let path = tmp.to_string_lossy().into_owned();
 
+        ensure_ole().unwrap();
         let obj = file_data_object(&path);
         assert!(has_hdrop(&obj), "IDataObject kéo ra phải có CF_HDROP");
         let got = read_hdrop(&obj).expect("phải đọc lại được đường dẫn từ CF_HDROP");
         assert_eq!(got.len(), 1);
-        assert!(got[0].eq_ignore_ascii_case(&path), "got={got:?}, want={path}");
+        // Shell có thể trả tên dài trong CF_HDROP dù đầu vào dùng tên ngắn 8.3.
+        assert_eq!(std::fs::canonicalize(&got[0]).unwrap(), tmp.canonicalize().unwrap());
 
         let src: IDropSource = FileDropSource.into();
         // SAFETY: Gọi trực tiếp hàm COM của `IDropSource`.

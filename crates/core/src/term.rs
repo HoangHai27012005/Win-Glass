@@ -12,6 +12,8 @@ pub enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
     New,
+    Admin,
+    Answer(u64, bool),
     Close,
     Next,
     Copy,
@@ -31,6 +33,7 @@ pub fn shortcut(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
         _ => {}
     }
     Some(match (vk, shift) {
+        (65, true) => Cmd::Admin,
         (84, true) => Cmd::New,
         (87, true) => Cmd::Close,
         (67, true) => Cmd::Copy,
@@ -40,10 +43,17 @@ pub fn shortcut(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
     })
 }
 #[derive(Debug, Clone)]
+pub enum Question {
+    Close,
+    Paste(String),
+}
+#[derive(Debug, Clone)]
 pub struct Tab {
     pub id: u64,
     pub dir: String,
     pub title: String,
+    pub admin: bool,
+    pub shell: &'static str,
     pub state: Option<State>,
     pub seen: Option<Ms>,
     hook: Option<(String, i64, AgentState)>,
@@ -52,6 +62,7 @@ pub struct Tab {
 pub struct Tabs {
     pub list: Vec<Tab>,
     pub active: u64,
+    pub question: Option<Question>,
     pub visible: bool,
     pub pinned: bool,
     serial: u64,
@@ -59,11 +70,14 @@ pub struct Tabs {
 }
 impl Tabs {
     pub fn add(&mut self, dir: String) -> u64 {
+        self.question = None;
         self.serial += 1;
         self.list.push(Tab {
             id: self.serial,
             dir,
             title: String::new(),
+            admin: false,
+            shell: "PowerShell",
             state: None,
             seen: None,
             hook: None,
@@ -81,6 +95,9 @@ impl Tabs {
                 tab.seen.get_or_insert(now);
             }
             self.visible = true;
+            if self.active != id {
+                self.question = None;
+            }
             self.active = id;
         }
     }
@@ -132,6 +149,16 @@ impl Tabs {
             .iter()
             .any(|t| matches!(t.state, Some(State::Busy | State::Wait)))
     }
+    pub fn answer(&mut self, id: u64, yes: bool) -> Option<Question> {
+        if !self.visible || id != self.active {
+            return None;
+        }
+        self.question.take().filter(|_| yes)
+    }
+    pub fn hide(&mut self) {
+        self.visible = false;
+        self.question = None;
+    }
     pub fn next(&mut self, now: Ms) {
         if let Some(i) = self.list.iter().position(|t| t.id == self.active) {
             self.show(self.list[(i + 1) % self.list.len()].id, now)
@@ -141,6 +168,9 @@ impl Tabs {
         let Some(i) = self.list.iter().position(|t| t.id == id) else {
             return;
         };
+        if self.active == id {
+            self.question = None;
+        }
         self.list.remove(i);
         self.drag = None;
         if self.list.is_empty() {
@@ -232,7 +262,31 @@ mod tests {
         assert_eq!(tabs.alert(), Some(id));
     }
     #[test]
+    fn question_lifetime() {
+        let mut tabs = Tabs::default();
+        let a = tabs.add(String::new());
+        let b = tabs.add(String::new());
+        tabs.question = Some(Question::Close);
+        assert!(tabs.answer(a, true).is_none());
+        tabs.show(a, 0);
+        assert!(tabs.question.is_none());
+        tabs.question = Some(Question::Paste("abc".into()));
+        tabs.close(b, 0);
+        assert!(matches!(tabs.answer(a, true), Some(Question::Paste(s)) if s == "abc"));
+        tabs.question = Some(Question::Close);
+        assert!(tabs.answer(a, false).is_none());
+        assert!(tabs.question.is_none());
+        tabs.question = Some(Question::Close);
+        tabs.hide();
+        assert!(tabs.question.is_none());
+        tabs.show(a, 0);
+        tabs.question = Some(Question::Close);
+        tabs.close(a, 0);
+        assert!(tabs.question.is_none());
+    }
+    #[test]
     fn keys() {
+        assert_eq!(shortcut(65, true, true, false), Some(Cmd::Admin));
         assert_eq!(shortcut(84, true, true, false), Some(Cmd::New));
         assert_eq!(shortcut(84, true, false, false), None);
         assert_eq!(shortcut(13, false, true, false), None);

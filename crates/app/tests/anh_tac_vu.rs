@@ -48,6 +48,46 @@ fn collect_texts<A>(n: &Node<A>, out: &mut Vec<String>) {
     }
 }
 
+/// Bấm giữa từng mục của menu phải trúng đúng mục đó, không trúng dòng nằm dưới menu.
+fn menu_gets_clicks(name: &str, n: &Node<Action>, laid: &Laid, items: &[&str]) {
+    let tree = pilune_ui::hit::build(n, laid, (0.0, 0.0), &Default::default());
+    for want in items {
+        let t = tree.targets.iter().rev().find(|t| t.label.as_deref() == Some(*want));
+        let t = t.unwrap_or_else(|| panic!("{name}: không thấy mục `{want}`"));
+        let hit = pilune_ui::hit::at(&tree, t.rect.x + t.rect.w * 0.5, t.rect.y + t.rect.h * 0.5);
+        assert_eq!(hit.map(|h| h.id), Some(t.id), "{name}: bấm `{want}` lại trúng {:?}", hit.map(|h| (&h.label, &h.on)));
+    }
+}
+
+fn check_buttons(name: &str, n: &Node<Action>, laid: &Laid, menu: bool) {
+    use pilune_ui::hit::{at, build, rect_contains};
+    let tree = build(n, laid, (0., 0.), &Default::default());
+    // Nền đóng menu chặn các nút dựng trước nó, kể cả nền trong suốt.
+    let first = if menu {
+        tree.targets.iter().position(|t| matches!(t.gesture(pilune_ui::node::Gesture::Click),
+            Some(Action::TaskMgr(Do::CloseContextMenu) | Action::ShelfMenu(None)
+                | Action::Sort(pilune_core::sort::Do::CloseFileMenu))
+        ) && t.label.is_none()).expect("thiếu nền đóng menu") + 1
+    } else {
+        0
+    };
+    let mut checked = 0;
+    for t in &tree.targets[first..] {
+        let Some(label) = &t.label else { continue };
+        let x = t.rect.x + t.rect.w * 0.5;
+        let y = t.rect.y + t.rect.h * 0.5;
+        if !t.is_clickable() || !rect_contains(laid.rect, x, y)
+            || t.clip.is_some_and(|clip| !rect_contains(clip, x, y))
+        {
+            continue;
+        }
+        let hit = at(&tree, x, y);
+        assert_eq!(hit.map(|h| h.id), Some(t.id), "{name}: {label} trúng {:?}", hit.map(|h| (&h.label, &h.on)));
+        checked += 1;
+    }
+    assert!(checked > 0, "{name}: chưa thử nút nào");
+}
+
 fn look(name: &str, ink: &Ink, n: &Node<Action>, check_covered: bool) -> Laid {
     let laid = layout(ink, n, 1200.0, 1200.0);
     if let Ok(dir) = std::env::var("RA") {
@@ -88,6 +128,9 @@ fn look(name: &str, ink: &Ink, n: &Node<Action>, check_covered: bool) -> Laid {
             );
         }
     });
+    if name.starts_with("tac-vu-") {
+        check_buttons(name, n, &laid, name.ends_with("-menu"));
+    }
     if check_covered {
         let bad = covered(n, &laid);
         assert!(bad.is_empty(), "{name}: lớp che mất nút bên dưới:\n{}", bad.join("\n"));
@@ -168,7 +211,7 @@ fn sample_task_procs(ink: &Ink) -> Vec<TaskProc> {
             path: r"C:\Users\ban\.cargo\bin\rust-analyzer.exe".into(),
             disk_read_total: 120 * MB,
             disk_write_total: 42 * MB,
-            icon: None,
+            icon: pilune_platform::procs::program_icon(),
             cpu: 28.6,
             ram: 1_120 * MB,
             disk_read_bps: 14 * MB,
@@ -284,7 +327,7 @@ fn sample_task_procs(ink: &Ink) -> Vec<TaskProc> {
             path: r"C:\Windows\System32\dwm.exe".into(),
             disk_read_total: 120 * MB,
             disk_write_total: 42 * MB,
-            icon: None,
+            icon: pilune_platform::procs::program_icon(),
             cpu: 2.1,
             ram: 165 * MB,
             disk_read_bps: 0,
@@ -312,7 +355,7 @@ fn sample_task_procs(ink: &Ink) -> Vec<TaskProc> {
             path: r"C:\Windows\System32\svchost.exe".into(),
             disk_read_total: 120 * MB,
             disk_write_total: 42 * MB,
-            icon: None,
+            icon: pilune_platform::procs::program_icon(),
             cpu: 0.8,
             ram: 64 * MB,
             disk_read_bps: 32 * 1024,
@@ -596,7 +639,8 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
     app.on(1_000_640, Msg::Do(0, Action::TaskMgr(Do::OpenContextMenu { key: vscode, row_idx: 1 })));
     app.on(1_000_650, Msg::Do(0, Action::TaskMgr(Do::ContextSub(Some(ContextSub::Priority)))));
     let n_menu = render_tm(&ink, &app);
-    look("tac-vu-chon-nhieu-menu", &ink, &n_menu, false);
+    let l_menu = look("tac-vu-chon-nhieu-menu", &ink, &n_menu, false);
+    menu_gets_clicks("tac-vu-chon-nhieu-menu", &n_menu, &l_menu, &["Kết thúc (3)", "Tiết kiệm", "Ưu tiên", "Mở vị trí file", "Chép", "Tìm trên web", "Thấp", "Cao"]);
     let mut t_menu = vec![];
     collect_texts(&n_menu, &mut t_menu);
     let menu_joined = t_menu.join("|");
@@ -1076,7 +1120,7 @@ fn sample_connections(ink: &Ink) -> Vec<ConnEntry> {
             start: 600,
             app: "Service Host".into(),
             exe: "svchost.exe".into(),
-            icon: None,
+            icon: pilune_platform::procs::program_icon(),
             critical: true,
             proto: ConnProto::Udp4,
             local_addr: "0.0.0.0".into(),
@@ -1115,6 +1159,7 @@ fn sample_startup(ink: &Ink) -> Vec<StartupItem> {
             icon: p("i-app-discord"),
             enabled: true,
             missing: false,
+            deletable: false,
             needs_admin: false,
             policy_locked: false,
         },
@@ -1127,6 +1172,7 @@ fn sample_startup(ink: &Ink) -> Vec<StartupItem> {
             icon: p("i-app-spotify"),
             enabled: true,
             missing: false,
+            deletable: false,
             needs_admin: false,
             policy_locked: false,
         },
@@ -1139,6 +1185,7 @@ fn sample_startup(ink: &Ink) -> Vec<StartupItem> {
             icon: p("t-docker"),
             enabled: true,
             missing: false,
+            deletable: false,
             needs_admin: true,
             policy_locked: false,
         },
@@ -1148,9 +1195,10 @@ fn sample_startup(ink: &Ink) -> Vec<StartupItem> {
             name: "Trình cập nhật cũ".into(),
             source: StartupSource::MachineRun32,
             path: r"C:\Program Files (x86)\OldVendor\updater.exe".into(),
-            icon: None,
+            icon: pilune_platform::procs::program_icon(),
             enabled: false,
             missing: true,
+            deletable: true,
             needs_admin: true,
             policy_locked: false,
         },
@@ -1163,6 +1211,7 @@ fn sample_startup(ink: &Ink) -> Vec<StartupItem> {
             icon: p("i-app-vscode"),
             enabled: false,
             missing: false,
+            deletable: false,
             needs_admin: false,
             policy_locked: false,
         },
@@ -1172,9 +1221,10 @@ fn sample_startup(ink: &Ink) -> Vec<StartupItem> {
             name: "SyncHelper".into(),
             source: StartupSource::ScheduledTask,
             path: r"C:\Program Files\SyncHelper\sync.exe".into(),
-            icon: None,
+            icon: pilune_platform::procs::program_icon(),
             enabled: true,
             missing: false,
+            deletable: false,
             needs_admin: true,
             policy_locked: false,
         },
@@ -1293,7 +1343,8 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
         .unwrap_or(0);
     app.on(1_000_222, Msg::Do(0, Action::TaskMgr(Do::ConnContextMenu { id: 101, row_idx: vscode_row })));
     let n_conn_menu = render_tm(&ink, &app);
-    look("tac-vu-ket-noi-menu", &ink, &n_conn_menu, false);
+    let l_conn_menu = look("tac-vu-ket-noi-menu", &ink, &n_conn_menu, false);
+    menu_gets_clicks("tac-vu-ket-noi-menu", &n_conn_menu, &l_conn_menu, &["Kết thúc tiến trình", "Chép địa chỉ của máy"]);
     let mut t_cm = vec![];
     collect_texts(&n_conn_menu, &mut t_cm);
     let j_cm = t_cm.join("|");
@@ -1302,10 +1353,15 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     }
     app.on(1_000_225, Msg::Do(0, Action::TaskMgr(Do::ConnContextMenu { id: 102, row_idx: 1 })));
     let n_conn_menu2 = render_tm(&ink, &app);
+    look("tac-vu-ket-noi-dns-menu", &ink, &n_conn_menu2, false);
     let mut t_cm2 = vec![];
     collect_texts(&n_conn_menu2, &mut t_cm2);
     assert!(t_cm2.iter().any(|s| s == "Tra tên"));
     app.on(1_000_228, Msg::Do(0, Action::TaskMgr(Do::CloseContextMenu)));
+
+    app.on(1_000_230, Msg::Do(0, Action::TaskMgr(Do::ConnKill(101))));
+    look("tac-vu-ket-noi-xac-nhan", &ink, &render_tm(&ink, &app), true);
+    app.on(1_000_240, Msg::Do(0, Action::TaskMgr(Do::CancelKill)));
 
     // 8. Trang Khởi động — chưa có dữ liệu.
     app.on(1_000_300, Msg::Do(0, Action::TaskMgr(Do::Page(Page::Startup))));
@@ -1318,7 +1374,7 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     collect_texts(&n_st_empty, &mut t_se);
     assert!(t_se.iter().any(|s| s.contains("Chưa có mục khởi động nào")));
 
-    // 9. Trang Khởi động — có đủ 5 nguồn, "File không còn", KHÔNG có nút xoá.
+    // 9. Trang Khởi động — có đủ 5 nguồn, "File không còn", chỉ xoá được mục hỏng.
     app.on(1_000_310, Msg::Event(Event::TaskMgr(Data::Startup(sample_startup(&ink)))));
     let n_st = render_tm(&ink, &app);
     let l_st = look("tac-vu-khoi-dong", &ink, &n_st, true);
@@ -1343,20 +1399,27 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     ] {
         assert!(j_st.contains(want), "tac-vu-khoi-dong thiếu `{want}`");
     }
-    assert!(
-        !t_st.iter().any(|s| s.to_lowercase().contains("xoá")),
-        "Trang Khởi động không được có nút xoá: {t_st:?}"
-    );
+    assert!(j_st.contains("Xoá mục hỏng (1)"));
+    menu_gets_clicks("tac-vu-khoi-dong", &n_st, &l_st, &["Xoá mục hỏng (1)", "Xoá Trình cập nhật cũ khỏi khởi động"]);
 
-    // 10. Trang Khởi động — menu chuột phải (chỉ bật/tắt và Mở vị trí file, không có xoá).
+    // 10. Menu chỉ cho xoá mục có file đích chắc chắn không còn.
     app.on(1_000_320, Msg::Do(0, Action::TaskMgr(Do::StartupContextMenu { row_id: 1, anchor_row: 0 })));
     let n_st_menu = render_tm(&ink, &app);
-    look("tac-vu-khoi-dong-menu", &ink, &n_st_menu, false);
+    let l_st_menu = look("tac-vu-khoi-dong-menu", &ink, &n_st_menu, false);
+    menu_gets_clicks("tac-vu-khoi-dong-menu", &n_st_menu, &l_st_menu, &["Tắt khởi động cùng Windows", "Mở vị trí file"]);
     let mut t_sm = vec![];
     collect_texts(&n_st_menu, &mut t_sm);
     assert!(t_sm.iter().any(|s| s.contains("Tắt khởi động")));
     assert!(t_sm.iter().any(|s| s == "Mở vị trí file"));
-    assert!(!t_sm.iter().any(|s| s.to_lowercase().contains("xoá")));
+    assert!(!t_sm.iter().any(|s| s == "Xoá khỏi khởi động"));
+    app.on(1_000_321, Msg::Do(0, Action::TaskMgr(Do::StartupContextMenu { row_id: 4, anchor_row: 3 })));
+    let menu = render_tm(&ink, &app);
+    let laid = look("tac-vu-khoi-dong-xoa-menu", &ink, &menu, false);
+    menu_gets_clicks("tac-vu-khoi-dong-xoa-menu", &menu, &laid, &["Xoá khỏi khởi động"]);
+    app.on(1_000_322, Msg::Do(0, Action::TaskMgr(Do::StartupDelete(vec!["hklm:run32:OldDriver".into()]))));
+    let confirm = render_tm(&ink, &app);
+    let laid = look("tac-vu-khoi-dong-xoa", &ink, &confirm, true);
+    menu_gets_clicks("tac-vu-khoi-dong-xoa", &confirm, &laid, &["Xoá", "Huỷ"]);
 
     // 11. Cài đặt -> Riêng tư: có công tắc Ghi lịch sử tác vụ và nút Xoá lịch sử.
     let s_priv = Settings { tab: SetTab::Privacy, hello: false, ..Settings::default() };
@@ -1442,4 +1505,81 @@ fn taskmgr_restored_pos_keeps_title_bar_visible_after_monitor_unplug() {
         std::fs::create_dir_all(out_dir).unwrap();
         save_png(&canvas, &out_dir.join("tac-vu-khoi-phuc-rut-man.png")).unwrap();
     }
+}
+
+/// Chạy riêng vì lựa chọn ngôn ngữ dùng chung toàn tiến trình.
+#[test]
+#[ignore = "chạy riêng để đổi ngôn ngữ giao diện"]
+fn startup_english_and_narrow() {
+    let ink = Ink::new().unwrap();
+    let mut app = setup_taskmgr_app(&ink);
+    app.on(1_000_300, Msg::Do(0, Action::TaskMgr(Do::Page(Page::Startup))));
+    app.on(1_000_310, Msg::Event(Event::TaskMgr(Data::Startup(sample_startup(&ink)))));
+    app.on(1_000_320, Msg::Do(0, Action::TaskMgr(Do::StartupDelete(vec!["hklm:run32:OldDriver".into()]))));
+    pilune_core::lang::set_english(true);
+    let confirm = render_tm(&ink, &app);
+    let laid = look("startup-remove", &ink, &confirm, true);
+    menu_gets_clicks("startup-remove", &confirm, &laid, &["Remove", "Cancel"]);
+    app.monitors[0].rect.w = 792;
+    app.monitors[0].scale = 1.0;
+    look("startup-remove-narrow", &ink, &render_tm(&ink, &app), true);
+    pilune_core::lang::set_english(false);
+    look("tac-vu-khoi-dong-hep", &ink, &render_tm(&ink, &app), true);
+}
+
+#[test]
+fn overlay_buttons_win_over_rows() {
+    let ink = Ink::new().unwrap();
+    let mut app = setup_taskmgr_app(&ink);
+    let check = |name, n: Node<Action>, menu| {
+        let laid = layout(&ink, &n, 1200., 1200.);
+        check_buttons(name, &n, &laid, menu);
+    };
+    let key = ProcKey { pid: 4120, start: 10_000 };
+    for mode in [ViewMode::Grouped, ViewMode::Tree, ViewMode::Flat] {
+        let mut send = |do_it| {
+            app.on(1_000_700, Msg::Do(0, Action::TaskMgr(do_it)));
+            render_tm(&ink, &app)
+        };
+        check("kiểu xem", send(Do::ViewMode(mode)), false);
+        send(Do::RowClick { key, ctrl: false, shift: false });
+        check("chi tiết", send(Do::ToggleDetail), false);
+        check("xác nhận", send(Do::KillSelected), false);
+        send(Do::CancelKill);
+        check("menu", send(Do::OpenContextMenu { key, row_idx: 0 }), true);
+        for sub in [ContextSub::Copy, ContextSub::Priority] {
+            check("menu con", send(Do::ContextSub(Some(sub))), true);
+        }
+        send(Do::CloseContextMenu);
+        send(Do::CloseDetail);
+        check("menu tiêu đề", send(Do::ToggleHeaderMenu), true);
+        send(Do::CloseContextMenu);
+    }
+    for page in [Page::Performance, Page::History, Page::Connections, Page::Startup] {
+        app.on(1_000_800, Msg::Do(0, Action::TaskMgr(Do::Page(page))));
+        app.on(1_000_810, Msg::Do(0, Action::TaskMgr(Do::ToggleHeaderMenu)));
+        check("menu tiêu đề", render_tm(&ink, &app), true);
+    }
+    for i in 0..8 {
+        app.shelf.push(pilune_core::data::ShelfItem {
+            path: format!(r"C:\Demo\{i}.txt"), name: format!("{i}.txt"), folder: "Demo".into(),
+            size: Some(12), exists: true, icon: None,
+        });
+    }
+    app.sort.file_menu = Some(pilune_core::sort::SortFileMenu {
+        path: app.shelf[0].path.clone(), name: app.shelf[0].name.clone(), unmatched: false,
+    });
+    check("xếp file", view::sort::page_sort(&Cx::new(&app, 0, &ink), 600.), true);
+    app.shelf_menu = Some(app.shelf[0].path.clone());
+    let shelf = view::panel(&Cx::new(&app, 0, &ink), pilune_core::msg::Page::Shelf);
+    let laid = layout(&ink, &shelf, 438., 620.);
+    check_buttons("kệ file", &shelf, &laid, true);
+    if let Some(dir) = std::env::var_os("RA") {
+        std::fs::create_dir_all(&dir).unwrap();
+        save_png(&paint(&ink, &shelf, &laid, 1.), &std::path::Path::new(&dir).join("ke-file-menu.png")).unwrap();
+    }
+    let tree = pilune_ui::hit::build(&shelf, &laid, (0., 0.), &Default::default());
+    let target = tree.targets.iter().find(|t| t.label.as_deref() == Some("3.txt")).unwrap();
+    let hit = pilune_ui::hit::at(&tree, target.rect.x + 30., target.rect.y + target.rect.h * 0.5);
+    assert!(matches!(hit.and_then(|t| t.gesture(pilune_ui::node::Gesture::Click)), Some(Action::ShelfMenu(None))));
 }

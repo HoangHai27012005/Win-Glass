@@ -406,6 +406,24 @@ impl Files {
     }
 }
 
+/// Cửa sổ chủ ẩn cùng luồng giữ hộp thoại hệ thống trên các khung luôn nổi.
+/// Không mượn cửa sổ giao diện vì nó có thể biến mất khi mất tiêu điểm.
+pub(crate) fn with_dialog_owner<T>(show: impl FnOnce(Option<windows::Win32::Foundation::HWND>) -> T) -> T {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    // SAFETY: Lớp STATIC của hệ thống. Tạo và huỷ cửa sổ trên cùng luồng gọi Show.
+    unsafe {
+        let owner = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("STATIC"), w!("Pilune"), WS_POPUP,
+            0, 0, 0, 0, None, None, None, None,
+        ).ok();
+        let result = show(owner);
+        if let Some(hwnd) = owner {
+            let _ = DestroyWindow(hwnd);
+        }
+        result
+    }
+}
+
 /// Mở hộp thoại lưu file `.pilune` của Windows. Chạy ngoài luồng giao diện.
 pub fn pick_export_file() -> Option<PathBuf> {
     let _com = crate::icons::ComGuard::init();
@@ -424,7 +442,7 @@ pub fn pick_export_file() -> Option<PathBuf> {
         let _ = dialog.SetFileTypes(&specs);
         let _ = dialog.SetDefaultExtension(w!("pilune"));
         let _ = dialog.SetFileName(w!("pilune.pilune"));
-        dialog.Show(None).ok()?;
+        with_dialog_owner(|owner| dialog.Show(owner)).ok()?;
         let item = dialog.GetResult().ok()?;
         let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = raw.to_string().ok().map(PathBuf::from);
@@ -449,7 +467,7 @@ pub fn pick_import_file() -> Option<PathBuf> {
             pszSpec: w!("*.pilune"),
         }];
         let _ = dialog.SetFileTypes(&specs);
-        dialog.Show(None).ok()?;
+        with_dialog_owner(|owner| dialog.Show(owner)).ok()?;
         let item = dialog.GetResult().ok()?;
         let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = raw.to_string().ok().map(PathBuf::from);

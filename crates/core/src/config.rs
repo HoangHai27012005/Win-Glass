@@ -959,6 +959,7 @@ impl AppsConfig {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TerminalConfig {
+    pub quan_tri: bool,
     pub bat: bool,
     pub phim: String,
     pub vo: String,
@@ -971,6 +972,7 @@ impl Default for TerminalConfig {
     fn default() -> Self {
         Self {
             bat: true,
+            quan_tri: false,
             phim: "win+`".into(),
             vo: String::new(),
             cao: 0.45,
@@ -1443,6 +1445,7 @@ an = []
 # Icon riêng theo từng app (tên file trong %LOCALAPPDATA%\\Pilune\\icon\\).
 
 [terminal]
+quan_tri = false
 # Bật terminal trượt và phím mở nhanh (Win kèm dấu huyền hoặc một chữ cái).
 bat = true
 phim = \"win+`\"
@@ -1959,6 +1962,8 @@ mod tests {
         assert_eq!(old.terminal.hotkey(),192);
         assert_eq!(parse(DEFAULT).unwrap().terminal,old.terminal);
         let c=parse("[terminal]\nvo='cmd'\nphim='win+t'\ncao=0.6\nco_chu=16\n[start]\nterminal='pilune'").unwrap();
+        assert!(!c.terminal.quan_tri);
+        assert!(parse("[terminal]\nquan_tri=true").unwrap().terminal.quan_tri);
         assert_eq!(c.terminal.hotkey(),84);
         assert_eq!(c.start.terminal,"pilune");
         assert!(parse("[terminal]\nvo='cmd /c echo'").is_err());

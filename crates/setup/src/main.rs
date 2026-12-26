@@ -207,8 +207,8 @@ impl AppState {
                     let message = windows::core::HSTRING::from(install::hook_warning(&warnings));
                     // SAFETY: Chuỗi sống suốt lời gọi, cửa sổ thuộc luồng giao diện này.
                     unsafe {
-                        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK};
-                        let _ = MessageBoxW(Some(self.host), &message, t!(w!("Đã cài Pilune"), w!("Pilune installed")), MB_OK);
+                        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK, MB_TOPMOST, MB_SETFOREGROUND};
+                        let _ = MessageBoxW(Some(self.host), &message, t!(w!("Đã cài Pilune"), w!("Pilune installed")), MB_OK | MB_TOPMOST | MB_SETFOREGROUND);
                     }
                 }
                 Msg::Finished(Ok(_)) => {

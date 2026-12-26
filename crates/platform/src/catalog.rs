@@ -169,6 +169,8 @@ pub struct Catalog {
     shared: Arc<Shared>,
     watch_hwnd: HWND,
     notify_ids: Vec<u32>,
+    /// Báo khi Windows ghi tên một app chạy thẳng vừa mở lần đầu.
+    _loose: Option<crate::status::RegWatch>,
 }
 
 impl Catalog {
@@ -196,8 +198,17 @@ impl Catalog {
 
         let (watch_hwnd, notify_ids) = register_apps_watcher(&shared);
         shared.schedule_scan(false);
+        let again = Arc::clone(&shared);
+        let loose = crate::status::RegWatch::start(
+            windows::Win32::System::Registry::HKEY_CURRENT_USER,
+            MUI_CACHE,
+            false,
+            Arc::default(),
+            move || again.schedule_scan(false),
+        );
 
         Self {
+            _loose: loose,
             shared,
             watch_hwnd,
             notify_ids,
@@ -613,6 +624,7 @@ fn scan_apps_detailed() -> Vec<ScannedApp> {
                     name: game.name,
                     exe: String::new(),
                     since: None,
+                    loose: false,
                 },
                 raw_aumid: id,
                 target_path,
@@ -620,6 +632,8 @@ fn scan_apps_detailed() -> Vec<ScannedApp> {
             });
         }
     }
+
+    add_loose_apps(&mut out);
 
     out.sort_by(|a, b| {
         a.installed
@@ -629,6 +643,71 @@ fn scan_apps_detailed() -> Vec<ScannedApp> {
             .then_with(|| a.installed.id.cmp(&b.installed.id))
     });
     out
+}
+
+/// Nơi Windows ghi tên mọi file chạy từng mở. App không cài đặt như UniKey chỉ có ở đây.
+const MUI_CACHE: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+
+/// Thêm các app chạy thẳng đã từng mở mà Start của Windows không có.
+fn add_loose_apps(out: &mut Vec<ScannedApp>) {
+    // Thư mục của app đã có: file chạy phụ nằm trong đó không phải app riêng.
+    let known: Vec<String> = out
+        .iter()
+        .filter_map(|s| {
+            let path = s.target_path.as_deref().or_else(|| looks_like_fs_path(&s.installed.id).then_some(&s.installed.id))?;
+            let path = Path::new(path);
+            let dir = if path.extension().is_some() { path.parent()? } else { path };
+            // Bỏ gốc ổ đĩa, không thì cả ổ bị coi là của một app.
+            dir.parent()?;
+            Some(format!("{}\\", dir.to_string_lossy().trim_end_matches('\\').to_lowercase()))
+        })
+        .collect();
+    let mut newest: HashMap<String, (std::time::SystemTime, ScannedApp)> = HashMap::new();
+    for (value, name) in crate::taskmgr::startup::user_strings(MUI_CACHE) {
+        let Some(path) = value.strip_suffix(".FriendlyAppName") else { continue };
+        let id = path.to_lowercase();
+        let name = name.trim();
+        if !is_loose_app(&id, name) || known.iter().any(|dir| id.starts_with(dir.as_str())) {
+            continue;
+        }
+        let Some(time) = fs::metadata(path).ok().filter(fs::Metadata::is_file).and_then(|m| m.modified().ok()) else { continue };
+        let exe = Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        // File không ghi mô tả thì Windows trả về chính tên file.
+        let name = name.strip_suffix(".exe").unwrap_or(name).to_string();
+        let app = ScannedApp {
+            stamp: compute_app_stamp(&name, path, None, Some(path)),
+            raw_aumid: path.into(),
+            target_path: Some(path.into()),
+            installed: Installed { id, name: name.clone(), exe, since: None, loose: true },
+        };
+        // Tải nhiều bản của cùng một app thì chỉ giữ bản mới nhất.
+        match newest.entry(name.to_lowercase()) {
+            std::collections::hash_map::Entry::Occupied(mut e) if e.get().0 < time => {
+                e.insert((time, app));
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {}
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert((time, app));
+            }
+        }
+    }
+    out.extend(newest.into_values().map(|(_, app)| app));
+}
+
+/// `path` viết thường. Loại file của Windows, app đã cài, bản dựng khi lập trình và file cài đặt.
+fn is_loose_app(path: &str, name: &str) -> bool {
+    const PLACES: [&str; 9] = [
+        ":\\windows\\", ":\\program files\\", ":\\program files (x86)\\", ":\\programdata\\", "\\appdata\\",
+        "\\target\\", "\\node_modules\\", "\\$recycle.bin\\", "\\temp\\",
+    ];
+    const WORDS: [&str; 7] = ["setup", "install", "unins", "update", "redist", "crash", "helper"];
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    let name = name.to_lowercase();
+    !name.is_empty()
+        && path.as_bytes().get(1..3) == Some(b":\\")
+        && path.ends_with(".exe")
+        && !PLACES.iter().any(|p| path.contains(p))
+        && !WORDS.iter().any(|w| file.contains(w) || name.contains(w))
 }
 
 fn inspect_apps_folder_item(
@@ -687,6 +766,7 @@ fn inspect_apps_folder_item(
             name,
             exe,
             since: None,
+            loose: false,
         },
         raw_aumid,
         target_path,
@@ -920,6 +1000,7 @@ fn merge_installed(
     for app in &mut scanned {
         app.since = match old_since.get(app.id.as_str()) {
             Some(&since) => since,
+            None if app.loose => None,
             None => Some(now),
         };
     }
@@ -957,6 +1038,7 @@ fn save_apps(path: &Path, apps: &[Installed]) -> io::Result<()> {
             name: a.name.clone(),
             exe: a.exe.clone(),
             since: a.since,
+loose: a.loose,
         })
         .collect();
     let bytes = serde_json::to_vec(&portable).map_err(io::Error::other)?;
@@ -1888,18 +1970,21 @@ mod tests {
                 name: "Cài đặt".into(),
                 exe: String::new(),
                 since: None,
+                loose: false,
             },
             Installed {
                 id: r"c:\windows\system32\cmd.exe".into(),
                 name: "Command Prompt".into(),
                 exe: "cmd".into(),
                 since: Some(1_700_000_000),
+                loose: false,
             },
             Installed {
                 id: format!(r"{local_root}\programs\pilune-test\demo.exe"),
                 name: "Đồng hồ thử".into(),
                 exe: "demo".into(),
                 since: Some(1_700_000_123),
+                loose: false,
             },
         ];
 
@@ -1924,6 +2009,7 @@ mod tests {
             name: id.into(),
             exe: String::new(),
             since: None,
+            loose: false,
         };
 
         // Lần đọc đầu tiên: mọi app có sẵn đều để `since = None`.
@@ -2101,18 +2187,21 @@ mod tests {
                 name: "Settings".into(),
                 exe: String::new(),
                 since: None,
+                loose: false,
             },
             Installed {
                 id: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into(),
                 name: "Terminal".into(),
                 exe: "wt".into(),
                 since: None,
+                loose: false,
             },
             Installed {
                 id: r"c:\windows\system32\cmd.exe".into(),
                 name: "Command Prompt".into(),
                 exe: "cmd".into(),
                 since: None,
+                loose: false,
             },
         ];
 
@@ -2173,6 +2262,7 @@ mod tests {
             name: "Settings".into(),
             exe: String::new(),
             since: None,
+            loose: false,
         }];
         save_apps(&dir.0.join("apps.json"), &cached_list).unwrap();
 
@@ -2255,6 +2345,23 @@ mod tests {
                 catalog.contains(id),
                 "start_pins chỉ được trả các id có trong danh sách"
             );
+        }
+    }
+
+    #[test]
+    fn loose_apps_skip_installed_build_and_setup_files() {
+        assert!(is_loose_app(r"d:\download\unikey46\unikeynt.exe", "UniKey Program"));
+        for (path, name) in [
+            (r"c:\windows\system32\cmd.exe", "Command"),
+            (r"c:\program files\app\app.exe", "App"),
+            (r"c:\users\a\appdata\local\x\x.exe", "X"),
+            (r"e:\du-an\target\debug\thu.exe", "thu"),
+            (r"d:\download\app-setup.exe", "App"),
+            (r"d:\download\app.exe", "App Installer"),
+            (r"d:\download\app.msi", "App"),
+            (r"\\may\chung\app.exe", "App"),
+        ] {
+            assert!(!is_loose_app(path, name), "{path}");
         }
     }
 

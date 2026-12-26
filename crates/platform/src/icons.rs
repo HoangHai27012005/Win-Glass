@@ -688,7 +688,7 @@ pub fn pick_icon_file() -> Option<PathBuf> {
             pszSpec: w!("*.png;*.ico;*.exe;*.lnk"),
         }];
         let _ = dialog.SetFileTypes(&specs);
-        dialog.Show(None).ok()?;
+        crate::files::with_dialog_owner(|owner| dialog.Show(owner)).ok()?;
         let item = dialog.GetResult().ok()?;
         let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = raw.to_string().ok().map(PathBuf::from);

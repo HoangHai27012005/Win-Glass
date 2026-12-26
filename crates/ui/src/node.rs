@@ -227,6 +227,8 @@ pub struct Node<A> {
     pub accept: Option<Drop<A>>,
     /// Món trong một hàng kéo đổi chỗ được, xem [`Sort`].
     pub sort: Option<Sort<A>>,
+    /// Lớp phủ như menu: mọi thứ bên trong nhận chuột trước phần nằm dưới, dù phần đó sâu hơn trong cây.
+    pub over: bool,
     /// Kéo nút này ra ngoài để thả file vào ứng dụng khác (`DoDragDrop`, `CF_HDROP`).
     pub drag_file: Option<String>,
     /// Phóng to cả lớp của nút này, như icon trên Dock. Cần có khoá.
@@ -350,6 +352,7 @@ impl<A> Node<A> {
             carry: None,
             accept: None,
             sort: None,
+            over: false,
             drag_file: None,
             zoom: None,
             follow: None,
@@ -471,6 +474,10 @@ impl<A> Node<A> {
         self.drag = Some(Drag { make, slot, inset, vertical: false });
         self
     }
+    pub fn over(mut self) -> Self {
+        self.over = true;
+        self
+    }
     pub fn sort(self, id: u64, make: Option<fn(u64, Sorted) -> A>) -> Self {
         self.sort_in(0, id, make)
     }
@@ -563,6 +570,7 @@ impl<A> Node<A> {
             carry,
             accept,
             sort,
+            over,
             drag_file,
             zoom,
             follow,
@@ -615,6 +623,7 @@ impl<A> Node<A> {
             drag: drag.map(|Drag { make, slot, inset, vertical }| Drag { make, slot, inset: inset * k, vertical }),
             carry,
             accept,
+            over,
             sort: sort.map(|Sort { id, group, make, nest, away, source }| {
                 Sort { id, group, make, nest, away: away * k, source }
             }),
@@ -657,6 +666,7 @@ impl<A> Node<A> {
             carry: _,
             accept: _,
             sort: _,
+            over: _,
             drag_file: _,
             zoom: _,
             follow: _,
@@ -705,6 +715,7 @@ impl<A> Node<A> {
             carry: None,
             accept: None,
             sort: None,
+            over: false,
             drag_file: None,
             zoom: None,
             follow: None,

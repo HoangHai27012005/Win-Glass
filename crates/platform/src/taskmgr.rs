@@ -89,17 +89,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, GUID, HSTRING, PCWSTR, s, w};
 
-use crate::icons::{self, ComGuard, encode_wide_nul};
+use crate::icons::{ComGuard, encode_wide_nul};
 use crate::machine::{Adapter, ram};
 use crate::procs::{
-    EcoStore, GpuByPid, handle_aumid, handle_exe_path, handle_is_critical, handle_is_eco,
+    EcoStore, ExeMeta, GpuByPid, ICON_BATCH, program_icon, handle_aumid, handle_exe_path, handle_is_critical, handle_is_eco,
     handle_start_time, is_in_windows_dir, kill_process, logical_cpus, nt_image_path, open_proc,
     query_system_processes, read_file_description, windows_dir,
 };
 use crate::worker::Worker;
 
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
-const ICON_PX: u32 = 32;
 
 // ---- Kiểm tra cửa sổ bị thu nhỏ hoặc bị che kín hoàn toàn ----
 
@@ -1654,6 +1653,7 @@ impl TaskMgr {
         let hist = self.history.clone();
         let emit = self.emit.clone();
         self.worker.run(move || {
+            let _ = program_icon();
             emit(Event::TaskMgr(Data::History(Box::new(hist.snapshot()))));
         });
     }
@@ -1690,8 +1690,27 @@ impl TaskMgr {
         let emit = self.emit.clone();
         self.worker.slow(move || {
             let _com = ComGuard::init();
-            let list = startup::list_all();
+            let mut list = startup::list_all();
+            for item in &mut list {
+                if item.icon.is_none() {
+                    item.icon = program_icon();
+                }
+            }
             emit(Event::TaskMgr(Data::Startup(list)));
+        });
+    }
+
+    pub fn delete_startup(&self, ids: Vec<String>) {
+        let emit = self.emit.clone();
+        crate::worker::aside(move || {
+            let failed = startup::delete_items(&ids);
+            emit(Event::TaskMgr(Data::StartupDeleted { ids, failed }));
+            if failed > 0 {
+                emit(Event::Say(pilune_core::tf!(
+                    "Chưa xoá được {failed} mục khởi động. Kiểm tra lại file và quyền truy cập.",
+                    "Could not remove {failed} startup item(s). Check files and permissions."
+                )));
+            }
         });
     }
 
@@ -1855,9 +1874,16 @@ struct PidMeta {
     priority: Option<ProcPriority>,
 }
 
-struct ExeMeta {
-    desc: Option<String>,
-    icon: Option<Option<Pic>>,
+impl PidMeta {
+    fn resolve_icon(&mut self, exes: &mut HashMap<String, ExeMeta>, left: &mut usize) {
+        if !self.icon_resolved && let Some(em) = exes.get_mut(&self.lower_path) {
+            em.resolve(left, &self.path, self.aumid.as_deref());
+            if let Some(pic) = &em.icon {
+                self.icon = pic.clone();
+                self.icon_resolved = true;
+            }
+        }
+    }
 }
 
 struct TaskWatcher {
@@ -1873,7 +1899,6 @@ struct TaskWatcher {
     pid_meta: HashMap<(u32, u64), PidMeta>,
     exe_meta: HashMap<String, ExeMeta>,
     ports_cache: HashMap<u32, Vec<ProcPort>>,
-    icons_warm: bool,
     tick_seq: u32,
     core_sampler: CoreSampler,
     disk_sampler: DiskSampler,
@@ -1903,7 +1928,6 @@ impl TaskWatcher {
             pid_meta: HashMap::with_capacity(512),
             exe_meta: HashMap::with_capacity(256),
             ports_cache: HashMap::new(),
-            icons_warm: false,
             tick_seq: 0,
             core_sampler: CoreSampler::new(cpus as usize),
             disk_sampler: DiskSampler::new(),
@@ -1959,8 +1983,7 @@ impl TaskWatcher {
         self.next_cpu.clear();
         self.next_io.clear();
         let mut out: Vec<TaskProc> = Vec::with_capacity(raw_rows.len());
-        let mut any_missing_icon = false;
-        let mut fetched_new_proc = false;
+        let mut pending = Vec::new();
 
         for r in raw_rows {
             let key = (r.pid, r.start);
@@ -1999,18 +2022,7 @@ impl TaskWatcher {
                         // SAFETY: Đọc lớp ưu tiên của handle còn sống.
                         meta.priority = priority_from_win32(unsafe { GetPriorityClass(raw) });
                     }
-                    if !meta.icon_resolved && !meta.lower_path.is_empty() {
-                        if let Some(em) = self.exe_meta.get(&meta.lower_path)
-                            && let Some(ref resolved) = em.icon
-                        {
-                            meta.icon = resolved.clone();
-                            meta.icon_resolved = true;
-                        } else {
-                            any_missing_icon = true;
-                        }
-                    }
                 } else {
-                    fetched_new_proc = true;
                     let (path, aumid, critical, eco, elevated, priority) =
                         if let Some(h) = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, r.pid) {
                             let raw = HANDLE(h.as_raw_handle());
@@ -2035,13 +2047,7 @@ impl TaskWatcher {
                             icon: None,
                         });
                         let name = em.desc.clone().unwrap_or_else(|| r.exe.clone());
-                        match &em.icon {
-                            Some(ic) => (name, ic.clone(), true),
-                            None => {
-                                any_missing_icon = true;
-                                (name, None, false)
-                            }
-                        }
+                        (name, em.icon.clone().flatten(), em.icon.is_some())
                     } else {
                         (r.exe.clone(), None, true)
                     };
@@ -2065,9 +2071,12 @@ impl TaskWatcher {
             }
 
             let meta = self.pid_meta.get(&key);
+            if meta.is_some_and(|m| !m.icon_resolved) {
+                pending.push(out.len());
+            }
             let path = meta.map_or_else(String::new, |m| m.path.clone());
             let name = meta.map_or_else(|| r.exe.clone(), |m| m.display_name.clone());
-            let icon = meta.and_then(|m| m.icon.clone());
+            let icon = meta.and_then(|m| m.icon.clone()).or_else(program_icon);
             let critical = meta.is_some_and(|m| m.critical);
             let in_windows = r.pid <= 4 || meta.is_none_or(|m| m.in_windows);
             let eco = meta.is_some_and(|m| m.eco);
@@ -2105,49 +2114,20 @@ impl TaskWatcher {
             });
         }
 
-        // Chỉ nạp icon thật khi mới mở (vài nhịp đầu) hoặc vừa xuất hiện tiến trình mới chưa có icon.
-        if any_missing_icon && (!self.icons_warm || fetched_new_proc) {
-            let mut icon_targets: Vec<usize> = (0..out.len()).collect();
-            icon_targets.sort_by(|&a, &b| {
-                out[b]
-                    .has_window
-                    .cmp(&out[a].has_window)
-                    .then_with(|| out[b].cpu.total_cmp(&out[a].cpu))
-                    .then_with(|| out[b].ram.cmp(&out[a].ram))
-            });
-            let mut fetched = 0usize;
-            let mut still_waiting = false;
-            for idx in icon_targets.into_iter().take(120) {
-                let key = (out[idx].pid, out[idx].start);
-                let Some(meta) = self.pid_meta.get(&key) else { continue };
-                if meta.icon_resolved || meta.lower_path.is_empty() {
-                    continue;
+        // Không cấp phát hoặc sắp xếp lại danh sách khi đã tra hết các exe.
+        pending.sort_unstable_by(|&a, &b| {
+            out[b].has_window.cmp(&out[a].has_window)
+                .then_with(|| out[b].cpu.total_cmp(&out[a].cpu))
+                .then_with(|| out[b].ram.cmp(&out[a].ram))
+        });
+        let mut left = ICON_BATCH;
+        for idx in pending {
+            let proc = &mut out[idx];
+            if let Some(meta) = self.pid_meta.get_mut(&(proc.pid, proc.start)) {
+                meta.resolve_icon(&mut self.exe_meta, &mut left);
+                if meta.icon.is_some() {
+                    proc.icon = meta.icon.clone();
                 }
-                let lower_path = meta.lower_path.clone();
-                let needs = self.exe_meta.get(&lower_path).is_some_and(|em| em.icon.is_none());
-                if needs {
-                    if fetched >= 24 {
-                        still_waiting = true;
-                        continue;
-                    }
-                    fetched += 1;
-                    let aumid = meta.aumid.as_deref();
-                    let id = aumid.unwrap_or(&meta.path);
-                    let loaded = icons::icon_for_app(id, Some(&meta.path), None, ICON_PX);
-                    if let Some(em) = self.exe_meta.get_mut(&lower_path) {
-                        em.icon = Some(loaded);
-                    }
-                }
-                if let Some(resolved) = self.exe_meta.get(&lower_path).and_then(|em| em.icon.as_ref()) {
-                    out[idx].icon = resolved.clone();
-                    if let Some(m) = self.pid_meta.get_mut(&key) {
-                        m.icon = resolved.clone();
-                        m.icon_resolved = true;
-                    }
-                }
-            }
-            if !still_waiting {
-                self.icons_warm = true;
             }
         }
 
@@ -2332,7 +2312,17 @@ impl TaskWatcher {
         }
         self.pid_meta.retain(|&(pid, start), _| proc_map.get(&pid).is_some_and(|p| p.start == start));
         crate::procs::trim_exes(&mut self.exe_meta, self.pid_meta.values().map(|m| m.lower_path.clone()));
-        let list = net::read_connections(&proc_map);
+        // Chỉ tra những tiến trình thực sự có kết nối, kể cả khi mở thẳng trang này.
+        let mut list = net::read_connections(&proc_map);
+        let mut left = ICON_BATCH;
+        for conn in list.iter_mut().filter(|c| c.icon.is_none()) {
+            if let Some(meta) = self.pid_meta.get_mut(&(conn.pid, conn.start)) {
+                meta.resolve_icon(&mut self.exe_meta, &mut left);
+                conn.icon = meta.icon.clone().or_else(program_icon);
+            } else {
+                conn.icon = program_icon();
+            }
+        }
         Some(Data::Connections { self_pid: self.self_pid, list })
     }
 }
@@ -2441,6 +2431,21 @@ mod tests {
     fn child_start(pid: u32) -> u64 {
         let h = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, pid).unwrap();
         handle_start_time(HANDLE(h.as_raw_handle())).unwrap()
+    }
+
+    #[test]
+    fn icon_batch_remembers_misses_and_shares_the_system_bitmap() {
+        let shared = program_icon().expect("Windows phải có icon chương trình");
+        assert_eq!(program_icon().as_ref(), Some(&shared));
+        let mut exes: Vec<_> = (0..145).map(|_| ExeMeta { desc: None, icon: None }).collect();
+        for expected in [24, 24, 24, 24, 24, 24, 1, 0] {
+            let mut left = ICON_BATCH;
+            for exe in &mut exes {
+                exe.resolve(&mut left, "", None);
+            }
+            assert_eq!(ICON_BATCH - left, expected);
+        }
+        assert!(exes.iter().all(|e| matches!(e.icon, Some(None))));
     }
 
     #[test]

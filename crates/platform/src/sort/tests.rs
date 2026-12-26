@@ -1168,6 +1168,8 @@ fn dest_dir_handle_blocks_rename_and_junction_swap() {
     let t = TempTree::new("dest-pin");
     let dest = t.dir("dest");
     let renamed = t.0.join("dest_moved");
+    // Dùng đường dẫn đã kiểm tra như khi lập kế hoạch sắp xếp.
+    let dest = check_folder_with(&dest, &Protected::empty()).unwrap();
     let mut created = Vec::new();
     let (handle, _) = super::exec::ensure_safe_dir(&dest, &mut created, None).unwrap();
     // Khi `dest_dir_handle` đang mở với SHARE_PIN (không có FILE_SHARE_DELETE), Windows phải chặn đổi tên thư mục đích.

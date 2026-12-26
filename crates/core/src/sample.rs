@@ -307,7 +307,7 @@ pub fn start(pic: &dyn Fn(&str) -> Pic) -> App {
     s.pinned = all.iter().filter(|a| a.2).map(|a| a.1.to_string()).collect();
     s.apps = all
         .iter()
-        .map(|a| Installed { id: a.1.into(), name: a.0.into(), exe: String::new(), since: None })
+        .map(|a| Installed { id: a.1.into(), name: a.0.into(), exe: String::new(), since: None, loose: false })
         .collect();
     crate::start::sort(&mut s.apps);
     let repo = |name: &str, branch: &str, dirty, ahead, ago: i64| Repo {

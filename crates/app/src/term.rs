@@ -1,6 +1,7 @@
-use pilune_core::t;
 use super::{Item, Queue, Shell, now};
-use pilune_core::term::{Cmd, State, Tabs, shortcut};
+use crate::shell::TIMER_TERM as TIMER;
+use pilune_core::t;
+use pilune_core::term::{Cmd, Question, State, Tabs, shortcut};
 use pilune_platform::{
     clips, system,
     term::{
@@ -18,7 +19,9 @@ use pilune_ui::{
     grid::{Row, width},
 };
 use std::{
+    cell::Cell,
     collections::HashMap,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -26,17 +29,19 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{HWND, POINT},
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        Foundation::{ERROR_CANCELLED, HWND, POINT},
+        UI::{
+            Input::{KeyboardAndMouse::*, *},
+            WindowsAndMessaging::*,
+        },
     },
     core::HSTRING,
 };
-use crate::shell::TIMER_TERM as TIMER;
 pub(super) enum Event {
     Cmd(Cmd),
     Blur,
-    Raw(u32, usize, isize, u8, i32, i32),
-    Ready(u64, Option<Session>),
+    Raw(u64, u32, usize, isize, u8, i32, i32),
+    Ready(u64, windows::core::Result<Session>),
     Dirty(u64),
     Paste(u64, String),
     Tick,
@@ -44,6 +49,7 @@ pub(super) enum Event {
 #[derive(Default)]
 pub(super) struct Terminal {
     tabs: Tabs,
+    gate: Rc<Gate>,
     win: Option<Win<Cmd>>,
     sessions: HashMap<u64, (Option<Session>, Arc<AtomicBool>)>,
     rows: Vec<Row>,
@@ -53,6 +59,7 @@ pub(super) struct Terminal {
     esc: Option<u64>,
     high: Option<u16>,
     pending: Option<u16>,
+    answering: Option<u16>,
     selecting: bool,
 }
 fn ask(hwnd: HWND, s: &str) -> bool {
@@ -62,7 +69,7 @@ fn ask(hwnd: HWND, s: &str) -> bool {
             Some(hwnd),
             &HSTRING::from(s),
             &HSTRING::from(t!("Terminal của Pilune", "Pilune terminal")),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND,
         ) == IDYES
     }
 }
@@ -137,7 +144,82 @@ fn url(s: &str, col: usize) -> Option<&str> {
         .trim_matches(['(', ')', '<', '>', '"']);
     (link.starts_with("https://") || link.starts_with("http://")).then_some(link)
 }
-fn input(q: &Queue, msg: u32, w: usize, l: isize) -> bool {
+// Kiểm ngay trong WndProc, trước khi đưa vào Queue và trước cả xử lý nút của Win.
+#[derive(Default)]
+struct Gate {
+    tab: Cell<u64>,
+    admin: Cell<bool>,
+    scan: Cell<Option<(u8, bool)>>,
+}
+impl Gate {
+    fn character(&self, scan: u8, ch: u16) -> bool {
+        match self.scan.take() {
+            // VK_PACKET truyền UTF-16, kể cả hai nửa emoji, nhưng không nhận mã điều khiển.
+            Some((_, true)) => !matches!(ch, 0..=31 | 127..=159),
+            Some((expected, false)) => expected == scan,
+            None => false,
+        }
+    }
+    fn allow(&self, hwnd: HWND, msg: u32, w: usize, l: isize) -> bool {
+        if !self.admin.get() {
+            return true;
+        }
+        let mut src = INPUT_MESSAGE_SOURCE::default();
+        // SAFETY: Chỉ đọc nguồn của tin hiện tại và trạng thái hàng đợi bàn phím.
+        unsafe {
+            if GetForegroundWindow() != hwnd {
+                self.scan.set(None);
+                return false;
+            }
+            let scan = (l >> 16) as u8;
+            if matches!(msg, WM_CHAR | WM_SYSCHAR) {
+                // WM_CHAR do TranslateMessage tạo có thể không còn nguồn thiết bị.
+                return self.character(scan, w as u16);
+            }
+            if GetCurrentInputMessageSource(&mut src).is_err() || src.originId == IMO_UNAVAILABLE {
+                return false;
+            }
+            if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP) {
+                let vk = w as u16;
+                if src.deviceType != IMDT_KEYBOARD || w > 255 {
+                    return false;
+                }
+                // UniKey dùng VK_PACKET, Backspace hoặc Shift+Insert.
+                if src.originId == IMO_INJECTED && !matches!(vk, 8 | 16 | 45 | 231) {
+                    return false;
+                }
+                if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                    if vk != VK_PACKET.0 && GetKeyState(vk.into()) >= 0 {
+                        return false;
+                    }
+                    // Các phím bổ trợ không sinh WM_CHAR. Không để lại lượt nhận chữ
+                    // cho phím không tạo ký tự như Shift, Ctrl, Alt hay phím mũi tên.
+                    self.scan.set(match vk {
+                        231 => Some((scan, true)),
+                        32 | 48..=90 | 96..=111 | 186..=226 => Some((scan, false)),
+                        _ => None,
+                    });
+                }
+                true
+            } else {
+                src.originId != IMO_INJECTED
+            }
+        }
+    }
+}
+
+fn answer_key(id: u64, msg: u32, vk: u16, mods: u8) -> Option<Cmd> {
+    if msg != WM_KEYDOWN {
+        return None;
+    }
+    match vk {
+        13 | 27 => Some(Cmd::Answer(id, vk == 13)),
+        9 if mods == 4 => Some(Cmd::Next),
+        _ => None,
+    }
+}
+
+fn input(q: &Queue, gate: &Gate, hwnd: HWND, msg: u32, w: usize, l: isize) -> bool {
     if !matches!(
         msg,
         WM_KEYDOWN
@@ -156,6 +238,9 @@ fn input(q: &Queue, msg: u32, w: usize, l: isize) -> bool {
     if msg == WM_MOUSEMOVE && w & 1 == 0 {
         return false;
     }
+    if !gate.allow(hwnd, msg, w, l) {
+        return true;
+    }
     let mut p = POINT::default();
     // SAFETY: Chỉ đọc vị trí và trạng thái phím của luồng UI.
     let mods = unsafe {
@@ -163,7 +248,15 @@ fn input(q: &Queue, msg: u32, w: usize, l: isize) -> bool {
         let down = |k: VIRTUAL_KEY| u8::from(GetKeyState(i32::from(k.0)) < 0);
         down(VK_SHIFT) | down(VK_MENU) << 1 | down(VK_CONTROL) << 2
     };
-    q.push(Item::Term(Event::Raw(msg, w, l, mods, p.x, p.y)));
+    q.push(Item::Term(Event::Raw(
+        gate.tab.get(),
+        msg,
+        w,
+        l,
+        mods,
+        p.x,
+        p.y,
+    )));
     !matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP)
 }
 impl Shell {
@@ -183,8 +276,11 @@ impl Shell {
     pub(super) fn terminal_quit(&self) -> bool {
         !self.term.tabs.busy()
             || ask(
-                self.host,
-                t!("Vẫn còn lệnh đang chạy. Thoát Pilune và dừng lệnh?", "A command is running. Exit Pilune and stop it?"),
+                self.term.win.as_ref().map_or(self.host, Win::hwnd),
+                t!(
+                    "Vẫn còn lệnh đang chạy. Thoát Pilune và dừng lệnh?",
+                    "A command is running. Exit Pilune and stop it?"
+                ),
             )
     }
     pub(super) fn term_tick(&mut self) {
@@ -193,38 +289,61 @@ impl Shell {
         self.queue.push(Item::Term(Event::Tick));
     }
     pub(super) fn term_open(&mut self, dir: String) {
+        self.term_start(dir, self.app.config.terminal.quan_tri);
+    }
+    fn term_start(&mut self, dir: String, admin: bool) {
         let shell = self.app.config.terminal.vo.clone();
         let id = self.term.tabs.add(dir.clone());
-        self.term.tabs.get(id).unwrap().title = match shell.as_str() {
+        let tab = self.term.tabs.get(id).unwrap();
+        tab.admin = admin;
+        tab.shell = match shell.as_str() {
             "cmd" => "cmd",
             "git-bash" => "Git Bash",
             "wsl" => "WSL",
             _ => "PowerShell",
-        }
-        .into();
+        };
         let q = self.queue.clone();
         let flag = Arc::new(AtomicBool::new(false));
-        self.term.sessions.insert(id, (None, flag.clone()));
-        self.worker.slow(move || {
+        let pending = Arc::downgrade(&flag);
+        self.term.sessions.insert(id, (None, flag));
+        let start = move || {
+            let live = pending.clone();
             let wake = q.clone();
-            let command =
-                pilune_platform::term::shell(&shell).or_else(|| pilune_platform::term::shell(""));
-            let p = command.and_then(|cmd| {
-                Session::open(&cmd, &dir, Size(100, 30), move || {
-                    if !flag.swap(true, Ordering::AcqRel) {
-                        wake.push(Item::Term(Event::Dirty(id)))
-                    }
+            let notify = move || {
+                if let Some(flag) = live.upgrade()
+                    && !flag.swap(true, Ordering::AcqRel)
+                {
+                    wake.push(Item::Term(Event::Dirty(id)))
+                }
+            };
+            let p = if admin {
+                Session::admin(&shell, &dir, Size(100, 30), notify, || {
+                    pending.upgrade().is_none()
                 })
-                .ok()
-            });
+            } else {
+                pilune_platform::term::shell(&shell)
+                    .or_else(|| pilune_platform::term::shell(""))
+                    .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+                    .and_then(|cmd| Session::open(&cmd, &dir, Size(100, 30), notify))
+            };
             q.push(Item::Term(Event::Ready(id, p)));
-        });
+        };
+        if admin {
+            // Không để hộp UAC giữ hàng đợi chung của clipboard và các phiên khác.
+            pilune_platform::worker::aside(start);
+        } else {
+            self.worker.slow(start);
+        }
         self.term.monitor = self.cursor_monitor();
         self.term.force = true;
     }
     fn term_close(&mut self, id: u64) {
         if let Some((Some(p), _)) = self.term.sessions.remove(&id) {
-            self.worker.slow(move || drop(p));
+            if self.term.tabs.get(id).is_some_and(|t| t.admin) {
+                drop(p); // Báo dừng ngay, không chờ trợ thủ trên luồng giao diện.
+            } else {
+                self.worker.slow(move || drop(p));
+            }
         }
         self.term.tabs.close(id, now());
         self.term.force = true;
@@ -237,7 +356,7 @@ impl Shell {
         match e {
             Event::Cmd(Cmd::Toggle) if self.term.tabs.visible => self.term.tabs.visible = false,
             Event::Cmd(Cmd::Toggle) if id == 0 => return self.term_event(Event::Cmd(Cmd::New)),
-            Event::Cmd(Cmd::New) => {
+            Event::Cmd(c @ (Cmd::New | Cmd::Admin)) => {
                 let dir = self
                     .app
                     .coding
@@ -245,7 +364,7 @@ impl Shell {
                     .as_ref()
                     .map(|p| p.repo.path.clone())
                     .unwrap_or_default();
-                self.term_open(dir);
+                self.term_start(dir, c == Cmd::Admin || self.app.config.terminal.quan_tri);
             }
             Event::Cmd(Cmd::Select(_) | Cmd::Toggle) => {
                 let id = if let Event::Cmd(Cmd::Select(i)) = e {
@@ -264,23 +383,37 @@ impl Shell {
             Event::Blur => {
                 // SAFETY: Hộp xác nhận đã đóng có thể trả tiêu điểm về terminal trước khi xử lý tin.
                 let active = unsafe { GetForegroundWindow() };
-                if !self.term.tabs.pinned
+                // Hộp UAC tạm lấy tiêu điểm trong lúc tab quản trị đang mở.
+                let opening = self.term.tabs.get(id).is_some_and(|t| t.admin)
+                    && self
+                        .term
+                        .sessions
+                        .get(&id)
+                        .is_some_and(|(p, _)| p.is_none());
+                if !opening
+                    && !self.term.tabs.pinned
                     && !self.term.win.as_ref().is_some_and(|w| w.hwnd() == active)
                 {
                     self.term.tabs.visible = false
                 }
             }
             Event::Cmd(Cmd::Close) => {
-                if !self
+                if self
                     .term
                     .tabs
                     .get(id)
                     .is_some_and(|t| matches!(t.state, Some(State::Busy | State::Wait)))
-                    || ask(self.host, t!("Dừng lệnh đang chạy và đóng tab?", "Stop command and close tab?"))
                 {
+                    self.term.tabs.question = Some(Question::Close);
+                } else {
                     self.term_close(id)
                 }
             }
+            Event::Cmd(Cmd::Answer(i, yes)) => match self.term.tabs.answer(i, yes) {
+                Some(Question::Close) => self.term_close(i),
+                Some(Question::Paste(s)) => self.term_paste(i, &s),
+                None => {}
+            },
             Event::Cmd(Cmd::Next) => {
                 self.term.tabs.next(now());
                 self.term.force = true
@@ -304,32 +437,35 @@ impl Shell {
                     }
                 });
             }
-            Event::Paste(i, s) if i == id && self.term.tabs.visible => {
-                if let Some((Some(p), _)) = self.term.sessions.get(&id) {
-                    let bracket = p
-                        .screen
-                        .lock()
-                        .unwrap()
-                        .term
-                        .mode()
-                        .contains(Mode::BRACKETED_PASTE);
-                    if bracket
-                        || !s.contains(['\r', '\n'])
-                        || ask(self.host, t!("Dán nhiều dòng có thể chạy lệnh ngay. Tiếp tục?", "Pasting lines may run commands. Continue?"))
-                    {
-                        p.write(paste(&s, bracket))
-                    }
+            Event::Paste(i, s)
+                if i == id && self.term.tabs.visible && self.term.tabs.question.is_none() =>
+            {
+                // App nhận dán theo khối (như Claude Code) không chạy từng dòng nên khỏi hỏi.
+                if s.contains(['\r', '\n']) && !self.term_bracket(i) {
+                    self.term.tabs.question = Some(Question::Paste(s));
+                } else {
+                    self.term_paste(i, &s);
                 }
             }
             Event::Paste(..) => {}
-            Event::Ready(i, p) => {
-                if p.is_none() {
-                    self.term_close(i);
-                    self.files.log("terminal", "Không mở được phiên");
-                } else if let Some(slot) = self.term.sessions.get_mut(&i) {
-                    slot.0 = p;
-                    self.term.force = true;
-                    self.term_event(Event::Dirty(i));
+            Event::Ready(i, result) => {
+                if let Some(slot) = self.term.sessions.get_mut(&i) {
+                    match result {
+                        Ok(p) => {
+                            slot.0 = Some(p);
+                            self.term.force = true;
+                            self.term_event(Event::Dirty(i));
+                        }
+                        Err(error) => {
+                            self.term_close(i);
+                            let text = if error.code() == ERROR_CANCELLED.to_hresult() {
+                                t!("Đã huỷ mở tab quản trị", "Administrator tab cancelled")
+                            } else {
+                                t!("Không mở được terminal", "Could not open terminal")
+                            };
+                            (self.emit)(pilune_core::msg::Event::Say(text.into()));
+                        }
+                    }
                 }
             }
             Event::Dirty(i) => {
@@ -343,9 +479,7 @@ impl Shell {
                         return;
                     }
                     if let Some(t) = self.term.tabs.get(i) {
-                        if !s.title.is_empty() {
-                            t.title.clone_from(&s.title);
-                        }
+                        t.title.clone_from(&s.title);
                         if t.state == Some(State::Busy) && s.state.is_none() {
                             let line = s.line(s.term.grid().cursor.point.line.0);
                             let prompt = line.trim_end();
@@ -374,21 +508,45 @@ impl Shell {
                 self.term_draw();
                 return;
             }
-            Event::Raw(msg, w, l, mods, x, y) => self.term_input(msg, w, l, mods, (x, y)),
+            Event::Raw(i, msg, w, l, mods, x, y) if i == id => {
+                self.term_input(msg, w, l, mods, (x, y))
+            }
+            Event::Raw(..) => {}
         }
         self.term_refresh();
     }
+    fn term_bracket(&self, id: u64) -> bool {
+        matches!(self.term.sessions.get(&id), Some((Some(p), _))
+            if p.screen.lock().unwrap().term.mode().contains(Mode::BRACKETED_PASTE))
+    }
+    fn term_paste(&self, id: u64, text: &str) {
+        if let Some((Some(p), _)) = self.term.sessions.get(&id) {
+            p.write(paste(text, self.term_bracket(id)));
+        }
+    }
     pub(super) fn term_refresh(&mut self) {
+        let id = self.term.tabs.active;
+        if self.term.gate.tab.replace(id) != id
+            || !self.term.tabs.visible
+            || self.term.tabs.question.is_some()
+        {
+            self.term
+                .gate
+                .admin
+                .set(self.term.tabs.get(id).is_some_and(|t| t.admin));
+            self.term.gate.scan.set(None);
+            self.term.esc = None;
+            self.term.high = None;
+            self.term.pending = None;
+            self.term.selecting = false;
+        }
         self.app.terminal_alert = self
             .term
             .tabs
             .alert()
             .filter(|_| self.app.config.terminal.bat);
         if !self.term.tabs.visible {
-            self.term.esc = None;
-            self.term.high = None;
-            self.term.pending = None;
-            self.term.selecting = false;
+            self.term.tabs.hide();
             self.term.win = None;
             self.term.rows.clear();
             return;
@@ -407,7 +565,11 @@ impl Shell {
         let cols = ((w - 24.) / width(&self.app.config.terminal.chu, size)).max(2.) as usize;
         let lines = ((height - 56.) / h).max(1.) as usize;
         let bar = crate::frames::bar_strip(&self.app.config);
-        let height = lines as f32 * h + 56.;
+        let height = (lines as f32 * h + 56.).max(match self.term.tabs.question {
+            Some(Question::Paste(_)) => 224.,
+            Some(Question::Close) => 156.,
+            None => 0.,
+        });
         let r = RectF {
             x: ((m.rect.w as f32 / m.scale - w) * 0.5).floor(),
             y: if bar < 0. {
@@ -445,7 +607,9 @@ impl Shell {
                 return;
             };
             let q = self.queue.clone();
-            win.raw_input(move |m, w, l| input(&q, m, w, l));
+            let gate = self.term.gate.clone();
+            let hwnd = win.hwnd();
+            win.raw_input(move |m, w, l| input(&q, &gate, hwnd, m, w, l));
             self.term.win = Some(win);
         }
         let id = self.term.tabs.active;
@@ -507,10 +671,28 @@ impl Shell {
             return;
         }
         let id = self.term.tabs.active;
+        // Giữ cả lần lặp và nhả Enter/Esc khỏi vỏ, kể cả khi vừa đóng tab.
+        let vk = w as u16;
+        if self.term.answering == Some(vk) && matches!(msg, WM_KEYDOWN | WM_KEYUP) {
+            if msg == WM_KEYUP {
+                self.term.answering = None;
+                return;
+            }
+            if l & (1 << 30) != 0 {
+                return;
+            }
+            self.term.answering = None;
+        }
+        if self.term.tabs.question.is_some() {
+            if let Some(cmd) = answer_key(id, msg, vk, mods) {
+                self.term.answering = Some(vk);
+                self.term_event(Event::Cmd(cmd));
+            }
+            return;
+        }
         let Some((Some(p), _)) = self.term.sessions.get(&id) else {
             return;
         };
-        let vk = w as u16;
         let ctrl = mods & 4 != 0;
         let shift = mods & 1 != 0;
         let alt = mods & 2 != 0;
@@ -615,7 +797,7 @@ impl Shell {
             | (if alt { 2 } else { 0 })
             | if l & (1 << 24) != 0 { 256 } else { 0 };
         let text = if character {
-            if matches!(vk, 3 | 20 | 22 | 23)
+            if matches!(vk, 1 | 3 | 20 | 22 | 23)
                 && ctrl
                 && shortcut(vk + 64, ctrl, shift, alt).is_some()
                 || matches!(vk, 8 | 9 | 13 | 27)
@@ -676,6 +858,33 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn admin_characters_need_a_key() {
+        let gate = Gate::default();
+        assert!(!gate.character(0, 65));
+        gate.scan.set(Some((30, false)));
+        assert!(!gate.character(31, 65));
+        gate.scan.set(Some((30, false)));
+        assert!(gate.character(30, 65));
+        assert!(!gate.character(30, 65));
+        gate.scan.set(Some((0, true)));
+        assert!(gate.character(0, 'ệ' as u16));
+        gate.scan.set(Some((0, true)));
+        assert!(!gate.character(0, 13));
+    }
+    #[test]
+    fn question_keys() {
+        assert_eq!(answer_key(7, WM_KEYDOWN, 13, 0), Some(Cmd::Answer(7, true)));
+        assert_eq!(
+            answer_key(7, WM_KEYDOWN, 27, 0),
+            Some(Cmd::Answer(7, false))
+        );
+        assert_eq!(answer_key(7, WM_KEYDOWN, 9, 4), Some(Cmd::Next));
+        for msg in [WM_CHAR, WM_KEYUP, WM_SYSCHAR, WM_SYSKEYDOWN] {
+            assert_eq!(answer_key(7, msg, 13, 0), None);
+        }
+        assert_eq!(answer_key(7, WM_KEYDOWN, 65, 0), None);
+    }
     #[test]
     fn input_modes() {
         assert_eq!(key(13, 1, Mode::DISAMBIGUATE_ESC_CODES), "\x1b[13;2u");

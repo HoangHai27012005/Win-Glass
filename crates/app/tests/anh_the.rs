@@ -343,6 +343,37 @@ fn settings_apps_tab_lists_hidden_apps_and_custom_icons() {
 }
 
 #[test]
+fn app_preview_fits_when_the_bar_is_at_the_bottom() {
+    use pilune_core::settings::{Settings, Tab as SetTab};
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    app.config.thanh.vi_tri = pilune_core::config::Edge::Duoi;
+    app.config.thanh.chieu_cao = 30;
+    app.config.thanh.co_icon = 23;
+    let node = view::settings::settings(&Cx::new(&app, 0, &ink), &Settings { tab: SetTab::Apps, ..Settings::default() });
+    let laid = layout(&ink, &node, view::settings::SIZE.0, view::settings::SIZE.1);
+    if let Ok(dir) = std::env::var("RA") {
+        save_png(&paint(&ink, &node, &laid, 1.0), &std::path::Path::new(&dir).join("cai-dat-ung-dung-thanh-duoi.png")).unwrap();
+    }
+    let mut tallest = 0f32;
+    walk_model(&node, &laid, &mut tallest);
+    assert!(tallest > 0. && tallest <= 30.5, "ô app cao {tallest}, tràn khỏi cụm");
+}
+
+/// Ô cao nhất trong cụm app mẫu: hàng cao đúng bằng thanh, bo tròn hai đầu, có từ năm ô.
+fn walk_model(n: &pilune_ui::node::Node<Action>, l: &pilune_ui::Laid, tallest: &mut f32) {
+    use pilune_ui::node::Kind;
+    if let Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) = &n.kind {
+        for (k, kl) in kids.iter().zip(&l.kids) {
+            if kids.len() >= 5 && l.rect.h == 30. && n.radius == 15. {
+                *tallest = tallest.max(kl.rect.h);
+            }
+            walk_model(k, kl, tallest);
+        }
+    }
+}
+
+#[test]
 fn dot6_app_row_and_menu_scenes_render_cleanly() {
     use pilune_core::color::Color;
     use pilune_core::data::{AppEntry, AppWindow};

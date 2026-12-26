@@ -243,27 +243,28 @@ pub(crate) fn query_system_processes(buf: &mut Vec<u64>) -> Result<Vec<RawSample
                 } else {
                     String::new()
                 }
-            } else if pid == 0 {
-                "System Idle Process".to_string()
             } else if pid == 4 {
                 "System".to_string()
             } else {
                 String::new()
             };
 
-            rows.push(RawSampleRow {
-                pid,
-                ppid,
-                start,
-                started_unix: if start > 0 { filetime_to_unix(start) } else { 0 },
-                exe,
-                cpu_ticks,
-                ram,
-                threads: entry.number_of_threads,
-                handles: entry.handle_count,
-                disk_read: entry.io_counters[3].max(0) as u64,
-                disk_write: entry.io_counters[4].max(0) as u64,
-            });
+            // PID 0 là phần CPU đang rảnh, không phải tiến trình, nên không đưa vào danh sách.
+            if pid != 0 {
+                rows.push(RawSampleRow {
+                    pid,
+                    ppid,
+                    start,
+                    started_unix: if start > 0 { filetime_to_unix(start) } else { 0 },
+                    exe,
+                    cpu_ticks,
+                    ram,
+                    threads: entry.number_of_threads,
+                    handles: entry.handle_count,
+                    disk_read: entry.io_counters[3].max(0) as u64,
+                    disk_write: entry.io_counters[4].max(0) as u64,
+                });
+            }
 
             if entry.next_entry_offset == 0 {
                 break;
@@ -1082,7 +1083,7 @@ fn query_file_lockers_sync(path: &str) -> FileLockResult {
             .or_else(|| (!rm_name.is_empty()).then_some(rm_name))
             .unwrap_or_else(|| exe.clone());
         let id = aumid.as_deref().unwrap_or(&path);
-        let icon = (!id.is_empty()).then(|| icons::icon_for_app(id, (!path.is_empty()).then_some(path.as_str()), None, ICON_PX)).flatten();
+        let icon = (!id.is_empty()).then(|| icons::icon_for_app(id, (!path.is_empty()).then_some(path.as_str()), None, ICON_PX)).flatten().or_else(program_icon);
 
         out.push(RawProc {
             pid,
@@ -1235,10 +1236,36 @@ struct PidMeta {
     eco: bool,
 }
 
-struct ExeMeta {
-    desc: Option<String>,
+pub(crate) struct ExeMeta {
+    pub(crate) desc: Option<String>,
     /// `None` là chưa tra icon; `Some(opt)` là đã tra (có hoặc không có icon thật).
-    icon: Option<Option<Pic>>,
+    pub(crate) icon: Option<Option<Pic>>,
+}
+
+static PROGRAM_ICON: std::sync::OnceLock<Option<Pic>> = std::sync::OnceLock::new();
+
+/// Chỉ gọi từ luồng nền. Dùng chung cả bộ đệm điểm ảnh lẫn kết quả tra thất bại.
+pub fn program_icon() -> Option<Pic> {
+    PROGRAM_ICON.get_or_init(|| {
+        icons::plain_icon(&format!(r"{}\System32\svchost.exe", windows_dir()), ICON_PX)
+    }).clone()
+}
+
+/// Giao diện chỉ đọc ảnh đã nạp, không gọi Shell khi vẽ.
+pub fn cached_program_icon() -> Option<&'static Pic> {
+    PROGRAM_ICON.get().and_then(Option::as_ref)
+}
+
+pub(crate) const ICON_BATCH: usize = 24;
+
+impl ExeMeta {
+    /// Hết lượt thì để trống trong đệm để nhịp sau làm tiếp.
+    pub(crate) fn resolve(&mut self, left: &mut usize, path: &str, aumid: Option<&str>) {
+        if self.icon.is_none() && *left > 0 {
+            *left -= 1;
+            self.icon = Some(icons::icon_for_app(aumid.unwrap_or(path), Some(path), None, ICON_PX));
+        }
+    }
 }
 
 pub(crate) fn trim_exes<T>(cache: &mut HashMap<String, T>, live: impl Iterator<Item = String>) {
@@ -1311,6 +1338,7 @@ impl WatcherState {
         let mut alive: HashSet<(u32, u64)> = HashSet::with_capacity(raw_rows.len());
         let mut next_cpu: HashMap<(u32, u64), u64> = HashMap::with_capacity(raw_rows.len());
         let mut out: Vec<RawProc> = Vec::with_capacity(raw_rows.len());
+        let mut pending = Vec::new();
 
         for r in raw_rows {
             let key = (r.pid, r.start);
@@ -1366,10 +1394,12 @@ impl WatcherState {
                     icon: None,
                 });
                 let name = em.desc.clone().unwrap_or_else(|| r.exe.clone());
-                let icon = em.icon.as_ref().and_then(Clone::clone);
-                (name, icon)
+                if em.icon.is_none() {
+                    pending.push(out.len());
+                }
+                (name, em.icon.clone().flatten().or_else(program_icon))
             } else {
-                (r.exe.clone(), None)
+                (r.exe.clone(), program_icon())
             };
 
             out.push(RawProc {
@@ -1392,46 +1422,22 @@ impl WatcherState {
             });
         }
 
-        // Chỉ rút icon thật cho các dòng nổi bật (ứng dụng có cửa sổ + nhóm đầu CPU/RAM/GPU) và giữ đệm trong suốt lúc mở tab.
-        let mut icon_targets: Vec<usize> = (0..out.len()).collect();
-        icon_targets.sort_by(|&a, &b| {
+        // Chỉ xếp các dòng chưa tra, ưu tiên cửa sổ đang hiện.
+        pending.sort_unstable_by(|&a, &b| {
             out[b]
                 .has_window
                 .cmp(&out[a].has_window)
                 .then_with(|| out[b].cpu.total_cmp(&out[a].cpu))
                 .then_with(|| out[b].ram.cmp(&out[a].ram))
         });
-        let mut fetched = 0usize;
-        for idx in icon_targets.into_iter().take(90) {
-            if out[idx].icon.is_some() || out[idx].path.is_empty() {
-                continue;
-            }
-            let lower_path = out[idx].path.to_ascii_lowercase();
-            let needs_fetch = self
-                .exe_meta
-                .get(&lower_path)
-                .is_some_and(|em| em.icon.is_none());
-            if needs_fetch {
-                // Giữ mỗi nhịp nhẹ nhàng trên máy nhiều tiến trình: tối đa 24 icon mới mỗi nhịp, nhịp sau đủ hết.
-                if fetched >= 24 {
-                    continue;
-                }
-                fetched += 1;
-                let key = (out[idx].pid, out[idx].start);
-                let aumid = self.pid_meta.get(&key).and_then(|m| m.aumid.as_deref());
-                let id = aumid.unwrap_or(&out[idx].path);
-                let loaded = icons::icon_for_app(id, Some(&out[idx].path), None, ICON_PX);
-                if let Some(em) = self.exe_meta.get_mut(&lower_path) {
-                    em.icon = Some(loaded);
-                }
-            }
-            if let Some(pic) = self
-                .exe_meta
-                .get(&lower_path)
-                .and_then(|em| em.icon.as_ref())
-                .and_then(Clone::clone)
-            {
-                out[idx].icon = Some(pic);
+        let mut left = ICON_BATCH;
+        for idx in pending {
+            let proc = &mut out[idx];
+            let Some(em) = self.exe_meta.get_mut(&proc.path.to_ascii_lowercase()) else { continue };
+            let id = self.pid_meta.get(&(proc.pid, proc.start)).and_then(|m| m.aumid.as_deref());
+            em.resolve(&mut left, &proc.path, id);
+            if let Some(Some(pic)) = &em.icon {
+                proc.icon = Some(pic.clone());
             }
         }
 
@@ -1914,6 +1920,7 @@ mod tests {
     #[test]
     fn nt_query_system_information_reads_self_accurately() {
         let list = query_processes_raw().expect("đọc SystemProcessInformation phải thành công");
+        assert!(list.iter().all(|r| r.pid != 0), "phần CPU rảnh không phải tiến trình");
         let me_pid = std::process::id();
         let me = list.iter().find(|p| p.pid == me_pid).expect("phải thấy chính tiến trình test");
         assert_eq!(me.start, child_start(me_pid));

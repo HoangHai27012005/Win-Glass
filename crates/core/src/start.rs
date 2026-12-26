@@ -93,7 +93,7 @@ impl Start {
     }
 
     pub fn visible_apps(&self) -> impl Iterator<Item = &Installed> {
-        self.apps.iter().filter(|a| !self.is_hidden(&a.id))
+        self.apps.iter().filter(|a| !a.loose && !self.is_hidden(&a.id))
     }
 }
 
@@ -664,7 +664,7 @@ mod tests {
     }
 
     fn installed(name: &str) -> Installed {
-        Installed { id: search::bare(name), name: name.into(), exe: String::new(), since: None }
+        Installed { id: search::bare(name), name: name.into(), exe: String::new(), since: None, loose: false }
     }
 
     fn file(name: &str) -> FileHit {

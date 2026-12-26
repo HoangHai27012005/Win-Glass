@@ -491,6 +491,13 @@ fn main() -> ExitCode {
     let Some(strs) = raw.iter().map(|s| s.to_str()).collect::<Option<Vec<&str>>>() else {
         return ExitCode::FAILURE;
     };
+    if let ["--terminal", name, pid] = strs.as_slice() {
+        return if pilune_platform::term::serve_admin(name, pid).is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if strs.as_slice() == ["--quyen"] {
         return match pilune_platform::quyen::serve(|ask| match ask {
             Ask::Close(hwnd, pid) => close_window(hwnd as usize, pid).is_ok(),
@@ -577,6 +584,8 @@ mod tests {
             vec!["--tat", "4294967296", "300"],
             vec!["--tat", "200", "abc"],
             vec!["--khac", "100", "200"],
+            vec!["--tac-vu", "--terminal", "abc", "123"],
+            vec!["--terminal", "abc", "123"],
             vec!["-dong", "100", "200"],
             vec!["--tac-vu", "--don-may","abc","123"],
             vec!["--tac-vu", "--khoi-dong","abc","123"],

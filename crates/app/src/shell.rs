@@ -1089,6 +1089,19 @@ impl Shell {
             Msg::Event(Event::ReducedMotion(on)) => {
                 self.ui.reduced_motion(*on);
             }
+            Msg::Do(_, Action::TaskMgr(
+                taskmgr::Do::OpenContextMenu { .. } | taskmgr::Do::ConnContextMenu { .. } | taskmgr::Do::StartupContextMenu { .. },
+            )) => {
+                let ui = self.taskmgr_ui.borrow();
+                let (mut p, mut r) = (POINT::default(), windows::Win32::Foundation::RECT::default());
+                // SAFETY: Cửa sổ Tác vụ thuộc luồng này, hai vùng ghi hợp lệ.
+                let known = unsafe { GetCursorPos(&mut p).is_ok() && GetWindowRect(ui.hwnd, &mut r).is_ok() };
+                let inside = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+                if let Some(tm) = &mut self.app.taskmgr {
+                    tm.menu_at = (known && inside && ui.scale > 0.0)
+                        .then(|| ((p.x - r.left) as f32 / ui.scale, (p.y - r.top) as f32 / ui.scale));
+                }
+            }
             Msg::Do(_, Action::Hot(Hot::Terminal)) => return self.term_event(term::Event::Cmd(pilune_core::term::Cmd::Toggle)),
             Msg::Do(_, Action::Term(c)) => return self.term_event(term::Event::Cmd(*c)),
             Msg::Event(Event::Agents(list)) => {
@@ -1926,7 +1939,7 @@ impl Shell {
         let cur_mon = self.monitor_of_hwnd(hwnd).unwrap_or(mon_idx);
         let (win_w, win_h) = view::taskmgr::window_size(&self.cx(cur_mon));
         if let Some(tm) = &mut self.app.taskmgr {
-            let vh = view::taskmgr::list_viewport_height_for(win_h, tm.page, tm.confirm_kill.is_some());
+            let vh = view::taskmgr::list_viewport_height_for(win_h, tm.page, tm.confirm_kill.is_some() || tm.startup_confirm.is_some());
             if (tm.viewport_h - vh).abs() > 0.5 {
                 tm.viewport_h = vh;
             }
@@ -2529,6 +2542,7 @@ impl Shell {
                             | taskmgr::Ask::Eco { .. }
                             | taskmgr::Ask::Priority { .. }
                             | taskmgr::Ask::ToggleStartup { .. }
+                            | taskmgr::Ask::DeleteStartup(_)
                             | taskmgr::Ask::ClearHistory
                     )
             )
@@ -2952,6 +2966,7 @@ impl Shell {
                 taskmgr::Ask::LoadHistory => self.src.taskmgr.load_history(),
                 taskmgr::Ask::ClearHistory => self.src.taskmgr.clear_history(),
                 taskmgr::Ask::ResolveHost(ip) => self.src.taskmgr.resolve_host(ip),
+                taskmgr::Ask::DeleteStartup(ids) => self.src.taskmgr.delete_startup(ids),
                 taskmgr::Ask::LoadStartup => self.src.taskmgr.load_startup(),
                 taskmgr::Ask::ToggleStartup { id, enable } => {
                     self.src.taskmgr.toggle_startup(id, enable);

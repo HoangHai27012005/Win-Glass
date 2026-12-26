@@ -107,7 +107,7 @@ pub fn scrollbar_rect(cx: &Cx, tm: &TaskMgrState) -> Option<RectF> {
             (tw, table_list_bounds(win_h, tm.confirm_kill.is_some()))
         }
         Page::Connections => (inner_w, pages::simple_list_bounds(win_h, tm.confirm_kill.is_some())),
-        Page::Startup => (inner_w, pages::simple_list_bounds(win_h, false)),
+        Page::Startup => (inner_w, pages::simple_list_bounds(win_h, tm.startup_confirm.is_some())),
         Page::Performance | Page::History => return None,
     };
     Some(RectF {
@@ -127,8 +127,7 @@ pub fn list_viewport_height(win_h: f32, has_confirm: bool) -> f32 {
 pub fn list_viewport_height_for(win_h: f32, page: Page, has_confirm: bool) -> f32 {
     match page {
         Page::Processes => table_list_bounds(win_h, has_confirm).1,
-        Page::Connections => pages::simple_list_bounds(win_h, has_confirm).1,
-        Page::Startup => pages::simple_list_bounds(win_h, false).1,
+        Page::Connections | Page::Startup => pages::simple_list_bounds(win_h, has_confirm).1,
         Page::Performance | Page::History => table_list_bounds(win_h, has_confirm).1,
     }
 }
@@ -433,6 +432,7 @@ fn header_menu_overlay(menu_bg: Color, win_w: f32, win_h: f32) -> N {
     stack([backdrop, row([card]).pad(x, y, 0.0, 0.0)])
         .size(win_w, win_h)
         .key(Key::of("tm-header-menu"), Motion::Jump)
+        .over()
 }
 
 // ---- Trang Tiến trình ----
@@ -676,21 +676,24 @@ pub(super) fn confirm_bar(conf: &ConfirmKill, inner_w: f32) -> N {
     } else {
         tf!("Kết thúc {n} tiến trình đã chọn?", "End {n} selected processes?")
     };
-    if conf.skipped_protected > 0 {
+    if n == 0 {
+        msg = t!("Windows hoặc Pilune cần tiến trình này để chạy nên không kết thúc được.", "Windows or Pilune needs this process, so it cannot be ended.").into();
+    } else if conf.skipped_protected > 0 {
         msg.push_str(&tf!(" Đã bỏ qua {} tiến trình được bảo vệ.", " Skipped {} protected processes.", conf.skipped_protected));
     }
-    row([
-        icon("f-warning", 16.0).color(BAD),
-        ellipsis(msg, 13.0, 600).color(WHITE).grow(),
-        row([text(t!("Kết thúc", "End"), 12.5, 600).color(WHITE)])
+    let mut kids = vec![icon("f-warning", 16.0).color(BAD), ellipsis(msg, 13.0, 600).color(WHITE).grow()];
+    if n > 0 {
+        kids.push(row([text(t!("Kết thúc", "End"), 12.5, 600).color(WHITE)])
             .h(Len::Px(28.0))
             .pad(12.0, 0.0, 12.0, 0.0)
             .center()
             .bg(BAD)
             .hover(BAD.alpha(0.85))
             .radius(8.0)
-            .button(t!("Xác nhận kết thúc", "Confirm end"), act(Do::ConfirmKillNow)),
-        row([text(t!("Huỷ", "Cancel"), 12.5, 600).color(WHITE)])
+            .button(t!("Xác nhận kết thúc", "Confirm end"), act(Do::ConfirmKillNow)));
+    }
+    kids.push(
+        row([text(if n > 0 { t!("Huỷ", "Cancel") } else { t!("Đóng", "Close") }, 12.5, 600).color(WHITE)])
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
             .center()
@@ -698,7 +701,8 @@ pub(super) fn confirm_bar(conf: &ConfirmKill, inner_w: f32) -> N {
             .hover(CHIP_HOVER)
             .radius(8.0)
             .button(t!("Huỷ kết thúc", "Cancel"), act(Do::CancelKill)),
-    ])
+    );
+    row(kids)
     .gap(8.0)
     .h(Len::Px(40.0))
     .w(Len::Px(inner_w))
@@ -1205,6 +1209,15 @@ pub(super) fn menu_item(ic: &'static str, label: &str, fg: Color, trailing: Opti
         .button(label, action)
 }
 
+/// Góc trên bên trái của menu: cạnh con trỏ nếu biết, không thì cạnh hàng, luôn nằm gọn trong cửa sổ.
+pub(super) fn menu_spot(tm: &TaskMgrState, fallback: (f32, f32), menu: (f32, f32), win: (f32, f32)) -> (f32, f32) {
+    let (x, y) = tm.menu_at.unwrap_or(fallback);
+    (
+        x.clamp(8.0, (win.0 - menu.0 - 16.0).max(8.0)),
+        y.clamp(HEAD_H + 8.0, (win.1 - menu.1 - 12.0).max(HEAD_H + 8.0)),
+    )
+}
+
 fn context_menu_overlay(cx: &Cx, tm: &TaskMgrState, menu: &ContextMenu, win_w: f32, win_h: f32) -> N {
     let Some(p) = tm.find_proc(menu.target) else {
         return blank(Len::Px(0.0), 0.0);
@@ -1281,8 +1294,8 @@ fn context_menu_overlay(cx: &Cx, tm: &TaskMgrState, menu: &ContextMenu, win_w: f
     let (list_top, list_h) = table_list_bounds(win_h, tm.confirm_kill.is_some());
     let vw = tm.virtual_window(list_h);
     let rel_row = menu.anchor_row.saturating_sub(vw.start) as f32;
-    let x = (SIDE_W + PAD + 140.0).min(win_w - menu_w - 16.0);
-    let y = (list_top + rel_row * ROW_H + 18.0).clamp(HEAD_H + 8.0, (win_h - est_h - 12.0).max(HEAD_H + 8.0));
+    let fallback = (SIDE_W + PAD + 140.0, list_top + rel_row * ROW_H + 18.0);
+    let (x, y) = menu_spot(tm, fallback, (menu_w, est_h), (win_w, win_h));
 
     let menu_bg = cx.theme().surface.menu;
     let main_card = col(items)
@@ -1345,6 +1358,7 @@ fn context_menu_overlay(cx: &Cx, tm: &TaskMgrState, menu: &ContextMenu, win_w: f
     stack(overlay_layers)
         .size(win_w, win_h)
         .key(Key::of("tm-ctx-menu"), Motion::Jump)
+        .over()
 }
 
 // ---- Trang Hiệu năng ----

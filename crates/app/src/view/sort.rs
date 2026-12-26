@@ -938,6 +938,7 @@ fn file_context_menu(cx: &Cx, menu: &SortFileMenu, max_h: f32) -> N {
     stack([backdrop, row([framed]).pad(x, y, 0.0, 0.0)])
         .w(Len::Px(PANEL_W))
         .key(Key::of("sort-file-menu"), Motion::Jump)
+        .over()
 }
 
 use pilune_core::sort::{

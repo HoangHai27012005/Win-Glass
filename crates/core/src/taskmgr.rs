@@ -20,7 +20,7 @@ pub const HISTORY_LEN: usize = 60;
 /// Thứ tự dòng chỉ đổi lại sau ít nhất 3 giây để người dùng kịp bấm.
 pub const REORDER_MS: Ms = 3_000;
 /// Xác nhận kết thúc phải bấm lần hai trong 3 giây.
-pub const KILL_CONFIRM_MS: Ms = 3_000;
+pub const KILL_CONFIRM_MS: Ms = 8_000;
 /// Số dòng đệm thêm quanh khung nhìn của danh sách ảo.
 pub const OVERSCAN_ROWS: usize = 3;
 /// Cảnh báo tăng handle liên tục: vượt 5.000 handle và tăng đều trong ít nhất 10 phút.
@@ -632,6 +632,8 @@ pub struct StartupItem {
     pub icon: Option<Pic>,
     pub enabled: bool,
     pub missing: bool,
+    /// Đã xác nhận mất file trên ổ còn truy cập được và nguồn hỗ trợ xoá.
+    pub deletable: bool,
     pub needs_admin: bool,
     pub policy_locked: bool,
 }
@@ -677,6 +679,7 @@ pub enum Data {
         host: Option<String>,
     },
     Startup(Vec<StartupItem>),
+    StartupDeleted { ids: Vec<String>, failed: usize },
     StartupToggled {
         id: String,
         enabled: bool,
@@ -750,6 +753,9 @@ pub enum Do {
     StartupClearQuery,
     StartupRefresh,
     StartupToggle(String),
+    StartupDelete(Vec<String>),
+    StartupDeleteNow,
+    StartupDeleteCancel,
     StartupContextMenu { row_id: u64, anchor_row: usize },
 }
 
@@ -767,6 +773,7 @@ pub enum Ask {
     ClearHistory,
     ResolveHost(String),
     LoadStartup,
+    DeleteStartup(Vec<String>),
     ToggleStartup { id: String, enable: bool },
 }
 
@@ -875,6 +882,8 @@ pub struct TaskMgrState {
     pub detail_open: bool,
     pub inspect: InspectState,
     pub context_menu: Option<ContextMenu>,
+    /// Chỗ con trỏ lúc bấm phải, theo toạ độ cửa sổ, để menu mở ngay cạnh con trỏ.
+    pub menu_at: Option<(f32, f32)>,
     pub header_menu: bool,
     pub confirm_kill: Option<ConfirmKill>,
 
@@ -918,6 +927,7 @@ pub struct TaskMgrState {
     pub startup_query: String,
     pub startup_query_turn: u32,
     pub startup_busy: HashSet<String>,
+    pub startup_confirm: Option<Vec<String>>,
     pub startup_menu: Option<StartupContextMenu>,
     pub startup_scroll_px: f32,
     startup_visible: Vec<usize>,
@@ -1180,6 +1190,7 @@ impl TaskMgrState {
             detail_open: false,
             inspect: InspectState::Idle,
             context_menu: None,
+            menu_at: None,
             header_menu: false,
             confirm_kill: None,
             hovered: false,
@@ -1215,6 +1226,7 @@ impl TaskMgrState {
             startup_query: String::new(),
             startup_query_turn: 0,
             startup_busy: HashSet::new(),
+            startup_confirm: None,
             startup_menu: None,
             startup_scroll_px: 0.0,
             startup_visible: Vec::new(),
@@ -1239,6 +1251,10 @@ impl TaskMgrState {
 
     pub fn find_conn(&self, id: u64) -> Option<&ConnEntry> {
         self.connections.iter().find(|c| c.id == id)
+    }
+
+    pub fn can_delete_startup(&self, item: &StartupItem) -> bool {
+        item.deletable && !item.policy_locked && !self.startup_busy.contains(&item.id)
     }
 
     pub fn find_startup_by_row(&self, row_id: u64) -> Option<&StartupItem> {
@@ -1356,7 +1372,7 @@ impl TaskMgrState {
                 perf,
             } => {
                 let perf = perf.map(|b| *b);
-                if self.frozen {
+                if self.frozen || self.context_menu.is_some() || self.header_menu {
                     self.deferred = Some(PendingSnapshot {
                         now,
                         self_pid,
@@ -1367,6 +1383,7 @@ impl TaskMgrState {
                     });
                     return;
                 }
+                self.deferred = None;
                 self.apply_snapshot(now, self_pid, net_supported, summary, list, perf, fx);
             }
             Data::Inspected { seq, info } => {
@@ -1400,6 +1417,10 @@ impl TaskMgrState {
             }
             Data::Connections { self_pid, list } => {
                 self.self_pid = self_pid;
+                // Giữ các dòng dưới menu, trừ khi chính kết nối đó đã mất.
+                if self.header_menu || self.conn_menu.as_ref().is_some_and(|m| list.iter().any(|c| c.id == m.id)) {
+                    return;
+                }
                 self.connections = list;
                 self.conn_loaded = true;
                 if self.conn_menu.as_ref().is_some_and(|m| !self.connections.iter().any(|c| c.id == m.id)) {
@@ -1425,11 +1446,16 @@ impl TaskMgrState {
             Data::Startup(list) => {
                 self.startup = list;
                 self.startup_loaded = true;
-                self.startup_busy.clear();
                 if self.startup_menu.as_ref().is_some_and(|m| !self.startup.iter().any(|s| s.row_id == m.row_id)) {
                     self.startup_menu = None;
                 }
                 self.rebuild_startup();
+            }
+            Data::StartupDeleted { ids, .. } => {
+                for id in ids {
+                    self.startup_busy.remove(&id);
+                }
+                fx.push(Effect::TaskMgr(Ask::LoadStartup));
             }
             Data::StartupToggled { id, enabled, ok } => {
                 self.startup_busy.remove(&id);
@@ -1580,6 +1606,7 @@ impl TaskMgrState {
             Do::Page(page) => {
                 if self.page != page {
                     self.page = page;
+                    self.startup_confirm = None;
                     self.context_menu = None;
                     self.conn_menu = None;
                     self.startup_menu = None;
@@ -1655,10 +1682,13 @@ impl TaskMgrState {
                     self.select_range(anchor, key);
                     self.active = Some(key);
                 } else if ctrl {
-                    if !self.selected.remove(&key) {
+                    if self.selected.remove(&key) {
+                        // Chi tiết và nút Kết thúc phải cùng trỏ vào lựa chọn còn lại.
+                        self.active = self.visible.iter().map(|r| r.key).find(|k| self.selected.contains(k));
+                    } else {
                         self.selected.insert(key);
+                        self.active = Some(key);
                     }
-                    self.active = Some(key);
                     self.anchor = Some(key);
                 } else {
                     self.selected.clear();
@@ -1678,6 +1708,7 @@ impl TaskMgrState {
                     return;
                 }
                 self.context_menu = None;
+                self.confirm_kill = None;
                 let cur_idx = self
                     .active
                     .and_then(|k| self.visible.iter().position(|r| r.key == k));
@@ -1765,12 +1796,19 @@ impl TaskMgrState {
             Do::KillSelected => {
                 self.context_menu = None;
                 let mut candidates: Vec<ProcKey> = self.selected.iter().copied().collect();
-                if candidates.is_empty()
-                    && let Some(a) = self.active
-                {
-                    candidates.push(a);
+                // Dòng gốc Theo app đại diện cho cả nhóm, kể cả khi đang thu gọn.
+                // Dùng cùng cách nhóm với giao diện để loại app khác và phiên độc lập.
+                if self.view == ViewMode::Grouped && !candidates.is_empty() {
+                    let parents = build_parent_forest(&self.procs, true);
+                    for (i, proc) in self.procs.iter().enumerate() {
+                        let root = find_root(i, &parents);
+                        if root != i && self.selected.contains(&self.procs[root].key()) {
+                            candidates.push(proc.key());
+                        }
+                    }
                 }
                 candidates.sort_unstable();
+                candidates.dedup();
                 let mut targets = Vec::new();
                 let mut skipped = 0usize;
                 for key in candidates {
@@ -1782,12 +1820,13 @@ impl TaskMgrState {
                         }
                     }
                 }
-                if targets.is_empty() {
+                if targets.is_empty() && skipped == 0 {
                     self.confirm_kill = None;
                     return;
                 }
                 if let Some(existing) = &self.confirm_kill
                     && !existing.tree
+                    && !targets.is_empty()
                     && existing.targets == targets
                     && now < existing.until
                 {
@@ -1807,12 +1846,13 @@ impl TaskMgrState {
                 self.context_menu = None;
                 let (mut targets, skipped) = self.kill_tree_targets(root);
                 targets.sort_unstable();
-                if targets.is_empty() {
+                if targets.is_empty() && skipped == 0 {
                     self.confirm_kill = None;
                     return;
                 }
                 if let Some(existing) = &self.confirm_kill
                     && existing.tree
+                    && !targets.is_empty()
                     && existing.targets == targets
                     && now < existing.until
                 {
@@ -1902,7 +1942,7 @@ impl TaskMgrState {
                     return;
                 }
                 self.frozen = on;
-                if !on
+                if !on && self.context_menu.is_none() && !self.header_menu
                     && let Some(pending) = self.deferred.take()
                 {
                     self.apply_snapshot(
@@ -1942,7 +1982,7 @@ impl TaskMgrState {
                     || self.header_menu
                 {
                     self.header_menu = false;
-                } else if self.confirm_kill.take().is_some() {
+                } else if self.startup_confirm.take().is_some() || self.confirm_kill.take().is_some() {
                 } else if self.page == Page::Processes && self.detail_open {
                     self.detail_open = false;
                 } else if self.page == Page::Processes && !self.query.is_empty() {
@@ -2020,7 +2060,12 @@ impl TaskMgrState {
                 self.conn_menu = None;
                 let Some(c) = self.find_conn(id) else { return };
                 if !can_kill_proc(c.pid, self.self_pid, c.critical, &c.exe) {
-                    self.confirm_kill = None;
+                    self.confirm_kill = Some(ConfirmKill {
+                        targets: vec![],
+                        skipped_protected: 1,
+                        tree: false,
+                        until: now.saturating_add(KILL_CONFIRM_MS),
+                    });
                     return;
                 }
                 let target = c.key();
@@ -2082,11 +2127,29 @@ impl TaskMgrState {
                 self.startup_scroll_px = 0.0;
                 self.rebuild_startup();
             }
+            Do::StartupDelete(ids) => {
+                self.startup_menu = None;
+                let ids: HashSet<_> = ids.into_iter().collect();
+                let selected: Vec<_> = self.startup_rows().iter()
+                    .map(|&i| &self.startup[i])
+                    .filter(|s| ids.contains(&s.id) && self.can_delete_startup(s))
+                    .map(|s| s.id.clone()).collect();
+                self.startup_confirm = (!selected.is_empty() && self.page == Page::Startup).then_some(selected);
+            }
+            Do::StartupDeleteCancel => self.startup_confirm = None,
+            Do::StartupDeleteNow => {
+                if let Some(ids) = self.startup_confirm.take() {
+                    self.startup_busy.extend(ids.iter().cloned());
+                    fx.push(Effect::TaskMgr(Ask::DeleteStartup(ids)));
+                }
+            }
             Do::StartupRefresh => {
+                self.startup_confirm = None;
                 self.startup_menu = None;
                 fx.push(Effect::TaskMgr(Ask::LoadStartup));
             }
             Do::StartupToggle(id) => {
+                self.startup_confirm = None;
                 self.startup_menu = None;
                 if self.startup_busy.contains(&id) {
                     return;
@@ -2208,6 +2271,7 @@ impl TaskMgrState {
     }
 
     fn rebuild_startup(&mut self) {
+        self.startup_confirm = None;
         let raw_q = self.startup_query.trim();
         let bare_q = (!raw_q.is_empty()).then(|| search::bare(raw_q));
         let mut idx: Vec<usize> = (0..self.startup.len())
@@ -2997,6 +3061,59 @@ mod tests {
     }
 
     #[test]
+    fn grouped_keyboard_selection_survives_ticks_and_ends_only_app_members() {
+        let mut tm = TaskMgrState::new(0);
+        let mut fx = Vec::new();
+        let mut root = mk_proc(10, 0, 100, "App", "app.exe");
+        root.cpu = 70.0;
+        let child = mk_proc(11, 10, 200, "App", "app.exe");
+        let grandchild = mk_proc(12, 11, 300, "App", "app.exe");
+        let other = mk_proc(13, 10, 400, "Other", "other.exe");
+        let mut list = vec![root.clone(), child.clone(), grandchild.clone(), other.clone()];
+        tm.on_data(0, snap(list.clone(), false), &mut fx);
+        tm.on_do(1, "", Do::MoveCursor { delta: 1, shift: false }, &mut fx);
+        assert_eq!(tm.active, Some(root.key()));
+        tm.on_do(2, "", Do::ExpandActive(true), &mut fx);
+        assert_eq!(tm.rows().len(), 4);
+        tm.on_do(3, "", Do::ExpandActive(false), &mut fx);
+        assert_eq!(tm.rows().len(), 2);
+        tm.on_do(4, "", Do::MoveCursor { delta: 1, shift: true }, &mut fx);
+        let selected = HashSet::from([root.key(), other.key()]);
+        assert_eq!(tm.selected, selected);
+        tm.on_do(5, "", Do::OpenContextMenu { key: root.key(), row_idx: 0 }, &mut fx);
+        list[3].cpu = 99.0;
+        for tick in 1..=5 {
+            tm.on_data(tick * 1000, snap(list.clone(), false), &mut fx);
+            assert_eq!(tm.rows()[0].key, root.key());
+            assert_eq!(tm.selected, selected);
+        }
+        tm.on_do(5100, "", Do::Escape, &mut fx);
+        assert!(tm.context_menu.is_none());
+        tm.on_data(6000, snap(list, false), &mut fx);
+        assert_eq!(tm.rows()[0].key, other.key());
+        assert_eq!(tm.selected, selected);
+        tm.on_do(6100, "", Do::MoveCursor { delta: -1, shift: false }, &mut fx);
+        assert_eq!(tm.active, Some(other.key()));
+        tm.on_do(6200, "", Do::MoveCursor { delta: 1, shift: false }, &mut fx);
+        tm.on_do(6300, "", Do::ToggleDetail, &mut fx);
+        assert!(tm.detail_open);
+        tm.on_do(6400, "", Do::Escape, &mut fx);
+        assert!(!tm.detail_open);
+        fx.clear();
+        tm.on_do(6500, "", Do::KillSelected, &mut fx);
+        assert!(fx.is_empty());
+        assert_eq!(tm.confirm_kill.as_ref().unwrap().targets, [root.key(), child.key(), grandchild.key()]);
+        tm.on_do(6600, "", Do::Escape, &mut fx);
+        assert!(tm.confirm_kill.is_none());
+        tm.on_do(6700, "", Do::KillTree(root.key()), &mut fx);
+        assert_eq!(tm.confirm_kill.as_ref().unwrap().targets.len(), 4);
+        tm.on_do(6800, "", Do::MoveCursor { delta: -1, shift: false }, &mut fx);
+        assert!(tm.confirm_kill.is_none());
+        tm.on_do(6900, "", Do::ConfirmKillNow, &mut fx);
+        assert!(fx.is_empty());
+    }
+
+    #[test]
     fn multi_select_ctrl_shift_and_double_delete_and_tree_kill_safety() {
         let mut root = mk_proc(10, 0, 100, "App", "app.exe");
         root.cpu = 50.0;
@@ -3059,6 +3176,38 @@ mod tests {
             fx.last(),
             Some(Effect::TaskMgr(Ask::Kill(list))) if list.len() == 2 && !list.contains(&child_prot.key())
         ));
+    }
+
+    #[test]
+    fn delete_after_ctrl_deselect_does_not_target_the_unselected_row() {
+        let mut tm = TaskMgrState::new(0);
+        let mut fx = Vec::new();
+        let p = mk_proc(10, 0, 100, "A", "a.exe");
+        tm.on_data(0, snap(vec![p.clone()], false), &mut fx);
+        for ctrl in [false, true] {
+            tm.on_do(1, "", Do::RowClick { key: p.key(), ctrl, shift: false }, &mut fx);
+        }
+        assert!(tm.selected.is_empty());
+        assert_eq!(tm.active, None);
+        tm.on_do(2, "", Do::KillSelected, &mut fx);
+        assert!(tm.confirm_kill.is_none());
+        assert!(fx.is_empty());
+    }
+
+    #[test]
+    fn releasing_ctrl_does_not_move_rows_under_a_menu() {
+        let mut tm = TaskMgrState::new(0);
+        let mut fx = Vec::new();
+        let mut a = mk_proc(10, 0, 100, "A", "a.exe");
+        let b = mk_proc(11, 0, 200, "B", "b.exe");
+        a.cpu = 20.0;
+        tm.on_data(0, snap(vec![a.clone(), b.clone()], false), &mut fx);
+        tm.on_do(1, "", Do::SetFreeze(true), &mut fx);
+        tm.on_do(2, "", Do::OpenContextMenu { key: a.key(), row_idx: 0 }, &mut fx);
+        a.cpu = 0.0;
+        tm.on_data(5000, snap(vec![a.clone(), b], false), &mut fx);
+        tm.on_do(5100, "", Do::SetFreeze(false), &mut fx);
+        assert_eq!(tm.rows()[0].key, a.key());
     }
 
     #[test]
@@ -3300,6 +3449,21 @@ mod tests {
         assert!(!fx.iter().any(|e| matches!(e, Effect::TaskMgr(Ask::ResolveHost(_)))));
         assert_eq!(tm.conn_rows().len(), 3);
 
+        // Kết nối mới không đẩy dòng đang mở menu xuống dưới.
+        let first = tm.connections[tm.conn_rows()[0]].id;
+        tm.on_do(201, "", Do::ConnContextMenu { id: first, row_idx: 0 }, &mut fx);
+        let mut added = c_listen.clone();
+        added.id = 4;
+        added.app = "000".into();
+        tm.on_data(1201, Data::Connections {
+            self_pid: 99999, list: vec![added, c_listen.clone(), c_estab.clone(), c_udp.clone()],
+        }, &mut fx);
+        assert_eq!(tm.connections[tm.conn_rows()[0]].id, first);
+        tm.on_do(1202, "", Do::Escape, &mut fx);
+        tm.on_data(2201, Data::Connections {
+            self_pid: 99999, list: vec![c_listen.clone(), c_estab, c_udp],
+        }, &mut fx);
+
         // Lọc "Đang nghe" -> TCP Listen + UDP.
         tm.on_do(210, "", Do::ConnFilter(ConnFilter::Listen), &mut fx);
         assert_eq!(tm.conn_rows().len(), 2);
@@ -3350,7 +3514,7 @@ mod tests {
         // Kết thúc tiến trình từ trang Kết nối phải tuân luật cũ (chặn tiến trình trọng yếu, đòi xác nhận).
         fx.clear();
         tm.on_do(300, "", Do::ConnKill(3), &mut fx); // critical svchost -> chặn.
-        assert!(tm.confirm_kill.is_none() && fx.is_empty());
+        assert!(tm.confirm_kill.as_ref().is_some_and(|c| c.targets.is_empty() && c.skipped_protected == 1) && fx.is_empty());
 
         tm.on_do(310, "", Do::ConnKill(1), &mut fx); // lần 1 -> hiện xác nhận.
         assert!(tm.confirm_kill.is_some());
@@ -3360,7 +3524,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_filter_search_toggle_policy_lock_and_no_delete() {
+    fn startup_filter_search_toggle_policy_lock_and_confirm_delete() {
         let mut tm = TaskMgrState::new(0);
         let mut fx = Vec::new();
         tm.on_do(100, "", Do::Page(Page::Startup), &mut fx);
@@ -3377,6 +3541,7 @@ mod tests {
                 icon: None,
                 enabled: true,
                 missing: false,
+                deletable: false,
                 needs_admin: false,
                 policy_locked: false,
             },
@@ -3389,6 +3554,7 @@ mod tests {
                 icon: None,
                 enabled: false,
                 missing: true,
+                deletable: true,
                 needs_admin: true,
                 policy_locked: false,
             },
@@ -3401,6 +3567,7 @@ mod tests {
                 icon: None,
                 enabled: true,
                 missing: false,
+                deletable: false,
                 needs_admin: false,
                 policy_locked: true,
             },
@@ -3419,6 +3586,27 @@ mod tests {
         assert_eq!(tm.startup_rows().len(), 1);
         assert_eq!(tm.startup[tm.startup_rows()[0]].id, "hklm:run32:OldTool");
         tm.on_do(185, "", Do::StartupClearQuery, &mut fx);
+
+        let old = "hklm:run32:OldTool".to_string();
+        tm.on_do(186, "", Do::StartupDelete(vec!["hkcu:run:Discord".into(), "store:Locked:Task1".into()]), &mut fx);
+        assert!(tm.startup_confirm.is_none());
+        let ask = Do::StartupDelete(tm.startup.iter().map(|s| s.id.clone()).collect());
+        for cancel in [
+            Do::Escape, Do::StartupDeleteCancel, Do::StartupQuery("cu".into()),
+            Do::StartupClearQuery, Do::StartupFilter(StartupFilter::Disabled), Do::Page(Page::Processes),
+        ] {
+            tm.on_do(186, "", ask.clone(), &mut fx);
+            assert_eq!(tm.startup_confirm, Some(vec![old.clone()]));
+            tm.on_do(187, "", cancel, &mut fx);
+            assert!(tm.startup_confirm.is_none());
+        }
+        tm.on_do(188, "", Do::Page(Page::Startup), &mut fx);
+        tm.on_do(189, "", ask, &mut fx);
+        fx.clear();
+        tm.on_do(190, "", Do::StartupDeleteNow, &mut fx);
+        assert_eq!(fx, vec![Effect::TaskMgr(Ask::DeleteStartup(vec![old.clone()]))]);
+        tm.on_data(191, Data::StartupDeleted { ids: vec![old], failed: 1 }, &mut fx);
+        assert!(fx.contains(&Effect::TaskMgr(Ask::LoadStartup)));
 
         // Bật tắt mục hợp lệ phát Ask::ToggleStartup; mục policy_locked bị bỏ qua.
         fx.clear();

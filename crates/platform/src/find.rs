@@ -1137,8 +1137,11 @@ mod tests {
             sql.contains("System.ItemNameDisplay LIKE '%it''s 100[%][_]%'"),
             "câu lệnh chưa thoát đúng từ khoá"
         );
+    }
 
-        // Thử chạy câu lệnh đã thoát trên chỉ mục thật của Windows (nếu dịch vụ đang bật) để chắc không lỗi cú pháp.
+    #[test]
+    fn system_index_accepts_escaped_query() {
+        let sql = build_search_sql("it's 100%_");
         let _com = ComGuard::init();
         if let Ok(conn) = OleDbSearch::open() {
             let res = conn.query(&sql, &[], &|| false);
@@ -1253,7 +1256,8 @@ mod tests {
         fs::remove_file(&gone).unwrap();
 
         let repos = vec![Repo {
-            path: repo_dir.to_string_lossy().into_owned(),
+            // Như lúc quét repo, dùng tên dài để khớp với đường dẫn Shell trả về.
+            path: strip_verbatim(&repo_dir.canonicalize().unwrap().to_string_lossy()),
             name: "pilune-demo".into(),
             branch: "main".into(),
             dirty: 0,

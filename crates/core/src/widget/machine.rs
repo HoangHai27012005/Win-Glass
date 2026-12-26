@@ -1627,6 +1627,7 @@ mod tests {
             name: "Blender".into(),
             exe: "blender".into(),
             since: None,
+            loose: false,
         }];
 
         // Mở thẻ: mặc định là hôm nay (cột 6).

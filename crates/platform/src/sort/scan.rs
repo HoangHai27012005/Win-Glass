@@ -830,7 +830,7 @@ pub(crate) fn pick_folder_dialog(title: &str) -> Option<String> {
         if let Ok(opts) = dialog.GetOptions() {
             let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
         }
-        dialog.Show(None).ok()?;
+        crate::files::with_dialog_owner(|owner| dialog.Show(owner)).ok()?;
         let item = dialog.GetResult().ok()?;
         let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = raw.to_string().ok();

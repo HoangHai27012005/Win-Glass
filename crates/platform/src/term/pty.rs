@@ -6,13 +6,17 @@ use std::{
 use windows::{
     Win32::{
         Foundation::HANDLE,
-        System::{Console::*, JobObjects::*, Threading::*},
+        Security::{TOKEN_DUPLICATE, TOKEN_QUERY},
+        System::{Console::*, Environment::*, JobObjects::*, Threading::*},
     },
     core::{Owned, PCWSTR, PWSTR, Result},
 };
 
 pub struct Pty {
-    _job: OwnedHandle,
+    job: OwnedHandle,
+    console: Console,
+}
+pub(super) struct Console {
     console: std::sync::Arc<std::sync::Mutex<Option<Owned<HPCON>>>>,
 }
 impl Size {
@@ -23,7 +27,7 @@ impl Size {
         }
     }
 }
-impl Pty {
+impl Console {
     pub fn resize(&self, size: Size) -> Result<()> {
         // SAFETY: Phiên giữ console sống suốt lời gọi.
         unsafe {
@@ -33,7 +37,23 @@ impl Pty {
             Ok(())
         }
     }
+}
+impl Pty {
+    pub(super) fn split(self) -> (OwnedHandle, Console) {
+        (self.job, self.console)
+    }
+    pub fn resize(&self, size: Size) -> Result<()> {
+        self.console.resize(size)
+    }
     pub fn open(cmd: &str, dir: &str, size: Size) -> Result<(Self, PipeReader, PipeWriter)> {
+        Self::start(cmd, dir, size, false)
+    }
+    pub(super) fn start(
+        cmd: &str,
+        dir: &str,
+        size: Size,
+        user_env: bool,
+    ) -> Result<(Self, PipeReader, PipeWriter)> {
         let (input, writer) = pipe()?;
         let (reader, output) = pipe()?;
         let mut cmd: Vec<_> = cmd.encode_utf16().chain([0]).collect();
@@ -91,18 +111,34 @@ impl Pty {
             start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             start.lpAttributeList = *list;
             let mut pi = PROCESS_INFORMATION::default();
-            CreateProcessW(
+            // Trợ thủ đã cô lập môi trường. Chỉ cấp bảng biến của token hiện tại cho vỏ.
+            let mut env = std::ptr::null_mut();
+            if user_env {
+                let mut token = HANDLE::default();
+                OpenProcessToken(
+                    GetCurrentProcess(),
+                    TOKEN_QUERY | TOKEN_DUPLICATE,
+                    &mut token,
+                )?;
+                let token = Owned::new(token);
+                CreateEnvironmentBlock(&mut env, Some(*token), false)?;
+            }
+            let created = CreateProcessW(
                 None,
                 Some(PWSTR(cmd.as_mut_ptr())),
                 None,
                 None,
                 false,
-                EXTENDED_STARTUPINFO_PRESENT,
-                None,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                user_env.then_some(env.cast_const()),
                 dir,
                 &start.StartupInfo,
                 &mut pi,
-            )?;
+            );
+            if user_env {
+                let _ = DestroyEnvironmentBlock(env);
+            }
+            created?;
             drop(Owned::new(pi.hThread));
             let process = OwnedHandle::from_raw_handle(pi.hProcess.0);
             let console = std::sync::Arc::new(std::sync::Mutex::new(Some(console)));
@@ -112,7 +148,14 @@ impl Pty {
                 let owned = end.lock().unwrap().take();
                 drop(owned);
             })?;
-            Ok((Self { _job: job, console }, reader, writer))
+            Ok((
+                Self {
+                    job,
+                    console: Console { console },
+                },
+                reader,
+                writer,
+            ))
         }
     }
 }

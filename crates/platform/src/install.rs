@@ -43,7 +43,7 @@ use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW,
     KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
 };
-use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK, MB_ICONERROR, MB_OK, MessageBoxW};
+use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
 use windows::core::{BOOL, GUID, HRESULT, HSTRING, Interface, PCWSTR, s, w};
 
 const PILUNE_EXE_NAME: &str = "pilune.exe";
@@ -407,7 +407,7 @@ pub fn uninstall_cli(silent: bool) -> ExitCode {
                 } else {
                     let text = HSTRING::from(message);
                     // SAFETY: Hai chuỗi tồn tại đến khi đóng hộp thoại.
-                    unsafe { let _ = MessageBoxW(None, &text, t!(w!("Đã gỡ Pilune"), w!("Pilune removed")), MB_OK); }
+                    unsafe { let _ = MessageBoxW(None, &text, t!(w!("Đã gỡ Pilune"), w!("Pilune removed")), MB_OK | MB_TOPMOST | MB_SETFOREGROUND); }
                 }
             }
             ExitCode::SUCCESS
@@ -568,7 +568,7 @@ pub fn confirm_uninstall() -> Result<Confirm, String> {
         },
     ];
 
-    let config = TASKDIALOGCONFIG {
+    let mut config = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
         pszWindowTitle: PCWSTR(title.as_ptr()),
@@ -582,8 +582,11 @@ pub fn confirm_uninstall() -> Result<Confirm, String> {
     };
     let mut pressed = 0i32;
     let mut checked = BOOL(0);
-    // SAFETY: Mọi chuỗi và mảng nút trong `config` sống trọn thời gian hộp thoại đồng bộ.
-    let hr = unsafe { (cc.task_dialog)(&raw const config, &mut pressed, std::ptr::null_mut(), &mut checked) };
+    let hr = crate::files::with_dialog_owner(|owner| {
+        config.hwndParent = owner.unwrap_or_default();
+        // SAFETY: Cửa sổ chủ, chuỗi và mảng nút sống trọn thời gian hộp thoại đồng bộ.
+        unsafe { (cc.task_dialog)(&raw const config, &mut pressed, std::ptr::null_mut(), &mut checked) }
+    });
     hr.ok().map_err(|e| tf!("TaskDialogIndirect thất bại: {e}", "TaskDialogIndirect failed: {e}"))?;
     Ok(Confirm {
         proceed: pressed == IDOK.0,
@@ -596,7 +599,7 @@ fn show_error(title: &str, message: &str) {
     let m = HSTRING::from(message);
     // SAFETY: Chuỗi UTF-16 kết thúc bằng NUL sống qua lời gọi đồng bộ MessageBoxW.
     unsafe {
-        let _ = MessageBoxW(None, &m, &t, MB_OK | MB_ICONERROR);
+        let _ = MessageBoxW(None, &m, &t, MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
     }
 }
 
@@ -1200,7 +1203,8 @@ mod tests {
 
         let lnk = sb.target.start_menu_dir.join("Pilune.lnk");
         assert!(lnk.is_file());
-        assert_eq!(read_lnk_target(&lnk), exe);
+        // Shell có thể mở rộng tên ngắn 8.3 trong thư mục tạm.
+        assert_eq!(read_lnk_target(&lnk).canonicalize().unwrap(), exe.canonicalize().unwrap());
 
         assert_eq!(read_reg_sz(&sb.target.uninstall_key, "DisplayName").as_deref(), Some("Pilune"));
         assert_eq!(

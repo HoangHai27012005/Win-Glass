@@ -583,6 +583,11 @@ fn history_top_panel(
             rows.push(
                 row([
                     text(format!("{}", i + 1), 12.0, 600).color(MUTED).w(Len::Px(18.0)),
+                    tm.procs.iter()
+                        .find(|p| p.display_name() == a.name || p.exe.eq_ignore_ascii_case(&a.name))
+                        .and_then(|p| p.icon.as_ref())
+                        .or_else(|| pilune_platform::procs::cached_program_icon())
+                        .map_or_else(|| blank(Len::Px(18.0), 18.0), |p| pic(p, 18.0, 18.0)),
                     ellipsis(&a.name, 13.0, 500).color(WHITE).grow(),
                     shape(
                         Shape::Bar { value: ratio, color: accent, track: WHITE.alpha(0.10) },
@@ -896,9 +901,8 @@ pub(super) fn conn_context_menu_overlay(
     let (list_top, list_h) = simple_list_bounds(win_h, tm.confirm_kill.is_some());
     let vw = tm.page_virtual_window(list_h);
     let rel_row = menu.anchor_row.saturating_sub(vw.start) as f32;
-    let x = (super::SIDE_W + PAD + 180.0).min(win_w - menu_w - 16.0);
-    let y = (list_top + rel_row * ROW_H + 18.0)
-        .clamp(HEAD_H + 8.0, (win_h - est_h - 12.0).max(HEAD_H + 8.0));
+    let fallback = (super::SIDE_W + PAD + 180.0, list_top + rel_row * ROW_H + 18.0);
+    let (x, y) = super::menu_spot(tm, fallback, (menu_w, est_h), (win_w, win_h));
 
     let card = col(items)
         .pad(6.0, 6.0, 6.0, 6.0)
@@ -912,6 +916,7 @@ pub(super) fn conn_context_menu_overlay(
     stack([backdrop, row([card]).pad(x, y, 0.0, 0.0)])
         .size(win_w, win_h)
         .key(Key::of("tm-conn-menu"), Motion::Jump)
+        .over()
 }
 
 // ============================================================================
@@ -920,7 +925,7 @@ pub(super) fn conn_context_menu_overlay(
 
 pub(super) fn startup_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f32) -> N {
     let inner_w = content_w - PAD * 2.0;
-    let (_, list_h) = simple_list_bounds(win_h, false);
+    let (_, list_h) = simple_list_bounds(win_h, tm.startup_confirm.is_some());
     let table_w = inner_w;
     let row_w = table_w - SCROLLBAR_W;
 
@@ -933,7 +938,7 @@ pub(super) fn startup_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
         Do::StartupFilter,
     );
     let search = search_field(
-        t!("Tìm tên ứng dụng hoặc nơi khai báo (Ctrl+F)", "Find app or source (Ctrl+F)"),
+        if inner_w < 640.0 { t!("Tìm…", "Find…") } else { t!("Tìm ứng dụng (Ctrl+F)", "Find app (Ctrl+F)") },
         &tm.startup_query,
         tm.startup_query_turn,
         |s| act(Do::StartupQuery(s)),
@@ -948,7 +953,24 @@ pub(super) fn startup_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
         .button(t!("Làm mới", "Refresh"), act(Do::StartupRefresh))
         .tip(t!("Đọc lại danh sách khởi động", "Reload startup list"));
 
-    let toolbar = row([filter_seg, search, refresh])
+    let mut tools = vec![filter_seg, search];
+    let broken: Vec<_> = tm.startup_rows().iter()
+        .map(|&i| &tm.startup[i])
+        .filter(|s| tm.can_delete_startup(s))
+        .map(|s| s.id.clone()).collect();
+    let n = broken.len();
+    if n > 0 {
+        let label = tf!("Xoá mục hỏng ({n})", "Remove broken ({n})");
+        let mut parts = vec![icon("f-delete", 15.0).color(BAD)];
+        if inner_w >= 640.0 {
+            parts.push(text(&label, 12.0, 600).color(WHITE));
+        }
+        tools.push(row(parts).gap(6.0).h(Len::Px(32.0)).pad(9.0, 0.0, 9.0, 0.0)
+            .center().bg(CHIP).hover(CHIP_HOVER).radius(9.0)
+            .button(label.clone(), act(Do::StartupDelete(broken))).tip(label));
+    }
+    tools.push(refresh);
+    let toolbar = row(tools)
         .gap(8.0)
         .w(Len::Px(inner_w))
         .h(Len::Px(34.0));
@@ -1030,7 +1052,27 @@ pub(super) fn startup_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
     .gap(2.0)
     .w(Len::Px(table_w));
 
-    col([toolbar, table])
+    let mut parts = vec![toolbar];
+    if let Some(ids) = &tm.startup_confirm {
+        let n = ids.len();
+        let msg = if inner_w < 600.0 {
+            tf!("Xoá {n} mục thiếu file?", "Remove broken entries ({n})?")
+        } else {
+            tf!("Xoá {n} mục khởi động mà file không còn?", "Remove startup entries with missing files ({n})?")
+        };
+        let button = |label, bg: Color, action| row([text(label, 12.5, 600).color(WHITE)])
+            .h(Len::Px(28.0)).pad(12.0, 0.0, 12.0, 0.0).center()
+            .bg(bg).hover(bg.alpha(0.85)).radius(8.0).button(label, act(action));
+        parts.push(row([
+            icon("f-warning", 16.0).color(BAD),
+            ellipsis(msg, 13.0, 600).color(WHITE).grow(),
+            button(t!("Xoá", "Remove"), BAD, Do::StartupDeleteNow),
+            button(t!("Huỷ", "Cancel"), CHIP, Do::StartupDeleteCancel),
+        ]).gap(8.0).size(inner_w, 40.0).pad(12.0, 0.0, 10.0, 0.0)
+            .bg(BAD.alpha(0.18)).radius(10.0).key(Key::of("tm-startup-confirm"), Motion::Jump));
+    }
+    parts.push(table);
+    col(parts)
         .gap(10.0)
         .pad(PAD, 0.0, PAD, 10.0)
         .w(Len::Px(content_w))
@@ -1118,7 +1160,13 @@ fn startup_row(
             .pad(4.0, 0.0, 4.0, 0.0)
     };
 
-    let open_cell = if !s.path.is_empty() && !s.missing {
+    let open_cell = if tm.can_delete_startup(s) {
+        let label = tf!("Xoá {} khỏi khởi động", "Remove {} from startup", s.name);
+        row([icon("f-delete", 15.0).color(BAD)])
+            .size(28.0, 28.0).center().radius(7.0).hover(CHIP_HOVER)
+            .button(label.clone(), act(Do::StartupDelete(vec![s.id.clone()])))
+            .tip(label)
+    } else if !s.path.is_empty() && !s.missing {
         row([icon("f-folder-open", 14.0).color(MUTED)])
             .size(28.0, 28.0)
             .center()
@@ -1165,7 +1213,15 @@ pub(super) fn startup_context_menu_overlay(
             act(Do::StartupToggle(s.id.clone())),
         ));
     }
-    if !s.path.is_empty() && !s.missing {
+    if tm.can_delete_startup(s) {
+        items.push(menu_item(
+            "f-delete",
+            t!("Xoá khỏi khởi động", "Remove from startup"),
+            BAD,
+            None,
+            act(Do::StartupDelete(vec![s.id.clone()])),
+        ));
+    } else if !s.path.is_empty() && !s.missing {
         items.push(menu_item(
             "f-folder-open",
             t!("Mở vị trí file", "Open file location"),
@@ -1180,12 +1236,11 @@ pub(super) fn startup_context_menu_overlay(
 
     let menu_w = 246.0;
     let est_h = (items.len() as f32) * 30.0 + 16.0;
-    let (list_top, list_h) = simple_list_bounds(win_h, false);
+    let (list_top, list_h) = simple_list_bounds(win_h, tm.startup_confirm.is_some());
     let vw = tm.page_virtual_window(list_h);
     let rel_row = menu.anchor_row.saturating_sub(vw.start) as f32;
-    let x = (super::SIDE_W + PAD + 180.0).min(win_w - menu_w - 16.0);
-    let y = (list_top + rel_row * ROW_H + 18.0)
-        .clamp(HEAD_H + 8.0, (win_h - est_h - 12.0).max(HEAD_H + 8.0));
+    let fallback = (super::SIDE_W + PAD + 180.0, list_top + rel_row * ROW_H + 18.0);
+    let (x, y) = super::menu_spot(tm, fallback, (menu_w, est_h), (win_w, win_h));
 
     let card = col(items)
         .pad(6.0, 6.0, 6.0, 6.0)
@@ -1199,4 +1254,5 @@ pub(super) fn startup_context_menu_overlay(
     stack([backdrop, row([card]).pad(x, y, 0.0, 0.0)])
         .size(win_w, win_h)
         .key(Key::of("tm-startup-menu"), Motion::Jump)
+        .over()
 }
