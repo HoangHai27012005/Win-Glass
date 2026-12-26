@@ -341,6 +341,7 @@ fn is_blank_page(pic: &Pic, px: u32) -> bool {
     static BLANK: Mutex<Vec<(u32, Option<Pic>)>> = Mutex::new(Vec::new());
     let mut known = BLANK.lock().unwrap();
     if !known.iter().any(|k| k.0 == px) {
+        if known.len() >= 8 { known.remove(0); }
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         known.push((px, shell_item_icon(&format!(r"{root}\System32\drivers\etc\hosts"), px)));
     }

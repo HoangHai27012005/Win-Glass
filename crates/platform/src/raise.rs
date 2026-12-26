@@ -76,6 +76,10 @@ fn run(shared: &Shared, bring: fn(HWND)) {
     }
 }
 
+fn minimize(started: bool, fallback: impl FnOnce() -> bool) -> bool {
+    started || fallback()
+}
+
 /// Làm một bước cho ý muốn này, không bước nào chờ quá `ASK_MS`. `true` là xong hoặc thôi.
 fn step(wish: &mut Wish, told: &mut HashMap<WindowId, Instant>, bring: fn(HWND)) -> bool {
     let hwnd = HWND(wish.window as *mut c_void);
@@ -89,8 +93,10 @@ fn step(wish: &mut Wish, told: &mut HashMap<WindowId, Instant>, bring: fn(HWND))
         }
         let small = IsIconic(hwnd).as_bool();
         if !wish.show {
-            if !small {
-                let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+            if !small && minimize(ShowWindowAsync(hwnd, SW_MINIMIZE).as_bool(), || {
+                PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0)).is_ok()
+            }) {
+                // Chỉ chờ lệnh mà Windows đã nhận. UIPI có thể từ chối cả hai cách.
                 told.insert(wish.window, Instant::now());
             }
             return true;
@@ -148,6 +154,13 @@ fn bring(hwnd: HWND) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn minimize_fallback_only_on_refusal() {
+        assert!(minimize(true, || panic!()));
+        assert!(minimize(false, || true));
+        assert!(!minimize(false, || false));
+    }
+
     use super::*;
     use std::cell::Cell;
     use std::sync::atomic::{AtomicU32, Ordering};

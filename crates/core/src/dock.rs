@@ -24,6 +24,8 @@ pub struct Dock {
 enum DockTarget {
     App(String),
     Group(usize),
+    DragApp(String),
+    DragWindow(isize),
 }
 
 #[derive(Default)]
@@ -65,6 +67,18 @@ impl App {
         }
         let leaving = self.hovering_dock().then(|| now.saturating_add(CLOSE_MS));
         match action {
+            Action::DragApp(id) => {
+                self.state.dock.close = None;
+                self.state.dock.open = Some((monitor, DockTarget::DragApp(id), now.saturating_add(500)));
+            }
+            Action::DragWindow(id) => {
+                self.state.dock.close = None;
+                self.state.dock.open = Some((monitor, DockTarget::DragWindow(id), now.saturating_add(500)));
+            }
+            Action::DragAway => {
+                self.state.dock.open = None;
+                self.state.dock.close = leaving;
+            }
             Action::Dock(_) if self.reduced_motion => {}
             Action::Dock(Some(x)) => {
                 self.dock = Some(Dock { monitor, x: Some(x) });
@@ -161,6 +175,25 @@ impl App {
             // Thẻ mở ra là vì chuột đang ở trên icon. Thẻ cũ có thể đã đóng mà không kịp báo chuột rời nó.
             self.state.dock.on_card = false;
             match target {
+                DockTarget::DragWindow(id) => {
+                    if self.apps.iter().any(|a| a.windows.iter().any(|w| w.id == id)) {
+                        self.set_open(None, fx);
+                        fx.push(Effect::Activate(id));
+                    }
+                }
+                DockTarget::DragApp(id) => {
+                    if let Some(app) = self.apps.iter().find(|a| a.id == id) {
+                        match app.windows.as_slice() {
+                            [] => {}
+                            [w] => {
+                                let wid = w.id;
+                                self.set_open(None, fx);
+                                fx.push(Effect::Activate(wid));
+                            }
+                            _ => self.set_open(Some(Open { monitor, place: Place::Card(Card::Windows(id)), held: false }), fx),
+                        }
+                    }
+                }
                 DockTarget::App(id) => {
                     if self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
                         self.set_open(Some(Open { monitor, place: Place::Card(Card::Windows(id)), held: false }), fx);
@@ -247,6 +280,24 @@ mod tests {
     fn wake(app: &mut App, now: Ms) -> Option<String> {
         app.on(now, Msg::Event(Event::Wake));
         app.previewing().map(str::to_string)
+    }
+
+    #[test]
+    fn drag_waits_then_activates_only_the_target_window() {
+        let mut app = app();
+        let hover = |id: &str| Msg::Do(0, Action::DragApp(id.into()));
+        app.on(0, hover("mot"));
+        assert!(!app.on(499, Msg::Event(Event::Wake)).contains(&Effect::Activate(1)));
+        assert!(app.on(500, Msg::Event(Event::Wake)).contains(&Effect::Activate(1)));
+        app.on(600, hover("hai"));
+        assert_eq!(wake(&mut app, 1100).as_deref(), Some("hai"));
+        app.on(1200, Msg::Do(0, Action::DragWindow(2)));
+        app.on(1400, Msg::Do(0, Action::DragWindow(3)));
+        assert!(!app.on(1700, Msg::Event(Event::Wake)).contains(&Effect::Activate(2)));
+        assert!(app.on(1900, Msg::Event(Event::Wake)).contains(&Effect::Activate(3)));
+        app.on(2000, hover("mot"));
+        app.on(2100, Msg::Do(0, Action::DragAway));
+        assert!(!app.on(2500, Msg::Event(Event::Wake)).contains(&Effect::Activate(1)));
     }
 
     #[test]

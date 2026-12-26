@@ -15,6 +15,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
 };
 
+/// Đếm riêng phần Rust cấp phát, phần còn lại của heap thuộc Direct2D, DirectWrite, Composition và driver.
+struct Count;
+static RUST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// SAFETY: Chuyển nguyên lời gọi cho bộ cấp phát của hệ thống, chỉ cộng trừ một bộ đếm.
+unsafe impl std::alloc::GlobalAlloc for Count {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        RUST.fetch_add(l.size(), std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: Bố cục do người gọi bảo đảm, chuyển nguyên cho hệ thống.
+        unsafe { std::alloc::System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        RUST.fetch_sub(l.size(), std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: Con trỏ do chính bộ cấp phát này trả về với cùng bố cục.
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+}
+#[global_allocator]
+static ALLOC: Count = Count;
+
 fn measure(stage: &str, count: usize, pics: &mut Vec<Weak<Bitmap>>) {
     pics.retain(|p| p.strong_count() > 0);
     let mut mem = PROCESS_MEMORY_COUNTERS_EX {
@@ -28,10 +47,12 @@ fn measure(stage: &str, count: usize, pics: &mut Vec<Weak<Bitmap>>) {
         GetProcessMemoryInfo(h, (&raw mut mem).cast::<PROCESS_MEMORY_COUNTERS>(), mem.cb).unwrap();
         GetProcessHandleCount(h, &mut handles).unwrap();
     }
+    let [used, committed, reserved] = pilune::ram::heap().map(|v| v / 1024);
     println!(
-        "{stage} {count} {} {handles} {}",
+        "{stage} {count} {} {handles} {} {used} {committed} {reserved} rust {}",
         mem.PrivateUsage / 1024,
-        pics.len()
+        pics.len(),
+        RUST.load(std::sync::atomic::Ordering::Relaxed) / 1024
     );
 }
 
@@ -55,26 +76,121 @@ fn image(w: u32, h: u32, value: u8) -> Pic {
 }
 
 fn main() {
+    use pilune_core::{
+        data::{Clip, ClipKind},
+        lyrics,
+        msg::{ControlPage, Hot, Menu, Tab},
+        settings, taskmgr,
+    };
+    use windows::{
+        Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop},
+        core::HSTRING,
+    };
+    let name = HSTRING::from(format!("PiluneRam{}", std::process::id()));
+    // SAFETY: Desktop riêng tồn tại đến khi tiến trình thử thoát, chưa tạo HWND trên luồng này.
+    unsafe {
+        let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+    }
     let start = Instant::now();
     let mut pics = Vec::new();
-    println!("Nhóm lượt KiB_riêng handle ảnh_sống");
+    println!("Nhóm lượt KiB_riêng handle ảnh_sống heap_dùng_KiB heap_commit_KiB heap_dự_trữ_KiB");
     measure("đầu", 0, &mut pics);
     let ui = Ui::new().unwrap();
     let win = Win::new(&ui, false, |_| {}).unwrap();
     let fake = |_: &str| image(48, 48, 255);
     let mut app = sample::app(&fake);
-    let apps = app.apps.clone();
+
     let media = app.media.clone().unwrap();
     let notice = app.notices[0].clone();
     let walls = sample::coding(&fake).coding.walls.clone().unwrap();
     let mut now = app.now;
     let mut serial = 0;
-    for stage in ["cửa_sổ", "bìa", "bảng", "nền", "máy", "tin"] {
+    let source = Win::<Action>::new(&ui, false, |_| {}).unwrap();
+    source.set(frames::pill(&Cx::new(&app, 0, ui.ink()), 1920.));
+    source.visible(true);
+    let mut apps = app.apps.clone();
+    for a in &mut apps {
+        for w in &mut a.windows {
+            w.id = source.hwnd().0 as isize;
+        }
+    }
+    let installed = sample::start(&fake).start.apps;
+    app.on(now, Msg::Event(Event::Installed(installed.clone())));
+    pump();
+    let mut places = vec![
+        Place::Start,
+        Place::Chat,
+        Place::Menu(Menu::Tray(app.tray_pinned[0].id)),
+    ];
+    use Page::*;
+    places.extend(
+        [
+            Home, Agents, Quota, Timer, Focus, Todos, Notices, Project, Ports, Sites, Sweep, Clips,
+            Code, Hooks, Shelf, Layouts, Sort,
+        ]
+        .map(Place::Panel),
+    );
+    places.extend(
+        [
+            Card::Tray,
+            Card::Quota,
+            Card::GitHub,
+            Card::Project,
+            Card::Windows(apps[1].id.clone()),
+        ]
+        .map(Place::Card),
+    );
+    places.extend(
+        [Tab::Cpu, Tab::Gpu, Tab::Ram, Tab::Procs, Tab::Clean]
+            .map(|t| Place::Card(Card::Machine(t))),
+    );
+    use ControlPage::*;
+    places.extend(
+        [Main, Wifi, Bluetooth, Sound, Display, Power, Awake]
+            .map(|t| Place::Card(Card::Control(t))),
+    );
+    places.extend(
+        pilune_core::widget::ALL
+            .iter()
+            .map(|i| pilune_core::widget::place(i.id)),
+    );
+    let mut tm = taskmgr::TaskMgrState::default();
+    let mut cfg = settings::Settings::default();
+    let only = std::env::args().nth(1);
+    for stage in [
+        "cửa_sổ",
+        "bìa",
+        "tin",
+        "kho",
+        "Start",
+        "bảng",
+        "cài",
+        "AltTab",
+        "khay",
+        "TaskMgr",
+        "DWM",
+        "WinRT",
+        "DPI",
+        "nền",
+        "máy",
+        "WGC",
+    ] {
+        if only.as_deref().is_some_and(|only| only != stage) {
+            continue;
+        }
         measure(stage, 0, &mut pics);
-        let until = start.elapsed() + Duration::from_secs(7);
-        for n in 1..=120 {
-            if start.elapsed() >= until || start.elapsed() >= Duration::from_secs(45) {
-                measure(stage, n - 1, &mut pics);
+        let until = start.elapsed()
+            + Duration::from_secs(if only.is_some() {
+                51
+            } else if stage == "WGC" {
+                5
+            } else {
+                3
+            });
+        let mut ok = 0;
+        for n in 1..=240 {
+            if start.elapsed() >= until || start.elapsed() >= Duration::from_secs(52) {
                 break;
             }
             now += 2000;
@@ -89,18 +205,113 @@ fn main() {
                     let mut list = apps.clone();
                     list[0].id = serial.to_string();
                     list[0].icon = Some(pic(48, 48));
-                    list[0].windows[0].id = serial as isize;
+
                     app.on(now, Msg::Event(Event::Apps(list)));
                 }
                 "bìa" => {
                     let mut m = media.clone();
                     m.title = serial.to_string();
                     m.cover = Some(pic(320, 320));
+                    let key = lyrics::track_key(&m).unwrap();
                     app.on(now, Msg::Event(Event::Media(Some(m))));
+                    app.on(
+                        now,
+                        Msg::Event(Event::Lyrics(key, Some(lyrics::parse_lrc("[00:01]123")))),
+                    );
                 }
-                "bảng" => {
-                    app.on(now, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
+                "kho" => {
+                    let clip = Clip {
+                        id: serial,
+                        kind: ClipKind::Image(320, 180),
+                        line: String::new(),
+                        thumb: Some(pic(320, 180)),
+                        at: 0,
+                        pinned: false,
+                    };
+                    app.on(now, Msg::Event(Event::Clips(vec![clip])));
+                    app.on(now, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
                 }
+                "Start" => {
+                    app.on(now, Msg::Do(0, Action::Open(Place::Start)));
+                    let item = &installed[(n - 1) % installed.len()];
+                    app.on(now, Msg::Do(0, Action::StartType(item.name.clone())));
+                    app.on(
+                        now,
+                        Msg::Event(Event::Icons(vec![(item.id.clone(), pic(48, 48))])),
+                    );
+                }
+                "bảng" | "khay" => {
+                    let place = if stage == "khay" {
+                        places[2].clone()
+                    } else {
+                        places[(n - 1) % places.len()].clone()
+                    };
+                    app.on(now, Msg::Do(0, Action::Open(place.clone())));
+                    let cx = Cx::new(&app, 0, ui.ink());
+                    if matches!(place, Place::Card(_) | Place::Menu(_)) {
+                        win.set(
+                            frames::pop(&cx, &place, 1920., Default::default())
+                                .into_iter()
+                                .collect(),
+                        );
+                    } else {
+                        win.set(frames::pill(&cx, 1920.));
+                    }
+                }
+                "AltTab" => {
+                    app.on(now, Msg::Do(0, Action::Hot(Hot::Switch { back: false })));
+                    win.set(vec![frames::switch(&Cx::new(&app, 0, ui.ink()), 1920.)]);
+                }
+                "TaskMgr" => {
+                    tm.page = taskmgr::Page::ALL[(n - 1) % taskmgr::Page::ALL.len()];
+                    win.set(vec![frames::taskmgr(&Cx::new(&app, 0, ui.ink()), &tm)]);
+                }
+                "cài" => {
+                    cfg.tab = settings::Tab::ALL_WITH_HELLO
+                        [(n - 1) % settings::Tab::ALL_WITH_HELLO.len()];
+                    win.set(vec![frames::settings(&Cx::new(&app, 0, ui.ink()), &cfg)]);
+                }
+                "DPI" => {
+                    let (x, scale, width) = if n % 2 == 0 {
+                        (0, 1., 1920.)
+                    } else {
+                        (1920, 1.25, 1536.)
+                    };
+                    win.origin(x, 0, scale);
+                    win.rescale(scale, frames::bar(&Cx::new(&app, 0, ui.ink()), width).0);
+                }
+                "DWM" => {
+                    use windows::Win32::Graphics::Dwm::{
+                        DwmRegisterThumbnail, DwmUnregisterThumbnail,
+                    };
+                    // SAFETY: Hai HWND thuộc phép thử, mỗi đăng ký thành công được huỷ đúng một lần.
+                    unsafe {
+                        if let Ok(id) = DwmRegisterThumbnail(win.hwnd(), source.hwnd()) {
+                            DwmUnregisterThumbnail(id).unwrap();
+                            ok += 1;
+                        }
+                    }
+                }
+                "WinRT" => {
+                    use windows::{
+                        Foundation::TypedEventHandler, UI::Composition::CompositionBatchTypes,
+                    };
+                    let batch = ui
+                        .compositor()
+                        .CreateScopedBatch(CompositionBatchTypes::Animation)
+                        .unwrap();
+                    let token = batch
+                        .Completed(&TypedEventHandler::new(|_, _| Ok(())))
+                        .unwrap();
+                    batch.RemoveCompleted(token).unwrap();
+                    batch.End().unwrap();
+                    ok += 1;
+                }
+                "WGC" => match pilune_platform::snap::capture_window_wgc(source.hwnd()) {
+                    Ok(_) => ok += 1,
+                    Err(e) if n == 1 => println!("HRESULT {}", e.code().0),
+                    Err(_) => {}
+                },
                 "nền" => {
                     let place = Place::Card(Card::Walls(WallTab::Art));
                     app.on(now, Msg::Do(0, Action::Open(place.clone())));
@@ -133,24 +344,36 @@ fn main() {
             let cx = Cx::new(&app, 0, ui.ink());
             match stage {
                 "cửa_sổ" | "máy" => win.set(frames::bar(&cx, 1920.).0),
-                "nền" => {}
+                "nền" | "DPI" | "DWM" | "WGC" | "WinRT" | "TaskMgr" | "cài" | "AltTab" | "bảng"
+                | "khay" => {}
                 _ => win.set(frames::pill(&cx, 1920.)),
             }
-            if matches!(stage, "nền" | "bảng") {
+            if matches!(
+                stage,
+                "nền" | "bảng" | "kho" | "Start" | "khay" | "AltTab" | "TaskMgr" | "cài"
+            ) {
                 app.on(now + 1, Msg::Do(0, Action::Dismiss));
                 win.set(frames::pill(&Cx::new(&app, 0, ui.ink()), 1920.));
             }
             pump();
-            if n % 30 == 0 {
-                measure(stage, n, &mut pics);
-            }
+            measure(stage, n, &mut pics);
         }
+        if matches!(stage, "DWM" | "WGC" | "WinRT") {
+            println!("ok {stage} {ok}");
+        }
+        println!(
+            "layer {stage} {} {}",
+            win.layer_bytes(),
+            pilune_ui::text::cache_bytes()
+        );
+        now += 16000;
+        app.on(now, Msg::Event(Event::Wake));
         win.set(vec![]);
         std::thread::sleep(Duration::from_millis(450));
         pump();
         measure("nghỉ", 0, &mut pics);
     }
-    drop((app, win, ui));
+    drop((app, source, win, ui));
     pump();
     measure("cuối", 0, &mut pics);
     println!("{} ms", start.elapsed().as_millis());

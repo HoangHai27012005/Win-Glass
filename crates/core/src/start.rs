@@ -322,6 +322,10 @@ impl App {
     }
 
     fn start_find(&mut self) {
+        if self.config.start.web_target(&self.start.query).1 != self.start.query {
+            self.start.found = vec![Found::Web(self.start.query.clone())];
+            return;
+        }
         let src = Source {
             apps: &self.start.apps,
             repos: &self.start.repos,
@@ -451,7 +455,10 @@ impl App {
                 self.chat.act(crate::ask::Do::Draft(q), fx);
                 self.chat.refill += 1;
             }
-            Found::Web(q) => fx.push(Effect::OpenUrl(search::web_url(&self.config.start.web, &q))),
+            Found::Web(q) => {
+                let (template, query) = self.config.start.web_target(&q);
+                fx.push(Effect::OpenUrl(search::web_url(template, query)));
+            }
             _ => {}
         }
     }
@@ -514,6 +521,8 @@ impl App {
         match ev {
             Event::Installed(mut apps) => {
                 sort(&mut apps);
+                let installed: HashSet<_> = apps.iter().map(|a| a.id.as_str()).collect();
+                self.start.icons.retain(|id, _| installed.contains(id.as_str()));
                 self.start.apps = apps;
                 self.start_pins();
                 // Icon của app vừa cập nhật có thể đã đổi.
@@ -692,6 +701,18 @@ mod tests {
         app.config.start.phim_win = false;
         assert!(act(&mut app, 10, Action::StartButton).contains(&Effect::OpenStart));
         assert_eq!(app.open, None);
+    }
+
+    #[test]
+    fn ram_installed_replaces_stale_icons() {
+        let mut app = app(1080);
+        act(&mut app, 0, Action::StartButton);
+        for id in 1..=240 {
+            let a = installed(&id.to_string());
+            app.on(id, Msg::Event(Event::Installed(vec![a.clone()])));
+            app.on(id, Msg::Event(Event::Icons(vec![(a.id, pic())])));
+        }
+        assert_eq!(app.start.icons.len(), 1);
     }
 
     #[test]

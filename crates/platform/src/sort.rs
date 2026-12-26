@@ -8,18 +8,38 @@ pub(crate) mod watch;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
+use pilune_core::data::Pic;
 use pilune_core::msg::{Emit, Event};
-use pilune_core::sort::{Ask, Batch, BrokenRule, SortConfig, format_toml, parse_toml};
+use pilune_core::sort::{
+    Ask, Batch, BrokenRule, Folder, ICON_DIR, ICON_FILE, Kind, SortConfig, format_toml, icon_key_for_kind,
+    icon_key_for_name, normalize_path, parse_toml, preset_by_kind,
+};
 
 use exec::{ExecOpts, ShellTrash, Trash, execute_plan, execute_recover, execute_undo};
 use journal::JournalStore;
-use scan::{Protected, default_folders, drive_watchable, home_dir, scan_folder_with, to_extended};
+use scan::{
+    Protected, build_plan_for_entries, check_folder_with, default_folders, drive_watchable,
+    home_dir, pick_folder_dialog, scan_entries, scan_folder_detail, scan_folder_with, to_extended,
+};
 use watch::{WatchHandle, WatchPace};
+
+struct WatchRequest {
+    folders: Vec<Folder>,
+    ignore: Vec<String>,
+    stop: Arc<AtomicBool>,
+}
+
+struct WatchManager {
+    current: Arc<WatchRequest>,
+    tx: mpsc::Sender<Arc<WatchRequest>>,
+    thread: std::thread::JoinHandle<()>,
+}
 
 pub struct Session {
     config_path: PathBuf,
@@ -27,7 +47,8 @@ pub struct Session {
     move_lock: Arc<Mutex<()>>,
     save_lock: Arc<Mutex<()>>,
     pending_save: Arc<Mutex<Option<SortConfig>>>,
-    watcher: Option<WatchHandle>,
+    watcher: Option<WatchManager>,
+    pace: WatchPace,
     trash: Arc<dyn Trash>,
     prot: Protected,
 }
@@ -42,6 +63,7 @@ impl Session {
             save_lock: Arc::new(Mutex::new(())),
             pending_save: Arc::new(Mutex::new(None)),
             watcher: None,
+            pace: WatchPace::default(),
             trash: Arc::new(ShellTrash),
             prot: Protected::system(),
         };
@@ -53,10 +75,10 @@ impl Session {
         match a {
             Ask::Load => {
                 let config = load_config(&self.config_path);
-                let notices = initial_watch_notices(&config);
                 self.sync_watcher(&config, emit.clone());
                 let store = self.store.clone();
                 crate::worker::aside(move || {
+                    let notices = initial_watch_notices(&config);
                     store.prune();
                     let (history, interrupted) = store.load_all();
                     emit(Event::Sort(Batch::Loaded {
@@ -65,6 +87,10 @@ impl Session {
                         interrupted,
                         notices,
                     }));
+                    let icons = load_base_icons();
+                    if !icons.is_empty() {
+                        emit(Event::Sort(Batch::Icons(icons)));
+                    }
                 });
             }
             Ask::SaveConfig(cfg) => {
@@ -88,17 +114,162 @@ impl Session {
                 let prot = self.prot.clone();
                 crate::worker::aside(move || {
                     let home = home_dir();
-                    match scan_folder_with(&folder, &ignore, &home, &prot) {
-                        Ok(plan) => emit(Event::Sort(Batch::Scanned {
-                            generation,
-                            plan: Some(plan),
-                            error: None,
-                        })),
+                    match scan_folder_detail(&folder, &ignore, &home, &prot) {
+                        Ok(detail) => {
+                            let icons = load_scan_icons(&detail.plan.folder, &detail.entries);
+                            emit(Event::Sort(Batch::Meta {
+                                generation,
+                                folder: detail.plan.folder.clone(),
+                                entries: detail.entries,
+                                existing: detail.existing,
+                                existing_dirs: detail.existing_dirs,
+                                subdirs: detail.subdirs,
+                                home_dir: home,
+                                icons,
+                            }));
+                            emit(Event::Sort(Batch::Scanned {
+                                generation,
+                                plan: Some(detail.plan),
+                                error: None,
+                            }));
+                        }
                         Err(err) => emit(Event::Sort(Batch::Scanned {
                             generation,
                             plan: None,
                             error: Some(err),
                         })),
+                    }
+                });
+            }
+            Ask::CountFolders { folders, ignore } => {
+                let prot = self.prot.clone();
+                crate::worker::aside(move || {
+                    let home = home_dir();
+                    let mut counts = HashMap::with_capacity(folders.len());
+                    for f in &folders {
+                        let n = scan_folder_with(f, &ignore, &home, &prot)
+                            .map_or(0, |p| p.items.len());
+                        counts.insert(normalize_path(&f.path), n);
+                    }
+                    emit(Event::Sort(Batch::Counts(counts)));
+                });
+            }
+            Ask::PickFolder => {
+                crate::worker::aside(move || {
+                    let picked = pick_folder_dialog("Chọn thư mục cần sắp xếp");
+                    emit(Event::Sort(Batch::PickedFolder(picked)));
+                });
+            }
+            Ask::PickDestFolder => {
+                crate::worker::aside(move || {
+                    let picked = pick_folder_dialog("Chọn thư mục đích");
+                    emit(Event::Sort(Batch::PickedDestFolder(picked)));
+                });
+            }
+            Ask::OpenConfig => {
+                let path = self.config_path.clone();
+                crate::worker::aside(move || {
+                    if !to_extended(&path).exists() {
+                        let cfg = load_config(&path);
+                        let _ = save_config(&path, &cfg);
+                    }
+                    crate::desktop::open_file(&path);
+                });
+            }
+            Ask::SortSingleFile { path, folders, ignore } => {
+                let store = self.store.clone();
+                let lock = self.move_lock.clone();
+                let trash = self.trash.clone();
+                let prot = self.prot.clone();
+                crate::worker::aside(move || {
+                    let p = Path::new(&path);
+                    let Some(parent) = p.parent() else {
+                        emit(Event::Sort(Batch::ShelfSorted {
+                            path,
+                            message: "Không xác định được thư mục chứa file".into(),
+                            entry: None,
+                            history: None,
+                        }));
+                        return;
+                    };
+                    let Some(file_name) = p.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+                        emit(Event::Sort(Batch::ShelfSorted {
+                            path,
+                            message: "Tên file không hợp lệ".into(),
+                            entry: None,
+                            history: None,
+                        }));
+                        return;
+                    };
+                    let parent_norm = normalize_path(&parent.to_string_lossy());
+                    let chosen = folders
+                        .iter()
+                        .find(|f| normalize_path(&f.path).eq_ignore_ascii_case(&parent_norm))
+                        .cloned()
+                        .unwrap_or_else(|| Folder {
+                            path: parent_norm.clone(),
+                            watch: false,
+                            rules: preset_by_kind(),
+                        });
+                    let real_root = match check_folder_with(parent, &prot) {
+                        Ok(r) => r,
+                        Err(reason) => {
+                            emit(Event::Sort(Batch::ShelfSorted {
+                                path,
+                                message: reason,
+                                entry: None,
+                                history: None,
+                            }));
+                            return;
+                        }
+                    };
+                    let entries = match scan_entries(&real_root, &chosen, &ignore, None) {
+                        Ok(e) => e,
+                        Err(reason) => {
+                            emit(Event::Sort(Batch::ShelfSorted {
+                                path,
+                                message: reason,
+                                entry: None,
+                                history: None,
+                            }));
+                            return;
+                        }
+                    };
+                    let home = home_dir();
+                    let plan = build_plan_for_entries(&real_root, &chosen, &entries, &home);
+                    let selected = plan.items.iter().find(|i| i.source == file_name);
+                    let leader = selected.map(|i| i.leader.as_ref().unwrap_or(&i.source));
+                    let ids: Vec<String> = plan.items.iter()
+                        .filter(|i| Some(i.leader.as_ref().unwrap_or(&i.source)) == leader)
+                        .map(|i| i.id.clone()).collect();
+                    if ids.is_empty() {
+                        emit(Event::Sort(Batch::ShelfSorted {
+                            path,
+                            message: "Không có luật nào khớp file này".into(),
+                            entry: None,
+                            history: None,
+                        }));
+                        return;
+                    }
+                    let _guard = lock.lock().unwrap();
+                    match execute_plan(&plan, &ids, false, &store, trash.as_ref(), ExecOpts::default()) {
+                        Ok(entry) => {
+                            let (history, _) = store.load_all();
+                            emit(Event::Sort(Batch::ShelfSorted {
+                                path,
+                                message: String::new(),
+                                entry: Some(entry),
+                                history: Some(history),
+                            }));
+                        }
+                        Err(message) => {
+                            emit(Event::Sort(Batch::ShelfSorted {
+                                path,
+                                message,
+                                entry: None,
+                                history: None,
+                            }));
+                        }
                     }
                 });
             }
@@ -174,27 +345,63 @@ impl Session {
     }
 
     fn sync_watcher(&mut self, cfg: &SortConfig, emit: Emit) {
-        // Dừng luồng cũ trước (nếu có); không có thư mục nào bật `watch` thì không khởi tạo luồng nào.
-        self.watcher = None;
-        if !cfg.folders.iter().any(|f| f.watch) {
+        let mut folders: Vec<_> = cfg.folders.iter().filter(|f| f.watch).cloned().collect();
+        if folders.is_empty() && self.watcher.is_none() {
             return;
         }
-        self.watcher = WatchHandle::start(
-            cfg.folders.clone(),
-            cfg.ignore.clone(),
-            home_dir(),
-            self.store.clone(),
-            self.move_lock.clone(),
-            self.trash.clone(),
-            self.prot.clone(),
-            WatchPace::default(),
-            emit,
-        );
+        // Vượt giới hạn handle thì giữ thứ tự ưu tiên trong cấu hình.
+        if folders.len() <= watch::MAX_WATCHED_FOLDERS {
+            folders.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        let mut ignore = cfg.ignore.clone();
+        ignore.sort();
+        ignore.dedup();
+        let request = Arc::new(WatchRequest { folders, ignore, stop: Arc::default() });
+        if let Some(manager) = &mut self.watcher {
+            if manager.current.folders == request.folders && manager.current.ignore == request.ignore {
+                return;
+            }
+            manager.current.stop.store(true, Ordering::Release);
+            manager.current = request.clone();
+            let _ = manager.tx.send(request);
+            return;
+        }
+
+        let (tx, rx) = mpsc::channel::<Arc<WatchRequest>>();
+        let store = self.store.clone();
+        let lock = self.move_lock.clone();
+        let trash = self.trash.clone();
+        let prot = self.prot.clone();
+        let pace = self.pace;
+        let thread = std::thread::spawn(move || {
+            let mut active = None;
+            while let Ok(mut next) = rx.recv() {
+                drop(active.take());
+                // Có thể đã đổi cấu hình nhiều lần trong khi chờ dừng.
+                for newer in rx.try_iter() {
+                    next = newer;
+                }
+                if next.folders.is_empty() || next.stop.load(Ordering::Acquire) {
+                    continue;
+                }
+                active = WatchHandle::start(
+                    next.folders.clone(), next.ignore.clone(), home_dir(), store.clone(),
+                    lock.clone(), trash.clone(), prot.clone(), pace, emit.clone(), next.stop.clone(),
+                );
+            }
+        });
+        let _ = tx.send(request.clone());
+        self.watcher = Some(WatchManager { current: request, tx, thread });
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Some(manager) = self.watcher.take() {
+            manager.current.stop.store(true, Ordering::Release);
+            drop(manager.tx);
+            let _ = manager.thread.join();
+        }
         let _ = flush_sort_config(&self.config_path, &self.save_lock, &self.pending_save);
     }
 }
@@ -260,4 +467,42 @@ fn initial_watch_notices(cfg: &SortConfig) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// Nạp icon thật của Windows cho thư mục và các loại file phổ biến.
+pub fn load_base_icons() -> HashMap<String, Pic> {
+    let mut keys = vec![ICON_DIR.to_string(), ICON_FILE.to_string()];
+    for k in Kind::ALL {
+        keys.push(icon_key_for_kind(k).to_string());
+    }
+    crate::shelf::load_type_icons(&keys)
+}
+
+fn load_scan_icons(root: &str, entries: &[pilune_core::sort::Entry]) -> HashMap<String, Pic> {
+    let mut keys: Vec<String> = vec![ICON_DIR.to_string(), ICON_FILE.to_string()];
+    let mut seen: HashSet<String> = keys.iter().cloned().collect();
+    for e in entries {
+        let key = icon_key_for_name(&e.name, e.is_dir);
+        if seen.insert(key.clone()) {
+            keys.push(key);
+        }
+    }
+    let mut icons = crate::shelf::load_type_icons(&keys);
+    // File thực thi/biểu tượng riêng (`.exe`, `.ico`, `.lnk`) lấy icon riêng của chính file đó (tối đa 32 để quét nhanh).
+    let mut exact = 0usize;
+    for e in entries {
+        if exact >= 32 {
+            break;
+        }
+        if e.is_dir { continue; }
+        let key = icon_key_for_name(&e.name, false);
+        if matches!(key.as_str(), ".exe" | ".ico" | ".lnk") {
+            let full = format!("{root}\\{}", e.name);
+            if let Some(p) = crate::shelf::file_icon(&full, 32) {
+                icons.insert(full.to_lowercase(), p);
+                exact += 1;
+            }
+        }
+    }
+    icons
 }

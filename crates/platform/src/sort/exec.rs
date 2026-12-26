@@ -10,7 +10,7 @@ use std::os::windows::{
 };
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pilune_core::sort::{
     FileId, HistoryEntry, MoveRecord, Plan, PlanItem, RunStatus, Skipped, ending_after,
@@ -234,9 +234,25 @@ impl Trash for ShellTrash {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ExecOpts {
+pub(crate) struct ExecOpts<'a> {
+    pub stop: Option<&'a AtomicBool>,
+    #[cfg(test)]
+    pub on_chunk: Option<fn()>,
     pub force_cross_drive: bool,
     pub max_copy_bytes: Option<u64>,
+}
+
+impl ExecOpts<'_> {
+    fn stopped(self) -> bool {
+        self.stop.is_some_and(|stop| stop.load(Ordering::Acquire))
+    }
+
+    fn check_stop(self) -> io::Result<()> {
+        if self.stopped() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "Đã dừng tự xếp"));
+        }
+        Ok(())
+    }
 }
 
 fn is_exists_err(e: &io::Error) -> bool {
@@ -526,7 +542,7 @@ fn move_cross_drive(
     orig_leaf: &str,
     allow_rename_on_collision: bool,
     mut jw: Option<&mut JournalWriter>,
-    opts: ExecOpts,
+    opts: ExecOpts<'_>,
 ) -> Result<(String, FileId), io::Error> {
     if src_stat.is_dir() {
         return Err(io::Error::other("Không hỗ trợ chép thư mục khác ổ đĩa"));
@@ -591,6 +607,7 @@ fn move_cross_drive(
         let mut buf = [0u8; 64 * 1024];
         let mut total = 0u64;
         loop {
+            opts.check_stop()?;
             let n = src_handle.seek_read(&mut buf, total)?;
             if n == 0 {
                 break;
@@ -601,6 +618,10 @@ fn move_cross_drive(
                 return Err(io::Error::from_raw_os_error(ERROR_DISK_FULL.0 as i32));
             }
             tmp_file.write_all(&buf[..n])?;
+            #[cfg(test)]
+            if let Some(on_chunk) = opts.on_chunk {
+                on_chunk();
+            }
             total = total.saturating_add(n as u64);
         }
 
@@ -615,6 +636,7 @@ fn move_cross_drive(
 
         flush_file(&mut tmp_file)?;
         copy_zone_identifier(&zone, &tmp_path)?;
+        opts.check_stop()?;
         apply_basic_info(&tmp_file, src_stat);
 
         // Đổi tên trực tiếp bằng chính `tmp_file` đang giữ độc quyền (không đóng rồi mở lại).
@@ -656,6 +678,7 @@ fn move_cross_drive(
         }
 
         // Xoá nguồn bằng handle; nếu lỗi thì hoàn tác bản sao bằng CHÍNH `tmp_file` (không xoá theo tên đường dẫn).
+        opts.check_stop()?;
         delete_by_handle(src_handle)?;
         Ok((chosen, tmp_id))
     })();
@@ -717,7 +740,7 @@ pub(crate) fn execute_plan(
     auto: bool,
     store: &JournalStore,
     trash: &dyn Trash,
-    opts: ExecOpts,
+    opts: ExecOpts<'_>,
 ) -> Result<HistoryEntry, String> {
     let selected: HashSet<&str> = selected_ids.iter().map(String::as_str).collect();
     let chosen: Vec<&PlanItem> = plan.items.iter().filter(|i| selected.contains(i.id.as_str())).collect();
@@ -772,6 +795,9 @@ pub(crate) fn execute_plan(
 
     // 1. Chuyển các nhóm file thường trước.
     for group in regular_groups {
+        if opts.stopped() {
+            break;
+        }
         // Kiểm tra và mở handle cho TẤT CẢ file trong nhóm đi chung trước khi chuyển bất kỳ file nào.
         let mut opened = Vec::with_capacity(group.len());
         let mut group_err: Option<String> = None;
@@ -862,6 +888,10 @@ pub(crate) fn execute_plan(
             let mut moved_group: Vec<MoveRecord> = Vec::new();
             let mut fail_reason: Option<String> = None;
             for m in &opened {
+                if opts.stopped() {
+                    fail_reason = Some("Đã dừng tự xếp".into());
+                    break;
+                }
                 let leaf = leaf_name(&m.item.to);
                 match move_cross_drive(
                     Path::new(&m.item.from),
@@ -920,6 +950,10 @@ pub(crate) fn execute_plan(
             moved_indices.clear();
             let mut collision = false;
             for (i, m) in opened.iter().enumerate() {
+                if opts.stopped() {
+                    group_failed = Some("Đã dừng tự xếp".into());
+                    break;
+                }
                 if final_names[i] != leaf_name(&m.item.to) {
                     jw.prepare(&MoveRecord {
                         from: m.item.from.clone(), to: format!("{dest_dir_str}\\{}", final_names[i]),
@@ -1036,6 +1070,9 @@ pub(crate) fn execute_plan(
 
     // 2. Thùng rác chạy SAU CÙNG. Không bao giờ tự đưa thư mục vào Thùng rác, giữ handle tới sát thao tác.
     for group in trash_groups {
+        if opts.stopped() {
+            break;
+        }
         if group.iter().any(|i| i.is_dir) {
             for item in group {
                 if item.is_dir {
@@ -1071,6 +1108,9 @@ pub(crate) fn execute_plan(
         }
         // Giữ nguyên handle của các file còn lại trong nhóm, chỉ thả từng handle ngay sau khi xác minh sát thao tác.
         for m in opened {
+            if opts.stopped() {
+                break;
+            }
             let item = m.item;
             let st = m.stat;
             let still_same = file_info(&m.handle).is_ok_and(|now| {
@@ -1174,7 +1214,7 @@ fn move_back_one(
     expected_id: FileId,
     is_trash: bool,
     is_dir: bool,
-    opts: ExecOpts,
+    opts: ExecOpts<'_>,
     jw: &mut JournalWriter,
 ) -> Result<MoveRecord, String> {
     let (access, share) = if is_dir {
@@ -1291,7 +1331,7 @@ pub(crate) fn execute_undo(
     run_id: &str,
     only_to: Option<&str>,
     store: &JournalStore,
-    opts: ExecOpts,
+    opts: ExecOpts<'_>,
 ) -> Result<HistoryEntry, String> {
     let orig = store
         .find(run_id)

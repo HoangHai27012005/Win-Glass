@@ -193,49 +193,50 @@ fn read_texture_bgra(device: &ID3D11Device, ctx: &ID3D11DeviceContext, tex: &ID3
 }
 
 fn capture_item_wgc(item: &GraphicsCaptureItem) -> Result<Bitmap> {
+    let size = item.Size()?;
+    if size.Width <= 0 || size.Height <= 0 {
+        return Err(Error::from(E_FAIL));
+    }
     let (device, ctx) = create_d3d_device()?;
     let dxgi: IDXGIDevice = device.cast()?;
     // SAFETY: `dxgi` là `IDXGIDevice` hợp lệ do chính `device` cấp.
     let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? };
     let winrt_dev: IDirect3DDevice = inspectable.cast()?;
-    let size = item.Size()?;
-    if size.Width <= 0 || size.Height <= 0 {
-        return Err(Error::from(E_FAIL));
+    // Mỗi tài nguyên vẫn được đóng khi một bước ở giữa trả lỗi qua dấu hỏi.
+    fn using<T: windows::core::Interface, R>(value: T, f: impl FnOnce(&T) -> Result<R>) -> Result<R> {
+        let result = f(&value);
+        if let Ok(closable) = value.cast::<windows::Foundation::IClosable>() {
+            let _ = closable.Close();
+        }
+        result
     }
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &winrt_dev,
-        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        1,
-        size,
-    )?;
-    let (tx, rx) = mpsc::sync_channel::<()>(1);
-    let token = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
-        let _ = tx.try_send(());
-        Ok(())
-    }))?;
-    let session = pool.CreateCaptureSession(item)?;
-    let _ = session.SetIsCursorCaptureEnabled(false);
-    let _ = session.SetIsBorderRequired(false);
-    session.StartCapture()?;
-
-    let got = rx.recv_timeout(Duration::from_millis(800)).is_ok();
-    let result = if got {
-        let frame = pool.TryGetNextFrame()?;
-        let surface = frame.Surface()?;
-        let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
-        // SAFETY: `surface` là bề mặt D3D11 do WGC cấp trong suốt vòng đời `frame`.
-        let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
-        let bmp = read_texture_bgra(&device, &ctx, &tex);
-        let _ = frame.Close();
-        bmp
-    } else {
-        Err(Error::from(E_FAIL))
-    };
-
-    let _ = pool.RemoveFrameArrived(token);
-    let _ = session.Close();
-    let _ = pool.Close();
-    result
+    using(winrt_dev, |winrt_dev| {
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            winrt_dev, DirectXPixelFormat::B8G8R8A8UIntNormalized, 1, size,
+        )?;
+        using(pool, |pool| {
+            let (tx, rx) = mpsc::sync_channel::<()>(1);
+            let token = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+                let _ = tx.try_send(());
+                Ok(())
+            }))?;
+            let result = pool.CreateCaptureSession(item).and_then(|session| using(session, |session| {
+                let _ = session.SetIsCursorCaptureEnabled(false);
+                let _ = session.SetIsBorderRequired(false);
+                session.StartCapture()?;
+                rx.recv_timeout(Duration::from_millis(800)).map_err(|_| Error::from(E_FAIL))?;
+                using(pool.TryGetNextFrame()?, |frame| {
+                    let surface = frame.Surface()?;
+                    let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
+                    // SAFETY: Bề mặt và khung còn sống trong khi đọc texture D3D11.
+                    let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
+                    read_texture_bgra(&device, &ctx, &tex)
+                })
+            }));
+            let _ = pool.RemoveFrameArrived(token);
+            result
+        })
+    })
 }
 
 /// Chụp riêng một cửa sổ cụ thể bằng Windows Graphics Capture (cũng dùng để kiểm thử mà không chụp desktop người dùng).

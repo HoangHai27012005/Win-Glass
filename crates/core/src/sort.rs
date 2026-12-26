@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
 use crate::app::{App, Pill};
-use crate::data::Ms;
-use crate::msg::Effect;
+use crate::data::{MonitorId, Ms, Pic};
+use crate::msg::{Effect, Sorted};
 use crate::pill::{ERROR_MS, FEEDBACK_MS};
 use crate::search::bare;
+use crate::settings;
 
 /// Số lần xếp giữ tối đa trong lịch sử.
 pub const MAX_HISTORY: usize = 50;
@@ -342,12 +343,506 @@ pub struct HistoryEntry {
     pub skipped: Vec<Skipped>,
 }
 
+/// Khoá nhóm "Chưa có luật" trong danh sách đóng/mở.
+pub const UNMATCHED_GROUP: &str = "__unmatched__";
+/// Khoá icon thư mục chuẩn Windows trong `State::icons`.
+pub const ICON_DIR: &str = "__dir__";
+/// Khoá icon file chung trong `State::icons`.
+pub const ICON_FILE: &str = "__file__";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CondField {
+    Kind,
+    Name,
+    Age,
+    Size,
+    From,
+}
+
+impl CondField {
+    pub const ALL: [CondField; 5] = [
+        CondField::Kind,
+        CondField::Name,
+        CondField::Age,
+        CondField::Size,
+        CondField::From,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            CondField::Kind => "Loại file",
+            CondField::Name => "Tên file",
+            CondField::Age => "Tuổi file",
+            CondField::Size => "Dung lượng",
+            CondField::From => "Tải từ trang",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            CondField::Kind => CondField::Name,
+            CondField::Name => CondField::Age,
+            CondField::Age => CondField::Size,
+            CondField::Size => CondField::From,
+            CondField::From => CondField::Kind,
+        }
+    }
+
+    pub const fn default_op(self) -> CondOp {
+        match self {
+            CondField::Kind => CondOp::Is,
+            CondField::Name => CondOp::Has,
+            CondField::Age => CondOp::Older,
+            CondField::Size => CondOp::Larger,
+            CondField::From => CondOp::FromSite,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CondOp {
+    Is,
+    IsNot,
+    Has,
+    Starts,
+    Ends,
+    Exact,
+    NotHas,
+    Older,
+    Newer,
+    Larger,
+    Smaller,
+    FromSite,
+    NotFromSite,
+}
+
+impl CondOp {
+    pub const fn label(self) -> &'static str {
+        match self {
+            CondOp::Is => "là",
+            CondOp::IsNot => "không phải",
+            CondOp::Has => "có chứa",
+            CondOp::Starts => "bắt đầu bằng",
+            CondOp::Ends => "kết thúc bằng",
+            CondOp::Exact => "khớp đúng",
+            CondOp::NotHas => "không chứa",
+            CondOp::Older => "cũ hơn",
+            CondOp::Newer => "mới hơn",
+            CondOp::Larger => "lớn hơn",
+            CondOp::Smaller => "nhỏ hơn",
+            CondOp::FromSite => "từ",
+            CondOp::NotFromSite => "không từ",
+        }
+    }
+
+    pub const fn for_field(field: CondField) -> &'static [CondOp] {
+        match field {
+            CondField::Kind => &[CondOp::Is, CondOp::IsNot],
+            CondField::Name => &[CondOp::Has, CondOp::Starts, CondOp::Ends, CondOp::Exact, CondOp::NotHas],
+            CondField::Age => &[CondOp::Older, CondOp::Newer],
+            CondField::Size => &[CondOp::Larger, CondOp::Smaller],
+            CondField::From => &[CondOp::FromSite, CondOp::NotFromSite],
+        }
+    }
+
+    pub fn next_for(self, field: CondField) -> Self {
+        let list = Self::for_field(field);
+        let at = list.iter().position(|&x| x == self).unwrap_or(0);
+        list[(at + 1) % list.len()]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CondDraft {
+    pub field: CondField,
+    pub op: CondOp,
+    pub value: String,
+    pub kinds: Vec<Kind>,
+    pub preserved: Option<Cond>,
+}
+
+impl CondDraft {
+    pub fn new_default() -> Self {
+        Self {
+            field: CondField::Kind,
+            op: CondOp::Is,
+            value: String::new(),
+            kinds: vec![Kind::Document],
+            preserved: None,
+        }
+    }
+
+    pub fn from_cond(c: &Cond) -> Self {
+        let mut draft = Self::editable(c);
+        // Giữ nguyên luật viết tay có phủ định lồng nhau hoặc dấu phẩy trong tên.
+        if draft.to_cond().as_ref().ok() != Some(c) {
+            draft.preserved = Some(c.clone());
+            draft.value = cond_summary(c);
+        }
+        draft
+    }
+
+    fn editable(c: &Cond) -> Self {
+        match c {
+            Cond::Kind(ks) => Self {
+                field: CondField::Kind,
+                op: CondOp::Is,
+                value: String::new(),
+                kinds: ks.clone(),
+                preserved: None,
+            },
+            Cond::Name(m, ws) => Self {
+                field: CondField::Name,
+                op: match m {
+                    Match::Has => CondOp::Has,
+                    Match::Starts => CondOp::Starts,
+                    Match::Ends => CondOp::Ends,
+                    Match::Is => CondOp::Exact,
+                },
+                value: ws.join(", "),
+                kinds: vec![],
+                preserved: None,
+            },
+            Cond::Older(d) => Self {
+                field: CondField::Age,
+                op: CondOp::Older,
+                value: d.to_string(),
+                kinds: vec![],
+                preserved: None,
+            },
+            Cond::Newer(d) => Self {
+                field: CondField::Age,
+                op: CondOp::Newer,
+                value: d.to_string(),
+                kinds: vec![],
+                preserved: None,
+            },
+            Cond::Larger(b) => Self {
+                field: CondField::Size,
+                op: CondOp::Larger,
+                value: format!("{b} B"),
+                kinds: vec![],
+                preserved: None,
+            },
+            Cond::Smaller(b) => Self {
+                field: CondField::Size,
+                op: CondOp::Smaller,
+                value: format!("{b} B"),
+                kinds: vec![],
+                preserved: None,
+            },
+            Cond::From(sites) => Self {
+                field: CondField::From,
+                op: CondOp::FromSite,
+                value: sites.join(", "),
+                kinds: vec![],
+                preserved: None,
+            },
+            Cond::Not(inner) => match inner.as_ref() {
+                Cond::Kind(ks) => Self {
+                    field: CondField::Kind,
+                    op: CondOp::IsNot,
+                    value: String::new(),
+                    kinds: ks.clone(),
+                    preserved: None,
+                },
+                Cond::Name(_, ws) => Self {
+                    field: CondField::Name,
+                    op: CondOp::NotHas,
+                    value: ws.join(", "),
+                    kinds: vec![],
+                    preserved: None,
+                },
+                Cond::From(sites) => Self {
+                    field: CondField::From,
+                    op: CondOp::NotFromSite,
+                    value: sites.join(", "),
+                    kinds: vec![],
+                    preserved: None,
+                },
+                other => Self::from_cond(other),
+            },
+        }
+    }
+
+    pub fn to_cond(&self) -> Result<Cond, String> {
+        if let Some(c) = &self.preserved { return Ok(c.clone()); }
+        let split_csv = |s: &str| -> Vec<String> {
+            s.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        match self.field {
+            CondField::Kind => {
+                if self.kinds.is_empty() {
+                    return Err("Chọn ít nhất một loại file".into());
+                }
+                let inner = Cond::Kind(self.kinds.clone());
+                Ok(if self.op == CondOp::IsNot { Cond::Not(Box::new(inner)) } else { inner })
+            }
+            CondField::Name => {
+                let ws = split_csv(&self.value);
+                if ws.is_empty() {
+                    return Err("Nhập từ khóa cho tên file".into());
+                }
+                Ok(match self.op {
+                    CondOp::Starts => Cond::Name(Match::Starts, ws),
+                    CondOp::Ends => Cond::Name(Match::Ends, ws),
+                    CondOp::Exact => Cond::Name(Match::Is, ws),
+                    CondOp::NotHas => Cond::Not(Box::new(Cond::Name(Match::Has, ws))),
+                    _ => Cond::Name(Match::Has, ws),
+                })
+            }
+            CondField::Age => {
+                let d: u32 = self
+                    .value
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Số ngày phải là số nguyên không âm".to_string())?;
+                Ok(if self.op == CondOp::Newer { Cond::Newer(d) } else { Cond::Older(d) })
+            }
+            CondField::Size => {
+                let b = parse_size_str(&self.value)?;
+                Ok(if self.op == CondOp::Smaller { Cond::Smaller(b) } else { Cond::Larger(b) })
+            }
+            CondField::From => {
+                let sites = split_csv(&self.value);
+                if sites.is_empty() {
+                    return Err("Nhập tên miền trang tải file".into());
+                }
+                let inner = Cond::From(sites);
+                Ok(if self.op == CondOp::NotFromSite { Cond::Not(Box::new(inner)) } else { inner })
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleEditor {
+    pub folder: usize,
+    pub index: Option<usize>,
+    pub name: String,
+    pub on: bool,
+    pub any: bool,
+    pub conds: Vec<CondDraft>,
+    pub trash: bool,
+    pub dest: String,
+    pub turn: u32,
+    pub error: Option<String>,
+}
+
+impl RuleEditor {
+    pub fn from_rule(folder: usize, index: usize, rule: &Rule) -> Self {
+        let (trash, dest) = match &rule.to {
+            To::Trash => (true, String::new()),
+            To::Folder(d) => (false, d.clone()),
+        };
+        Self {
+            folder,
+            index: Some(index),
+            name: rule.name.clone(),
+            on: rule.on,
+            any: rule.any,
+            conds: rule.when.iter().map(CondDraft::from_cond).collect(),
+            trash,
+            dest,
+            turn: 1,
+            error: None,
+        }
+    }
+
+    pub fn new_blank(folder: usize) -> Self {
+        Self {
+            folder,
+            index: None,
+            name: String::new(),
+            on: true,
+            any: false,
+            conds: vec![CondDraft::new_default()],
+            trash: false,
+            dest: String::new(),
+            turn: 1,
+            error: None,
+        }
+    }
+
+    pub fn from_file(folder: usize, file_name: &str) -> Self {
+        let (stem, ext) = split_ext(file_name);
+        if let Some(kind) = Kind::of_name(file_name) {
+            Self {
+                folder,
+                index: None,
+                name: kind.label().into(),
+                on: true,
+                any: false,
+                conds: vec![CondDraft {
+                    field: CondField::Kind,
+                    op: CondOp::Is,
+                    value: String::new(),
+                    kinds: vec![kind],
+                    preserved: None,
+                }],
+                trash: false,
+                dest: kind.label().into(),
+                turn: 1,
+                error: None,
+            }
+        } else if !ext.is_empty() {
+            let label = ext.trim_start_matches('.').to_uppercase();
+            Self {
+                folder,
+                index: None,
+                name: format!("File {label}"),
+                on: true,
+                any: false,
+                conds: vec![CondDraft {
+                    field: CondField::Name,
+                    op: CondOp::Ends,
+                    value: ext.to_lowercase(),
+                    kinds: vec![],
+                    preserved: None,
+                }],
+                trash: false,
+                dest: label,
+                turn: 1,
+                error: None,
+            }
+        } else {
+            Self {
+                folder,
+                index: None,
+                name: stem.into(),
+                on: true,
+                any: false,
+                conds: vec![CondDraft {
+                    field: CondField::Name,
+                    op: CondOp::Has,
+                    value: stem.into(),
+                    kinds: vec![],
+                    preserved: None,
+                }],
+                trash: false,
+                dest: "Khác".into(),
+                turn: 1,
+                error: None,
+            }
+        }
+    }
+
+    pub fn to_rule(&self, lenient: bool) -> Result<Rule, String> {
+        let mut when = Vec::with_capacity(self.conds.len());
+        for c in &self.conds {
+            match c.to_cond() {
+                Ok(parsed) => when.push(parsed),
+                Err(_) if lenient => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let to = if self.trash {
+            To::Trash
+        } else {
+            let trimmed = self.dest.trim();
+            if trimmed.is_empty() {
+                if lenient {
+                    To::Folder("Đích".into())
+                } else {
+                    return Err("Chọn hoặc nhập thư mục đích".into());
+                }
+            } else {
+                To::Folder(validate_dest_template(trimmed)?)
+            }
+        };
+        let name = if self.name.trim().is_empty() {
+            match &to {
+                To::Folder(d) => d.clone(),
+                To::Trash => "Thùng rác".into(),
+            }
+        } else {
+            self.name.trim().to_string()
+        };
+        Ok(Rule { name, on: self.on, any: self.any, when, to })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveMatch {
+    pub source: String,
+    pub to_display: String,
+    pub trash: bool,
+    pub renamed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LivePreview {
+    pub folder_name: String,
+    pub matches: Vec<LiveMatch>,
+    pub shadowed: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SortFileMenu {
+    pub path: String,
+    pub name: String,
+    pub unmatched: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleSorting {
+    pub folder: usize,
+    pub drag_id: u64,
+    pub before_rules: Vec<Rule>,
+    pub before_ids: Vec<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SortWindow {
+    pub start: usize,
+    pub end: usize,
+    pub max_top: usize,
+    pub thumb_h: f32,
+    pub thumb_y: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSummary {
+    pub group: String,
+    pub trash: bool,
+    pub total: usize,
+    pub checked: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SortRow {
+    Group(GroupSummary),
+    File(usize),
+    UnmatchedHead { count: usize, expanded: bool },
+    UnmatchedFile(String),
+    SkippedNote { count: usize, first_reason: String },
+    RecentHead,
+    Recent(usize),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Do {
     SelectFolder(usize),
     Scan,
     ToggleFile(String),
     ToggleGroup(String),
+    ToggleExpand(String),
+    ScrollSteps(i32),
+    OpenFileMenu { path: String, name: String, unmatched: bool },
+    CloseFileMenu,
+    OpenFile(String),
+    RevealFile(String),
+    IgnoreFile(String),
+    CreateRuleFromFile(String),
+    PickFolder,
+    PickDestFolder,
+    OpenConfigFile,
+    SortShelfFile(String),
     Apply,
     Undo(String),
     UndoFile { run_id: String, to: String },
@@ -360,9 +855,31 @@ pub enum Do {
     UpdateRule { folder: usize, index: usize, rule: Rule },
     RemoveRule { folder: usize, index: usize },
     MoveRule { folder: usize, from: usize, to: usize },
+    RuleSort { folder: usize, id: u64, step: Sorted },
+    DragRule(u64, Sorted),
+    FocusCondition(usize),
+    TypeCondition(String),
     ToggleRule { folder: usize, index: usize },
     ApplyPreset { folder: usize, preset: Preset },
+    ResetRules(usize),
     SetIgnore(Vec<String>),
+    EditRule { folder: usize, index: Option<usize> },
+    CloseEditor,
+    EditorName(String),
+    EditorAny(bool),
+    EditorAddCond,
+    EditorRemoveCond(usize),
+    EditorCondField(usize, CondField),
+    EditorCondOp(usize, CondOp),
+    EditorCondValue(usize, String),
+    EditorCondToggleKind(usize, Kind),
+    EditorDestTrash(bool),
+    EditorDestText(String),
+    EditorInsertToken(&'static str),
+    EditorSave,
+    IgnoreDraft(String),
+    AddIgnore,
+    RemoveIgnore(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,12 +887,17 @@ pub enum Ask {
     Load,
     SaveConfig(SortConfig),
     Scan { generation: u64, folder: Folder, ignore: Vec<String> },
+    CountFolders { folders: Vec<Folder>, ignore: Vec<String> },
     Apply { generation: u64, plan: Plan, selected_ids: Vec<String> },
     Undo { generation: u64, run_id: String, only_to: Option<String> },
     Recover { generation: u64, run_id: String, rollback: bool },
+    PickFolder,
+    PickDestFolder,
+    OpenConfig,
+    SortSingleFile { path: String, folders: Vec<Folder>, ignore: Vec<String> },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Batch {
     Loaded {
         config: SortConfig,
@@ -387,6 +909,26 @@ pub enum Batch {
         generation: u64,
         plan: Option<Plan>,
         error: Option<String>,
+    },
+    Meta {
+        generation: u64,
+        folder: String,
+        entries: Vec<Entry>,
+        existing: HashMap<String, HashSet<String>>,
+        existing_dirs: HashSet<String>,
+        subdirs: Vec<String>,
+        home_dir: String,
+        icons: HashMap<String, Pic>,
+    },
+    Counts(HashMap<String, usize>),
+    Icons(HashMap<String, Pic>),
+    PickedFolder(Option<String>),
+    PickedDestFolder(Option<String>),
+    ShelfSorted {
+        path: String,
+        message: String,
+        entry: Option<HistoryEntry>,
+        history: Option<Vec<HistoryEntry>>,
     },
     Progress {
         generation: u64,
@@ -424,12 +966,30 @@ pub struct State {
     pub busy: bool,
     pub progress: String,
     pub last: Option<HistoryEntry>,
+    pub just_done: Option<HistoryEntry>,
     pub history: Vec<HistoryEntry>,
     pub interrupted: Vec<HistoryEntry>,
     pub notices: HashMap<String, String>,
     pub error: Option<String>,
     pub generation: u64,
     pub pill_undo: Option<(String, Ms)>,
+    pub entries: Vec<Entry>,
+    pub existing: HashMap<String, HashSet<String>>,
+    pub existing_dirs: HashSet<String>,
+    pub subdirs: Vec<String>,
+    pub home_dir: String,
+    pub icons: HashMap<String, Pic>,
+    pub folder_counts: HashMap<String, usize>,
+    pub expanded: HashSet<String>,
+    pub scroll_top: usize,
+    pub file_menu: Option<SortFileMenu>,
+    pub editor: Option<RuleEditor>,
+    pub rule_ids: Vec<u64>,
+    pub next_rule_id: u64,
+    pub rule_sorting: Option<RuleSorting>,
+    pub ignore_draft: String,
+    pub ignore_turn: u32,
+    pub active_condition: usize,
 }
 
 // ---- Bộ luật có sẵn ----
@@ -1774,11 +2334,472 @@ pub fn format_toml(cfg: &SortConfig) -> String {
     out
 }
 
+// ---- Tiện ích hiển thị cho giao diện (thuần, không chạm đĩa) ----
+
+fn parse_size_str(raw: &str) -> Result<u64, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err("Nhập dung lượng (ví dụ 10 MB hoặc 500 KB)".into());
+    }
+    let end = text.find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').unwrap_or(text.len());
+    let num_str = text[..end].replace(',', ".");
+    let num: f64 = num_str.parse().map_err(|_| format!("Dung lượng không hợp lệ: {text}"))?;
+    let unit = text[end..].trim().to_ascii_lowercase();
+    let scale: f64 = match unit.as_str() {
+        "" | "b" | "byte" | "bytes" => 1.0,
+        "k" | "kb" => 1_000.0,
+        "kib" => 1_024.0,
+        "m" | "mb" => 1_000_000.0,
+        "mib" => 1_048_576.0,
+        "g" | "gb" => 1_000_000_000.0,
+        "gib" => 1_073_741_824.0,
+        "t" | "tb" => 1_000_000_000_000.0,
+        _ => return Err(format!("Đơn vị dung lượng không hợp lệ: {unit}")),
+    };
+    if !num.is_finite() || num < 0.0 || num * scale > u64::MAX as f64 {
+        return Err(format!("Dung lượng ngoài phạm vi: {text}"));
+    }
+    Ok((num * scale).round() as u64)
+}
+
+pub fn format_size_short(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 && bytes.is_multiple_of(1_000_000_000) {
+        format!("{} GB", bytes / 1_000_000_000)
+    } else if bytes >= 1_000_000 && bytes.is_multiple_of(1_000_000) {
+        format!("{} MB", bytes / 1_000_000)
+    } else if bytes >= 1_000 && bytes.is_multiple_of(1_000) {
+        format!("{} KB", bytes / 1_000)
+    } else if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64).replace('.', ",")
+    } else if bytes >= 1 << 20 {
+        format!("{:.0} MB", bytes as f64 / (1u64 << 20) as f64)
+    } else if bytes >= 1 << 10 {
+        format!("{:.0} KB", bytes as f64 / (1u64 << 10) as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Tên ngắn dễ đọc của thư mục nguồn (ví dụ Downloads -> "Tải xuống", Desktop -> "Màn hình nền").
+pub fn folder_label(path: &str) -> String {
+    let trimmed = normalize_path(path);
+    let base = trimmed.rsplit('\\').next().unwrap_or(&trimmed);
+    if base.is_empty() {
+        return trimmed;
+    }
+    match base.to_ascii_lowercase().as_str() {
+        "downloads" => "Tải xuống".into(),
+        "desktop" => "Màn hình nền".into(),
+        "documents" => "Tài liệu".into(),
+        "pictures" => "Ảnh".into(),
+        "videos" => "Video".into(),
+        "music" => "Nhạc".into(),
+        _ => base.to_string(),
+    }
+}
+
+fn cond_summary(c: &Cond) -> String {
+    match c {
+        Cond::Kind(ks) => {
+            let names: Vec<&str> = ks.iter().map(|k| k.label()).collect();
+            if names.is_empty() { "Loại bất kỳ".into() } else { format!("Loại {}", names.join(", ")) }
+        }
+        Cond::Name(m, ws) => {
+            let joined = ws.join(", ");
+            match m {
+                Match::Has => format!("Tên có {joined}"),
+                Match::Starts => format!("Tên bắt đầu bằng {joined}"),
+                Match::Ends => format!("Tên kết thúc bằng {joined}"),
+                Match::Is => format!("Tên là {joined}"),
+            }
+        }
+        Cond::Older(d) => format!("cũ hơn {d} ngày"),
+        Cond::Newer(d) => format!("mới hơn {d} ngày"),
+        Cond::Larger(b) => format!("lớn hơn {}", format_size_short(*b)),
+        Cond::Smaller(b) => format!("nhỏ hơn {}", format_size_short(*b)),
+        Cond::From(sites) => format!("từ {}", sites.join(", ")),
+        Cond::Not(inner) => format!("không phải {}", cond_summary(inner).to_lowercase()),
+    }
+}
+
+/// Một dòng tóm tắt ngắn gọn các điều kiện của một luật để hiện trong danh sách luật.
+pub fn rule_summary(rule: &Rule) -> String {
+    if rule.when.is_empty() {
+        return "Mọi file còn lại".into();
+    }
+    let sep = if rule.any { " hoặc " } else { " · " };
+    let parts: Vec<String> = rule.when.iter().map(cond_summary).collect();
+    parts.join(sep)
+}
+
+/// Chú thích khi trỏ vào một file trong danh sách xem trước: luật nào nhận và vì sao luật phía trên bỏ qua.
+pub fn explain_tooltip(rules: &[Rule], entry: &Entry, now_unix: i64) -> String {
+    let info = explain(rules, entry, now_unix);
+    let mut lines = Vec::new();
+    match info.rule_name {
+        Some(name) => lines.push(format!("Nhận bởi luật \"{name}\"")),
+        None => lines.push("Chưa có luật nào khớp file này".into()),
+    }
+    if let Some(rule) = info.matched.and_then(|i| rules.get(i)) {
+        lines.push(rule_summary(rule));
+    }
+    let active_missed: Vec<&MissedRule> = info
+        .missed
+        .iter()
+        .filter(|m| m.reason != "Luật đang tắt")
+        .take(3)
+        .collect();
+    if !active_missed.is_empty() {
+        lines.push("Các luật trên bỏ qua:".into());
+        for m in active_missed {
+            lines.push(format!("• {}: {}", m.name, m.reason));
+        }
+    }
+    lines.join("\n")
+}
+
+/// Tên file ở đích sau khi lập kế hoạch (kể cả số thứ tự nếu trùng tên).
+pub fn dest_filename(item: &PlanItem) -> &str {
+    if item.trash {
+        return &item.source;
+    }
+    item.to.rsplit('\\').next().unwrap_or(&item.source)
+}
+
+/// Có phải file sẽ bị đổi tên để tránh trùng ở thư mục đích không.
+pub fn is_renamed(item: &PlanItem) -> bool {
+    !item.trash && dest_filename(item) != item.source
+}
+
+/// Khoá tra cứu icon thật của loại file trong `State::icons`.
+pub fn icon_key_for_name(name: &str, is_dir: bool) -> String {
+    if is_dir {
+        return ICON_DIR.into();
+    }
+    let (_, ext) = split_ext(name);
+    if ext.is_empty() { ICON_FILE.into() } else { ext.to_ascii_lowercase() }
+}
+
+/// Đuôi đại diện để lấy icon thật của một nhóm loại file trong danh sách luật.
+pub const fn icon_key_for_kind(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Document => ".pdf",
+        Kind::Image => ".jpg",
+        Kind::Video => ".mp4",
+        Kind::Music => ".mp3",
+        Kind::Archive => ".zip",
+        Kind::Installer => ".exe",
+        Kind::Code => ".rs",
+    }
+}
+
+/// Khoá icon loại file đứng đầu của một luật (để vẽ icon loại file -> icon nơi đến).
+pub fn rule_lead_icon_key(rule: &Rule) -> String {
+    for c in &rule.when {
+        match c {
+            Cond::Kind(ks) if !ks.is_empty() => return icon_key_for_kind(ks[0]).into(),
+            Cond::Name(Match::Ends, ws) => {
+                if let Some(w) = ws.first() {
+                    let trimmed = w.trim();
+                    if let Some(ext) = trimmed.strip_prefix('.') {
+                        if !ext.is_empty() {
+                            return format!(".{}", ext.to_ascii_lowercase());
+                        }
+                    } else if trimmed.len() <= 5 && trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                        return format!(".{}", trimmed.to_ascii_lowercase());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ICON_FILE.into()
+}
+
+fn single_dest_label(entry: &HistoryEntry) -> Option<String> {
+    let first = entry.moves.first()?;
+    if entry.moves.iter().all(|m| m.trash) {
+        return Some("Thùng rác".into());
+    }
+    if entry.moves.iter().any(|m| m.trash) {
+        return None;
+    }
+    let parent_name = |to: &str| -> Option<String> {
+        let norm = normalize_path(to);
+        let (dir, _) = norm.rsplit_once('\\')?;
+        let base = dir.rsplit('\\').next().unwrap_or(dir);
+        (!base.is_empty()).then(|| base.to_string())
+    };
+    let label = parent_name(&first.to)?;
+    let same = entry
+        .moves
+        .iter()
+        .all(|m| parent_name(&m.to).is_some_and(|p| p.eq_ignore_ascii_case(&label)));
+    same.then_some(label)
+}
+
+/// Câu báo ngắn trên pill sau khi xếp xong: ưu tiên ghi đích nếu mọi file cùng vào một thư mục.
+pub fn applied_pill_message(entry: &HistoryEntry) -> String {
+    let count = entry.moves.len();
+    match single_dest_label(entry) {
+        Some(dest) => format!("Đã xếp {count} file vào {dest} · Hoàn tác"),
+        None => format!("Đã xếp {count} file · Hoàn tác"),
+    }
+}
+
+/// Tính cửa sổ dòng đang hiển thị cho danh sách dài (ảo hoá giống bảng tiến trình).
+pub fn sort_window(total: usize, scroll_top: usize, viewport_h: f32, row_h: f32) -> SortWindow {
+    let row_h = row_h.max(1.0);
+    let visible = (viewport_h / row_h).floor().max(1.0) as usize;
+    let max_top = total.saturating_sub(visible);
+    let start = scroll_top.min(max_top);
+    let end = (start + visible).min(total);
+    let thumb_h = if total <= visible {
+        viewport_h
+    } else {
+        ((visible as f32 / total as f32) * viewport_h).clamp(28.0, viewport_h)
+    };
+    let thumb_y = if max_top == 0 {
+        0.0
+    } else {
+        (start as f32 / max_top as f32) * (viewport_h - thumb_h).max(0.0)
+    };
+    SortWindow { start, end, max_top, thumb_h, thumb_y }
+}
+
 // ---- Trạng thái trong App ----
 
 impl State {
     pub fn current_folder(&self) -> Option<&Folder> {
         self.config.folders.get(self.selected)
+    }
+
+    pub fn pending_total(&self) -> usize {
+        self.folder_counts.values().sum()
+    }
+
+    pub fn pending_for(&self, path: &str) -> usize {
+        let key = normalize_path(path).to_lowercase();
+        self.folder_counts
+            .iter()
+            .find(|(k, _)| normalize_path(k).to_lowercase() == key)
+            .map_or(0, |(_, &v)| v)
+    }
+
+    pub fn set_folder_count(&mut self, path: &str, count: usize) {
+        let key = normalize_path(path);
+        self.folder_counts.retain(|k, _| !k.eq_ignore_ascii_case(&key));
+        self.folder_counts.insert(key, count);
+    }
+
+    /// Đảm bảo mỗi luật của thư mục đang chọn có một mã kéo ổn định.
+    pub fn sync_rule_ids(&mut self) {
+        let want = self.current_folder().map_or(0, |f| f.rules.len());
+        if self.rule_ids.len() > want {
+            self.rule_ids.truncate(want);
+        }
+        while self.rule_ids.len() < want {
+            self.next_rule_id = self.next_rule_id.wrapping_add(1).max(1);
+            self.rule_ids.push(self.next_rule_id);
+        }
+    }
+
+    pub fn rule_drag_ids(&mut self) -> Vec<u64> {
+        self.sync_rule_ids();
+        self.rule_ids.clone()
+    }
+
+    pub fn rule_id_at(&self, index: usize) -> u64 {
+        self.rule_ids.get(index).copied().unwrap_or((index + 1) as u64)
+    }
+
+    pub fn icon_for_name(&self, full_path: Option<&str>, name: &str, is_dir: bool) -> Option<&Pic> {
+        if let Some(p) = full_path
+            && let Some(pic) = self.icons.get(&p.to_lowercase())
+        {
+            return Some(pic);
+        }
+        let key = icon_key_for_name(name, is_dir);
+        self.icons.get(&key).or_else(|| self.icons.get(ICON_FILE))
+    }
+
+    pub fn icon_for_key(&self, key: &str) -> Option<&Pic> {
+        self.icons.get(key).or_else(|| self.icons.get(ICON_FILE))
+    }
+
+    pub fn checked_count(&self) -> usize {
+        self.plan
+            .as_ref()
+            .map_or(0, |p| p.items.iter().filter(|i| !self.unticked.contains(&i.id)).count())
+    }
+
+    /// Danh sách nhóm đích trong kế hoạch hiện tại (Thùng rác đứng cuối các nhóm có luật).
+    pub fn groups(&self) -> Vec<GroupSummary> {
+        let Some(plan) = &self.plan else { return Vec::new() };
+        let mut order: Vec<String> = Vec::new();
+        let mut map: HashMap<String, GroupSummary> = HashMap::new();
+        for item in &plan.items {
+            let entry = map.entry(item.group.clone()).or_insert_with(|| {
+                order.push(item.group.clone());
+                GroupSummary {
+                    group: item.group.clone(),
+                    trash: item.trash,
+                    total: 0,
+                    checked: 0,
+                }
+            });
+            entry.total += 1;
+            if !self.unticked.contains(&item.id) {
+                entry.checked += 1;
+            }
+        }
+        let mut out: Vec<GroupSummary> = order.into_iter().filter_map(|g| map.remove(&g)).collect();
+        out.sort_by(|a, b| a.trash.cmp(&b.trash).then_with(|| a.group.to_lowercase().cmp(&b.group.to_lowercase())));
+        out
+    }
+
+    /// Danh sách dòng phẳng để ảo hoá khi số file lớn (nhóm đích + file đang mở + "Chưa có luật").
+    pub fn visible_rows(&self) -> Vec<SortRow> {
+        let Some(plan) = &self.plan else { return Vec::new() };
+        let mut rows = Vec::new();
+        for g in self.groups() {
+            let open = self.expanded.contains(&g.group);
+            let name = g.group.clone();
+            rows.push(SortRow::Group(g));
+            if open {
+                for (idx, item) in plan.items.iter().enumerate() {
+                    if item.group == name {
+                        rows.push(SortRow::File(idx));
+                    }
+                }
+            }
+        }
+        if !plan.unmatched.is_empty() {
+            let open = self.expanded.contains(UNMATCHED_GROUP);
+            rows.push(SortRow::UnmatchedHead { count: plan.unmatched.len(), expanded: open });
+            if open {
+                for name in &plan.unmatched {
+                    rows.push(SortRow::UnmatchedFile(name.clone()));
+                }
+            }
+        }
+        if !plan.skipped.is_empty() {
+            rows.push(SortRow::SkippedNote {
+                count: plan.skipped.len(),
+                first_reason: plan.skipped[0].reason.clone(),
+            });
+        }
+        let recent = self.recent_runs();
+        if !recent.is_empty() {
+            rows.push(SortRow::RecentHead);
+            for (idx, h) in self.history.iter().enumerate() {
+                if h.undo_of.is_none() && h.status == RunStatus::Done && !h.moves.is_empty() {
+                    rows.push(SortRow::Recent(idx));
+                    if rows.iter().filter(|r| matches!(r, SortRow::Recent(_))).count() >= 5 {
+                        break;
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    /// Lần xếp gần đây (tối đa 5 lần xếp thực, không gồm lần hoàn tác).
+    pub fn recent_runs(&self) -> Vec<&HistoryEntry> {
+        self.history
+            .iter()
+            .filter(|h| h.undo_of.is_none() && h.status == RunStatus::Done && !h.moves.is_empty())
+            .take(5)
+            .collect()
+    }
+
+    /// Kết quả thử ngay trong RAM khi đang sửa hoặc tạo luật ở trang Cài đặt → Sắp xếp file.
+    pub fn live_preview(&self, now_unix: i64) -> LivePreview {
+        let Some(folder) = self.current_folder() else {
+            return LivePreview::default();
+        };
+        let folder_name = folder_label(&folder.path);
+        let Some(editor) = &self.editor else {
+            return LivePreview { folder_name, ..Default::default() };
+        };
+        let draft_rule = match editor.to_rule(true) {
+            Ok(r) => r,
+            Err(err) => {
+                return LivePreview {
+                    folder_name,
+                    error: Some(err),
+                    ..Default::default()
+                };
+            }
+        };
+
+        // Nếu đang sửa luật ở vị trí `idx`, giữ nguyên các luật đứng trên để biết file nào thực sự rơi tới luật này.
+        let mut rules = Vec::new();
+        let target_idx = match editor.index {
+            Some(idx) => {
+                let before = idx.min(folder.rules.len());
+                rules.extend(folder.rules[..before].iter().cloned());
+                let at = rules.len();
+                rules.push(Rule { on: true, ..draft_rule.clone() });
+                at
+            }
+            None => {
+                rules.push(Rule { on: true, ..draft_rule.clone() });
+                0
+            }
+        };
+
+        let probe_folder = Folder { path: folder.path.clone(), watch: folder.watch, rules };
+        let simulated = plan(&PlanInput {
+            folder: &probe_folder,
+            entries: &self.entries,
+            existing: &self.existing,
+            existing_dirs: &self.existing_dirs,
+            home_dir: &self.home_dir,
+            now_unix,
+        });
+
+        let mut matches = Vec::new();
+        for item in &simulated.items {
+            if item.rule_index != target_idx {
+                continue;
+            }
+            let dest_name = dest_filename(item);
+            let to_display = if item.trash {
+                "Thùng rác".into()
+            } else {
+                format!("{}\\{dest_name}", item.group)
+            };
+            matches.push(LiveMatch {
+                source: item.source.clone(),
+                to_display,
+                trash: item.trash,
+                renamed: is_renamed(item),
+            });
+        }
+
+        // Đếm số file khớp riêng luật này nhưng bị luật đứng trên lấy mất trước.
+        let shadowed = if target_idx > 0 {
+            let solo = Folder {
+                path: folder.path.clone(),
+                watch: folder.watch,
+                rules: vec![Rule { on: true, ..draft_rule }],
+            };
+            let solo_plan = plan(&PlanInput {
+                folder: &solo,
+                entries: &self.entries,
+                existing: &self.existing,
+                existing_dirs: &self.existing_dirs,
+                home_dir: &self.home_dir,
+                now_unix,
+            });
+            solo_plan.items.len().saturating_sub(matches.len())
+        } else {
+            0
+        };
+
+        let error = editor.to_rule(false).err();
+        LivePreview { folder_name, matches, shadowed, error }
     }
 
     fn group_ids_for_file(&self, id: &str) -> Vec<String> {
@@ -1796,19 +2817,26 @@ impl State {
 }
 
 impl App {
-    pub(crate) fn sort_event(&mut self, now: Ms, batch: Batch) {
+    pub(crate) fn sort_event(&mut self, now: Ms, batch: Batch, fx: &mut Vec<Effect>) {
         match batch {
             Batch::Loaded { config, history, interrupted, notices } => {
                 self.sort.config = config;
                 if self.sort.selected >= self.sort.config.folders.len() {
                     self.sort.selected = 0;
                 }
+                self.sort.sync_rule_ids();
                 self.sort.last = history.first().cloned();
                 self.sort.history = history;
                 self.sort.interrupted = interrupted;
                 self.sort.notices = notices;
                 self.sort.busy = false;
                 self.sort.progress.clear();
+                if self.widgets.wanted.0.contains(&"sap_xep")
+                    || self.widgets.wanted.1 == Some("sap_xep")
+                    || self.settings.as_ref().is_some_and(|s| s.tab == settings::Tab::Sort)
+                {
+                    self.sort_count(fx);
+                }
             }
             Batch::Scanned { generation, plan, error } => {
                 if generation != self.sort.generation {
@@ -1816,9 +2844,100 @@ impl App {
                 }
                 self.sort.busy = false;
                 self.sort.progress.clear();
-                self.sort.plan = plan;
-                self.sort.unticked.clear();
+                if let Some(p) = &plan {
+                    self.sort.set_folder_count(&p.folder, p.items.len());
+                }
+                let old = std::mem::replace(&mut self.sort.plan, plan);
+                // ID của dòng phụ thuộc đích. Đối chiếu cả tên nguồn và FileId để tránh nhận nhầm file mới.
+                if let (Some(old), Some(new)) = (&old, &self.sort.plan)
+                    && old.folder.eq_ignore_ascii_case(&new.folder)
+                    && !self.sort.unticked.is_empty()
+                {
+                    let omitted: HashSet<_> = old.items.iter()
+                        .filter(|i| self.sort.unticked.contains(&i.id))
+                        .map(|i| (&i.source, i.file_id))
+                        .collect();
+                    let groups: HashSet<_> = new.items.iter()
+                        .filter(|i| omitted.contains(&(&i.source, i.file_id)))
+                        .map(|i| i.leader.as_ref().unwrap_or(&i.source))
+                        .collect();
+                    self.sort.unticked = new.items.iter()
+                        .filter(|i| groups.contains(i.leader.as_ref().unwrap_or(&i.source)))
+                        .map(|i| i.id.clone())
+                        .collect();
+                } else {
+                    self.sort.unticked.clear();
+                }
                 self.sort.error = error;
+                self.sort.scroll_top = 0;
+            }
+            Batch::Meta {
+                generation,
+                folder,
+                entries,
+                existing,
+                existing_dirs,
+                subdirs,
+                home_dir,
+                icons,
+            } => {
+                if generation != 0 && generation != self.sort.generation {
+                    return;
+                }
+                if self
+                    .sort
+                    .current_folder()
+                    .is_some_and(|f| normalize_path(&f.path).eq_ignore_ascii_case(&normalize_path(&folder)))
+                {
+                    self.sort.entries = entries;
+                    self.sort.existing = existing;
+                    self.sort.existing_dirs = existing_dirs;
+                    self.sort.subdirs = subdirs;
+                }
+                if !home_dir.is_empty() {
+                    self.sort.home_dir = home_dir;
+                }
+                self.sort.icons.extend(icons);
+            }
+            Batch::Counts(counts) => {
+                self.sort.folder_counts = counts;
+            }
+            Batch::Icons(icons) => {
+                self.sort.icons.extend(icons);
+            }
+            Batch::PickedFolder(Some(path)) => {
+                self.sort_do(0, Do::AddFolder(path), fx);
+            }
+            Batch::PickedFolder(None) => {}
+            Batch::PickedDestFolder(Some(path)) => {
+                if let Some(ed) = &mut self.sort.editor {
+                    ed.trash = false;
+                    ed.dest = path;
+                    ed.turn = ed.turn.wrapping_add(1);
+                    ed.error = None;
+                }
+            }
+            Batch::PickedDestFolder(None) => {}
+            Batch::ShelfSorted { path, message, entry, history } => {
+                if let Some(hist) = history {
+                    self.sort.history = hist;
+                }
+                if let Some(ent) = entry {
+                    if !ent.moves.iter().any(|m| m.from.eq_ignore_ascii_case(&path)) {
+                        let reason = ent.skipped.first().map_or("File chưa được chuyển", |s| s.reason.as_str());
+                        self.state.pill.show_said(now, reason.to_string(), ERROR_MS);
+                        return;
+                    }
+                    let key = path.to_lowercase();
+                    self.shelf.retain(|item| item.path.to_lowercase() != key);
+                    fx.push(Effect::ShelfRemove(path));
+                    self.sort.last = Some(ent.clone());
+                    let dur = self.config.pill.notice_ms();
+                    self.state.pill.show_said(now, applied_pill_message(&ent), dur);
+                    self.sort.pill_undo = Some((ent.id, now.saturating_add(dur)));
+                } else {
+                    self.state.pill.show_said(now, message, FEEDBACK_MS);
+                }
             }
             Batch::Progress { generation, text } => {
                 if generation == self.sort.generation {
@@ -1826,23 +2945,24 @@ impl App {
                 }
             }
             Batch::Applied { generation, entry, auto, history } => {
-                if !auto && generation != self.sort.generation {
-                    return;
-                }
-                if !auto {
+                if !auto && generation == self.sort.generation {
+                    self.sort.error = None;
                     self.sort.busy = false;
                     self.sort.progress.clear();
                     self.sort.plan = None;
                     self.sort.unticked.clear();
+                    self.sort.just_done = Some(entry.clone());
                 }
-                self.sort.error = None;
+                if entry.undo_of.is_none() {
+                    let cur = self.sort.pending_for(&entry.folder);
+                    self.sort.set_folder_count(&entry.folder, cur.saturating_sub(entry.moves.len()));
+                }
                 self.sort.last = Some(entry.clone());
                 self.sort.history = history;
 
                 if entry.undo_of.is_none() && !entry.moves.is_empty() {
-                    let count = entry.moves.len();
                     let dur = self.config.pill.notice_ms();
-                    self.state.pill.show_said(now, format!("Đã xếp {count} file · Hoàn tác"), dur);
+                    self.state.pill.show_said(now, applied_pill_message(&entry), dur);
                     self.sort.pill_undo = Some((entry.id, now.saturating_add(dur)));
                 } else if entry.undo_of.is_some() {
                     if !entry.moves.is_empty() {
@@ -1857,14 +2977,23 @@ impl App {
                 }
             }
             Batch::Recovered { generation, run_id, entry, history, error } => {
-                if generation != self.sort.generation {
-                    return;
+                let current = generation == self.sort.generation;
+                if current {
+                    self.sort.busy = false;
+                    self.sort.progress.clear();
+                    self.sort.error = error;
                 }
-                self.sort.busy = false;
-                self.sort.progress.clear();
-                self.sort.error = error;
-                self.sort.interrupted.retain(|r| r.id != run_id);
                 if let Some(e) = entry {
+                    if e.status != RunStatus::Pending {
+                        self.sort.interrupted.retain(|r| r.id != run_id);
+                    }
+                    if current && matches!(e.status, RunStatus::RolledBack | RunStatus::Pending) {
+                        self.sort.plan = None;
+                        self.sort.unticked.clear();
+                        self.sort.just_done = Some(e.clone());
+                    } else if current {
+                        self.sort.just_done = None;
+                    }
                     self.sort.last = Some(e);
                 }
                 self.sort.history = history;
@@ -1890,18 +3019,31 @@ impl App {
         }
     }
 
-    pub(crate) fn sort_do(&mut self, d: Do, fx: &mut Vec<Effect>) {
+    pub(crate) fn sort_do(&mut self, mon: MonitorId, d: Do, fx: &mut Vec<Effect>) {
         match d {
             Do::SelectFolder(idx) => {
                 if idx < self.sort.config.folders.len() {
                     self.sort.selected = idx;
                     self.sort.plan = None;
+                    self.sort.entries.clear();
+                    self.sort.subdirs.clear();
                     self.sort.unticked.clear();
+                    self.sort.expanded.clear();
+                    self.sort.scroll_top = 0;
+                    self.sort.file_menu = None;
+                    self.sort.just_done = None;
+                    self.sort.editor = None;
+                    self.sort.rule_ids.clear();
+                    self.sort.sync_rule_ids();
                     self.sort.error = None;
                     self.sort_scan(fx);
                 }
             }
-            Do::Scan => self.sort_scan(fx),
+            Do::Scan => {
+                self.sort.just_done = None;
+                self.sort.file_menu = None;
+                self.sort_scan(fx);
+            }
             Do::ToggleFile(id) => {
                 let ids = self.sort.group_ids_for_file(&id);
                 let untick = !self.sort.unticked.contains(&id);
@@ -1921,15 +3063,76 @@ impl App {
                     .map(|p| p.items.iter().filter(|i| i.group == group).map(|i| i.id.clone()).collect())
                     .unwrap_or_default();
                 let any_unticked = ids.iter().any(|id| self.sort.unticked.contains(id));
+                // File đi chung luôn có cùng đích, không cần dò lại cả kế hoạch cho mỗi file.
                 for id in ids {
-                    for x in self.sort.group_ids_for_file(&id) {
-                        if any_unticked {
-                            self.sort.unticked.remove(&x);
-                        } else {
-                            self.sort.unticked.insert(x);
-                        }
+                    if any_unticked {
+                        self.sort.unticked.remove(&id);
+                    } else {
+                        self.sort.unticked.insert(id);
                     }
                 }
+            }
+            Do::ToggleExpand(group) => {
+                if !self.sort.expanded.remove(&group) {
+                    self.sort.expanded.insert(group);
+                }
+            }
+            Do::ScrollSteps(steps) => {
+                // Dương là cuộn lên, âm là cuộn xuống (giống wheel ở TaskMgr).
+                let total = self.sort.visible_rows().len();
+                let delta = (-steps).saturating_mul(2);
+                let next = (self.sort.scroll_top as isize + delta as isize).max(0) as usize;
+                self.sort.scroll_top = next.min(total.saturating_sub(1));
+            }
+            Do::OpenFileMenu { path, name, unmatched } => {
+                self.sort.file_menu = Some(SortFileMenu { path, name, unmatched });
+            }
+            Do::CloseFileMenu => {
+                self.sort.file_menu = None;
+            }
+            Do::OpenFile(path) => {
+                self.sort.file_menu = None;
+                fx.push(Effect::OpenFile(path));
+            }
+            Do::RevealFile(path) => {
+                self.sort.file_menu = None;
+                fx.push(Effect::RevealFile(path));
+            }
+            Do::IgnoreFile(name) => {
+                self.sort.file_menu = None;
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return;
+                }
+                if !self.sort.config.ignore.iter().any(|p| p.eq_ignore_ascii_case(trimmed)) {
+                    self.sort.config.ignore.push(trimmed.to_string());
+                    fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
+                }
+                self.sort_scan(fx);
+            }
+            Do::CreateRuleFromFile(name) => {
+                self.sort.active_condition = 0;
+                self.sort.file_menu = None;
+                let folder = self.sort.selected;
+                self.sort.editor = Some(RuleEditor::from_file(folder, &name));
+                self.settings_do(mon, settings::Do::Open(settings::Tab::Sort), fx);
+            }
+            Do::PickFolder => {
+                fx.push(Effect::Sort(Ask::PickFolder));
+            }
+            Do::PickDestFolder => {
+                fx.push(Effect::Sort(Ask::PickDestFolder));
+            }
+            Do::OpenConfigFile => {
+                fx.push(Effect::Sort(Ask::OpenConfig));
+            }
+            Do::SortShelfFile(path) => {
+                self.shelf_menu = None;
+                fx.push(Effect::Sort(Ask::SortSingleFile {
+                    path,
+                    folders: self.sort.config.folders.clone(),
+                    ignore: self.sort.config.ignore.clone(),
+                }));
             }
             Do::Apply => {
                 if self.sort.busy {
@@ -1946,8 +3149,11 @@ impl App {
                     return;
                 }
                 self.sort.busy = true;
+                self.sort.just_done = None;
+                self.sort.file_menu = None;
                 self.sort.generation += 1;
                 self.sort.error = None;
+                self.sort.progress = format!("Đang chuyển {} file…", selected_ids.len());
                 fx.push(Effect::Sort(Ask::Apply {
                     generation: self.sort.generation,
                     plan,
@@ -1961,6 +3167,7 @@ impl App {
                 self.sort.busy = true;
                 self.sort.generation += 1;
                 self.sort.error = None;
+                self.sort.progress = "Đang hoàn tác…".into();
                 fx.push(Effect::Sort(Ask::Undo {
                     generation: self.sort.generation,
                     run_id,
@@ -1974,6 +3181,7 @@ impl App {
                 self.sort.busy = true;
                 self.sort.generation += 1;
                 self.sort.error = None;
+                self.sort.progress = "Đang hoàn tác…".into();
                 fx.push(Effect::Sort(Ask::Undo {
                     generation: self.sort.generation,
                     run_id,
@@ -1987,6 +3195,7 @@ impl App {
                 self.sort.busy = true;
                 self.sort.generation += 1;
                 self.sort.error = None;
+                self.sort.progress = "Đang trả file về chỗ cũ…".into();
                 fx.push(Effect::Sort(Ask::Recover {
                     generation: self.sort.generation,
                     run_id,
@@ -2018,8 +3227,7 @@ impl App {
                     .iter()
                     .position(|f| f.path.eq_ignore_ascii_case(&norm))
                 {
-                    self.sort.selected = pos;
-                    self.sort_scan(fx);
+                    self.sort_do(mon, Do::SelectFolder(pos), fx);
                     return;
                 }
                 self.sort.config.folders.push(Folder {
@@ -2027,9 +3235,8 @@ impl App {
                     watch: false,
                     rules: preset_by_kind(),
                 });
-                self.sort.selected = self.sort.config.folders.len() - 1;
                 fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
-                self.sort_scan(fx);
+                self.sort_do(mon, Do::SelectFolder(self.sort.config.folders.len() - 1), fx);
             }
             Do::RemoveFolder(idx) => {
                 if idx >= self.sort.config.folders.len() {
@@ -2037,7 +3244,7 @@ impl App {
                 }
                 let removed = self.sort.config.folders.remove(idx);
                 self.sort.notices.remove(&removed.path);
-                // Cập nhật lại chỉ mục thư mục trên các luật lỗi còn giữ lại.
+                self.sort.folder_counts.retain(|k, _| !k.eq_ignore_ascii_case(&removed.path));
                 self.sort.config.broken.retain_mut(|b| match b.folder {
                     Some(f) if f == idx => false,
                     Some(f) if f > idx => {
@@ -2050,7 +3257,11 @@ impl App {
                     self.sort.selected = self.sort.config.folders.len().saturating_sub(1);
                 }
                 self.sort.plan = None;
+                self.sort.entries.clear();
                 self.sort.unticked.clear();
+                self.sort.editor = None;
+                self.sort.rule_ids.clear();
+                self.sort.sync_rule_ids();
                 fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
             }
             Do::SetWatch(idx, on) => {
@@ -2064,6 +3275,11 @@ impl App {
             Do::AddRule { folder, rule } => {
                 let Some(f) = self.sort.config.folders.get_mut(folder) else { return };
                 f.rules.insert(0, rule);
+                if folder == self.sort.selected {
+                    self.sort.next_rule_id = self.sort.next_rule_id.wrapping_add(1).max(1);
+                    self.sort.rule_ids.insert(0, self.sort.next_rule_id);
+                    self.sort.sync_rule_ids();
+                }
                 fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
                 if folder == self.sort.selected && self.sort.plan.is_some() {
                     self.sort_scan(fx);
@@ -2084,6 +3300,15 @@ impl App {
                     return;
                 }
                 f.rules.remove(index);
+                if folder == self.sort.selected {
+                    if index < self.sort.rule_ids.len() {
+                        self.sort.rule_ids.remove(index);
+                    }
+                    self.sort.sync_rule_ids();
+                    if self.sort.editor.as_ref().is_some_and(|e| e.folder == folder && e.index == Some(index)) {
+                        self.sort.editor = None;
+                    }
+                }
                 fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
                 if folder == self.sort.selected && self.sort.plan.is_some() {
                     self.sort_scan(fx);
@@ -2096,11 +3321,19 @@ impl App {
                 }
                 let rule = f.rules.remove(from);
                 f.rules.insert(to, rule);
+                if folder == self.sort.selected && from < self.sort.rule_ids.len() && to < self.sort.rule_ids.len() {
+                    let rid = self.sort.rule_ids.remove(from);
+                    self.sort.rule_ids.insert(to, rid);
+                }
                 fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
                 if folder == self.sort.selected && self.sort.plan.is_some() {
                     self.sort_scan(fx);
                 }
             }
+            Do::RuleSort { folder, id, step } => self.sort_rule_drag(folder, id, step, fx),
+            Do::DragRule(id, step) => self.sort_rule_drag(self.sort.selected, id, step, fx),
+            Do::FocusCondition(index) => self.sort.active_condition = index,
+            Do::TypeCondition(value) => self.sort_do(mon, Do::EditorCondValue(self.sort.active_condition, value), fx),
             Do::ToggleRule { folder, index } => {
                 let Some(f) = self.sort.config.folders.get_mut(folder) else { return };
                 let Some(rule) = f.rules.get_mut(index) else { return };
@@ -2113,6 +3346,24 @@ impl App {
             Do::ApplyPreset { folder, preset } => {
                 let Some(f) = self.sort.config.folders.get_mut(folder) else { return };
                 f.rules = preset_rules(preset);
+                if folder == self.sort.selected {
+                    self.sort.editor = None;
+                    self.sort.rule_ids.clear();
+                    self.sort.sync_rule_ids();
+                }
+                fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
+                if folder == self.sort.selected && self.sort.plan.is_some() {
+                    self.sort_scan(fx);
+                }
+            }
+            Do::ResetRules(folder) => {
+                let Some(f) = self.sort.config.folders.get_mut(folder) else { return };
+                f.rules.clear();
+                if folder == self.sort.selected {
+                    self.sort.editor = None;
+                    self.sort.rule_ids.clear();
+                    self.sort.sync_rule_ids();
+                }
                 fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
                 if folder == self.sort.selected && self.sort.plan.is_some() {
                     self.sort_scan(fx);
@@ -2125,10 +3376,234 @@ impl App {
                     self.sort_scan(fx);
                 }
             }
+            Do::EditRule { folder, index } => {
+                self.sort.active_condition = 0;
+                let Some(f) = self.sort.config.folders.get(folder) else { return };
+                self.sort.editor = match index {
+                    Some(i) => f.rules.get(i).map(|r| RuleEditor::from_rule(folder, i, r)),
+                    None => Some(RuleEditor::new_blank(folder)),
+                };
+            }
+            Do::CloseEditor => {
+                self.sort.editor = None;
+            }
+            Do::EditorName(name) => {
+                if let Some(ed) = &mut self.sort.editor {
+                    ed.name = name;
+                    ed.error = None;
+                }
+            }
+            Do::EditorAny(any) => {
+                if let Some(ed) = &mut self.sort.editor {
+                    ed.any = any;
+                }
+            }
+            Do::EditorAddCond => {
+                if let Some(ed) = &mut self.sort.editor {
+                    ed.conds.push(CondDraft::new_default());
+                    self.sort.active_condition = ed.conds.len() - 1;
+                    ed.turn = ed.turn.wrapping_add(1);
+                }
+            }
+            Do::EditorRemoveCond(idx) => {
+                if let Some(ed) = &mut self.sort.editor
+                    && idx < ed.conds.len()
+                {
+                    ed.conds.remove(idx);
+                    self.sort.active_condition = 0;
+                    ed.turn = ed.turn.wrapping_add(1);
+                }
+            }
+            Do::EditorCondField(idx, field) => {
+                if let Some(ed) = &mut self.sort.editor
+                    && let Some(c) = ed.conds.get_mut(idx)
+                {
+                    c.field = field;
+                    self.sort.active_condition = idx;
+                    c.op = field.default_op();
+                    c.value.clear();
+                    c.kinds = if field == CondField::Kind { vec![Kind::Document] } else { vec![] };
+                    ed.turn = ed.turn.wrapping_add(1);
+                    ed.error = None;
+                }
+            }
+            Do::EditorCondOp(idx, op) => {
+                if let Some(ed) = &mut self.sort.editor
+                    && let Some(c) = ed.conds.get_mut(idx)
+                {
+                    c.op = op;
+                    ed.error = None;
+                }
+            }
+            Do::EditorCondValue(idx, val) => {
+                if let Some(ed) = &mut self.sort.editor
+                    && let Some(c) = ed.conds.get_mut(idx)
+                {
+                    c.value = val;
+                    ed.error = None;
+                }
+            }
+            Do::EditorCondToggleKind(idx, kind) => {
+                if let Some(ed) = &mut self.sort.editor
+                    && let Some(c) = ed.conds.get_mut(idx)
+                {
+                    if let Some(pos) = c.kinds.iter().position(|&k| k == kind) {
+                        if c.kinds.len() > 1 {
+                            c.kinds.remove(pos);
+                        }
+                    } else {
+                        c.kinds.push(kind);
+                    }
+                    ed.error = None;
+                }
+            }
+            Do::EditorDestTrash(trash) => {
+                if let Some(ed) = &mut self.sort.editor {
+                    ed.trash = trash;
+                    ed.error = None;
+                }
+            }
+            Do::EditorDestText(dest) => {
+                if let Some(ed) = &mut self.sort.editor {
+                    ed.trash = false;
+                    ed.dest = dest;
+                    ed.error = None;
+                }
+            }
+            Do::EditorInsertToken(token) => {
+                if let Some(ed) = &mut self.sort.editor {
+                    ed.trash = false;
+                    ed.dest.push_str(token);
+                    ed.turn = ed.turn.wrapping_add(1);
+                    ed.error = None;
+                }
+            }
+            Do::EditorSave => {
+                let Some(ed) = self.sort.editor.clone() else { return };
+                match ed.to_rule(false) {
+                    Ok(rule) => {
+                        self.sort.editor = None;
+                        match ed.index {
+                            Some(index) => self.sort_do(mon, Do::UpdateRule { folder: ed.folder, index, rule }, fx),
+                            None => self.sort_do(mon, Do::AddRule { folder: ed.folder, rule }, fx),
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(cur) = &mut self.sort.editor {
+                            cur.error = Some(err);
+                        }
+                    }
+                }
+            }
+            Do::IgnoreDraft(val) => {
+                self.sort.ignore_draft = val;
+            }
+            Do::AddIgnore => {
+                let pat = self.sort.ignore_draft.trim().to_string();
+                if pat.is_empty() {
+                    return;
+                }
+                self.sort.ignore_draft.clear();
+                self.sort.ignore_turn = self.sort.ignore_turn.wrapping_add(1);
+                if !self.sort.config.ignore.iter().any(|x| x.eq_ignore_ascii_case(&pat)) {
+                    self.sort.config.ignore.push(pat);
+                    fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
+                    if self.sort.plan.is_some() {
+                        self.sort_scan(fx);
+                    }
+                }
+            }
+            Do::RemoveIgnore(pat) => {
+                let before = self.sort.config.ignore.len();
+                self.sort.config.ignore.retain(|x| !x.eq_ignore_ascii_case(&pat));
+                if self.sort.config.ignore.len() != before {
+                    fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
+                    if self.sort.plan.is_some() {
+                        self.sort_scan(fx);
+                    }
+                }
+            }
         }
     }
 
-    fn sort_scan(&mut self, fx: &mut Vec<Effect>) {
+    fn sort_rule_drag(&mut self, folder: usize, carried: u64, step: Sorted, fx: &mut Vec<Effect>) {
+        if folder != self.sort.selected {
+            return;
+        }
+        self.sort.sync_rule_ids();
+        if step == Sorted::Start {
+            if self.sort.rule_ids.contains(&carried)
+                && let Some(f) = self.sort.config.folders.get(folder)
+            {
+                self.sort.rule_sorting = Some(RuleSorting {
+                    folder,
+                    drag_id: carried,
+                    before_rules: f.rules.clone(),
+                    before_ids: self.sort.rule_ids.clone(),
+                });
+            }
+            return;
+        }
+        let Some(sorting) = &self.sort.rule_sorting else { return };
+        if sorting.folder != folder || sorting.drag_id != carried {
+            return;
+        }
+        match step {
+            Sorted::Start | Sorted::Over(_) | Sorted::Away => {}
+            Sorted::Near(slot, after) => {
+                let Some(from) = self.sort.rule_ids.iter().position(|&x| x == carried) else {
+                    return;
+                };
+                let Some(f) = self.sort.config.folders.get_mut(folder) else { return };
+                if from >= f.rules.len() {
+                    return;
+                }
+                let rule = f.rules.remove(from);
+                let rid = self.sort.rule_ids.remove(from);
+                let at = self
+                    .sort
+                    .rule_ids
+                    .iter()
+                    .position(|&x| x == slot)
+                    .map_or(f.rules.len(), |i| i + usize::from(after));
+                let at = at.min(f.rules.len());
+                f.rules.insert(at, rule);
+                self.sort.rule_ids.insert(at, rid);
+            }
+            Sorted::Cancel => {
+                if let Some(s) = self.sort.rule_sorting.take()
+                    && let Some(f) = self.sort.config.folders.get_mut(folder)
+                {
+                    f.rules = s.before_rules;
+                    self.sort.rule_ids = s.before_ids;
+                }
+            }
+            Sorted::Drop => {
+                if let Some(s) = self.sort.rule_sorting.take() {
+                    let changed = self
+                        .sort
+                        .config
+                        .folders
+                        .get(folder)
+                        .is_some_and(|f| f.rules != s.before_rules);
+                    if changed {
+                        if let Some(ed) = &mut self.sort.editor
+                            && let Some(index) = ed.index
+                            && let Some(id) = s.before_ids.get(index)
+                        {
+                            ed.index = self.sort.rule_ids.iter().position(|v|v == id);
+                        }
+                        fx.push(Effect::Sort(Ask::SaveConfig(self.sort.config.clone())));
+                        if self.sort.plan.is_some() {
+                            self.sort_scan(fx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn sort_scan(&mut self, fx: &mut Vec<Effect>) {
         let Some(folder) = self.sort.config.folders.get(self.sort.selected).cloned() else {
             return;
         };
@@ -2139,6 +3614,16 @@ impl App {
         fx.push(Effect::Sort(Ask::Scan {
             generation: self.sort.generation,
             folder,
+            ignore: self.sort.config.ignore.clone(),
+        }));
+    }
+
+    pub(crate) fn sort_count(&self, fx: &mut Vec<Effect>) {
+        if self.sort.config.folders.is_empty() {
+            return;
+        }
+        fx.push(Effect::Sort(Ask::CountFolders {
+            folders: self.sort.config.folders.clone(),
             ignore: self.sort.config.ignore.clone(),
         }));
     }
@@ -2161,7 +3646,7 @@ impl App {
         }
         self.sort.pill_undo = None;
         self.state.pill.clear_said();
-        self.sort_do(Do::Undo(id), fx);
+        self.sort_do(0, Do::Undo(id), fx);
         true
     }
 }
@@ -2570,6 +4055,59 @@ mod tests {
     }
 
     #[test]
+    fn v38_late_results_keep_new_scan() {
+        let mut app = App::new(Default::default(), Default::default());
+        app.sort.config.folders = vec![folder(vec![]), folder(vec![])];
+        app.sort.config.folders[1].path = r"D:\B".into();
+        app.on(1, Msg::Do(0, Action::Sort(Do::SelectFolder(1))));
+        let rec = HistoryEntry {
+            id: "run".into(), folder: app.sort.config.folders[0].path.clone(),
+            at: NOW, auto: false, undo_of: None, status: RunStatus::Done,
+            moves: vec![MoveRecord {
+                from: "a".into(), to: "b".into(), trash: false, trashed: String::new(),
+                is_dir: false, size: 1, modified: NOW,
+                file_id: FileId { volume: 1, index: 1 }, undone: false,
+            }],
+            created_dirs: vec![], skipped: vec![],
+        };
+        app.sort.interrupted.push(rec.clone());
+        app.on(2, Msg::Event(Event::Sort(Batch::Recovered {
+            generation: 0, run_id: rec.id.clone(), entry: Some(rec.clone()),
+            history: vec![rec.clone()], error: None,
+        })));
+        let recovered = app.sort.interrupted.is_empty() && app.sort.history.len() == 1;
+        app.sort.history.clear();
+        app.on(3, Msg::Event(Event::Sort(Batch::Applied {
+            generation: 0, entry: rec.clone(), auto: false, history: vec![rec],
+        })));
+        assert!(app.sort.busy && app.sort.just_done.is_none());
+        assert!(recovered && app.sort.history.len() == 1 && app.sort.pill_undo.is_some());
+    }
+
+    #[test]
+    fn v38_ignore_preserves_only_same_files() {
+        let mut app = App::new(Default::default(), Default::default());
+        let f = folder(preset_by_kind());
+        app.sort.config.folders.push(f.clone());
+        let mut p = plan(&PlanInput {
+            folder: &f, entries: &[entry("a.pdf"), entry("b.pdf"), entry("c.pdf")],
+            existing: &HashMap::new(), existing_dirs: &HashSet::new(), home_dir: "", now_unix: NOW,
+        });
+        app.sort.plan = Some(p.clone());
+        for i in &p.items {
+            app.on(1, Msg::Do(0, Action::Sort(Do::ToggleFile(i.id.clone()))));
+        }
+        app.on(2, Msg::Do(0, Action::Sort(Do::IgnoreFile("b.pdf".into()))));
+        p.items.retain(|i| i.source != "b.pdf");
+        p.items[1].file_id.index += 1;
+        let kept = p.items[0].id.clone();
+        app.on(3, Msg::Event(Event::Sort(Batch::Scanned {
+            generation: app.sort.generation, plan: Some(p), error: None,
+        })));
+        assert_eq!(app.sort.unticked, HashSet::from([kept]));
+    }
+
+    #[test]
     fn app_sort_lifecycle_untick_together_and_pill_undo() {
         let mut app = App::new(Default::default(), Default::default());
         let cfg = SortConfig {
@@ -2723,5 +4261,158 @@ mod tests {
         assert_eq!(p.items.len(), 10_000);
         assert!(p.skipped.is_empty());
         assert!(p.unmatched.is_empty());
+    }
+
+    #[test]
+    fn ui_helpers_summaries_tooltips_and_pill_toast() {
+        assert_eq!(folder_label(r"C:\Users\demo\Downloads"), "Tải xuống");
+        assert_eq!(folder_label(r"C:\Users\demo\Desktop"), "Màn hình nền");
+        assert_eq!(folder_label(r"D:\CongViec\TaiLieu"), "TaiLieu");
+
+        let rule = Rule {
+            name: "Hoá đơn cũ".into(),
+            on: true,
+            any: false,
+            when: vec![
+                Cond::Name(Match::Has, vec!["hoá đơn".into(), "invoice".into()]),
+                Cond::Older(30),
+            ],
+            to: To::Folder("Tài liệu/{năm}".into()),
+        };
+        let sum = rule_summary(&rule);
+        assert!(sum.contains("hoá đơn, invoice"), "{sum}");
+        assert!(sum.contains("cũ hơn 30 ngày"), "{sum}");
+
+        let tip = explain_tooltip(&[rule], &entry("hoa-don-t12.pdf"), NOW + 35 * DAY);
+        assert!(tip.contains("Hoá đơn cũ"), "{tip}");
+
+        let entry_rec = HistoryEntry {
+            id: "run-2".into(),
+            folder: r"C:\Users\demo\Downloads".into(),
+            at: NOW,
+            auto: true,
+            undo_of: None,
+            status: RunStatus::Done,
+            moves: vec![
+                MoveRecord {
+                    from: r"C:\Users\demo\Downloads\a.pdf".into(),
+                    to: r"C:\Users\demo\Downloads\Tài liệu\a.pdf".into(),
+                    trash: false,
+                    trashed: String::new(),
+                    is_dir: false,
+                    size: 100,
+                    modified: NOW,
+                    file_id: FileId { volume: 1, index: 1 },
+                    undone: false,
+                };
+                3
+            ],
+            created_dirs: vec![],
+            skipped: vec![],
+        };
+        assert_eq!(applied_pill_message(&entry_rec), "Đã xếp 3 file vào Tài liệu · Hoàn tác");
+    }
+
+    #[test]
+    fn editing_a_rule_preserves_exact_conditions() {
+        for c in [
+            Cond::Larger(1_048_576),
+            Cond::Not(Box::new(Cond::Older(7))),
+            Cond::Not(Box::new(Cond::Name(Match::Ends, vec![".pdf".into()]))),
+            Cond::Name(Match::Is, vec!["a, b.pdf".into()]),
+        ] {
+            assert_eq!(CondDraft::from_cond(&c).to_cond(), Ok(c));
+        }
+    }
+
+    #[test]
+    fn skipped_shelf_file_stays_on_shelf() {
+        let mut app = App::new(Default::default(), Default::default());
+        let path = r"C:\Demo\a.pdf".to_string();
+        app.shelf.push(crate::data::ShelfItem {
+            path: path.clone(), name: "a.pdf".into(), folder: "Demo".into(), size: Some(1), exists:true, icon: None,
+        });
+        let run = HistoryEntry {
+            id:"skip".into(), folder:r"C:\Demo".into(), at:NOW, auto:false, undo_of:None, status:RunStatus::Done,
+            moves:vec![], created_dirs:vec![], skipped:vec![Skipped{name:"a.pdf".into(),reason:"File đã thay đổi".into()}],
+        };
+        let fx = app.on(10, Msg::Event(Event::Sort(Batch::ShelfSorted {
+            path, message:String::new(), entry:Some(run), history:None,
+        })));
+        assert!(!fx.iter().any(|e| matches!(e,Effect::ShelfRemove(_))));
+        assert_eq!(app.shelf.len(),1);
+    }
+
+    #[test]
+    fn rule_editor_live_preview_and_drag_reorder_work() {
+        let mut app = App::new(Default::default(), Default::default());
+        let cfg = SortConfig {
+            ignore: vec!["*.bak".into()],
+            folders: vec![folder(preset_by_kind())],
+            broken: vec![],
+        };
+        app.on(10, Msg::Event(Event::Sort(Batch::Loaded {
+            config: cfg,
+            history: vec![],
+            interrupted: vec![],
+            notices: HashMap::new(),
+        })));
+        app.sort.generation = 1;
+        let entries = vec![
+            entry("hoá đơn 01.pdf"),
+            entry("hoa don 02.pdf"),
+            entry("invoice-march.pdf"),
+            entry("invoice-april.pdf"),
+            entry("anh.jpg"),
+        ];
+        app.on(20, Msg::Event(Event::Sort(Batch::Meta {
+            generation: 1,
+            folder: r"C:\Users\demo\Downloads".into(),
+            entries,
+            existing: HashMap::new(),
+            existing_dirs: HashSet::new(),
+            subdirs: vec!["Tài liệu".into(), "Kế toán".into()],
+            home_dir: r"C:\Users\demo".into(),
+            icons: HashMap::new(),
+        })));
+
+        // Tạo luật mới: Tên có chứa "hoá đơn, invoice" -> Kế toán/{năm}.
+        app.on(30, Msg::Do(0, Action::Sort(Do::EditRule { folder: 0, index: None })));
+        app.on(31, Msg::Do(0, Action::Sort(Do::EditorName("Hoá đơn".into()))));
+        app.on(32, Msg::Do(0, Action::Sort(Do::EditorCondField(0, CondField::Name))));
+        app.on(33, Msg::Do(0, Action::Sort(Do::EditorCondValue(0, "hoá đơn, invoice".into()))));
+        app.on(34, Msg::Do(0, Action::Sort(Do::EditorDestText("Kế toán/".into()))));
+        app.on(35, Msg::Do(0, Action::Sort(Do::EditorInsertToken("{năm}"))));
+        let live = app.sort.live_preview(NOW);
+        assert_eq!(live.matches.len(), 4, "phải khớp đúng 4 file hoá đơn/invoice: {live:?}");
+        assert!(live.matches[0].to_display.contains("Kế toán\\2026"));
+
+        let fx = app.on(36, Msg::Do(0, Action::Sort(Do::EditorSave)));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Sort(Ask::SaveConfig(_)))));
+        assert_eq!(app.sort.config.folders[0].rules[0].name, "Hoá đơn");
+
+        // Kéo đổi thứ tự luật như trang Pill: Start -> Near -> Cancel trả lại; Start -> Near -> Drop thì lưu.
+        let ids = app.sort.rule_drag_ids();
+        assert_eq!(ids.len(), 7);
+        let first_id = ids[0];
+        let third_id = ids[2];
+        app.on(40, Msg::Do(0, Action::Sort(Do::RuleSort { folder: 0, id: first_id, step: crate::msg::Sorted::Start })));
+        app.on(41, Msg::Do(0, Action::Sort(Do::RuleSort { folder: 0, id: first_id, step: crate::msg::Sorted::Near(third_id, true) })));
+        assert_eq!(app.sort.config.folders[0].rules[2].name, "Hoá đơn");
+        let fx_cancel = app.on(42, Msg::Do(0, Action::Sort(Do::RuleSort { folder: 0, id: first_id, step: crate::msg::Sorted::Cancel })));
+        assert!(!fx_cancel.iter().any(|e| matches!(e, Effect::Sort(Ask::SaveConfig(_)))));
+        assert_eq!(app.sort.config.folders[0].rules[0].name, "Hoá đơn");
+
+        app.on(50, Msg::Do(0, Action::Sort(Do::RuleSort { folder: 0, id: first_id, step: crate::msg::Sorted::Start })));
+        app.on(51, Msg::Do(0, Action::Sort(Do::RuleSort { folder: 0, id: first_id, step: crate::msg::Sorted::Near(third_id, true) })));
+        let fx_drop = app.on(52, Msg::Do(0, Action::Sort(Do::RuleSort { folder: 0, id: first_id, step: crate::msg::Sorted::Drop })));
+        assert!(fx_drop.iter().any(|e| matches!(e, Effect::Sort(Ask::SaveConfig(_)))));
+        assert_eq!(app.sort.config.folders[0].rules[2].name, "Hoá đơn");
+
+        // Cửa sổ ảo hoá cho danh sách 500 dòng.
+        let w = sort_window(500, 10, 320.0, 38.0);
+        assert_eq!(w.start, 10);
+        assert!(w.end - w.start <= 12, "chỉ dựng dòng đang thấy: {w:?}");
+        assert!(w.max_top > 400);
     }
 }

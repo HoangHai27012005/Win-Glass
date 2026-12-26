@@ -268,11 +268,9 @@ impl Files {
             emit,
         });
         let state = data.local.join("state.json");
-        let loaded = read_json::<Saved>(&state);
+        let loaded = read_state(&state);
         let state_writable = loaded.is_ok();
-        let mut saved = loaded.unwrap_or_default();
-        // Bản thử đầu tiên từng ghi đường dẫn thay cho mã băm.
-        saved.uses.retain(|u| u.id.len() == 16 && u.id.bytes().all(|b| b.is_ascii_hexdigit()));
+        let saved = loaded.unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         let out = data.clone();
         let initial = saved.clone();
@@ -680,6 +678,43 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -
     }
 }
 
+pub(crate) fn backups(path: &Path) -> Vec<PathBuf> {
+    let Some(dir) = path.parent() else { return vec![] };
+    let prefix = format!("{}.moi-", path.file_stem().unwrap_or_default().to_string_lossy());
+    let mut paths: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| {
+        let p = entry.path();
+        let suffix = p.file_stem()?.to_str()?.strip_prefix(&prefix)?;
+        (p.extension() == path.extension() && entry.file_type().ok()?.is_file()
+            && suffix.split('-').count() == 3 && suffix.split('-').all(|s| s.parse::<u64>().is_ok()))
+            .then_some(p)
+    }).collect();
+    paths.sort();
+    paths
+}
+
+pub(crate) fn read_merged<T: serde::de::DeserializeOwned + Default + serde::Serialize>(
+    path: &Path, merge: impl Fn(T, T) -> T,
+) -> io::Result<T> {
+    let mut value = read_json(path)?;
+    for alt in backups(path) {
+        let Ok(extra) = fs::read(&alt).and_then(|b| serde_json::from_slice(&b).map_err(io::Error::other)) else { continue };
+        value = merge(value, extra);
+        write_atomic(path, &serde_json::to_vec(&value).map_err(io::Error::other)?)?;
+        let _ = fs::remove_file(alt);
+    }
+    Ok(value)
+}
+
+fn read_state(path: &Path) -> io::Result<Saved> {
+    let mut saved = read_merged(path, |old, mut new: Saved| {
+        new.recover(old);
+        new.recovered = false;
+        new
+    })?;
+    saved.uses.retain(|u| u.id.len() == 16 && u.id.bytes().all(|b| b.is_ascii_hexdigit()));
+    Ok(saved)
+}
+
 pub(crate) fn separate_store(path: &Path, emit: &Emit) -> io::Result<PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("json");
@@ -695,30 +730,34 @@ fn write_state(
     mut writable: bool,
     rx: mpsc::Receiver<Saved>,
 ) {
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut recovered = None;
     let mut unsaved: Option<Saved> = None;
     let mut notified_error = false;
-    let mut flush_one = |mut pending: Saved, last: &mut Saved, unsaved: &mut Option<Saved>, notified_error: &mut bool| {
-        if pending == *last && unsaved.is_none() && writable {
+    let mut flush_one = |writable: &mut bool, closing: bool, mut pending: Saved, last: &mut Saved, unsaved: &mut Option<Saved>, notified_error: &mut bool| {
+        if pending == *last && unsaved.is_none() && *writable {
             return;
         }
         let before = pending.clone();
         let attempt = (|| -> io::Result<()> {
-            if !writable {
-                match read_json::<Saved>(&path) {
+            if !*writable {
+                match read_state(&path) {
                     Ok(old) => {
                         (data.emit)(Event::Recovered(Box::new(old.clone())));
                         recovered = Some(old);
                     }
+                    Err(_) if pending == Saved::default() => return Ok(()),
+                    Err(e) if !closing && Instant::now() < deadline => return Err(e),
                     Err(_) => path = separate_store(&path, &data.emit)?,
                 }
-                writable = true;
+                *writable = true;
             }
             if pending.recovered {
                 recovered = None;
             } else if let Some(old) = &recovered {
                 pending.recover(old.clone());
             }
+            if before == Saved::default() && recovered.is_some() { return Ok(()); }
             write_atomic(&path, &serde_json::to_vec(&pending).map_err(io::Error::other)?)
         })();
         match attempt {
@@ -739,10 +778,10 @@ fn write_state(
     };
 
     loop {
-        let next = if unsaved.is_some() {
+        let next = if unsaved.is_some() || (!writable && Instant::now() < deadline) {
             match rx.recv_timeout(Duration::from_secs(2)) {
                 Ok(s) => Some(s),
-                Err(mpsc::RecvTimeoutError::Timeout) => unsaved.clone(),
+                Err(mpsc::RecvTimeoutError::Timeout) => Some(unsaved.clone().unwrap_or_default()),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         } else {
@@ -760,16 +799,16 @@ fn write_state(
                 Ok(s) => pending = s,
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    flush_one(pending, &mut last, &mut unsaved, &mut notified_error);
+                    flush_one(&mut writable, true, pending, &mut last, &mut unsaved, &mut notified_error);
                     return;
                 }
             }
         }
-        flush_one(pending, &mut last, &mut unsaved, &mut notified_error);
+        flush_one(&mut writable, false, pending, &mut last, &mut unsaved, &mut notified_error);
     }
 
     if let Some(pending) = unsaved.take() {
-        flush_one(pending, &mut last, &mut unsaved, &mut notified_error);
+        flush_one(&mut writable, true, pending, &mut last, &mut unsaved, &mut notified_error);
     }
 }
 
@@ -1146,6 +1185,25 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
     }
 
     #[test]
+    fn v37_history() {
+        let mut new = Saved::default();
+        new.widgets.tools.notes.push("b".into());
+        let mut old = Saved::default();
+        old.widgets.tools.notes.push("a".into());
+        new.recover(old);
+        assert_eq!(new.widgets.tools.notes.len(), 2);
+        let mut saved = Saved::default();
+        let mut previous = Saved::default();
+        for s in [&mut saved, &mut previous] {
+            s.code.push(pilune_core::data::CodeDay { day: 3, apps: vec![("A".into(), 12)] });
+        }
+        previous.code.push(pilune_core::data::CodeDay { day: 2, apps: vec![] });
+        saved.recover(previous);
+        assert_eq!(saved.code.len(), 2);
+        assert_eq!(saved.code[1].apps[0].1, 24);
+    }
+
+    #[test]
     fn locked_state_at_open_is_not_overwritten() {
         let dir = Temp::new();
         let p = dir.0.join("state.json");
@@ -1180,6 +1238,7 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
         assert_eq!(fs::read(p).unwrap(), b"old");
         let alt = fs::read_dir(&dir.0).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("state.moi-")).unwrap();
         assert_eq!(read_json::<Saved>(&alt.path()).unwrap(), saved);
+        assert_eq!(dir.open().2.todos, saved.todos);
         assert_eq!(rx.try_iter().filter(|e| matches!(e, Event::Say(_))).count(), 1);
     }
 

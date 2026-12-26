@@ -1240,6 +1240,25 @@ struct ExeMeta {
     icon: Option<Option<Pic>>,
 }
 
+pub(crate) fn trim_exes<T>(cache: &mut HashMap<String, T>, live: impl Iterator<Item = String>) {
+    // Chừa chỗ cho app mở lại ngay. Không dựng tập đường dẫn ở mỗi nhịp.
+    if cache.len() > live.size_hint().0 + 64 {
+        let active: HashSet<_> = live.collect();
+        cache.retain(|path, _| active.contains(path));
+    }
+}
+
+#[test]
+fn ram_exes_follow_running_processes() {
+    let mut cache = HashMap::new();
+    for n in 0..500 {
+        cache.insert(n.to_string(), ());
+        trim_exes(&mut cache, [n.to_string()].into_iter());
+    }
+    assert!(cache.len() <= 65, "{}", cache.len());
+    assert!(cache.contains_key("499"));
+}
+
 struct WatcherState {
     buf: Vec<u64>,
     gpu: Option<GpuByPid>,
@@ -1417,6 +1436,7 @@ impl WatcherState {
 
         self.prev_cpu = next_cpu;
         self.pid_meta.retain(|k, _| alive.contains(k));
+        trim_exes(&mut self.exe_meta, self.pid_meta.values().map(|m| m.path.to_ascii_lowercase()));
         eco_store.prune(&alive);
         Some(out)
     }

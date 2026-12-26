@@ -118,13 +118,17 @@ pub(super) fn tool_dirs(name: &str, real: &Path) -> Vec<PathBuf> {
             .collect()
     };
     let mut out = match name {
-        "pnpm" => exact(&["v3/files", "v10/files", "v11/files"]),
+        "pnpm" => exact(&["v3/files", "v10/files", "v11/files"]).into_iter()
+            .flat_map(|d| children(&d).filter(|p| {
+                let n = p.file_name().unwrap_or_default().to_string_lossy();
+                n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit())
+            }).collect::<Vec<_>>()).collect(),
         "Yarn" => exact(&["v6", "v4"]).into_iter().flat_map(|d| {
             children(&d).filter(|p| p.file_name().unwrap_or_default().to_string_lossy().starts_with("npm-")
                 && is_plain_dir(&p.join("node_modules"))).collect::<Vec<_>>()
         }).collect(),
         // Bun dùng tên gói tuỳ ý, không có thư mục con cố định để dọn an toàn.
-        "pip" => exact(&["http-v2"]),
+        "pip" if is_plain_dir(&real.join("http-v2")) => exact(&["http-v2", "http", "wheels"]),
         "uv" if real.join("CACHEDIR.TAG").is_file() => children(real).filter(|d| {
             numbered(&d.file_name().unwrap_or_default().to_string_lossy(),
                 &["archive-v", "wheels-v", "simple-v", "sdists-v", "built-wheels-v", "builds-v"])
@@ -155,7 +159,7 @@ pub(super) fn tool_dirs(name: &str, real: &Path) -> Vec<PathBuf> {
             let kids: Vec<PathBuf> = children(real).collect();
             let has_browser = kids
                 .iter()
-                .any(|d| valid(d, &["chromium-", "firefox-", "webkit-"]));
+                .any(|d| valid(d, &["chromium-", "chromium_headless_shell-", "firefox-", "webkit-"]));
             if !has_browser {
                 vec![]
             } else {
@@ -179,8 +183,16 @@ pub(super) fn tool_dirs(name: &str, real: &Path) -> Vec<PathBuf> {
             .into_iter()
             .flat_map(|d| children(&d).filter(|c| {
                 let n = c.file_name().unwrap_or_default().to_string_lossy();
-                ["win32-", "win64-"].iter().any(|p| n.strip_prefix(p).is_some_and(|v|
-                    v.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))))
+                let Some(mut v) = n.strip_prefix("win32-").or_else(|| n.strip_prefix("win64-")) else { return false };
+                if d.ends_with("firefox") {
+                    v = ["stable_", "beta_", "nightly_"].iter().find_map(|p| v.strip_prefix(p)).unwrap_or(v);
+                    if let Some((base, build)) = v.rsplit_once(['a', 'b'])
+                        && !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        v = base;
+                    }
+                }
+                v.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
             }).collect::<Vec<_>>()).collect(),
         _ => vec![],
     };
@@ -203,7 +215,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             .is_some_and(|list| list.iter().any(|(_, n)| n.eq_ignore_ascii_case(exe)))
     };
     let mut jobs = vec![];
-    let Some(protected) = protected() else { return vec![] };
+    let protected = protected();
     let mut seen = std::collections::HashSet::new();
     let mut add =
         |name: &str, group, default, note: &str, paths: Vec<PathBuf>, kind: Kind, exe: &str| {
@@ -212,7 +224,8 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             }
             let mut roots = vec![];
             for p in paths {
-                if let Some(root) = Root::checked(&p, name == "File tạm của bạn", &cfg.bo_qua, &protected) {
+                let Some(protected) = &protected else { break };
+                if let Some(root) = Root::checked(&p, name == "File tạm của bạn", &cfg.bo_qua, protected) {
                     if root.path.join(".git").exists()
                         || root.path.join("Cargo.toml").is_file()
                         || root.path.join("package.json").is_file()
@@ -649,7 +662,8 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             if running(exe) {
                 continue;
             }
-            if let Some(root) = Root::checked(&p, false, &cfg.bo_qua, &protected)
+            if let Some(protected) = &protected
+                && let Some(root) = Root::checked(&p, false, &cfg.bo_qua, protected)
                 && seen.insert(root.path.clone())
             {
                 offline_roots.push(root.with_exe(exe));

@@ -267,6 +267,31 @@ pub fn hex(s: &str) -> Option<Color> {
 }
 
 impl Theme {
+    pub(crate) fn tint_from_icon(&mut self, icon: &Theme) {
+        let top = adjust_chroma(icon.top, 1.65);
+        let deep = adjust_chroma(icon.deep, 1.55);
+        self.accent = mix_color(self.accent, icon.accent, 0.78);
+        self.accent_light = mix_white(self.accent, 0.58);
+        self.top = mix_color(self.top, top, 0.75);
+        self.deep = mix_color(self.deep, deep, 0.72);
+        self.surface.bottom = mix_color(self.surface.bottom, deep, 0.72);
+        self.surface.notch = mix_color(self.surface.notch, top, 0.70);
+        self.surface.notch_strip = mix_color(self.surface.notch_strip, top, 0.78);
+        self.surface.rich_scrim = true;
+        // Dải hình nền chỉ có một hàng điểm ảnh. Giữ lại chi tiết và chuyển màu bằng FadingBg.
+        if let Some(edges) = &mut self.strip {
+            for edge in edges {
+                let mut px = edge.0.px.clone();
+                for p in px.as_chunks_mut::<4>().0 {
+                    for (v, tint) in p.iter_mut().zip([top.b, top.g, top.r]) {
+                        *v = ((u16::from(*v) * 2 + u16::from(tint) * 3) / 5) as u8;
+                    }
+                }
+                *edge = Pic(Arc::new(Bitmap { w: edge.0.w, h: edge.0.h, px }));
+            }
+        }
+    }
+
     /// Giữ nền theo hình nền, chỉ thay màu nhấn.
     pub fn with_accent(&self, accent: Color) -> Theme {
         Theme { accent, accent_light: mix_white(accent, 0.58), ..self.clone() }

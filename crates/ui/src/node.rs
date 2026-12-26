@@ -205,6 +205,7 @@ pub struct Node<A> {
     pub fill: Option<Fill>,
     /// Nền khi rê chuột, phủ lên `fill`.
     pub hover: Option<Color>,
+    pub hover_width: Option<f32>,
     pub radius: f32,
     /// Màu chữ và màu icon một màu. Con không đặt thì lấy của cha.
     pub color: Option<Color>,
@@ -280,9 +281,14 @@ pub struct Drag<A> {
     pub slot: u64,
     /// Khoảng cách từ mỗi đầu nút tới vị trí 0 và 1, bằng bán kính núm kéo.
     pub inset: f32,
+    pub vertical: bool,
 }
 
 impl<A> Drag<A> {
+    pub fn value(&self, x: f32, y: f32, w: f32, h: f32) -> A {
+        if self.vertical { self.at(y, h) } else { self.at(x, w) }
+    }
+
     /// Hành động khi chuột ở `x`, tính từ mép trái của nút rộng `w`.
     pub fn at(&self, x: f32, w: f32) -> A {
         (self.make)(self.slot, ((x - self.inset) / (w - 2.0 * self.inset).max(1.0)).clamp(0.0, 1.0))
@@ -329,6 +335,7 @@ impl<A> Node<A> {
             align: Align::Start,
             fill: None,
             hover: None,
+            hover_width: None,
             radius: 0.0,
             color: None,
             opacity: 1.0,
@@ -455,8 +462,13 @@ impl<A> Node<A> {
         });
         self
     }
+    pub fn drag_y(mut self, slot: u64, inset: f32, make: fn(u64, f32) -> A) -> Self {
+        self.drag = Some(Drag { make, slot, inset, vertical: true });
+        self
+    }
+
     pub fn drag(mut self, slot: u64, inset: f32, make: fn(u64, f32) -> A) -> Self {
-        self.drag = Some(Drag { make, slot, inset });
+        self.drag = Some(Drag { make, slot, inset, vertical: false });
         self
     }
     pub fn sort(self, id: u64, make: Option<fn(u64, Sorted) -> A>) -> Self {
@@ -536,6 +548,7 @@ impl<A> Node<A> {
             align,
             fill,
             hover,
+            hover_width,
             radius,
             color,
             opacity,
@@ -588,6 +601,7 @@ impl<A> Node<A> {
             align,
             fill: fill.map(|f| scale_fill(f, k)),
             hover,
+            hover_width,
             radius: radius * k,
             color,
             opacity,
@@ -598,7 +612,7 @@ impl<A> Node<A> {
             press,
             on,
             wheel,
-            drag: drag.map(|Drag { make, slot, inset }| Drag { make, slot, inset: inset * k }),
+            drag: drag.map(|Drag { make, slot, inset, vertical }| Drag { make, slot, inset: inset * k, vertical }),
             carry,
             accept,
             sort: sort.map(|Sort { id, group, make, nest, away, source }| {
@@ -628,6 +642,7 @@ impl<A> Node<A> {
             align,
             fill,
             hover: _,
+            hover_width: _,
             radius,
             color,
             opacity,
@@ -675,6 +690,7 @@ impl<A> Node<A> {
             align,
             fill,
             hover: None,
+            hover_width: None,
             radius,
             color,
             opacity,
@@ -890,4 +906,15 @@ mod tests {
         assert_eq!(kids[0].color, Some(MUTED));
         assert!(kids[0].key.is_none());
     }
+}
+
+#[test]
+fn vertical_drag_uses_height_and_scroll_grip_tracks_content() {
+    let node = row([]).drag_y(0, 5., |_, v| v);
+    let drag = node.drag.unwrap();
+    assert_eq!(drag.value(0., 50., 10., 100.), 0.5);
+    assert_eq!(drag.value(10., -20., 10., 100.), 0.);
+    assert_eq!(drag.value(10., 120., 10., 100.), 1.);
+    assert_eq!(crate::hit::grip_height(100., 100.), 50.);
+    assert_eq!(crate::hit::grip_height(100., 900.), 22.);
 }

@@ -72,7 +72,8 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
     let mut max_w = if notch { MAX_PILL_W - SHOULDER_SZ * 2.0 } else { MAX_PILL_W };
     let h = if drop_file { DROP_PILL_H.max(base_h) } else { base_h };
 
-    let (name, content, fixed_w, edge) = match &cx.app.pill {
+    let pill = if cx.app.pill_visible_on(cx.monitor) { &cx.app.pill } else { &Pill::Date };
+    let (name, content, fixed_w, edge) = match pill {
         Pill::Date => ("date", pill_date(cx, h), None, None),
         Pill::Media(media) => {
             let w = lyric_pill_w(cx, show_wait, h);

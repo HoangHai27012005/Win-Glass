@@ -193,16 +193,16 @@ fn tray_selected_and_kill_menu_render_cleanly() {
 
     let menu_normal = view::menu(&Cx::new(&app, 0, &ink), &Menu::Tray(4));
     let (laid_mn, bmp_mn) = draw(&ink, &menu_normal);
-    assert!(all(&menu_normal).contains("Docker|Tắt hẳn Docker"), "{}", all(&menu_normal));
+    assert!(all(&menu_normal).contains("Docker|Ẩn khỏi khay|Tắt hẳn Docker"), "{}", all(&menu_normal));
     let mut hits = vec![];
     targets(&menu_normal, &laid_mn, &mut hits);
-    assert_eq!(hits.len(), 1);
-    assert!(hits[0].0 >= 28.0 && hits[0].1 >= 28.0);
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|&(w, h, _)| w >= 28.0 && h >= 28.0));
 
     app.tray_kill_confirm = Some(4);
     let menu_sure = view::menu(&Cx::new(&app, 0, &ink), &Menu::Tray(4));
     let (_, bmp_ms) = draw(&ink, &menu_sure);
-    assert!(all(&menu_sure).contains("Docker|Bấm lần nữa để tắt"), "{}", all(&menu_sure));
+    assert!(all(&menu_sure).contains("Docker|Ẩn khỏi khay|Bấm lần nữa để tắt"), "{}", all(&menu_sure));
 
     // Tiến trình trong thư mục Windows (can_kill = false): không có dòng "Tắt hẳn".
     app.tray_hidden[12].can_kill = false;

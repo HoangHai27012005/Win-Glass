@@ -35,7 +35,7 @@ use windows::core::{AgileReference, GUID, HSTRING, Interface, PCWSTR, h, impleme
 
 use crate::layer::to_ui_color;
 use crate::layout::RectF;
-use crate::paint::{Ink, draw_pic_cover};
+use crate::paint::{Ink, draw_cover_at};
 use crate::painter::WarpPainter;
 
 /// Mặt vẽ `CompositionSurfaceBrush` đưa từ ngoài vào cây [`crate::node::Node`].
@@ -427,6 +427,19 @@ impl ExternalVisual {
 
 // ---- Vẽ mô phỏng ngoại tuyến cho `paint()` (chỉ dùng trong kiểm thử và ảnh mẫu) ----
 
+/// Bìa album làm nền cả bảng: mềm vừa đủ để che điểm ảnh bị phóng to, vẫn nhận ra hình trên bìa.
+pub fn album_backdrop(src: &Pic) -> Pic {
+    let mut small = src.0.shrunk(240);
+    if let Some(b) = std::sync::Arc::get_mut(&mut small.0)
+        && b.px.len() == b.w as usize * b.h as usize * 4
+    {
+        for _ in 0..2 {
+            box_blur_rgba(&mut b.px, b.w as usize, b.h as usize, 2);
+        }
+    }
+    small
+}
+
 fn box_blur_rgba(buf: &mut [u8], w: usize, h: usize, radius: usize) {
     if radius == 0 || w == 0 || h == 0 {
         return;
@@ -493,7 +506,7 @@ pub(crate) fn paint_preview(
         return;
     }
     if surf.blur <= 0.01 && !surf.edge_fade && surf.base_tint.is_none() && surf.art_opacity >= 0.999 {
-        draw_pic_cover(rt, pic, rect, scale);
+        draw_cover_at(rt, pic, rect, scale, true);
         return;
     }
 
@@ -619,6 +632,22 @@ mod tests {
             c[3] = 255;
         }
         Pic(Arc::new(Bitmap { w: 32, h: 32, px }))
+    }
+
+    #[test]
+    fn tall_cover_centers_the_middle_band() {
+        let ink = Ink::new().unwrap();
+        let mut px = [0, 0, 0, 255].repeat(32 * 96);
+        px[32 * 32 * 4..64 * 32 * 4].fill(255);
+        let pic = Pic(Arc::new(Bitmap { w: 32, h: 96, px }));
+        let preview = Surface::cover(1, None).with_preview(Some(pic.clone()));
+        let still = Node::<()>::new(Kind::Pic(album_backdrop(&pic)))
+            .w(crate::node::Len::Fill(1.)).h(crate::node::Len::Fill(1.));
+        for n in [surface(preview, 32., 32.), still] {
+            let laid = layout(&ink, &n, 32., 32.);
+            let bmp = paint(&ink, &n, &laid, 1.);
+            assert!(bmp.px[(16 * 32 + 16) * 4] > 240);
+        }
     }
 
     #[test]

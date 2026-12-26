@@ -29,9 +29,10 @@ impl T3 {
         let wal = dir.join("statev2.sqlite-wal");
         let mut last = None;
         let mut previous = None;
+        let mut pace = Pace::default();
         let poll = worker.every(1, move || {
             let stamp = (stamp(&db), stamp(&wal));
-            if last == Some(stamp) {
+            if last == Some(stamp) || !pace.due() {
                 return;
             }
             let rows = read(&db);
@@ -45,7 +46,7 @@ impl T3 {
                 return;
             }
             last = Some(stamp);
-            publish(&mut previous, rows.ok(), &emit);
+            pace.read(publish(&mut previous, rows.ok(), &emit));
         });
         Some(Self { dir, _poll: poll })
     }
@@ -72,11 +73,35 @@ impl T3 {
     }
 }
 
-fn publish(previous: &mut Option<Option<Vec<Agent>>>, rows: Option<Vec<Agent>>, emit: &Emit) {
-    if previous.as_ref() != Some(&rows) {
+/// Kho của T3 đổi liên tục khi có agent chạy, mỗi lần đọc mất hàng chục mili giây.
+/// Danh sách không đổi thì giãn dần tới ba nhịp, đổi thì đọc lại ngay nhịp sau.
+#[derive(Default)]
+struct Pace {
+    skip: u32,
+    same: u32,
+}
+
+impl Pace {
+    fn due(&mut self) -> bool {
+        let due = self.skip == 0;
+        self.skip = self.skip.saturating_sub(1);
+        due
+    }
+
+    fn read(&mut self, changed: bool) {
+        self.same = if changed { 0 } else { (self.same + 1).min(2) };
+        self.skip = self.same;
+    }
+}
+
+/// Trả về `true` khi danh sách khác lần trước.
+fn publish(previous: &mut Option<Option<Vec<Agent>>>, rows: Option<Vec<Agent>>, emit: &Emit) -> bool {
+    let changed = previous.as_ref() != Some(&rows);
+    if changed {
         *previous = Some(rows.clone());
         emit(Event::Agents(rows));
     }
+    changed
 }
 
 fn link(environment: &str, id: &str) -> Option<String> {
@@ -201,3 +226,19 @@ pub(crate) fn sessions() -> std::collections::HashMap<String, Session> {
 #[cfg(test)]
 #[path = "../tests/agents/check.rs"]
 mod tests;
+
+#[test]
+fn unchanged_agents_are_read_less_often_and_a_change_resets_the_pace() {
+    let mut pace = Pace::default();
+    let mut reads = 0;
+    for _ in 0..30 {
+        if pace.due() {
+            reads += 1;
+            pace.read(false);
+        }
+    }
+    assert!((10..=11).contains(&reads), "{reads}");
+    while !pace.due() {}
+    pace.read(true);
+    assert!(pace.due(), "vừa đổi thì đọc lại ngay nhịp sau");
+}

@@ -545,7 +545,7 @@ mod tests {
     }
     impl Drop for Temp { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
     fn touch(p: &Path, data: &[u8], secs: u64) { fs::write(p, data).unwrap(); fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(secs)).unwrap(); }
-    fn screen() -> Screen { let r = Rect { x: 0, y: 0, w: 1920, h: 1080 }; Screen { info: MonitorInfo { rect: r, scale: 1.0, hz: 60 }, work: r, handle: 1, adapter: (0, 0), device: r"\\.\DISPLAY1".into() } }
+    fn screen() -> Screen { let r = Rect { x: 0, y: 0, w: 1920, h: 1080 }; Screen { info: MonitorInfo { rect: r, scale: 1.0, hz: 60 }, work: r, handle: 1, adapter: (0, 0), key: String::new(), device: r"\\.\DISPLAY1".into() } }
     fn decode(path: &Path, _: (u32, u32)) -> Option<Pic> { (!fs::read(path).ok()?.starts_with(b"BAD")).then(|| Pic(Arc::new(Bitmap { w: 400, h: 300, px: vec![120; 400 * 300 * 4] }))) }
     fn drain(rx: &mpsc::Receiver<Event>) -> Option<Walls> { let mut last = None; while let Ok(Event::Walls(ws)) = rx.recv_timeout(Duration::from_millis(350)) { last = Some(ws); } last }
 

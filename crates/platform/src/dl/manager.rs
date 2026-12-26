@@ -392,6 +392,10 @@ fn poll_hyper(shared: &Arc<Shared>) {
         match result {
             Some(list) => {
                 g.hyper_running = true;
+                // Chỉ bỏ ID sau khi đã đọc được danh sách mới từ HyperDownload.
+                let live: HashSet<_> = list.iter().map(|item| item.gid.as_str()).collect();
+                g.seen_hyper_active.retain(|k| k.strip_prefix("hd:").is_some_and(|id| live.contains(id)));
+                g.emitted_done.retain(|k| k.strip_prefix("hd:").is_none_or(|id| live.contains(id)));
                 for item in &list {
                     let key = format!("hd:{}", item.gid);
                     match item.status {
@@ -643,6 +647,7 @@ fn cancel_download(shared: &Arc<Shared>, id: &str) {
             return;
         };
         let entry = g.local.remove(pos);
+        g.emitted_done.remove(id);
         let reg = g.engine_cfg.registry_file();
         g.publish(&shared.emit);
         (entry, reg)

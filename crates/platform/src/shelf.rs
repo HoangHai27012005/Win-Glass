@@ -12,11 +12,13 @@ use pilune_core::msg::{Emit, Event};
 use pilune_core::shelf::{MAX_ITEMS, merge_paths, name_and_folder, remove_path, unique_paths};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HGDIOBJ};
-use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
+};
 use windows::Win32::UI::Shell::{
     ILFree, IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON,
-    SHGFI_LARGEICON, SHGetFileInfoW, SHOpenFolderAndSelectItems, SHParseDisplayName,
-    SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellExecuteW,
+    SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHOpenFolderAndSelectItems,
+    SHParseDisplayName, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
@@ -46,6 +48,7 @@ struct Inner {
     /// Tăng mỗi lần danh sách đổi, để bản đọc dở của danh sách cũ không ghi đè lên giao diện.
     turn: u64,
     writable: bool,
+    retry_until: Option<std::time::Instant>,
     dirty: bool,
     saving: bool,
     alternate: Option<PathBuf>,
@@ -61,9 +64,16 @@ pub struct Shelf {
     save_cv: Arc<Condvar>,
 }
 
+fn read_shelf(path: &Path) -> io::Result<Vec<String>> {
+    crate::files::read_merged(path, |mut old: Vec<String>, new| {
+        merge_paths(&mut old, &new);
+        old
+    })
+}
+
 impl Shelf {
     pub fn start(worker: &Worker, store: PathBuf, emit: Emit) -> Self {
-        let loaded = crate::files::read_json::<Vec<String>>(&store);
+        let loaded = read_shelf(&store);
         let writable = loaded.is_ok();
         let mut paths = loaded.unwrap_or_default();
         paths = unique_paths(&paths);
@@ -75,10 +85,12 @@ impl Shelf {
             inner: Arc::new(Mutex::new(Inner {
                 paths,
                 writable,
+                retry_until: Some(std::time::Instant::now() + std::time::Duration::from_secs(30)),
                 ..Inner::default()
             })),
             save_cv: Arc::new(Condvar::new()),
         };
+        if !writable { shelf.save(); }
         shelf.schedule_sync(false);
         shelf
     }
@@ -118,8 +130,8 @@ impl Shelf {
             st.dirty = true;
             st.turn += 1;
         }
-        self.save();
         (self.emit)(Event::Shelf(Vec::new()));
+        self.save();
     }
 
     /// Ghi danh sách hiện tại ở luồng nền; nếu lỗi thì giữ cờ bẩn để thử lại và xả đồng bộ khi thoát.
@@ -131,18 +143,18 @@ impl Shelf {
             self.emit.clone(),
         );
         self.worker.run(move || {
-            flush_save(&inner, &save_cv, &store, &emit);
+            flush_save(&inner, &save_cv, &store, &emit, false);
             let mut st = inner.lock().unwrap();
-            if !st.dirty || st.retrying { return; }
+            if (!st.dirty && st.writable) || st.retrying { return; }
             st.retrying = true;
             drop(st);
             let weak = Arc::downgrade(&inner);
             crate::worker::aside(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 let Some(inner) = weak.upgrade() else { return };
-                flush_save(&inner, &save_cv, &store, &emit);
+                flush_save(&inner, &save_cv, &store, &emit, false);
                 let mut st = inner.lock().unwrap();
-                if !st.dirty {
+                if !st.dirty && (st.writable || st.retry_until.is_none_or(|end| std::time::Instant::now() >= end)) {
                     st.retrying = false;
                     return;
                 }
@@ -151,7 +163,10 @@ impl Shelf {
     }
 
     pub fn refresh(&self) {
-        if self.inner.lock().unwrap().dirty {
+        let st = self.inner.lock().unwrap();
+        let reload = st.dirty || !st.writable;
+        drop(st);
+        if reload {
             self.save();
         }
         self.schedule_sync(true);
@@ -160,75 +175,85 @@ impl Shelf {
     fn schedule_sync(&self, recheck_icons: bool) {
         let inner = self.inner.clone();
         let emit = self.emit.clone();
-        self.worker.run(move || {
-            ensure_worker_com();
-            let (turn, snapshot) = {
-                let st = inner.lock().unwrap();
-                let known = |p: &String| if recheck_icons { None } else { st.icons.get(&p.to_lowercase()).cloned() };
-                (st.turn, st.paths.iter().map(|p| (p.clone(), known(p))).collect::<Vec<_>>())
-            };
-
-            let mut updated_icons = Vec::new();
-            let mut items = Vec::with_capacity(snapshot.len());
-            for (path, cached_icon) in snapshot {
-                let (name, folder) = name_and_folder(&path);
-                let (exists, size) = match fs::metadata(&path) {
-                    Ok(meta) => (true, meta.is_file().then_some(meta.len())),
-                    Err(_) => (false, None),
-                };
-                let icon = if !exists {
-                    updated_icons.push((path.to_lowercase(), None));
-                    None
-                } else if let Some(cached) = cached_icon {
-                    cached
-                } else {
-                    let loaded = file_icon_in_com(&path, ICON_PX);
-                    updated_icons.push((path.to_lowercase(), loaded.clone()));
-                    loaded
-                };
-                items.push(ShelfItem { path, name, folder, size, exists, icon });
-            }
-
-            {
-                let mut st = inner.lock().unwrap();
-                let keep: std::collections::HashSet<String> =
-                    st.paths.iter().map(|p| p.to_lowercase()).collect();
-                for (k, v) in updated_icons {
-                    if keep.contains(&k) {
-                        st.icons.insert(k, v);
-                    }
-                }
-                st.icons.retain(|k, _| keep.contains(k));
-                if st.turn != turn {
-                    return;
-                }
-            }
-            emit(Event::Shelf(items));
-        });
+        self.worker.run(move || sync_items(&inner, &emit, recheck_icons));
     }
+}
+
+fn sync_items(inner: &Mutex<Inner>, emit: &Emit, recheck_icons: bool) {
+    ensure_worker_com();
+    let (turn, snapshot) = {
+        let st = inner.lock().unwrap();
+        let known = |p: &String| if recheck_icons { None } else { st.icons.get(&p.to_lowercase()).cloned() };
+        (st.turn, st.paths.iter().map(|p| (p.clone(), known(p))).collect::<Vec<_>>())
+    };
+
+    let mut updated_icons = Vec::new();
+    let mut items = Vec::with_capacity(snapshot.len());
+    for (path, cached_icon) in snapshot {
+        let (name, folder) = name_and_folder(&path);
+        let (exists, size) = match fs::metadata(&path) {
+            Ok(meta) => (true, meta.is_file().then_some(meta.len())),
+            Err(_) => (false, None),
+        };
+        let icon = if !exists {
+            updated_icons.push((path.to_lowercase(), None));
+            None
+        } else if let Some(cached) = cached_icon {
+            cached
+        } else {
+            let loaded = file_icon_in_com(&path, ICON_PX);
+            updated_icons.push((path.to_lowercase(), loaded.clone()));
+            loaded
+        };
+        items.push(ShelfItem { path, name, folder, size, exists, icon });
+    }
+
+    {
+        let mut st = inner.lock().unwrap();
+        let keep: std::collections::HashSet<String> =
+            st.paths.iter().map(|p| p.to_lowercase()).collect();
+        for (k, v) in updated_icons {
+            if keep.contains(&k) {
+                st.icons.insert(k, v);
+            }
+        }
+        st.icons.retain(|k, _| keep.contains(k));
+        if st.turn != turn {
+            return;
+        }
+    }
+    emit(Event::Shelf(items));
 }
 
 impl Drop for Shelf {
     fn drop(&mut self) {
-        flush_save(&self.inner, &self.save_cv, &self.store, &self.emit);
+        flush_save(&self.inner, &self.save_cv, &self.store, &self.emit, true);
     }
 }
 
-fn flush_save(inner: &Mutex<Inner>, save_cv: &Condvar, store: &Path, emit: &Emit) {
+fn flush_save(inner: &Mutex<Inner>, save_cv: &Condvar, store: &Path, emit: &Emit, closing: bool) {
     loop {
         let mut st = inner.lock().unwrap();
         while st.saving {
             st = save_cv.wait(st).unwrap();
         }
-        if !st.dirty { return; }
+        if !st.dirty && (st.writable || closing) { return; }
         st.saving = true;
         let retry_read = !st.writable;
         drop(st);
         let result = (|| -> io::Result<u64> {
             if retry_read {
-                let (mut old, alternate) = match crate::files::read_json::<Vec<String>>(store) {
+                let (mut old, alternate) = match read_shelf(store) {
                     Ok(paths) => (unique_paths(&paths), None),
-                    Err(_) => (vec![], Some(crate::files::separate_store(store, emit)?)),
+                    Err(e) => {
+                        let st = inner.lock().unwrap();
+                        if !st.dirty || st.paths.is_empty() { return Ok(st.turn); }
+                        if !closing && st.retry_until.is_some_and(|end| std::time::Instant::now() < end) {
+                            return Err(e);
+                        }
+                        drop(st);
+                        (vec![], Some(crate::files::separate_store(store, emit)?))
+                    }
                 };
                 let mut st = inner.lock().unwrap();
                 merge_paths(&mut old, &st.paths);
@@ -239,6 +264,7 @@ fn flush_save(inner: &Mutex<Inner>, save_cv: &Condvar, store: &Path, emit: &Emit
                 st.turn += 1;
             }
             let st = inner.lock().unwrap();
+            if !st.dirty { return Ok(st.turn); }
             let (paths, turn, alt) = (st.paths.clone(), st.turn, st.alternate.clone());
             drop(st);
             let bytes = serde_json::to_vec(&paths).map_err(io::Error::other)?;
@@ -246,6 +272,11 @@ fn flush_save(inner: &Mutex<Inner>, save_cv: &Condvar, store: &Path, emit: &Emit
             Ok(turn)
         })();
         let mut st = inner.lock().unwrap();
+        if retry_read && st.writable && !closing {
+            drop(st);
+            sync_items(inner, emit, false);
+            st = inner.lock().unwrap();
+        }
         st.saving = false;
         save_cv.notify_all();
         match result {
@@ -297,6 +328,56 @@ pub fn reveal(path: &str) -> io::Result<()> {
 pub fn file_icon(path: &str, px: u32) -> Option<Pic> {
     let _com = ComGuard::init();
     file_icon_in_com(path, px)
+}
+
+/// Lấy icon thật của Windows cho loại file theo đuôi (ví dụ `".pdf"`, `".jpg"`) hoặc thư mục (`"__dir__"`),
+/// không cần file thật tồn tại trên ổ đĩa.
+pub fn type_icon(key: &str) -> Option<Pic> {
+    let _com = ComGuard::init();
+    type_icon_in_com(key)
+}
+
+/// Lấy hàng loạt icon loại file/thư mục trong cùng một phiên COM.
+pub fn load_type_icons(keys: &[String]) -> HashMap<String, Pic> {
+    let _com = ComGuard::init();
+    let mut out = HashMap::with_capacity(keys.len());
+    for k in keys {
+        if let Some(p) = type_icon_in_com(k) {
+            out.insert(k.clone(), p);
+        }
+    }
+    out
+}
+
+fn type_icon_in_com(key: &str) -> Option<Pic> {
+    let (sample, attrs) = if key == pilune_core::sort::ICON_DIR {
+        ("folder".to_string(), FILE_ATTRIBUTE_DIRECTORY)
+    } else if key.starts_with('.') && key.len() > 1 {
+        (format!("a{key}"), FILE_ATTRIBUTE_NORMAL)
+    } else {
+        ("file".to_string(), FILE_ATTRIBUTE_NORMAL)
+    };
+    let wide = encode_wide_nul(&sample);
+    let mut sfi = SHFILEINFOW::default();
+    // SAFETY: `wide` kết thúc bằng NUL, `sfi` hợp lệ; cờ `SHGFI_USEFILEATTRIBUTES` không chạm đĩa, `hIcon` được huỷ ngay sau khi sao chép.
+    let got = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            attrs,
+            Some(&mut sfi),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES,
+        )
+    };
+    if got != 0 && !sfi.hIcon.0.is_null() {
+        let pic = from_hicon(sfi.hIcon.0 as isize);
+        // SAFETY: `SHGFI_ICON` giao quyền huỷ `hIcon` cho người gọi.
+        unsafe {
+            let _ = DestroyIcon(sfi.hIcon);
+        }
+        return pic;
+    }
+    None
 }
 
 fn file_icon_in_com(path: &str, px: u32) -> Option<Pic> {
@@ -437,6 +518,35 @@ mod tests {
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
         let saved: Vec<String> = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
         assert!(saved.is_empty());
+    }
+
+    #[test]
+    fn v37_shelf_backup() {
+        let dir = TempDir::new();
+        let store = dir.0.join("ke.json");
+        let alt = dir.0.join("ke.moi-1-2-3.json");
+        fs::write(&store, br#"["a","b"]"#).unwrap();
+        fs::write(&alt, br#"["B","c"]"#).unwrap();
+        assert_eq!(read_shelf(&store).unwrap(), ["B", "c", "a"]);
+        assert!(!alt.exists());
+        assert_eq!(read_shelf(&store).unwrap(), ["B", "c", "a"]);
+    }
+
+    #[test]
+    fn v37_refresh_unlocks_shelf() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new();
+        let path = dir.0.join("ke.json");
+        let paths = vec![dir.0.join("a.txt")];
+        fs::write(&path, serde_json::to_vec(&paths).unwrap()).unwrap();
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let worker = Worker::start();
+        let (tx, rx) = mpsc::channel();
+        let shelf = Shelf::start(&worker, path, Arc::new(move |e| { let _ = tx.send(e); }));
+        assert!(recv_shelf(&rx).is_empty());
+        drop(lock);
+        shelf.refresh();
+        assert_eq!(recv_shelf(&rx).len(), 1);
     }
 
     #[test]

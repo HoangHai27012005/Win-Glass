@@ -25,12 +25,13 @@ pub enum Tab {
     Ai,
     Clock,
     Memory,
+    Sort,
     Privacy,
     About,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 11] = [
+    pub const ALL: [Tab; 12] = [
         Tab::Bar,
         Tab::Look,
         Tab::Pill,
@@ -40,11 +41,12 @@ impl Tab {
         Tab::Ai,
         Tab::Clock,
         Tab::Memory,
+        Tab::Sort,
         Tab::Privacy,
         Tab::About,
     ];
 
-    pub const ALL_WITH_HELLO: [Tab; 12] = [
+    pub const ALL_WITH_HELLO: [Tab; 13] = [
         Tab::Hello,
         Tab::Bar,
         Tab::Look,
@@ -55,6 +57,7 @@ impl Tab {
         Tab::Ai,
         Tab::Clock,
         Tab::Memory,
+        Tab::Sort,
         Tab::Privacy,
         Tab::About,
     ];
@@ -71,6 +74,7 @@ impl Tab {
             Tab::Ai => "AI và GitHub",
             Tab::Clock => "Lịch và thời tiết",
             Tab::Memory => "Dọn dẹp",
+            Tab::Sort => "Sắp xếp file",
             Tab::Privacy => "Riêng tư",
             Tab::About => "Giới thiệu",
         }
@@ -79,6 +83,7 @@ impl Tab {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
+    pub display: usize,
     pub monitor: MonitorId,
     pub tab: Tab,
     /// Lần chạy đầu: giữ trang Bắt đầu ở đầu cột trái cho tới khi đóng cửa sổ.
@@ -106,6 +111,7 @@ pub struct Settings {
     pub motion_pulse_until: Option<Ms>,
     pub wheel_preview: Option<u8>,
     pub bar_size: Option<(bool, u8)>,
+    pub bar_style: Option<(bool, u8)>,
     /// Chữ đang gõ trong ô "Tìm cài đặt" ở đầu cột trái.
     pub find: String,
     /// Dòng cài đặt vừa nhảy tới từ kết quả tìm, đang sáng lên một nhịp.
@@ -185,6 +191,7 @@ impl Settings {
 /// Một ô gõ được.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
+    Engine(Option<usize>),
     /// Mục và khoá trong file cấu hình.
     Text(String, String),
     /// Thêm một dòng vào danh sách.
@@ -250,6 +257,7 @@ pub enum Side {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
+    Display(usize),
     /// Mở cửa sổ ở trang này, hoặc chuyển trang khi đã mở.
     Open(Tab),
     Close,
@@ -304,6 +312,7 @@ pub enum Do {
     PreviewWheel(i32),
     StatusIcon(&'static str),
     BarSize(bool, u8),
+    BarStyle(bool, u8),
     FinishSize,
     /// Chữ đang gõ trong ô "Tìm cài đặt" ở cột trái.
     Find(String),
@@ -421,6 +430,12 @@ impl App {
         c.phai.iter().any(|x| x == id).then_some(Side::Right)
     }
 
+    pub fn bar_style(&self, gap: bool) -> u8 {
+        let saved = if gap { self.config.thanh.cach_mep } else { self.config.thanh.bong };
+        self.settings.as_ref().and_then(|s| s.bar_style).filter(|v| v.0 == gap)
+            .map_or(saved, |v| v.1).min(if gap { 24 } else { 100 })
+    }
+
     pub fn bar_size(&self, height: bool) -> u8 {
         let bar = &self.config.thanh;
         let saved = if height { bar.chieu_cao } else { bar.co_icon };
@@ -453,6 +468,13 @@ impl App {
                     turn,
                     ..Settings::default()
                 });
+                if tab == Tab::Sort {
+                    self.sort.sync_rule_ids();
+                    if self.sort.entries.is_empty() && !self.sort.busy {
+                        self.sort_scan(fx);
+                    }
+                    self.sort_count(fx);
+                }
             }
             Do::Close => self.settings = None,
             Do::Group(g) => {
@@ -504,6 +526,9 @@ impl App {
                 put(fx, &section, &key, value);
             }
             Do::Remove(section, key, item) => {
+                if section == "start" && key == "cong_cu" && crate::config::engine(&item).is_some_and(|e| e.2 == self.config.start.web) {
+                    put(fx, "start", "web", Value::Text(crate::config::ENGINES[0].2.into()));
+                }
                 let mut list = self.list(&section, &key);
                 list.retain(|x| *x != item);
                 put(fx, &section, &key, Value::List(list));
@@ -538,6 +563,9 @@ impl App {
                     None => {}
                 }
                 self.put_bar(fx);
+            }
+            Do::Display(i) => {
+                if let Some(s) = &mut self.settings { s.display = i; }
             }
             Do::StatusIcon(id) => {
                 let bar = &mut self.config.thanh;
@@ -620,33 +648,39 @@ impl App {
                 let text = self.settings.as_ref().map(|s| s.text.clone()).unwrap_or_default();
                 self.settings_do(mon, Do::Typed(text), fx);
             }
-            Do::Escape => match &mut self.settings {
-                Some(s) if s.editing.is_some() => {
-                    s.editing = None;
-                    s.mail_err = None;
+            Do::Escape => {
+                if self.settings.as_ref().is_some_and(|s| s.tab == Tab::Sort) && self.sort.editor.is_some() {
+                    self.sort.editor = None;
+                    return;
                 }
-                Some(s) if s.material_menu => s.material_menu = false,
-                Some(s) if s.blank_menu.is_some() => s.blank_menu = None,
-                Some(s) if s.catalog_open => {
-                    s.catalog_open = false;
-                    s.catalog = None;
-                    s.catalog_hits.clear();
-                    s.catalog_query.clear();
-                    s.catalog_scroll = 0;
-                    s.back = true;
+                match &mut self.settings {
+                    Some(s) if s.editing.is_some() => {
+                        s.editing = None;
+                        s.mail_err = None;
+                    }
+                    Some(s) if s.material_menu => s.material_menu = false,
+                    Some(s) if s.blank_menu.is_some() => s.blank_menu = None,
+                    Some(s) if s.catalog_open => {
+                        s.catalog_open = false;
+                        s.catalog = None;
+                        s.catalog_hits.clear();
+                        s.catalog_query.clear();
+                        s.catalog_scroll = 0;
+                        s.back = true;
+                    }
+                    Some(s) if !s.find.is_empty() => {
+                        s.find.clear();
+                        s.turn = s.turn.wrapping_add(1);
+                    }
+                    Some(s) if s.plugin.is_some() => (s.plugin, s.back) = (None, true),
+                    Some(s) if !s.query.is_empty() => {
+                        s.query.clear();
+                        s.turn = s.turn.wrapping_add(1);
+                    }
+                    Some(s) if s.picked.is_some() => s.picked = None,
+                    _ => self.settings = None,
                 }
-                Some(s) if !s.find.is_empty() => {
-                    s.find.clear();
-                    s.turn = s.turn.wrapping_add(1);
-                }
-                Some(s) if s.plugin.is_some() => (s.plugin, s.back) = (None, true),
-                Some(s) if !s.query.is_empty() => {
-                    s.query.clear();
-                    s.turn = s.turn.wrapping_add(1);
-                }
-                Some(s) if s.picked.is_some() => s.picked = None,
-                _ => self.settings = None,
-            },
+            }
             Do::Minimize => fx.push(Effect::Settings(Ask::Minimize)),
             Do::Typed(text) => {
                 let slot = self.settings.as_mut().and_then(|s| s.editing.take());
@@ -690,7 +724,15 @@ impl App {
                     s.bar_size = Some((height, size));
                 }
             }
+            Do::BarStyle(gap, value) => {
+                if let Some(s) = &mut self.settings {
+                    s.bar_style = Some((gap, value));
+                }
+            }
             Do::FinishSize => {
+                if let Some((gap, value)) = self.settings.as_mut().and_then(|s| s.bar_style.take()) {
+                    put(fx, "thanh", if gap { "cach_mep" } else { "bong" }, Value::Int(value.into()));
+                }
                 if let Some((height, size)) = self.settings.as_mut().and_then(|s| s.bar_size.take()) {
                     put(fx, "thanh", if height { "chieu_cao" } else { "co_icon" }, Value::Int(size.into()));
                 }
@@ -1063,6 +1105,7 @@ impl App {
                 let n = self.custom_themes.len() + 1;
                 format!("Chủ đề của tôi {n}")
             }
+            Slot::Engine(index) => index.and_then(|i| self.config.start.cong_cu.get(i)).cloned().unwrap_or_default(),
             Slot::ThemeRename(id) => self
                 .custom_themes
                 .iter()
@@ -1184,6 +1227,7 @@ impl App {
         let c = &self.config;
         match (section, key) {
             ("pill", "bo_qua_app") => c.pill.bo_qua_app.clone(),
+            ("start", "cong_cu") => c.start.cong_cu.clone(),
             ("start", "du_an") => c.start.du_an.clone(),
             ("don_may", "bo_qua") => c.don_may.bo_qua.clone(),
             ("don_ram", "loai_tru") => c.don_ram.loai_tru.clone(),
@@ -1210,6 +1254,22 @@ impl App {
                 }
                 list.push(text.into());
                 put(fx, &section, &key, Value::List(list));
+            }
+            Slot::Engine(index) => {
+                use crate::config::{engine, ENGINES};
+                let Some((prefix, _, url)) = engine(text) else { return };
+                let mut list = self.config.start.cong_cu.clone();
+                if ENGINES.iter().any(|e| e.0.eq_ignore_ascii_case(prefix))
+                    || list.iter().enumerate().any(|(i, line)| Some(i) != index &&
+                        engine(line).is_some_and(|e| e.0.eq_ignore_ascii_case(prefix))) { return; }
+                if let Some(i) = index {
+                    let Some(old) = list.get_mut(i) else { return };
+                    if engine(old).is_some_and(|e| e.2 == self.config.start.web) {
+                        put(fx, "start", "web", Value::Text(url.into()));
+                    }
+                    *old = text.into();
+                } else { list.push(text.into()); }
+                put(fx, "start", "cong_cu", Value::List(list));
             }
             Slot::Site => {
                 let (name, url) = pair().unwrap_or_else(|| (host(text).to_string(), text.into()));
@@ -1591,6 +1651,29 @@ mod tests {
         run(&mut app, Do::Edit(Some(Slot::Calendar)));
         let fx = run(&mut app, Do::Typed("https://x.example/moi.ics".into()));
         assert_eq!(fx[0], Effect::Settings(Ask::Secret("lich".into(), "Lịch 3".into(), "https://x.example/moi.ics".into())));
+    }
+
+    #[test]
+    fn custom_engine_add_edit_and_remove_default() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Start));
+        let original = "vd Ví dụ https://example.org/?q={}";
+        let edited = "vd Mới https://example.net/?q={}";
+        for (index, line) in [(None, original), (Some(0), edited)] {
+            run(&mut app, Do::Edit(Some(Slot::Engine(index))));
+            let fx = run(&mut app, Do::Typed(line.into()));
+            let Some(Effect::EditConfig(Edit::Put(_, _, Value::List(list)))) = fx.last() else { panic!() };
+            assert_eq!(list, &[line]);
+            app.config.start.cong_cu = list.clone();
+            let url = crate::config::engine(line).unwrap().2;
+            if index.is_some() {
+                assert!(fx.contains(&Effect::EditConfig(Edit::Put("start".into(), "web".into(), Value::Text(url.into())))));
+            }
+            app.config.start.web = url.into();
+        }
+        let fx = run(&mut app, Do::Remove("start".into(), "cong_cu".into(), edited.into()));
+        assert!(matches!(fx.last(), Some(Effect::EditConfig(Edit::Put(_, _, Value::List(v)))) if v.is_empty()));
+        assert_eq!(fx.len(), 2);
     }
 
     #[test]

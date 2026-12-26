@@ -602,7 +602,7 @@ struct MediaEngineVtbl {
     set_volume: unsafe extern "system" fn(*mut c_void, f64) -> HRESULT,
     _has_video: usize,
     _has_audio: usize,
-    _get_native_video_size: usize,
+    get_native_video_size: unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32) -> HRESULT,
     _get_video_aspect_ratio: usize,
     shutdown: unsafe extern "system" fn(*mut c_void) -> HRESULT,
     _transfer_video_frame: usize,
@@ -1052,7 +1052,15 @@ impl MediaEngineSession {
     }
 
     fn update_video_stream(&self, side: i32) -> Result<(), String> {
-        let dst = RECT { left: 0, top: 0, right: side, bottom: side };
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: Máy phát còn sống và hai đầu ra u32 hợp lệ trong lời gọi.
+        let hr = unsafe { (self.vtbl().base.get_native_video_size)(self.engine_ex.0, &mut w, &mut h) };
+        let height = if hr.is_ok() && w > 0 && h > w {
+            ((side as f64 * h as f64 / w as f64).min(768.0).round() as i32 + 1) & !1
+        } else {
+            side
+        };
+        let dst = RECT { left: 0, top: 0, right: side, bottom: height };
         // SAFETY: `dst` hợp lệ trong suốt lời gọi `UpdateVideoStream`; nguồn và viền dùng mặc định (null).
         let hr = unsafe {
             (self.vtbl().update_video_stream)(self.engine_ex.0, ptr::null(), &dst, ptr::null())

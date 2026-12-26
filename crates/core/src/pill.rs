@@ -343,6 +343,12 @@ impl PillBox {
         }
         if let Some((idx, _)) = best {
             let q = self.queue.remove(idx);
+            // Hàng tin vẫn đang tiến thì tin sau không bị mất vì thời lượng của các tin trước.
+            if matches!(q.news, News::Notice(_)) {
+                for waiting in &mut self.queue {
+                    if matches!(waiting.news, News::Notice(_)) { waiting.queued_at = now; }
+                }
+            }
             self.activate(now, q.news, q.remaining, false);
         }
     }

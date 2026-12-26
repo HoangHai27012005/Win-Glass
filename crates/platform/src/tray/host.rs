@@ -3,7 +3,8 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicIsize, Ordering}};
+use std::time::{Duration, Instant};
 use std::thread::{self, JoinHandle};
 
 use pilune_core::data::{Bitmap, Pic, Rect, TrayClick, TrayId};
@@ -1014,6 +1015,24 @@ fn sync_targets(st: &HostState) {
     }
 }
 
+fn icon_reply(result: isize, first_add: bool) -> isize {
+    if result == 0 && first_add { 1 } else { result }
+}
+
+fn notify_created(msg: u32) -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+    // SAFETY: Tin đã đăng ký, không mang con trỏ. HWND_BROADCAST bỏ qua cửa sổ chỉ nhận tin.
+    unsafe {
+        SendNotifyMessageW(HWND_BROADCAST, msg, WPARAM(0), LPARAM(0))?;
+        let mut prev = None;
+        while let Ok(h) = FindWindowExW(Some(HWND_MESSAGE), prev, None, None) {
+            let _ = SendNotifyMessageW(h, msg, WPARAM(0), LPARAM(0));
+            prev = Some(h);
+        }
+    }
+    Ok(())
+}
+
 fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Windows giữ `COPYDATASTRUCT` và bộ đệm `lpData` hợp lệ cho tới khi callback trả về.
     let (dw_data, bytes) = unsafe {
@@ -1046,7 +1065,7 @@ fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
 
     // Lấy target trước khi gửi sang Explorer (không giữ borrow RefCell trong lúc SendMessageTimeoutW).
     let target = STATE.with_borrow_mut(|slot| slot.as_mut().and_then(|st| ensure_target(h, st)));
-    let result = target.map_or(0, |t| forward_sync(t, WM_COPYDATA, w, l));
+    let mut result = target.map_or(0, |t| forward_sync(t, WM_COPYDATA, w, l));
 
     if let Some(msg) = icon_msg {
         // Taskbar gốc cũng không biết icon này thì tin sửa là vô nghĩa, app sẽ tự gửi tin thêm mới.
@@ -1073,8 +1092,10 @@ fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
                     return;
                 };
                 let op = msg.op;
+                let first = op == Op::Add && !st.store.contains(&msg.key);
                 let win_dir = st.win_dir.clone();
                 let changed = st.store.apply(msg, bmp, |hw| proc_meta_for_hwnd(hw, &win_dir));
+                result = icon_reply(result, first && changed);
                 if changed || matches!(op, Op::Add | Op::Modify | Op::Delete | Op::SetVersion) {
                     sync_targets(st);
                 }
@@ -1294,7 +1315,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 if fix.ask_readd && is_real && created_msg != 0 {
                     // SAFETY: Yêu cầu các app đăng ký lại icon bị lỡ, và nạp fallback một lần cho app quyền quản trị.
                     unsafe {
-                        let _ = SendNotifyMessageW(HWND_BROADCAST, created_msg, WPARAM(0), LPARAM(0));
+                        let _ = notify_created(created_msg);
                         let _ = SetTimer(Some(h), TIMER_FALLBACK, FALLBACK_DELAY_MS, None);
                     }
                 }
@@ -1353,8 +1374,9 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
     }
 }
 
+// 0 đang chờ Explorer, -1 đã huỷ, còn lại là HWND của khay.
 pub struct Host {
-    hwnd: isize,
+    hwnd: Arc<AtomicIsize>,
     launch_msg: u32,
     recheck_msg: u32,
     win_dir: String,
@@ -1374,7 +1396,9 @@ impl Host {
         let placed = Arc::new(Mutex::new(HashMap::new()));
         let launch_queue = Arc::new(Mutex::new(VecDeque::new()));
         let win_dir = windows_dir();
-        let (tx, rx) = mpsc::sync_channel::<Result<(isize, u32, u32, u32), String>>(1);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let hwnd = Arc::new(AtomicIsize::new(0));
+        let endpoint = hwnd.clone();
 
         let t_targets = targets.clone();
         let t_placed = placed.clone();
@@ -1383,15 +1407,18 @@ impl Host {
 
         let thread = thread::Builder::new()
             .name("khay".into())
-            .spawn(move || run_thread(emit, fake_explorer, t_win_dir, t_targets, t_placed, t_launch, tx))
+            .spawn(move || run_thread(emit, fake_explorer, t_win_dir, t_targets, t_placed, t_launch, (tx, endpoint)))
             .map_err(|e| format!("Không tạo được luồng khay: {e}"))?;
 
-        let (hwnd, launch_msg, resume_msg, recheck_msg) = rx
+        let (launch_msg, resume_msg, recheck_msg) = rx
             .recv()
             .map_err(|_| "Luồng khay dừng trước khi khởi tạo xong".to_string())??;
 
         let resume = fake_explorer.is_none().then(|| {
+            let target = hwnd.clone();
             crate::status::register_resume_hook(move || {
+                let hwnd = target.load(Ordering::Acquire);
+                if hwnd == 0 || hwnd == -1 { return; }
                 // SAFETY: Chỉ gửi tin số nguyên tới cửa sổ của luồng khay.
                 unsafe {
                     let _ = PostMessageW(Some(HWND(hwnd as _)), resume_msg, WPARAM(0), LPARAM(0));
@@ -1426,7 +1453,7 @@ impl Host {
                 }
                 // SAFETY: Gửi tin nội bộ tới cửa sổ của chính luồng khay để mở app không chặn giao diện.
                 unsafe {
-                    let _ = PostMessageW(Some(HWND(self.hwnd as _)), self.launch_msg, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(HWND(self.hwnd.load(Ordering::Acquire) as _)), self.launch_msg, WPARAM(0), LPARAM(0));
                 }
             }
             Some(ClickTarget::Fallback { .. }) | None => {}
@@ -1450,7 +1477,7 @@ impl Host {
             return;
         };
         let win_dir = self.win_dir.clone();
-        let host_hwnd = self.hwnd;
+        let host_hwnd = self.hwnd.load(Ordering::Acquire);
         let recheck_msg = self.recheck_msg;
         crate::worker::aside(move || {
             kill_process_verified(pid, start, tray_hwnd, &win_dir);
@@ -1496,16 +1523,31 @@ pub(crate) fn decide_resume_fix(p: ResumeProbe) -> ResumeFix {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        if self.hwnd != 0 {
+        let hwnd = self.hwnd.swap(-1, Ordering::AcqRel);
+        if hwnd != 0 {
             // SAFETY: Gửi `WM_CLOSE` tới cửa sổ khay riêng để luồng sở hữu huỷ cửa sổ gọn gàng.
             unsafe {
-                let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(hwnd as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
         if let Some(handle) = self.thread.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
+}
+
+type Ready = mpsc::SyncSender<Result<(u32, u32, u32), String>>;
+
+fn wait_explorer(endpoint: &AtomicIsize, find: impl Fn() -> Option<HWND>) -> Option<HWND> {
+    let end = Instant::now() + Duration::from_secs(30);
+    while endpoint.load(Ordering::Acquire) == 0 && Instant::now() < end {
+        if let Some(h) = find() {
+            return Some(h);
+        }
+        thread::park_timeout(Duration::from_millis(200).min(end.saturating_duration_since(Instant::now())));
+    }
+    None
 }
 
 fn run_thread(
@@ -1515,7 +1557,7 @@ fn run_thread(
     targets: Arc<Mutex<HashMap<TrayId, ClickTarget>>>,
     placed: Arc<Mutex<HashMap<TrayId, Rect>>>,
     launch_queue: Arc<Mutex<VecDeque<String>>>,
-    ready: mpsc::SyncSender<Result<(isize, u32, u32, u32), String>>,
+    (ready, endpoint): (Ready, Arc<AtomicIsize>),
 ) {
     let _com = crate::icons::ComGuard::init();
     // SAFETY: Chỉ đặt DPI cho luồng khay để lấy đúng pixel vật lý, không đổi cài đặt tiến trình.
@@ -1523,10 +1565,8 @@ fn run_thread(
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    let setup = (|| -> Result<(HWND, windows::Win32::Foundation::HINSTANCE, u32, u32, u32), String> {
-        let shell = find_explorer(fake_explorer)
-            .ok_or_else(|| format!("Không tìm thấy Shell_TrayWnd của Explorer (mã {})", ERROR_NOT_FOUND.0))?;
-
+    let mut ready = Some(ready);
+    let setup = (|| -> Result<(HWND, windows::Win32::Foundation::HINSTANCE), String> {
         // SAFETY: Đăng ký tên tin tĩnh, tạo lớp và cửa sổ ẩn `Shell_TrayWnd` trên luồng riêng.
         unsafe {
             let created = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -1545,6 +1585,13 @@ fn run_thread(
             if recheck_msg == 0 {
                 return Err(format!("RegisterWindowMessageW Recheck lỗi: {}", GetLastError().0));
             }
+            let messages = (launch_msg, resume_msg, recheck_msg);
+            let shell = find_explorer(fake_explorer).or_else(|| {
+                if fake_explorer.is_some() { return None; }
+                // Cho giao diện chạy tiếp trong khi luồng khay đợi Explorer lúc đăng nhập.
+                ready.take()?.send(Ok(messages)).ok()?;
+                wait_explorer(&endpoint, || find_explorer(None))
+            }).ok_or_else(|| format!("Không tìm thấy Shell_TrayWnd của Explorer (mã {})", ERROR_NOT_FOUND.0))?;
             let instance = windows::Win32::Foundation::HINSTANCE(
                 GetModuleHandleW(None)
                     .map_err(|e| format!("GetModuleHandleW lỗi: {e}"))?
@@ -1621,25 +1668,36 @@ fn run_thread(
                 });
             });
 
-            if fake_explorer.is_none()
-                && let Err(e) = SendNotifyMessageW(HWND_BROADCAST, created, WPARAM(0), LPARAM(0))
+            if endpoint.load(Ordering::Acquire) == 0 && fake_explorer.is_none()
+                && let Err(e) = notify_created(created)
             {
                 STATE.with_borrow_mut(|slot| *slot = None);
                 let _ = DestroyWindow(h);
                 return Err(format!("SendNotifyMessageW TaskbarCreated lỗi: {e}"));
             }
 
-            Ok((h, instance, launch_msg, resume_msg, recheck_msg))
+            // Drop và công bố HWND dùng cùng một thao tác nguyên tử, không thể bỏ lỡ WM_CLOSE.
+            if endpoint.compare_exchange(0, h.0 as isize, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                let _ = DestroyWindow(h);
+                STATE.with_borrow_mut(|slot| *slot = None);
+                let _ = UnregisterClassW(CLASS, Some(instance));
+                return Err("Đã huỷ khởi tạo khay".into());
+            }
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(Ok(messages));
+            }
+            Ok((h, instance))
         }
     })();
 
     let (h, instance) = match setup {
-        Ok((h, instance, launch_msg, resume_msg, recheck_msg)) => {
-            let _ = ready.send(Ok((h.0 as isize, launch_msg, resume_msg, recheck_msg)));
-            (h, instance)
-        }
+        Ok(pair) => pair,
         Err(err) => {
-            let _ = ready.send(Err(err));
+            if let Some(tx) = ready {
+                let _ = tx.send(Err(err));
+            } else if endpoint.load(Ordering::Acquire) == 0 {
+                eprintln!("Không khởi tạo được khay: {err}");
+            }
             return;
         }
     };
@@ -1661,6 +1719,20 @@ fn run_thread(
 #[cfg(test)]
 mod regression {
     use super::*;
+    #[test]
+    fn cancelled_login_does_not_poll_explorer() {
+        assert!(wait_explorer(&AtomicIsize::new(-1), || panic!()).is_none());
+        let target = HWND(123usize as _);
+        assert_eq!(wait_explorer(&AtomicIsize::new(0), || Some(target)), Some(target));
+    }
+
+    #[test]
+    fn first_add_reply() {
+        assert_eq!(icon_reply(0, true), 1);
+        assert_eq!(icon_reply(0, false), 0);
+        assert_eq!(icon_reply(7, true), 7);
+    }
+
     #[test]
     fn decode_errors_leave_com_balanced() {
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};

@@ -1053,24 +1053,84 @@ impl Saved {
     /// Áp thay đổi từ khi mở kho lỗi lên bản vừa đọc lại. Giữ ID đang dùng trên giao diện.
     pub fn recover(&mut self, mut old: Self) {
         if self.recovered { return; }
-        let mut used: std::collections::HashSet<_> = old.todos.iter().chain(&self.todos).map(|t| t.id).collect();
-        let mut next = used.iter().copied().max().unwrap_or_default();
-        for todo in &mut old.todos {
-            if self.todos.iter().any(|new| new.id == todo.id) {
-                loop {
-                    next = next.wrapping_add(1);
-                    if used.insert(next) { break; }
+        // ID cấp từ kho rỗng có thể trùng với ID cũ.
+        macro_rules! merge_ids {
+            ($new:expr, $old:expr) => {{
+                let mut ids: std::collections::HashSet<_> = $new.iter().chain(&$old).map(|x| x.id).collect();
+                let mut next = 0u32;
+                for item in &mut $old {
+                    if $new.iter().any(|x| x.id == item.id) {
+                        loop {
+                            next = next.wrapping_add(1);
+                            if ids.insert(next) { break; }
+                        }
+                        item.id = next;
+                    }
                 }
-                todo.id = next;
+                $old.append(&mut $new);
+                $new = $old;
+            }};
+        }
+        merge_ids!(self.todos, old.todos);
+        merge_ids!(self.layouts, old.layouts);
+        merge_ids!(self.widgets.time.events, old.widgets.time.events);
+        merge_ids!(self.widgets.time.countdowns, old.widgets.time.countdowns);
+        for u in old.uses {
+            if let Some(v) = self.uses.iter_mut().find(|v| v.id == u.id) {
+                v.count = v.count.saturating_add(u.count);
+                v.last = v.last.max(u.last);
+            } else {
+                self.uses.push(u);
             }
         }
-        old.todos.append(&mut self.todos);
-        self.todos = old.todos;
-        let empty = Self::default();
-        macro_rules! restore {
-            ($($field:ident),*) => {$(if self.$field == empty.$field { self.$field = old.$field; })*};
+        for q in old.quotas {
+            if let Some(v) = self.quotas.iter_mut().find(|v| v.tool == q.tool && v.account == q.account) {
+                if v.read_at < q.read_at { *v = q; }
+            } else {
+                self.quotas.push(q);
+            }
         }
-        restore!(timer, quotas, cleaned, uses, code, layouts, widgets, notices_read, taskmgr_pos);
+        fn merge_apps(apps: &mut Vec<(String, u32)>, old: Vec<(String, u32)>) {
+            for (name, seconds) in old {
+                if let Some((_, s)) = apps.iter_mut().find(|(n, _)| *n == name) {
+                    *s = s.saturating_add(seconds);
+                } else {
+                    apps.push((name, seconds));
+                }
+            }
+            apps.sort_by_key(|a| std::cmp::Reverse(a.1));
+        }
+        for day in old.code {
+            if let Some(d) = self.code.iter_mut().find(|d| d.day == day.day) {
+                merge_apps(&mut d.apps, day.apps);
+            } else {
+                self.code.push(day);
+            }
+        }
+        self.code.sort_by_key(|d| d.day);
+        let usage = &mut self.widgets.machine.usage;
+        for day in old.widgets.machine.usage {
+            if let Some(d) = usage.iter_mut().find(|d| d.day == day.day) {
+                merge_apps(&mut d.apps, day.apps);
+                for (s, extra) in d.hours.iter_mut().zip(day.hours) { *s = s.saturating_add(extra); }
+            } else {
+                usage.push(day);
+            }
+        }
+        usage.sort_by_key(|d| d.day);
+        self.widgets.tools.notes.extend(old.widgets.tools.notes);
+        for color in old.widgets.tools.colors {
+            if !self.widgets.tools.colors.contains(&color) { self.widgets.tools.colors.push(color); }
+        }
+        self.widgets.tools.colors.truncate(8);
+        let time = &mut self.widgets.time;
+        let default = crate::widget::time::Kept::default();
+        if time.stopwatch == default.stopwatch { time.stopwatch = old.widgets.time.stopwatch; }
+        if time.break_every == default.break_every { time.break_every = old.widgets.time.break_every; }
+        self.timer = self.timer.take().or(old.timer);
+        self.taskmgr_pos = self.taskmgr_pos.or(old.taskmgr_pos);
+        self.cleaned = self.cleaned.take().into_iter().chain(old.cleaned).max_by_key(|c| c.at);
+        self.notices_read = self.notices_read.max(old.notices_read);
         self.recovered = true;
     }
 }

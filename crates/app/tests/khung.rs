@@ -597,3 +597,222 @@ fn app_menu_with_many_windows_fits_screen_and_scrolls() {
         }
     }
 }
+
+#[test]
+fn desktop_corner_reaches_both_edges_and_can_be_disabled() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    for edge in [Edge::Tren, Edge::Duoi] {
+        app.config.thanh.vi_tri = edge;
+        let cx = Cx::new(&app, 0, &ink);
+        let frames = frames::bar(&cx, W).0;
+        let corner = frames.iter().find(|f| f.id == Key::of("desktop-corner")).unwrap();
+        assert_eq!(corner.rect.x + corner.rect.w, W);
+        assert!(corner.rect.y == 0.0 || corner.rect.y + corner.rect.h == cx.screen_h());
+        assert!(!corner.content.on.is_empty());
+        assert!(corner.content.hover.is_some());
+        assert!(matches!(&corner.content.kind, pilune_ui::node::Kind::Row(kids) if kids.is_empty()));
+    }
+    app.config.thanh.goc_desktop = false;
+    assert!(frames::bar(&Cx::new(&app, 0, &ink), W).0.iter().all(|f| f.id != Key::of("desktop-corner")));
+}
+
+#[test]
+fn render_desktop_corner() {
+    use pilune_ui::{layout, paint, save_png, node::{row, stack}};
+    let Some(dir) = std::env::var_os("PILUNE_31") else { return };
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
+        app.config.thanh.vi_tri = edge;
+        let cx = Cx::new(&app, 0, &ink);
+        let (frames, places) = frames::bar(&cx, W);
+        let r = places.iter().find(|p| p.0 == Cluster::Status).unwrap().1;
+        let f = frames.into_iter().find(|f| f.id == Key::of("desktop-corner")).unwrap();
+        let top = if cx.below() { cx.screen_h() - 60.0 } else { 0.0 };
+        let scene = stack([
+            row([pilune::view::cluster(&cx, Cluster::Status)]).pad(0., r.y - top, 0., 0.),
+            row([f.content]).pad(f.rect.x - r.x, f.rect.y - top, 0., 0.),
+        ]).size(W - r.x, 60.).bg(cx.theme().deep);
+        let laid = layout(&ink, &scene, W, 60.);
+        for pct in [100, 150] {
+            let path = std::path::Path::new(&dir).join(format!("01-{name}-{pct}.png"));
+            save_png(&paint(&ink, &scene, &laid, pct as f32 / 100.), &path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn switch_close_only_on_hover_keeps_picker_open() {
+    use pilune_core::msg::{Effect, Msg};
+    use pilune_ui::{layout, paint, save_png};
+    let ink = Ink::new().unwrap();
+    fn close_target(node: &pilune_ui::node::Node<Action>, id: isize) -> bool {
+        use pilune_ui::node::Kind;
+        node.on.iter().any(|(_, a)| *a == Action::WindowClose(id)) || match &node.kind {
+            Kind::Col(v) | Kind::Row(v) | Kind::Stack(v) => v.iter().any(|n| close_target(n, id)),
+            _ => false,
+        }
+    }
+    let mut app = sample::switch(&|name| sample_pic(&ink, name));
+    let id = app.switch.as_ref().unwrap().windows[0];
+    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
+        app.config.thanh.vi_tri = edge;
+        app.on(1, Msg::Do(0, Action::SwitchHover(Some(id))));
+        let cx = Cx::new(&app, 0, &ink);
+        let f = frames::switch(&cx, W);
+        assert_eq!(f.rect.y, 10.);
+        let node = pilune::view::switch(&cx, W - 28.);
+        let laid = layout(&ink, &node, W, 800.);
+        assert!(close_target(&node, id));
+        if let Some(dir) = std::env::var_os("PILUNE_31") {
+            for pct in [100, 150] {
+                let path = std::path::Path::new(&dir).join(format!("02-{name}-{pct}.png"));
+                save_png(&paint(&ink, &node, &laid, pct as f32 / 100.), &path).unwrap();
+            }
+        }
+        assert!(app.on(2, Msg::Do(0, Action::WindowClose(id))).contains(&Effect::CloseWindow(id)));
+        assert!(app.switch.is_some());
+        app.on(3, Msg::Do(0, Action::SwitchHover(None)));
+        assert!(!close_target(&pilune::view::switch(&Cx::new(&app, 0, &ink), W), id));
+    }
+}
+
+#[test]
+fn dragging_over_app_opens_previews() {
+    use pilune_core::msg::{Event, Msg};
+    use pilune_ui::{layout, paint, save_png};
+    let ink = Ink::new().unwrap();
+    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
+        let mut app = app(&ink);
+        app.config.thanh.vi_tri = edge;
+        let a = app.apps.iter_mut().find(|a| a.id == "vscode").unwrap();
+        let mut second = a.windows[0].clone();
+        second.id = 999;
+        a.windows = vec![a.windows[0].clone(), second];
+        let now = app.now;
+        app.on(now, Msg::Do(0, Action::DragApp("vscode".into())));
+        app.on(now + 500, Msg::Event(Event::Wake));
+        assert_eq!(app.previewing(), Some("vscode"));
+        let card = Card::Windows("vscode".into());
+        let anchor = cluster(&app, &ink, &card);
+        let cx = Cx::new(&app, 0, &ink);
+        let f = frames::pop(&cx, &Place::Card(card), W, anchor).unwrap();
+        let node = f.content.fill(f.fill);
+        let laid = layout(&ink, &node, f.rect.w, f.rect.h);
+        if let Some(dir) = std::env::var_os("PILUNE_31") {
+            for pct in [100, 150] {
+                let path = std::path::Path::new(&dir).join(format!("03-{name}-{pct}.png"));
+                save_png(&paint(&ink, &node, &laid, pct as f32 / 100.), &path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn per_monitor_bar_choices() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    app.config = pilune_core::config::parse(r#"[thanh]
+an_man = ["2"]
+an_cum = ["1:may_tinh"]
+app_theo_man = true
+tin_tren = "dang_dung"
+"#).unwrap();
+    assert!(app.config.thanh.enabled_on(0));
+    assert!(!app.config.thanh.enabled_on(1));
+    assert!(app.config.thanh.enabled_on(2));
+    assert!(!app.config.thanh.cluster_on(0, "may_tinh"));
+    assert!(app.config.thanh.cluster_on(2, "may_tinh"));
+    for w in app.apps.iter_mut().flat_map(|a| &mut a.windows) {
+        w.monitor = 2;
+    }
+    assert!(app.slots_on(0).iter().all(|s| !s.running()));
+    assert!(app.slots_on(2).iter().any(|s| s.running()));
+    assert!(app.notice_on(2));
+    assert!(!app.notice_on(0));
+    if let Some(dir) = std::env::var_os("PILUNE_31") {
+        for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
+            app.config.thanh.vi_tri = edge;
+            let cx = Cx::new(&app, 2, &ink);
+            let dock = frames::bar(&cx, W).0.into_iter().find(|f| f.id == Key::of("dock")).unwrap();
+            let node = dock.content.bg(cx.theme().deep);
+            let laid = pilune_ui::layout(&ink, &node, W, 100.);
+            for pct in [100, 150] {
+                let path = std::path::Path::new(&dir).join(format!("04-{name}-{pct}.png"));
+                pilune_ui::save_png(&pilune_ui::paint(&ink, &node, &laid, pct as f32 / 100.), &path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn preview_controls_target_only_matching_media_session() {
+    use pilune_core::data::MediaKey;
+    use pilune_core::msg::{Effect, Event, Msg};
+    use pilune_ui::{layout, paint, save_png};
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    app.on(1, Msg::Event(Event::MediaApps(vec![("MSEdge".into(), false), ("VSCODE".into(), true), ("Spotify.exe".into(), true), ("Chrome".into(), false)])));
+    assert_eq!(app.media_status(r"C:\Apps\msedge.exe"), Some(false));
+    assert_eq!(app.media_status(r"C:\Apps\Spotify.exe"), Some(true));
+    assert_eq!(app.media_status(r"C:\Apps\chrome.exe"), Some(false));
+    assert!(!app.can_control("code"));
+    assert!(app.can_control("vscode"));
+    let fx = app.on(2, Msg::Do(0, Action::AppMedia("vscode".into(), MediaKey::Next)));
+    assert!(fx.contains(&Effect::AppMedia("VSCODE".into(), MediaKey::Next)));
+    assert!(!fx.contains(&Effect::Media(MediaKey::Next)));
+    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
+        app.config.thanh.vi_tri = edge;
+        let card = Card::Windows("vscode".into());
+        let anchor = cluster(&app, &ink, &card);
+        let cx = Cx::new(&app, 0, &ink);
+        let f = frames::pop(&cx, &Place::Card(card), W, anchor).unwrap();
+        let node = f.content.fill(f.fill);
+        let laid = layout(&ink, &node, f.rect.w, f.rect.h);
+        if let Some(dir) = std::env::var_os("PILUNE_31") {
+            for pct in [100, 150] {
+                let path = std::path::Path::new(&dir).join(format!("05-{name}-{pct}.png"));
+                save_png(&paint(&ink, &node, &laid, pct as f32 / 100.), &path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_scroll_grip() {
+    use pilune_core::settings::{Settings, Tab};
+    use pilune_ui::{layout, paint, save_png};
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    let s = Settings { tab: Tab::Look, hello: false, ..Settings::default() };
+    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
+        app.config.thanh.vi_tri = edge;
+        let f = frames::settings(&Cx::new(&app, 0, &ink), &s);
+        let node = f.content.fill(f.fill);
+        let laid = layout(&ink, &node, f.rect.w, f.rect.h);
+        let tree = pilune_ui::hit::build(&node, &laid, (0., 0.), &Default::default());
+        assert!(tree.targets.iter().any(|t| t.scroll_key.is_some() && t.scroll_max > 0.));
+        if let Some(dir) = std::env::var_os("PILUNE_31") {
+            for pct in [100, 150] {
+                let path = std::path::Path::new(&dir).join(format!("07-{name}-{pct}.png"));
+                save_png(&paint(&ink, &node, &laid, pct as f32 / 100.), &path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn floating_gap_and_shadow_follow_config() {
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    app.config.pill.dang = Shape::Noi;
+    app.config.thanh.cach_mep = 18;
+    app.config.thanh.bong = 0;
+    let cx = Cx::new(&app, 0, &ink);
+    let (frames, places) = frames::bar(&cx, W);
+    assert_eq!(places[0].1.y, 18.);
+    assert_eq!(frames::pill(&cx, W)[0].rect.y, 18.);
+    assert!(frames.iter().all(|f| f.shadow == pilune_ui::Shadow::None));
+    assert_eq!(app.config.bar_height_reserved(), app.bar_height() + 22.);
+}

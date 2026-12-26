@@ -166,6 +166,7 @@ struct Inner {
     /// nên phải đối chiếu mới biết cửa sổ thuộc về app ghim nào.
     alias: HashMap<String, String>,
     last_apps: Option<Vec<AppEntry>>,
+    front_icons: Vec<Option<Pic>>,
     watch_bounds: bool,
     last_bounds: Vec<(MonitorId, bool, Rect)>,
     last_fullscreen: Vec<bool>,
@@ -219,6 +220,7 @@ impl Apps {
             meta: HashMap::new(),
             alias: HashMap::new(),
             last_apps: None,
+            front_icons: Vec::new(),
             watch_bounds: false,
             last_bounds: vec![],
             last_fullscreen: initial_fs,
@@ -644,6 +646,25 @@ impl Inner {
             self.last_bounds.clone_from(&bounds);
             (self.emit)(Event::BarWindows(bounds));
         }
+        // EnumWindows đã xếp từ trước ra sau. Bỏ qua cửa sổ của chính Pilune.
+        if fg_wid == 0 || !self.is_own(fg_wid) {
+            let desktop = !raw_windows.iter().any(|w| w.active);
+            let mut changed = self.front_icons.len() != self.screens.len();
+            self.front_icons.resize(self.screens.len(), None);
+            for (mon, slot) in self.front_icons.iter_mut().enumerate() {
+                let icon = raw_windows.iter()
+                    .find(|w| !desktop && w.monitor == mon && !w.minimized)
+                    .and_then(|w| meta_snapshot.get(&w.app_id))
+                    .and_then(|m| m.icon.as_ref());
+                if slot.as_ref() != icon {
+                    *slot = icon.cloned();
+                    changed = true;
+                }
+            }
+            if changed {
+                (self.emit)(Event::FrontIcons(self.front_icons.clone()));
+            }
+        }
         let next_apps = build_apps(&raw_windows, &mut self.open_order, &self.pinned, &meta_snapshot);
         if self.last_apps.as_ref() != Some(&next_apps) {
             self.last_apps = Some(next_apps.clone());
@@ -793,7 +814,7 @@ impl Inner {
                     let root = GetAncestor(hwnd, GA_ROOT);
                     let is_root = root.0.is_null() || root == hwnd;
                     let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                    if !is_root || (ex & WS_EX_TOOLWINDOW.0) != 0 {
+                    if !is_root || ex & (WS_EX_TOOLWINDOW.0 | WS_EX_APPWINDOW.0) == WS_EX_TOOLWINDOW.0 {
                         false
                     } else if (ex & WS_EX_NOACTIVATE.0) != 0 && (ex & WS_EX_APPWINDOW.0) == 0 {
                         let mut rc = RECT::default();
@@ -1707,7 +1728,7 @@ pub(crate) struct Candidate {
 impl Candidate {
     pub(crate) fn switchable(self) -> bool {
         !self.hidden
-            && !self.tool
+            && (!self.tool || self.app)
             && !self.shell
             && !self.own
             && self.cloaked == 0
@@ -1755,6 +1776,65 @@ fn is_shell_class_name(hwnd: HWND) -> bool {
         || utf16_eq_ascii(slice, "WorkerW")
 }
 
+use windows::Win32::Graphics::Dwm::DWM_CLOAKED_SHELL;
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
+use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_MAXIMIZE};
+use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+use std::sync::atomic::{AtomicIsize, Ordering as MemoryOrder};
+
+fn store_frame(h: HWND) -> bool {
+    is_class(h, "ApplicationFrameWindow") || is_class(h, "Windows.UI.Core.CoreWindow")
+}
+
+fn current_desktop(h: HWND) -> bool {
+    // SAFETY: COM đã khởi tạo trên luồng gọi, chỉ giữ giao diện trong lần hỏi này.
+    unsafe {
+        let manager: windows::core::Result<IVirtualDesktopManager> =
+            CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER);
+        manager.and_then(|m| m.IsWindowOnCurrentVirtualDesktop(h)).is_ok_and(|v| v.as_bool())
+    }
+}
+
+fn monitor_bounds(h: HWND) -> Option<Rect> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: info có đúng cỡ MONITORINFO.
+    unsafe { GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info) }.ok().ok()?;
+    let r = info.rcMonitor;
+    Some(Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top })
+}
+
+// Giữ cả HWND bị che trên desktop ảo khác. PID hạn chế nhận nhầm khi HWND được tái dùng.
+static REAL_SIZE: LazyLock<Mutex<HashSet<(WindowId, u32)>>> = LazyLock::new(Default::default);
+
+fn real_size(seen: &mut HashSet<(WindowId, u32)>, id: (WindowId, u32), r: RECT) -> bool {
+    if r.right - r.left > 8 && r.bottom - r.top > 8 {
+        seen.insert(id);
+        true
+    } else {
+        seen.contains(&id)
+    }
+}
+
+fn helper(h: HWND, style: WINDOW_EX_STYLE) -> bool {
+    let mut r = RECT::default();
+    let mut pid = 0;
+    // SAFETY: Các vùng ghi trên stack đúng kiểu, chỉ đọc thông tin cửa sổ.
+    unsafe {
+        if GetWindowRect(h, &mut r).is_err() {
+            return false;
+        }
+        GetWindowThreadProcessId(h, Some(&mut pid));
+    }
+    if style.contains(WS_EX_TRANSPARENT | WS_EX_LAYERED)
+        && monitor_bounds(h).is_some_and(|m| rect_covers(Rect {
+            x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top,
+        }, m))
+    {
+        return true;
+    }
+    !real_size(&mut REAL_SIZE.lock().unwrap(), (h.0 as isize, pid), r)
+}
+
 fn inspect_candidate(h: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> Candidate {
     // Kiểm tra các điều kiện rẻ nhất trước để tránh gọi IPC sang DWM cho hàng trăm cửa sổ ẩn.
     // SAFETY: Chỉ truy vấn thuộc tính chỉ đọc trên HWND hợp lệ từ EnumWindows.
@@ -1776,7 +1856,7 @@ fn inspect_candidate(h: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> C
         let tool = style.contains(WS_EX_TOOLWINDOW);
         let no_activate = style.contains(WS_EX_NOACTIVATE);
         let app = style.contains(WS_EX_APPWINDOW);
-        if tool {
+        if tool && !app {
             return Candidate {
                 tool: true,
                 no_activate,
@@ -1801,8 +1881,12 @@ fn inspect_candidate(h: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> C
             size_of::<u32>() as u32,
         )
         .is_err();
+        let small = IsIconic(h).as_bool();
+        if cloak == DWM_CLOAKED_SHELL && small && store_frame(h) && current_desktop(h) {
+            cloak = 0;
+        }
         Candidate {
-            hidden: unknown,
+            hidden: unknown || (!small && helper(h, style)),
             shell: false,
             own: false,
             tool: false,
@@ -1866,6 +1950,8 @@ unsafe extern "system" fn collect_app_window(h: HWND, data: LPARAM) -> BOOL {
 pub(crate) fn enumerate_app_windows(own: &[WindowId]) -> Vec<HWND> {
     // SAFETY: GetDesktopWindow và GetShellWindow luôn an toàn.
     let (desktop, shell) = unsafe { (GetDesktopWindow(), GetShellWindow()) };
+    // SAFETY: IsWindow chỉ kiểm tra HWND còn tồn tại, kể cả bên desktop ảo khác.
+    REAL_SIZE.lock().unwrap().retain(|&(id, _)| unsafe { IsWindow(Some(HWND(id as _))).as_bool() });
     let mut st = EnumAppsState {
         own,
         desktop,
@@ -1886,6 +1972,8 @@ pub(crate) struct WindowProbe {
     pub rect: Rect,
     pub style: u32,
     pub ex_style: u32,
+    pub store: bool,
+    pub exclusive: bool,
     pub iconic: bool,
     pub cloaked: bool,
     pub is_shell: bool,
@@ -1904,20 +1992,23 @@ fn rects_intersect(a: Rect, b: Rect) -> bool {
 }
 
 pub(crate) fn is_fullscreen_candidate(p: &WindowProbe, monitor: Rect) -> bool {
-    // Không xét cờ phóng to: trình duyệt đang phóng to mà vào toàn màn hình thì chỉ bỏ khung chứ vẫn giữ cờ đó.
     if p.is_own || p.is_shell || p.iconic || p.cloaked {
         return false;
     }
     if (p.ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0)) != 0 {
         return false;
     }
-    // Loại trừ cửa sổ có khung tiêu chuẩn và app tự vẽ khung (giữ WS_THICKFRAME/WS_CAPTION cho DWM).
-    let has_caption = (p.style & WS_CAPTION.0) == WS_CAPTION.0;
-    let has_frame = (p.style & (WS_THICKFRAME.0 | WS_DLGFRAME.0)) != 0;
-    if has_caption || has_frame {
+    if !rect_covers(p.rect, monitor) {
         return false;
     }
-    rect_covers(p.rect, monitor)
+    let framed = p.style & (WS_THICKFRAME.0 | WS_DLGFRAME.0 | WS_CAPTION.0) != 0;
+    if !framed {
+        return true; // Chromium bỏ khung khi F11 nhưng có thể giữ WS_MAXIMIZE.
+    }
+    if p.style & WS_MAXIMIZE.0 != 0 {
+        return false;
+    }
+    p.store || p.exclusive || (p.style & WS_POPUP.0 != 0 && p.style & WS_THICKFRAME.0 == 0)
 }
 
 pub(crate) fn blocks_monitor_z_order(p: &WindowProbe, monitor: Rect) -> bool {
@@ -1931,7 +2022,7 @@ pub(crate) fn blocks_monitor_z_order(p: &WindowProbe, monitor: Rect) -> bool {
     rects_intersect(p.rect, monitor)
 }
 
-fn probe_window(hwnd: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> Option<WindowProbe> {
+fn probe_window(hwnd: HWND, own: &[WindowId], desktop: HWND, shell: HWND, foreground: bool) -> Option<WindowProbe> {
     // SAFETY: Truy vấn thuộc tính chỉ đọc trên HWND hợp lệ từ EnumWindows.
     let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
     if !visible {
@@ -1958,24 +2049,29 @@ fn probe_window(hwnd: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> Opt
         return None;
     }
 
-    let mut cloaked = 0u32;
-    // SAFETY: Đọc DWMWA_CLOAKED vào biến u32 đủ kích thước.
-    let cloaked_ok = unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED,
-            (&raw mut cloaked).cast(),
-            size_of::<u32>() as u32,
-        )
-    };
-    if cloaked_ok.is_ok() && cloaked != 0 {
-        return None;
+    // Hook chỉ xét cửa sổ đang nhận phím, không cần hỏi DWM xem nó có bị ẩn.
+    if !foreground {
+        let mut cloaked = 0u32;
+        // SAFETY: Đọc DWMWA_CLOAKED vào biến u32 đủ kích thước.
+        let cloaked_ok = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
+        if cloaked_ok.is_ok() && cloaked != 0 {
+            return None;
+        }
     }
 
     Some(WindowProbe {
         rect: visible_bounds(hwnd)?,
         style,
         ex_style,
+        store: style & (WS_THICKFRAME.0 | WS_CAPTION.0) != 0 && store_frame(hwnd),
+        exclusive: false,
         iconic: false,
         cloaked: false,
         is_shell: false,
@@ -2007,18 +2103,16 @@ fn visible_bounds(hwnd: HWND) -> Option<Rect> {
     Some(Rect { x: rc.left, y: rc.top, w: rc.right - rc.left, h: rc.bottom - rc.top })
 }
 
+// Không gọi Shell trên luồng hook. Chỉ dùng kết quả D3D của chính HWND đang ở trước.
+static EXCLUSIVE: AtomicIsize = AtomicIsize::new(0);
+
 /// App đang dùng có chiếm trọn màn hình của nó không. Gọi được từ hook bàn phím.
 pub(crate) fn foreground_is_fullscreen() -> bool {
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    // SAFETY: Chỉ hỏi cửa sổ đang ở trước, vùng ghi đúng kiểu và kích thước.
-    let (probe, known) = unsafe {
-        let hwnd = GetForegroundWindow();
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        (probe_window(hwnd, &[], GetDesktopWindow(), GetShellWindow()), GetMonitorInfoW(monitor, &mut info).as_bool())
-    };
-    let r = info.rcMonitor;
-    let monitor = Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top };
-    known && probe.is_some_and(|p| is_fullscreen_candidate(&p, monitor))
+    // SAFETY: Chỉ đọc cửa sổ ở trước và màn hình của nó.
+    let (h, desktop, shell) = unsafe { (GetForegroundWindow(), GetDesktopWindow(), GetShellWindow()) };
+    let Some(mut p) = probe_window(h, &[], desktop, shell, true) else { return false };
+    p.exclusive = EXCLUSIVE.load(MemoryOrder::Relaxed) == h.0 as isize;
+    monitor_bounds(h).is_some_and(|m| is_fullscreen_candidate(&p, m))
 }
 
 /// Kiểm tra con trỏ chuột có đang bị giấu hoặc bị nhốt trong vùng nhỏ hơn màn hình (thường là game).
@@ -2066,14 +2160,16 @@ struct MultiFsSearch<'a> {
     done: Vec<bool>,
     found: Vec<bool>,
     remaining: usize,
+    exclusive: HWND,
 }
 
 unsafe extern "system" fn enum_fs_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY: lparam trỏ tới MultiFsSearch trên stack của detect_monitors_fullscreen suốt lời gọi đồng bộ.
     let search = unsafe { &mut *(lparam.0 as *mut MultiFsSearch<'_>) };
-    let Some(probe) = probe_window(hwnd, search.own, search.desktop, search.shell) else {
+    let Some(mut probe) = probe_window(hwnd, search.own, search.desktop, search.shell, false) else {
         return BOOL(1);
     };
+    probe.exclusive = hwnd == search.exclusive;
     for (idx, &mon) in search.monitors.iter().enumerate() {
         if search.done[idx] {
             continue;
@@ -2106,7 +2202,16 @@ fn detect_monitors_fullscreen(monitors: &[Rect], own: &[WindowId]) -> Vec<bool> 
     }
     // SAFETY: GetDesktopWindow và GetShellWindow luôn an toàn.
     let (desktop, shell) = unsafe { (GetDesktopWindow(), GetShellWindow()) };
+    // SAFETY: QUNS là tín hiệu toàn hệ thống, chỉ xét trên cửa sổ trước phủ kín màn hình.
+    let exclusive = unsafe {
+        let h = GetForegroundWindow();
+        if !own.contains(&(h.0 as isize))
+            && SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+        { h } else { HWND::default() }
+    };
+    EXCLUSIVE.store(exclusive.0 as isize, MemoryOrder::Relaxed);
     let mut search = MultiFsSearch {
+        exclusive,
         monitors,
         own,
         desktop,
@@ -2563,6 +2668,8 @@ mod tests {
         WindowProbe {
             rect: mon_rect(),
             style: WS_POPUP.0,
+            store: false,
+            exclusive: false,
             ex_style: 0,
             iconic: false,
             cloaked: false,
@@ -2579,6 +2686,24 @@ mod tests {
         assert_eq!(fallback_name(r"c:\ứng dụng\máy tính.EXE"), "máy tính");
         assert_eq!(strip_apps_folder_prefix("shell:appsfolderứng"), None);
         assert_eq!(strip_apps_folder_prefix(r"shell:AppsFolder\A!B"), Some("A!B"));
+    }
+
+    #[test]
+    fn fullscreen_game_store_and_overlay() {
+        let mut p = WindowProbe { style: WS_POPUP.0 | WS_CAPTION.0, ..base_probe() };
+        assert!(is_fullscreen_candidate(&p, mon_rect()));
+        p.style |= WS_THICKFRAME.0;
+        assert!(!is_fullscreen_candidate(&p, mon_rect()));
+        p.store = true;
+        assert!(is_fullscreen_candidate(&p, mon_rect()));
+        p.store = false;
+        p.exclusive = true;
+        assert!(is_fullscreen_candidate(&p, mon_rect()));
+        p.style |= WS_MAXIMIZE.0;
+        assert!(!is_fullscreen_candidate(&p, mon_rect()));
+        p.style = WS_POPUP.0;
+        p.ex_style = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+        assert!(!is_fullscreen_candidate(&p, mon_rect()));
     }
 
     #[test]
@@ -2684,6 +2809,17 @@ mod tests {
     // ---- Test lọc cửa sổ ----
 
     #[test]
+    fn tiny_windows_keep_only_known_sizes() {
+        let mut seen = HashSet::new();
+        let mut r = RECT { right: 8, bottom: 100, ..Default::default() };
+        assert!(!real_size(&mut seen, (1, 2), r));
+        r.right = 9;
+        assert!(real_size(&mut seen, (1, 2), r));
+        assert!(real_size(&mut seen, (1, 2), RECT::default()));
+        assert!(!real_size(&mut seen, (1, 3), RECT::default()));
+    }
+
+    #[test]
     fn filters_tool_cloaked_and_owned_windows() {
         let normal = Candidate {
             representative: true,
@@ -2691,13 +2827,8 @@ mod tests {
         };
         assert!(normal.switchable());
 
-        // Cửa sổ công cụ không tính dù có WS_EX_APPWINDOW.
-        assert!(!Candidate {
-            tool: true,
-            app: true,
-            ..normal
-        }
-        .switchable());
+        assert!(!Candidate { tool: true, ..normal }.switchable());
+        assert!(Candidate { tool: true, app: true, ..normal }.switchable());
         // Cửa sổ bị che (cloaked) không tính.
         assert!(!Candidate {
             cloaked: 2,
@@ -3176,7 +3307,7 @@ mod tests {
             work: fs_rect,
             handle: 0,
             adapter: (0, 0),
-            device: "FAKE".into(),
+            device: "FAKE".into(), key: String::new(),
         };
         apps.screens(&[fake_screen]);
         fs_events.lock().unwrap().clear();

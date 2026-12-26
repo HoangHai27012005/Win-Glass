@@ -39,10 +39,12 @@ use super::scan::{
 /// Ngưỡng số file tới cùng lúc để gộp thành một lần xếp.
 const BATCH_THRESHOLD: usize = 20;
 /// Giới hạn `WaitForMultipleObjects` trừ 1 event dừng.
-const MAX_WATCHED_FOLDERS: usize = 63;
+pub(super) const MAX_WATCHED_FOLDERS: usize = 63;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WatchPace {
+    #[cfg(test)]
+    pub on_chunk: Option<fn()>,
     pub settle: Duration,
     pub settle_renamed: Duration,
     pub batch_max: Duration,
@@ -53,6 +55,8 @@ pub(crate) struct WatchPace {
 impl Default for WatchPace {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            on_chunk: None,
             settle: Duration::from_secs(5),
             settle_renamed: Duration::from_secs(1),
             batch_max: Duration::from_secs(30),
@@ -445,9 +449,9 @@ impl WatchedFolder {
         earliest
     }
 
-    fn process_due(&mut self, now: Instant, ctx: &WatchCtx) {
+    fn process_due(&mut self, now: Instant, ctx: &WatchCtx, stop: &AtomicBool) {
         let WatchCtx { ignore, home_dir, store, move_lock, trash, pace, emit } = ctx;
-        if self.waiting.is_empty() {
+        if self.waiting.is_empty() || stop.load(Ordering::Acquire) {
             return;
         }
         // Dọn các file không còn tồn tại hoặc bị đổi kích thước ngay trước khi xếp.
@@ -556,7 +560,16 @@ impl WatchedFolder {
             return;
         }
 
-        let _guard = move_lock.lock().unwrap();
+        let _guard = loop {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            match move_lock.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+                Err(std::sync::TryLockError::Poisoned(_)) => return,
+            }
+        };
         // Cập nhật thêm danh sách file người dùng vừa hoàn tác trong lúc chờ.
         self.seed_sorted_out(store);
         let filtered_entries: Vec<_> = selected_entries
@@ -590,7 +603,15 @@ impl WatchedFolder {
             return;
         }
         let ids: Vec<String> = p.items.iter().map(|i| i.id.clone()).collect();
-        match execute_plan(&p, &ids, true, store, trash.as_ref(), ExecOpts::default()) {
+        let opts = ExecOpts {
+            stop: Some(stop),
+            #[cfg(test)]
+            force_cross_drive: pace.on_chunk.is_some(),
+            #[cfg(test)]
+            on_chunk: pace.on_chunk,
+            ..Default::default()
+        };
+        match execute_plan(&p, &ids, true, store, trash.as_ref(), opts) {
             Ok(entry) => {
                 self.note_sorted(&entry.moves);
                 for s in &entry.skipped {
@@ -638,9 +659,13 @@ impl WatchHandle {
         prot: Protected,
         pace: WatchPace,
         emit: Emit,
+        stop_flag: Arc<AtomicBool>,
     ) -> Option<Self> {
         let mut opened: Vec<(Folder, PathBuf, File)> = Vec::new();
         for f in folders.into_iter().filter(|f| f.watch) {
+            if stop_flag.load(Ordering::Acquire) {
+                return None;
+            }
             if opened.len() >= MAX_WATCHED_FOLDERS {
                 emit(Event::Sort(Batch::WatchNotice {
                     folder: f.path,
@@ -669,7 +694,6 @@ impl WatchHandle {
                     continue;
                 }
             };
-            emit(Event::Sort(Batch::WatchNotice { folder: f.path.clone(), message: None }));
             opened.push((f, real_root, dir_handle));
         }
 
@@ -677,7 +701,6 @@ impl WatchHandle {
             return None;
         }
 
-        let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_event = create_event().ok()?;
         let stop_thread_event = stop_event.try_clone().ok()?;
         let stop_thread_flag = stop_flag.clone();
@@ -689,6 +712,9 @@ impl WatchHandle {
                 let _com = crate::icons::ComGuard::init();
                 let mut active = Vec::with_capacity(opened.len());
                 for (folder, real_root, dir_handle) in opened {
+                    if stop_thread_flag.load(Ordering::Acquire) {
+                        return;
+                    }
                     let Ok(io) = IoSlot::from_dir(dir_handle) else {
                         continue;
                     };
@@ -750,6 +776,9 @@ fn run_loop(
             }
         }
         if let Some(tx) = ready.take() {
+            for wf in &folders {
+                (ctx.emit)(Event::Sort(Batch::WatchNotice { folder: wf.folder.path.clone(), message: None }));
+            }
             let _ = tx.send(());
         }
         if folders.is_empty() {
@@ -780,7 +809,7 @@ fn run_loop(
         let now = Instant::now();
         if wait == WAIT_TIMEOUT {
             for wf in &mut folders {
-                wf.process_due(now, ctx);
+                wf.process_due(now, ctx, &stop_flag);
             }
         } else if wait.0 > WAIT_OBJECT_0.0 && (wait.0 - WAIT_OBJECT_0.0) as usize <= folders.len() {
             let idx = (wait.0 - WAIT_OBJECT_0.0) as usize - 1;
@@ -796,7 +825,7 @@ fn run_loop(
                     continue;
                 }
             }
-            folders[idx].process_due(now, ctx);
+            folders[idx].process_due(now, ctx, &stop_flag);
         } else {
             break;
         }

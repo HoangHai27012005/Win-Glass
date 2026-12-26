@@ -56,6 +56,13 @@ pub struct BarConfig {
     pub vi_tri: Edge,
     /// Màn hình phụ cũng có thanh.
     pub man_phu: bool,
+    pub goc_desktop: bool,
+    pub cach_mep: u8,
+    pub bong: u8,
+    pub an_man: Vec<String>,
+    pub an_cum: Vec<String>,
+    pub app_theo_man: bool,
+    pub tin_tren: NoticeScreen,
     /// Khi có app toàn màn hình: `"an"` (ẩn hẳn) hoặc `"cham_mep"` (chạm mép 300 ms thì trượt ra).
     pub toan_man_hinh: FullscreenBar,
     /// Thanh trượt khỏi màn hình khi không dùng, chạm mép thì hiện lại. Cửa sổ phóng to được cả màn hình.
@@ -124,7 +131,23 @@ impl BlankAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeScreen { TatCa, Chinh, DangDung }
+
 impl BarConfig {
+    pub fn enabled_for(&self, i: usize, key: &str) -> bool {
+        self.enabled_on(i) && (key.is_empty() || !self.an_man.iter().any(|s| s == key))
+    }
+
+    pub fn enabled_on(&self, i: usize) -> bool {
+        (i == 0 || self.man_phu) && !self.an_man.iter().any(|s| s.parse::<usize>() == Ok(i + 1))
+    }
+
+    pub fn cluster_on(&self, i: usize, id: &str) -> bool {
+        !self.an_cum.iter().any(|s| s.split_once(':').is_some_and(|(n, key)| key == id && n.parse::<usize>() == Ok(i + 1)))
+    }
+
     pub fn shows(&self, id: &str) -> bool {
         !self.an_trang_thai.iter().any(|item| item == id)
     }
@@ -136,6 +159,13 @@ impl Default for BarConfig {
         Self {
             vi_tri: Edge::Tren,
             man_phu: true,
+            goc_desktop: true,
+            cach_mep: 10,
+            bong: 18,
+            an_man: vec![],
+            an_cum: vec![],
+            app_theo_man: false,
+            tin_tren: NoticeScreen::TatCa,
             toan_man_hinh: FullscreenBar::An,
             tu_an: AutoHide::Khong,
             tre_hien: 200,
@@ -333,6 +363,7 @@ pub enum Edge {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ColorConfig {
+    pub theo_ung_dung: bool,
     /// Màu nhấn dạng `#8ab4ff`. Trống là lấy theo hình nền.
     pub nhan: String,
 }
@@ -394,6 +425,26 @@ impl CoverQuality {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumBackground {
+    Tat,
+    QuanhO,
+    #[default]
+    CaBang,
+}
+
+fn album_background<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AlbumBackground, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Setting { Old(bool), Mode(AlbumBackground) }
+    Ok(match Setting::deserialize(d)? {
+        Setting::Old(false) => AlbumBackground::Tat,
+        Setting::Old(true) => AlbumBackground::CaBang,
+        Setting::Mode(mode) => mode,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MusicConfig {
@@ -401,8 +452,8 @@ pub struct MusicConfig {
     pub loi: bool,
     /// Hiện bìa album động từ Apple Music trong ô Nhạc.
     pub bia_dong: bool,
-    /// Làm mờ bìa động thành nền cho ô Nhạc.
-    pub nen_nhac: bool,
+    #[serde(deserialize_with = "album_background")]
+    pub nen_nhac: AlbumBackground,
     /// Độ nét bìa động: `"tiet_kiem"` (360), `"vua"` (486), `"net"` (768).
     pub do_net: CoverQuality,
 }
@@ -412,7 +463,7 @@ impl Default for MusicConfig {
         Self {
             loi: true,
             bia_dong: true,
-            nen_nhac: true,
+            nen_nhac: AlbumBackground::CaBang,
             do_net: CoverQuality::Vua,
         }
     }
@@ -701,7 +752,7 @@ pub enum PillEdge {
 impl Config {
     pub fn bar_height_reserved(&self) -> f32 {
         let h = f32::from(self.thanh.chieu_cao);
-        if self.pill.dang == Shape::Notch { h } else { h + 14. }
+        if self.pill.dang == Shape::Notch { h } else { h + f32::from(self.thanh.cach_mep.min(24)) + 4. }
     }
 
     /// Thanh nằm ở mép dưới màn hình.
@@ -945,6 +996,38 @@ pub struct StartConfig {
     pub alt_tre: u64,
     /// Địa chỉ tìm trên web, `{}` là từ khoá.
     pub web: String,
+    pub cong_cu: Vec<String>,
+}
+
+pub const ENGINES: [(&str, &str, &str); 6] = [
+    ("g", "Google", "https://www.google.com/search?q={}"),
+    ("b", "Bing", "https://www.bing.com/search?q={}"),
+    ("ddg", "DuckDuckGo", "https://duckduckgo.com/?q={}"),
+    ("cc", "Cốc Cốc", "https://coccoc.com/search?query={}"),
+    ("q", "Qwant", "https://www.qwant.com/?q={}"),
+    ("k", "Kagi", "https://kagi.com/search?q={}"),
+];
+
+pub fn engine(line: &str) -> Option<(&str, &str, &str)> {
+    let (prefix, rest) = line.trim().split_once(' ')?;
+    let (name, url) = rest.trim().rsplit_once(' ')?;
+    let host = url.strip_prefix("https://")?.split_once('/')?.0;
+    (!host.is_empty() && !host.contains(['@', '{', '}', '\\']) && !url.contains(char::is_whitespace)
+        && url.contains("{}") && !name.trim().is_empty() && !prefix.is_empty()
+        && prefix.chars().all(char::is_alphanumeric)).then_some((prefix, name, url))
+}
+
+impl StartConfig {
+    pub fn web_target<'a>(&'a self, query: &'a str) -> (&'a str, &'a str) {
+        if let Some((p, q)) = query.strip_prefix('!').and_then(|s| s.split_once(' '))
+            && !q.trim().is_empty()
+            && let Some((_, _, url)) = ENGINES.into_iter().chain(self.cong_cu.iter().filter_map(|s| engine(s)))
+                .find(|e| e.0.eq_ignore_ascii_case(p))
+        {
+            return (url, q.trim());
+        }
+        (&self.web, query)
+    }
 }
 
 impl Default for StartConfig {
@@ -959,6 +1042,7 @@ impl Default for StartConfig {
             alt_tab: true,
             alt_man_chuot: false,
             alt_tre: 0,
+            cong_cu: vec![],
             web: "https://www.google.com/search?q={}".into(),
         }
     }
@@ -1029,6 +1113,7 @@ pub struct SnapConfig {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TrayConfig {
+    pub an: Vec<String>,
     /// Khoá của icon luôn hiện trên thanh, theo thứ tự. `None` là chưa chạy lần nào.
     pub ghim: Option<Vec<String>>,
     /// Thứ tự các icon ẩn.
@@ -1154,6 +1239,19 @@ pub const DEFAULT: &str = "\
 vi_tri = \"tren\"
 # Màn hình phụ cũng có thanh.
 man_phu = true
+# Bấm góc phải thanh để hiện hoặc trả lại cửa sổ.
+goc_desktop = true
+# Khoảng hở thanh nổi theo px và độ đậm bóng theo phần trăm.
+cach_mep = 10
+bong = 18
+# Mã màn hình đã băm, vẫn nhận số thứ tự tính từ 1.
+an_man = []
+# Ẩn riêng từng cụm, ví dụ [\"2:may_tinh\"].
+an_cum = []
+# Chỉ hiện ứng dụng trên màn hình chứa cửa sổ.
+app_theo_man = false
+# Thông báo trên tat_ca, chinh hoặc dang_dung.
+tin_tren = \"tat_ca\"
 # Khi app chiếm toàn màn hình: \"an\" (ẩn hẳn) hoặc \"cham_mep\" (chạm mép 300 ms thì trượt ra).
 toan_man_hinh = \"an\"
 # Tự ẩn: false hoặc true như trước, hoặc \"khong\", \"luon\", \"phong_to\", \"cham\".
@@ -1214,6 +1312,8 @@ hien = [\"cpu\"]
 hien = []
 
 [mau]
+# Đổi màu thanh theo icon ứng dụng ở trước trên từng màn hình.
+theo_ung_dung = false
 # Màu nhấn, ví dụ \"#8ab4ff\". Để trống là lấy theo hình nền.
 nhan = \"\"
 
@@ -1234,8 +1334,8 @@ xem_truoc = true
 loi = true
 # Bìa album động từ Apple Music trong ô Nhạc.
 bia_dong = true
-# Làm mờ bìa động thành nền cho ô Nhạc.
-nen_nhac = true
+# Bìa album làm nền: tat, quanh_o hoặc ca_bang.
+nen_nhac = \"ca_bang\"
 # Độ nét bìa động: \"tiet_kiem\" (360), \"vua\" (486), \"net\" (768).
 do_net = \"vua\"
 
@@ -1333,6 +1433,8 @@ alt_tab = true
 alt_man_chuot = false
 # Độ trễ hiện bảng Alt+Tab, theo mili giây.
 alt_tre = 0
+# Mỗi dòng gồm tiền tố, tên và địa chỉ HTTPS có {}.
+cong_cu = []
 # Địa chỉ tìm trên web, {} là từ khoá.
 web = \"https://www.google.com/search?q={}\"
 
@@ -1377,6 +1479,8 @@ phim = \"\"
 thu_muc = \"\"
 
 [khay]
+# Icon ẩn cả khỏi bảng khay, có thể hiện lại trong Ứng dụng.
+an = []
 # Khoá của các icon khay luôn hiện trên thanh. Bỏ ghi ở lần chạy đầu để lấy từ Windows.
 # ghim = []
 # Thứ tự các icon ẩn trong khay.

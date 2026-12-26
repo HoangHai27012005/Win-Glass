@@ -250,7 +250,7 @@ fn cross_drive_keeps_zone_and_times_and_simulated_disk_full_cleans_up() {
     let trash = FakeTrash::new(t.dir("trash"));
 
     // 1. Giả lập ổ đầy giữa chừng sau 1024 byte -> thất bại sạch, không còn file tạm, file nguồn còn nguyên.
-    let full_opts = ExecOpts { force_cross_drive: true, max_copy_bytes: Some(1024) };
+    let full_opts = ExecOpts { force_cross_drive: true, max_copy_bytes: Some(1024), ..Default::default() };
     let entry_full = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, full_opts).unwrap();
     assert_eq!(entry_full.moves.len(), 0);
     assert_eq!(entry_full.skipped.len(), 1);
@@ -260,7 +260,7 @@ fn cross_drive_keeps_zone_and_times_and_simulated_disk_full_cleans_up() {
     }
 
     // 2. Chép khác ổ thành công -> giữ đủ nội dung và dòng Zone.Identifier.
-    let ok_opts = ExecOpts { force_cross_drive: true, max_copy_bytes: None };
+    let ok_opts = ExecOpts { force_cross_drive: true, ..Default::default() };
     let entry_ok = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, ok_opts).unwrap();
     assert_eq!(entry_ok.moves.len(), 1);
     assert!(!file.exists());
@@ -283,7 +283,7 @@ fn cross_drive_keeps_group_together() {
     let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
     assert_eq!(plan.items.len(), 2);
     let (store, trash) = (t.store(), FakeTrash::new(t.dir("trash")));
-    let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: Some(1024) };
+    let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: Some(1024), ..Default::default() };
     let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
     assert_eq!((entry.moves.len(), entry.skipped.len()), (0, 2));
     assert!(src.join("phim.mkv").exists() && src.join("phim.srt").exists());
@@ -507,6 +507,7 @@ fn unfinished_downloads_ignored_and_watcher_sorts_renamed_and_batches() {
     let store = t.store();
     let trash = Arc::new(FakeTrash::new(t.dir("trash")));
     let pace = WatchPace {
+        on_chunk: None,
         settle: Duration::from_millis(120),
         settle_renamed: Duration::from_millis(40),
         batch_max: Duration::from_millis(400),
@@ -523,6 +524,7 @@ fn unfinished_downloads_ignored_and_watcher_sorts_renamed_and_batches() {
         Protected::empty(),
         pace,
         emit,
+        Arc::default(),
     )
     .expect("watcher phải khởi chạy");
 
@@ -582,6 +584,7 @@ fn watcher_retries_locked_file_and_spawns_no_thread_when_disabled_and_rejects_ne
     let store = t.store();
     let trash = Arc::new(FakeTrash::new(t.dir("trash")));
     let pace = WatchPace {
+        on_chunk: None,
         settle: Duration::from_millis(60),
         settle_renamed: Duration::from_millis(30),
         batch_max: Duration::from_millis(300),
@@ -601,6 +604,7 @@ fn watcher_retries_locked_file_and_spawns_no_thread_when_disabled_and_rejects_ne
             Protected::empty(),
             pace,
             emit.clone(),
+            Arc::default(),
         )
         .is_none()
     );
@@ -621,6 +625,7 @@ fn watcher_retries_locked_file_and_spawns_no_thread_when_disabled_and_rejects_ne
         Protected::empty(),
         pace,
         emit,
+        Arc::default(),
     )
     .expect("watcher phải chạy");
 
@@ -930,7 +935,7 @@ fn cross_drive_skips_file_open_for_write_with_share_delete() {
     let writer = fs::OpenOptions::new().write(true).share_mode(7).open(&file).unwrap();
     let store = t.store();
     let trash = FakeTrash::new(t.dir("trash"));
-    let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: None };
+    let opts = ExecOpts { force_cross_drive: true, ..Default::default() };
     let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
     drop(writer);
     assert!(entry.moves.is_empty(), "file đang mở ghi không được bị chuyển khác ổ rồi xoá");
@@ -951,7 +956,7 @@ fn cross_drive_skips_file_with_custom_ntfs_alternate_stream() {
     let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
     let store = t.store();
     let trash = FakeTrash::new(t.dir("trash"));
-    let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: None };
+    let opts = ExecOpts { force_cross_drive: true, ..Default::default() };
     let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
     assert!(entry.moves.is_empty(), "file có luồng phụ NTFS lạ phải được bỏ qua khi chuyển khác ổ");
     assert_eq!(entry.skipped.len(), 1);
@@ -974,6 +979,69 @@ fn unfinished_pilune_download_pair_is_ignored_by_sort() {
     let f = folder_cfg(&src, vec![rule]);
     let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
     assert!(plan.items.is_empty(), "cặp .pilune-tai và .pilune-tai.json phải bị loại trừ: {:?}", plan.items);
+}
+
+#[test]
+fn sort_ui_session_round_trip_and_pending_restart() {
+    use pilune_core::{app::App, msg::{Action, Effect, Msg}, sort::{Do, SortConfig, format_toml}};
+    let t = TempTree::new("ui");
+    let src = t.dir("src");
+    let dst = t.dir("src/Tài liệu");
+    let cfg = SortConfig { folders: vec![folder_cfg(&src, preset_by_kind())], ..Default::default() };
+    let path = t.0.join("sap-xep.toml");
+    fs::write(&path, format_toml(&cfg)).unwrap();
+    fs::write(src.join("báo cáo.pdf"), b"new").unwrap();
+    fs::write(dst.join("báo cáo.pdf"), b"old").unwrap();
+    let start = || {
+        let (tx, rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |e| { let _ = tx.send(e); });
+        let mut session = super::Session::start(path.clone(), t.dir("journal"), emit.clone());
+        // Thư mục tạm nằm trong AppData, chỉ bỏ danh sách bảo vệ trong phiên thử này.
+        session.prot = Protected::empty();
+        let mut app = App::new(Default::default(), Default::default());
+        let mut act = move |app: &mut App, action: Option<Do>| {
+            if let Some(d) = action {
+                for fx in app.on(1, Msg::Do(0, Action::Sort(d))) {
+                    if let Effect::Sort(ask) = fx { session.ask(ask, emit.clone()); }
+                }
+                assert!(app.sort.busy);
+            }
+            loop {
+                let ev = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+                app.on(2, Msg::Event(ev));
+                assert!(app.sort.error.is_none(), "{:?}", app.sort.error);
+                if !app.sort.busy && !app.sort.config.folders.is_empty() { break; }
+            }
+        };
+        act(&mut app, None);
+        (app, act)
+    };
+    let (mut app, mut act) = start();
+    act(&mut app, Some(Do::Scan));
+    act(&mut app, Some(Do::Apply));
+    assert_eq!(fs::read(dst.join("báo cáo 2.pdf")).unwrap(), b"new");
+    assert_eq!(fs::read(dst.join("báo cáo.pdf")).unwrap(), b"old");
+    let id = app.sort.just_done.as_ref().unwrap().id.clone();
+    act(&mut app, Some(Do::Undo(id)));
+    assert_eq!(fs::read(src.join("báo cáo.pdf")).unwrap(), b"new");
+    act(&mut app, Some(Do::Scan));
+    act(&mut app, Some(Do::Apply));
+    drop(act);
+    let id = app.sort.just_done.unwrap().id;
+    let file = t.store().dir.join(format!("{id}.jsonl"));
+    let journal = fs::read_to_string(&file).unwrap();
+    let cut: String = journal.lines().filter(|l| !l.contains("\"commit\"")).map(|l| format!("{l}\n")).collect();
+    fs::write(file, cut).unwrap();
+    let (mut app, mut act) = start();
+    assert_eq!(app.sort.interrupted[0].id, id);
+    fs::write(src.join("báo cáo.pdf"), b"other").unwrap();
+    act(&mut app, Some(Do::RecoverUndo(id.clone())));
+    assert_eq!(app.sort.interrupted.len(), 1);
+    assert!(!app.sort.just_done.as_ref().unwrap().skipped.is_empty());
+    fs::remove_file(src.join("báo cáo.pdf")).unwrap();
+    act(&mut app, Some(Do::RecoverUndo(id)));
+    assert!(app.sort.interrupted.is_empty());
+    assert_eq!(fs::read(src.join("báo cáo.pdf")).unwrap(), b"new");
 }
 
 #[test]
@@ -1056,7 +1124,7 @@ fn cross_drive_web_page_group_skips_whole_group_and_undo_never_auto_renames() {
     assert_eq!(plan.items.len(), 2);
     let store = t.store();
     let trash = FakeTrash::new(t.dir("trash"));
-    let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: None };
+    let opts = ExecOpts { force_cross_drive: true, ..Default::default() };
     let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
     assert!(entry.moves.is_empty(), "nhóm chứa thư mục không chuyển khác ổ được phải bỏ qua cả nhóm");
     assert!(src.join("page.html").exists() && sub.exists());
@@ -1145,7 +1213,7 @@ fn cross_drive_prepared_before_cut_can_roll_back_or_dismiss() {
         let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
         let store = t.store();
         let trash = FakeTrash::new(t.dir("trash"));
-        let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: None };
+        let opts = ExecOpts { force_cross_drive: true, ..Default::default() };
         let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
         let path = store.dir.join(format!("{}.jsonl", entry.id));
         let log = fs::read_to_string(&path).unwrap();
@@ -1158,4 +1226,75 @@ fn cross_drive_prepared_before_cut_can_roll_back_or_dismiss() {
         let kept = if rollback { original } else { PathBuf::from(&entry.moves[0].to) };
         assert_eq!(fs::read(kept).unwrap(), b"original");
     }
+}
+
+#[test]
+fn v38_stop_during_copy() {
+    stop_during_copy(false);
+    stop_during_copy(true);
+}
+
+fn stop_during_copy(exit_only: bool) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CHUNKS: AtomicUsize = AtomicUsize::new(0);
+    CHUNKS.store(0, Ordering::Release);
+    let t = TempTree::new("stop");
+    let src = t.dir("src");
+    let mut cfg = pilune_core::sort::SortConfig::default();
+    cfg.folders.push(folder_cfg(&src, preset_by_kind()));
+    cfg.folders[0].watch = true;
+    let mut session = super::Session {
+        config_path: t.0.join("test.toml"),
+        store: t.store(),
+        move_lock: Arc::default(),
+        save_lock: Arc::default(),
+        pending_save: Arc::default(),
+        watcher: None,
+        pace: WatchPace {
+            settle: Duration::from_millis(100),
+            on_chunk: Some(|| {
+                CHUNKS.fetch_add(1, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(120));
+            }),
+            ..Default::default()
+        },
+        trash: Arc::new(FakeTrash::new(t.dir("trash"))),
+        prot: Protected::empty(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let emit: Emit = Arc::new(move |ev| { let _ = tx.send(ev); });
+    session.sync_watcher(&cfg, emit.clone());
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Event::Sort(Batch::WatchNotice { message: None, .. }))));
+    let current = session.watcher.as_ref().unwrap().current.clone();
+    cfg.folders.push(Folder { path: String::new(), watch: false, rules: vec![] });
+    session.sync_watcher(&cfg, emit.clone());
+    assert!(Arc::ptr_eq(&current, &session.watcher.as_ref().unwrap().current));
+    let bytes = vec![7; 256 * 1024];
+    for name in ["a.pdf", "b.pdf"] {
+        fs::write(src.join(name), &bytes).unwrap();
+    }
+    let until = Instant::now() + Duration::from_secs(6);
+    while CHUNKS.load(Ordering::Acquire) == 0 {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cfg.folders[0].watch = false;
+    let start = Instant::now();
+    if !exit_only {
+        session.ask(pilune_core::sort::Ask::SaveConfig(cfg), emit);
+        let elapsed = start.elapsed();
+        eprintln!("Tắt {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(50));
+    }
+    drop(session);
+    eprintln!("Kể cả thoát {:?}", start.elapsed());
+    assert!(current.stop.load(Ordering::Acquire));
+    assert_eq!(CHUNKS.load(Ordering::Acquire), 1);
+    for name in ["a.pdf", "b.pdf"] {
+        assert_eq!(fs::read(src.join(name)).unwrap(), bytes);
+    }
+    assert_eq!(fs::read_dir(&src).unwrap().count(), 2);
+    let (history, interrupted) = t.store().load_all();
+    assert!(interrupted.is_empty() && history.len() == 1 && history[0].moves.is_empty());
+    assert_eq!(history[0].skipped.len(), 1);
 }

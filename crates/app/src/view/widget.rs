@@ -630,6 +630,9 @@ pub(super) fn has(cx: &Cx, id: WidgetId) -> bool {
     if id == "tai_xuong" {
         return cx.app.widgets.downloads.show_on_bar();
     }
+    if id == "sap_xep" {
+        return cx.app.sort.pending_total() > 0;
+    }
     find(id).is_some() || cx.app.widgets.plugins.iter().any(|p| p.id == id)
 }
 

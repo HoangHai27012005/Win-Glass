@@ -93,21 +93,28 @@ impl App {
                 self.state.pill.show_said(now, drop_feedback(count), FEEDBACK_MS);
             }
             Action::ShelfOpen(path) => {
+                self.shelf_menu = None;
                 self.set_open(None, fx);
                 fx.push(Effect::OpenFile(path));
             }
             Action::ShelfReveal(path) => {
+                self.shelf_menu = None;
                 self.set_open(None, fx);
                 fx.push(Effect::RevealFile(path));
             }
             Action::ShelfRemove(path) => {
+                self.shelf_menu = None;
                 let key = path.to_lowercase();
                 self.shelf.retain(|item| item.path.to_lowercase() != key);
                 fx.push(Effect::ShelfRemove(path));
             }
             Action::ShelfClear => {
+                self.shelf_menu = None;
                 self.shelf.clear();
                 fx.push(Effect::ShelfClear);
+            }
+            Action::ShelfMenu(path) => {
+                self.shelf_menu = path;
             }
             _ => {}
         }

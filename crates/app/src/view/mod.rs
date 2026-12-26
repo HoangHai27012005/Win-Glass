@@ -14,6 +14,7 @@ mod procs;
 pub(crate) mod term;
 pub mod settings;
 pub mod snap;
+pub mod sort;
 pub mod start;
 pub mod switch;
 pub mod taskmgr;
@@ -73,6 +74,10 @@ static FALLBACK_THEME: Theme = Theme {
 impl<'a> Cx<'a> {
     pub fn new(app: &'a App, monitor: MonitorId, ink: &'a Ink) -> Self {
         Self { app, monitor, ink, wave: [1.0; 4], pointer: None, zoom: f32::INFINITY, lyric_room: LYRIC_W, apps_cap: None, preview_width: None, below: app.config.bar_below(), art: None }
+    }
+
+    pub fn bar_gap(&self) -> f32 {
+        if self.notch() { 0. } else { f32::from(self.app.bar_style(true)) }
     }
 
     /// Dáng Notch: thanh dính liền mép màn hình, ở dưới thì là hình lật lại của ở trên.

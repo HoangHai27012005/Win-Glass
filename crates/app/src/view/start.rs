@@ -467,7 +467,7 @@ fn result(cx: &Cx, i: usize, f: &Found, w: f32) -> Node<Action> {
         Found::Web(q) => line(
             plain("f-globe"),
             &format!("Tìm “{q}” trên web"),
-            &web_name(&cx.app.config.start.web),
+            &web_name(cx.app.config.start.web_target(q).0),
         ),
     };
     let title = if matches!(f, Found::Calc { .. }) {
@@ -710,7 +710,7 @@ fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
             )
         }
         Found::Web(q) => {
-            infos.push(web_name(&cx.app.config.start.web));
+            infos.push(web_name(cx.app.config.start.web_target(q).0));
             actions.push(DetailAction { icon: "f-open", label: "Mở", key: Some(None), action: run_now });
             (detail_icon_box(icon("f-globe", 30.0)), format!("Tìm “{q}” trên web"), "Tìm trên web")
         }

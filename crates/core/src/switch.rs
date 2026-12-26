@@ -13,6 +13,7 @@ pub struct Switch {
     /// Đã lọc theo `filter`. Dùng gần nhất đứng trước. Tên và icon tra trong `App::apps`.
     pub windows: Vec<WindowId>,
     pub picked: usize,
+    pub hover: Option<WindowId>,
     pub filter: String,
 }
 
@@ -99,12 +100,15 @@ impl App {
         if windows.is_empty() {
             return;
         }
+        let had_panel = self.open.is_some() && windows.len() == 1;
         self.set_open(None, fx);
         // Cửa sổ đầu là cái đang dùng, nên chọn cái kế. Đang ở desktop thì cái đầu mới là cái cần tới.
-        let using = self.apps.iter().flat_map(|a| &a.windows).any(|w| w.id == windows[0] && w.active);
+        let using = self.apps.iter().flat_map(|a| &a.windows).any(|w| {
+            w.id == windows[0] && (w.active || (had_panel && !w.minimized))
+        });
         let picked = if back && windows.len() > 1 { windows.len() - 1 } else { usize::from(using) };
         let show_at = self.now.saturating_add(self.config.start.alt_tre.min(2000));
-        self.switch = Some(Switch { monitor, windows, picked, filter: String::new(), show_at });
+        self.switch = Some(Switch { hover: None, monitor, windows, picked, filter: String::new(), show_at });
     }
 
     pub fn visible_switch(&self) -> Option<&Switch> {
@@ -115,7 +119,7 @@ impl App {
         let Some(s) = self.switch.as_ref() else { return };
         let windows = self.switch_windows(s.monitor, &s.filter);
         if let Some(s) = &mut self.switch {
-            (s.windows, s.picked) = (windows, 0);
+            (s.windows, s.picked, s.hover) = (windows, 0, None);
         }
     }
 
@@ -327,6 +331,21 @@ mod tests {
         key(&mut app, NEXT);
         assert_eq!(app.switch.as_ref().unwrap().windows, [1, 2]);
         assert!(key(&mut app, Hot::Commit).contains(&Effect::Activate(2)));
+    }
+
+    #[test]
+    fn v37_switch_with_panel() {
+        for minimized in [true, false] {
+            let mut app = app();
+            let mut list = entries(&[(1, 90)]);
+            list[0].windows[0].active = false;
+            list[0].windows[0].minimized = minimized;
+            app.on(5, Msg::Event(Event::Apps(list)));
+            key(&mut app, Hot::Win);
+            assert!(app.open.is_some());
+            key(&mut app, NEXT);
+            assert_eq!(app.switch.unwrap().picked, usize::from(!minimized));
+        }
     }
 
     #[test]

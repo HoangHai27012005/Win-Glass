@@ -16,7 +16,7 @@ use super::pill::{LYRIC_ALONE_W, LYRIC_MAX_W, LYRIC_W};
 use super::{Cx, digits, key_const, library, speaker_icon, tool_logo, widget, wifi_icon};
 
 const FLOAT_H: f32 = 34.0;
-const FLOAT_Y: f32 = 10.0;
+
 const CLUSTER_GAP: f32 = 6.0;
 /// Lề hai đầu của một cụm ở dáng Nổi.
 const PAD_X: f32 = 11.0;
@@ -82,6 +82,9 @@ impl Cluster {
 
     /// Có gì để hiện.
     pub(super) fn shows(self, cx: &Cx) -> bool {
+        if !cx.app.cluster_enabled(cx.monitor, self.id()) {
+            return false;
+        }
         match self {
             Cluster::Quota => !visible_quotas(cx).is_empty(),
             Cluster::Project => cx.app.coding.project.is_some(),
@@ -172,7 +175,7 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
 }
 
 fn app_space(cx: &Cx, screen_w: f32, pill_w: f32) -> (usize, f32) {
-    let apps_list = cx.app.bar_slots();
+    let apps_list = cx.app.slots_on(cx.monitor);
     let total = apps_list.len();
     if total == 0 { return (0, 0.); }
     let fit = |room: f32| {
@@ -283,7 +286,7 @@ fn span(cx: &Cx, screen_w: f32, left: &[Cluster], right: &[Cluster]) -> (f32, f3
 
 /// Thanh không có pill ở giữa: các cụm đứng liền nhau thành một hàng giữa màn hình, như Dock.
 fn joined(cx: &Cx, screen_w: f32) -> Vec<(Cluster, RectF)> {
-    let (y, h) = if cx.notch() { (0.0, bar_h(cx)) } else { (FLOAT_Y, bar_h(cx)) };
+    let (y, h) = (cx.bar_gap(), bar_h(cx));
     let edge = if cx.notch() { 8.0 } else { 14.0 };
     let place = |c, x, w| (c, RectF { x, y, w, h });
     let width = |c: Cluster| layout(cx.ink, &cluster(cx, c), screen_w, h).rect.w;
@@ -387,7 +390,7 @@ fn still(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
         return joined(cx, screen_w);
     }
     let notch = cx.notch();
-    let bar_y = if notch { 0.0 } else { FLOAT_Y };
+    let bar_y = cx.bar_gap();
     let bar_h = bar_h(cx);
     let edge = if notch { 8.0 } else { 14.0 };
     // Ở dáng Notch, khoảng cách từ thân pill tới cụm là 22 px; trừ 9 px vai cong còn 13 px.
@@ -638,7 +641,7 @@ fn cluster_quota(cx: &Cx) -> Node<Action> {
 
 /// Ô hiện trên thanh, và ô không đủ chỗ. Ưu tiên giữ app đã ghim và nhóm, cắt app chưa ghim ở cuối trước.
 fn split_items<'a>(cx: &Cx<'a>) -> (Vec<BarItem<'a>>, Vec<BarItem<'a>>) {
-    let all = cx.app.bar_slots();
+    let all = cx.app.slots_on(cx.monitor);
     let cap = cx.apps_cap.unwrap_or_else(|| apps_limit(cx, cx.screen_w(), bar_pill_w(cx)));
     if all.len() <= cap {
         return (all, vec![]);

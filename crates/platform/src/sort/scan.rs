@@ -27,7 +27,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FileTimeToLocalFileTime, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
 };
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::System::WindowsProgramming::{
     DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE,
@@ -35,10 +35,11 @@ use windows::Win32::System::WindowsProgramming::{
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow,
     FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
-    FOLDERID_RoamingAppData, FOLDERID_Windows, KF_FLAG_DEFAULT, KF_FLAG_DONT_VERIFY,
-    SHGetKnownFolderPath,
+    FOLDERID_RoamingAppData, FOLDERID_Windows, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
+    FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, KF_FLAG_DEFAULT, KF_FLAG_DONT_VERIFY,
+    SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
-use windows::core::{GUID, PCWSTR};
+use windows::core::{GUID, HSTRING, PCWSTR};
 
 pub(crate) const SHARE_ALL: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
 pub(crate) const SHARE_PIN: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0;
@@ -721,13 +722,118 @@ pub(crate) fn build_plan_for_entries(
     })
 }
 
+pub(crate) struct ScanDetail {
+    pub plan: Plan,
+    pub entries: Vec<Entry>,
+    pub existing: HashMap<String, HashSet<String>>,
+    pub existing_dirs: HashSet<String>,
+    pub subdirs: Vec<String>,
+}
+
+pub(crate) fn list_subdirs(root: &Path) -> Vec<String> {
+    let Ok(rd) = fs::read_dir(to_extended(root)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in rd.flatten() {
+        let Ok(name) = item.file_name().into_string() else { continue };
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = root.join(&name);
+        if let Ok(f) = open_no_follow(&path, FILE_READ_ATTRIBUTES.0, SHARE_ALL)
+            && let Ok(st) = file_info_no_path(&f)
+            && st.is_dir()
+            && !is_hidden_or_system(st.attrs)
+            && !is_reparse(st.attrs)
+        {
+            out.push(name);
+        }
+    }
+    out.sort_by_key(|s| s.to_lowercase());
+    out.truncate(24);
+    out
+}
+
+pub(crate) fn scan_folder_detail(
+    folder: &Folder,
+    ignore: &[String],
+    home_dir: &str,
+    prot: &Protected,
+) -> Result<ScanDetail, String> {
+    let real_root = check_folder_with(Path::new(&folder.path), prot)?;
+    let mut entries = scan_entries(&real_root, folder, ignore, None)?;
+    // Trang luật cho phép thêm điều kiện nguồn tải ngay cả khi chưa có luật dùng nó.
+    if !rules_use_from(folder) {
+        for e in entries.iter_mut().filter(|e| !e.is_dir) {
+            e.from = read_zone_urls(&real_root.join(&e.name));
+        }
+    }
+    let norm_folder = Folder {
+        path: normalize_path(&strip_extended(&real_root)),
+        watch: folder.watch,
+        rules: folder.rules.clone(),
+    };
+    let mut existing_dirs = HashSet::new();
+    for base in outside_bases(&norm_folder, home_dir) {
+        if let Ok(f) = open_no_follow(Path::new(&base), FILE_READ_ATTRIBUTES.0, SHARE_ALL)
+            && let Ok(st) = file_info(&f)
+            && st.is_dir()
+            && !is_reparse(st.attrs)
+        {
+            existing_dirs.insert(base.to_lowercase());
+        }
+    }
+    let mut existing: HashMap<String, HashSet<String>> = HashMap::new();
+    for dir in candidate_dest_dirs(&norm_folder, &entries, home_dir) {
+        if let Ok(rd) = fs::read_dir(to_extended(Path::new(&dir))) {
+            let mut names = HashSet::new();
+            for item in rd.flatten() {
+                names.insert(item.file_name().to_string_lossy().to_lowercase());
+            }
+            existing.insert(dir.to_lowercase(), names);
+        }
+    }
+    let built = plan(&PlanInput {
+        folder: &norm_folder,
+        entries: &entries,
+        existing: &existing,
+        existing_dirs: &existing_dirs,
+        home_dir,
+        now_unix: now_unix(),
+    });
+    let subdirs = list_subdirs(&real_root);
+    Ok(ScanDetail { plan: built, entries, existing, existing_dirs, subdirs })
+}
+
 pub(crate) fn scan_folder_with(
     folder: &Folder,
     ignore: &[String],
     home_dir: &str,
     prot: &Protected,
 ) -> Result<Plan, String> {
-    let real_root = check_folder_with(Path::new(&folder.path), prot)?;
-    let entries = scan_entries(&real_root, folder, ignore, None)?;
-    Ok(build_plan_for_entries(&real_root, folder, &entries, home_dir))
+    let root = check_folder_with(Path::new(&folder.path), prot)?;
+    let entries = scan_entries(&root, folder, ignore, None)?;
+    Ok(build_plan_for_entries(&root, folder, &entries, home_dir))
+}
+
+/// Mở hộp thoại chọn thư mục chuẩn Windows (`IFileOpenDialog` + `FOS_PICKFOLDERS`). Chạy ngoài luồng giao diện.
+pub(crate) fn pick_folder_dialog(title: &str) -> Option<String> {
+    let _com = crate::icons::ComGuard::init();
+    let title_w = HSTRING::from(title);
+    // SAFETY: COM STA đã khởi tạo; `title_w` sống suốt lời gọi `SetTitle`, `PWSTR` trả về được giải phóng bằng `CoTaskMemFree`.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dialog.SetTitle(&title_w);
+        if let Ok(opts) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        }
+        dialog.Show(None).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0.cast()));
+        path.map(|p| normalize_path(&p))
+    }
 }

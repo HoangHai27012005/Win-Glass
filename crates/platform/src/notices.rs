@@ -458,7 +458,6 @@ fn refresh(
     state.retry = 0;
 
     let mut raw = Vec::with_capacity(entries.len().min(MAX_NOTICES));
-    let mut tail_ids = Vec::new();
     let mut live_ids = HashMap::with_capacity(entries.len().min(MAX_NOTICES));
 
     for (rank, mut notice) in entries.into_iter().enumerate() {
@@ -470,15 +469,13 @@ fn refresh(
                 live_ids.insert(notice.id, notice.app_id.clone());
             }
             raw.push(notice);
-        } else {
-            tail_ids.push(id);
         }
     }
 
     state.app_ids = live_ids;
     state.raw.clone_from(&raw);
     let (toasts, updated_list) = state.tracker.update(raw);
-    state.tracker.mark_seen(tail_ids);
+    state.tracker.mark_seen(ids);
     for notice in toasts {
         emit(Event::Notice(notice));
     }
@@ -963,7 +960,8 @@ impl NoticeTracker {
     }
 
     fn mark_seen(&mut self, ids: impl IntoIterator<Item = u32>) {
-        self.seen.extend(ids);
+        // Chỉ thay sau lần đọc đủ, gồm cả ID nằm ngoài 30 dòng hiển thị.
+        self.seen = ids.into_iter().collect();
     }
 
     fn matches_recent(&mut self, n: &Notice) -> bool {
@@ -1087,6 +1085,18 @@ mod tests {
             assert!(pic.0.w >= 25 && shown >= 10, "{id}: {}x{}, thấy được {shown}%", pic.0.w, pic.0.h);
         }
         assert_eq!(registered_icon("Khong.Co.App.Nay", &wic, 25), None, "không có icon thì để trống");
+    }
+
+    #[test]
+    fn ram_seen_follows_complete_snapshot() {
+        let mut tracker = NoticeTracker::default();
+        for id in 1..=500 {
+            tracker.update(vec![fake_notice(id, i64::from(id))]);
+            tracker.mark_seen([0, id]);
+        }
+        assert_eq!(tracker.seen.len(), 2);
+        assert!(!tracker.should_load(MAX_NOTICES, 0));
+        assert!(tracker.update(vec![fake_notice(0, 0)]).0.is_empty());
     }
 
     #[test]

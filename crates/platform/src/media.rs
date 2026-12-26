@@ -27,6 +27,7 @@ const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
 
 enum Cmd {
     Signal(Signal),
+    PressApp(String, MediaKey),
     Press(MediaKey),
     Seek(Ms),
     Stop,
@@ -36,6 +37,7 @@ enum Cmd {
 enum Signal {
     Session,
     Props,
+    Playback,
     PlaybackOrTimeline,
 }
 
@@ -53,6 +55,10 @@ impl MediaSource {
             .spawn(move || run(tx_bg, rx, emit, decode))
             .ok();
         Self { tx, thread: handle }
+    }
+
+    pub fn press_app(&self, id: String, key: MediaKey) {
+        let _ = self.tx.send(Cmd::PressApp(id, key));
     }
 
     pub fn press(&self, k: MediaKey) {
@@ -127,7 +133,7 @@ impl BoundSession {
         let tx_p = tx.clone();
         let playback_tok = session
             .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_p.send(Cmd::Signal(Signal::PlaybackOrTimeline));
+                let _ = tx_p.send(Cmd::Signal(Signal::Playback));
                 Ok(())
             }))
             .ok();
@@ -248,6 +254,17 @@ fn run(
         if let Some(cmd) = msg {
             match cmd {
                 Cmd::Stop => break,
+                Cmd::PressApp(id, key) => {
+                    let mut found = None;
+                    for (source, session) in app_sessions(&sub.manager) {
+                        if !source.eq_ignore_ascii_case(&id) { continue; }
+                        let playing = session.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()) == Ok(PlaybackStatus::Playing);
+                        found = Some(session);
+                        if playing { break; }
+                    }
+                    if let Some(session) = found { press_session(&session, key); }
+                    continue;
+                }
                 Cmd::Press(k) => {
                     if bound.is_none() {
                         sync_session(&sub.manager, &mut bound, &mut meta, &tx);
@@ -273,6 +290,7 @@ fn run(
                         Signal::Props => {
                             dirty.props = true;
                         }
+                        Signal::Playback => state.refresh_apps = true,
                         Signal::PlaybackOrTimeline => {}
                     }
                     coal.mark(Instant::now());
@@ -299,6 +317,23 @@ fn run(
             None => {}
         }
     }
+}
+
+struct PlaybackWatch(Session, i64);
+
+impl Drop for PlaybackWatch {
+    fn drop(&mut self) {
+        let _ = self.0.RemovePlaybackInfoChanged(self.1);
+    }
+}
+
+fn app_sessions(manager: &SessionManager) -> Vec<(String, Session)> {
+    let Ok(list) = manager.GetSessions() else { return vec![] };
+    (0..list.Size().unwrap_or(0)).filter_map(|i| {
+        let session = list.GetAt(i).ok()?;
+        let source = session.SourceAppUserModelId().ok()?.to_string_lossy();
+        (!source.is_empty()).then_some((source, session))
+    }).collect()
 }
 
 fn press_session(session: &Session, key: MediaKey) {
@@ -355,8 +390,33 @@ fn flush(
     let check_session = std::mem::replace(&mut dirty.session, false);
     let mut need_props = std::mem::replace(&mut dirty.props, false);
 
+
     if check_session && sync_session(manager, bound, meta, tx) {
         need_props = true;
+    }
+    if check_session || state.refresh_apps {
+        state.refresh_apps = false;
+        if check_session { state.other_players.clear(); }
+        let mut apps = Vec::new();
+        for (id, session) in app_sessions(manager) {
+            if check_session && bound.as_ref().is_none_or(|b| b.session != session) {
+                let sender = tx.clone();
+                if let Ok(token) = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                    let _ = sender.send(Cmd::Signal(Signal::Playback));
+                    Ok(())
+                })) {
+                    state.other_players.push(PlaybackWatch(session.clone(), token));
+                }
+            }
+            let Ok(status) = session.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()) else { continue };
+            if status != PlaybackStatus::Closed { apps.push((id, status == PlaybackStatus::Playing)); }
+        }
+        apps.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        apps.dedup_by(|a, b| a.0 == b.0);
+        if apps != state.apps {
+            state.apps.clone_from(&apps);
+            emit(Event::MediaApps(apps));
+        }
     }
 
     let now_tick = now_tick_ms();
@@ -634,6 +694,9 @@ struct RawMedia {
 
 #[derive(Default)]
 struct MediaState {
+    apps: Vec<(String, bool)>,
+    refresh_apps: bool,
+    other_players: Vec<PlaybackWatch>,
     emitted: Option<Media>,
     track_key: Option<(String, String, String)>,
     cover: Option<Pic>,

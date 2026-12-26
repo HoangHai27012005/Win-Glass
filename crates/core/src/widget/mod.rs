@@ -397,6 +397,7 @@ pub static ALL: &[Info] = &[
     info("ghi_chu", "Ghi chú", Group::Work, "k-document-text", "Vài dòng để đó, bấm vào là chép"),
     info("kho_tam", "Kho tạm", Group::Work, "k-clipboard", "30 thứ vừa chép").page(Page::Clips),
     info("ke", "Kệ file", Group::Work, "f-folder", "File thả vào pill, để đó dùng sau").page(Page::Shelf),
+    info("sap_xep", "Sắp xếp file", Group::Work, "f-layer", "Sắp xếp file vào thư mục theo luật").page(Page::Sort),
     info("chup", "Ảnh chụp", Group::Work, "f-screenshot", "Chụp màn hình, vẽ, lấy chữ và 20 ảnh gần nhất"),
     info("tai_xuong", "Tải xuống", Group::Work, "f-arrow-download", "Tải nhiều kết nối, tạm dừng và nối tiếp, dùng chung với hyperdownload")
         .net("các địa chỉ bạn tải"),
@@ -633,6 +634,14 @@ impl App {
             }
             "kho_tam" => vec![Bit::Number(self.coding.clips.len().to_string())],
             "ke" => vec![Bit::Number(self.shelf.len().to_string())],
+            "sap_xep" => {
+                let n = self.sort.pending_total();
+                if n > 0 {
+                    vec![Bit::Number(n.to_string()), muted("file chờ xếp".into())]
+                } else {
+                    vec![]
+                }
+            }
             _ => return None,
         };
         Some(Face { chip, card: vec![] })
@@ -690,6 +699,9 @@ impl App {
     pub(crate) fn widgets_after(&mut self, fx: &mut Vec<Effect>) {
         machine::after(self, fx);
         let mut on: Vec<WidgetId> = if self.away { vec![] } else { self.on_bar().collect() };
+        if self.tile_visible("sap_xep") {
+            on.push("sap_xep");
+        }
         // Đã nối lịch thì vẫn cần đọc lịch để nhắc trên pill dù cụm Lịch không đặt trên thanh.
         if !self.away && !self.config.lich.nguon.is_empty() {
             on.push(intern("lich"));
@@ -698,6 +710,7 @@ impl App {
         on.dedup();
         let open = match self.open.as_ref().map(|o| &o.place) {
             Some(Place::Panel(Page::Sweep)) => Some("don_may"),
+            Some(Place::Panel(Page::Sort)) => Some("sap_xep"),
             Some(Place::Card(Card::Widget(id))) if !self.away => Some(*id),
             // Mở bảng chính (thật hay giả lập) khi đã chọn nơi xem thời tiết: bật nguồn để đọc nếu số đã cũ.
             _ if self.tile_visible("thoi_tiet") && !self.config.thoi_tiet.noi.trim().is_empty() => {
@@ -711,11 +724,16 @@ impl App {
             on.dedup();
         }
         if (&on, &open) != (&self.widgets.wanted.0, &self.widgets.wanted.1) {
+            let was_sort = self.widgets.wanted.0.contains(&"sap_xep") || self.widgets.wanted.1 == Some("sap_xep");
+            let now_sort = on.contains(&"sap_xep") || open == Some("sap_xep");
             if self.widgets.wanted.1 == Some("do_nghe") && open != Some("do_nghe") {
                 tools::closed(self);
             }
             self.widgets.wanted = (on.clone(), open);
             fx.push(Effect::Widgets(on, open));
+            if !was_sort && now_sort && open != Some("sap_xep") {
+                self.sort_count(fx);
+            }
         }
     }
 

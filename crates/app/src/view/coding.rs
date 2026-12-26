@@ -303,7 +303,8 @@ pub(super) fn clips(cx: &Cx, max_h: f32) -> Node<Action> {
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                let num = (show_nums && i < 9).then_some((i + 1) as u8);
+                // Từ mục 10 không có phím số nhưng vẫn chừa cột để các hàng thẳng nhau.
+                let num = show_nums.then_some(if i < 9 { (i + 1) as u8 } else { 0 });
                 clip_row(cx, c, now, ui.selected == Some(c.id), num)
             })
             .collect()
@@ -421,17 +422,18 @@ fn clip_kind_label(kind: &ClipKind) -> &'static str {
 
 fn clip_row(cx: &Cx, c: &Clip, now: Unix, selected: bool, quick: Option<u8>) -> Node<Action> {
     let thumb = match &c.kind {
-        ClipKind::Color(col) => Node::new(Kind::Space).size(32.0, 32.0).bg(*col).radius(9.0),
-        ClipKind::Image(_, _) => match &c.thumb {
+        // Chữ thì hiện thẳng chữ. Icon tờ giấy làm người dùng tưởng là một file.
+        ClipKind::Text => None,
+        ClipKind::Color(col) => Some(Node::new(Kind::Space).size(32.0, 32.0).bg(*col).radius(9.0)),
+        ClipKind::Image(_, _) => Some(match &c.thumb {
             Some(p) => Node::new(Kind::Space).size(32.0, 32.0).fill(Fill::Pic(p.clone())).radius(9.0),
             None => clip_icon("f-image"),
-        },
-        ClipKind::Command => clip_icon("f-window-console"),
-        ClipKind::Code => clip_icon("f-code"),
-        ClipKind::Json => clip_icon("f-braces"),
-        ClipKind::Link => clip_icon("f-globe"),
-        ClipKind::Text => clip_icon("f-document"),
-        ClipKind::Files(_) => clip_icon("f-folder"),
+        }),
+        ClipKind::Command => Some(clip_icon("f-window-console")),
+        ClipKind::Code => Some(clip_icon("f-code")),
+        ClipKind::Json => Some(clip_icon("f-braces")),
+        ClipKind::Link => Some(clip_icon("f-globe")),
+        ClipKind::Files(_) => Some(clip_icon("f-folder")),
     };
 
     let top_line = if c.kind == ClipKind::Link {
@@ -467,12 +469,12 @@ fn clip_row(cx: &Cx, c: &Clip, now: Unix, selected: bool, quick: Option<u8>) -> 
     let mut left_kids = Vec::with_capacity(3);
     if let Some(n) = quick {
         left_kids.push(
-            row([text(n.to_string(), 11.5, 600).color(MUTED)])
+            row([text(if n == 0 { String::new() } else { n.to_string() }, 11.5, 600).color(MUTED)])
                 .w(Len::Px(12.0))
                 .justify(Align::Center),
         );
     }
-    left_kids.push(thumb);
+    left_kids.extend(thumb);
     left_kids.push(body);
     let copy = row(left_kids)
         .h(Len::Px(50.0))

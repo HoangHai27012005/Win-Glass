@@ -29,6 +29,7 @@ pub struct Screen {
     pub handle: isize,
     pub adapter: (u32, i32),
     pub device: String,
+    pub key: String,
 }
 
 static DPI_INIT: Once = Once::new();
@@ -78,6 +79,7 @@ fn sort_screens(items: &mut [(bool, Screen)]) {
 
 struct DisplaySourceMeta {
     device: [u16; 32],
+    key: String,
     adapter: LUID,
     hz: u32,
 }
@@ -134,7 +136,26 @@ fn query_display_sources() -> Vec<DisplaySourceMeta> {
                 path.targetInfo.refreshRate.Numerator,
                 path.targetInfo.refreshRate.Denominator,
             );
+            use windows::Win32::Devices::Display::{DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME};
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                    size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+                    adapterId: path.targetInfo.adapterId,
+                    id: path.targetInfo.id,
+                },
+                ..Default::default()
+            };
+            // SAFETY: header ở đầu cấu trúc đích, kích thước bao gồm vùng đệm tên thiết bị.
+            let ok = unsafe { DisplayConfigGetDeviceInfo(&mut target.header) } == 0;
+            let name = utf16_prefix(&target.monitorDevicePath);
+            let key = if ok && !name.is_empty() {
+                format!("m{:016x}", pilune_core::settings::code(&String::from_utf16_lossy(name)))
+            } else {
+                String::new()
+            };
             sources.push(DisplaySourceMeta {
+                key,
                 device: src.viewGdiDeviceName,
                 adapter: path.sourceInfo.adapterId,
                 hz,
@@ -197,12 +218,12 @@ unsafe extern "system" fn enum_monitor_proc(
     }
 
     let dev_name = utf16_prefix(&info.szDevice);
-    let (adapter, mut hz) = state
+    let (adapter, mut hz, key) = state
         .sources
         .iter()
         .find(|s| utf16_prefix(&s.device) == dev_name)
-        .map(|s| (s.adapter, s.hz))
-        .unwrap_or((LUID::default(), 0));
+        .map(|s| (s.adapter, s.hz, s.key.clone()))
+        .unwrap_or_default();
     if hz == 0 {
         hz = query_hz_fallback(&info.szDevice);
     }
@@ -220,6 +241,7 @@ unsafe extern "system" fn enum_monitor_proc(
             handle: hmonitor.0 as isize,
             adapter: (adapter.LowPart, adapter.HighPart),
             device: String::from_utf16_lossy(dev_name),
+            key,
         },
     ));
     BOOL(1)
@@ -269,6 +291,7 @@ mod tests {
             handle: 0,
             adapter: (1, 0),
             device: name.into(),
+            key: String::new(),
         }
     }
 

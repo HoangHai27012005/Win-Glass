@@ -4,7 +4,7 @@ use pilune_core::color::{MUTED, WHITE};
 use pilune_core::data::{AppEntry, AppWindow, WindowId};
 use pilune_core::msg::Action;
 use pilune_core::switch::Switch;
-use pilune_ui::node::{Align, Fill, Key, Kind, Len, Motion, Node, Shape, col, icon, pic, row, shape, stack, text};
+use pilune_ui::node::{Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, col, icon, pic, row, shape, stack, text};
 
 use super::{Cx, ellipsis};
 
@@ -121,6 +121,17 @@ fn cell(cx: &Cx, (app, window): (&AppEntry, &AppWindow), on: bool, w: f32, h: f3
         None => Node::new(Kind::Space).size(size, size),
     };
     let shot = shot(cx, app, window, w, h, if on { 1.0 } else { 0.5 });
+    let enter = Action::SwitchHover(Some(window.id));
+    let leave = Action::SwitchHover(None);
+    let shot = if cx.app.switch.as_ref().and_then(|s| s.hover) == Some(window.id) {
+        let close = row([icon("f-dismiss", 14.0)])
+            .size(28., 28.).center().radius(9.).bg(cx.theme().deep).hover(WHITE.alpha(0.15))
+            .on(Gesture::Enter, enter.clone()).on(Gesture::Leave, leave.clone())
+            .button("Đóng cửa sổ", Action::WindowClose(window.id));
+        stack([shot, row([close]).pad(w - 33., 5., 0., 0.)]).size(w, h)
+    } else {
+        shot
+    };
     let name = if window.title.trim().is_empty() { &app.name } else { &window.title };
     let sub = if window.minimized { format!("{}, thu nhỏ", app.name) } else { app.name.clone() };
     let caption = row([
@@ -138,6 +149,7 @@ fn cell(cx: &Cx, (app, window): (&AppEntry, &AppWindow), on: bool, w: f32, h: f3
     .pad(INSET, INSET, INSET, 0.0)
     .radius(RADIUS)
     .key(cell_key(window.id), Motion::Slide)
+    .on(Gesture::Enter, enter).on(Gesture::Leave, leave)
     .button(name.as_str(), Action::SwitchClick(window.id))
 }
 

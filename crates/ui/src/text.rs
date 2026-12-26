@@ -159,6 +159,15 @@ pub fn set_weight_shift(delta: i32) {
     WEIGHT_SHIFT.with(|w| w.set(delta));
 }
 
+/// Dung lượng phía Rust, không kể bộ nhớ nội bộ của DirectWrite.
+pub fn cache_bytes() -> usize {
+    TEXT_CACHE.with_borrow(|c| {
+        c.formats.capacity() * size_of::<(FormatKey, IDWriteTextFormat3)>()
+            + c.shapes.capacity() * size_of::<(String, Vec<CachedShape>)>()
+            + c.shapes.iter().map(|(k, v)| k.capacity() + v.capacity() * size_of::<CachedShape>()).sum::<usize>()
+    })
+}
+
 pub fn weight_shift() -> i32 {
     WEIGHT_SHIFT.with(Cell::get)
 }

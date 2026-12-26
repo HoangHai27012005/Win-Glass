@@ -828,7 +828,7 @@ fn cursor() -> POINT {
 
 /// Xem hook còn sống không, và gắn lại khi Windows đã bỏ nó.
 struct Watchdog {
-    hook: Hook,
+    hook: Option<Hook>,
     previous: u32,
     mouse: POINT,
 }
@@ -858,7 +858,7 @@ impl Watchdog {
             });
             // Gắn thành công rồi mới bỏ hook cũ.
             let Ok(new) = Hook::install(WH_KEYBOARD_LL, keyboard) else { return };
-            self.hook = new;
+            self.hook = Some(new);
         }
         self.previous = now;
     }
@@ -877,6 +877,54 @@ fn release_choosing() {
             s.tell(Hot::Commit);
         }
     });
+}
+
+const WM_REFRESH_KEYS: u32 = WM_APP + 2;
+
+fn refresh_keys(message: u32, event: u32) -> bool {
+    // RESUMESUSPEND có thể theo ngay sau RESUMEAUTOMATIC của cùng một lần thức.
+    matches!((message, event),
+        (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC) | (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK))
+}
+
+unsafe extern "system" fn wake_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: Chỉ báo cho vòng tin cùng luồng, không gỡ hook trong callback lồng.
+    unsafe {
+        if refresh_keys(msg, w.0 as u32) {
+            let _ = PostThreadMessageW(GetCurrentThreadId(), WM_REFRESH_KEYS, WPARAM(0), LPARAM(0));
+        }
+        DefWindowProcW(h, msg, w, l)
+    }
+}
+
+struct WakeWindow(HWND);
+
+impl WakeWindow {
+    fn listen() -> windows::core::Result<Self> {
+        use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+        // SAFETY: Lớp riêng có callback tĩnh. Cửa sổ ẩn cấp cao mới nhận được tin nguồn.
+        unsafe {
+            let class = windows::core::w!("Pilune.Keys.Wake");
+            let instance = GetModuleHandleW(None)?.into();
+            let _ = RegisterClassW(&WNDCLASSW {
+                hInstance: instance, lpfnWndProc: Some(wake_proc), lpszClassName: class, ..Default::default()
+            });
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, None,
+                WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
+            let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
+            Ok(Self(h))
+        }
+    }
+}
+
+impl Drop for WakeWindow {
+    fn drop(&mut self) {
+        // SAFETY: Luồng tạo cửa sổ tự huỷ đăng ký và đóng cửa sổ.
+        unsafe {
+            let _ = windows::Win32::System::RemoteDesktop::WTSUnRegisterSessionNotification(self.0);
+            let _ = DestroyWindow(self.0);
+        }
+    }
 }
 
 pub struct Keys {
@@ -910,6 +958,7 @@ impl Keys {
                 let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                 GetCurrentThreadId()
             };
+            let _wake = WakeWindow::listen().ok();
             let previous = last_input().unwrap_or_default();
             STATE.set(Some(State {
                 machine: Machine::new(want),
@@ -921,7 +970,7 @@ impl Keys {
                 health,
             }));
             let mut watchdog = match Hook::install(WH_KEYBOARD_LL, keyboard) {
-                Ok(hook) => Watchdog { hook, previous, mouse: cursor() },
+                Ok(hook) => Watchdog { hook: Some(hook), previous, mouse: cursor() },
                 Err(e) => {
                     let _ = ready.send(Err(e));
                     return;
@@ -935,7 +984,18 @@ impl Keys {
             let mut choosing = 0;
             // SAFETY: msg là vùng ghi hợp lệ, GetMessageW phân phối hook trong khi chờ.
             while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                if !msg.hwnd.is_invalid() {
+                    // SAFETY: Tin lấy từ hàng đợi của chính luồng này.
+                    unsafe { DispatchMessageW(&msg); }
+                    continue;
+                }
                 match msg.message {
+                    WM_REFRESH_KEYS => {
+                        drop(watchdog.hook.take());
+                        watchdog.hook = Hook::install(WH_KEYBOARD_LL, keyboard).ok();
+                        watchdog.previous = last_input().unwrap_or_default();
+                        watchdog.mouse = cursor();
+                    }
                     WM_TIMER if msg.wParam.0 == check => watchdog.check(),
                     WM_TIMER => release_choosing(),
                     WM_CHOOSING => {}
@@ -983,6 +1043,14 @@ impl Drop for Keys {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wake_hook_once_per_event() {
+        assert!(refresh_keys(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC));
+        assert!(!refresh_keys(WM_POWERBROADCAST, PBT_APMRESUMESUSPEND));
+        assert!(refresh_keys(WM_WTSSESSION_CHANGE, 8));
+        assert!(!refresh_keys(WM_WTSSESSION_CHANGE, 7));
+    }
+
     use super::*;
 
     const ALL: Want = Want {

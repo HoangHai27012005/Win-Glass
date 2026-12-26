@@ -10,6 +10,15 @@ use crate::node::{Drag, Drop, Gesture, Key, Kind, Live, Node, Sort, TextStyle};
 /// Vùng bấm tối thiểu theo tiêu chuẩn hình ảnh mục 4.6.
 pub const MIN_HIT_PX: f32 = 28.0;
 
+pub(crate) fn grip_height(h: f32, max: f32) -> f32 {
+    (h * h / (h + max).max(1.)).max(22.).min(h)
+}
+
+pub(crate) fn scroll_limit(l: &Laid, pad: [f32; 4]) -> f32 {
+    let bottom = l.kids.iter().map(|k| k.rect.y + k.rect.h).fold(l.rect.y + pad[1], f32::max);
+    (bottom - l.rect.y - l.rect.h + pad[3]).max(0.)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dir {
     Up,
@@ -27,6 +36,7 @@ pub struct Target<A> {
     pub depth: usize,
     pub radius: f32,
     pub hover: Option<Color>,
+    pub hover_width: Option<f32>,
     pub press: f32,
     pub on: Vec<(Gesture, A)>,
     pub wheel: Option<crate::node::Wheel<A>>,
@@ -61,6 +71,11 @@ impl<A> Target<A> {
 
     pub fn is_focusable(&self) -> bool {
         self.is_input || self.on.iter().any(|(g, _)| *g == Gesture::Click)
+    }
+
+    pub fn hover_rect(&self) -> RectF {
+        let w = self.hover_width.unwrap_or(self.rect.w).min(self.rect.w);
+        RectF { x: self.rect.x + (self.rect.w - w) * 0.5, w, ..self.rect }
     }
 
     pub fn gesture(&self, g: Gesture) -> Option<&A> {
@@ -177,14 +192,7 @@ fn collect<A: Clone>(
     };
 
     let (scroll_key, scroll_max, scroll_y) = if n.scroll {
-        let content_bottom = l
-            .kids
-            .iter()
-            .map(|k| k.rect.y + k.rect.h)
-            .fold(l.rect.y + n.pad[1], f32::max);
-        let content_h = (content_bottom - (l.rect.y + n.pad[1])).max(0.0);
-        let view_h = (l.rect.h - n.pad[1] - n.pad[3]).max(0.0);
-        let max_scroll = (content_h - view_h).max(0.0);
+        let max_scroll = scroll_limit(l, n.pad);
         let sk = n.key;
         let cur = sk
             .and_then(|k| scrolls.get(&k).copied())
@@ -228,6 +236,7 @@ fn collect<A: Clone>(
             depth,
             radius: n.radius,
             hover: n.hover,
+            hover_width: n.hover_width,
             press: n.press,
             on: n.on.clone(),
             wheel: n.wheel.clone(),
@@ -341,6 +350,19 @@ pub fn at<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> 
 pub fn holding<A>(tree: &HitTree<A>, x: f32, y: f32, want: impl Fn(&Target<A>) -> bool) -> Option<&Target<A>> {
     let seen = |t: &&Target<A>| rect_contains(t.rect, x, y) && t.clip.is_none_or(|c| rect_contains(c, x, y));
     tree.targets.iter().filter(|t| want(t)).filter(seen).max_by_key(|t| t.depth)
+}
+
+pub(crate) fn grip_at<A>(tree: &HitTree<A>, scrolls: &HashMap<Key, f32>, x: f32, y: f32) -> Option<(Key, f32)> {
+    let t = at_wheel(tree, x, y)?;
+    let key = t.scroll_key?;
+    let dx = t.rect.x + t.rect.w - x;
+    if t.scroll_max <= 0. || t.rect.h <= 22. || dx > 10. { return None; }
+    let h = grip_height(t.rect.h, t.scroll_max);
+    let pos = scrolls.get(&key).copied().unwrap_or(0.) / t.scroll_max;
+    let offset = y - t.rect.y - pos * (t.rect.h - h);
+    let inside = (0.0..=h).contains(&offset);
+    if !(inside && (3.0..=6.).contains(&dx)) && at(tree, x, y).is_some() { return None; }
+    Some((key, if inside { offset } else { h / 2. }))
 }
 
 /// Tìm nút sâu nhất nhận cuộn chuột (`wheel` hoặc `scroll`) tại `(x, y)`.

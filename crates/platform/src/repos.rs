@@ -5,11 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{self, Read};
-use std::mem::size_of_val;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,21 +22,13 @@ use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
     GetDriveTypeW,
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
-};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateEventW, INFINITE,
-    OpenThread, ResumeThread, SetEvent, THREAD_SUSPEND_RESUME, WaitForMultipleObjects,
+    SetEvent, WaitForMultipleObjects,
 };
 use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 use windows::core::{HSTRING, PCWSTR};
@@ -56,12 +47,14 @@ const MAX_STDERR_BYTES: u64 = 64 * 1024;
 const CANCEL_POLL_MS: u64 = 20;
 const MAX_CHANGES: usize = 6;
 const MAX_UNTRACKED_BYTES: u64 = 1024 * 1024;
-const WATCH_DEBOUNCE_MS: u32 = 1_000;
+const WATCH_DEBOUNCE_MS: u32 = 2_000;
 /// 30 giây theo nhịp 2 giây chung.
 const PROJECT_POLL_TICKS: u32 = 15;
 /// Đếm lại commit mỗi 5 phút, và khi dự án đang làm vừa đổi, cách nhau ít nhất 20 giây.
 const COMMIT_POLL_TICKS: u32 = 150;
-const COMMIT_GAP: Duration = Duration::from_secs(20);
+const COMMIT_GAP: Duration = Duration::from_secs(120);
+/// Giữa hai lượt so hết mọi dự án, chỉ đọc dự án đang làm và dự án vừa có thay đổi trong `.git`.
+const FULL_SCAN_GAP: Duration = Duration::from_secs(300);
 /// Bằng số ngày của lưới 27 tuần trong thẻ GitHub.
 const COMMIT_DAYS: usize = 27 * 7;
 
@@ -78,6 +71,8 @@ struct State {
     running: bool,
     repos: Vec<Repo>,
     active_path: Option<String>,
+    /// Lần gần nhất đã so hết mọi dự án để chọn dự án đang làm.
+    scanned: Option<SystemTime>,
     look_project: bool,
     look_changes: bool,
     project_running: bool,
@@ -126,6 +121,7 @@ impl Repos {
                 running: false,
                 repos: Vec::new(),
                 active_path: None,
+                scanned: None,
                 look_project: false,
                 look_changes: false,
                 project_running: false,
@@ -292,7 +288,21 @@ fn run_project_read(
                 pick_active_parsed(&git, repos, Some(cancel))?
             }
         }
-        ReadReason::Look => pick_active_parsed(&git, repos, Some(cancel))?,
+        ReadReason::Look => {
+            let now = SystemTime::now();
+            let last = arc.lock().unwrap().scanned.filter(|t| now.duration_since(*t).is_ok_and(|d| d < FULL_SCAN_GAP));
+            let quick = active_path.zip(last).and_then(|(path, last)| {
+                pick_active_parsed(&git, &worth_reading(repos, path, last), Some(cancel))
+            });
+            match quick {
+                Some(found) => found,
+                None => {
+                    let found = pick_active_parsed(&git, repos, Some(cancel))?;
+                    arc.lock().unwrap().scanned = Some(now);
+                    found
+                }
+            }
+        }
     };
     let want_changes = arc.lock().unwrap().look_changes;
     let changes = if want_changes {
@@ -1024,44 +1034,6 @@ pub(crate) struct Output {
     pub stderr: Vec<u8>,
 }
 
-fn create_kill_job() -> Option<OwnedHandle> {
-    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: Tạo Job Object vô danh mới, chuyển quyền sở hữu cho OwnedHandle một lần, kích thước struct khớp.
-    unsafe {
-        let handle = CreateJobObjectW(None, None).ok()?;
-        let owned = OwnedHandle::from_raw_handle(handle.0);
-        SetInformationJobObject(
-            handle,
-            JobObjectExtendedLimitInformation,
-            (&raw const info).cast(),
-            size_of_val(&info) as u32,
-        )
-        .ok()?;
-        Some(owned)
-    }
-}
-
-fn attach_and_resume(job: &OwnedHandle, child: &Child) -> Option<()> {
-    // SAFETY: Tiến trình vừa tạo ở trạng thái treo nên có đúng một luồng chính; mọi handle còn sống tới sau ResumeThread.
-    unsafe {
-        AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle())).ok()?;
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).ok()?;
-        let _snapshot = OwnedHandle::from_raw_handle(snap.0);
-        let mut entry = THREADENTRY32 {
-            dwSize: size_of::<THREADENTRY32>() as u32,
-            ..Default::default()
-        };
-        Thread32First(snap, &mut entry).ok()?;
-        while entry.th32OwnerProcessID != child.id() {
-            Thread32Next(snap, &mut entry).ok()?;
-        }
-        let main = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID).ok()?;
-        let _main = OwnedHandle::from_raw_handle(main.0);
-        (ResumeThread(main) == 1).then_some(())
-    }
-}
-
 fn run_hidden_inner(
     exe: &Path,
     args: &[&str],
@@ -1074,7 +1046,7 @@ fn run_hidden_inner(
     if cancel.is_some_and(|c| c()) {
         return None;
     }
-    let job = create_kill_job()?;
+    let job = crate::quota::job()?;
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .creation_flags((CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED).0)
@@ -1089,7 +1061,7 @@ fn run_hidden_inner(
     }
     let mut child = cmd.spawn().ok()?;
     let started = Instant::now();
-    if attach_and_resume(&job, &child).is_none() {
+    if crate::quota::attach(&job, &child).is_none() {
         drop(job);
         let _ = child.kill();
         let _ = child.wait();
@@ -1473,6 +1445,12 @@ fn read_repo_parsed(
         used: system_time_to_unix(active_at),
     };
     Some((info, parsed))
+}
+
+/// Dự án đang làm, cộng những dự án có `.git` đổi sau lượt so đầy đủ gần nhất.
+fn worth_reading(repos: &[Repo], active: &str, since: SystemTime) -> Vec<Repo> {
+    let read = |r: &&Repo| r.path == active || repo_active_time(Path::new(&r.path), &[]) > since;
+    repos.iter().filter(read).cloned().collect()
 }
 
 fn pick_active_parsed(
@@ -2170,6 +2148,42 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         assert!(is_remote_or_wsl(Path::new(r"\\wsl.localhost\Ubuntu\home\dev\app")));
         assert!(is_remote_or_wsl(Path::new(r"\\server\share\repo")));
         assert!(is_remote_or_wsl(Path::new(r"\\?\UNC\server\share\repo")));
+    }
+
+    #[test]
+    fn between_full_scans_only_the_active_and_touched_repos_are_read() {
+        let tmp = TempDir::new("quet-gon");
+        let repos: Vec<Repo> = ["a", "b", "c"].iter().map(|n| {
+            let dir = tmp.0.join(n);
+            make_fake_repo(&dir);
+            fs::write(dir.join(".git/index"), "x").unwrap();
+            Repo { path: dir.to_string_lossy().into_owned(), name: (*n).into(), branch: String::new(), dirty: 0, ahead: 0, used: 0 }
+        }).collect();
+        let names = |list: Vec<Repo>| list.into_iter().map(|r| r.name).collect::<Vec<_>>();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        assert_eq!(names(worth_reading(&repos, &repos[1].path, later)), ["b"]);
+        let index = fs::File::options().write(true).open(Path::new(&repos[2].path).join(".git/index")).unwrap();
+        index.set_modified(later + Duration::from_secs(5)).unwrap();
+        assert_eq!(names(worth_reading(&repos, &repos[1].path, later)), ["b", "c"]);
+    }
+
+    #[test]
+    #[ignore = "đo CPU của tiến trình cha mỗi lần gọi git"]
+    fn measure_hidden_git_cost() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let cpu = || {
+            let mut t = [windows::Win32::Foundation::FILETIME::default(); 4];
+            let [a, b, k, u] = &mut t;
+            // SAFETY: Bốn con trỏ hợp lệ, handle giả của chính tiến trình.
+            unsafe { GetProcessTimes(GetCurrentProcess(), a, b, k, u).unwrap() };
+            [t[2], t[3]].iter().map(|f| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) / 10_000).sum::<u64>()
+        };
+        let git = find_in_path("git", &["exe"]).unwrap();
+        let (c, t) = (cpu(), Instant::now());
+        for _ in 0..20 {
+            assert!(run_hidden_with_timeout(&git, &["--version"], None, &[], GIT_TIMEOUT, None).is_some());
+        }
+        println!("20 lần git: {} ms CPU của Pilune, {} ms đồng hồ", cpu() - c, t.elapsed().as_millis());
     }
 
     #[test]

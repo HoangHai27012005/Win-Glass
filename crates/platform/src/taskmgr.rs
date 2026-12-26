@@ -2154,6 +2154,7 @@ impl TaskWatcher {
         std::mem::swap(&mut self.prev_io, &mut self.next_io);
         let alive = &self.alive;
         self.pid_meta.retain(|k, _| alive.contains(k));
+        crate::procs::trim_exes(&mut self.exe_meta, self.pid_meta.values().map(|m| m.lower_path.clone()));
         eco_store.prune(alive);
 
         // Số liệu hệ thống cho 5 ô đầu trang và trang Hiệu năng.
@@ -2328,6 +2329,8 @@ impl TaskWatcher {
                 net::ConnProcInfo { start: r.start, app, exe: r.exe, icon, critical },
             );
         }
+        self.pid_meta.retain(|&(pid, start), _| proc_map.get(&pid).is_some_and(|p| p.start == start));
+        crate::procs::trim_exes(&mut self.exe_meta, self.pid_meta.values().map(|m| m.lower_path.clone()));
         let list = net::read_connections(&proc_map);
         Some(Data::Connections { self_pid: self.self_pid, list })
     }

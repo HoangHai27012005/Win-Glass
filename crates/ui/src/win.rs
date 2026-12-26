@@ -107,7 +107,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{AgileReference, BOOL, GUID, HRESULT, HSTRING, Interface, PCWSTR, Ref, h, implement, w};
 
 use crate::hit::{self, Dir, HitTree};
-use crate::layer::{self, LAYER_PAD_PX, LayerSet, start_scalar_fade, to_ui_color};
+use crate::layer::{self, LAYER_PAD_PX, LayerSet, jump_to, start_scalar_fade, to_ui_color};
 use crate::layout::{Laid, RectF, layout};
 use crate::node::{Follow, Align, Fill, Gesture, INK, Key, Kick, Kind, Live, Motion, Node, TextStyle};
 use crate::paint::{Ink, draw_layer_to_target, draw_pic_cover, draw_rrect_mask, draw_text_in, solid_brush};
@@ -126,10 +126,12 @@ const WM_APP_DROP: u32 = WM_APP + 2;
 const WM_APP_COVERS: u32 = WM_APP + 3;
 
 type DropHook = Rc<dyn Fn(FileDrop)>;
+type DragHook = Rc<dyn Fn(Option<(i32, i32)>)>;
 
 thread_local! {
     /// Các cửa sổ `Win` đang sống trên luồng này, để thả qua lại giữa thẻ và thanh.
     static HOSTS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+    static DRAG_HOOKS: RefCell<HashMap<isize, DragHook>> = RefCell::new(HashMap::new());
     static DROP_HOOKS: RefCell<HashMap<isize, DropHook>> = RefCell::new(HashMap::new());
 }
 
@@ -666,6 +668,7 @@ pub enum Shadow {
     #[default]
     None,
     Small,
+    Bar(u8),
     Large,
 }
 
@@ -674,7 +677,7 @@ impl Shadow {
     fn margin(self) -> [f32; 4] {
         match self {
             Self::None => [0.0; 4],
-            Self::Small => [20.0, 14.0, 20.0, 22.0],
+            Self::Small | Self::Bar(_) => [20.0, 14.0, 20.0, 22.0],
             Self::Large => [64.0, 38.0, 64.0, 90.0],
         }
     }
@@ -682,6 +685,7 @@ impl Shadow {
     fn params(self) -> Option<(f32, f32, u8)> {
         match self {
             Self::None => None,
+            Self::Bar(p) => Some((2., 10., (f32::from(p) * 2.55).round() as u8)),
             Self::Small => Some((2.0, 10.0, 46)),  // 0 2 10 đen 18%
             Self::Large => Some((22.0, 60.0, 107)), // 0 22 60 đen 42%
         }
@@ -1426,7 +1430,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
                     z: 0.0,
                 })?;
                 if reduced {
-                    self.shadow.SetBlurRadius((blur * scale).min(100.0))?;
+                    jump_to(comp, &self.shadow, h!("BlurRadius"), (blur * scale).min(100.0))?;
                 } else {
                     let ba = spring.scalar(comp, (blur * scale).min(100.0), None)?;
                     self.shadow.StartAnimation(h!("BlurRadius"), &ba)?;
@@ -1463,13 +1467,14 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
                 self.clip_off_track.snap(tgt_coff);
                 self.clip_size_track.snap(tgt_csize);
 
-                self.shell_outer.SetOffset(Vector3 { x: tx, y: ty, z: 0.0 })?;
-                self.shell_outer.SetSize(t_size)?;
-                self.shadow_visual.SetOffset(Vector3 { x: tx, y: ty, z: 0.0 })?;
-                self.shadow_visual.SetSize(t_size)?;
-                self.clip_geom.SetOffset(tgt_coff)?;
-                self.clip_geom.SetSize(tgt_csize)?;
-                self.clip_geom.SetCornerRadius(tgt_crad)?;
+                let at = Vector3 { x: tx, y: ty, z: 0.0 };
+                jump_to(comp, &self.shell_outer, h!("Offset"), at)?;
+                jump_to(comp, &self.shell_outer, h!("Size"), t_size)?;
+                jump_to(comp, &self.shadow_visual, h!("Offset"), at)?;
+                jump_to(comp, &self.shadow_visual, h!("Size"), t_size)?;
+                jump_to(comp, &self.clip_geom, h!("Offset"), tgt_coff)?;
+                jump_to(comp, &self.clip_geom, h!("Size"), tgt_csize)?;
+                jump_to(comp, &self.clip_geom, h!("CornerRadius"), tgt_crad)?;
             } else {
                 let v_pos = self.pos_track.retarget(spring, t_pos, now);
                 let v_size = self.size_track.retarget(spring, t_size, now);
@@ -1528,7 +1533,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         // 4. Opacity khung.
         if revived || (next.opacity - old_opacity).abs() > 1e-3 {
             if reduced {
-                self.root.SetOpacity(next.opacity)?;
+                jump_to(comp, &self.root, h!("Opacity"), next.opacity)?;
                 self.opacity_until = None;
             } else {
                 let rv: Visual = self.root.cast()?;
@@ -1751,8 +1756,9 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         let at = Vector2 { x: (x * scale).round(), y: (y * scale).round() };
         self.pos_track.snap(at);
         for v in [self.shell_outer.cast::<Visual>(), self.shadow_visual.cast()].into_iter().flatten() {
-            let _ = v.StopAnimation(h!("Offset"));
-            let _ = v.SetOffset(Vector3 { x: at.x, y: at.y, z: 0.0 });
+            if let Ok(comp) = v.Compositor() {
+                let _ = jump_to(&comp, &v, h!("Offset"), Vector3 { x: at.x, y: at.y, z: 0.0 });
+            }
         }
     }
 
@@ -1760,12 +1766,14 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
     fn let_go(&mut self, comp: &Compositor, scale: f32, reduced: bool) {
         self.held = None;
         let RectF { x, y, .. } = self.frame.rect;
+        let to = Vector2 { x: (x * scale).round(), y: (y * scale).round() };
         if reduced {
-            self.hold_at(x, y, scale);
-            self.held = None;
+            self.pos_track.snap(to);
+            let at = Vector3 { x: to.x, y: to.y, z: 0.0 };
+            let _ = jump_to(comp, &self.shell_outer, h!("Offset"), at);
+            let _ = jump_to(comp, &self.shadow_visual, h!("Offset"), at);
             return;
         }
-        let to = Vector2 { x: (x * scale).round(), y: (y * scale).round() };
         self.pos_track.retarget(Spring::Open, to, Instant::now());
         if let Ok(anim) = Spring::Open.vector3(comp, Vector3 { x: to.x, y: to.y, z: 0.0 }, None) {
             let _ = self.shell_outer.StartAnimation(h!("Offset"), &anim);
@@ -1783,11 +1791,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         });
         if reduced {
             self.press_track.snap(target_scale);
-            let _ = self.shell_outer.SetScale(Vector3 {
-                x: target_scale,
-                y: target_scale,
-                z: 1.0,
-            });
+            let _ = jump_to(comp, &self.shell_outer, h!("Scale"), Vector3 { x: target_scale, y: target_scale, z: 1.0 });
             return;
         }
         let vel = self.press_track.retarget(Spring::Press, target_scale, now);
@@ -2364,7 +2368,7 @@ impl HoverOverlay {
         if !self.visible {
             self.visible = true;
             if reduced {
-                let _ = self.root.SetOpacity(1.0);
+                let _ = jump_to(comp, &self.root, h!("Opacity"), 1.0);
             } else if let Ok(v) = self.root.cast::<Visual>() {
                 start_scalar_fade(comp, &v, h!("Opacity"), None, 1.0, 120, 0);
             }
@@ -2377,7 +2381,7 @@ impl HoverOverlay {
         }
         self.visible = false;
         if reduced {
-            let _ = self.root.SetOpacity(0.0);
+            let _ = jump_to(comp, &self.root, h!("Opacity"), 0.0);
         } else if let Ok(v) = self.root.cast::<Visual>() {
             start_scalar_fade(comp, &v, h!("Opacity"), None, 0.0, 120, 0);
         }
@@ -2926,6 +2930,8 @@ struct WinState<A> {
     hover_overlay: Option<HoverOverlay>,
     focus_ring: Option<FocusRingOverlay>,
     kbd_focus: Option<TargetRef>,
+    lit_grip: Option<(Key, Key)>,
+    grip_drag: Option<(Key, Key, f32)>,
     active_press: Option<ActivePress<A>>,
     ghost: Option<GhostOverlay>,
     input_state: Option<InputFieldState>,
@@ -2970,6 +2976,7 @@ pub struct Win<A: Clone + PartialEq + 'static> {
 impl<A: Clone + PartialEq + 'static> Drop for Win<A> {
     fn drop(&mut self) {
         HOSTS.with_borrow_mut(|h| h.retain(|w| *w != self.inner.hwnd));
+        DRAG_HOOKS.with_borrow_mut(|m| m.remove(&(self.inner.hwnd.0 as isize)));
         DROP_HOOKS.with_borrow_mut(|m| m.remove(&(self.inner.hwnd.0 as isize)));
         // Giải phóng toàn bộ mặt vẽ Composition trước khi đóng HWND.
         {
@@ -3141,6 +3148,8 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 hover_overlay: Some(hover_overlay),
                 focus_ring: Some(focus_ring),
                 kbd_focus: None,
+                lit_grip: None,
+                grip_drag: None,
                 active_press: None,
                 ghost: None,
                 input_state: None,
@@ -3187,8 +3196,49 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         let _ = self.inner.raw.set(Box::new(handle));
     }
 
+    /// Số byte BGRA theo kích thước lớp nội dung, kể cả lớp đang mờ dần.
+    pub fn layer_bytes(&self) -> usize {
+        let st = self.inner.state.borrow();
+        st.frames.iter().chain(&st.exiting_frames).map(|f| {
+            f.view.pixel_bytes() + f.fading_views.iter().map(|v| v.set.pixel_bytes()).sum::<usize>()
+        }).sum()
+    }
+
     pub fn hwnd(&self) -> HWND {
         self.inner.hwnd
+    }
+
+    /// Chỉ báo khi đổi đích kéo, không nhận nội dung thả trên thanh hoặc ô xem trước.
+    pub fn drag_hover(&self, enabled: bool, map: fn(Option<&A>) -> A) {
+        let key = self.inner.hwnd.0 as isize;
+        DRAG_HOOKS.with_borrow_mut(|hooks| {
+            if !enabled {
+                hooks.remove(&key);
+                return;
+            }
+            hooks.entry(key).or_insert_with(|| {
+                let weak = Rc::downgrade(&self.inner);
+                let last = RefCell::new(None);
+                Rc::new(move |pt| {
+                    let Some(inner) = weak.upgrade() else { return };
+                    let Ok(st) = inner.state.try_borrow() else { return };
+                    let hit = pt.and_then(|(x, y)| {
+                        let x = (x - st.origin.0) as f32 / st.scale;
+                        let y = (y - st.origin.1) as f32 / st.scale;
+                        inner.find_target_at(&st, x, y)?.1.gesture(Gesture::Click)
+                    });
+                    let action = map(hit);
+                    drop(st);
+                    if last.borrow().as_ref() != Some(&action) {
+                        last.replace(Some(action.clone()));
+                        inner.emit(vec![Input::Do(action)]);
+                    }
+                    if pt.is_none() {
+                        last.replace(None);
+                    }
+                })
+            });
+        });
     }
 
     /// Đăng ký cửa sổ nhận kéo thả file (`CF_HDROP`) qua `RegisterDragDrop`.
@@ -3216,6 +3266,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         let target: IDropTarget = FileDropTarget {
             hwnd: key,
             dragging_out: Arc::clone(&self.inner.dragging_out),
+            hovering: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
         }
         .into();
@@ -3298,7 +3349,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 let rebuild = st.discarded_while_hidden;
                 st.discarded_while_hidden = false;
                 let saved = if rebuild {
-                    Some(st.saved_frames.clone())
+                    Some(std::mem::take(&mut st.saved_frames))
                 } else {
                     None
                 };
@@ -3307,7 +3358,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 (SW_SHOWNOACTIVATE, saved)
             } else {
                 // Dọn trạng thái tương tác tạm và hẹn bỏ mặt vẽ sau 15 giây nếu vẫn ẩn.
-                st.saved_frames = st.frames.iter().map(|f| f.frame.clone()).collect();
                 st.thumbs.clear();
                 st.hovered_frame = None;
                 st.hovered_target = None;
@@ -3363,6 +3413,19 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         // SAFETY: Cửa sổ thuộc tiến trình hiện tại.
         unsafe {
             let _ = ShowWindow(self.inner.hwnd, SW_SHOWNORMAL);
+        }
+        self.foreground();
+    }
+
+    fn foreground(&self) {
+        // SAFETY: Tin chuột rỗng không di chuyển hay bấm chuột, cửa sổ thuộc luồng này.
+        unsafe {
+            #[cfg(not(test))]
+            {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
+                let nudge = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+                SendInput(&[nudge], size_of::<INPUT>() as i32);
+            }
             let _ = SetForegroundWindow(self.inner.hwnd);
             let _ = SetFocus(Some(self.inner.hwnd));
         }
@@ -3379,11 +3442,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         if !self.inner.takes_keys.get() {
             return;
         }
-        // SAFETY: Đưa cửa sổ nhận phím lên trước và gán tiêu điểm bàn phím.
-        unsafe {
-            let _ = SetForegroundWindow(self.inner.hwnd);
-            let _ = SetFocus(Some(self.inner.hwnd));
-        }
+        self.foreground();
         let mut st = self.inner.state.borrow_mut();
         self.inner.autofocus_input(&mut st);
     }
@@ -3482,6 +3541,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
         let mut st = self.state.borrow_mut();
         st.discarded_while_hidden = false;
+        st.saved_frames.clear();
         let now = Instant::now();
         let scale = st.scale;
         let reduced = self.ui.is_reduced_motion();
@@ -3629,7 +3689,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return;
         }
         let (x, y) = st.pointer;
-        let lit = self.find_target_at(st, x, y).and_then(|(_, t)| Some((t.rect, t.clip, t.radius, t.hover?)));
+        let lit = self.find_target_at(st, x, y).and_then(|(_, t)| Some((t.hover_rect(), t.clip, t.radius, t.hover?)));
         let (comp, reduced, scale) = (self.ui.compositor(), self.ui.is_reduced_motion(), st.scale);
         let Some(ho) = &mut st.hover_overlay else { return };
         match lit {
@@ -4417,6 +4477,16 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let scale = st.scale;
         let reduced = self.ui.is_reduced_motion();
 
+        if st.grip_drag.is_some() {
+            self.drag_scroll(&mut st, ly);
+            return out;
+        }
+
+        let lit = self.find_frame_at(&st, lx, ly).and_then(|f| {
+            hit::grip_at(&f.hit, &st.scrolls, lx, ly).map(|(key, _)| (f.id, key))
+        });
+        Self::light_grip(&mut st, lit);
+
         // 1. Đang kéo thanh trượt (`drag`).
         if let Some(ap) = st.active_press.as_ref()
             && ap.drag
@@ -4424,7 +4494,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             if let Some(t) = self.get_target(&st, ap.target)
                 && let Some(drag) = &t.drag
             {
-                out.push(Input::Do(drag.at(lx - t.rect.x, t.rect.w)));
+                out.push(Input::Do(drag.value(lx - t.rect.x, ly - t.rect.y, t.rect.w, t.rect.h)));
             }
             return out;
         }
@@ -4554,7 +4624,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     if let Some(ho) = &mut st.hover_overlay {
                         ho.show(
                             self.ui.compositor(),
-                            t.rect,
+                            t.hover_rect(),
                             t.clip,
                             t.radius,
                             hc,
@@ -4620,6 +4690,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let mut out = Vec::new();
         let mut st = self.state.borrow_mut();
         st.tracking_mouse = false;
+        if st.grip_drag.is_none() { Self::light_grip(&mut st, None); }
         let reduced = self.ui.is_reduced_motion();
         self.cancel_tip(&mut st);
         if let Some(ho) = &mut st.hover_overlay {
@@ -4645,6 +4716,26 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         out
     }
 
+    fn light_grip(st: &mut WinState<A>, next: Option<(Key, Key)>) {
+        if st.lit_grip == next { return; }
+        for (target, on) in [(st.lit_grip, false), (next, true)] {
+            if let Some((fid, key)) = target && let Some(f) = st.frames.iter().find(|f| f.id == fid) {
+                f.view.light_grip(key, on);
+            }
+        }
+        st.lit_grip = next;
+    }
+
+    fn drag_scroll(&self, st: &mut WinState<A>, y: f32) {
+        let Some((frame, key, grab)) = st.grip_drag else { return };
+        let Some(i) = st.frames.iter().position(|f| f.id == frame) else { return };
+        let Some(t) = st.frames[i].hit.targets.iter().find(|t| t.scroll_key == Some(key)) else { return };
+        let travel = t.rect.h - hit::grip_height(t.rect.h, t.scroll_max);
+        let to = ((y - t.rect.y - grab) / travel.max(1.)).clamp(0., 1.) * t.scroll_max;
+        self.scroll(st, i, key, to, false);
+        self.sync_thumbs(st);
+    }
+
     fn handle_lbutton_down(&self, cx: i32, cy: i32) -> Vec<Input<A>> {
         let mut out = Vec::new();
         let mut need_capture = false;
@@ -4657,6 +4748,18 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
 
             let (lx, ly) = self.client_to_logical(&st, cx, cy);
+            if let Some(f) = self.find_frame_at(&st, lx, ly)
+                && let Some((key, grab)) = hit::grip_at(&f.hit, &st.scrolls, lx, ly)
+            {
+                let fid = f.id;
+                Self::light_grip(&mut st, Some((fid, key)));
+                st.grip_drag = Some((fid, key, grab));
+                self.drag_scroll(&mut st, ly);
+                drop(st);
+                // SAFETY: Cửa sổ của luồng giao diện, đã nhả mượn trước khi Windows báo đổi bắt chuột.
+                unsafe { let _ = SetCapture(self.hwnd); }
+                return out;
+            }
             // Vùng bóng đổ quanh thẻ tính là bên ngoài -> mất tiêu điểm / đóng thẻ.
             if self.find_frame_at(&st, lx, ly).is_none() {
                 if self.takes_keys.get() {
@@ -4739,7 +4842,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
                 let drag = target.drag.is_some();
                 if let Some(drag) = &target.drag {
-                    out.push(Input::Do(drag.at(lx - target.rect.x, target.rect.w)));
+                    out.push(Input::Do(drag.value(lx - target.rect.x, ly - target.rect.y, target.rect.w, target.rect.h)));
                 }
 
                 st.active_press = Some(ActivePress {
@@ -4966,6 +5069,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             let mut st = self.state.borrow_mut();
             let (lx, ly) = self.client_to_logical(&st, cx, cy);
 
+            st.grip_drag = None;
             out.extend(self.sort_end(&mut st, if escape_down() { Sorted::Cancel } else { Sorted::Drop }));
             let pressed = st.active_press.take();
             let reduced = self.ui.is_reduced_motion();
@@ -5681,6 +5785,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
             WM_CAPTURECHANGED => {
                 let cancelled = self.state.try_borrow_mut().ok().and_then(|mut st| {
+                    st.grip_drag = None;
+                    Self::light_grip(&mut st, None);
                     let cancelled = self.sort_end(&mut st, Sorted::Cancel);
                     self.release_active_press(&mut st);
                     cancelled
@@ -6097,10 +6203,17 @@ fn read_hdrop(obj: &IDataObject) -> Option<Vec<String>> {
 struct FileDropTarget {
     hwnd: isize,
     dragging_out: Arc<AtomicBool>,
+    hovering: AtomicBool,
     accepted: AtomicBool,
 }
 
 impl FileDropTarget {
+    fn hover(&self, pt: Option<&POINTL>) -> bool {
+        let Some(f) = DRAG_HOOKS.with_borrow(|m| m.get(&self.hwnd).cloned()) else { return false };
+        f(pt.map(|p| (p.x, p.y)));
+        true
+    }
+
     fn emit_drop(&self, ev: FileDrop) {
         let hook = DROP_HOOKS.with_borrow(|m| m.get(&self.hwnd).cloned());
         if let Some(f) = hook {
@@ -6117,6 +6230,11 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         _pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if self.hover(Some(_pt)) {
+            self.hovering.store(true, Ordering::Release);
+            set_drop_effect(pdweffect, DROPEFFECT_NONE);
+            return Ok(());
+        }
         let ok = !self.dragging_out.load(Ordering::Acquire) && pdataobj.as_ref().is_some_and(has_hdrop);
         let effect = if ok { choose_drop_effect(pdweffect) } else { DROPEFFECT_NONE };
         set_drop_effect(pdweffect, effect);
@@ -6136,6 +6254,11 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         _pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if self.hovering.load(Ordering::Acquire) {
+            self.hover(Some(_pt));
+            set_drop_effect(pdweffect, DROPEFFECT_NONE);
+            return Ok(());
+        }
         let effect = if self.accepted.load(Ordering::Acquire) && !self.dragging_out.load(Ordering::Acquire) {
             choose_drop_effect(pdweffect)
         } else {
@@ -6146,6 +6269,9 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
+        if self.hovering.swap(false, Ordering::AcqRel) {
+            self.hover(None);
+        }
         if self.accepted.swap(false, Ordering::AcqRel) {
             self.emit_drop(FileDrop::Leave);
         }
@@ -6159,6 +6285,11 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         _pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if self.hovering.swap(false, Ordering::AcqRel) {
+            self.hover(None);
+            set_drop_effect(pdweffect, DROPEFFECT_NONE);
+            return Ok(());
+        }
         let was_accepted = self.accepted.swap(false, Ordering::AcqRel);
         if self.dragging_out.load(Ordering::Acquire) {
             set_drop_effect(pdweffect, DROPEFFECT_NONE);
@@ -7380,6 +7511,46 @@ mod tests {
     }
 
     #[test]
+    fn ram_hidden_frames_drop_old_content() {
+        use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+        // SAFETY: Không chuyển desktop, chỉ tạo HWND trên desktop thử.
+        unsafe {
+            let desk = CreateDesktopW(w!("PiluneRamFrame"), None, None, Default::default(), 0x1ff, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+        }
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.set(vec![at_origin(crate::node::text("1", 12., 400), 64., 32.)]);
+        win.visible(true);
+        win.visible(false);
+        win.set(Vec::new());
+        assert!(win.inner.state.borrow().saved_frames.is_empty());
+    }
+
+    #[test]
+    fn v37_focus_on_private_desktop() {
+        use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+        // SAFETY: Chỉ gắn luồng thử chưa có cửa sổ vào desktop riêng, không chuyển desktop người dùng.
+        unsafe {
+            let desk = CreateDesktopW(w!("PiluneThuTieuDiem"), None, None, Default::default(), 0x1ff, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+        }
+        let ui = Ui::new().unwrap();
+        let pill: Win<()> = Win::new(&ui, true, |_| {}).unwrap();
+        let pop: Win<()> = Win::new(&ui, true, |_| {}).unwrap();
+        pill.visible(true);
+        pill.focus();
+        // SAFETY: Chỉ hỏi tiêu điểm của luồng thử.
+        assert_eq!(unsafe { GetFocus() }, pill.hwnd());
+        pop.visible(true);
+        pop.focus();
+        pill.visible(false);
+        // SAFETY: Chỉ hỏi tiêu điểm của luồng thử.
+        assert_eq!(unsafe { GetFocus() }, pop.hwnd());
+    }
+
+    #[test]
     fn focus_survives_a_rebuild() {
         let ui = Ui::new().unwrap();
         let (win, _) = search_win(&ui, |_| None);
@@ -7497,6 +7668,38 @@ mod tests {
         // Trạng thái tới muộn: nền xanh hiện ra giữa nút và icon.
         assert_eq!(show(&["nút", "nền", "icon"]), keys(&["nút", "nền", "icon"]));
         assert_eq!(show(&["dưới cùng", "nút", "nền", "icon"]), keys(&["dưới cùng", "nút", "nền", "icon"]));
+    }
+
+    #[test]
+    fn scroll_grip_defers_to_edge_buttons_except_on_thumb() {
+        let key = Key::of("list");
+        let node = col((0..10).map(|_| row([]).size(140., 24.).button("Đóng", ())).collect::<Vec<_>>())
+            .size(140., 120.).key(key, Motion::Slide).scroll();
+        let ui = Ui::new().unwrap();
+        let laid = crate::layout(ui.ink(), &node, 140., 120.);
+        let tree = hit::build(&node, &laid, (0., 0.), &Default::default());
+        let pick = |x, y| hit::grip_at(&tree, &Default::default(), x, y);
+        assert!(pick(135., 10.).is_some());
+        assert!(pick(131., 10.).is_none());
+        assert!(pick(135., 90.).is_none());
+    }
+
+    #[test]
+    fn scroll_grip_follows_drag_and_stops_at_the_end() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.);
+        let key = Key::of("grip-list");
+        let list = col((0..10).map(|i| text(format!("Dòng {i}"), 13., 500).size(130., 24.)).collect::<Vec<_>>())
+            .size(140., 120.).key(key, Motion::Slide).scroll();
+        win.set(vec![at_origin(list, 140., 120.)]);
+        let mut st = win.inner.state.borrow_mut();
+        let fid = st.frames[0].id;
+        st.grip_drag = Some((fid, key, 10.));
+        win.inner.drag_scroll(&mut st, 40.);
+        assert_eq!(st.scrolls[&key], 60.);
+        win.inner.drag_scroll(&mut st, 500.);
+        assert_eq!(st.scrolls[&key], 120.);
     }
 
     #[test]

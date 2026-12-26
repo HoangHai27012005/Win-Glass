@@ -237,6 +237,13 @@ fn draw_node<A>(
             draw_fill(rt, r, if masked { 0.0 } else { rad }, fill, scale);
         }
         draw_kind(ink, rt, n, l, scale, color, skip_keyed);
+        if !skip_keyed && n.scroll && r.h > 22. {
+            let max = crate::hit::scroll_limit(l, n.pad);
+            if max > 0. {
+                let grip = RectF { x: r.x + r.w - 6., y: r.y, w: 3., h: crate::hit::grip_height(r.h, max) };
+                draw_fill(rt, grip, 1.5, &Fill::Color(pilune_core::color::WHITE.alpha(0.15)), scale);
+            }
+        }
     };
 
     if needs_rounded_clip || needs_opacity {
@@ -384,7 +391,10 @@ fn draw_kind<A>(
             };
             draw_icon(ink, rt, name, ix, iy, *size, scale, color);
         }
-        Kind::Pic(pic) => draw_pic_cover(rt, pic, ir, scale),
+        Kind::Pic(pic) => {
+            let centered = matches!((n.w, n.h), (crate::node::Len::Fill(_), crate::node::Len::Fill(_)));
+            draw_cover_at(rt, pic, ir, scale, centered);
+        }
         Kind::Surface(surf) => crate::surface::paint_preview(ink, rt, surf, ir, scale),
         Kind::Shape(shape) => draw_shape(ink, rt, shape, ir, n.radius),
         Kind::Space | Kind::Window(_) => {}
@@ -633,6 +643,10 @@ fn downscale_area_region(
 }
 
 pub(crate) fn draw_pic_cover(rt: &ID2D1RenderTarget, pic: &Pic, r: RectF, scale: f32) {
+    draw_cover_at(rt, pic, r, scale, false);
+}
+
+pub(crate) fn draw_cover_at(rt: &ID2D1RenderTarget, pic: &Pic, r: RectF, scale: f32, centered: bool) {
     let b = &pic.0;
     if b.w == 0 || b.h == 0 || r.w <= 0.0 || r.h <= 0.0 {
         return;
@@ -643,8 +657,8 @@ pub(crate) fn draw_pic_cover(rt: &ID2D1RenderTarget, pic: &Pic, r: RectF, scale:
     let vis_w = r.w / ratio;
     let vis_h = r.h / ratio;
     let sx = (sw - vis_w) * 0.5;
-    // Bảng cao thấp khác nhau thì nền vẫn đứng yên, chỉ dài ra ở phía dưới.
-    let sy = 0.0;
+    // Hình nền neo trên, bìa album cắt giữa giống UniformToFill của Composition.
+    let sy = if centered { (sh - vis_h) * 0.5 } else { 0.0 };
 
     let dst_px_w = (r.w * scale).round().max(1.0) as u32;
     let dst_px_h = (r.h * scale).round().max(1.0) as u32;

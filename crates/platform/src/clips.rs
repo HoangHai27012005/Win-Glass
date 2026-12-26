@@ -73,6 +73,7 @@ const DPAPI_ENTROPY: &[u8] = b"Pilune.KhoTam.v1";
 static REGISTER_CLASS: Once = Once::new();
 
 enum Cmd {
+    ImageBytes(mpsc::Sender<usize>),
     Copy(u32),
     Paste { id: u32, plain: bool, target: Option<isize> },
     Pin(u32),
@@ -139,6 +140,13 @@ impl Clips {
 
     pub fn read(&self, id: u32) {
         self.send(Cmd::Read(id));
+    }
+
+    /// Đếm trên luồng kho tạm, không sao chép ảnh sang luồng giao diện.
+    pub fn image_bytes(&self) -> mpsc::Receiver<usize> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::ImageBytes(tx));
+        rx
     }
 
     pub fn clear(&self) {
@@ -387,6 +395,10 @@ impl Store {
         if !matches!(self.recent[pos].payload, Payload::Text(_)) {
             return Err("Chỉ ghim được đoạn chữ");
         }
+        if self.pinned.iter().any(|e| e.payload == self.recent[pos].payload) {
+            self.recent.remove(pos);
+            return Ok(true);
+        }
         if self.pinned.len() >= MAX_PINNED {
             return Err("Tối đa 50 mục ghim");
         }
@@ -491,8 +503,16 @@ impl Store {
         }
     }
 
+    fn fits(&self, pins: &[SavedPin]) -> bool {
+        let missing = pins.iter().filter(|p| {
+            !self.pinned.iter().any(|e| matches!(&e.payload, Payload::Text(t) if *t == p.text))
+        });
+        self.pinned.len() + missing.count() <= MAX_PINNED
+    }
+
     fn load_saved_pins(&mut self, saved: Vec<SavedPin>) {
         for item in saved.into_iter().take(MAX_PINNED) {
+            if self.pinned.len() == MAX_PINNED { break; }
             if item.text.len() > MAX_ITEM_BYTES || item.text.trim().is_empty() {
                 continue;
             }
@@ -657,6 +677,24 @@ fn save_pins(
 }
 
 fn load_pins(path: &Path, store: &mut Store) -> PinLoad {
+    let PinLoad::Ready { mut loaded, mut disk } = read_pins(path, store) else { return PinLoad::Blocked };
+    for alt in crate::files::backups(path) {
+        let mut extra = Store::default();
+        if let PinLoad::Ready { .. } = read_pins(&alt, &mut extra) {
+            let before = store.pinned.len();
+            let pins = extra.export_pins();
+            if !store.fits(&pins) { continue; }
+            store.load_saved_pins(pins);
+            loaded += store.pinned.len() - before;
+            if save_pins(path, store, true, &mut disk).is_ok() && fs::remove_file(&alt).is_ok() {
+                let _ = fs::remove_file(alt.with_added_extension("lock"));
+            }
+        }
+    }
+    PinLoad::Ready { loaded, disk }
+}
+
+fn read_pins(path: &Path, store: &mut Store) -> PinLoad {
     let Ok(_lock) = crate::files::lock_store(path) else {
         return PinLoad::Blocked;
     };
@@ -681,6 +719,8 @@ fn load_pins(path: &Path, store: &mut Store) -> PinLoad {
         }
     };
     let before = store.pinned.len();
+    // Không ghi đè kho cũ bằng bản gộp bị cắt mất mục ở cuối.
+    if before > 0 && !store.fits(&pins) { return PinLoad::Blocked; }
     store.load_saved_pins(pins);
     PinLoad::Ready { loaded: store.pinned.len().saturating_sub(before), disk: Some(cipher) }
 }
@@ -835,12 +875,36 @@ struct Runner {
     emit: Emit,
     store: Store,
     pins_writable: bool,
+    retry_until: std::time::Instant,
+    dirty: bool,
     last_pin_disk: Option<Vec<u8>>,
     last_seq: Option<u32>,
     fmts: Formats,
 }
 
 thread_local! { static RUNNER: RefCell<Option<Runner>> = const { RefCell::new(None) }; }
+
+impl Runner {
+    fn retry(&mut self, closing: bool) -> bool {
+        if !self.pins_writable {
+            match load_pins(&self.pin_path, &mut self.store) {
+                PinLoad::Ready { disk, .. } => self.last_pin_disk = disk,
+                PinLoad::Blocked => {
+                    if !closing && std::time::Instant::now() < self.retry_until { return false; }
+                    if !self.dirty || self.store.pinned.is_empty() { return true; }
+                    let Ok(path) = crate::files::separate_store(&self.pin_path, &self.emit) else { return false };
+                    self.pin_path = path;
+                    self.last_pin_disk = Some(vec![]);
+                }
+            }
+            self.pins_writable = true;
+        }
+        if self.dirty {
+            self.dirty = save_pins(&self.pin_path, &self.store, true, &mut self.last_pin_disk).is_err();
+        }
+        !self.dirty
+    }
+}
 
 fn run_thread(rx: mpsc::Receiver<Cmd>, pin_path: PathBuf, emit: Emit, ready: mpsc::SyncSender<isize>) {
     let _com = ComGuard::init();
@@ -871,6 +935,10 @@ fn run_thread(rx: mpsc::Receiver<Cmd>, pin_path: PathBuf, emit: Emit, ready: mps
         PinLoad::Ready { loaded, disk } => (loaded, true, disk),
         PinLoad::Blocked => (0, false, None),
     };
+    if !pins_writable {
+        // SAFETY: Cửa sổ nhận tin còn sống trên luồng này.
+        unsafe { SetTimer(Some(hwnd), 1, 2000, None); }
+    }
     let initial = (loaded > 0).then(|| (emit.clone(), store.clips()));
     RUNNER.set(Some(Runner {
         rx,
@@ -878,6 +946,8 @@ fn run_thread(rx: mpsc::Receiver<Cmd>, pin_path: PathBuf, emit: Emit, ready: mps
         emit,
         store,
         pins_writable,
+        retry_until: std::time::Instant::now() + Duration::from_secs(30),
+        dirty: false,
         last_pin_disk,
         last_seq: None,
         fmts,
@@ -950,6 +1020,18 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             }
             LRESULT(0)
         }
+        WM_TIMER => {
+            RUNNER.with_borrow_mut(|slot| {
+                let Some(r) = slot.as_mut() else { return };
+                let before = r.store.pinned.len();
+                if r.retry(false) {
+                    // SAFETY: Hẹn giờ thuộc cửa sổ đang xử lý tin.
+                    unsafe { let _ = KillTimer(Some(hwnd), 1); }
+                }
+                if before != r.store.pinned.len() { (r.emit)(Event::Clips(r.store.clips())); }
+            });
+            LRESULT(0)
+        }
         WM_CMD => {
             let (mut quit, mut events) = (false, Vec::<(Emit, Event)>::new());
             RUNNER.with_borrow_mut(|slot| {
@@ -1003,26 +1085,16 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         }
                         Cmd::Pin(_) | Cmd::Drop(_) | Cmd::Undo => {
                             let dropping = matches!(cmd, Cmd::Drop(_) | Cmd::Undo);
-                            if !r.pins_writable {
-                                match load_pins(&r.pin_path, &mut r.store) {
-                                    PinLoad::Ready { loaded, disk } => {
-                                        r.last_pin_disk = disk;
-                                        clips_dirty |= loaded > 0;
-                                        r.pins_writable = true;
-                                    }
-                                    PinLoad::Blocked => {
-                                        if let Ok(path) = crate::files::separate_store(&r.pin_path, &r.emit) {
-                                            r.pin_path = path;
-                                            r.last_pin_disk = Some(Vec::new());
-                                            r.pins_writable = true;
-                                        }
-                                    }
+                            match r.store.edit_pin(cmd, |store| {
+                                if r.pins_writable {
+                                    save_pins(&r.pin_path, store, true, &mut r.last_pin_disk)
+                                } else {
+                                    r.dirty = !store.pinned.is_empty();
+                                    // SAFETY: Cửa sổ còn sống, dùng lại cùng mã hẹn giờ.
+                                    unsafe { SetTimer(Some(hwnd), 1, 2000, None); }
+                                    Ok(())
                                 }
-                            }
-                            let pin_path = &r.pin_path;
-                            let writable = r.pins_writable;
-                            let last_disk = &mut r.last_pin_disk;
-                            match r.store.edit_pin(cmd, |store| save_pins(pin_path, store, writable, last_disk)) {
+                            }) {
                                 Ok(changed) => clips_dirty |= changed,
                                 Err(msg) => {
                                     // Giao diện đã bỏ dòng hoặc nút hoàn tác trước khi nhận kết quả.
@@ -1036,12 +1108,20 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                             let body = r.store.body(id);
                             events.push((r.emit.clone(), Event::ClipBody(id, body)));
                         }
+                        Cmd::ImageBytes(tx) => {
+                            let bytes = r.store.recent.iter().chain(r.store.undo.iter().map(|d| &d.entry))
+                                .filter(|e| e.payload.is_image()).map(|e| e.bytes).sum();
+                            let _ = tx.send(bytes);
+                        }
                         Cmd::Clear => {
                             if r.store.clear() {
                                 clips_dirty = true;
                             }
                         }
-                        Cmd::Quit => quit = true,
+                        Cmd::Quit => {
+                            if r.dirty { r.retry(true); }
+                            quit = true;
+                        }
                     }
                 }
                 if restore_undo {
@@ -1218,7 +1298,7 @@ fn read_hdrop() -> Option<Vec<String>> {
 
 /// Cỡ thật của ảnh và hình nhỏ. WIC thu nhỏ ngay lúc giải mã, vì ảnh PNG vài trăm KB có thể bung ra cả GB.
 fn decode_image(fmt: ImageFmt, raw: &[u8]) -> Option<(u32, u32, Pic)> {
-    image_at(fmt, raw, THUMB_SIDE)
+    image_at(fmt, raw, THUMB_SIDE).filter(|(w, h, _)| *w >= 3 && *h >= 3)
 }
 
 fn image_at(fmt: ImageFmt, raw: &[u8], side: u32) -> Option<(u32, u32, Pic)> {
@@ -1808,6 +1888,13 @@ mod tests {
         for p in dib[40..].as_chunks_mut::<4>().0 {
             p.copy_from_slice(&[20, 40, 200, 255]);
         }
+        for (width, height) in [(1i32, 1i32), (2, 64), (64, 2), (3, 3)] {
+            let mut small = dib.clone();
+            small[4..8].copy_from_slice(&width.to_le_bytes());
+            small[8..12].copy_from_slice(&height.to_le_bytes());
+            small.truncate(40 + (width * height * 4) as usize);
+            assert_eq!(decode_image(ImageFmt::Dib, &small).is_some(), width >= 3 && height >= 3);
+        }
         let (iw, ih, thumb) = decode_image(ImageFmt::Dib, &dib).expect("giải mã DIB qua WIC phải đạt");
         assert_eq!((iw, ih, thumb.0.w, thumb.0.h), (128, 64, 64, 32));
         assert_eq!(thumb.0.px[..4], [20, 40, 200, 255]);
@@ -1875,6 +1962,35 @@ mod tests {
         let _guard = open_clipboard(hwnd).unwrap();
         // SAFETY: Clipboard riêng đang mở, chỉ kiểm tra định dạng.
         assert!(unsafe { GetClipboardData(rtf) }.is_ok());
+    }
+
+    #[test]
+    fn v37_pin_backup_and_unpinned_drop() {
+        let dir = TempDir::new("pin-retry");
+        let path = dir.0.join("ghim.bin");
+        let alt = dir.0.join("ghim.moi-1-2-3.bin");
+        let mut store = Store::default();
+        store.push(Payload::Text("a".into()), None, 1);
+        let id = store.clips()[0].id;
+        store.edit_pin(Cmd::Drop(id), |_| panic!("Ghi nhầm kho ghim")).unwrap();
+        store.edit_pin(Cmd::Undo, |_| panic!("Ghi nhầm kho ghim")).unwrap();
+        store.edit_pin(Cmd::Pin(id), |s| save_pins(&alt, s, true, &mut None)).unwrap();
+        for _ in 0..2 {
+            let mut reopened = Store::default();
+            assert!(matches!(load_pins(&path, &mut reopened), PinLoad::Ready { loaded: 1, .. }));
+            assert!(!alt.exists());
+            assert!(!alt.with_added_extension("lock").exists());
+        }
+    }
+
+    #[test]
+    fn v37_duplicate() {
+        let mut store = Store::default();
+        store.push(Payload::Text("abc".into()), None, 1);
+        let id = store.clips()[0].id;
+        store.load_saved_pins(vec![SavedPin { text: "abc".into(), at: 2 }]);
+        store.edit_pin(Cmd::Pin(id), |_| Ok(())).unwrap();
+        assert_eq!(store.pinned.len(), 1);
     }
 
     #[test]

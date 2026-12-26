@@ -1146,8 +1146,25 @@ fn preview_cells(cx: &Cx, app: &AppEntry) -> Vec<Node<Action>> {
 }
 
 /// Hình xem trước của mọi cửa sổ thuộc một app, xếp ngang.
+fn preview_body(cx: &Cx, app: &AppEntry) -> Node<Action> {
+    use pilune_core::data::MediaKey;
+    let mut children = vec![row(preview_cells(cx, app))];
+    if let Some(playing) = cx.app.media_status(&app.id) {
+        let control = |glyph, label, key| {
+            row([icon(glyph, 15.)]).center().size(34., 28.).radius(9.).hover(HOVER)
+                .button(label, Action::AppMedia(app.id.clone(), key))
+        };
+        children.push(row([
+            control("f-rewind", "Bài trước", MediaKey::Prev),
+            control(if playing { "f-pause" } else { "f-play" }, if playing { "Tạm dừng" } else { "Phát" }, MediaKey::Toggle),
+            control("f-fast-forward", "Bài sau", MediaKey::Next),
+        ]).gap(7.).center().h(Len::Px(32.)));
+    }
+    col(children)
+}
+
 fn previews(cx: &Cx, app: &AppEntry) -> Node<Action> {
-    row(preview_cells(cx, app))
+    preview_body(cx, app)
         .pad(6.0, 5.0, 6.0, 6.0)
         .fill(Fill::Down(vec![(0.0, cx.theme().top), (190.0, cx.theme().surface.bottom)]))
         .radius(22.0)
@@ -1236,7 +1253,7 @@ fn group_card(cx: &Cx, idx: usize) -> Node<Action> {
 
     let screen = cx.app.monitors.get(cx.monitor).map_or(1920.0, |m| m.rect.w as f32 / m.scale);
     let preview_body = if app.windows.len() as f32 * (SHOT_W + 2.0 * SHOT_PAD) + 40.0 <= screen {
-        row(preview_cells(cx, app))
+        preview_body(cx, app)
     } else {
         col(window_rows(app)).w(Len::Px(284.0))
     };
@@ -1598,6 +1615,9 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                     .h(Len::Px(26.0))
                     .pad(10.0, 0.0, 10.0, 0.0),
             ];
+            if !t.key.is_empty() {
+                kids.push(item("Ẩn khỏi khay", Some("f-eye-off"), Action::TrayHide(t.key.clone(), true)));
+            }
             if t.can_kill {
                 let sure = cx.app.tray_kill_confirm == Some(*id);
                 let label = if sure { "Bấm lần nữa để tắt".to_string() } else { format!("Tắt hẳn {name}") };
@@ -1621,9 +1641,8 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
     };
     let top = match m {
         Menu::StartApp(_) => EDGE,
-        Menu::App(_) | Menu::Group(_) => super::dock_height(cx) + if cx.notch() { 0.0 } else { 10.0 },
-        _ if cx.notch() => cx.app.bar_height() + 8.0,
-        _ => cx.app.bar_height() + 18.0,
+        Menu::App(_) | Menu::Group(_) => super::dock_height(cx) + cx.bar_gap(),
+        _ => cx.app.bar_height() + 8. + cx.bar_gap(),
     };
     let room = (cx.screen_h() - top - EDGE - 12.0).max(80.0);
     let max_w = fixed_w.unwrap_or(440.0) - 12.0;

@@ -288,7 +288,11 @@ pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec
         add(name, name, words, 3.0, &|| Found::Setting(*setting));
     }
     for i in widget::ALL.iter().filter(|i| i.id != "ung_dung") {
-        let aliases = if i.id == "don_may" { "don o dia file rac" } else { "" };
+        let aliases = match i.id {
+            "don_may" => "don o dia file rac",
+            "sap_xep" => "sap xep file don downloads don tai xuong don man hinh nen don desktop",
+            _ => "",
+        };
         add(i.name, i.name, aliases, 2.0, &|| Found::Widget(i.id));
     }
     for p in src.plugins.iter().filter(|p| p.state != PluginState::NeedsSetup) {
@@ -704,6 +708,9 @@ mod tests {
         for q in ["dọn máy","don may","dọn ổ đĩa","don o dia","file rác","file rac"] {
             assert_eq!(find1(q),Found::Widget("don_may"));
         }
+        for q in ["sắp xếp", "sap xep", "dọn downloads", "don downloads", "dọn màn hình nền", "don man hinh nen"] {
+            assert_eq!(find1(q), Found::Widget("sap_xep"), "{q}");
+        }
         assert_eq!(find1("doi don vi"), Found::Widget("doi_don_vi"));
         assert_eq!(find1("lịch"), Found::Widget("lich"));
     }
@@ -722,6 +729,17 @@ mod tests {
         let limit = if cfg!(debug_assertions) { 5_000 } else { 250 };
         println!("{:?} cho 50 lần", start.elapsed());
         assert!(start.elapsed().as_millis() < limit, "{:?} cho 50 lần", start.elapsed());
+    }
+
+    #[test]
+    fn engine_prefix_uses_custom_or_builtin_and_keeps_default() {
+        let mut c = crate::config::StartConfig::default();
+        c.cong_cu.push("vd Ví dụ https://example.org/?q={}".into());
+        assert_eq!(c.web_target("!vd bánh mì"), ("https://example.org/?q={}", "bánh mì"));
+        assert_eq!(c.web_target("!k a").0, "https://kagi.com/search?q={}");
+        assert_eq!(c.web_target("bánh mì"), (c.web.as_str(), "bánh mì"));
+        assert_eq!(c.web_target("!xxx a").1, "!xxx a");
+        assert!(crate::config::engine("x X file:///{}").is_none());
     }
 
     #[test]

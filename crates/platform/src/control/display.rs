@@ -855,6 +855,7 @@ mod tests {
             handle,
             adapter: (1, 0),
             device: device.into(),
+            key: String::new(),
         }
     }
 

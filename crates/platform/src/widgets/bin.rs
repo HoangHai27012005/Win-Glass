@@ -1,6 +1,10 @@
 //! Nguồn thùng rác: hỏi 30 giây một lần bằng `SHQueryRecycleBinW`, mở và dọn theo đúng danh sách đã chụp.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Sau khi dọn, lần đọc thành công tiếp theo phải cập nhật cả khi số mục không đổi.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 use pilune_core::msg::{Emit, Event};
 use pilune_core::widget::Data as WidgetData;
@@ -39,7 +43,13 @@ impl Source for BinSource {}
 pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
     let emit = ctx.emit.clone();
     let mut last: Option<BinInfo> = None;
+    let mut generation = GENERATION.load(Ordering::Relaxed);
     let poll = ctx.worker.every(EVERY_TICKS, move || {
+        let current = GENERATION.load(Ordering::Relaxed);
+        if current != generation {
+            last = None;
+            generation = current;
+        }
         if let Some(info) = displayed_bin()
             && last.as_ref() != Some(&info)
         {
@@ -81,7 +91,10 @@ pub(super) fn empty(expected: Arc<Vec<Vec<u8>>>, worker: &Worker, emit: Emit) {
         if clean_bin_matching(&expected) != BinCleanOutcome::Cleaned {
             emit(Event::Say("Không dọn được Thùng rác. Hãy kiểm tra lại danh sách và xác nhận lại".into()));
         }
-        emit(Event::Widget(WidgetData::Machine(Data::Bin(displayed_bin().unwrap_or_default()))));
+        if let Some(info) = displayed_bin() {
+            emit(Event::Widget(WidgetData::Machine(Data::Bin(info))));
+        }
+        GENERATION.fetch_add(1, Ordering::Relaxed);
     });
 }
 

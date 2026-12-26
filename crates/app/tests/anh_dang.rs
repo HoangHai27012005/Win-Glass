@@ -1179,3 +1179,27 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
     all.extend(frames::pill(&cx, 1920.0));
     save_if_ra("tu-an-nhac", &compose_frames(&ink, &all, 1920.0, 1080.0, 1.0, Color::rgb(0x33465c)));
 }
+
+#[test]
+fn app_tint_snapshots() {
+    use pilune_core::msg::{Event, Msg};
+    let ink = Ink::new().unwrap();
+    for preset in &pilune_core::look::PRESETS[..3] {
+        for name in ["vscode", "spotify", "discord", "edge", "ytm"] {
+            let mut app = sample::app(&|n| sample_pic(&ink, n));
+            app.config.giao_dien.chu_de = preset.id.into();
+            app.config.mau.theo_ung_dung = true;
+            let icon = sample_pic(&ink, &format!("i-app-{name}"));
+            assert!(icon.0.w > 1);
+            let now = app.now;
+            app.on(now, Msg::Event(Event::FrontIcons(vec![Some(icon)])));
+            app.on(now + 150, Msg::Event(Event::Wake));
+            let cx = Cx::new(&app, 0, &ink);
+            let w = cx.screen_w();
+            let mut all = frames::bar(&cx, w).0;
+            all.extend(frames::pill(&cx, w));
+            let bmp = compose_frames(&ink, &all, w, 80., 1., Color::rgb(0x1b2333));
+            save_if_ra(&format!("thanh-{}-{name}", preset.id), &bmp);
+        }
+    }
+}

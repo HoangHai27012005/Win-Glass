@@ -126,6 +126,8 @@ fn mockup_bang3_pages_match() {
     // Ảnh mẫu Đợt 3 chưa có thẻ Hôm nay: tắt `hom_nay` riêng khi đối chiếu ảnh mẫu cũ.
     let mut app_home = coding_app(&ink);
     app_home.config.pill.hom_nay = false;
+    // Ảnh đối chiếu cũ dùng nền theo chủ đề.
+    app_home.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::Tat;
     check_panel(&ink, &app_home, Page::Home, "bang3-nha", PANEL_TOL);
     check_panel(&ink, &app, Page::Ports, "bang3-cong", PANEL_TOL);
     check_panel(&ink, &app, Page::Sites, "bang3-may", PANEL_TOL);

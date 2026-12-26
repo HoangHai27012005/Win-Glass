@@ -225,6 +225,11 @@ fn the_store_heading_stays_put_and_bar_placement_lives_in_look() {
 
     run(&mut app, Do::Open(Tab::Look));
     let (_, inside, _) = scrolled(&app, "cai-giao-dien");
+    assert!(!inside.iter().any(|t| t == "Hiện trên màn hình phụ"));
+    app.monitors = [0, 1920].map(|x| MonitorInfo {
+        rect: Rect { x, y: 0, w: 1920, h: 1080 }, scale: 1., hz: 60,
+    }).to_vec();
+    let (_, inside, _) = scrolled(&app, "cai-giao-dien-hai-man");
     for moved in ["Vị trí thanh", "Hiện trên màn hình phụ", "Khi app toàn màn hình"] {
         assert!(inside.iter().any(|t| t == moved), "thiếu {moved}");
     }

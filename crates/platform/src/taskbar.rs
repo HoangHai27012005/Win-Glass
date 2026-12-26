@@ -49,7 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, RegisterWindowMessageW, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
     SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendNotifyMessageW, SetWindowPos,
     ShowWindow, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-    WM_QUIT, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_DISPLAYCHANGE, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
@@ -70,6 +70,7 @@ thread_local! {
     static CREATED_MSG: Cell<u32> = const { Cell::new(0) };
     static REBUILD_PENDING: Cell<bool> = const { Cell::new(false) };
     static POS_PENDING: Cell<bool> = const { Cell::new(false) };
+    static RECHECK: Cell<Option<Instant>> = const { Cell::new(None) };
     static TRAY_SHOWN: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -777,11 +778,17 @@ fn restore_once(original: &TaskbarState, stats: &mut Recovery) -> Result<(), Str
 
 // ---- Hook theo dõi Explorer và AppBar giữ chỗ ở mép trên ----
 
+fn take_recheck(due: &Cell<Option<Instant>>, now: Instant) -> bool {
+    due.get().is_some_and(|at| at <= now) && due.take().is_some()
+}
+
 unsafe extern "system" fn bar_wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // Dùng cờ thread-local thay vì PostThreadMessageW để không bị rớt tin và gộp nhiều cửa sổ cùng nhận TaskbarCreated.
     let created = CREATED_MSG.get();
     if created != 0 && msg == created {
         REBUILD_PENDING.set(true);
+    } else if msg == WM_DISPLAYCHANGE || (msg == WM_POWERBROADCAST && w.0 == PBT_APMRESUMEAUTOMATIC as usize) {
+        RECHECK.set(Some(Instant::now() + Duration::from_millis(1500)));
     } else if msg == WM_SETTINGCHANGE && w.0 == SPI_SETWORKAREA.0 as usize {
         POS_PENDING.set(true);
     }
@@ -1593,21 +1600,22 @@ fn run_hidden_thread(
         }
 
         let retrying = wanted.as_ref().is_some_and(|w| w.tries > 0);
-        let limit = if retrying { RETRY_MS } else { INFINITE };
+        let mut limit = if retrying { RETRY_MS } else { INFINITE };
+        if let Some(at) = RECHECK.get() {
+            limit = limit.min(at.saturating_duration_since(Instant::now()).as_millis().max(1) as u32);
+        }
         // SAFETY: Mọi handle trong wait_handles đều đang mở và sống suốt lời gọi chờ.
         let wait =
             unsafe { MsgWaitForMultipleObjects(Some(&wait_handles), false, limit, QS_ALLINPUT) };
         if wait == WAIT_FAILED {
             break ExitMode::LocalDrop;
         }
-        if wait == WAIT_TIMEOUT {
-            if let Some(w) = &mut wanted {
-                w.apply(&keeper, &mut bars, &emit, &mut busy_reported);
-            }
-            continue;
-        }
-
         match classify_wake(wait, has_guard, watching_explorer) {
+            _ if wait == WAIT_TIMEOUT => {
+                if retrying && limit == RETRY_MS && let Some(w) = &mut wanted {
+                    w.apply(&keeper, &mut bars, &emit, &mut busy_reported);
+                }
+            }
             Wake::LocalStop | Wake::Other => break ExitMode::LocalDrop,
             Wake::ParentExit => break ExitMode::ParentExited,
             Wake::GlobalStop => break ExitMode::GlobalStopped,
@@ -1684,6 +1692,12 @@ fn run_hidden_thread(
             }
             awaiting_explorer = false;
             early_attempted = true;
+        }
+
+        // Xét cả khi hàng đợi luôn có tin. Dùng lại đường kiểm vùng làm việc của SPI_SETWORKAREA.
+        if RECHECK.with(|due| take_recheck(due, Instant::now())) {
+            hide_all_taskbars();
+            POS_PENDING.set(true);
         }
 
         // Đang đổi chỗ dở: Explorer áp dụng từng mép một, mép sau có thể trễ hơn nửa giây. Kết luận lúc này thì tưởng nhầm
@@ -1967,6 +1981,15 @@ mod tests {
             rcWork: work,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn wake_check_once() {
+        let now = Instant::now();
+        let due = Cell::new(Some(now + Duration::from_millis(1500)));
+        assert!(!take_recheck(&due, now + Duration::from_millis(1499)));
+        assert!(take_recheck(&due, now + Duration::from_millis(1500)));
+        assert!(!take_recheck(&due, now + Duration::from_secs(2)));
     }
 
     #[test]

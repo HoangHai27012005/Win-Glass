@@ -39,6 +39,7 @@ pub enum Event {
     Fullscreen(MonitorId, bool),
     /// Danh sách đầy đủ, theo thứ tự mở. Đã gộp cửa sổ theo app.
     Apps(Vec<AppEntry>),
+    FrontIcons(Vec<Option<Pic>>),
     /// Trạng thái treo và quyền buộc tắt cho menu chuột phải của một app.
     AppMenuStatus { app_id: String, hung: Vec<WindowId>, can_kill: bool },
     /// Các icon riêng đã đọc từ `%LOCALAPPDATA%\Pilune\icon\`.
@@ -55,6 +56,7 @@ pub enum Event {
     /// Mã ngôn ngữ đang gõ. `None` khi Windows chỉ có một bàn phím.
     Keyboard(Option<String>),
     Tray(Vec<TrayIcon>),
+    MediaApps(Vec<(String, bool)>),
     Media(Option<Media>),
     /// `None` khi không có nguồn nào.
     Contexts(Contexts),
@@ -183,6 +185,8 @@ pub enum Page {
     Shelf,
     /// Xếp cửa sổ và các bố cục đã lưu.
     Layouts,
+    /// Sắp xếp file trong thư mục theo luật.
+    Sort,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -481,6 +485,9 @@ pub enum Action {
     WindowClose(WindowId),
     /// Chuột đi trên hàng app, theo chiều ngang của màn hình. `None` khi rời đi.
     Dock(Option<i32>),
+    DragApp(String),
+    DragWindow(WindowId),
+    DragAway,
     AppEnter(String),
     AppLeave,
     PreviewEnter,
@@ -512,6 +519,7 @@ pub enum Action {
     FileReveal(String),
 
     /// Bấm vào thẻ cửa sổ trong Alt+Tab.
+    SwitchHover(Option<WindowId>),
     SwitchClick(WindowId),
     SwitchDesktop,
 
@@ -547,6 +555,8 @@ pub enum Action {
     ShelfReveal(String),
     ShelfRemove(String),
     ShelfClear,
+    /// Mở hoặc đóng menu chuột phải của một file trên Kệ file.
+    ShelfMenu(Option<String>),
 
     Layout(crate::layout::Do),
     Chat(crate::ask::Do),
@@ -570,10 +580,12 @@ pub enum Action {
     /// Điều hướng bàn phím trong bảng biểu tượng khay.
     TrayNav(TrayNav),
     /// Tắt hẳn ứng dụng sở hữu biểu tượng khay. Phải nhận hai lần trong 3 giây.
+    TrayHide(String, bool),
     TrayKill(TrayId),
     /// Thả icon: `pinned` là thả lên thanh, `before` là icon đứng ngay sau chỗ thả.
     TrayDrop { id: TrayId, pinned: bool, before: Option<TrayId> },
 
+    AppMedia(String, MediaKey),
     Media(MediaKey),
     /// Kéo tới chỗ này của bài đang phát, tính theo phần nghìn.
     Seek(u16),
@@ -710,6 +722,7 @@ pub enum Effect {
     TrayClick(TrayId, TrayClick, Rect),
     /// Tắt hẳn ứng dụng sở hữu biểu tượng khay: gửi đóng cửa sổ trước, 2 giây sau còn chạy thì tắt tiến trình.
     KillTray(TrayId),
+    AppMedia(String, MediaKey),
     Media(MediaKey),
     /// Nhảy tới chỗ này của bài đang phát.
     Seek(Ms),

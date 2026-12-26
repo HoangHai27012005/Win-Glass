@@ -44,6 +44,7 @@ pub fn panel(cx: &Cx, page: Page) -> Node<Action> {
         Page::Hooks => coding::hooks(cx, max_h),
         Page::Shelf => page_shelf(cx, max_h),
         Page::Layouts => page_layouts(cx, max_h),
+        Page::Sort => super::sort::page_sort(cx, max_h),
     };
     wrap_panel(cx, page, content, max_h)
 }
@@ -81,6 +82,7 @@ fn page_slug(page: Page) -> &'static str {
         Page::Hooks => "hooks",
         Page::Shelf => "shelf",
         Page::Layouts => "layouts",
+        Page::Sort => "sort",
     }
 }
 
@@ -172,12 +174,78 @@ fn panel_shell_with(
     }
 }
 
-/// Quầng màu toả ra từ bìa album động ở trang chủ: rộng hết bề ngang bảng (bo theo góc bảng),
-/// mở rộng thêm ~32 px phía trên và dưới ô Nhạc, đặt sau `panel-page/home` để không che lời chào, giờ hay ô Agent.
+fn full_art(cx: &Cx) -> bool {
+    cx.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang
+        && cx.app.media.as_ref().is_some_and(|m| m.cover.is_some() || cx.art.is_some())
+}
+
+/// Độ đậm lớp phủ ở đầu, giữa và cuối bảng. Bìa tối thì phủ nhẹ để thấy ảnh, bìa sáng thì đủ đậm để chữ trắng luôn đọc
+/// được: chỗ sáng nhất của mỗi đoạn sau khi phủ không quá `LIMIT`.
+fn cover_scrim(pic: &pilune_core::data::Pic) -> [f32; 3] {
+    const LIMIT: f32 = 92.0;
+    let b = &pic.0;
+    let rows = (b.h as usize).max(1);
+    let band = |from: usize, to: usize, least: f32| {
+        let mut count = [0u32; 256];
+        let row = b.w as usize * 4;
+        let px = b.px.get(rows * from / 10 * row..rows * to / 10 * row).unwrap_or_default();
+        for p in px.as_chunks::<4>().0 {
+            count[((u32::from(p[2]) * 54 + u32::from(p[1]) * 183 + u32::from(p[0]) * 19) >> 8) as usize] += 1;
+        }
+        // Bỏ qua 2% sáng nhất: vài đốm nhỏ không làm khó đọc cả dòng chữ.
+        let mut left = (px.len() / 4 / 50) as u32;
+        let brightest = (0..256).rev().find(|&v| {
+            let over = count[v] > left;
+            left = left.saturating_sub(count[v]);
+            over
+        });
+        (1.0 - LIMIT / brightest.unwrap_or(0).max(1) as f32).max(least)
+    };
+    [band(0, 4, 0.26), band(3, 7, 0.40), band(6, 10, 0.58)]
+}
+
+fn blurred_cover(pic: &pilune_core::data::Pic) -> pilune_core::data::Pic {
+    use pilune_core::data::{Bitmap, Pic};
+    use std::sync::{Arc, Weak};
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(Weak<Bitmap>, Pic)>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| {
+        if let Some((source, blurred)) = last && source.as_ptr() == Arc::as_ptr(&pic.0) {
+            return blurred.clone();
+        }
+        let blurred = pilune_ui::surface::album_backdrop(pic);
+        *last = Some((Arc::downgrade(&pic.0), blurred.clone()));
+        blurred
+    })
+}
+
 fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
-    let art = cx.art?;
-    if !cx.app.config.nhac.nen_nhac || cx.app.media.is_none() {
+    use pilune_core::config::AlbumBackground;
+    let media = cx.app.media.as_ref()?;
+    if cx.app.config.nhac.nen_nhac == AlbumBackground::Tat {
         return None;
+    }
+    let full = full_art(cx);
+    let fill = |n: Node<Action>| n.w(Len::Fill(1.0)).h(Len::Fill(1.0));
+    if full {
+        let mut layers = Vec::new();
+        let mut scrim = [0.60, 0.68, 0.84];
+        if let Some(pic) = &media.cover {
+            let bg = blurred_cover(pic);
+            scrim = cover_scrim(&bg);
+            let key = Key::at("home-still", std::sync::Arc::as_ptr(&bg.0) as usize);
+            layers.push(fill(Node::new(Kind::Pic(bg))).key(key, Motion::Slide));
+        }
+        if let Some(art) = cx.art {
+            layers.push(fill(surface(art.clone(), PANEL_W, 1.0)).key(Key::at("home-video", art.id), Motion::Slide));
+            // Bìa động có khung sáng hơn bìa tĩnh.
+            scrim = scrim.map(|a| (a + 0.08).min(0.84));
+        }
+        layers.push(fill(space()).fill(Fill::Fade(vec![
+            (0.0, BLACK.alpha(scrim[0])), (0.42, BLACK.alpha(scrim[1])), (1.0, BLACK.alpha(scrim[2])),
+        ])).key(Key::of("home-scrim"), Motion::Slide));
+        return Some(fill(stack(layers)));
     }
     // Chỉ bật quầng cố định đầu bảng khi ô Nhạc đứng đầu danh sách ô đang hiện.
     let first = cx.app.tiles().into_iter().find(|id| tile_span(cx, id).is_some());
@@ -187,11 +255,15 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     const OVERFLOW: f32 = 32.0;
     let glow_top = (HOME_HEADER_H - OVERFLOW).max(0.0);
     let glow_h = 71.0 + OVERFLOW * 2.0;
-    let bg = surface(
-        pilune_ui::Surface::backdrop(art.id, art.brush.clone()).with_preview(art.preview.clone()),
-        PANEL_W,
-        glow_h,
-    )
+    let bg = if let Some(art) = cx.art {
+        surface(
+            pilune_ui::Surface::backdrop(art.id, art.brush.clone()).with_preview(art.preview.clone()),
+            PANEL_W,
+            glow_h,
+        )
+    } else {
+        space().fill(Fill::Pic(blurred_cover(media.cover.as_ref()?))).opacity(0.20)
+    }
     .w(Len::Fill(1.0))
     .h(Len::Px(glow_h))
     .key(Key::of("media-art-bg"), Motion::Slide);
@@ -543,7 +615,7 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
             65.0,
         )
         .radius(14.0)
-        .key(Key::of("media-art-cover"), Motion::Slide);
+        .key(Key::at("media-art-cover", art.id), Motion::Slide);
         stack([cover_base, anim]).size(65.0, 65.0)
     } else {
         cover_base
@@ -669,6 +741,7 @@ pub(super) fn tile_span(cx: &Cx, id: WidgetId) -> Option<bool> {
         "cong_dev" => half(coding::has_ports(cx)),
         "kho_tam" => half(coding::has_clips(cx)),
         "ke" => half(!app.shelf.is_empty()),
+        "sap_xep" => half(app.sort.pending_total() > 0),
         "bo_cuc" => half(has_layouts(cx)),
         "thoi_gian_code" => half(coding::has_code(cx)),
         "server" => half(!app.coding.sites.is_empty()),
@@ -743,7 +816,10 @@ pub(super) fn tile_body(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
 
 /// Một ô: kéo để đổi chỗ, kéo ra ngoài để bỏ, bấm phải để mở phần tuỳ chỉnh.
 fn tile(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
-    let body = tile_body(cx, id, full);
+    let mut body = tile_body(cx, id, full);
+    if full_art(cx) && body.fill.is_some() {
+        body = body.bg(Color::rgb(0x20222a).alpha(0.46));
+    }
     let carried = cx.app.tile_sorting.as_ref().is_some_and(|s| s.id == id);
     body.opacity(if carried { 0.3 } else { 1.0 })
         .sort_in(TILES, settings::code(id), Some(|id, step| Action::Settings(settings::Do::TileSort { id, step })))
@@ -1688,7 +1764,26 @@ fn page_shelf(cx: &Cx, max_h: f32) -> Node<Action> {
         .color(MUTED),
     );
 
-    sub_page("shelf", header, items, 2.0, max_h)
+    let page = sub_page("shelf", header, items, 2.0, max_h);
+    let Some(path) = &cx.app.shelf_menu else { return page };
+    let Some(file) = list.iter().find(|item| &item.path == path) else { return page };
+    let entry = |ic: &'static str, label: &'static str, action| {
+        row([icon(ic, 16.).color(MUTED), text(label, 13., 500)])
+            .gap(10.).pad(10.,0.,10.,0.).h(Len::Px(32.)).radius(8.)
+            .hover(WHITE.alpha(0.1)).button(label, action)
+    };
+    let mut actions = vec![
+        entry("f-open","Mở",Action::ShelfOpen(path.clone())),
+        entry("f-folder-open","Mở vị trí file",Action::ShelfReveal(path.clone())),
+    ];
+    if file.size.is_some() {
+        actions.push(entry("f-layer","Xếp theo luật",Action::Sort(pilune_core::sort::Do::SortShelfFile(path.clone()))));
+    }
+    actions.push(entry("f-dismiss","Bỏ khỏi kệ",Action::ShelfRemove(path.clone())));
+    let menu = col(actions).pad(6.,6.,6.,6.).w(Len::Px(194.)).radius(12.).bg(cx.theme().surface.menu);
+    let close = space().w(Len::Fill(1.)).h(Len::Fill(1.))
+        .on(Gesture::Click,Action::ShelfMenu(None)).on(Gesture::Right,Action::ShelfMenu(None));
+    stack([page,close,row([menu]).pad(122.,28.,0.,0.)]).w(Len::Px(PANEL_W))
 }
 
 fn shelf_row(item: &ShelfItem) -> Node<Action> {
@@ -1731,6 +1826,7 @@ fn shelf_row(item: &ShelfItem) -> Node<Action> {
     if item.exists {
         main = main
             .button(&item.name, Action::ShelfOpen(item.path.clone()))
+            .on(Gesture::Right, Action::ShelfMenu(Some(item.path.clone())))
             .drag_file(item.path.clone());
     } else {
         main = main.opacity(0.45);

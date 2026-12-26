@@ -11,7 +11,7 @@ use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::Foundation::TimeSpan;
 use windows::UI::Color as UiColor;
 use windows::UI::Composition::{
-    CompositionBorderMode, CompositionDrawingSurface, CompositionEllipseGeometry,
+    CompositionBorderMode, CompositionDrawingSurface, CompositionEllipseGeometry, CompositionObject,
     CompositionGeometricClip, CompositionPropertySet, CompositionRoundedRectangleGeometry,
     CompositionStretch, CompositionStrokeCap, CompositionSurfaceBrush, Compositor, ContainerVisual,
     ShapeVisual, SpriteVisual, Visual,
@@ -634,6 +634,38 @@ pub(crate) fn start_scalar_fade(
     let _ = visual.StartAnimation(prop, &anim);
 }
 
+/// Đổi ngay một thuộc tính có thể đang chuyển động. Lò xo của Composition còn chạy ngầm một hai giây sau khi mắt thấy
+/// đã đứng yên, và trong lúc đó `Set…` bị bỏ qua, kể cả sau `StopAnimation`: chữ số kẹt ở chỗ cũ, đè lên nhau.
+/// Chỉ một chuyển động mới mới thay được chuyển động cũ, nên đi tới đích trong 1 ms.
+pub(crate) trait Jump: Copy {
+    fn start(self, comp: &Compositor, on: &CompositionObject, prop: &windows::core::HSTRING) -> windows::core::Result<()>;
+}
+
+macro_rules! jump {
+    ($value:ty, $create:ident) => {
+        impl Jump for $value {
+            fn start(self, comp: &Compositor, on: &CompositionObject, prop: &windows::core::HSTRING) -> windows::core::Result<()> {
+                let anim = comp.$create()?;
+                anim.SetDuration(ticks_ms(1))?;
+                anim.InsertKeyFrame(1.0, self)?;
+                on.StartAnimation(prop, &anim)
+            }
+        }
+    };
+}
+jump!(f32, CreateScalarKeyFrameAnimation);
+jump!(Vector2, CreateVector2KeyFrameAnimation);
+jump!(Vector3, CreateVector3KeyFrameAnimation);
+
+pub(crate) fn jump_to(
+    comp: &Compositor,
+    on: &impl Interface,
+    prop: &windows::core::HSTRING,
+    value: impl Jump,
+) -> windows::core::Result<()> {
+    value.start(comp, &on.cast()?, prop)
+}
+
 struct OwnedSurface {
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
@@ -868,6 +900,9 @@ struct LiveLayer {
     scroll_clip: Option<windows::UI::Composition::InsetClip>,
     /// Vị trí cuộn đang đặt, hoặc đang trượt tới.
     scroll_px: f32,
+    /// Vừa trượt tới bằng lò xo, nên lần cuộn kế không đặt thẳng vị trí được, xem [`jump_to`].
+    glided: bool,
+    grip: Option<(SpriteVisual, f32, f32)>,
     /// Chưa vẽ vì còn cách khung nhìn xa, chờ cuộn tới gần.
     unpainted: bool,
     pos_track: TrackedSpring2,
@@ -906,7 +941,7 @@ impl LiveLayer {
         let full = Vector3 { x: to, y: to, z: 1.0 };
         if reduced_motion {
             self.press_track.snap(to);
-            let _ = self.holder.SetScale(full);
+            let _ = jump_to(comp, &self.holder, h!("Scale"), full);
             return;
         }
         let v = self.press_track.retarget(spring, to, now);
@@ -915,12 +950,22 @@ impl LiveLayer {
         }
     }
 
+    fn move_grip(&self, y: f32) {
+        if let Some((grip, x, ratio)) = &self.grip {
+            let _ = grip.SetOffset(Vector3 { x: *x, y: (-y * ratio).max(0.), z: 0. });
+        }
+    }
+
     fn scroll_to(&mut self, y: f32) {
+        self.move_grip(y);
         if let Some(inner) = &self.scroll_inner
             && self.scroll_px != y
         {
-            let _ = inner.StopAnimation(h!("Offset"));
-            let _ = inner.SetOffset(Vector3 { x: 0.0, y, z: 0.0 });
+            let to = Vector3 { x: 0.0, y, z: 0.0 };
+            if std::mem::take(&mut self.glided) && let Ok(comp) = inner.Compositor() {
+                let _ = jump_to(&comp, inner, h!("Offset"), to);
+            }
+            let _ = inner.SetOffset(to);
             self.scroll_px = y;
         }
     }
@@ -943,6 +988,9 @@ impl LiveLayer {
             LayerBody::Stretch(sv) => sv.close(host),
             LayerBody::Value(vv) => vv.close(host),
             LayerBody::External(ev) => ev.close(host),
+        }
+        if let Some((grip, ..)) = self.grip {
+            let _ = grip.Close();
         }
         if let Some(inner) = self.scroll_inner {
             let _ = self.holder.SetClip(None::<&windows::UI::Composition::CompositionClip>);
@@ -1090,6 +1138,14 @@ pub(crate) struct LayerSet {
 }
 
 impl LayerSet {
+    pub(crate) fn pixel_bytes(&self) -> usize {
+        self.layers.values().chain(self.exiting.iter().map(|e| &e.layer)).map(|layer| {
+            let LayerBody::Surface { current, fading, .. } = &layer.body else { return 0 };
+            current.iter().chain(fading.iter().flat_map(|f| &f.surfaces))
+                .map(|s| s.phys_w as usize * s.phys_h as usize * 4).sum::<usize>()
+        }).sum()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new<A>(
         comp: &Compositor,
@@ -1316,7 +1372,7 @@ impl LayerSet {
                 if (live.opacity - spec.opacity).abs() > 1e-3 {
                     live.opacity = spec.opacity;
                     if reduced_motion || spec.motion == Motion::Jump || initial {
-                        let _ = live.holder.SetOpacity(spec.opacity);
+                        let _ = jump_to(comp, &live.holder, h!("Opacity"), spec.opacity);
                         live.opacity_until = None;
                     } else {
                         let vis: Visual = live.holder.cast()?;
@@ -1325,6 +1381,35 @@ impl LayerSet {
                     }
                 }
                 let py = -(scrolls.get(&spec.key).copied().unwrap_or(0.0) * scale).round();
+                if spec.scroll && let Some(n) = node_refs.get(&spec.key) {
+                    let max = crate::hit::scroll_limit(n.laid, n.node.pad);
+                    if max > 0. && spec.rect.h > 22. {
+                        let h = crate::hit::grip_height(spec.rect.h, max);
+                        if live.grip.is_none() {
+                            let grip = comp.CreateSpriteVisual()?;
+                            let brush = comp.CreateColorBrushWithColor(to_ui_color(pilune_core::color::WHITE))?;
+                            grip.SetBrush(&brush)?;
+                            grip.SetOpacity(0.15)?;
+                            live.holder.Children()?.InsertAtTop(&grip)?;
+                            live.grip = Some((grip, 0., 0.));
+                        }
+                        if let Some((grip, x, ratio)) = &mut live.grip {
+                            *x = (spec.rect.w - 6.) * scale;
+                            *ratio = (spec.rect.h - h) / max;
+                            let size = Vector2 { x: 3. * scale, y: h * scale };
+                            if grip.Size()? != size {
+                                grip.SetSize(size)?;
+                                let geom = comp.CreateRoundedRectangleGeometry()?;
+                                geom.SetSize(size)?;
+                                geom.SetCornerRadius(Vector2 { x: size.x / 2., y: size.x / 2. })?;
+                                grip.SetClip(&comp.CreateGeometricClipWithGeometry(&geom)?)?;
+                            }
+                        }
+                    } else if let Some((grip, ..)) = live.grip.take() {
+                        live.holder.Children()?.Remove(&grip)?;
+                        grip.Close()?;
+                    }
+                }
                 live.scroll_to(py);
             }
         }
@@ -1391,6 +1476,12 @@ impl LayerSet {
         Ok(dropped)
     }
 
+    pub(crate) fn light_grip(&self, key: Key, lit: bool) {
+        if let Some((grip, ..)) = self.layers.get(&key).and_then(|l| l.grip.as_ref()) {
+            let _ = grip.SetOpacity(if lit { 0.48 } else { 0.15 });
+        }
+    }
+
     pub(crate) fn set_scroll(&mut self, key: Key, scroll_y: f32) {
         if let Some(live) = self.layers.get_mut(&key) {
             live.scroll_to(-(scroll_y * self.scale).round());
@@ -1410,7 +1501,9 @@ impl LayerSet {
             && let Ok(anim) = Spring::Slide.vector3(comp, Vector3 { x: 0.0, y, z: 0.0 }, None)
             && inner.StartAnimation(h!("Offset"), &anim).is_ok()
         {
+            live.move_grip(y);
             live.scroll_px = y;
+            live.glided = true;
         }
     }
 
@@ -1777,6 +1870,8 @@ impl LayerSet {
             own,
             scroll_clip,
             scroll_px: 0.0,
+            glided: false,
+            grip: None,
             unpainted: !paint,
             pos_track,
             press_track: TrackedSpring::settled(spec.zoom),
@@ -2151,10 +2246,9 @@ impl LayerSet {
                     sv.props.StartAnimation(h!("T"), &anim_t)?;
                     sv.props.StartAnimation(h!("B"), &anim_b)?;
                 } else {
-                    sv.props.InsertScalar(h!("L"), l1)?;
-                    sv.props.InsertScalar(h!("T"), t1)?;
-                    sv.props.InsertScalar(h!("R"), r1)?;
-                    sv.props.InsertScalar(h!("B"), b1)?;
+                    for (prop, to) in [(h!("L"), l1), (h!("T"), t1), (h!("R"), r1), (h!("B"), b1)] {
+                        jump_to(comp, &sv.props, prop, to)?;
+                    }
                     if motion == Motion::Jump {
                         sv.shape_visual.SetSize(Vector2 { x: r1 + 1.0, y: b1 + 1.0 })?;
                     }
@@ -2202,11 +2296,8 @@ impl LayerSet {
         };
         if reduced_motion || motion == Motion::Jump {
             live.pos_track.snap(target);
-            live.holder.SetOffset(Vector3 {
-                x: target.x,
-                y: target.y,
-                z: 0.0,
-            })?;
+            jump_to(comp, &live.holder, h!("Offset.X"), target.x)?;
+            jump_to(comp, &live.holder, h!("Offset.Y"), target.y)?;
             return Ok(());
         }
 
@@ -2621,7 +2712,7 @@ impl LayerSet {
                 let v = value.clamp(0.0, 1.0);
                 if reduced_motion {
                     vv.val_track.snap(v);
-                    value_geom.SetTrimEnd(v)?;
+                    jump_to(comp, &*value_geom, h!("TrimEnd"), v)?;
                 } else {
                     let vel = vv.val_track.retarget(Spring::Follow, v, now);
                     let anim = Spring::Follow.scalar(comp, v, Some(vel))?;
@@ -2647,10 +2738,7 @@ impl LayerSet {
                 let target_w = (*full_w * v).max(0.0);
                 if reduced_motion {
                     vv.val_track.snap(v);
-                    fill_geom.SetSize(Vector2 {
-                        x: target_w,
-                        y: size_px.1,
-                    })?;
+                    jump_to(comp, &*fill_geom, h!("Size.X"), target_w)?;
                 } else {
                     let vel = vv.val_track.retarget(Spring::Follow, v, now);
                     let anim = Spring::Follow.scalar(comp, target_w, Some(vel * *full_w))?;
@@ -2675,7 +2763,7 @@ impl LayerSet {
                 let v = value.clamp(0.0, 1.0);
                 if reduced_motion {
                     vv.val_track.snap(v);
-                    geom.SetTrimEnd(v)?;
+                    jump_to(comp, &*geom, h!("TrimEnd"), v)?;
                 } else {
                     let vel = vv.val_track.retarget(Spring::Follow, v, now);
                     let anim = Spring::Follow.scalar(comp, v, Some(vel))?;

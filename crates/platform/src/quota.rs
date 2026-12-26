@@ -22,7 +22,6 @@ use std::{
 use windows::Win32::{
     Foundation::HANDLE,
     System::{
-        Diagnostics::ToolHelp::*,
         JobObjects::*,
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         Threading::*,
@@ -54,23 +53,13 @@ pub(crate) fn job() -> Option<OwnedHandle> {
 }
 
 pub(crate) fn attach(job: &OwnedHandle, child: &Child) -> Option<()> {
-    // SAFETY: Tiến trình mới còn treo nên chỉ có luồng chính. Các handle còn sống đến sau ResumeThread.
+    // Tìm luồng chính bằng ảnh chụp mọi luồng của cả máy tốn gần 80 ms CPU mỗi lần khi máy nhiều tiến trình.
+    windows::core::link!("ntdll.dll" "system" fn NtResumeProcess(process: HANDLE) -> i32);
+    let process = HANDLE(child.as_raw_handle());
+    // SAFETY: Tiến trình vừa tạo còn treo, handle của nó có đủ quyền và còn sống suốt hai lời gọi.
     unsafe {
-        AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle()))
-            .ok()?;
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).ok()?;
-        let _snapshot = OwnedHandle::from_raw_handle(snap.0);
-        let mut entry = THREADENTRY32 {
-            dwSize: size_of::<THREADENTRY32>() as u32,
-            ..Default::default()
-        };
-        Thread32First(snap, &mut entry).ok()?;
-        while entry.th32OwnerProcessID != child.id() {
-            Thread32Next(snap, &mut entry).ok()?;
-        }
-        let main = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID).ok()?;
-        let _main = OwnedHandle::from_raw_handle(main.0);
-        (ResumeThread(main) == 1).then_some(())
+        AssignProcessToJobObject(HANDLE(job.as_raw_handle()), process).ok()?;
+        (NtResumeProcess(process) >= 0).then_some(())
     }
 }
 

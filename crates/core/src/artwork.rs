@@ -476,7 +476,11 @@ pub fn pick_song_result(json: &[u8], artist: &str, title: &str, album: &str) -> 
 fn find_video_in_artwork_node(val: &Value, allow: &dyn Fn(&str) -> bool) -> Option<String> {
     match val {
         Value::Object(map) => {
-            // Ưu tiên nhánh vuông `motionDetailSquare` nếu có.
+            if let Some(tall) = map.get("motionDetailTall")
+                && let Some(u) = find_video_in_artwork_node(tall, allow)
+            {
+                return Some(u);
+            }
             if let Some(sq) = map.get("motionDetailSquare")
                 && let Some(u) = find_video_in_artwork_node(sq, allow)
             {
@@ -506,6 +510,11 @@ fn find_video_in_artwork_node(val: &Value, allow: &dyn Fn(&str) -> bool) -> Opti
 fn find_square_video_in_json(val: &Value, allow: &dyn Fn(&str) -> bool) -> Option<String> {
     match val {
         Value::Object(map) => {
+            if let Some(tall) = map.get("tallVideoArtwork")
+                && let Some(u) = find_video_in_artwork_node(tall, allow)
+            {
+                return Some(u);
+            }
             if let Some(art) = map.get("videoArtwork")
                 && let Some(u) = find_video_in_artwork_node(art, allow)
             {
@@ -527,7 +536,7 @@ fn find_square_video_in_json(val: &Value, allow: &dyn Fn(&str) -> bool) -> Optio
 }
 
 /// Đọc trang HTML công khai của Apple Music, phân tích khối dữ liệu JSON (`<script type="application/json">`)
-/// để lấy đường dẫn `.m3u8` của khối `videoArtwork` (bìa vuông). Bỏ qua `tallVideoArtwork` (bản dọc).
+/// để lấy đường dẫn video, ưu tiên bìa dọc rồi đến bìa vuông.
 pub fn extract_square_video_url(html: &str) -> Option<String> {
     extract_square_video_url_with(html, &is_allowed_apple_url)
 }
@@ -835,18 +844,18 @@ mod tests {
         let old = parse("[nhac]\nloi = false\n").unwrap();
         assert!(!old.nhac.loi);
         assert!(old.nhac.bia_dong);
-        assert!(old.nhac.nen_nhac);
+        assert_eq!(old.nhac.nen_nhac, crate::config::AlbumBackground::CaBang);
         assert_eq!(old.nhac.do_net, CoverQuality::Vua);
 
         let def = parse(DEFAULT).unwrap();
         assert_eq!(def.nhac, Config::default().nhac);
         assert!(DEFAULT.contains("bia_dong = true"));
-        assert!(DEFAULT.contains("nen_nhac = true"));
+        assert!(DEFAULT.contains(r#"nen_nhac = "ca_bang""#));
         assert!(DEFAULT.contains("do_net = \"vua\""));
 
         let custom = parse("[nhac]\nbia_dong = false\nnen_nhac = false\ndo_net = \"net\"\n").unwrap();
         assert!(!custom.nhac.bia_dong);
-        assert!(!custom.nhac.nen_nhac);
+        assert_eq!(custom.nhac.nen_nhac, crate::config::AlbumBackground::Tat);
         assert_eq!(custom.nhac.do_net, CoverQuality::Net);
         assert_eq!(CoverQuality::TietKiem.height(), 360);
         assert_eq!(CoverQuality::Vua.height(), 486);
@@ -905,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_square_video_url_reads_json_block_and_ignores_tall_video() {
+    fn video_prefers_portrait_and_falls_back_to_square() {
         let with_both = r#"<!doctype html><html><head></head><body>
             <script type="application/json" id="serialized-server-data">
             {"data":[{"sections":[{"items":[{
@@ -916,13 +925,15 @@ mod tests {
         </body></html>"#;
         assert_eq!(
             extract_square_video_url(with_both).as_deref(),
-            Some("https://mvod.itunes.apple.com/square/P2_default.m3u8")
+            Some("https://mvod.itunes.apple.com/tall/P1_default.m3u8")
         );
 
         let only_tall = r#"<html><script type="application/json" id="serialized-server-data">
             {"tallVideoArtwork":{"dictionary":{"motionDetailTall":{"video":"https://mvod.itunes.apple.com/tall/P1_default.m3u8"}}}}
         </script></html>"#;
-        assert_eq!(extract_square_video_url(only_tall), None);
+        assert_eq!(extract_square_video_url(only_tall), extract_square_video_url(with_both));
+        assert_eq!(extract_square_video_url(&with_both.replace("tallVideoArtwork", "unused")).as_deref(),
+            Some("https://mvod.itunes.apple.com/square/P2_default.m3u8"));
 
         let untrusted = r#"<html><script type="application/json" id="serialized-server-data">
             {"videoArtwork":{"dictionary":{"motionDetailSquare":{"video":"https://evil.example.com/a.m3u8"}}}}

@@ -14,7 +14,7 @@ use pilune_core::color::{Color, MUTED, WHITE};
 use pilune_core::data::{Clip, ClipBody, ClipKind};
 use pilune_core::msg::{Action, Event, Msg, Page, Place};
 use pilune_core::sample;
-use pilune_ui::node::{Kind, Node};
+use pilune_ui::node::{Fill, Kind, Node};
 use pilune_ui::{Ink, Laid, layout, paint, sample_pic, save_png};
 
 fn walk_laid<A>(n: &Node<A>, l: &Laid, f: &mut impl FnMut(&Node<A>, &Laid)) {
@@ -81,6 +81,8 @@ fn rich_clips_app(ink: &Ink) -> App {
         clip(4, ClipKind::Image(1920, 1080), "Ảnh 1920 × 1080", Some(sample_pic(ink, "bierstadt-nho")), 18, false),
         clip(3, ClipKind::Text, "Cảm ơn bạn, mình đã nhận được bản sửa và sẽ xem trong hôm nay", None, 32, false),
         clip(2, ClipKind::Files(3), "login.tsx và 2 file khác", None, 60, false),
+        clip(1, ClipKind::Image(1926, 1080), "Ảnh 1926 × 1080", Some(sample_pic(ink, "bierstadt-nho")), 62, false),
+        clip(11, ClipKind::Text, "Họp nhóm lúc 9 giờ sáng thứ Hai", None, 65, false),
     ];
     app.on(0, Msg::Event(Event::Clips(clips)));
     app.on(10, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
@@ -112,6 +114,17 @@ fn renders_all_clip_states_and_checks_layout() {
     });
     assert!(saw_host && saw_rest, "liên kết phải tách tên miền đậm và phần sau nhạt");
     assert_eq!(filters_found, FILTERS.len());
+
+    // Mục chữ không có icon file, chữ bắt đầu đúng chỗ ảnh của các hàng khác, kể cả từ mục 10 không có số.
+    let left = |want: &dyn Fn(&Node<Action>) -> bool| {
+        let mut x = Vec::new();
+        walk_laid(&list_node, &list_laid, &mut |n, l| if want(n) { x.push(l.rect.x) });
+        x
+    };
+    let texts = left(&|n| matches!(&n.kind, Kind::Text(s, _) if s.starts_with("Cảm ơn bạn") || s.starts_with("Họp nhóm")));
+    let shots = left(&|n| n.radius == 9.0 && matches!(n.fill, Some(Fill::Pic(_))));
+    assert_eq!((texts.len(), shots.len()), (2, 2));
+    assert!(texts.iter().chain(&shots).all(|x| (x - texts[0]).abs() < 0.5), "{texts:?} {shots:?}");
 
     // 2. Trang Đã ghim: chỉ hiện 2 mục ghim.
     app.on(20, Msg::Do(0, Action::Clip(ClipDo::Filter(Filter::Pinned))));

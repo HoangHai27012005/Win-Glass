@@ -133,7 +133,7 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
 
     // 3. Bìa động + tắt nền ô Nhạc (`nen_nhac = false`).
     let mut app_no_bg = base_app(&ink, "Out of Time", "The Weeknd", neon.clone());
-    app_no_bg.config.nhac.nen_nhac = false;
+    app_no_bg.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::Tat;
     let mut cx_no_bg = Cx::new(&app_no_bg, 0, &ink);
     cx_no_bg.art = Some(&surf_neon);
     let n_no_bg = view::panel(&cx_no_bg, Page::Home);
@@ -251,4 +251,77 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
         texts.iter().any(|t| t == "Xoá bộ nhớ đệm"),
         "Trang Riêng tư phải có nút Xoá bộ nhớ đệm: {texts:?}"
     );
+}
+
+#[test]
+fn full_home_art() {
+    use pilune_core::config::{Edge, Shape};
+    use pilune_ui::node::Key;
+    fn hide_text(n: &mut Node<Action>) {
+        match &mut n.kind {
+            Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) => k.iter_mut().for_each(hide_text),
+            Kind::Text(..) => n.opacity = 0.,
+            _ => {}
+        }
+    }
+    let ink = Ink::new().unwrap();
+    let mut worst = f32::MAX;
+    let px = (0..200 * 200).flat_map(|i| if i % 200 < 60 { [255, 255, 255, 255] } else { [40, 20, 20, 255] }).collect();
+    let half_white = Pic(std::sync::Arc::new(pilune_core::data::Bitmap { w: 200, h: 200, px }));
+    for (name, pic) in [
+        ("trang", solid_pic(255, 255, 255)),
+        ("den", solid_pic(0, 0, 0)),
+        ("mau", neon_cover_pic()),
+        ("tranh", pilune_ui::sample_pic(&ink, "cover")),
+        ("tranh-hai", pilune_ui::sample_pic(&ink, "bierstadt-nho")),
+        ("nua-trang", half_white),
+    ] {
+        let mut app = base_app(&ink, "Out of Time", "The Weeknd", pic.clone());
+        let art = Surface::cover(9, None).with_preview(Some(pic));
+        for shape in [Shape::Noi, Shape::Notch] {
+            for edge in [Edge::Tren, Edge::Duoi] {
+                app.config.pill.dang = shape;
+                app.config.thanh.vi_tri = edge;
+                let mut cx = Cx::new(&app, 0, &ink);
+                cx.art = Some(&art);
+                let mut n = view::panel(&cx, Page::Home);
+                let l = layout(&ink, &n, view::PANEL_W, 900.);
+                let mut regions = Vec::new();
+                let mut full = false;
+                walk(&n, &l, &mut |node, r| {
+                    if node.key == Some(Key::at("home-video", 9)) {
+                        full = r.h == l.rect.h && r.w == l.rect.w;
+                    }
+                    if matches!(node.kind, Kind::Text(..)) && node.color.unwrap_or(WHITE) == WHITE {
+                        regions.push(r);
+                    }
+                });
+                assert!(full && !regions.is_empty(), "thiếu bìa toàn bảng hoặc vùng chữ");
+                for scale in [1., 1.5] {
+                    let bmp = paint(&ink, &n, &l, scale);
+                    if let Ok(dir) = std::env::var("RA") {
+                        std::fs::create_dir_all(&dir).unwrap();
+                        save_png(
+                            &bmp,
+                            &std::path::Path::new(&dir).join(format!("{name}-{shape:?}-{edge:?}-{scale}.png")),
+                        )
+                        .unwrap();
+                    }
+                }
+                hide_text(&mut n);
+                let bmp = paint(&ink, &n, &l, 1.);
+                for r in regions {
+                    for y in r.y.ceil() as u32..((r.y + r.h) as u32).min(bmp.h) {
+                        for x in r.x.ceil() as u32..((r.x + r.w) as u32).min(bmp.w) {
+                            let p = &bmp.px[((y * bmp.w + x) * 4) as usize..];
+                            let ratio = wcag_contrast(WHITE, (p[2], p[1], p[0]));
+                            assert!(ratio >= 4.5, "{name} {x},{y} {ratio}");
+                            worst = worst.min(ratio);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("WCAG min {worst}");
 }

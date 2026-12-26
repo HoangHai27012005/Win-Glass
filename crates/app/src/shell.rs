@@ -262,6 +262,7 @@ const LAND_MS: Ms = 130;
 const JUMP_MS: Ms = 620;
 
 struct Shell {
+    next_ram: Ms,
     term: term::Terminal,
     app: App,
     src: Sources,
@@ -363,13 +364,19 @@ fn start(opt: Options) -> windows::core::Result<()> {
     let raw_screens = screens::screens()?;
     let worker = Worker::start();
     let (files, mut config, saved) = Files::open(emit.clone());
+    let license = files.local().join("giay-phep.txt");
+    worker.run(move || {
+        if license.is_file() {
+            let _ = sync_license(&license);
+        }
+    });
     let first_open = files.config_created();
     first_run(&files, &mut config, !opt.check);
     apply_look_ui(&ui, &config);
     let screens = scale_screens(&raw_screens, &config);
 
     // Ẩn taskbar trước rồi mới nhận khay, để icon khay không nháy trên taskbar cũ.
-    let hidden = opt.take_over.then(|| Hidden::start(with_bar(&screens, &config), &frames::reserved(&config), emit.clone()));
+    let hidden = opt.take_over.then(|| Hidden::start(&with_bar(&screens, &config), &frames::reserved(&config), emit.clone()));
     let hidden = match hidden {
         Some(Err(reason)) => {
             files.log("taskbar", &reason);
@@ -496,6 +503,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     }
     src.repos.count_commits(app.config.github.bat);
     let mut shell = Shell {
+        next_ram: now() + 60_000,
         term: Default::default(),
         app,
         src,
@@ -561,6 +569,25 @@ fn start(opt: Options) -> windows::core::Result<()> {
     Ok(())
 }
 
+fn sync_license(path: &std::path::Path) -> std::io::Result<()> {
+    let text = include_bytes!("../../../GIAY-PHEP.md");
+    if std::fs::read(path).as_deref().ok() != Some(text.as_slice()) {
+        pilune_platform::files::write_atomic_file(path, text)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn v37_license_refresh() {
+    let dir = std::env::temp_dir().join(format!("pilune-license-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("giay-phep.txt");
+    std::fs::write(&path, b"old").unwrap();
+    sync_license(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), include_bytes!("../../../GIAY-PHEP.md").as_slice());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn glass_blur_sigma(c: &Config) -> f32 {
     pilune_core::look::GlassTune {
         blur: c.giao_dien.kinh_mo,
@@ -605,8 +632,11 @@ fn usable_rect(screen: &Screen) -> Rect {
 }
 
 /// Những màn hình có thanh.
-fn with_bar<'a>(screens: &'a [Screen], c: &Config) -> &'a [Screen] {
-    if c.thanh.man_phu { screens } else { &screens[..screens.len().min(1)] }
+fn with_bar(screens: &[Screen], c: &Config) -> Vec<Screen> {
+    let mut shown: Vec<_> = screens.iter().enumerate()
+        .filter(|(i, s)| c.thanh.enabled_for(*i, &s.key)).map(|(_, s)| s.clone()).collect();
+    if shown.is_empty() { shown.extend(screens.first().cloned()); }
+    shown
 }
 
 fn walls(worker: &Worker, files: &Files, config: &Config, screens: &[Screen], emit: &Emit) -> WallLibrary {
@@ -676,6 +706,14 @@ fn hot_keys(queue: &Arc<Queue>, config: &Config, hidden: bool, health: &UiHealth
     })
 }
 
+fn drag_target(click: Option<&Action>) -> Action {
+    match click {
+        Some(Action::AppClick(id)) => Action::DragApp(id.clone()),
+        Some(Action::WindowClick(id)) => Action::DragWindow(*id),
+        _ => Action::DragAway,
+    }
+}
+
 fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
     match input {
         Input::Do(Action::TrayClick(id, TrayClick::Right, _))
@@ -719,6 +757,19 @@ fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
 
 impl Shell {
     fn pump(&mut self) {
+        if crate::ram::due(now(), &mut self.next_ram) {
+            let pics = crate::ram::images(&self.app);
+            let raw = self.src.clips.as_ref().map(Clips::image_bytes);
+            let layers = self.monitors.iter().flat_map(|m| [&m.bar, &m.pill])
+                .chain([&self.pop, &self.switch]).chain(&self.settings).chain(&self.taskmgr)
+                .map(Win::layer_bytes).sum();
+            let text = pilune_ui::text::cache_bytes();
+            let log = self.files.logger();
+            self.worker.slow(move || {
+                let bytes = raw.and_then(|rx| rx.recv_timeout(std::time::Duration::from_millis(100)).ok()).unwrap_or(0);
+                log("ram", &crate::ram::line(pics, bytes, layers, text));
+            });
+        }
         loop {
             let items = self.queue.take();
             if items.is_empty() {
@@ -937,7 +988,8 @@ impl Shell {
 
     /// Màn hình đang có con trỏ chuột.
     fn under_cursor(&self) -> MonitorId {
-        if self.app.config.thanh.man_phu { self.cursor_monitor() } else { 0 }
+        let i = self.cursor_monitor();
+        if self.app.bar_enabled(i) { i } else { self.app.first_bar() }
     }
 
     fn cursor_monitor(&self) -> MonitorId {
@@ -1078,11 +1130,11 @@ impl Shell {
             self.src.taskmgr.set_history_enabled(c.tac_vu.lich_su);
         }
         let kept = |c: &Config| (c.thanh.vi_tri, c.thanh.man_phu, c.thanh.tu_an, c.thanh.chieu_cao, c.pill.dang, c.pill.mep, c.pill.chua_cho);
-        if kept(c) != kept(old)
+        if (kept(c) != kept(old) || c.thanh.an_man != old.thanh.an_man || c.thanh.cach_mep != old.thanh.cach_mep)
             && let Some(hidden) = &mut self.src.hidden
         {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
-            hidden.update(with_bar(&screens, c), &frames::reserved(c));
+            hidden.update(&with_bar(&screens, c), &frames::reserved(c));
         }
         if c != old {
             self.src.widgets.config(c);
@@ -1123,6 +1175,10 @@ impl Shell {
                 let bar = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
                 let queue = self.queue.clone();
                 let pill = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
+                bar.drag_hover(true, drag_target);
+                if let Err(e) = bar.accept_files() {
+                    self.files.log("keo-app", &e.to_string());
+                }
                 if let Err(e) = pill.accept_files() {
                     self.files.log("ke-file", &e.to_string());
                 }
@@ -1152,6 +1208,7 @@ impl Shell {
             m.pill_frames.clear();
         }
         self.settings_frames.clear();
+        self.app.monitor_keys = screens.iter().map(|s| s.key.clone()).collect();
         let infos = screens.iter().map(|s| s.info.clone()).collect();
         effects.extend(self.app.on(now(), Msg::Event(Event::Monitors(infos))));
         self.src.apps.screens(&screens);
@@ -1164,7 +1221,7 @@ impl Shell {
         self.term_config_changed();
         if let Some(hidden) = &mut self.src.hidden {
             let c = &self.app.config;
-            hidden.update(with_bar(&screens, c), &frames::reserved(c));
+            hidden.update(&with_bar(&screens, c), &frames::reserved(c));
         }
         Ok(())
     }
@@ -1186,11 +1243,12 @@ impl Shell {
         self.switch_frames.clear();
         self.settings_frames.clear();
         self.taskmgr_frames.clear();
+        self.app.monitor_keys = screens.iter().map(|s| s.key.clone()).collect();
         let infos = screens.iter().map(|s| s.info.clone()).collect();
         effects.extend(self.app.on(now(), Msg::Event(Event::Monitors(infos))));
         if let Some(hidden) = &mut self.src.hidden {
             let c = &self.app.config;
-            hidden.update(with_bar(&screens, c), &frames::reserved(c));
+            hidden.update(&with_bar(&screens, c), &frames::reserved(c));
         }
     }
 
@@ -1200,7 +1258,7 @@ impl Shell {
     }
 
     fn bar_visible(&self, i: usize) -> bool {
-        if i > 0 && !self.app.config.thanh.man_phu {
+        if !self.app.has_bar(i) {
             return false;
         }
         let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
@@ -1224,7 +1282,7 @@ impl Shell {
                 .fullscreen
                 .iter()
                 .enumerate()
-                .any(|(i, &f)| f && (i == 0 || self.app.config.thanh.man_phu));
+                .any(|(i, &f)| f && self.app.has_bar(i));
         if want != self.fs_edge_on {
             self.fs_edge_on = want;
             self.timer(TIMER_FS_EDGE, want.then_some(FS_EDGE_MS));
@@ -1241,7 +1299,7 @@ impl Shell {
         let mut changed = false;
         for i in 0..self.monitors.len() {
             let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
-            if !fs || (i > 0 && !self.app.config.thanh.man_phu) {
+            if !fs || !self.app.has_bar(i) {
                 self.monitors[i].fs_peek.reset();
                 continue;
             }
@@ -1283,6 +1341,18 @@ impl Shell {
         // Trả tiêu điểm trước khi ẩn cửa sổ, lúc Windows vẫn biết bảng nào đang ở trước.
         let typing = self.wants_typing();
         if typing.is_none() && self.typing.is_some() {
+            self.move_typing();
+        }
+        // Hiện bảng đích và chuyển quyền gõ trước khi ẩn pill đang giữ tiêu điểm.
+        let to_pop = matches!((self.typing, typing), (Some(Role::Pill(_)), Some(Role::Pop(_))));
+        if to_pop {
+            self.render_pop();
+            self.move_typing();
+        }
+        // Nhận chữ ngay khi Start hiện, trước khi dựng thanh trên từng màn hình.
+        if let Some(i) = start_first(self.app.open.as_ref(), self.typing) {
+            self.render_pill(i);
+            show(&self.monitors[i].pill, true);
             self.move_typing();
         }
         // Giữ bộ phát cũ tới sau `render_pill` để mọi lớp Composition tách khỏi brush trước khi đóng.
@@ -1336,7 +1406,7 @@ impl Shell {
             show(&m.bar, on);
             show(&m.pill, pill_on);
         }
-        self.render_pop();
+        if !to_pop { self.render_pop(); }
         self.render_switch();
         self.render_settings();
         self.render_taskmgr();
@@ -1393,7 +1463,8 @@ impl Shell {
         }
         let panel_open = match self.app.open {
             Some(Open { monitor, place: Place::Panel(pilune_core::msg::Page::Home), .. }) => {
-                self.bar_visible(monitor) && self.app.tiles().contains(&"nhac")
+                self.bar_visible(monitor) && (self.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang
+                    || self.app.tiles().contains(&"nhac"))
             }
             _ => false,
         };
@@ -1437,7 +1508,11 @@ impl Shell {
             .iter()
             .map(|m| m.screen.info.scale)
             .fold(1.0_f32, f32::max);
-        let surface_px = (65.0 * max_scale).ceil().max(130.0);
+        let surface_px = if self.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang {
+            (view::PANEL_W * max_scale).min(512.0)
+        } else {
+            (65.0 * max_scale).ceil().max(130.0)
+        };
         if let Some(p) = &mut self.art_player {
             if p.path() == path {
                 p.set_playing(media.playing);
@@ -1544,6 +1619,7 @@ impl Shell {
             self.pop_anchor = None;
         }
         let info = &self.monitors[i].screen.info;
+        self.pop.drag_hover(matches!(open.place, Place::Card(Card::Windows(_))), drag_target);
         self.pop.origin(info.rect.x, info.rect.y, info.scale);
         let kept = self.pop_anchor.take().filter(|(p, _)| frames::same_spot(p, &open.place));
         let anchor = kept.map_or_else(|| self.anchor(i, &open.place), |(_, r)| r);
@@ -2620,6 +2696,7 @@ impl Shell {
                     tray.kill(id);
                 }
             }
+            Effect::AppMedia(id, key) => self.src.media.press_app(id, key),
             Effect::Media(key) => self.src.media.press(key),
             Effect::Seek(at) => self.src.media.seek(at),
             Effect::CopyText(text) => {
@@ -2694,7 +2771,7 @@ impl Shell {
             Effect::OpenLicenses => {
                 let path = self.files.local().join("giay-phep.txt");
                 self.aside("giay-phep", move || {
-                    std::fs::write(&path, include_str!("../../../GIAY-PHEP.md"))?;
+                    sync_license(&path)?;
                     desktop::open_file(&path);
                     Ok::<_, std::io::Error>(())
                 });
@@ -2735,7 +2812,7 @@ impl Shell {
         if self.src.hidden.take().is_none() && self.opt.take_over {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
             let c = &self.app.config;
-            match Hidden::start(with_bar(&screens, c), &frames::reserved(c), self.emit.clone()) {
+            match Hidden::start(&with_bar(&screens, c), &frames::reserved(c), self.emit.clone()) {
                 Ok(h) => self.src.hidden = Some(h),
                 Err(reason) => (self.emit)(Event::TaskbarBusy(reason)),
             }
@@ -2815,6 +2892,71 @@ impl Shell {
         }
         self.timer(TIMER_CHECK, Some(wait));
     }
+}
+
+fn start_first(open: Option<&Open>, typing: Option<Role>) -> Option<MonitorId> {
+    let open = open?;
+    (matches!(open.place, Place::Start) && typing != Some(Role::Pill(open.monitor)))
+        .then_some(open.monitor)
+}
+
+#[test]
+fn v38_start_focus_on_private_desktop() {
+    use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    // Không gọi Win::focus từ crate phụ vì bản ngoài cfg(test) còn gửi tin chuột.
+    let focus = |win: &Win<Action>| {
+        // SAFETY: Hai cửa sổ đều do luồng thử tạo trên desktop ẩn.
+        unsafe {
+            let _ = SetForegroundWindow(win.hwnd());
+            let _ = SetFocus(Some(win.hwnd()));
+        }
+    };
+    // SAFETY: Luồng thử chưa tạo cửa sổ, không chuyển desktop đang dùng.
+    unsafe {
+        let desk = CreateDesktopW(windows::core::w!("PiluneThuStart38"), None, None, Default::default(), 0x1ff, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+    }
+    let ui = Ui::new().unwrap();
+    let pill = Win::new(&ui, true, |_| {}).unwrap();
+    let other: Win<Action> = Win::new(&ui, true, |_| {}).unwrap();
+    let mut samples = Vec::new();
+    let mut foreground = 0;
+    let mut early = 0;
+    for i in 0..21 {
+        let mut app = App::new(Default::default(), Default::default());
+        other.visible(true);
+        focus(&other);
+        let mon = i % 2;
+        let start = std::time::Instant::now();
+        app.on(1, Msg::Do(mon, Action::Hot(Hot::Win)));
+        let first = start_first(app.open.as_ref(), None);
+        let draw_bars = || {
+            for m in 0..2 {
+                let cx = Cx::new(&app, m, ui.ink());
+                std::hint::black_box(frames::bar(&cx, 1920.0));
+                if m != mon {
+                    std::hint::black_box(frames::pill(&cx, 1920.0));
+                }
+            }
+        };
+        if first != Some(mon) { draw_bars(); } else { early += 1; }
+        pill.set(frames::pill(&Cx::new(&app, mon, ui.ink()), 1920.0));
+        show(&pill, true);
+        pill.takes_keys(true);
+        focus(&pill);
+        // SAFETY: Chỉ đọc tiêu điểm và cửa sổ tiền cảnh trên desktop thử.
+        unsafe {
+            assert_eq!(GetFocus(), pill.hwnd());
+            foreground += usize::from(GetForegroundWindow() == pill.hwnd());
+        }
+        if i > 0 { samples.push(start.elapsed()); }
+        if first == Some(mon) { draw_bars(); }
+        pill.visible(false);
+    }
+    samples.sort();
+    eprintln!("Hot::Win p50 {:?}, p95 {:?}, tiền cảnh {foreground}/21", samples[9], samples[18]);
+    assert_eq!(early, 21);
 }
 
 /// Hiện hay ẩn. Cửa sổ vừa hiện phải tự lên trên các cửa sổ luôn-ở-trên khác.
@@ -3191,7 +3333,7 @@ fn rate_follows_device() {
 fn unplug_cancels_switch() {
     let mut app = App::new(Config::default(), Default::default());
     app.switch = Some(pilune_core::switch::Switch {
-        monitor: 1, show_at: 0, windows: vec![1, 2], picked: 1, filter: String::new(),
+        monitor: 1, hover: None, show_at: 0, windows: vec![1, 2], picked: 1, filter: String::new(),
     });
     screens_changed(&mut app, &[Some(0), None], &mut Vec::new(), 100);
     assert!(app.switch.is_none());

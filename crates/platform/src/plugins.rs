@@ -11,7 +11,7 @@ use std::os::windows::{
     process::CommandExt,
 };
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,19 +36,11 @@ use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_SIZE, ReadDirectoryChangesW,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
-};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateEventW, INFINITE,
-    OpenThread, ResumeThread, SetEvent, THREAD_SUSPEND_RESUME, WaitForMultipleObjects,
+    SetEvent, WaitForMultipleObjects,
 };
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Shell::{
@@ -1325,44 +1317,6 @@ fn collect_data(
     Ok(data)
 }
 
-fn create_kill_job() -> Option<OwnedHandle> {
-    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: Tạo Job Object vô danh và gắn cờ dừng toàn bộ cây tiến trình khi đóng handle.
-    unsafe {
-        let handle = CreateJobObjectW(None, None).ok()?;
-        let owned = OwnedHandle::from_raw_handle(handle.0);
-        SetInformationJobObject(
-            handle,
-            JobObjectExtendedLimitInformation,
-            (&raw const info).cast(),
-            size_of_val(&info) as u32,
-        )
-        .ok()?;
-        Some(owned)
-    }
-}
-
-fn attach_and_resume(job: &OwnedHandle, child: &Child) -> Option<()> {
-    // SAFETY: Tiến trình vừa tạo ở trạng thái treo (`CREATE_SUSPENDED`), chỉ có luồng chính; mọi handle còn sống qua `ResumeThread`.
-    unsafe {
-        AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle())).ok()?;
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).ok()?;
-        let _snap = OwnedHandle::from_raw_handle(snap.0);
-        let mut entry = THREADENTRY32 {
-            dwSize: size_of::<THREADENTRY32>() as u32,
-            ..Default::default()
-        };
-        Thread32First(snap, &mut entry).ok()?;
-        while entry.th32OwnerProcessID != child.id() {
-            Thread32Next(snap, &mut entry).ok()?;
-        }
-        let main = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID).ok()?;
-        let _main = OwnedHandle::from_raw_handle(main.0);
-        (ResumeThread(main) == 1).then_some(())
-    }
-}
-
 fn resolve_program(dir: &Path, program: &str) -> PathBuf {
     if !program.contains(['\\', '/', ':']) {
         let local = dir.join(program);
@@ -1380,7 +1334,7 @@ fn run_command_with_timeout(
     timeout: Duration,
 ) -> Result<Value, String> {
     let (program, args) = cmd.split_first().ok_or_else(|| "lệnh trống".to_string())?;
-    let job = create_kill_job().ok_or_else(|| "không tạo được nhóm tiến trình".to_string())?;
+    let job = crate::quota::job().ok_or_else(|| "không tạo được nhóm tiến trình".to_string())?;
     let mut command = Command::new(resolve_program(dir, program));
     command
         .args(args)
@@ -1394,7 +1348,7 @@ fn run_command_with_timeout(
     }
     let mut child = command.spawn().map_err(|_| "không chạy được lệnh".to_string())?;
     let start = Instant::now();
-    if attach_and_resume(&job, &child).is_none() {
+    if crate::quota::attach(&job, &child).is_none() {
         let _ = child.kill();
         let _ = child.wait();
         return Err("không gắn được giới hạn cho lệnh".into());

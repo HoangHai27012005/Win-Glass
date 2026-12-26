@@ -31,6 +31,14 @@ pub fn reserved(c: &Config) -> Vec<f32> {
     bar.into_iter().chain(pill.then(|| strip(c, c.pill_below()))).collect()
 }
 
+fn bar_shadow(cx: &Cx) -> Shadow {
+    match cx.app.bar_style(false) {
+        0 => Shadow::None,
+        18 => Shadow::Small,
+        percent => Shadow::Bar(percent),
+    }
+}
+
 /// Mọi chỗ đứng được tính như khi thanh ở trên, thanh ở dưới thì lật lại qua giữa màn hình.
 fn at_edge(cx: &Cx, r: RectF) -> RectF {
     if cx.below() { RectF { y: cx.screen_h() - r.y - r.h, ..r } } else { r }
@@ -237,7 +245,7 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
     }
     let bar = &cx.app.config.thanh;
     if !hides && !cx.notch() && (bar.lan_chuot || bar.bam_doi != Default::default() || bar.bam_giua != Default::default()) {
-        let rect = at_edge(cx, RectF { x: 0., y: 10., w: screen_w, h: cx.app.bar_height() });
+        let rect = at_edge(cx, RectF { x: 0., y: cx.bar_gap(), w: screen_w, h: cx.app.bar_height() });
         frames.push(frame(Key::of("bar-space"), rect, blank_area(cx, row([]).size(rect.w, rect.h))));
     }
     if cx.notch() && !tucked {
@@ -269,7 +277,7 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
             Frame {
                 fill: glass_fill(cx, fill),
                 radius: [radius; 4],
-                shadow: if cx.notch() { Shadow::None } else { Shadow::Small },
+                shadow: if cx.notch() { Shadow::None } else { bar_shadow(cx) },
                 opacity: if away { 0.5 } else { 1.0 },
                 from: slide,
                 into: slide,
@@ -278,6 +286,17 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
             !cx.notch(),
         ));
         frames.extend(dock.map(|d| Frame { opacity: if away { 0.5 } else { 1.0 }, from: off_edge(cx, d.rect), into: off_edge(cx, d.rect), ..d }));
+    }
+    if bar.goc_desktop && !tucked {
+        let w = if cx.notch() { 8.0 } else { 14.0 };
+        let h = cx.app.bar_height() + cx.bar_gap();
+        let rect = at_edge(cx, RectF { x: screen_w - w, y: 0.0, w, h });
+        let slide = off_edge(cx, rect);
+
+        let action = Action::Widget(pilune_core::widget::Do::Machine(pilune_core::widget::machine::Do::ShowDesktop));
+        let mut area = row([]).size(w, h).hover(WHITE.alpha(0.42)).button("Hiện desktop", action);
+        area.hover_width = Some(1.5);
+        frames.push(Frame { from: slide, into: slide, ..frame(Key::of("desktop-corner"), rect, area) });
     }
     frames.extend(zones);
     if hides {
@@ -298,7 +317,7 @@ pub fn steady_room(old: f32, room: f32) -> f32 {
 pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
     if cx.apart() && matches!(open_place(cx), Some(Place::Start)) {
         // Pill ở xa nút Windows, nên Start trượt lên từ thanh, còn pill nhường chỗ cho tới khi đóng.
-        let y = cx.app.bar_height() + if cx.notch() { 8.0 } else { 18.0 };
+        let y = cx.app.bar_height() + 8. + cx.bar_gap();
         let mut start = grown(cx, view::start(cx), screen_w, y);
         let away = beyond(cx, start.rect);
         (start.id, start.from, start.into) = (Key::of("start"), Some(away), Some(away));
@@ -322,7 +341,7 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
         }];
     }
     let notch = cx.notch();
-    let y = if notch { 0.0 } else { 10.0 };
+    let y = cx.bar_gap();
     let mut out = match open_place(cx) {
         Some(Place::Panel(page)) => vec![grown(cx, view::panel(cx, *page), screen_w, y)],
         Some(Place::Chat) => vec![grown(cx, view::ask::panel(cx), screen_w, y)],
@@ -338,7 +357,7 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
             if notch {
                 (main.fill, main.radius) = (glass_fill(cx, Fill::Color(cx.theme().surface.notch)), against_edge(cx, view::NOTCH_RADIUS));
             } else {
-                (main.fill, main.radius, main.shadow) = (glass_fill(cx, fill), [radius; 4], Shadow::Small);
+                (main.fill, main.radius, main.shadow) = (glass_fill(cx, fill), [radius; 4], bar_shadow(cx));
             }
             let main = decorate(cx, main, !notch);
             let mut frames = vec![main];
@@ -459,10 +478,9 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
         }
         // Dưới một icon trên Dock thì chừa chỗ cho icon phóng to.
         Place::Card(Card::Windows(_) | Card::Group(_)) | Place::Menu(Menu::App(_) | Menu::Group(_)) => {
-            view::dock_height(cx) + if cx.notch() { 0.0 } else { 10.0 }
+            view::dock_height(cx) + cx.bar_gap()
         }
-        _ if cx.notch() => cx.app.bar_height() + 8.0,
-        _ => cx.app.bar_height() + 18.0,
+        _ => cx.app.bar_height() + 8. + cx.bar_gap(),
     };
     let rect = RectF { x, y, w: size.w, h: size.h };
     let in_start = matches!(place, Place::Menu(Menu::StartApp(_)));

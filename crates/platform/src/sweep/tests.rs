@@ -281,13 +281,24 @@ fn writer_survives_cleanup() {
 fn shared_cache_only_known_children() {
     let t = Tree::new();
     let pip = t.dir("http-v2");
-    t.dir("http");
+    let http = t.dir("http");
+    let wheels = t.dir("wheels");
+    t.dir("v3/files/other");
+    assert!(catalog::tool_dirs("pnpm", &t.0).is_empty());
+    let hash = t.dir("v10/files/ab");
+    assert_eq!(catalog::tool_dirs("pnpm", &t.0), vec![hash]);
+    let shell = t.dir("chromium_headless_shell-124");
+    fs::write(shell.join("INSTALLATION_COMPLETE"), b"").unwrap();
+    assert_eq!(catalog::tool_dirs("Playwright", &t.0), vec![shell]);
+    let firefox = t.dir("firefox/win64-stable_133.0.3");
+    let nightly = t.dir("firefox/win64-133.0a1");
+    assert_eq!(catalog::tool_dirs("Puppeteer", &t.0), vec![nightly, firefox]);
     t.dir("archive-video");
     t.dir("anh@@@2026");
     assert!(catalog::tool_dirs("Bun", &t.0).is_empty());
     assert!(catalog::tool_dirs("uv", &t.0).is_empty());
     t.dir("Backup");
-    assert_eq!(catalog::tool_dirs("pip", &t.0), vec![pip]);
+    assert_eq!(catalog::tool_dirs("pip", &t.0), vec![http, pip, wheels]);
 
     let t_go = Tree::new();
     fs::write(t_go.0.join("trim.txt"), b"0").unwrap();

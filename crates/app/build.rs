@@ -16,6 +16,9 @@ fn main() {
     println!("cargo:rustc-link-arg-bins={}/pilune.res", env!("CARGO_MANIFEST_DIR"));
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}/pilune.manifest", env!("CARGO_MANIFEST_DIR"));
+    // Phép đo RAM phải dùng cùng SegmentHeap với thanh.
+    println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-examples=/MANIFESTINPUT:{}/pilune.manifest", env!("CARGO_MANIFEST_DIR"));
     println!("cargo:rustc-link-lib=delayimp");
     for dll in LAZY {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");

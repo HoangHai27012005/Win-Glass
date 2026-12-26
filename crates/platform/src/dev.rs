@@ -66,7 +66,7 @@ impl Dev {
             self.worker.every(ticks, move || kick(&weak, &w, &emit, docker))
         };
         // ~5 giây và ~15 giây theo nhịp 2 giây của Worker.
-        if ports { st.ports_poll.get_or_insert_with(|| make(3, false)); } else { st.ports_poll = None; }
+        if ports { st.ports_poll.get_or_insert_with(|| make(3, false)); } else { st.ports_poll = None; st.icons.clear(); }
         if containers { st.docker_poll.get_or_insert_with(|| make(8, true)); } else { st.docker_poll = None; }
     }
 
@@ -148,6 +148,15 @@ fn kick(weak: &Weak<Mutex<State>>, worker: &Worker, emit: &Emit, docker: bool) {
     });
 }
 
+fn port_icon(cache: &mut HashMap<String, Option<Pic>>, exe: &str, load: impl FnOnce() -> Option<Pic>) -> Option<Pic> {
+    let key = exe.to_lowercase();
+    if let Some(icon) = cache.get(&key) { return icon.clone(); }
+    if cache.len() >= MAX_ITEMS { cache.clear(); }
+    let icon = load();
+    cache.insert(key, icon.clone());
+    icon
+}
+
 fn refresh_ports(arc: &Arc<Mutex<State>>, emit: &Emit) {
     let snapshot = processes().unwrap_or_default();
     let mut parents = arc.lock().unwrap().parents.clone();
@@ -192,13 +201,21 @@ fn refresh_ports(arc: &Arc<Mutex<State>>, emit: &Emit) {
         active.insert(key);
         let web = !db && *web_cache.entry(key).or_insert_with(|| probe_http(l.port, l.v4, l.v6));
         if l.port >= 49_152 && !web { continue; }
-        let icon = logo.is_none().then(|| icon_cache.entry(info.exe.to_lowercase()).or_insert_with(|| icons::icon_of(&info.exe, 32)).clone()).flatten();
-        by_port.insert(l.port, (Port { port: l.port, pid: l.pid, logo, icon, name, place, web }, PortMeta { start: info.start, docker, container_id }));
+        by_port.insert(l.port, (Port { port: l.port, pid: l.pid, logo, icon: None, name, place, web }, PortMeta { start: info.start, docker, container_id }));
     }
     web_cache.retain(|k, _| active.contains(k));
     let mut pairs: Vec<_> = by_port.into_values().collect();
     pairs.sort_by_key(|(p, _)| (!p.web, p.port));
     pairs.truncate(MAX_ITEMS);
+    // Chỉ đọc icon của cổng hiện trên bảng, giữ lại những mục vẫn dùng.
+    let visible: HashSet<_> = pairs.iter().filter(|(p, _)| p.logo.is_none())
+        .filter_map(|(p, _)| infos.get(&p.pid)?.as_ref().map(|i| i.exe.to_lowercase())).collect();
+    icon_cache.retain(|key, _| visible.contains(key));
+    for (port, _) in &mut pairs {
+        if port.logo.is_none() && let Some(Some(info)) = infos.get(&port.pid) {
+            port.icon = port_icon(&mut icon_cache, &info.exe, || icons::icon_of(&info.exe, 32));
+        }
+    }
     let known: HashMap<_, _> = pairs.iter().map(|(p, m)| ((p.port, p.pid), m.clone())).collect();
     let ports: Vec<_> = pairs.into_iter().map(|(p, _)| p).collect();
     let send = {
@@ -210,6 +227,7 @@ fn refresh_ports(arc: &Arc<Mutex<State>>, emit: &Emit) {
                 .is_some_and(|i| i.start == start)
         });
         st.parents = parents;
+        if st.ports_poll.is_none() { icon_cache.clear(); }
         (st.ports_busy, st.web_cache, st.icons, st.known_ports) = (false, web_cache, icon_cache, known);
         if refreshed_docker { (st.docker_ports, st.docker_at) = (docker_ports, Some(Instant::now())); }
         (st.ports_poll.is_some() && st.last_ports.as_ref() != Some(&ports)).then(|| { st.last_ports = Some(ports.clone()); ports })
@@ -660,6 +678,16 @@ mod tests {
     impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
     struct ChildGuard(Child);
     impl Drop for ChildGuard { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+
+    #[test]
+    fn ram_port_icons_are_bounded() {
+        let mut cache = HashMap::new();
+        for n in 0..500 {
+            port_icon(&mut cache, &n.to_string(), || None);
+        }
+        assert!(cache.len() <= MAX_ITEMS, "{}", cache.len());
+        port_icon(&mut cache, "499", || panic!());
+    }
 
     #[test]
     fn orphan_requires_observed_parent_and_same_listener() {
