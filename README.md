@@ -1,52 +1,78 @@
+<div align="center">
+
+<img src="docs/mockup/assets/pilune.svg" width="96" alt="">
+
 # Pilune
 
-[Tiếng Việt](README.vi.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+**A fast, good-looking taskbar replacement for Windows 11, built for people who code.**
 
-Pilune is an experimental taskbar replacement for Windows 11, written in Rust. It combines an app launcher, window previews, a system tray and a central pill for the clock, music and timers. Optional widgets show system activity, Git projects and coding tool usage.
+[![Build](https://github.com/JunnDung/pilune/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JunnDung/pilune/actions/workflows/ci.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-e09a78)](LICENSE)
+![Windows 11](https://img.shields.io/badge/Windows-11-2b7de9)
+![Rust](https://img.shields.io/badge/Rust-stable-b7410e)
+[![Good first issues](https://img.shields.io/github/issues/JunnDung/pilune/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
-![Bar with sample music volume and pinned apps](docs/anh/bar.png)
+[Install](#install) · [Features](#features) · [Contribute](CONTRIBUTING.md) · [Plugins](docs/plugins.md) · [Tiếng Việt](README.vi.md)
 
-![Day, month and year progress widget](docs/anh/progress.png)
+</div>
 
-Both images are rendered by tests with sample data and Vietnamese labels.
+<img src="docs/media/demo.webp" width="100%" alt="Pilune opening its main panel, agents, Start and Control Center">
 
-Choose a language in Settings → Appearance or set `ngon_ngu` under `[giao_dien]` to `"tu_dong"` (Windows), `"vi"` or `"en"`.
+> [!NOTE]
+> Pilune is young. It runs on the maintainer's PC but has seen few other machines. Expect rough edges, and please [report them](https://github.com/JunnDung/pilune/issues/new/choose). One command brings the Windows taskbar back at any time.
 
-## Install and restore
+## Why
 
-Use a trusted build of `Pilune-Setup.exe` or build it below. Review the startup option before installing. Setup installs for the current user under `%LOCALAPPDATA%\Programs\Pilune`, adds a Start shortcut and launches Pilune. Starting Pilune hides the Windows taskbar. To stop it and restore the taskbar, run this in PowerShell:
+The Windows taskbar shows which apps are open. Pilune also shows what you are doing: the song, the timer, the agent waiting for approval, the dev server on port 5173, how much of your AI limit is left. It is native Rust drawing through Direct2D and Windows.UI.Composition. There is no Electron and no web view.
+
+On the development PC it used **16.5 MB** of private memory and **0.055 %** of the CPU while playing music with every widget group built in ([how it was measured](docs/do-hieu-nang.md), in Vietnamese).
+
+## Features
+
+| | |
+|---|---|
+| <img src="docs/media/music.jpg" alt="Music, with colors from the cover and live lyrics"><br>**Music, with colors from the cover and live lyrics** | <img src="docs/media/agents.jpg" alt="Coding agents, AI limits, ports and Git"><br>**Coding agents, AI limits, ports and Git** |
+| <img src="docs/media/start.jpg" alt="Start with instant search"><br>**Start with instant search** | <img src="docs/media/control.jpg" alt="Control Center with sound per app"><br>**Control Center with sound per app** |
+| <img src="docs/media/plugins.jpg" alt="29 plugins, one TOML file each"><br>**29 plugins, one TOML file each** | <img src="docs/media/switch.jpg" alt="Alt+Tab with previews and filtering"><br>**Alt+Tab with previews and filtering** |
+| <img src="docs/media/widgets.jpg" alt="46 widgets, from weather to screen time"><br>**46 widgets, from weather to screen time** | <img src="docs/media/themes.jpg" alt="1,276 themes, or colors from your wallpaper"><br>**1,276 themes, or colors from your wallpaper** |
+
+- **The pill** shows the clock, music, timers and notifications, and opens into a full panel on hover.
+- **Your own system tray, Start and Control Center**, on every monitor, at the top or bottom edge.
+- **29 plugins** for services such as Stripe, Vercel, Sentry, Linear, npm and crates.io. [Write one](docs/plugins.md) with a single TOML file.
+- **English and Vietnamese**, switchable in Settings → Appearance.
+
+Every image here is drawn by Pilune's own renderer from sample data. The [scene test](crates/app/tests/canh.rs) clicks real buttons to get there.
+
+## Install
+
+Pilune needs Windows 11 (x64). Get `Pilune-Setup.exe` from [Releases](https://github.com/JunnDung/pilune/releases), or [build it](#build-from-source). It installs for the current user without administrator rights. The installer is not code-signed yet, so SmartScreen may warn about an unknown publisher. Compare the SHA-256 on the release page first.
+
+**To get the Windows taskbar back**, run this in PowerShell, or uninstall Pilune in Windows Settings → Apps:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Pilune\pilune.exe" --restore
 ```
 
-For a portable build, run `.\target\release\pilune.exe --restore` from the repository. Uninstall through Windows Settings → Apps → Installed apps. Removing saved settings and keys is optional.
-
-## Administrator rights
-
-Run Pilune as a normal user. Enabling the optional administrator helper prompts for UAC once. `pilune-clean.exe` installs `%ProgramFiles%\Pilune Helper\pilune-helper.exe` and registers the per-user task `Pilune Helper <SID>`. It can report Pilune shortcuts, bring windows forward, request that your own windows close and free up RAM. Force quit, privileged file deletion and startup changes request elevation separately. See [Security](SECURITY.md).
-
-## What leaves the PC
-
-Network activity depends on the features and accounts in use. Servers can see your IP address. Requests can include the following data.
-
-- Weather and air quality send city queries or coordinates to Open-Meteo. Public IP lookup uses ipwho.is, latency checks ping 1.1.1.1, and exchange rates use the currency API on jsDelivr.
-- Music lookup sends track, artist, album or duration to Apple Music/iTunes and LRCLIB. Wallpaper requests go to the Cleveland Museum of Art and Wallhaven, including their image hosts.
-- News and calendars fetch configured RSS/Atom and ICS URLs. Mail connects to your IMAP server with account credentials. Site checks, web searches and downloads contact the selected destinations. Search terms go to the selected engine. Hyperdownload can receive download links and torrents locally.
-- GitHub CLI requests pull requests and checks for repositories. Usage integrations invoke local tools such as Claude Code, Codex, Antigravity or T3 Code. Chat passes conversation content to the selected CLI or HTTPS API. Each tool may contact its own provider.
-- Plugins send configured fields, API credentials and queries to their endpoints. Sign-in can contact OAuth providers, including Google. Bundled integrations include Stripe, Polar, Lemon Squeezy, Gumroad, Paddle, Dodo Payments, Shopify, Linear, Vercel, Sentry, Supabase, Resend, Plausible, DataFast, Dub, Instagram, X, Google Analytics, Search Console, YouTube, npm, crates.io, PyPI/PyPI Stats, LeetCode, DeepSeek, OpenRouter, CoinGecko and Twelve Data. Status checks query GitHub, Claude, OpenAI, Cloudflare, npm, Vercel and Supabase. Review [plugin definitions](crates/platform/plugin) before enabling them. Custom plugins can run commands or call MCP servers.
+Pilune sends no telemetry. [PRIVACY.md](PRIVACY.md) lists every connection a feature can make, and [SECURITY.md](SECURITY.md) explains the optional administrator helper.
 
 ## Build from source
 
-Use Windows 11, stable Rust (MSVC), Visual Studio Build Tools with Desktop development with C++, and the Windows SDK. In PowerShell at the repository root:
+Install stable Rust (MSVC), Visual Studio Build Tools with *Desktop development with C++*, and the Windows SDK. Then:
 
 ```powershell
+git clone https://github.com/JunnDung/pilune
+cd pilune
 cargo build --locked --release -p pilune -p pilune-clean
-.\tools\dong-goi.ps1
+.\target\release\pilune.exe            # start
+.\target\release\pilune.exe --restore  # stop and bring the taskbar back
 ```
 
-The first command builds both executables in `target\release`. The script builds a bundled installer at `dong-goi\Pilune-Setup.exe`. Keep the helper beside the app for a portable build.
+`.\tools\dong-goi.ps1` builds the installer.
 
-## Credits and license
+## Contributing
 
-See [third-party notices](GIAY-PHEP.md) and [mockup credits](docs/mockup/assets/GIAY-PHEP.md). Pilune is licensed under [GPL-3.0-or-later](LICENSE). Product names and logos, including Windows, GitHub, Claude and ChatGPT, belong to their respective owners. They identify integrations and do not imply affiliation or endorsement.
+Bug reports from other PCs help most right now, especially with unusual monitors, scaling, laptops or Windows builds. If you want to write code, pick a [good first issue](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), read [CONTRIBUTING.md](CONTRIBUTING.md) and see [how Pilune fits together](docs/architecture.md). Issues and pull requests are welcome in English or Vietnamese.
+
+## License and credits
+
+Pilune is [GPL-3.0-or-later](LICENSE). See [third-party notices](GIAY-PHEP.md) and [artwork credits](docs/mockup/assets/GIAY-PHEP.md). The painting is Thomas Cole's *View of Schroon Mountain* (1838), Cleveland Museum of Art, CC0. Product names and logos belong to their owners. They identify integrations and imply no affiliation or endorsement.

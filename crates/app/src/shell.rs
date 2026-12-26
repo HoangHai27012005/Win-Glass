@@ -1215,6 +1215,10 @@ impl Shell {
         let hidden = self.src.hidden.is_some();
         if self.app.config.giao_dien != old.giao_dien || self.app.config.mau != old.mau {
             apply_language(&self.app.config);
+            if self.app.config.giao_dien.ngon_ngu != old.giao_dien.ngon_ngu {
+                // Chữ của plugin dịch lúc đọc file.
+                self.src.plugins.ask(&settings::Ask::Reload);
+            }
             apply_look_ui(&self.ui, &self.app.config);
             if (self.app.config.giao_dien.kinh != old.giao_dien.kinh
                 || self.app.config.giao_dien.chat_lieu != old.giao_dien.chat_lieu)

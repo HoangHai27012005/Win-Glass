@@ -1,7 +1,7 @@
 ten = "Dub"
 mo_ta = "Lượt bấm vào link rút gọn"
 nhom = "Trên mạng"
-icon = "i-dub"
+icon = "k-globe"
 nhip = 900
 trang_khoa = "https://app.dub.co/settings/tokens"
 huong_dan = "https://app.dub.co/settings/tokens"
@@ -42,7 +42,7 @@ manh = [
 
 [[the]]
 loai = "so_lon"
-icon = "i-dub"
+icon = "k-globe"
 gia_tri = "{tong.clicks|so}"
 don_vi = "lượt bấm"
 ghi_chu = "7 ngày qua"

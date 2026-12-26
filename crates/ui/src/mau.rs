@@ -47,7 +47,7 @@ pub fn sample_pic(ink: &Ink, name: &str) -> Pic {
                 .join("docs")
                 .join("mockup")
                 .join("assets")
-                .join(format!("{file}.webp"));
+                .join(format!("{file}.png"));
             load(&path, (0, 0)).expect("WIC phải giải mã được ảnh mẫu")
         }
         "backdrop" => {

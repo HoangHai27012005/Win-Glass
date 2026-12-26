@@ -479,7 +479,7 @@ pub fn sun_face(app: &App) -> Face {
     let day_len = (today.sunset - today.sunrise).max(0);
     let day_text = crate::tf!("{}g {:02}p", "{}h {:02}m", day_len / 3_600, (day_len % 3_600) / 60);
     let until_text = if next_at > now {
-        format!("{label} sau {}", fmt::until(now, next_at))
+        crate::tf!("{label} sau {}", "{label} in {}", fmt::until(now, next_at))
     } else {
         label.into()
     };

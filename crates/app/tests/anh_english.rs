@@ -49,6 +49,7 @@ fn english_views_and_bilingual_search() {
             labels(&n, &mut words);
             let title = words.iter().find(|s| matches!(**s, "Màn hình" | "Display"));
             assert_eq!(title.copied(), Some(if english { "Display" } else { "Màn hình" }));
+            assert!(!english || !words.contains(&"Màn hình"), "giao diện tiếng Anh còn chữ tiếng Việt");
         }
         for (query, tab, vi, en) in [
             ("Kính mờ", Tab::Look, "Kính mờ", "Frosted glass"),

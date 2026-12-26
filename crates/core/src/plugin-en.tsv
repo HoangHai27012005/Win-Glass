@@ -1,0 +1,267 @@
+Cổ phiếu	Stocks
+Giá và đường 30 ngày của ba mã	Price and 30-day line for three symbols
+API key của Twelve Data, có gói miễn phí	Twelve Data API key, free plan available
+Mã thứ nhất	First symbol
+Mã thứ hai	Second symbol
+Mã thứ ba	Third symbol
+so với hôm trước	since yesterday
+Cao nhất năm	52-week high
+Thấp nhất năm	52-week low
+Đang mở	Open
+Đã đóng	Closed
+Sàn	Exchange
+Giá của Twelve Data có thể chậm 15 phút, chỉ để xem, không dùng để mua bán.	Twelve Data prices can lag by 15 minutes. For information only, not for trading.
+Tiền số	Crypto
+Giá, biến động 24 giờ và đường 7 ngày từ CoinGecko	Price, 24-hour change and 7-day line from CoinGecko
+Các đồng	Coins
+Cao 24h	24h high
+Thấp 24h	24h low
+Vốn hoá	Market cap
+7 ngày	7 days
+Hôm nay	Today
+Thị trường	Markets
+Mở CoinGecko	Open CoinGecko
+Lượt tải và các bản phát hành của một crate Rust	Downloads and releases of a Rust crate
+Tên crate	Crate name
+90 ngày	90 days
+Tổng tải	Total
+Bản mới	Latest
+Cập nhật	Updated
+Bản phát hành gần đây	Recent releases
+Mở trên crates.io	Open on crates.io
+Chép cargo add	Copy cargo add
+Người vào trang web và doanh thu	Website visitors and revenue
+API key của trang web	Website API key
+Mã website khi đăng nhập (nếu cần)	Website ID when signed in (if needed)
+người	visitors
+người vào	visitors
+7 ngày qua	last 7 days
+Lượt xem	Views
+Thoát ngay	Bounce rate
+Doanh thu	Revenue
+Mở DataFast	Open DataFast
+Số dư API còn lại	Remaining API balance
+hết tiền	out of credit
+còn lại	left
+Đang dùng được	Available
+Không đủ để gọi API	Too low to call the API
+Đã nạp	Topped up
+Được tặng	Granted
+Nạp thêm	Top up
+Xem mức dùng	See usage
+Thanh toán thành công và doanh thu	Successful payments and revenue
+Loại tiền muốn cộng	Currency to total
+đơn	orders
+hôm nay	today
+30 ngày	30 days
+30 ngày qua	Last 30 days
+Số đơn	Orders
+Mới nhất	Latest
+Khách	Customer
+Mở Dodo Payments	Open Dodo Payments
+Lượt bấm vào link rút gọn	Clicks on short links
+API key, cần gói Pro và quyền đọc analytics	API key, needs the Pro plan and analytics read access
+lượt bấm	clicks
+Đăng ký	Sign-ups
+Đơn hàng	Orders
+Mở Dub	Open Dub
+Người dùng hôm nay, 7 ngày, 28 ngày và trang xem nhiều	Users today, over 7 and 28 days, and top pages
+Khoá JSON của tài khoản dịch vụ Google (dán nội dung hoặc đường dẫn file)	Google service account JSON key (paste its content or a file path)
+Mã property GA4 (chỉ phần số)	GA4 property ID (digits only)
+người hôm nay	users today
+lượt xem	views
+28 ngày	28 days
+Trang xem nhiều	Top pages
+Thêm email của tài khoản dịch vụ với quyền Người xem trong quản trị property GA4.	Add the service account email as a Viewer in the GA4 property settings.
+Mở Google Analytics	Open Google Analytics
+Lượt bán và doanh thu	Sales and revenue
+Access token có quyền view_sales	Access token with view_sales
+lượt bán	sales
+Hoàn lại	Refunds
+Phí Gumroad	Gumroad fee
+Đã hoàn	Refunded
+Mở Gumroad	Open Gumroad
+Người theo dõi và số bài của tài khoản chuyên nghiệp	Followers and posts of a professional account
+Access token của tài khoản chuyên nghiệp (Business hoặc Creator)	Access token of a professional account (Business or Creator)
+người theo dõi	followers
+trong	in
+ngày	days
+Bài viết	Posts
+Thay đổi	Change
+từ	since
+Lưu mỗi ngày một lần từ	Saved once a day since
+: Instagram chỉ trả số hiện tại, không trả lịch sử.	: Instagram returns only the current number, not its history.
+Instagram chỉ trả số liệu cho tài khoản chuyên nghiệp (Doanh nghiệp hoặc Nhà sáng tạo).	Instagram returns figures only for professional accounts (Business or Creator).
+Mở Instagram	Open Instagram
+Số bài đã giải và chuỗi ngày	Problems solved and daily streak
+Tên tài khoản	Username
+bài	solved
+chuỗi	streak
+bài đã giải	solved
+hạng	rank
+Dễ	Easy
+Vừa	Medium
+Khó	Hard
+ngày có nộp bài trong năm	active days this year
+Vừa giải	Just solved
+Bài hôm nay	Today's problem
+Trang của bạn	Your profile
+Đơn hàng và doanh thu, tính ra USD	Orders and revenue in USD
+Tất cả đơn	All orders
+gần đây	recent
+Thuế trong đó	Tax included
+Đơn đã hoàn	Refunded orders
+Đã trả tiền	Paid
+Hoàn một phần	Partly refunded
+Gian lận	Fraudulent
+Mở Lemon Squeezy	Open Lemon Squeezy
+Việc đang giao cho bạn	Issues assigned to you
+đang làm	in progress
+gấp	urgent
+việc	issues
+chưa bắt đầu	not started
+Đang làm	In progress
+Gấp	Urgent
+Cao	High
+Thấp	Low
+Chưa bắt đầu	Not started
+Mở Linear	Open Linear
+Lượt tải và bản mới của một gói npm	Downloads and latest version of an npm package
+Tên gói	Package name
+lượt/tuần	downloads/week
+Hôm qua	Yesterday
+14 ngày gần nhất	Last 14 days
+Mở trên npm	Open on npm
+Chép lệnh cài	Copy install command
+Tiền còn lại và đã dùng	Credit left and used
+Đã dùng	Used
+Giao dịch và phần nhận về	Transactions and payout
+API key, chỉ cần quyền đọc Transactions	API key, needs only Transactions read access
+giao dịch	transactions
+Thuế	Tax
+Phí Paddle	Paddle fee
+Nhận về	Payout
+Giao dịch	Transaction
+Mở Paddle	Open Paddle
+Người vào trang web trong 7 ngày	Website visitors over 7 days
+Trang web	Website
+Máy chủ, đổi nếu bạn tự dựng Plausible	Server, change it if you host Plausible yourself
+Ở lại	Visit time
+Đến từ đâu	Sources
+Vào thẳng	Direct
+Đọc trang nào	Top pages
+Mở Plausible	Open Plausible
+Doanh thu, đơn hàng và doanh thu định kỳ	Revenue, orders and recurring revenue
+Organization access token, cần quyền metrics:read và orders:read	Organization access token with metrics:read and orders:read
+Múi giờ để chia ngày	Time zone for daily totals
+Mỗi tháng	Monthly
+thuê bao	subscribers
+Mở Polar	Open Polar
+Lượt tải và bản mới của một gói Python	Downloads and latest version of a Python package
+Mở trên PyPI	Open on PyPI
+Email vừa gửi và tới nơi hay chưa	Recent emails and whether they arrived
+API key, cần quyền Full access	API key with Full access
+lỗi	errors
+email hôm nay	emails today
+Số đo trên 100 email gần nhất	Based on the last 100 emails
+Đã tới	Delivered
+Đã mở	Opened
+Lỗi	Failed
+Đã bấm	Clicked
+Đã gửi	Sent
+Bị trả	Bounced
+Báo spam	Marked as spam
+Đã hẹn	Scheduled
+Đang chờ	Queued
+Chậm	Delayed
+Mở Resend	Open Resend
+Lượt bấm, lượt hiện và câu tìm nhiều nhất 28 ngày	Clicks, impressions and top queries over 28 days
+Trang web trong Search Console	Site in Search Console
+sc-domain:example.com hoặc https://example.com/	sc-domain:example.com or https://example.com/
+bấm	clicks
+28 ngày qua	last 28 days
+Lượt hiện	Impressions
+Tỉ lệ bấm	Click rate
+chưa có	none yet
+Vị trí TB	Avg. position
+Câu tìm nhiều nhất	Top queries
+hiện	impressions
+vị trí	position
+Thêm email của tài khoản dịch vụ với quyền chỉ xem trong Search Console để đọc số liệu.	Give the service account email read access in Search Console.
+Mở Search Console	Open Search Console
+Lỗi chưa xử lý trong 24 giờ	Unresolved issues in 24 hours
+Auth token, cần quyền event:read	Auth token with event:read
+Tên tổ chức trong địa chỉ Sentry	Organization name in your Sentry address
+Máy chủ	Server
+lỗi chưa xử lý	unresolved issues
+nghiêm trọng, trong 24 giờ	severe, last 24 hours
+Mở Sentry	Open Sentry
+Đơn hàng và doanh thu của cửa hàng	Store orders and revenue
+Tên miền cửa hàng	Store domain
+Admin API access token, cần quyền read_orders	Admin API access token with read_orders
+Sau hoàn trả	After refunds
+Đơn đã huỷ	Canceled orders
+Đơn	Order
+Chờ trả tiền	Awaiting payment
+Đã giữ tiền	Authorized
+Mở Shopify	Open Shopify
+Shopify trả tối đa 250 đơn mỗi lần, cửa hàng nhiều đơn hơn thì số 30 ngày chỉ tính 250 đơn mới nhất.	Shopify returns up to 250 orders at a time. Busier stores see 30-day totals for the latest 250 only.
+Doanh thu hôm nay, 7 ngày và 30 ngày	Revenue today, over 7 and 30 days
+Khoá hạn chế, chỉ cần quyền đọc Balance	Restricted key, needs only Balance read access
+Về ngân hàng	Paid out
+Hoàn tiền	Refunds
+Phí Stripe	Stripe fees
+Còn lại	Net
+Thanh toán	Payment
+Mở Stripe	Open Stripe
+Lượt gọi API và tình trạng dự án	API calls and project health
+Mã dự án, đứng trước .supabase.co	Project ID, the part before .supabase.co
+lượt gọi	calls
+lượt gọi REST	REST calls
+24 giờ qua	Last 24 hours
+Tình trạng	Health
+Cơ sở dữ liệu	Database
+Tốt	Good
+Đang khởi động	Starting
+Có lỗi	Unhealthy
+Mở Supabase	Open Supabase
+Dịch vụ còn sống không	Service status
+Dịch vụ	Services
+Trục trặc nhẹ	Minor issues
+Trục trặc lớn	Major outage
+Sập	Down
+Bảo trì	Maintenance
+Không rõ	Unknown
+Lấy từ trang trạng thái chính thức của từng hãng.	From each service's official status page.
+Các lần deploy gần đây	Recent deployments
+Team ID, bỏ trống nếu là tài khoản cá nhân	Team ID, leave empty for a personal account
+Đã lên	Ready
+Đang build	Building
+Đã huỷ	Canceled
+Gần đây	Recent
+Mở bản mới nhất	Open latest
+Bảng Vercel	Vercel dashboard
+Người theo dõi, đang theo và số bài trên X	Followers, following and posts on X
+Bearer token của X API (X tính tiền mỗi lần hỏi)	X API bearer token (X charges per request)
+Tên tài khoản (không có @)	Username (without @)
+Đang theo	Following
+: X chỉ trả số hiện tại, không trả lịch sử.	: X returns only the current number, not its history.
+X tính tiền cho mỗi lần hỏi API. Pilune chỉ hỏi 6 giờ một lần để tránh tốn phí.	X charges for each API request. Pilune asks only every 6 hours to keep the cost low.
+Mở X	Open X
+Người đăng ký và lượt xem của một kênh	Subscribers and views of a channel
+API key của Google Cloud, đã bật YouTube Data API	Google Cloud API key with YouTube Data API enabled
+Tên kênh	Channel name
+đăng ký	subscribers
+Video mới	New videos
+YouTube làm tròn số người đăng ký còn ba chữ số, nên thay đổi nhỏ không hiện ra.	YouTube rounds subscribers to three digits, so small changes do not show.
+Mở YouTube Studio	Open YouTube Studio
+Xem kênh	View channel
+Viết code	Code
+Bán hàng	Sales
+Trên mạng	Online
+Deploy tay	Manual deploy
+tentaikhoan	username
+ten-to-chuc	your-org
+ten-cua-hang.myshopify.com	your-store.myshopify.com
+@tenkenh	@channel
+C:\duong-dan\khoa.json	C:\path\key.json

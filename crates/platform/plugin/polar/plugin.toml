@@ -1,7 +1,7 @@
 ten = "Polar"
 mo_ta = "Doanh thu, đơn hàng và doanh thu định kỳ"
 nhom = "Bán hàng"
-icon = "i-polar"
+icon = "k-receipt"
 nhip = 600
 trang_khoa = "https://polar.sh/dashboard"
 huong_dan = "https://polar.sh/docs/integrate/oat"
@@ -43,7 +43,7 @@ manh = [
 
 [[the]]
 loai = "so_lon"
-icon = "i-polar"
+icon = "k-receipt"
 gia_tri = "{so.periods[-1].revenue|xu:USD}"
 don_vi = "hôm nay"
 ghi_chu = "{so.periods[-1].orders|so} đơn"

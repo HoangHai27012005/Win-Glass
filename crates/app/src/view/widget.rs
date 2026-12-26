@@ -796,7 +796,7 @@ fn download_row(cx: &Cx, item: &DlItem) -> Node<Action> {
             (parts.join(" · "), MUTED)
         }
         DlStatus::Paused => {
-            let mut parts = vec![t!("Tạm dừng", "Pause").into()];
+            let mut parts = vec![t!("Tạm dừng", "Paused").into()];
             if let Some(pct) = item.percent() {
                 parts.push(format!("{pct}%"));
             }

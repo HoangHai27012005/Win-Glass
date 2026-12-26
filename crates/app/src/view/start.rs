@@ -451,7 +451,7 @@ fn result(cx: &Cx, i: usize, f: &Found, w: f32) -> Node<Action> {
             let image = page
                 .and_then(|p| cx.app.start.icons.get(p.icon_key()))
                 .map_or_else(|| blank(26.0, 26.0), |p| pic(p, 26.0, 26.0));
-            line(image, page.map_or("", |p| t!(p.vi, p.en)), page.map_or("", |p| t!(p.en, p.vi)))
+            line(image, page.map_or("", |p| t!(p.vi, p.en)), page.map_or("", |p| t!(p.en, if p.kind == WinKind::Tool { "Windows tools" } else { "Windows settings" })))
         }
         Found::Widget(id) => {
             let image = match cx.app.widgets.plugins.iter().find(|p| p.id == *id) {
@@ -644,8 +644,9 @@ fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
             let image = page
                 .and_then(|p| cx.app.start.icons.get(p.icon_key()))
                 .map_or_else(|| blank(56.0, 56.0), |p| pic(p, 56.0, 56.0));
-            if let Some(p) = page {
-                infos.push(t!(p.en, p.vi).to_string());
+            // Tên tiếng Anh giúp người dùng tiếng Việt đối chiếu, chiều ngược lại thì thừa.
+            if let Some(p) = page.filter(|_| !pilune_core::lang::english()) {
+                infos.push(p.en.to_string());
             }
             actions.push(DetailAction { icon: "f-open", label: t!("Mở", "Open"), key: Some(None), action: run_now });
             let kind = match page.map(|p| p.kind) {

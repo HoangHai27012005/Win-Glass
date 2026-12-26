@@ -1143,25 +1143,6 @@ pub struct Use {
     pub last: Unix,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shrinks_by_averaging_and_keeps_the_shape() {
-        // Bốn cột: hai cột đen, hai cột trắng.
-        let row: Vec<u8> = [0, 0, 255, 255].iter().flat_map(|&v| [v, v, v, 255]).collect();
-        let b = Bitmap { w: 4, h: 2, px: row.repeat(2) };
-        let parts = |p: Pic| (p.0.w, p.0.h, p.0.px.clone());
-        assert_eq!(parts(b.shrunk(2)), (2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]));
-        assert_eq!(b.shrunk(1).0.px, [128, 128, 128, 255]);
-        assert_eq!(parts(b.shrunk(8)), (4, 2, b.px.clone()));
-        let odd = Bitmap { w: 1000, h: 3, px: vec![9; 12_000] };
-        assert_eq!((odd.shrunk(128).0.w, odd.shrunk(128).0.h), (128, 1));
-        assert!(odd.shrunk(128).0.px.iter().all(|&v| v == 9));
-    }
-}
-
 pub type Contexts = std::collections::HashMap<String, (u64, Option<u64>)>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1195,4 +1176,23 @@ pub struct Trees {
     pub busy: bool,
     pub error: bool,
     pub seq: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrinks_by_averaging_and_keeps_the_shape() {
+        // Bốn cột: hai cột đen, hai cột trắng.
+        let row: Vec<u8> = [0, 0, 255, 255].iter().flat_map(|&v| [v, v, v, 255]).collect();
+        let b = Bitmap { w: 4, h: 2, px: row.repeat(2) };
+        let parts = |p: Pic| (p.0.w, p.0.h, p.0.px.clone());
+        assert_eq!(parts(b.shrunk(2)), (2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]));
+        assert_eq!(b.shrunk(1).0.px, [128, 128, 128, 255]);
+        assert_eq!(parts(b.shrunk(8)), (4, 2, b.px.clone()));
+        let odd = Bitmap { w: 1000, h: 3, px: vec![9; 12_000] };
+        assert_eq!((odd.shrunk(128).0.w, odd.shrunk(128).0.h), (128, 1));
+        assert!(odd.shrunk(128).0.px.iter().all(|&v| v == 9));
+    }
 }

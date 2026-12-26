@@ -2,7 +2,7 @@
 
 Phần đi kèm `pilune.exe` và `pilune-clean.exe`. Hình trong mockup có danh sách riêng ở [docs/mockup/assets/GIAY-PHEP.md](docs/mockup/assets/GIAY-PHEP.md).
 
-- **Logo sản phẩm** (Claude, ChatGPT, Codex, GitHub, Antigravity, OpenCode, Windows) thuộc về các hãng, chỉ dùng để nhận biết dịch vụ. Nguồn hình: LobeHub Icons (MIT), Devicon (MIT), [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md) (CC0), [SVG Logos](https://github.com/gilbarbara/logos/blob/main/LICENSE.txt) (CC0), trang chủ của Polar, Dub và DataFast. Giấy phép bộ icon không cấp quyền nhãn hiệu. Chưa xác nhận quyền phân phối lại ba logo lấy trực tiếp từ trang chủ.
+- **Logo sản phẩm** (Claude, ChatGPT, Codex, GitHub, Antigravity, OpenCode, Windows) thuộc về các hãng, chỉ dùng để nhận biết dịch vụ. Nguồn hình: LobeHub Icons (MIT), Devicon (MIT), [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md) (CC0), [SVG Logos](https://github.com/gilbarbara/logos/blob/main/LICENSE.txt) (CC0). Giấy phép bộ icon không cấp quyền nhãn hiệu.
 - **Icon của app khác** không nằm trong file chạy. Pilune lấy từ chính app hoặc từ Windows lúc chạy.
 - **Phông và icon giao diện**: nguyên văn giấy phép ở cuối file.
 

@@ -1602,6 +1602,19 @@ tham_so = { startAt = "{nay|iso:ngay}" }
     }
 
     #[test]
+    fn bundled_plugins_have_no_vietnamese_left_in_english() {
+        let vietnamese = |s: &str| s.chars().any(|c| matches!(c, 'À'..='ỹ' if c != '×' && c != '÷'));
+        for &(id, src) in BUNDLED {
+            let english = plugin::to_english(src).unwrap();
+            assert!(Spec::parse(id, &english).is_ok(), "{id}");
+            for line in english.lines().filter(|l| !l.trim_start().starts_with('#')) {
+                let line = line.split(" # ").next().unwrap();
+                assert!(!vietnamese(line), "{id}: chưa dịch {line}");
+            }
+        }
+    }
+
+    #[test]
     fn bundled_plugins_parse_cleanly() {
         assert!(BUNDLED.len() >= 3);
         for required in ["npm", "crates-io", "coin"] {

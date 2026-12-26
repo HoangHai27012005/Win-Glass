@@ -1,52 +1,78 @@
+<div align="center">
+
+<img src="docs/mockup/assets/pilune.svg" width="96" alt="">
+
 # Pilune
 
-[English](README.md) · [Đóng góp](CONTRIBUTING.md) · [Bảo mật](SECURITY.md)
+**Thanh thay taskbar cho Windows 11: nhanh, đẹp, làm cho người viết code.**
 
-Pilune là thanh thay taskbar Windows 11 viết bằng Rust, đang trong giai đoạn dùng thử. Bạn có thể mở ứng dụng, xem trước cửa sổ, dùng khay hệ thống và xem giờ, nhạc, hẹn giờ trên pill. Các tiện ích tuỳ chọn hiển thị tình trạng máy, dự án Git và hạn mức công cụ lập trình.
+[![Build](https://github.com/JunnDung/pilune/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JunnDung/pilune/actions/workflows/ci.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-e09a78)](LICENSE)
+![Windows 11](https://img.shields.io/badge/Windows-11-2b7de9)
+![Rust](https://img.shields.io/badge/Rust-stable-b7410e)
+[![Good first issues](https://img.shields.io/github/issues/JunnDung/pilune/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
-![Thanh với mức âm lượng nhạc và ứng dụng đã ghim](docs/anh/bar.png)
+[Cài đặt](#cài-đặt) · [Tính năng](#tính-năng) · [Đóng góp](CONTRIBUTING.md) · [Plugin](docs/plugin.md) · [English](README.md)
 
-![Tiện ích tiến độ ngày, tháng và năm](docs/anh/progress.png)
+</div>
 
-Cả hai ảnh đều do bài thử dựng bằng dữ liệu mẫu.
+<img src="docs/media/demo.webp" width="100%" alt="Pilune mở bảng chính, agent, Start và Control Center">
 
-Đổi ngôn ngữ trong Cài đặt → Giao diện hoặc đặt `ngon_ngu` trong `[giao_dien]` thành `"tu_dong"` (theo Windows), `"vi"` hoặc `"en"`.
+> [!NOTE]
+> Pilune còn mới. Bản này đang chạy trên máy người viết nhưng chưa thử trên nhiều máy khác. Nếu gặp lỗi, bạn [báo giúp](https://github.com/JunnDung/pilune/issues/new/choose) nhé. Một lệnh là taskbar Windows trở lại bất cứ lúc nào.
 
-## Cài và trả lại taskbar
+## Vì sao có Pilune
 
-Dùng bản `Pilune-Setup.exe` từ nguồn tin cậy hoặc tự dựng theo hướng dẫn bên dưới. Kiểm tra tuỳ chọn chạy cùng Windows trước khi cài. Bộ cài chép chương trình vào `%LOCALAPPDATA%\Programs\Pilune` của người dùng hiện tại, tạo lối tắt Start rồi mở Pilune. Khi chạy, Pilune ẩn taskbar Windows. Để dừng Pilune và trả lại taskbar, chạy lệnh sau trong PowerShell.
+Taskbar Windows cho biết app nào đang mở. Pilune cho biết thêm bạn đang làm gì: bài hát, hẹn giờ, agent đang chờ duyệt, server ở cổng 5173, hạn mức AI còn bao nhiêu. App viết hoàn toàn bằng Rust, vẽ qua Direct2D và Windows.UI.Composition, không dùng Electron hay web view.
+
+Trên máy phát triển, Pilune dùng **16,5 MB** RAM riêng và **0,055 %** CPU khi đang phát nhạc, có đủ các nhóm tiện ích ([cách đo](docs/do-hieu-nang.md)).
+
+## Tính năng
+
+| | |
+|---|---|
+| <img src="docs/media/music.jpg" alt="Nhạc, màu theo bìa và lời chạy theo bài"><br>**Nhạc, màu theo bìa và lời chạy theo bài** | <img src="docs/media/agents.jpg" alt="Agent, hạn mức AI, cổng và Git"><br>**Agent, hạn mức AI, cổng và Git** |
+| <img src="docs/media/start.jpg" alt="Start tìm ra ngay"><br>**Start tìm ra ngay** | <img src="docs/media/control.jpg" alt="Control Center, âm lượng từng app"><br>**Control Center, âm lượng từng app** |
+| <img src="docs/media/plugins.jpg" alt="29 plugin, mỗi plugin một file TOML"><br>**29 plugin, mỗi plugin một file TOML** | <img src="docs/media/switch.jpg" alt="Alt+Tab có ảnh xem trước và lọc"><br>**Alt+Tab có ảnh xem trước và lọc** |
+| <img src="docs/media/widgets.jpg" alt="46 tiện ích, từ thời tiết tới thời gian dùng máy"><br>**46 tiện ích, từ thời tiết tới thời gian dùng máy** | <img src="docs/media/themes.jpg" alt="1.276 chủ đề, hoặc màu theo hình nền"><br>**1.276 chủ đề, hoặc màu theo hình nền** |
+
+- **Pill** hiện giờ, nhạc, hẹn giờ và thông báo, rê chuột là bung thành bảng đầy đủ.
+- **Khay hệ thống, Start và Control Center riêng**, trên mọi màn hình, ở mép trên hoặc dưới.
+- **29 plugin** cho Stripe, Vercel, Sentry, Linear, npm, crates.io và nhiều dịch vụ khác. [Tự viết](docs/plugin.md) chỉ cần một file TOML.
+- **Tiếng Anh và tiếng Việt**, đổi trong Cài đặt → Giao diện.
+
+Mọi ảnh ở đây do chính bộ vẽ của Pilune dựng từ dữ liệu mẫu. [Bài thử dựng cảnh](crates/app/tests/canh.rs) bấm nút thật để tới từng cảnh.
+
+## Cài đặt
+
+Pilune cần Windows 11 (x64). Tải `Pilune-Setup.exe` ở [Releases](https://github.com/JunnDung/pilune/releases) hoặc [tự dựng](#dựng-từ-mã-nguồn). Bộ cài chỉ cài cho người dùng hiện tại, không cần quyền quản trị. Bộ cài chưa có chữ ký số nên SmartScreen có thể cảnh báo. Hãy so mã SHA-256 trên trang phát hành trước khi chạy.
+
+**Muốn lấy lại taskbar Windows**, chạy lệnh này trong PowerShell, hoặc gỡ Pilune trong Cài đặt Windows → Ứng dụng:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Pilune\pilune.exe" --restore
 ```
 
-Nếu chạy trực tiếp bản tự dựng, dùng `.\target\release\pilune.exe --restore` tại thư mục gốc của kho. Để gỡ, vào Cài đặt Windows → Ứng dụng → Ứng dụng đã cài đặt. Bạn có thể chọn xoá cả cấu hình và khoá đã lưu.
-
-## Quyền quản trị
-
-Pilune chạy quyền thường. Khi bật công tắc trợ thủ quyền quản trị, Windows hỏi UAC một lần. `pilune-clean.exe` cài `%ProgramFiles%\Pilune Helper\pilune-helper.exe` và đăng ký tác vụ `Pilune Helper <SID>` cho người dùng hiện tại. Trợ thủ chỉ báo phím tắt Pilune, đưa cửa sổ lên trước, yêu cầu đóng cửa sổ của chính bạn và dọn RAM. Buộc tắt, xoá file cần quyền cao và sửa mục khởi động vẫn xin quyền riêng từng lần. Xem [Bảo mật](SECURITY.md).
-
-## Dữ liệu rời khỏi máy
-
-Kết nối phụ thuộc vào tính năng và tài khoản đang dùng. Máy chủ có thể thấy địa chỉ IP của bạn.
-
-- Thời tiết và chất lượng không khí gửi tên nơi tìm kiếm hoặc toạ độ đến Open-Meteo. Tra IP ngoài dùng ipwho.is, đo độ trễ gửi ping đến 1.1.1.1, tỷ giá lấy từ API tiền tệ trên jsDelivr.
-- Tra nhạc gửi tên bài, nghệ sĩ, album hoặc thời lượng đến Apple Music/iTunes và LRCLIB. Hình nền lấy từ Bảo tàng Nghệ thuật Cleveland, Wallhaven và máy chủ ảnh của họ.
-- Tin và lịch truy cập URL RSS/Atom và ICS đã chọn. Thư dùng thông tin đăng nhập để kết nối máy chủ IMAP. Theo dõi trang web, tìm kiếm và tải file kết nối tới đích bạn chọn. Công cụ tìm kiếm nhận từ khoá. Hyperdownload trên máy có thể nhận liên kết và torrent.
-- GitHub CLI hỏi thông tin PR và kiểm tra CI theo kho. Tính năng hạn mức gọi công cụ trên máy như Claude Code, Codex, Antigravity hoặc T3 Code. Trò chuyện gửi nội dung hội thoại đến CLI hoặc API HTTPS đã chọn. Các công cụ này có thể kết nối dịch vụ của họ.
-- Plugin gửi trường cấu hình, khoá API và truy vấn đến dịch vụ tương ứng. Đăng nhập có thể kết nối nhà cung cấp OAuth như Google. Plugin đi kèm hỗ trợ Stripe, Polar, Lemon Squeezy, Gumroad, Paddle, Dodo Payments, Shopify, Linear, Vercel, Sentry, Supabase, Resend, Plausible, DataFast, Dub, Instagram, X, Google Analytics, Search Console, YouTube, npm, crates.io, PyPI/PyPI Stats, LeetCode, DeepSeek, OpenRouter, CoinGecko và Twelve Data. Thẻ trạng thái hỏi GitHub, Claude, OpenAI, Cloudflare, npm, Vercel và Supabase. Xem [cấu hình plugin](crates/platform/plugin) trước khi bật. Plugin tự thêm có thể chạy lệnh hoặc gọi máy chủ MCP.
+Pilune không gửi dữ liệu đo đạc. [PRIVACY.md](PRIVACY.md) liệt kê mọi kết nối của từng tính năng, [SECURITY.md](SECURITY.md) giải thích trợ thủ quyền quản trị tuỳ chọn.
 
 ## Dựng từ mã nguồn
 
-Cần Windows 11, Rust stable (MSVC), Visual Studio Build Tools với Desktop development with C++ và Windows SDK. Mở PowerShell ở thư mục gốc của kho.
+Cài Rust stable (MSVC), Visual Studio Build Tools với *Desktop development with C++* và Windows SDK, rồi chạy:
 
 ```powershell
+git clone https://github.com/JunnDung/pilune
+cd pilune
 cargo build --locked --release -p pilune -p pilune-clean
-.\tools\dong-goi.ps1
+.\target\release\pilune.exe            # mở
+.\target\release\pilune.exe --restore  # tắt và trả lại taskbar
 ```
 
-Lệnh đầu dựng hai file chạy trong `target\release`. Nếu dùng trực tiếp, đặt trợ thủ cạnh ứng dụng. Script tạo bộ cài `dong-goi\Pilune-Setup.exe`.
+`.\tools\dong-goi.ps1` dựng bộ cài.
 
-## Nguồn cảm hứng và giấy phép
+## Đóng góp
 
-Xem [giấy phép bên thứ ba](GIAY-PHEP.md) và [nguồn hình mẫu](docs/mockup/assets/GIAY-PHEP.md). Mã Pilune dùng [GPL-3.0-or-later](LICENSE). Tên và logo sản phẩm như Windows, GitHub, Claude và ChatGPT thuộc các chủ sở hữu tương ứng, chỉ dùng để nhận diện. Việc sử dụng không hàm ý quan hệ hợp tác hoặc chứng thực.
+Lúc này, báo lỗi từ máy khác là giúp nhiều nhất, nhất là máy có màn hình lạ, tỉ lệ phóng khác, laptop hoặc bản Windows khác. Muốn viết mã thì chọn một [việc dễ bắt đầu](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), đọc [CONTRIBUTING.md](CONTRIBUTING.md) và [cấu trúc dự án](docs/architecture.md). Viết tiếng Việt hay tiếng Anh đều được.
+
+## Giấy phép và ghi công
+
+Pilune dùng giấy phép [GPL-3.0-or-later](LICENSE). Xem [giấy phép bên thứ ba](GIAY-PHEP.md) và [nguồn hình](docs/mockup/assets/GIAY-PHEP.md). Tranh nền là *View of Schroon Mountain* của Thomas Cole (1838), Bảo tàng Nghệ thuật Cleveland, CC0. Tên và logo sản phẩm thuộc về chủ sở hữu, chỉ dùng để nhận biết, không hàm ý hợp tác hay chứng thực.

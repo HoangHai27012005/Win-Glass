@@ -1,7 +1,7 @@
 # Giấy phép của phần dùng trong mockup
 
 - Tranh nền và ảnh bìa: Cleveland Museum of Art Open Access, CC0. Thomas Cole 1838, Claude Monet 1882 và 1915–26, Vincent van Gogh 1889, Camille Pissarro 1879, Albert Bierstadt 1866.
-- Logo sản phẩm thuộc về các hãng, chỉ dùng để nhận biết dịch vụ. Nguồn: LobeHub Icons, Devicon, Simple Icons (CC0), SVG Logos (CC0), Skill Icons (MIT), và trang chủ của Polar, Dub, DataFast.
+- Logo sản phẩm thuộc về các hãng, chỉ dùng để nhận biết dịch vụ. Nguồn: LobeHub Icons, Devicon, Simple Icons (CC0), SVG Logos (CC0), Skill Icons (MIT).
 
 ## Hanken Grotesk
 

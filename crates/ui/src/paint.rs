@@ -1511,7 +1511,7 @@ mod tests {
         assert!(cover.0.w > 0 && cover.0.h > 0);
         let root = repo_root().unwrap();
         let scaled = load(
-            &root.join("docs/mockup/assets/cover.webp"),
+            &root.join("docs/mockup/assets/cover.png"),
             (64, 64),
         )
         .unwrap();

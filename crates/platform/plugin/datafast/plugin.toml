@@ -1,7 +1,7 @@
 ten = "DataFast"
 mo_ta = "Người vào trang web và doanh thu"
 nhom = "Trên mạng"
-icon = "i-datafast"
+icon = "k-data-trending"
 nhip = 900
 trang_khoa = "https://datafa.st/dashboard"
 huong_dan = "https://datafa.st/docs/api/authentication"
@@ -48,7 +48,7 @@ manh = [
 
 [[the]]
 loai = "so_lon"
-icon = "i-datafast"
+icon = "k-data-trending"
 gia_tri = "{tong.data[0].visitors|so}"
 don_vi = "người vào"
 ghi_chu = "7 ngày qua"

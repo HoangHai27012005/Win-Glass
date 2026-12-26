@@ -9,6 +9,7 @@ use crate::data::*;
 use crate::msg::{Card, ControlPage, Place};
 use crate::widget::Glyph;
 use crate::switch::Switch;
+use crate::t;
 
 /// 14:05, thứ 5, 24/12/2026, giờ Việt Nam.
 pub const NOW: Unix = 1_798_095_900;
@@ -89,9 +90,9 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
             recovered: false,
             timer: None,
             todos: vec![
-                todo(1, "Nộp báo cáo đồ án", false),
-                todo(2, "Trả sách thư viện", false),
-                todo(3, "Gia hạn tên miền", true),
+                todo(1, t!("Nộp báo cáo đồ án", "Submit the project report"), false),
+                todo(2, t!("Trả sách thư viện", "Return library books"), false),
+                todo(3, t!("Gia hạn tên miền", "Renew the domain"), true),
             ],
             quotas: vec![],
             cleaned: Some(Cleaned {
@@ -110,7 +111,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
     app.now = 0;
     app.clock = Clock { unix: NOW, year: 2026, month: 12, day: 24, weekday: 3, hour: 14, minute: 5 };
     app.clock_at = 0;
-    app.name = "Hào".into();
+    app.name = t!("Hào", "Alex").into();
     app.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1.0, hz: 180 }];
     app.themes = vec![Theme {
         accent: Color::rgb(0xdd9f7e),
@@ -134,10 +135,10 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         entry(
             "vscode",
             "Visual Studio Code",
-            vec![window(21, "login.tsx, du-an-web", true), window(22, "session.ts, api-server", false)],
+            vec![window(21, t!("login.tsx, du-an-web", "login.tsx, web-app"), true), window(22, "session.ts, api-server", false)],
         ),
         entry("edge", "Microsoft Edge", vec![window(31, "Cleveland Museum of Art", false)]),
-        entry("t3", "T3 Code", vec![window(41, "Thêm trang đăng nhập", false)]),
+        entry("t3", "T3 Code", vec![window(41, t!("Thêm trang đăng nhập", "Add the sign-in page"), false)]),
         entry("ytm", "ytm-rs", vec![window(51, "Jeux de vagues", false)]),
     ];
     app.net = Net::Wifi(4);
@@ -145,27 +146,27 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
     app.battery = Some(Battery { percent: 84, charging: false });
     app.privacy = Privacy { mic: vec!["Discord".into()], camera: vec![] };
     app.keyboard = None;
-    app.tray_pinned = vec![tray(1, "unikey", "t-v", "UniKey: tiếng Việt")];
+    app.tray_pinned = vec![tray(1, "unikey", "t-v", t!("UniKey: tiếng Việt", "UniKey: Vietnamese"))];
     app.tray_hidden = vec![
         tray(2, "claude", "t-claude", "Claude"),
         tray(3, "rusty", "t-rusty", "RustyFiles"),
-        tray(4, "docker", "t-docker", "Docker: 2 container đang chạy"),
+        tray(4, "docker", "t-docker", t!("Docker: 2 container đang chạy", "Docker: 2 containers running")),
         tray(12, "ollama", "t-ollama", "Ollama"),
         tray(5, "nvidia", "t-nvidia", "NVIDIA"),
         tray(6, "temp", "t-temp", "LibreHardwareMonitor"),
         tray(7, "amd", "t-amd", "AMD Software"),
-        tray(8, "fx", "t-fx", "FxSound: đang bật"),
-        tray(9, "discord", "i-app-discord", "Discord: 2 tin nhắn mới"),
+        tray(8, "fx", "t-fx", t!("FxSound: đang bật", "FxSound: on")),
+        tray(9, "discord", "i-app-discord", t!("Discord: 2 tin nhắn mới", "Discord: 2 new messages")),
         tray(10, "spotify", "i-app-spotify", "Spotify"),
         tray(13, "ytm", "i-app-ytm", "ytm-rs: Jeux de vagues"),
         tray(11, "steam", "t-steam", "Steam"),
-        tray(14, "usb", "t-usb", "Tháo thiết bị an toàn"),
+        tray(14, "usb", "t-usb", t!("Tháo thiết bị an toàn", "Safely remove hardware")),
     ];
     app.media = Some(media);
     app.agents = Some(vec![
-        agent("a", "Thêm trang đăng nhập", "du-an-web", Tool::Codex, "Codex", AgentState::WaitingCommand, 1),
-        agent("b", "Sửa lỗi phiên hết hạn", "api-server", Tool::Claude, "Claude", AgentState::Running, 4),
-        agent("c", "Viết test cho giỏ hàng", "du-an-web", Tool::Antigravity, "Neon", AgentState::Done, 12),
+        agent("a", t!("Thêm trang đăng nhập", "Add the sign-in page"), t!("du-an-web", "web-app"), Tool::Codex, "Codex", AgentState::WaitingCommand, 1),
+        agent("b", t!("Sửa lỗi phiên hết hạn", "Fix the expired session"), "api-server", Tool::Claude, "Claude", AgentState::Running, 4),
+        agent("c", t!("Viết test cho giỏ hàng", "Write tests for the cart"), t!("du-an-web", "web-app"), Tool::Antigravity, "Neon", AgentState::Done, 12),
     ]);
     app.quotas = vec![
         quota(Tool::Claude, "Max", 23, 327_300, Some((62, 4_200))),
@@ -173,9 +174,9 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         quota(Tool::Antigravity, "Pro", 41, 400_000, None),
     ];
     app.notices = vec![
-        notice(1, "Discord", "i-app-discord", "Minh", "Tối nay 7 giờ nhé, mình đặt bàn rồi", 2),
-        notice(2, "Microsoft Edge", "i-app-edge", "Thư viện trường", "Sách mượn đến hạn vào thứ 7", 38),
-        notice(3, "Docker", "t-docker", "Docker Desktop", "Đã cập nhật xong", 95),
+        notice(1, "Discord", "i-app-discord", "Minh", t!("Tối nay 7 giờ nhé, mình đặt bàn rồi", "7 tonight, I booked a table"), 2),
+        notice(2, "Microsoft Edge", "i-app-edge", t!("Thư viện trường", "Campus library"), t!("Sách mượn đến hạn vào thứ 7", "Your book is due on Saturday"), 38),
+        notice(3, "Docker", "t-docker", "Docker Desktop", t!("Đã cập nhật xong", "Update finished"), 95),
     ];
     app.sample = Sample {
         cpu: 18,
@@ -277,20 +278,20 @@ pub fn start(pic: &dyn Fn(&str) -> Pic) -> App {
         ("ytm-rs", "i-app-ytm", true),
         ("Discord", "i-app-discord", true),
         ("Spotify", "i-app-spotify", true),
-        ("Cài đặt", "k-settings", true),
+        (t!("Cài đặt", "Settings"), "k-settings", true),
         ("AMD Software", "t-amd", false),
-        ("Ảnh", "k-image", false),
+        (t!("Ảnh", "Photos"), "k-image", false),
         ("Antigravity", "i-antigravity", false),
-        ("Bảo mật Windows", "k-lock-shield", false),
+        (t!("Bảo mật Windows", "Windows Security"), "k-lock-shield", false),
         ("Camera", "k-camera", false),
         ("ChatGPT", "m-openai", false),
         ("Claude", "i-claude", false),
         ("Codex", "i-codex", false),
         ("Cursor", "m-cursor", false),
-        ("Đồng hồ", "k-clock-alarm", false),
+        (t!("Đồng hồ", "Clock"), "k-clock-alarm", false),
         ("FxSound", "t-fx", false),
         ("Git Bash", "i-git", false),
-        ("Lịch", "k-calendar", false),
+        (t!("Lịch", "Calendar"), "k-calendar", false),
         ("Notepad", "k-document-text", false),
         ("NVIDIA App", "t-nvidia", false),
         ("Ollama", "m-ollama", false),
@@ -298,7 +299,7 @@ pub fn start(pic: &dyn Fn(&str) -> Pic) -> App {
         ("PowerShell", "i-powershell", false),
         ("Python 3.14", "i-python", false),
         ("Steam", "t-steam", false),
-        ("Thư", "k-mail", false),
+        (t!("Thư", "Mail"), "k-mail", false),
         ("UniKey", "t-v", false),
     ];
     let s = &mut app.start;
@@ -318,10 +319,10 @@ pub fn start(pic: &dyn Fn(&str) -> Pic) -> App {
         used: NOW - ago,
     };
     s.repos = vec![
-        repo("du-an-web", "main", 3, 0, 300),
+        repo(t!("du-an-web", "web-app"), "main", 3, 0, 300),
         repo("pilune", "main", 0, 0, 3_600),
         repo("api-server", "feat/login", 0, 2, 7_200),
-        repo("blog-ca-nhan", "main", 0, 0, 86_400),
+        repo(t!("blog-ca-nhan", "blog"), "main", 0, 0, 86_400),
     ];
     let file = |name: &str, folder: &str, kind, minutes: i64| FileHit {
         path: format!("e:\\{folder}\\{name}"),
@@ -331,10 +332,10 @@ pub fn start(pic: &dyn Fn(&str) -> Pic) -> App {
         used: Some(NOW - minutes * 60),
     };
     s.recent = vec![
-        file("login.tsx", "du-an-web", FileKind::Code, 20),
+        file("login.tsx", t!("du-an-web", "web-app"), FileKind::Code, 20),
         file("2026-12-24-pilune-design.md", "pilune", FileKind::Document, 35),
-        file("Báo cáo đồ án.docx", "Tài liệu", FileKind::Document, 120),
-        file("session.ts", "du-an-web", FileKind::Code, 180),
+        file(t!("Báo cáo đồ án.docx", "Project report.docx"), t!("Tài liệu", "Documents"), FileKind::Document, 120),
+        file("session.ts", t!("du-an-web", "web-app"), FileKind::Code, 180),
     ];
     app
 }
@@ -371,13 +372,13 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
     app.control = Control {
         radios: Radios { wifi: Some(true), bluetooth: Some(true) },
         wifi: Some(Wifi {
-            name: Some("Nhà 5G".into()),
+            name: Some(t!("Nhà 5G", "Home 5G").into()),
             connected: true,
             locked: Some(true),
             ip: Some("192.168.1.23".into()),
             down: 13_002_342,
             up: 838_861,
-            others: vec![net("Nhà 2.4G", 4, true), net("Điện thoại", 3, true), net("Cafe Góc Phố", 2, false)],
+            others: vec![net(t!("Nhà 2.4G", "Home 2.4G"), 4, true), net(t!("Điện thoại", "Phone"), 3, true), net(t!("Cafe Góc Phố", "Corner Cafe"), 2, false)],
             about: Some(Box::new(WifiAbout {
                 security: "WPA2",
                 standard: "Wi-Fi 6",
@@ -396,16 +397,16 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
             })),
         }),
         devices: vec![
-            device("1", "Tai nghe", DeviceKind::Headphones, true, Some(70)),
-            device("2", "Chuột", DeviceKind::Mouse, true, Some(16)),
-            device("3", "Điện thoại", DeviceKind::Phone, false, None),
+            device("1", t!("Tai nghe", "Headphones"), DeviceKind::Headphones, true, Some(70)),
+            device("2", t!("Chuột", "Mouse"), DeviceKind::Mouse, true, Some(16)),
+            device("3", t!("Điện thoại", "Phone"), DeviceKind::Phone, false, None),
         ],
         sound: Some(Sound {
             outputs: vec![
-                output("Loa USB", DeviceKind::Speaker, true),
-                output("Tai nghe", DeviceKind::Headphones, false),
-                output("Loa laptop", DeviceKind::Laptop, false),
-                output("Màn chính", DeviceKind::Monitor, false),
+                output(t!("Loa USB", "USB speakers"), DeviceKind::Speaker, true),
+                output(t!("Tai nghe", "Headphones"), DeviceKind::Headphones, false),
+                output(t!("Loa laptop", "Laptop speakers"), DeviceKind::Laptop, false),
+                output(t!("Màn chính", "Main display"), DeviceKind::Monitor, false),
             ],
             apps: vec![
                 sound(1, "ytm-rs", "i-app-ytm", 80),
@@ -428,9 +429,9 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
             night: Some(true),
         },
         plans: vec![
-            PowerPlan { id: "381b4222-f694-41f0-9685-ff5bb260df2e".into(), name: "Cân bằng".into(), active: true },
-            PowerPlan { id: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".into(), name: "Hiệu suất cao".into(), active: false },
-            PowerPlan { id: "a1841308-3541-4fab-bc81-f71556f20b4a".into(), name: "Tiết kiệm điện".into(), active: false },
+            PowerPlan { id: "381b4222-f694-41f0-9685-ff5bb260df2e".into(), name: t!("Cân bằng", "Balanced").into(), active: true },
+            PowerPlan { id: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".into(), name: t!("Hiệu suất cao", "High performance").into(), active: false },
+            PowerPlan { id: "a1841308-3541-4fab-bc81-f71556f20b4a".into(), name: t!("Tiết kiệm điện", "Power saver").into(), active: false },
         ],
         awake: Awake::Agents,
         ..Control::default()
@@ -518,7 +519,7 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
         thumb: Some(pic(&format!("{id}-nho"))),
     };
 
-    app.start.repos = vec![repo("du-an-web", "main", 3, 2, 0), repo("api-server", "feat/login", 0, 0, 2), repo("pilune", "main", 0, 0, 24)];
+    app.start.repos = vec![repo(t!("du-an-web", "web-app"), "main", 3, 2, 0), repo("api-server", "feat/login", 0, 0, 2), repo("pilune", "main", 0, 0, 24)];
     app.saved.code = [(18, 7_560), (19, 3_240), (20, 1_080), (21, 12_780), (22, 9_720), (23, 11_820)]
         .map(|(d, secs)| CodeDay { day: 20_787 + d, apps: vec![("Visual Studio Code".into(), secs)] })
         .into();
@@ -528,7 +529,7 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
     });
     app.coding = Coding {
         project: Some(Project {
-            repo: repo("du-an-web", "main", 3, 2, 0),
+            repo: repo(t!("du-an-web", "web-app"), "main", 3, 2, 0),
             changes: vec![
                 change("src/pages/login.tsx", 64, 8),
                 change("src/api/session.ts", 21, 13),
@@ -538,15 +539,15 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
         github: Some(GitHub {
             state: GitHubState::Ok,
             read_at: NOW - 60,
-            reviews: vec![pull("du-an-web", 41, "Bo góc các ô trong bảng chính", "feat/bo-goc", 12, Ci::Passed)],
+            reviews: vec![pull(t!("du-an-web", "web-app"), 41, t!("Bo góc các ô trong bảng chính", "Round the cards in the main panel"), "feat/bo-goc", 12, Ci::Passed)],
             mine: vec![
-                pull("pilune", 12, "Đọc hạn mức khi mở thẻ", "han-muc", 35, Ci::Passed),
-                pull("api-server", 88, "Đăng nhập bằng mã một lần", "feat/login", 60, Ci::Failed(2)),
+                pull("pilune", 12, t!("Đọc hạn mức khi mở thẻ", "Read usage when the card opens"), "han-muc", 35, Ci::Passed),
+                pull("api-server", 88, t!("Đăng nhập bằng mã một lần", "Sign in with a one-time code"), "feat/login", 60, Ci::Failed(2)),
             ],
             days: DAYS.into(),
         }),
         ports: vec![
-            port(5173, "i-vite", "Vite", "du-an-web", true),
+            port(5173, "i-vite", "Vite", t!("du-an-web", "web-app"), true),
             port(8000, "i-fastapi", "FastAPI", "api-server", true),
             port(5432, "i-postgres", "Postgres", "Docker", false),
             port(6379, "i-redis", "Redis", "Docker", false),
@@ -558,27 +559,27 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
         ]),
         sites: vec![
             site("api-server", "api.du-an.dev", [9, 10, 8, 11, 9, 10, 12, 9, 8, 10, 9, 11, 9, 0, 0, 0], None, Some(3)),
-            site("Trang chính", "du-an.dev", [7, 8, 7, 9, 8, 7, 7, 8, 12, 8, 7, 8, 7, 9, 8, 8], Some(142), None),
-            site("Tài liệu", "docs.du-an.dev", [5, 5, 6, 5, 5, 7, 5, 5, 6, 5, 5, 5, 8, 5, 5, 5], Some(88), None),
+            site(t!("Trang chính", "Home page"), "du-an.dev", [7, 8, 7, 9, 8, 7, 7, 8, 12, 8, 7, 8, 7, 9, 8, 8], Some(142), None),
+            site(t!("Tài liệu", "Docs"), "docs.du-an.dev", [5, 5, 6, 5, 5, 7, 5, 5, 6, 5, 5, 5, 8, 5, 5, 5], Some(88), None),
         ],
         clips: vec![
             clip(6, ClipKind::Command, "npm run dev", None, 0),
             clip(5, ClipKind::Link, "github.com/tokio-rs/tokio/pull/7012", None, 4),
             clip(4, ClipKind::Color(Color::rgb(0xdd9f7e)), "#dd9f7e", None, 11),
-            clip(3, ClipKind::Image(1920, 1080), "Ảnh 1920 × 1080", Some(pic("bierstadt-nho")), 16),
-            clip(2, ClipKind::Text, "Cảm ơn bạn, mình đã nhận được bản sửa và sẽ xem trong hôm nay", None, 32),
-            clip(1, ClipKind::Files(3), "login.tsx và 2 file khác", None, 60),
+            clip(3, ClipKind::Image(1920, 1080), t!("Ảnh 1920 × 1080", "Image 1920 × 1080"), Some(pic("bierstadt-nho")), 16),
+            clip(2, ClipKind::Text, t!("Cảm ơn bạn, mình đã nhận được bản sửa và sẽ xem trong hôm nay", "Thanks, I got the patch and will review it today"), None, 32),
+            clip(1, ClipKind::Files(3), t!("login.tsx và 2 file khác", "login.tsx and 2 other files"), None, 60),
         ],
         walls: Some(Walls {
             tab: WallTab::Art,
             state: WallsState::Ok,
             list: vec![
-                wall("cole", "Núi Schroon sau cơn bão", "Thomas Cole, 1838"),
-                wall("pourville", "Thủy triều xuống ở Pourville", "Claude Monet, 1882"),
-                wall("gogh", "Hàng tiêu huyền lớn", "Vincent van Gogh, 1889"),
-                wall("agapanthus", "Hoa súng (Agapanthus)", "Claude Monet, 1915–26"),
-                wall("pissarro", "Bìa rừng gần L'Hermitage", "Camille Pissarro, 1879"),
-                wall("bierstadt", "Núi Starr King, Yosemite", "Albert Bierstadt, 1866"),
+                wall("cole", t!("Núi Schroon sau cơn bão", "View of Schroon Mountain"), "Thomas Cole, 1838"),
+                wall("pourville", t!("Thủy triều xuống ở Pourville", "Low Tide at Pourville"), "Claude Monet, 1882"),
+                wall("gogh", t!("Hàng tiêu huyền lớn", "The Large Plane Trees"), "Vincent van Gogh, 1889"),
+                wall("agapanthus", t!("Hoa súng (Agapanthus)", "Water Lilies (Agapanthus)"), "Claude Monet, 1915–26"),
+                wall("pissarro", t!("Bìa rừng gần L'Hermitage", "Edge of the Woods Near L'Hermitage"), "Camille Pissarro, 1879"),
+                wall("bierstadt", t!("Núi Starr King, Yosemite", "Mount Starr King, Yosemite"), "Albert Bierstadt, 1866"),
             ],
             current: vec![Some("cole".into())],
             busy: None,

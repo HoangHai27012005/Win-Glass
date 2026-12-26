@@ -352,12 +352,84 @@ enum BoolOrTemplate {
     Text(String),
 }
 
+// ---- Tên tiếng Anh cho chữ trong plugin kèm sẵn ----
+
+/// Mỗi dòng một câu: tiếng Việt, dấu tab, tiếng Anh. Câu trong mẫu `{…}` tra từng đoạn chữ ngoài ngoặc.
+const ENGLISH: &str = include_str!("plugin-en.tsv");
+
+/// Chép `plugin.toml` với các câu có trong bảng dịch đổi sang tiếng Anh. Câu lạ giữ nguyên.
+pub fn to_english(toml: &str) -> Option<String> {
+    let table: std::collections::HashMap<&str, &str> = ENGLISH.lines().filter_map(|l| l.split_once('\t')).collect();
+    fn walk(item: &mut toml_edit::Value, table: &std::collections::HashMap<&str, &str>) {
+        match item {
+            toml_edit::Value::String(s) => *item = english_text(s.value(), table).into(),
+            toml_edit::Value::Array(a) => a.iter_mut().for_each(|v| walk(v, table)),
+            toml_edit::Value::InlineTable(t) => t.iter_mut().for_each(|(_, v)| walk(v, table)),
+            _ => {}
+        }
+    }
+    fn table_like(t: &mut toml_edit::Table, table: &std::collections::HashMap<&str, &str>) {
+        for (_, item) in t.iter_mut() {
+            match item {
+                toml_edit::Item::Value(v) => walk(v, table),
+                toml_edit::Item::Table(t) => table_like(t, table),
+                toml_edit::Item::ArrayOfTables(a) => a.iter_mut().for_each(|t| table_like(t, table)),
+                _ => {}
+            }
+        }
+    }
+    let mut doc = toml.parse::<toml_edit::DocumentMut>().ok()?;
+    table_like(doc.as_table_mut(), &table);
+    Some(doc.to_string())
+}
+
+fn english_text(s: &str, table: &std::collections::HashMap<&str, &str>) -> String {
+    let look = |s: &str| table.get(s).map_or_else(|| s.to_string(), |t| t.to_string());
+    // Giữ khoảng trắng hai đầu của đoạn chữ.
+    let words = |s: &str| {
+        s.split(" · ")
+            .map(|part| {
+                let core = part.trim();
+                if core.is_empty() { part.to_string() } else { part.replacen(core, &look(core), 1) }
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    if let Some(t) = table.get(s) {
+        return t.to_string();
+    }
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some((before, after)) = rest.split_once('{') {
+        let Some((inside, tail)) = after.split_once('}') else { break };
+        let filters: Vec<String> = inside
+            .split('|')
+            .map(|f| {
+                if let Some(pairs) = f.strip_prefix("doi:") {
+                    let pairs: Vec<_> = pairs
+                        .split(',')
+                        .map(|p| p.split_once('=').map_or_else(|| p.to_string(), |(k, v)| format!("{k}={}", look(v))))
+                        .collect();
+                    format!("doi:{}", pairs.join(","))
+                } else if let Some(v) = f.strip_prefix("hoac:") {
+                    format!("hoac:{}", look(v))
+                } else {
+                    f.to_string()
+                }
+            })
+            .collect();
+        out += &format!("{}{{{}}}", words(before), filters.join("|"));
+        rest = tail;
+    }
+    out + &words(rest)
+}
+
 // ---- Phân tích & kiểm tra an toàn ----
 
 impl Spec {
     pub fn parse(id: &str, toml: &str) -> Result<Self, String> {
         let src = toml.strip_prefix('\u{feff}').unwrap_or(toml);
-        let raw: RawSpec = toml_edit::de::from_str(src).map_err(|_| crate::t!("plugin.toml không hợp lệ", "invalid plugin.toml").to_string())?;
+        let english = if crate::lang::english() { to_english(src) } else { None };
+        let raw: RawSpec = toml_edit::de::from_str(english.as_deref().unwrap_or(src)).map_err(|_| crate::t!("plugin.toml không hợp lệ", "invalid plugin.toml").to_string())?;
         let name = raw.ten.trim().to_string();
         if name.is_empty() {
             return Err(crate::t!("thiếu tên plugin", "missing plugin name").into());

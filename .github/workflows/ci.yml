@@ -25,7 +25,7 @@ jobs:
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --locked check licenses
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
       - name: Test without an interactive desktop or physical devices
         shell: pwsh
         run: |

@@ -1,6 +1,6 @@
 # Đo hiệu năng
 
-Mục tiêu nằm ở mục 9.1 của [bản thiết kế](superpowers/specs/2026-12-24-pilune-design.md). Máy đo: hai màn hình 1920×1080, 16 luồng, 16 GB RAM, Windows 11 26300.
+Máy đo: hai màn hình 1920×1080, 16 luồng, 16 GB RAM, Windows 11 26300.
 
 Đo bằng `powershell -File tools\do.ps1` với bản release. CPU tính theo phần trăm cả máy. Dòng có người chạm máy trong lúc đo thì số của `dwm.exe` không dùng được, vì thao tác của người đó cũng làm nó tăng.
 
