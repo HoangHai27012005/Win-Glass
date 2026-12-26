@@ -1414,6 +1414,29 @@ pub fn read_file_signature(path: &str) -> SigInfo {
     SigInfo::Unsigned
 }
 
+#[cfg(test)]
+thread_local! { static DLL_REFS: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
+
+/// `wintrust.dll` chỉ nằm trong bộ nhớ khi đang xem chữ ký.
+struct WinTrust(windows::Win32::Foundation::HMODULE);
+impl WinTrust {
+    fn load() -> Option<Self> {
+        // SAFETY: Chỉ nạp đúng thư viện của Windows từ System32.
+        let dll = unsafe { LoadLibraryExW(w!("wintrust.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
+        #[cfg(test)]
+        DLL_REFS.set(DLL_REFS.get() + 1);
+        Some(Self(dll))
+    }
+}
+impl Drop for WinTrust {
+    fn drop(&mut self) {
+        // SAFETY: Trả đúng một tham chiếu đã nạp, mọi hàm lấy từ thư viện đã gọi xong.
+        let _ = unsafe { windows::Win32::Foundation::FreeLibrary(self.0) };
+        #[cfg(test)]
+        DLL_REFS.set(DLL_REFS.get() - 1);
+    }
+}
+
 fn find_catalog_for_file(path: &str) -> Option<String> {
     type Acquire2 = unsafe extern "system" fn(*mut isize, *const GUID, PCWSTR, *const c_void, u32) -> BOOL;
     type Release = unsafe extern "system" fn(isize, u32) -> BOOL;
@@ -1445,13 +1468,13 @@ fn find_catalog_for_file(path: &str) -> Option<String> {
     };
     let file = FileHandle(file);
 
-    // SAFETY: Nạp động `wintrust.dll` từ System32 để không tốn tài nguyên lúc đóng cửa sổ.
+    let dll = WinTrust::load()?;
+    // SAFETY: Các hàm đúng chữ ký của `wintrust.dll`, thư viện còn nạp tới hết hàm này.
     unsafe {
-        let dll = LoadLibraryExW(w!("wintrust.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         macro_rules! sym {
             ($name:literal, $ty:ty) => {
                 std::mem::transmute::<unsafe extern "system" fn() -> isize, $ty>(GetProcAddress(
-                    dll,
+                    dll.0,
                     s!($name),
                 )?)
             };
@@ -1542,12 +1565,10 @@ fn verify_trust_local(file_path: &str, cat_path: Option<&str>) -> bool {
     let file_w = encode_wide_nul(file_path);
     let cat_w = cat_path.map(encode_wide_nul);
 
+    let Some(dll) = WinTrust::load() else { return false };
     // SAFETY: Gọi `WinVerifyTrust` cục bộ với con trỏ struct sống suốt lời gọi rồi đóng state data ngay.
     unsafe {
-        let Ok(dll) = LoadLibraryExW(w!("wintrust.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
-            return false;
-        };
-        let Some(addr) = GetProcAddress(dll, s!("WinVerifyTrust")) else {
+        let Some(addr) = GetProcAddress(dll.0, s!("WinVerifyTrust")) else {
             return false;
         };
         let verify: WinVerifyTrustFn = std::mem::transmute(addr);
@@ -1604,6 +1625,8 @@ pub fn read_cmdline(pid: u32, expected_start: u64) -> Option<String> {
 
 struct WatchCtrl {
     mode: WatchMode,
+    generation: u64,
+    sig_cache: HashMap<String, SigInfo>,
     refresh_now: bool,
     dirty_meta: HashSet<(u32, u64)>,
     /// Luồng đọc còn sống. Luồng tự hạ cờ trong cùng lần giữ khoá mà nó thấy `Off`, nên không bao giờ có hai luồng.
@@ -1614,7 +1637,6 @@ pub struct TaskMgr {
     worker: Worker,
     emit: Emit,
     eco: Arc<EcoStore>,
-    sig_cache: Arc<Mutex<HashMap<String, SigInfo>>>,
     ctrl: Arc<(Mutex<WatchCtrl>, Condvar)>,
     history: history::HistoryRecorder,
 }
@@ -1627,10 +1649,11 @@ impl TaskMgr {
             worker: worker.clone(),
             emit,
             eco: Arc::new(EcoStore::default()),
-            sig_cache: Arc::new(Mutex::new(HashMap::new())),
             ctrl: Arc::new((
                 Mutex::new(WatchCtrl {
                     mode: WatchMode::Off,
+                    generation: 0,
+                    sig_cache: HashMap::new(),
                     refresh_now: false,
                     dirty_meta: HashSet::new(),
                     running: false,
@@ -1738,10 +1761,8 @@ impl TaskMgr {
                 // Không chờ luồng: lần đọc đầu còn lấy icon của mấy trăm app, chờ là đứng giao diện.
                 self.ctrl.1.notify_all();
                 st.dirty_meta.clear();
-                drop(st);
-                let mut sc = self.sig_cache.lock().unwrap();
-                sc.clear();
-                sc.shrink_to_fit();
+                st.generation = st.generation.wrapping_add(1);
+                st.sig_cache = HashMap::new();
             }
             WatchMode::Paused => {
                 self.ctrl.1.notify_all();
@@ -1765,21 +1786,29 @@ impl TaskMgr {
 
     pub fn inspect(&self, seq: u32, pid: u32, start: u64, path: String) {
         let emit = self.emit.clone();
-        let cache = self.sig_cache.clone();
+        let ctrl = self.ctrl.clone();
+        let generation = ctrl.0.lock().unwrap().generation;
         self.worker.run(move || {
-            let cmdline = read_cmdline(pid, start);
-            let signature = if path.is_empty() {
-                SigInfo::Unknown
-            } else {
-                let low = path.to_ascii_lowercase();
-                if let Some(hit) = cache.lock().unwrap().get(&low).cloned() {
-                    hit
-                } else {
-                    let sig = read_file_signature(&path);
-                    cache.lock().unwrap().insert(low, sig.clone());
-                    sig
-                }
+            // Cửa sổ đã đóng thì thôi, kể cả khi một cửa sổ mới vừa mở lại.
+            let valid = |s: &WatchCtrl| s.generation == generation && s.mode != WatchMode::Off;
+            let low = path.to_ascii_lowercase();
+            let hit = {
+                let state = ctrl.0.lock().unwrap();
+                if !valid(&state) { return; }
+                state.sig_cache.get(&low).cloned()
             };
+            let cmdline = read_cmdline(pid, start);
+            let signature = hit.unwrap_or_else(|| {
+                let sig = read_file_signature(&path);
+                // Cùng khoá với watch, không giữ khoá trong lúc Windows tra chữ ký.
+                let mut state = ctrl.0.lock().unwrap();
+                if valid(&state) && !low.is_empty() {
+                    if state.sig_cache.len() >= 64 { state.sig_cache.clear(); }
+                    state.sig_cache.insert(low, sig.clone());
+                }
+                sig
+            });
+            if !valid(&ctrl.0.lock().unwrap()) { return; }
             emit(Event::TaskMgr(Data::Inspected {
                 seq,
                 info: ProcInspect { key: ProcKey { pid, start }, cmdline, signature },
@@ -2431,6 +2460,108 @@ mod tests {
     fn child_start(pid: u32) -> u64 {
         let h = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, pid).unwrap();
         handle_start_time(HANDLE(h.as_raw_handle())).unwrap()
+    }
+
+    #[test]
+    fn signature_cache_is_bounded_and_close_cancels_queued_inspection() {
+        let worker = Worker::start();
+        let task = TaskMgr::start(&worker, std::env::temp_dir().join(format!("pilune-{}", std::process::id())), false, Arc::new(|_| {}));
+        task.watch(WatchMode::Paused);
+        let drain = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            worker.run(move || tx.send(()).unwrap());
+            rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        };
+        for n in 0..100 {
+            task.inspect(n, 0, 0, format!("missing-{n}.exe"));
+        }
+        drain();
+        let peak = task.ctrl.0.lock().unwrap().sig_cache.len();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        worker.run(move || { let _ = rx.recv(); });
+        task.inspect(101, 0, 0, "late.exe".into());
+        task.watch(WatchMode::Off);
+        task.watch(WatchMode::Paused);
+        drop(tx);
+        drain();
+        let left = task.ctrl.0.lock().unwrap().sig_cache.len();
+        println!("100 đường dẫn: {peak}, sau đóng: {left}");
+        assert!((1..=64).contains(&peak));
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    #[ignore = "đo nạp thư viện và handle trên luồng thử"]
+    fn measure_cold_taskmgr() {
+        use windows::Win32::System::Threading::*;
+        let mark = |name: &str| {
+            let mut count = 0;
+            // SAFETY: Đọc bộ đếm của chính tiến trình thử.
+            let gdi = unsafe {
+                let h = GetCurrentProcess();
+                GetProcessHandleCount(h, &mut count).unwrap();
+                GetGuiResources(h, GR_GDIOBJECTS)
+            };
+            println!("{name} {} KiB {count} handle {gdi} GDI", crate::snap::process_memory_bytes().0 / 1024);
+        };
+        mark("trước");
+        let _com = ComGuard::init();
+        mark("COM");
+        let _ = program_icon();
+        mark("icon");
+        let mut w = TaskWatcher::new();
+        mark("khởi tạo");
+        let mut buf = vec![];
+        let rows = query_system_processes(&mut buf).unwrap();
+        for row in &rows {
+            if let Some(h) = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, row.pid) {
+                let h = HANDLE(h.as_raw_handle());
+                let _ = handle_is_elevated(h);
+                let _ = handle_aumid(h);
+                if let Some(path) = handle_exe_path(h) { let _ = read_file_description(&path); }
+            }
+        }
+        drop((rows, buf));
+        mark("mô tả");
+        let _ = read_open_ports(false);
+        let _ = w.net_sampler.sample(Instant::now());
+        mark("mạng");
+        let _ = w.disk_sampler.sample(Instant::now());
+        mark("đĩa");
+        if let Some(gpu) = &mut w.gpu {
+            let _ = gpu.sample_with_total(Instant::now());
+        }
+        mark("GPU");
+        let _ = scan_windows();
+        mark("cửa sổ");
+        let mut icons = HashMap::new();
+        let mut left = ICON_BATCH;
+        for row in query_system_processes(&mut vec![]).unwrap() {
+            if let Some(h) = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, row.pid) {
+                let h = HANDLE(h.as_raw_handle());
+                if let Some(path) = handle_exe_path(h) {
+                    let em = icons.entry(path.to_ascii_lowercase()).or_insert(ExeMeta { desc: None, icon: None });
+                    em.resolve(&mut left, &path, handle_aumid(h).as_deref());
+                }
+            }
+            if left == 0 { break; }
+        }
+        drop(icons);
+        mark("lô icon");
+        for i in 1..=50 {
+            let data = w.read_once(&EcoStore::default(), false, &HashSet::new()).unwrap();
+            drop(data);
+            if [1, 10, 50].contains(&i) { mark(&i.to_string()); }
+        }
+        drop(w);
+        drop(_com);
+        mark("đóng");
+        let cmd = std::env::var("SystemRoot").unwrap() + r"\System32\cmd.exe";
+        std::hint::black_box(read_file_signature(&cmd));
+        mark("chữ ký đầu");
+        for _ in 1..50 { std::hint::black_box(read_file_signature(&cmd)); }
+        mark("chữ ký");
+        assert_eq!(DLL_REFS.get(), 0);
     }
 
     #[test]

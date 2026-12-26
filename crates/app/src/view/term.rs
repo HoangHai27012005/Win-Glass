@@ -41,7 +41,7 @@ fn rgb(c: Ansi) -> u32 {
         _ => 0xeaeaf0,
     }
 }
-pub(crate) fn update(rows: &mut Vec<Row>, s: &mut Screen, font: &str, size: f32, force: bool) {
+pub fn update(rows: &mut Vec<Row>, s: &mut Screen, font: &str, size: f32, force: bool) {
     let t = &mut s.term;
     let n = t.screen_lines();
     let all = force || rows.len() != n;
@@ -222,7 +222,7 @@ fn question(id: u64, q: &Question, theme: &Theme, r: RectF) -> Node<Cmd> {
         .over()
 }
 
-pub(crate) fn frame(
+pub fn frame(
     tabs: &Tabs,
     rows: &[Row],
     theme: &Theme,

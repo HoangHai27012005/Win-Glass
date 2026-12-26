@@ -538,7 +538,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("gh.cmd");
         fs::write(&fake, "@echo off\r\necho To get started with GitHub CLI, please run: gh auth login 1>&2\r\nexit /b 4\r\n").unwrap();
-        let res = fetch_with_exe(&fake, Duration::from_secs(5), 100, None);
+        let res = fetch_with_exe(&fake, GH_TIMEOUT, 100, None);
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(res, FetchOutcome::LoggedOut);
     }

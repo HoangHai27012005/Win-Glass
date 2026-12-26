@@ -58,6 +58,31 @@ fn look(name: &str, ink: &Ink, n: &Node<Action>) -> Laid {
 }
 
 #[test]
+fn invalid_legacy_mailbox_never_promises_retry_or_locks_a_bad_address() {
+    use pilune_core::settings::thu::Do as Mail;
+    let ink = Ink::new().unwrap();
+    let mut app = base_app(&ink);
+    for (entry, retry) in [("invalid", false), ("a@example.org", true)] {
+        app.config.thu.hop = vec![entry.into()];
+        app.widgets.mail.report = Some(MailReport { boxes: vec![BoxReport {
+            key: mail::entry_key(entry), email: entry.into(), provider: String::new(), webmail: None,
+            unread: 0, total: 0, messages: vec![], status: BoxStatus::Error("test".into()), read_at: 0,
+        }] });
+        let s = Settings { tab: Tab::Clock, ..Default::default() };
+        let frame = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        let n = frame.content;
+        let l = layout(&ink, &n, 1200., 3000.);
+        let mut has_retry = false;
+        let mut retrying = false;
+        walk(&n, &l, &mut |n, _| {
+            retrying |= matches!(&n.kind, Kind::Text(s, _) if s == "Đang thử lại" || s == "Retrying");
+            has_retry |= n.on.iter().any(|(_, a)| matches!(a, Action::Settings(SettingsDo::Mail(Mail::Retry(_)))));
+        });
+        assert_eq!((retrying, has_retry), (false, retry));
+    }
+}
+
+#[test]
 fn mail_widget_states_and_settings_draw_cleanly() {
     let ink = Ink::new().unwrap();
 

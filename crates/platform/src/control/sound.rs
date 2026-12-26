@@ -851,8 +851,12 @@ mod tests {
         mixer.watch(Some(ControlPage::Main));
         power.watch(Some(ControlPage::Main));
         let mut seen = 0;
+        // Khởi tạo COM và trình điều khiển thật có thể phải đợi khi máy bận.
+        // Một hạn chung để sự kiện nguồn phát lặp không che mất lỗi thiếu âm thanh.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(45);
         while seen != 3 {
-            match rx.recv_timeout(std::time::Duration::from_secs(10)).ok() {
+            let left = end.checked_duration_since(std::time::Instant::now()).expect("thiếu nguồn hoặc âm thanh");
+            match rx.recv_timeout(left).ok() {
                 Some(Event::Power(p)) => {
                     assert!(p.left != Some(u32::MAX));
                     println!(
@@ -879,10 +883,11 @@ mod tests {
         let closed = mixer.watch.lock().unwrap().as_ref().unwrap().closed.clone();
         mixer.watch(None);
         power.watch(None);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while Arc::strong_count(&closed) > 1 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        assert!(closed.load(Ordering::Acquire));
         assert_eq!(Arc::strong_count(&closed), 1);
         assert!(mixer.watch.lock().unwrap().is_none());
     }

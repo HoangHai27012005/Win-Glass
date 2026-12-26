@@ -87,6 +87,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = App::new(
         Config::default(),
         Saved {
+            lyric_offsets: Vec::new(),
             recovered: false,
             timer: None,
             todos: vec![

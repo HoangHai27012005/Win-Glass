@@ -100,7 +100,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
     GetQueueStatus, HTTRANSPARENT, QS_KEY, UNICODE_NOCHAR, WM_ERASEBKGND, WM_IME_COMPOSITION, WM_IME_SETCONTEXT, WM_UNICHAR, WM_NCHITTEST, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -143,6 +143,8 @@ const TIMER_THUMBS: usize = 4;
 const TIMER_TYPED: usize = 5;
 /// Tự cuộn vùng cuộn chứa các mốc khi đang kéo một món sát mép trên hoặc dưới.
 const TIMER_SORT_SCROLL: usize = 6;
+mod paging;
+const TIMER_PAGE: usize = 7;
 const TIMER_TRIM: usize = 10;
 
 const TRIM_DELAY_MS: u32 = 15_000;
@@ -456,14 +458,21 @@ pub struct Ui {
     glass_gen: Cell<u32>,
     glass_failed: Cell<bool>,
     trim_hwnd: HWND,
-    trim_armed: Rc<Cell<bool>>,
+    trim_armed: Rc<Cell<Trim>>,
     /// Đang kéo file từ kệ ra. Chung cho mọi cửa sổ, để thả lại vào pill ở màn hình khác cũng không nhận.
     dragging_out: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Trim {
+    Idle,
+    Armed,
+    Again,
+}
+
 struct TrimState {
     painter: Weak<WarpPainter>,
-    armed: Rc<Cell<bool>>,
+    armed: Rc<Cell<Trim>>,
 }
 
 impl Ui {
@@ -491,7 +500,7 @@ impl Ui {
                 None,
             )?
         };
-        let trim_armed = Rc::new(Cell::new(false));
+        let trim_armed = Rc::new(Cell::new(Trim::Idle));
         let state = Box::into_raw(Box::new(TrimState {
             painter: Rc::downgrade(&painter),
             armed: trim_armed.clone(),
@@ -610,12 +619,14 @@ impl Ui {
     /// Ghi nhận có mặt vẽ vừa được bỏ: hẹn dọn một lần. Đã hẹn rồi thì giữ nguyên giờ cũ, vì thanh đổi con số mỗi
     /// giây cũng bỏ mặt vẽ, lùi hẹn theo nó thì không bao giờ tới lượt.
     pub(crate) fn schedule_trim(&self) {
-        if self.trim_armed.replace(true) {
+        if self.trim_armed.get() != Trim::Idle {
+            // Những chữ vừa dùng chưa đủ 15 giây ở lượt dọn đầu.
+            self.trim_armed.set(Trim::Again);
             return;
         }
         // SAFETY: `trim_hwnd` sống suốt vòng đời của `Ui`.
-        unsafe {
-            let _ = SetTimer(Some(self.trim_hwnd), TIMER_TRIM, TRIM_DELAY_MS, None);
+        if unsafe { SetTimer(Some(self.trim_hwnd), TIMER_TRIM, TRIM_DELAY_MS, None) } != 0 {
+            self.trim_armed.set(Trim::Armed);
         }
     }
 }
@@ -648,8 +659,12 @@ unsafe extern "system" fn trim_wnd_proc(
                 if !ptr.is_null()
                     && let Some(painter) = (*ptr).painter.upgrade()
                 {
-                    (*ptr).armed.set(false);
+                    let again = (*ptr).armed.replace(Trim::Idle) == Trim::Again;
                     painter.trim(Duration::from_millis(TRIM_DELAY_MS.into()));
+                    // Chỉ hẹn bù khi có thêm mặt vẽ bị bỏ trong lúc chờ.
+                    if again && SetTimer(Some(hwnd), TIMER_TRIM, TRIM_DELAY_MS, None) != 0 {
+                        (*ptr).armed.set(Trim::Armed);
+                    }
                 }
             }
             LRESULT(0)
@@ -730,6 +745,8 @@ pub enum FileDrop {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input<A> {
+    /// Dựng đúng một trang đích khi bắt đầu chuyển.
+    PreparePage(usize),
     Do(A),
     FocusLost,
     Activated,
@@ -2895,7 +2912,7 @@ struct ActivePress<A> {
     click: Option<A>,
     frame_press: bool,
     press_scale: f32,
-    drag: bool,
+    drag: Option<u64>,
     carry: Option<(u64, (f32, f32), RectF, bool)>,
     sort: Option<SortPress<A>>,
 }
@@ -2917,6 +2934,7 @@ struct SortPress<A> {
 // ---- Trạng thái bên trong cửa sổ `Win<A>` ----
 
 struct WinState<A> {
+    pages: Option<paging::Pages<A>>,
     origin: (i32, i32),
     scale: f32,
     visible: bool,
@@ -3004,6 +3022,7 @@ impl<A: Clone + PartialEq + 'static> Drop for Win<A> {
                 io.close();
                 discarded = true;
             }
+            self.inner.reset_pages(&mut st);
             st.thumbs.clear();
             if let Some(h) = st.hover_overlay.take() {
                 h.close(&self.inner.host_root);
@@ -3133,6 +3152,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             on: Box::new(on),
             raw: Default::default(),
             state: RefCell::new(WinState {
+                pages: None,
                 origin: (0, 0),
                 scale: 1.0,
                 visible: false,
@@ -3209,9 +3229,9 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
     /// Số byte BGRA theo kích thước lớp nội dung, kể cả lớp đang mờ dần.
     pub fn layer_bytes(&self) -> usize {
         let st = self.inner.state.borrow();
-        st.frames.iter().chain(&st.exiting_frames).map(|f| {
+        st.pages.as_ref().map_or(0, paging::Pages::bytes) + st.frames.iter().chain(&st.exiting_frames).map(|f| {
             f.view.pixel_bytes() + f.fading_views.iter().map(|v| v.set.pixel_bytes()).sum::<usize>()
-        }).sum()
+        }).sum::<usize>()
     }
 
     pub fn hwnd(&self) -> HWND {
@@ -3299,6 +3319,9 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         let mut st = self.inner.state.borrow_mut();
         let scale_changed = (st.scale - s).abs() > 1e-4;
         let origin_changed = st.origin != (x, y);
+        if scale_changed || origin_changed {
+            self.inner.reset_pages(&mut st);
+        }
         st.origin = (x, y);
         st.scale = s;
 
@@ -3368,6 +3391,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 (SW_SHOWNOACTIVATE, saved)
             } else {
                 // Dọn trạng thái tương tác tạm và hẹn bỏ mặt vẽ sau 15 giây nếu vẫn ẩn.
+                self.inner.reset_pages(&mut st);
                 st.thumbs.clear();
                 st.hovered_frame = None;
                 st.hovered_target = None;
@@ -3454,7 +3478,10 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
         self.foreground();
         let mut st = self.inner.state.borrow_mut();
-        self.inner.autofocus_input(&mut st);
+        // Bảng nhiều trang nhận phím mũi tên cho tới khi người dùng bấm vào ô nhập.
+        if st.pages.is_none() {
+            self.inner.autofocus_input(&mut st);
+        }
     }
 
     /// Hích lớp của nút mang khoá này: nó nảy lên rồi tự về chỗ, không phải vẽ lại.
@@ -3493,6 +3520,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
     pub fn settled(&self) -> bool {
         let mut st = self.inner.state.borrow_mut();
         self.inner.cleanup_expired(&mut st);
+        if st.pages.as_ref().is_some_and(paging::Pages::busy) { return false; }
         let now = Instant::now();
         let all_done = st.exiting_frames.is_empty() && st.frames.iter().all(|f| f.is_settled(now));
         if all_done {
@@ -3550,6 +3578,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             layer::lift(&mut f.content, f.id);
         }
         let mut st = self.state.borrow_mut();
+        if st.pages.as_ref().is_some_and(paging::Pages::busy) { self.reset_pages(&mut st); }
         st.discarded_while_hidden = false;
         st.saved_frames.clear();
         let now = Instant::now();
@@ -3826,6 +3855,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     fn sync_hwnd_bounds(&self, st: &mut WinState<A>, allow_shrink: bool) {
+        if st.pages.as_ref().is_some_and(paging::Pages::busy) { return; }
         let mut union: Option<RectF> = None;
         for f in &st.frames {
             let r = if let Some(h) = f.held {
@@ -4499,14 +4529,19 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
         // 1. Đang kéo thanh trượt (`drag`).
         if let Some(ap) = st.active_press.as_ref()
-            && ap.drag
+            && let Some(slot) = ap.drag
         {
             if let Some(t) = self.get_target(&st, ap.target)
                 && let Some(drag) = &t.drag
+                && drag.slot == slot
             {
                 out.push(Input::Do(drag.value(lx - t.rect.x, ly - t.rect.y, t.rect.w, t.rect.h)));
             }
             return out;
+        }
+
+        if let Some(events) = self.page_move(&mut st, lx, ly) {
+            return events;
         }
 
         // Đang kéo một món để đổi chỗ trong hàng (`sort`).
@@ -4700,6 +4735,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let mut out = Vec::new();
         let mut st = self.state.borrow_mut();
         st.tracking_mouse = false;
+        if st.pages.as_ref().is_some_and(paging::Pages::busy) { return out; }
         if st.grip_drag.is_none() { Self::light_grip(&mut st, None); }
         let reduced = self.ui.is_reduced_motion();
         self.cancel_tip(&mut st);
@@ -4778,9 +4814,20 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 return out;
             }
 
-            let Some((fid, target)) =
-                self.find_target_at(&st, lx, ly).map(|(f, t)| (f, t.clone()))
-            else {
+            let found = self.find_target_at(&st, lx, ly).map(|(f, t)| (f, t.clone()));
+            if let Some(pages) = &mut st.pages {
+                if pages.busy() { return out; }
+                if found.as_ref().is_none_or(|(_, t)| !t.is_input && t.drag.is_none() && t.carry.is_none()) {
+                    pages.press(lx, ly);
+                    if found.is_none() {
+                        drop(st);
+                        // SAFETY: Bắt chuột cả trên khoảng trống, sau khi nhả mượn trạng thái.
+                        unsafe { let _ = SetCapture(self.hwnd); }
+                        return out;
+                    }
+                }
+            }
+            let Some((fid, target)) = found else {
                 return out;
             };
             let tr = TargetRef {
@@ -4851,7 +4898,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     })
                 });
 
-                let drag = target.drag.is_some();
+                let drag = target.drag.as_ref().map(|d| d.slot);
                 if let Some(drag) = &target.drag {
                     out.push(Input::Do(drag.value(lx - target.rect.x, ly - target.rect.y, target.rect.w, target.rect.h)));
                 }
@@ -5080,6 +5127,11 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             let mut st = self.state.borrow_mut();
             let (lx, ly) = self.client_to_logical(&st, cx, cy);
 
+            // Windows có thể gộp các tin rê chuột ngay trước khi nhả nút.
+            if let Some(events) = self.page_move(&mut st, lx, ly) {
+                out.extend(events);
+            }
+            self.page_release(&mut st, false);
             st.grip_drag = None;
             out.extend(self.sort_end(&mut st, if escape_down() { Sorted::Cancel } else { Sorted::Drop }));
             let pressed = st.active_press.take();
@@ -5102,7 +5154,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     self.ui.schedule_trim();
                 }
 
-                if p.drag && let Some(t) = self.get_target(&st, p.target)
+                if let Some(slot) = p.drag && let Some(t) = self.get_target(&st, p.target)
+                    && t.drag.as_ref().is_some_and(|d| d.slot == slot)
                     && let Some(end) = t.gesture(Gesture::DragEnd)
                 {
                     out.push(Input::Do(end.clone()));
@@ -5113,7 +5166,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         Some(input) => out.push(input),
                         None => elsewhere = Some((carry_id, cx + st.hwnd_rect.left, cy + st.hwnd_rect.top)),
                     }
-                } else if !p.drag
+                } else if p.drag.is_none()
                     && let Some(click) = p.click
                     && let Some(frame) = st.frames.iter().find(|f| f.id == p.target.frame_id)
                 {
@@ -5123,7 +5176,11 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         .and_then(|k| frame.hit.targets.iter().find(|t| t.key == Some(k)))
                         .is_some_and(|t| hit::rect_contains(hit::expanded_rect(t.rect), lx, ly));
                     if on_down || on_now {
-                        out.push(Input::Do(click));
+                        if let Some(i) = st.pages.as_ref().and_then(|p| p.button(&click)) {
+                            out.push(Input::PreparePage(i));
+                        } else {
+                            out.push(Input::Do(click));
+                        }
                     }
                 }
             }
@@ -5230,6 +5287,17 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let mut out = Vec::new();
         let mut st = self.state.borrow_mut();
 
+        if let Some(pages) = &st.pages {
+            if vk == VK_ESCAPE.0 && pages.busy() {
+                self.cancel_page(&mut st);
+                return out;
+            }
+            if (ctrl && vk == VK_TAB.0)
+                || (st.input_state.is_none() && (vk == VK_LEFT.0 || vk == VK_RIGHT.0))
+            {
+                return pages.key(vk, shift);
+            }
+        }
         if vk == VK_ESCAPE.0 {
             if let Some(cancel) = self.sort_end(&mut st, Sorted::Cancel) {
                 out.push(cancel);
@@ -5777,11 +5845,18 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 self.emit(inputs);
                 Some(LRESULT(0))
             }
-            WM_MOUSEWHEEL => {
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 let delta = ((wparam.0 >> 16) as i16) as i32;
-                let inputs = self.handle_wheel(x, y, delta);
+                let horizontal = msg == WM_MOUSEHWHEEL;
+                let inputs = if (horizontal || wparam.0 & 4 != 0) && self.state.borrow().pages.is_some() {
+                    self.page_wheel(if horizontal { delta } else { -delta })
+                } else if horizontal || self.state.borrow().pages.as_ref().is_some_and(paging::Pages::busy) {
+                    vec![]
+                } else {
+                    self.handle_wheel(x, y, delta)
+                };
                 self.emit(inputs);
                 Some(LRESULT(0))
             }
@@ -5800,6 +5875,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
             WM_CAPTURECHANGED => {
                 let cancelled = self.state.try_borrow_mut().ok().and_then(|mut st| {
+                    self.page_release(&mut st, true);
                     st.grip_drag = None;
                     Self::light_grip(&mut st, None);
                     let cancelled = self.sort_end(&mut st, Sorted::Cancel);
@@ -5903,6 +5979,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         let told = self.tell(&mut self.state.borrow_mut());
                         self.emit(told.into_iter().collect());
                     }
+                    TIMER_PAGE => self.emit(self.tick_page(Instant::now())),
                     TIMER_SORT_SCROLL => {
                         let out = self.tick_sort_scroll();
                         self.emit(out);
@@ -7259,6 +7336,77 @@ mod tests {
             enter: None,
             leave: None,
         }
+    }
+
+    #[test]
+    fn swipe_cancelled_when_monitor_moves_or_escape_during_glide() {
+        let ui = Ui::new().unwrap();
+        let mut switched = Vec::new();
+        for moved in [true, false] {
+            let win = Win::new(&ui, false, |_| {}).unwrap();
+            win.set(vec![at_origin(row([]), 400., 100.)]);
+            win.paging(0, 2, |n| n);
+            let w = &win.inner;
+            w.handle_lbutton_down(300, 40);
+            assert_eq!(w.handle_mouse_move(95, 40), [Input::PreparePage(1)]);
+            win.prepare_page(1, || at_origin(row([]), 400., 200.)).unwrap();
+            if moved {
+                win.origin(800, 0, 1.);
+            }
+            w.handle_lbutton_up(95, 40);
+            if !moved {
+                w.handle_key_down_inner(VK_ESCAPE.0, false, false);
+            }
+            let events = w.tick_page(Instant::now() + Duration::from_secs(1));
+            switched.push(events.contains(&Input::Do(1)));
+        }
+        assert_eq!(switched, [false, false]);
+    }
+
+    #[test]
+    fn drag_does_not_transfer_to_replacement_slider() {
+        let ui = Ui::new().unwrap();
+        let win = Win::new(&ui, false, |_| {}).unwrap();
+        let frame = |id| at_origin(row([]).size(400., 100.).drag(id, 0., |slot, _| slot), 400., 100.);
+        win.set(vec![frame(42)]);
+        win.paging(0, 2, |n| n as u64);
+        let w = &win.inner;
+        assert_eq!(w.handle_lbutton_down(100, 40), [Input::Do(42)]);
+        win.set(vec![frame(42)]);
+        assert_eq!(w.handle_mouse_move(130, 40), [Input::Do(42)]);
+        win.set(vec![frame(43)]);
+        assert!(w.handle_mouse_move(150, 40).is_empty());
+        assert!(w.handle_lbutton_up(150, 40).is_empty());
+    }
+
+    #[test]
+    fn horizontal_swipe_cancels_click_and_preserves_vertical_tile_sort() {
+        let ui = Ui::new().unwrap();
+        let win = Win::new(&ui, false, |_| {}).unwrap();
+        let content = row([]).size(400., 100.).button("Mở", 10usize)
+            .sort_in(2, 42, Some(|_, _| 11));
+        win.set(vec![at_origin(content, 400., 100.)]);
+        win.paging(0, 3, |n| n);
+        let w = &win.inner;
+        assert_eq!(w.handle_key_down_inner(VK_RIGHT.0, false, false), [Input::PreparePage(1)]);
+        assert_eq!(w.handle_key_down_inner(VK_TAB.0, true, true), [Input::PreparePage(2)]);
+        assert_eq!(w.page_wheel(30), []);
+        assert_eq!(w.page_wheel(35), [Input::PreparePage(1)]);
+        w.handle_lbutton_down(200, 40);
+        assert_eq!(w.handle_mouse_move(193, 40), []);
+        assert_eq!(w.handle_lbutton_up(193, 40), [Input::Do(10)]);
+        w.handle_lbutton_down(200, 40);
+        assert_eq!(w.handle_mouse_move(172, 41), [Input::PreparePage(1)]);
+        win.prepare_page(1, || at_origin(row([]), 400., 200.)).unwrap();
+        assert!(w.handle_mouse_move(40, 41).is_empty());
+        assert_eq!(win.debug_clip_size(Key::of("start")), Some((400., 140.)));
+        assert!(w.handle_lbutton_up(40, 41).is_empty());
+        assert_eq!(w.tick_page(Instant::now() + Duration::from_secs(1)), [Input::Do(1)]);
+        win.paging(1, 3, |n| n);
+        win.set(vec![at_origin(row([]).size(400., 100.).sort_in(2, 42, Some(|_, _| 11)), 400., 100.)]);
+        w.handle_lbutton_down(200, 40);
+        assert!(w.handle_mouse_move(199, 61).contains(&Input::Do(11)));
+        w.handle_lbutton_up(199, 61);
     }
 
     fn search_win(ui: &Rc<Ui>, nav: fn(Nav) -> Option<Say>) -> (Win<Say>, impl Fn(&str, u32) + use<>) {

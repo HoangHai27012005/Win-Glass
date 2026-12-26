@@ -674,7 +674,7 @@ impl App {
 
     /// Ô này của bảng chính đang ở trước mắt người dùng.
     pub(crate) fn tile_visible(&self, id: &str) -> bool {
-        self.panel_home() && self.tiles().contains(&id)
+        self.panel_home() && self.tile_page(id) == Some(self.page_index())
     }
 
     pub(crate) fn widget_event(&mut self, now: Ms, data: Data, fx: &mut Vec<Effect>) {

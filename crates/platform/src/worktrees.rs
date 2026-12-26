@@ -16,7 +16,6 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
 };
 
 fn git(exe: &Path, root: &Path, args: &[&str]) -> Option<String> {
@@ -33,7 +32,7 @@ fn git_within(exe: &Path, root: &Path, args: &[&str], secs: u64) -> Option<Strin
             ("GIT_TERMINAL_PROMPT", "0"),
             ("GIT_NO_LAZY_FETCH", "1"),
         ],
-        Duration::from_secs(secs),
+        crate::repos::git_timeout(secs),
         None,
     )?;
     String::from_utf8(data).ok()

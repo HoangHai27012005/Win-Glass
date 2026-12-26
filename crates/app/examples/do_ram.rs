@@ -75,6 +75,9 @@ fn image(w: u32, h: u32, value: u8) -> Pic {
     }))
 }
 
+#[path = "do_ram/cycles.rs"]
+mod cycles;
+
 fn main() {
     use pilune_core::{
         data::{Clip, ClipKind},
@@ -96,6 +99,9 @@ fn main() {
     let mut pics = Vec::new();
     println!("Nhóm lượt KiB_riêng handle ảnh_sống heap_dùng_KiB heap_commit_KiB heap_dự_trữ_KiB");
     measure("đầu", 0, &mut pics);
+    if std::env::args().nth(1).as_deref() == Some("luong") {
+        return cycles::workers();
+    }
     let ui = Ui::new().unwrap();
     let win = Win::new(&ui, false, |_| {}).unwrap();
     let fake = |_: &str| image(48, 48, 255);
@@ -158,6 +164,11 @@ fn main() {
     let mut tm = taskmgr::TaskMgrState::default();
     let mut cfg = settings::Settings::default();
     let only = std::env::args().nth(1);
+    if let Some(mode @ ("vong" | "nen" | "ve" | "task" | "settings" | "start" | "term" | "pill" | "loi" | "alt")) = only.as_deref() {
+        // Thu nhỏ đúng cửa sổ nguồn trên desktop đo, không dùng HWND giả của mẫu.
+        app.apps = apps;
+        return cycles::run(&ui, app, mode);
+    }
     if let Some(page @ ("Bar" | "Look")) = only.as_deref() {
         cfg.tab = if page == "Bar" { settings::Tab::Bar } else { settings::Tab::Look };
         measure(page, 0, &mut pics);

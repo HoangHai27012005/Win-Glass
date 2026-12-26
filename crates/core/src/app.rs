@@ -372,6 +372,8 @@ pub struct App {
     pub group_rename: Option<(usize, String, u32)>,
     /// Trang mở thẳng bằng phím tắt (`Win+V`, `Win+N`): Esc đóng luôn thay vì về bảng chính, và bấm vào mục kho tạm thì dán.
     pub direct: Option<Page>,
+    /// Trang pill được giữ trong phiên.
+    pub pill_page: usize,
     /// Ô của bảng chính đang được kéo đổi chỗ.
     pub tile_sorting: Option<crate::tiles::TileSorting>,
     /// Chuột đang ở trên thanh tua, nên hiện núm kéo.
@@ -548,6 +550,7 @@ impl App {
             group_preview: None,
             group_rename: None,
             direct: None,
+            pill_page: 0,
             tile_sorting: None,
             seek_near: false,
             tucked: false,
@@ -703,11 +706,11 @@ impl App {
         self.sweep_after(&mut fx);
         self.sort_after();
         self.widgets_after(&mut fx);
-        self.sync_lyrics(&mut fx);
         self.sync_artwork(&mut fx);
         self.sync_pill(now);
         self.sync_bar(now);
         self.sync_tuck(now);
+        self.sync_lyrics(&mut fx);
 
         let next = self.next_wake(now);
         if next != self.state.last_wake {
@@ -917,7 +920,9 @@ impl App {
             return None;
         }
         let m = self.media.as_ref()?;
-        self.lyrics.current_line(m, self.now)
+        let key = lyrics::track_key(m)?;
+        let pos = lyrics::media_position(m, self.now).checked_add_signed(self.lyric_offset(&key) as i64)?;
+        self.lyrics.get(&key)?.as_ref()?.line_at(pos)
     }
 
     /// Câu quyết định bề rộng pill trong suốt bài đang phát, xem [`LyricsState::typical_long_line`].
@@ -959,18 +964,139 @@ impl App {
         }
     }
 
-    fn sync_lyrics(&mut self, fx: &mut Vec<Effect>) {
+    /// Trang lời mở từ câu đang hát hoặc nút lời, không phải một trang người dùng gắn vào pill.
+    pub fn lyrics_from_media(&self) -> bool {
+        matches!(self.open, Some(Open { place: Place::Panel(Page::Lyrics), .. }))
+    }
+
+    fn shows_lyrics(&self, place: &Place) -> bool {
+        match place {
+            Place::Panel(Page::Lyrics) => true,
+            Place::Panel(Page::Home) => self.extra_page().is_some_and(|p| p.id == "loi"),
+            _ => false,
+        }
+    }
+
+    fn lyrics_open(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| self.shows_lyrics(&o.place))
+    }
+
+    pub fn lyric_offset(&self, key: &lyrics::TrackKey) -> i32 {
+        let id = key.id();
+        self.saved.lyric_offsets.iter().find(|(k, _)| *k == id).map_or(0, |(_, v)| *v)
+    }
+
+    /// Tách hai nơi hiện lời vì bảng có thể mở trên một màn hình, pill vẫn ở màn hình kia.
+    fn lyric_views(&self) -> (bool, bool) {
         if !self.config.nhac.loi || self.away || self.pill_hidden() {
+            return (false, false);
+        }
+        let (mut pill, mut page) = (false, false);
+        for mon in 0..self.monitors.len().max(1) {
+            if self.fullscreen.get(mon).copied().unwrap_or(false) || self.pill_tucked(mon) || !self.has_bar(mon) {
+                continue;
+            }
+            match self.open.as_ref().filter(|o| o.monitor == mon).map(|o| &o.place) {
+                Some(p) if self.shows_lyrics(p) => page = true,
+                Some(Place::Panel(_) | Place::Chat | Place::Start) => {}
+                _ => pill |= self.terminal_alert.is_none() && matches!(self.pill, Pill::Media(_)),
+            }
+        }
+        (pill, page)
+    }
+
+    fn sync_lyrics(&mut self, fx: &mut Vec<Effect>) {
+        if !self.lyrics_open() || !self.config.nhac.loi || self.lyrics.resume.is_some_and(|t| self.now >= t) {
+            self.lyrics.follow();
+        }
+        if self.lyric_views() != (false, false)
+            && let Some(m) = self.media.as_ref().filter(|m| m.playing)
+            && let Some(key) = lyrics::track_key(m)
+            && let Some(ask) = self.lyrics.request_if_needed(key)
+        {
+            fx.push(Effect::FetchLyrics(ask));
+        }
+    }
+
+    fn lyric_wake(&self, now: Ms) -> Option<Ms> {
+        let (pill, page) = self.lyric_views();
+        let page = page && self.lyrics.preview.is_none();
+        if !pill && !page { return None; }
+        let m = self.media.as_ref().filter(|m| m.playing)?;
+        let key = lyrics::track_key(m)?;
+        let lyr = self.lyrics.get(&key)?.as_ref()?;
+        if lyr.plain { return None; }
+        let pos = lyrics::media_position(m, now);
+        let offset = i64::from(self.lyric_offset(&key));
+        let next = |lead: Ms| {
+            let target = |l: &lyrics::LyricLine| l.at.saturating_add_signed(-offset).saturating_sub(lead);
+            let idx = lyr.lines.partition_point(|l| target(l) <= pos);
+            let at = target(lyr.lines.get(idx)?);
+            (m.length == 0 || at <= m.length).then(|| now.saturating_add(at - pos))
+        };
+        let lead = if !self.reduced_motion && self.config.thanh.truot != 0 { lyrics::LEAD } else { 0 };
+        [if pill { next(0) } else { None }, if page { next(lead) } else { None }].into_iter().flatten().min()
+    }
+
+    fn lyric_action(&mut self, action: lyrics::LyricDo, fx: &mut Vec<Effect>) {
+        use lyrics::LyricDo::*;
+        if !self.lyrics_open() { return; }
+        if action == Enable {
+            fx.push(Effect::EditConfig(crate::config::Edit::Put("nhac".into(), "loi".into(), crate::config::Value::Bool(true))));
             return;
         }
-        let Some(m) = self.media.as_ref().filter(|m| m.playing) else {
+        let Some(m) = &self.media else { return };
+        let Some(key) = lyrics::track_key(m) else { return };
+        if !self.config.nhac.loi { return; }
+        if action == Retry {
+            self.lyrics.retry(&key);
             return;
-        };
-        let Some(key) = lyrics::track_key(m) else {
-            return;
-        };
-        if let Some(ask) = self.lyrics.request_if_needed(key) {
-            fx.push(Effect::FetchLyrics(ask));
+        }
+        let Some(Some(lyr)) = self.lyrics.get(&key) else { return };
+        let offset = self.lyric_offset(&key);
+        match action {
+            Scroll(step) => {
+                // Bắt đầu từ câu đang sáng trên trang, kể cả lúc trượt sớm trước mốc hát.
+                let lead = if m.playing && !self.reduced_motion && self.config.thanh.truot != 0 { lyrics::LEAD } else { 0 };
+                let pos = lyrics::media_position(m, self.now).saturating_add_signed(i64::from(offset) + lead as i64);
+                let active = lyr.lines.partition_point(|l| l.at <= pos).saturating_sub(1);
+                let from = self.lyrics.preview.unwrap_or(if lyr.plain { 0 } else { active });
+                let to = from.saturating_add_signed(-(step as isize)).min(lyr.lines.len().saturating_sub(1));
+                self.lyrics.resume = (!lyr.plain).then(|| self.now.saturating_add(4500));
+                self.lyrics.preview = Some(to);
+                self.lyrics.menu = None;
+            }
+            Follow => self.lyrics.follow(),
+            Adjust(delta) if !lyr.plain => {
+                let id = key.id();
+                let to = offset.saturating_add(delta).clamp(-30_000, 30_000);
+                self.saved.lyric_offsets.retain(|(k, _)| *k != id);
+                if to != 0 { self.saved.lyric_offsets.insert(0, (id, to)); }
+                self.saved.lyric_offsets.truncate(128);
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Menu(i) if i < lyr.lines.len() => {
+                self.lyrics.menu = (self.lyrics.menu != Some(i)).then_some(i);
+                if self.lyrics.resume.is_some() { self.lyrics.resume = Some(self.now.saturating_add(4500)); }
+            }
+            Copy(all) => {
+                let Some(line) = self.lyrics.menu.and_then(|i| lyr.lines.get(i)) else { return };
+                let text = if all {
+                    lyr.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\r\n")
+                } else { line.text.clone() };
+                fx.push(Effect::Copy(text));
+                self.lyrics.menu = None;
+            }
+            Seek(id, i) if id == key.id() && !lyr.plain && m.can_seek && m.length > 0 => {
+                let Some(line) = lyr.lines.get(i) else { return };
+                let at = line.at.saturating_add_signed(-i64::from(offset)).min(m.length);
+                self.lyrics.follow();
+                if let Some(m) = &mut self.media {
+                    (m.position, m.at) = (at, self.now);
+                    self.state.seek_send = Some(self.now.saturating_add(SEEK_DELAY_MS));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1224,9 +1350,9 @@ impl App {
                 && (matches!(self.pill, Pill::Timer(_))
                     || matches!(
                         self.open,
-                        Some(Open { place: Place::Panel(Page::Home | Page::Timer | Page::Focus), .. })
+                        Some(Open { place: Place::Panel(Page::Timer | Page::Focus), .. })
                     )
-                    || self.pill_preview_open());
+                    || self.tile_visible(if t.kind == TimerKind::Focus { "tap_trung" } else { "hen_gio" }));
             if countdown_visible {
                 let elapsed = now.saturating_sub(self.clock_at);
                 let next_sec = self.clock_at.saturating_add((elapsed / 1_000 + 1).saturating_mul(1_000));
@@ -1243,7 +1369,7 @@ impl App {
             {
                 consider(ends - left / 1_000 * 1_000);
             }
-            if (matches!(self.open, Some(Open { place: Place::Panel(Page::Home), .. })) || self.pill_preview_open())
+            if self.tile_visible("nhac")
                 && let Some(m) = &self.media
                 && m.playing
                 && m.length > 0
@@ -1251,15 +1377,8 @@ impl App {
                 let position = m.position.saturating_add(now.saturating_sub(m.at));
                 consider(now.saturating_add(1_000 - position % 1_000));
             }
-            if self.config.nhac.loi
-                && !self.pill_hidden()
-                && !(0..self.monitors.len().max(1)).all(|mon| self.pill_tucked(mon))
-                && matches!(self.pill, Pill::Media(_))
-                && let Some(m) = &self.media
-                && let Some(at) = self.lyrics.next_wake(m, now)
-            {
-                consider(at);
-            }
+            if let Some(at) = self.lyric_wake(now) { consider(at); }
+            if let Some(at) = self.lyrics.resume && self.lyric_views().1 { consider(at); }
             if self.config.pill.tai_file
                 && self.has_active_downloads()
                 && let Some(since) = self.state.download_since
@@ -1331,7 +1450,15 @@ impl App {
             self.bar_up = Some(self.settings.as_ref().map_or(0, |s| s.monitor));
             self.state.bar_hide = Some(now.saturating_add(BAR_LOOK_MS));
         }
+        // Không để lần thả hoặc huỷ kéo ghi đè danh sách trang vừa nạp từ đĩa.
+        if self.tile_sorting.take().is_some() {
+            self.keep_panel(false);
+        }
+        if self.config.pill.trang != cfg.pill.trang && let Some(s) = &mut self.settings {
+            s.delete_page = false;
+        }
         self.config = cfg;
+        self.pill_page = self.page_index();
         self.config.ung_dung.sanitize_groups();
         if motion_changed {
             self.trigger_motion_preview(now);
@@ -1547,6 +1674,7 @@ impl App {
             }
             Event::Shelf(list) => self.shelf = list,
             Event::Spots(spots) => self.layout_read(now, spots, fx),
+            Event::LyricsFailed(key) => self.lyrics.fail(key),
             Event::Lyrics(key, lyr) => self.lyrics.insert(key, lyr),
             Event::Artwork(key, path) => self.artwork.insert(key, path),
             Event::Headset(h) => {
@@ -1859,6 +1987,9 @@ impl App {
     }
 
     fn on_media(&mut self, now: Ms, mut media: Option<Media>) {
+        if media.as_ref().and_then(lyrics::track_key) != self.media.as_ref().and_then(lyrics::track_key) {
+            self.lyrics.follow();
+        }
         let same = matches!((&media, &self.media), (Some(a), Some(b))
             if a.can_seek && a.length == b.length && a.title == b.title && a.artist == b.artist);
         if !same {
@@ -2488,7 +2619,9 @@ impl App {
             Action::Media(key) => {
                 fx.push(Effect::Media(key));
             }
+            Action::Lyric(action) => self.lyric_action(action, fx),
             Action::Seek(to) => {
+                self.lyrics.follow();
                 if let Some(m) = self.media.as_mut().filter(|m| m.can_seek && m.length > 0) {
                     m.position = m.length * Ms::from(to.min(1_000)) / 1_000;
                     m.at = now;

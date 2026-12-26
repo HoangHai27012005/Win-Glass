@@ -10,7 +10,7 @@ use pilune_core::data::{
     Notice, Pic, Pull, Site, Timer, TimerKind, Volume,
 };
 use pilune_core::fmt;
-use pilune_core::msg::{Action, Menu, Place};
+use pilune_core::msg::{Action, Menu, Page, Place};
 use pilune_ui::node::{
     Align, Fill, Gesture, Key, Kind, Len, Motion, Node, Shape, TextStyle, icon, pic, row, shape,
     stack, text,
@@ -205,7 +205,10 @@ fn pill_media(cx: &Cx, media: &Media, show_wait: bool, w: f32, h: f32) -> Node<A
     let right_pad = if show_wait { 24.0 } else { 14.0 };
     let eq = row(bars).gap(2.5).h(Len::Px(14.0)).align(Align::Center);
     let label = match cx.app.current_lyric() {
-        Some(line) => lyric(cx, line, w - around_lyric(show_wait), h),
+        Some(line) => lyric(cx, line, w - around_lyric(show_wait), h)
+            .h(Len::Px(h))
+            .align(Align::Center)
+            .button(t!("Lời bài hát", "Lyrics"), Action::Open(Place::Panel(Page::Lyrics))),
         None => ellipsis(&media.title, 14.5, 600),
     };
     let label = label

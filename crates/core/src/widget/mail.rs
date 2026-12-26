@@ -1366,7 +1366,7 @@ fn mail_face(app: &App) -> Face {
         .iter()
         .filter(|b| matches!(b.status, BoxStatus::Ok | BoxStatus::Stale))
         .collect();
-    let total_unread: u32 = ok_boxes.iter().map(|b| b.unread).sum();
+    let total_unread: u64 = ok_boxes.iter().map(|b| u64::from(b.unread)).sum();
     let any_auth = boxes
         .iter()
         .any(|b| matches!(b.status, BoxStatus::AuthFailed | BoxStatus::MissingPassword));
@@ -1932,6 +1932,29 @@ mod tests {
             let mut wire = std::io::Cursor::new(format!("* OK Ready\r\nA001 NO {text}\r\n").into_bytes());
             assert_eq!(fetch_mailbox(&mut wire, "a@example.org", "pass", MAX_SESSION_BYTES), Err(expected));
         }
+    }
+
+    #[test]
+    fn unread_count_keeps_the_total_for_two_accounts() {
+        let mut app = App::new(Config::default(), Saved::default());
+        let boxes = ["a@example.org", "b@example.org"].map(|email| BoxReport {
+            key: entry_key(&format!("{email} {MICROSOFT}")),
+            email: email.into(),
+            provider: "Microsoft 365".into(),
+            webmail: None,
+            unread: 1,
+            total: 1,
+            messages: vec![],
+            status: BoxStatus::Ok,
+            read_at: 0,
+        });
+        app.config.thu.hop = boxes.iter().map(|b| b.key.clone()).collect();
+        let mut report = MailReport { boxes: boxes.into() };
+        // Từng số đếm hợp lệ theo kiểu trả về, tổng có thể vượt u32.
+        report.boxes[0].unread = u32::MAX;
+        report.boxes[0].total = u32::MAX;
+        event(&mut app, 0, Data::Report(Some(report)), &mut vec![]);
+        assert!(mail_face(&app).chip.contains(&Bit::Number("4294967296".into())));
     }
 
     #[test]

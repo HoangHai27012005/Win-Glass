@@ -59,6 +59,7 @@ pub(super) struct Terminal {
     esc: Option<u64>,
     high: Option<u16>,
     pending: Option<u16>,
+    vt_sent: Option<u8>,
     answering: Option<u16>,
     selecting: bool,
 }
@@ -72,6 +73,22 @@ fn ask(hwnd: HWND, s: &str) -> bool {
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND,
         ) == IDYES
     }
+}
+const RIGHT_ALT: u8 = 8;
+fn vt_consumed(ch: u16, scan: u8, sent: &mut Option<u8>) -> bool {
+    sent.take() == Some(scan) && ch <= 127
+}
+fn vt_key(vk: u16, mods: u8, mode: Mode, scan: u8, sent: &mut Option<u8>) -> String {
+    // Windows báo AltGr thành Ctrl + Alt phải. Chờ chữ theo bố cục bàn phím.
+    let printable = matches!(vk, 32 | 48..=57 | 65..=90);
+    let text = if printable && mods & RIGHT_ALT != 0 && mods & 6 == 6 {
+        String::new()
+    } else {
+        key(vk, mods & !RIGHT_ALT, mode)
+    };
+    // Chỉ bỏ WM_CHAR nếu chính phím này đã gửi chuỗi Kitty từ WM_KEYDOWN.
+    *sent = (printable && !text.is_empty()).then_some(scan);
+    text
 }
 fn key(vk: u16, mods: u8, mode: Mode) -> String {
     let m = 1 + mods;
@@ -124,6 +141,15 @@ fn key(vk: u16, mods: u8, mode: Mode) -> String {
     } else {
         format!("\x1b[{end}")
     }
+}
+fn win32_character(code: u16, scan: isize, vk: u16, state: u16, l: isize) -> String {
+    // Windows có thể gộp nhiều lần lặp thành một WM_CHAR.
+    let count = (l & 0xffff).max(1);
+    format!("\x1b[{code};{scan};{vk};1;{state};{count}_")
+}
+fn vt_input(text: String, l: isize) -> String {
+    let count = (l & 0xffff).max(1) as usize;
+    if count == 1 { text } else { text.repeat(count) }
 }
 fn paste(s: &str, bracket: bool) -> String {
     let s = s.replace(['\x1b', '\0', '\u{9b}'], "");
@@ -246,7 +272,7 @@ fn input(q: &Queue, gate: &Gate, hwnd: HWND, msg: u32, w: usize, l: isize) -> bo
     let mods = unsafe {
         let _ = GetCursorPos(&mut p);
         let down = |k: VIRTUAL_KEY| u8::from(GetKeyState(i32::from(k.0)) < 0);
-        down(VK_SHIFT) | down(VK_MENU) << 1 | down(VK_CONTROL) << 2
+        down(VK_SHIFT) | down(VK_MENU) << 1 | down(VK_CONTROL) << 2 | (down(VK_RMENU) * RIGHT_ALT)
     };
     q.push(Item::Term(Event::Raw(
         gate.tab.get(),
@@ -538,6 +564,7 @@ impl Shell {
             self.term.esc = None;
             self.term.high = None;
             self.term.pending = None;
+            self.term.vt_sent = None;
             self.term.selecting = false;
         }
         self.app.terminal_alert = self
@@ -769,6 +796,7 @@ impl Shell {
         let character = matches!(msg, WM_CHAR | WM_SYSCHAR);
         // Bộ gõ gửi chữ có dấu bằng phím giả `VK_PACKET`, chữ thật tới ngay sau đó trong `WM_CHAR`.
         if !character && vk == 231 {
+            self.term.vt_sent = None;
             return;
         }
         if !character && let Some(c) = shortcut(vk, ctrl, shift, alt) {
@@ -806,12 +834,9 @@ impl Shell {
             }
             if s.win32 {
                 let code = self.term.pending.take().unwrap_or_default();
-                format!("\x1b[{code};{scan};{vk};1;{state};1_")
+                win32_character(code, scan, vk, state, l)
             } else {
-                if mode.intersects(Mode::KITTY_KEYBOARD_PROTOCOL)
-                    && (ctrl || alt || mode.contains(Mode::REPORT_ALL_KEYS_AS_ESC))
-                    && vk <= 127
-                {
+                if vt_consumed(vk, scan as u8, &mut self.term.vt_sent) {
                     return;
                 }
                 if (0xd800..=0xdbff).contains(&vk) {
@@ -844,20 +869,56 @@ impl Shell {
                 l & 65535
             )
         } else if down {
-            key(vk, mods, mode)
+            vt_key(vk, mods, mode, scan as u8, &mut self.term.vt_sent)
         } else {
             return;
         };
         if !text.is_empty() {
             s.term.scroll_display(Scroll::Bottom);
             s.term.selection = None;
-            p.write(text);
+            p.write(if s.win32 { text } else { vt_input(text, l) });
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kitty_keeps_altgr_text_distinct_from_ctrl_alt_shortcuts() {
+        let mode = Mode::DISAMBIGUATE_ESC_CODES;
+        // AltGr+Q sinh @ trên bàn phím Đức.
+        let mut sent = None;
+        assert!(vt_key(81, 6 | RIGHT_ALT, mode, 16, &mut sent).is_empty());
+        assert!(!vt_consumed('@' as u16, 16, &mut sent));
+        assert_eq!(vt_key(81, 6, mode, 16, &mut sent), "\x1b[113;7u");
+        assert!(vt_consumed(17, 16, &mut sent));
+        assert!(!vt_consumed(17, 16, &mut sent));
+    }
+
+    #[test]
+    fn kitty_never_drops_numpad_or_punctuation_without_a_key_sequence() {
+        let mode = Mode::REPORT_ALL_KEYS_AS_ESC;
+        for (vk, scan, ch) in [(97, 79, '1'), (110, 83, '.'), (188, 51, ',')] {
+            let mut sent = Some(16);
+            let text = vt_key(vk, 0, mode, scan, &mut sent);
+            assert!(!text.is_empty() || !vt_consumed(ch as u16, scan, &mut sent));
+        }
+    }
+
+    #[test]
+    fn vt_keeps_repeated_vietnamese_characters_and_backspaces() {
+        assert_eq!(vt_input("ệ".into(), 3), "ệệệ");
+        assert_eq!(vt_input(key(8, 0, Mode::empty()), (1 << 30) | 2), "\x7f\x7f");
+        assert_eq!(vt_input("ế".into(), 0), "ế");
+    }
+
+    #[test]
+    fn win32_keeps_the_repeat_count_of_translated_characters() {
+        let l = (30 << 16) | (1 << 30) | 4;
+        assert_eq!(win32_character(65, 30, 97, 0, l), "\x1b[65;30;97;1;0;4_");
+        assert_eq!(win32_character(0, 0, 7879, 0, 1), "\x1b[0;0;7879;1;0;1_");
+    }
+
     #[test]
     fn admin_characters_need_a_key() {
         let gate = Gate::default();

@@ -1048,6 +1048,8 @@ pub struct Saved {
     pub widgets: crate::widget::Kept,
     /// Thông báo đến từ mốc này trở về trước là đã đọc.
     pub notices_read: Unix,
+    /// Độ lệch lời theo mã bài, chỉ lưu khi người dùng chỉnh.
+    pub lyric_offsets: Vec<(u64, i32)>,
     /// Vị trí lần mở gần nhất của cửa sổ Trình quản lý tác vụ (pixel màn hình).
     pub taskmgr_pos: Option<(i32, i32)>,
 }
@@ -1132,6 +1134,12 @@ impl Saved {
         if time.break_every == default.break_every { time.break_every = old.widgets.time.break_every; }
         self.timer = self.timer.take().or(old.timer);
         self.taskmgr_pos = self.taskmgr_pos.or(old.taskmgr_pos);
+        for (id, delta) in old.lyric_offsets {
+            if self.lyric_offsets.len() >= 128 { break; }
+            if !self.lyric_offsets.iter().any(|(key, _)| *key == id) {
+                self.lyric_offsets.push((id, delta));
+            }
+        }
         self.cleaned = self.cleaned.take().into_iter().chain(old.cleaned).max_by_key(|c| c.at);
         self.notices_read = self.notices_read.max(old.notices_read);
         self.recovered = true;

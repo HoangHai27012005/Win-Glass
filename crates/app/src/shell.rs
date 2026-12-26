@@ -147,6 +147,7 @@ fn admin_hint() -> &'static str {
 }
 
 enum Item {
+    PreparePage(MonitorId, usize),
     AdminSetup(bool, bool),
     AdminStatus(bool),
     Term(term::Event),
@@ -795,6 +796,7 @@ fn drag_target(click: Option<&Action>) -> Action {
 
 fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
     match input {
+        Input::PreparePage(page) => Item::PreparePage(monitor, page),
         Input::Do(Action::TrayClick(id, TrayClick::Right, _))
             if {
                 // SAFETY: Đọc trạng thái phím Shift ngay trong callback WM_RBUTTONUP (cả trên thanh không giữ bàn phím).
@@ -900,6 +902,7 @@ impl Shell {
                         }
                     }
                     Item::Msg(msg) => self.feed(msg, &mut effects),
+                    Item::PreparePage(i, page) => self.prepare_page(i, page),
                     Item::Pick(Pick::Move { x, y, area }) => self.loupe(x, y, &area),
                     Item::Pick(Pick::Done(color)) => {
                         self.picking = None;
@@ -1599,7 +1602,33 @@ impl Shell {
         Cx { wave: self.wave, lyric_room, ..Cx::new(&self.app, monitor, self.ui.ink()) }
     }
 
+    fn home_open(&self, i: MonitorId) -> bool {
+        matches!(self.app.open, Some(Open { monitor, place: Place::Panel(pilune_core::msg::Page::Home), .. }) if monitor == i)
+    }
+
+    fn prepare_page(&mut self, i: MonitorId, page: usize) {
+        if !self.home_open(i) || i >= self.monitors.len() || page > self.app.config.pill.trang.len() {
+            return;
+        }
+        // Chỉ mượn chỉ số để dựng ảnh. Nguồn tiện ích đổi sau khi trượt xong.
+        let old = std::mem::replace(&mut self.app.pill_page, page);
+        let result = self.monitors[i].pill.prepare_page(page, || {
+            let art = self.art_surface_for(i);
+            let cx = Cx { art: art.as_ref(), ..self.cx(i) };
+            frames::pill(&cx, self.logical_width(i)).remove(0)
+        });
+        self.app.pill_page = old;
+        if let Err(err) = result {
+            self.files.log("trang-pill", &err.to_string());
+            self.monitors[i].pill.paging(0, 0, |n| Action::Settings(settings::Do::PillPage(n)));
+        }
+    }
+
     fn render_pill(&mut self, i: MonitorId) {
+        let count = if self.home_open(i) { self.app.config.pill.trang.len() + 1 } else { 0 };
+        if self.monitors[i].pill.paging(self.app.page_index(), count, |n| Action::Settings(settings::Do::PillPage(n))) {
+            return;
+        }
         let art_surf = self.art_surface_for(i);
         let mut cx = self.cx(i);
         cx.art = art_surf.as_ref();
@@ -1639,7 +1668,7 @@ impl Shell {
         }
         let panel_open = match self.app.open {
             Some(Open { monitor, place: Place::Panel(pilune_core::msg::Page::Home), .. }) => {
-                self.bar_visible(monitor) && (self.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang
+                self.bar_visible(monitor) && ((self.app.page_index() == 0 && self.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang)
                     || self.app.tiles().contains(&"nhac"))
             }
             _ => false,
@@ -1947,7 +1976,7 @@ impl Shell {
         let changed = self.taskmgr_page.replace(page) != Some(page);
         // SAFETY: Cửa sổ thuộc luồng này, còn sống trong suốt lần dựng.
         let minimized = unsafe { IsIconic(hwnd).as_bool() };
-        let check = check_visibility(page, minimized);
+        let check = check_visibility(page, minimized, self.app.away);
         let resume = check && !self.taskmgr_vis_on;
         if self.taskmgr_vis_on != check {
             self.taskmgr_vis_on = check;
@@ -1955,7 +1984,7 @@ impl Shell {
         }
         if check && (changed || resume) && !opening {
             self.taskmgr_vis_tick();
-        } else if !check && !minimized && paused {
+        } else if !check && !self.app.away && !minimized && paused {
             self.queue.push(Item::Msg(Msg::Do(0, Action::TaskMgr(taskmgr::Do::SetPaused(false)))));
         }
 
@@ -2478,15 +2507,7 @@ impl Shell {
 
     fn set_wave(&mut self) {
         let app = &self.app;
-        let pill_seen = |i: usize| {
-            self.bar_visible(i)
-                && !app.pill_tucked(i)
-                && !app.open.as_ref().is_some_and(|o| o.monitor == i && matches!(o.place, Place::Chat | Place::Panel(_)))
-        };
-        let on = matches!(&app.pill, Pill::Media(m) if m.playing)
-            && !app.away
-            && !app.reduced_motion
-            && (0..self.monitors.len()).any(pill_seen);
+        let on = (0..self.monitors.len()).any(|i| wave_visible(app, i, self.bar_visible(i)));
         if on != self.wave_on {
             self.wave_on = on;
             self.timer(TIMER_WAVE, on.then_some(WAVE_MS));
@@ -2506,7 +2527,7 @@ impl Shell {
         if target != self.wave {
             self.wave = target;
             for i in 0..self.monitors.len() {
-                if self.bar_visible(i) {
+                if wave_visible(&self.app, i, self.bar_visible(i)) {
                     self.render_pill(i);
                 }
             }
@@ -3640,17 +3661,34 @@ fn perf_hidden() {
     assert!(layout_bar(true, false, false));
 }
 
-fn check_visibility(page: taskmgr::Page, minimized: bool) -> bool {
-    !minimized && !matches!(page, taskmgr::Page::History | taskmgr::Page::Startup)
+fn wave_visible(app: &App, i: MonitorId, bar: bool) -> bool {
+    matches!(&app.pill, Pill::Media(m) if m.playing)
+        && !app.away
+        && !app.reduced_motion
+        && bar
+        && !app.pill_tucked(i)
+        && app.terminal_alert.is_none()
+        && !app.open.as_ref().is_some_and(|o| {
+            o.monitor == i && matches!(o.place, Place::Start | Place::Chat | Place::Panel(_))
+        })
+}
+
+#[cfg(test)]
+#[path = "wake_measure.rs"]
+mod wake_measure;
+
+fn check_visibility(page: taskmgr::Page, minimized: bool, away: bool) -> bool {
+    !away && !minimized && !matches!(page, taskmgr::Page::History | taskmgr::Page::Startup)
 }
 
 #[test]
 fn perf_visibility() {
     use taskmgr::Page::*;
     for (page, mini) in [(History, false), (Startup, false), (Processes, true)] {
-        assert_eq!((0..60).filter(|_| check_visibility(page, mini)).count(), 0);
+        assert_eq!((0..60).filter(|_| check_visibility(page, mini, false)).count(), 0);
     }
-    assert!(check_visibility(Processes, false));
+    assert!(check_visibility(Processes, false, false));
+    assert!(!check_visibility(Processes, false, true));
 }
 
 #[derive(Default)]

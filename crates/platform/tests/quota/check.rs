@@ -88,9 +88,9 @@ fn caps_output() {
 fn kills_descendants() {
     let dir = empty_dir().unwrap();
     let start = Instant::now();
-    assert!(fake("hang", &dir).is_none());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake.cmd");
+    assert!(run_for(&path, &["hang"], "", &dir, Duration::from_secs(3)).is_none());
     assert!((3..8).contains(&start.elapsed().as_secs()));
-    std::thread::sleep(Duration::from_millis(300));
     fs::remove_file(dir.join("alive")).unwrap();
     fs::remove_dir(dir).unwrap();
 }

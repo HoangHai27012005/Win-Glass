@@ -32,7 +32,7 @@ use windows::Win32::{
 };
 
 const LIMIT: u64 = 1024 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) fn job() -> Option<OwnedHandle> {
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -90,6 +90,10 @@ fn codex_rpc(mut stdin: impl Write, mut stdout: impl BufRead) -> Option<String> 
 }
 
 fn run(path: &Path, args: &[&str], input: &'static str, cwd: &Path) -> Option<String> {
+    run_for(path, args, input, cwd, TIMEOUT)
+}
+
+fn run_for(path: &Path, args: &[&str], input: &'static str, cwd: &Path, timeout: Duration) -> Option<String> {
     let job = job()?;
     let mut child = Command::new(path)
         .args(args)
@@ -127,7 +131,7 @@ fn run(path: &Path, args: &[&str], input: &'static str, cwd: &Path) -> Option<St
         })
         .ok()?;
     let result = rx
-        .recv_timeout(TIMEOUT.saturating_sub(start.elapsed()))
+        .recv_timeout(timeout.saturating_sub(start.elapsed()))
         .ok()
         .flatten();
     drop(job);

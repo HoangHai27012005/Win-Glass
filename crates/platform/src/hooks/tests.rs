@@ -1,5 +1,5 @@
 use super::*;
-use std::{fs, thread, time::Instant};
+use std::{fs, thread};
 
 fn temp(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("pilune-hook-{label}-{}", std::process::id()));
@@ -101,12 +101,23 @@ fn two_clients() {
 
 #[test]
 fn absent() {
-    let start = Instant::now();
-    assert_eq!(
-        relay_to("claude", || Ok(pipe::test_name("absent"))),
-        ExitCode::SUCCESS
-    );
-    assert!(start.elapsed() < Duration::from_millis(100));
+    // Đo hạn gửi cho recv_timeout, không tính thời gian luồng bị Windows tạm ngừng.
+    let name = pipe::test_name("absent");
+    let mut waited = false;
+    let code = relay_wait("claude", move || Ok(name), |rx, limit| {
+        waited = true;
+        assert_eq!(limit, Duration::from_millis(85));
+        rx.recv_timeout(Duration::from_secs(10)).expect("pipe vắng phải thoát ngay");
+    });
+    assert!(waited);
+    assert_eq!(code, ExitCode::SUCCESS);
+    struct NeverRead;
+    impl std::io::Read for NeverRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("không được đợi stdin khi thiếu pipe");
+        }
+    }
+    pipe::send(&pipe::test_name("absent"), "claude", NeverRead);
 }
 
 #[test]

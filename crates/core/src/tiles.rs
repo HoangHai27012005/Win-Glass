@@ -1,10 +1,28 @@
 //! Các ô trong bảng chính của pill: có ô nào, xếp theo thứ tự nào.
 
 use crate::app::{App, Open};
-use crate::config::{Edit, Value};
+use crate::config::{Edit, Value, MAX_PAGES, PillPage, PillConfig};
 use crate::msg::{Effect, Menu, Place, Sorted};
 use crate::settings::code;
-use crate::widget::{self, WidgetId, intern};
+use crate::widget::{self, WidgetId};
+
+/// Mã ô luôn có bit 1, nên các mốc thả trên thanh chọn trang không thể trùng ô.
+pub fn page_slot(page: usize) -> u64 {
+    4 * (page as u64 + 1)
+}
+
+impl PillConfig {
+    fn list(&mut self, page: usize) -> &mut Vec<String> {
+        if page == 0 { &mut self.o } else { &mut self.trang[page - 1].o }
+    }
+
+    fn remove_tile(&mut self, id: &str) {
+        self.o.retain(|x| x != id);
+        for p in &mut self.trang {
+            p.o.retain(|x| x != id);
+        }
+    }
+}
 
 /// Ô đang được kéo đổi chỗ.
 pub struct TileSorting {
@@ -13,29 +31,106 @@ pub struct TileSorting {
     pub away: bool,
     /// Kéo từ kho mục chưa có trong pill.
     from_spare: bool,
-    before: Vec<String>,
-    before_hom_nay: bool,
+    before: PillConfig,
+    page: usize,
 }
 
 impl App {
-    /// Các ô của bảng chính theo thứ tự người dùng xếp, kể cả ô đang chưa có gì để hiện.
-    pub fn tiles(&self) -> Vec<WidgetId> {
+    pub fn page_index(&self) -> usize {
+        self.pill_page.min(self.config.pill.trang.len())
+    }
+
+    pub fn extra_page(&self) -> Option<&PillPage> {
+        self.config.pill.trang.get(self.page_index().checked_sub(1)?)
+    }
+
+    pub fn page_name(&self) -> &str {
+        self.extra_page().map_or(&self.config.pill.ten, |p| &p.ten)
+    }
+
+    pub fn tile_page(&self, id: &str) -> Option<usize> {
         let pill = &self.config.pill;
-        let mut out: Vec<WidgetId> = Vec::with_capacity(pill.o.len());
-        for id in pill.o.iter().map(|id| intern(id)) {
-            if !out.contains(&id) && (id != "lich" || pill.hom_nay) {
+        if id == "lich" && !pill.hom_nay {
+            return None;
+        }
+        if pill.o.iter().any(|x| x == id) {
+            return Some(0);
+        }
+        pill.trang.iter().position(|p| p.id.is_empty() && p.o.iter().any(|x| x == id)).map(|i| i + 1)
+    }
+
+    /// Chỉ đọc nguồn cho trang hiện tại. Không giữ chuỗi lạ trong kho tên plugin.
+    pub fn tiles(&self) -> Vec<WidgetId> {
+        let ids = match self.extra_page() {
+            Some(p) if !p.id.is_empty() => return vec![],
+            Some(p) => &p.o,
+            None => &self.config.pill.o,
+        };
+        let mut out = Vec::with_capacity(ids.len());
+        for name in ids {
+            let known = widget::find_tile(name).map(|i| i.id)
+                .or_else(|| self.widgets.plugins.iter().find(|p| p.id == name).map(|p| p.id));
+            if let Some(id) = known && !out.contains(&id) && self.tile_page(id) == Some(self.page_index()) {
                 out.push(id);
             }
         }
         out
     }
 
+    pub(crate) fn select_page(&mut self, page: usize) {
+        self.pill_page = page.min(self.config.pill.trang.len());
+        if let Some(s) = self.settings.as_mut().filter(|s| s.tab == crate::settings::Tab::Pill) {
+            s.delete_page = false;
+            s.editing = None;
+            s.picked = None;
+            s.pill_reveal = None;
+        }
+    }
+
+    pub(crate) fn add_page(&mut self, lyrics: bool, fx: &mut Vec<Effect>) {
+        let pages = &mut self.config.pill.trang;
+        if pages.len() + 1 >= MAX_PAGES || (lyrics && pages.iter().any(|p| p.id == "loi")) {
+            return;
+        }
+        pages.push(PillPage { id: if lyrics { "loi".into() } else { String::new() }, ..Default::default() });
+        self.select_page(self.config.pill.trang.len());
+        self.save_pages(None, fx);
+    }
+
+    pub(crate) fn rename_page(&mut self, text: &str, fx: &mut Vec<Effect>) {
+        let name: String = text.trim().chars().take(48).collect();
+        let page = self.page_index();
+        if page == 0 {
+            self.config.pill.ten.clone_from(&name);
+            fx.push(Effect::EditConfig(Edit::Put("pill".into(), "ten".into(), Value::Text(name))));
+        } else {
+            self.config.pill.trang[page - 1].ten = name;
+            self.save_pages(None, fx);
+        }
+    }
+
+    pub(crate) fn delete_page(&mut self, confirm: bool, fx: &mut Vec<Effect>) {
+        if confirm && !self.settings.as_ref().is_some_and(|s| s.delete_page) {
+            return;
+        }
+        let page = self.page_index();
+        let Some(p) = self.extra_page() else { return };
+        if !p.o.is_empty() && !confirm {
+            if let Some(s) = &mut self.settings {
+                s.delete_page = true;
+            }
+            return;
+        }
+        self.config.pill.trang.remove(page - 1);
+        self.select_page(page);
+        self.save_pages(Some(page - 1), fx);
+    }
+
     /// Mọi thứ thêm được vào bảng chính mà chưa có trong đó. Hình nền và hàng app chỉ hợp với thanh.
     pub fn spare_tiles(&self) -> Vec<WidgetId> {
-        let used = self.tiles();
         let own = widget::PILL_ONLY.iter().chain(widget::ALL.iter()).map(|i| i.id);
         own.chain(self.widgets.plugins.iter().map(|p| p.id))
-            .filter(|id| !matches!(*id, "hinh_nen" | "ung_dung") && !used.contains(id))
+            .filter(|id| !matches!(*id, "hinh_nen" | "ung_dung") && self.tile_page(id).is_none())
             .collect()
     }
 
@@ -43,10 +138,11 @@ impl App {
         if matches!(self.open, Some(Open { place: Place::Menu(Menu::Cluster(_)), .. })) {
             self.set_open(None, fx);
         }
+        let page = if self.extra_page().is_some_and(|p| !p.id.is_empty()) { 0 } else { self.page_index() };
         let pill = &mut self.config.pill;
-        pill.o.retain(|x| x != id);
+        pill.remove_tile(id);
         if on {
-            pill.o.push(id.into());
+            pill.list(page).push(id.into());
             // Người dùng từng tắt thẻ Hôm nay bằng khoá riêng của nó.
             if id == "lich" && !pill.hom_nay {
                 pill.hom_nay = true;
@@ -64,8 +160,16 @@ impl App {
     }
 
     fn save_tiles(&self, fx: &mut Vec<Effect>) {
+        if !self.config.pill.trang.is_empty() {
+            return self.save_pages(None, fx);
+        }
         let list = Value::List(self.config.pill.o.clone());
         fx.push(Effect::EditConfig(Edit::Put("pill".into(), "o".into(), list)));
+    }
+
+    fn save_pages(&self, removed: Option<usize>, fx: &mut Vec<Effect>) {
+        let pill = &self.config.pill;
+        fx.push(Effect::EditConfig(Edit::PillPages { first: pill.o.clone(), pages: pill.trang.clone(), removed }));
     }
 
     pub(crate) fn sort_tile(&mut self, carried: u64, step: Sorted, fx: &mut Vec<Effect>) {
@@ -81,13 +185,14 @@ impl App {
                     id,
                     away: from_spare,
                     from_spare,
-                    before: self.config.pill.o.clone(),
-                    before_hom_nay: self.config.pill.hom_nay,
+                    before: self.config.pill.clone(),
+                    page: self.page_index(),
                 });
                 self.keep_panel(true);
             }
             return;
         }
+        let page = self.page_index();
         let Some(sorting) = &mut self.tile_sorting else { return };
         let id = sorting.id;
         match step {
@@ -97,27 +202,35 @@ impl App {
                 if id == "lich" && !self.config.pill.hom_nay {
                     self.config.pill.hom_nay = true;
                 }
-                let o = &mut self.config.pill.o;
-                o.retain(|x| x != id);
+                let dest = (0..=self.config.pill.trang.len()).find(|&i| page_slot(i) == slot).unwrap_or(page);
+                if dest > 0 && !self.config.pill.trang[dest - 1].id.is_empty() {
+                    return;
+                }
+                self.config.pill.remove_tile(id);
+                let o = self.config.pill.list(dest);
                 let at = o.iter().position(|x| code(x) == slot).map_or(o.len(), |i| i + usize::from(after));
                 o.insert(at, id.into());
+                if page != dest { self.select_page(dest); }
             }
             Sorted::Away => {
                 sorting.away = true;
                 if sorting.from_spare {
-                    self.config.pill.o.clone_from(&sorting.before);
-                    self.config.pill.hom_nay = sorting.before_hom_nay;
+                    self.config.pill.o.clone_from(&sorting.before.o);
+                    self.config.pill.trang.clone_from(&sorting.before.trang);
+                    self.config.pill.hom_nay = sorting.before.hom_nay;
                 } else {
-                    self.config.pill.o.retain(|x| x != id);
+                    self.config.pill.remove_tile(id);
                 }
             }
             Sorted::Cancel => {
-                self.config.pill.o = std::mem::take(&mut sorting.before);
-                self.config.pill.hom_nay = sorting.before_hom_nay;
+                self.config.pill.o = std::mem::take(&mut sorting.before.o);
+                self.config.pill.trang = std::mem::take(&mut sorting.before.trang);
+                self.config.pill.hom_nay = sorting.before.hom_nay;
+                self.pill_page = sorting.page;
             }
             Sorted::Drop => {
-                let hom_nay_changed = self.config.pill.hom_nay != sorting.before_hom_nay;
-                let moved = sorting.before != self.config.pill.o;
+                let hom_nay_changed = self.config.pill.hom_nay != sorting.before.hom_nay;
+                let moved = sorting.before.o != self.config.pill.o || sorting.before.trang != self.config.pill.trang;
                 let away = sorting.away;
                 if hom_nay_changed {
                     fx.push(Effect::EditConfig(Edit::Put(
@@ -171,6 +284,131 @@ mod tests {
 
     fn list(ids: &[&str]) -> Value {
         Value::List(ids.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn pages_round_trip_without_losing_comments_or_loading_missing_plugins() {
+        let src = "[pill]\no = ['viec'] # đầu\n[[pill.trang]]\nten = 'Máy' # tên\no = ['viec','mang','plugin-da-go']\n";
+        let mut app = App::new(config::parse(src).unwrap(), Saved::default());
+        assert_eq!(app.tiles(), ["viec"]);
+        run(&mut app, Do::PillPage(1));
+        assert_eq!(app.tiles(), ["mang"]);
+        assert!(!app.spare_tiles().contains(&"viec"));
+        let mut fx = vec![];
+        app.rename_page("Mạng", &mut fx);
+        let Effect::EditConfig(edit) = &fx[0] else { panic!() };
+        let out = config::edit(src, edit).unwrap();
+        assert!(out.contains("# tên") && out.contains("# đầu"));
+        assert_eq!(config::parse(&out).unwrap().pill, app.config.pill);
+        for _ in 0..8 {
+            run(&mut app, Do::AddPage(true));
+            run(&mut app, Do::AddPage(false));
+        }
+        assert_eq!(app.config.pill.trang.len(), 5);
+        assert_eq!(app.config.pill.trang.iter().filter(|p| p.id == "loi").count(), 1);
+    }
+
+    #[test]
+    fn adding_and_deleting_pages_keeps_adjacent_notes() {
+        let mut src = "[pill]\no = [\n # còn ở trang đầu\n 'viec',\n]\n[t3code]\nenabled = false\n".to_owned();
+        let mut app = App::new(config::parse(&src).unwrap(), Saved::default());
+        for action in [Do::AddPage(false), Do::AddPage(true), Do::PillPage(1), Do::DeletePage(false), Do::DeletePage(false)] {
+            for effect in run(&mut app, action) {
+                if let Effect::EditConfig(edit) = effect {
+                    src = config::edit(&src, &edit).unwrap();
+                }
+            }
+            assert_eq!(config::parse(&src).unwrap().pill, app.config.pill);
+            assert!(src.contains("# còn ở trang đầu") && src.contains("[t3code]"));
+        }
+        assert!(!src.contains("[[pill.trang]]"));
+    }
+
+    #[test]
+    fn page_confirmation_cannot_delete_the_replacement_page_after_reload() {
+        use crate::msg::Event;
+        let mut app = app();
+        run(&mut app, Do::Tiles(None));
+        run(&mut app, Do::AddPage(false));
+        run(&mut app, Do::Tile("mang", true));
+        run(&mut app, Do::DeletePage(false));
+        assert!(app.settings.as_ref().unwrap().delete_page);
+        let mut fresh = app.config.clone();
+        fresh.pill.trang[0].o = vec!["nhac".into()];
+        app.on(50, Msg::Event(Event::Config(Box::new(fresh.clone()))));
+        assert!(!app.settings.as_ref().unwrap().delete_page);
+        run(&mut app, Do::DeletePage(true));
+        assert_eq!(app.config.pill, fresh.pill);
+    }
+
+    #[test]
+    fn reloading_pages_during_sort_cannot_restore_a_deleted_page() {
+        use crate::msg::Event;
+        for end in [Sorted::Cancel, Sorted::Drop] {
+            let mut app = app();
+            run(&mut app, Do::Tiles(None));
+            run(&mut app, Do::AddPage(false));
+            run(&mut app, Do::PillPage(0));
+            step(&mut app, "viec", Sorted::Start);
+            step(&mut app, "viec", Sorted::Near(page_slot(1), false));
+            let fresh = Config::default();
+            app.on(50, Msg::Event(Event::Config(Box::new(fresh.clone()))));
+            step(&mut app, "viec", Sorted::Away);
+            let fx = step(&mut app, "viec", end);
+            assert_eq!(app.config.pill, fresh.pill);
+            assert!(!fx.iter().any(|e| matches!(e, Effect::EditConfig(_))));
+            assert!(app.tile_sorting.is_none());
+        }
+    }
+
+    #[test]
+    fn move_between_pages_cancel_confirm_delete_and_return_to_stock() {
+        let mut app = app();
+        run(&mut app, Do::Tiles(None));
+        run(&mut app, Do::AddPage(false));
+        for end in [Sorted::Cancel, Sorted::Drop] {
+            run(&mut app, Do::PillPage(0));
+            step(&mut app, "viec", Sorted::Start);
+            step(&mut app, "viec", Sorted::Near(page_slot(1), false));
+            assert_eq!(app.tiles(), ["viec"]);
+            assert!(!app.config.pill.o.iter().any(|x| x == "viec"));
+            step(&mut app, "viec", end);
+            assert_eq!(app.tile_page("viec"), Some(usize::from(end == Sorted::Drop)));
+        }
+        run(&mut app, Do::DeletePage(false));
+        assert!(app.settings.as_ref().unwrap().delete_page);
+        assert_eq!(app.page_index(), 1);
+        run(&mut app, Do::DeletePage(true));
+        assert_eq!(app.page_index(), 0);
+        assert!(app.spare_tiles().contains(&"viec"));
+    }
+
+    #[test]
+    fn code_sources_follow_the_visible_page() {
+        let mut app = app();
+        app.config.pill.o = vec!["du_an".into()];
+        app.config.pill.trang.push(PillPage { o: vec!["cong_dev".into()], ..Default::default() });
+        app.on(1, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
+        let look = app.coding.private.look;
+        assert!(look.project && !look.ports && !look.containers);
+        run(&mut app, Do::PillPage(1));
+        let look = app.coding.private.look;
+        assert!(!look.project && look.ports && look.containers);
+    }
+
+    #[test]
+    fn page_only_widget_sleeps_offscreen_and_selection_survives_dismiss() {
+        let mut app = app();
+        app.config.pill.trang.push(PillPage { o: vec!["mang".into()], ..Default::default() });
+        let open = Msg::Do(0, Action::Open(Place::Panel(Page::Home)));
+        app.on(1, open.clone());
+        assert!(!app.tile_visible("mang"));
+        run(&mut app, Do::PillPage(1));
+        assert!(app.tile_visible("mang"));
+        app.on(30, Msg::Do(0, Action::Dismiss));
+        assert!(!app.tile_visible("mang"));
+        app.on(40, open);
+        assert!(app.tile_visible("mang"));
     }
 
     #[test]

@@ -218,7 +218,7 @@ mod tests {
                 }
             }
         });
-        let window = rx.recv().unwrap();
+        let window = rx.recv_timeout(Duration::from_secs(15)).unwrap();
         assert_eq!(state(window), (false, true));
 
         let shared = Shared::default();
@@ -230,7 +230,7 @@ mod tests {
             run(&own, |_| {});
         });
         let settle = |want: (bool, bool)| {
-            let end = Instant::now() + Duration::from_secs(3);
+            let end = Instant::now() + Duration::from_secs(10);
             while state(window) != want && Instant::now() < end {
                 thread::sleep(Duration::from_millis(10));
             }
@@ -243,7 +243,14 @@ mod tests {
             let from = state(window).0;
             for i in 0..clicks {
                 put(&shared, window, if i % 2 == 0 { from } else { !from });
-                thread::sleep(Duration::from_millis(30));
+                // Bấm dồn khi cửa sổ còn đang xử lý lần thu/phóng đầu tiên.
+                if i == 0 {
+                    let end = Instant::now() + Duration::from_secs(10);
+                    while RESIZED.load(Ordering::Relaxed) == 0 {
+                        assert!(Instant::now() < end, "chưa nhận WM_SIZE");
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
             }
             let small = if clicks % 2 == 1 { !from } else { from };
             settle((small, !small));

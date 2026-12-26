@@ -704,8 +704,11 @@ fn is_loose_app(path: &str, name: &str) -> bool {
     let file = path.rsplit('\\').next().unwrap_or(path);
     let name = name.to_lowercase();
     !name.is_empty()
+        && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && path.as_bytes().get(1..3) == Some(b":\\")
-        && path.ends_with(".exe")
+        && !path[3..].contains([':', '/'])
+        && !path[3..].split('\\').any(|s| matches!(s, "" | "." | ".."))
+        && file.len() > 4 && file.ends_with(".exe")
         && !PLACES.iter().any(|p| path.contains(p))
         && !WORDS.iter().any(|w| file.contains(w) || name.contains(w))
 }
@@ -2345,6 +2348,20 @@ mod tests {
                 catalog.contains(id),
                 "start_pins chỉ được trả các id có trong danh sách"
             );
+        }
+    }
+
+    #[test]
+    fn loose_apps_require_a_drive_letter_and_a_regular_exe_path() {
+        assert!(is_loose_app(r"d:\tải xuống\tiện ích.exe", "Tiện ích"));
+        for path in [
+            r"1:\sai\app.exe",
+            r"d:\sai\file.txt:app.exe",
+            r"d:\cong-cu\..\windows\cmd.exe",
+            r"d:\windows/system32/cmd.exe",
+            r"d:\cong-cu\.exe",
+        ] {
+            assert!(!is_loose_app(path, "App"), "{path}");
         }
     }
 

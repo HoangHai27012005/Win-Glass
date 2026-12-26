@@ -216,7 +216,9 @@ fn draw_node<A>(
         return;
     }
     let r = l.rect;
-    if n.opacity <= 0.0 || r.w <= 0.0 || r.h <= 0.0 {
+    // Độ mờ động chỉ áp lên Visual. Mặt chữ luôn đầy đủ kể cả lúc còn khuất.
+    let opacity = if is_root && skip_keyed && matches!(n.motion, crate::node::Motion::Lyric(_)) { 1. } else { n.opacity };
+    if opacity <= 0.0 || r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
     let color = n.color.unwrap_or(inherited_color);
@@ -230,7 +232,7 @@ fn draw_node<A>(
             || matches!(n.fill, Some(Fill::Pic(_)))
             || matches!(n.kind, Kind::Pic(_) | Kind::Surface(_) | Kind::Shape(Shape::Line { .. }))
             || n.scroll);
-    let needs_opacity = n.opacity < 0.999;
+    let needs_opacity = opacity < 0.999;
 
     let draw_body = |masked: bool| {
         if let Some(fill) = &n.fill {
@@ -268,7 +270,7 @@ fn draw_node<A>(
                 bottom: 1e6,
             }
         };
-        with_layer(rt, bounds, mask, n.opacity, || draw_body(needs_rounded_clip));
+        with_layer(rt, bounds, mask, opacity, || draw_body(needs_rounded_clip));
     } else if n.scroll {
         let clip = d2d_rect(r);
         // SAFETY: Cắt theo khung chữ nhật cuộn và luôn mở lại ngay sau khi vẽ xong.
@@ -368,7 +370,22 @@ fn draw_kind<A>(
                 draw_node(ink, rt, c, cl, scale, color, skip_keyed, false);
             }
         }
-        Kind::Text(s, style) => draw_text_in(rt, s, *style, ir, n.justify, n.align, color),
+        Kind::Text(s, style) => {
+            let draw = |c| draw_text_in(rt, s, *style, ir, n.justify, n.align, c);
+            // Ảnh tĩnh mô phỏng mặt nạ tại vị trí hiện hành. Khi chạy thật chỉ vẽ chữ một lần.
+            if !skip_keyed && let Some(sweep) = &n.sweep {
+                draw(color.alpha(0.42));
+                for row in sweep.rows(s, *style, ir.w) {
+                    let clip = d2d_rect(RectF { x: ir.x, y: ir.y + row.top, w: row.x, h: row.height });
+                    // SAFETY: Khung cắt hợp lệ, gỡ ngay sau khi vẽ trên cùng đích.
+                    unsafe {
+                        rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        draw(color);
+                        rt.PopAxisAlignedClip();
+                    }
+                }
+            } else { draw(color); }
+        }
         Kind::Input { hint, style, live, secret, .. } => {
             let dots = live.as_ref().filter(|_| *secret).map(|l| "•".repeat(l.value.chars().count()));
             let (s, color) = match live {

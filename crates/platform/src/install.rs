@@ -1465,9 +1465,14 @@ mod tests {
         let t = &sb.target;
         fs::create_dir_all(&t.install_dir).unwrap();
         fs::write(t.exe_path(), b"old").unwrap();
-        schedule_self_delete(&t.exe_path(), false).unwrap();
+        let private = schedule_self_delete(&t.exe_path(), false).unwrap();
+        assert_ne!(private, t.exe_path());
         fs::write(t.exe_path(), b"new").unwrap();
-        thread::sleep(Duration::from_secs(4));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while private.try_exists().unwrap() {
+            assert!(Instant::now() < deadline, "bản cũ chưa bị xoá");
+            thread::sleep(Duration::from_millis(50));
+        }
         assert_eq!(fs::read(t.exe_path()).unwrap(), b"new");
         assert_eq!(fs::read_dir(&t.install_dir).unwrap().count(), 1);
     }

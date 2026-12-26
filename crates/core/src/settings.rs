@@ -121,6 +121,7 @@ pub struct Settings {
     pub io_note: Option<(String, bool)>,
     /// Đang xem phần "Cách hoạt động" của trang Pill (`false` là "Sắp xếp ô").
     pub pill_behavior: bool,
+    pub delete_page: bool,
     /// Ô vừa được thêm hoặc chọn từ pill thật, để pill giả lập cuộn tới đúng ô đó.
     pub pill_reveal: Option<(WidgetId, u32)>,
     /// Kho chủ đề (chỉ nạp vào RAM khi mở, đóng là thả ngay).
@@ -140,20 +141,33 @@ pub struct Settings {
 }
 
 /// Chỉ giữ bản nháp trong trang hiện tại. Khoá chưa kiểm tra không vào cấu hình.
-#[derive(Clone, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct PluginForm {
     pub draft: std::collections::BTreeMap<String, String>,
     pub checking: Option<Ms>,
     pub result: Option<Result<String, String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PluginCheck {
     pub use_session: bool,
     pub id: WidgetId,
     pub turn: Ms,
     pub public: std::collections::BTreeMap<String, String>,
     pub secrets: std::collections::BTreeMap<String, String>,
+}
+
+// Bản nháp có cả ô công khai lẫn khoá. Không in giá trị khi ghi chẩn đoán.
+impl std::fmt::Debug for PluginForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginForm").field("checking", &self.checking).finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PluginCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginCheck").field("id", &self.id).field("turn", &self.turn).finish_non_exhaustive()
+    }
 }
 
 impl Settings {
@@ -221,6 +235,7 @@ impl Settings {
 /// Một ô gõ được.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
+    PageName,
     Engine(Option<usize>),
     /// Mục và khoá trong file cấu hình.
     Text(String, String),
@@ -303,6 +318,9 @@ pub enum Do {
     Sort { id: u64, step: Sorted, bar: bool },
     /// Thêm một ô vào cuối bảng chính của pill, hoặc bỏ ô đó.
     Tile(WidgetId, bool),
+    PillPage(usize),
+    AddPage(bool),
+    DeletePage(bool),
     /// Một bước kéo ô có mã `id` trong bảng chính, ở pill thật hay trong Cài đặt.
     TileSort { id: u64, step: Sorted },
     /// Mở trang Pill và chọn sẵn ô này.
@@ -647,7 +665,13 @@ impl App {
             }
             Do::Tile(id, on) => self.put_tile(id, on, fx),
             Do::TileSort { id, step } => self.sort_tile(id, step, fx),
+            Do::PillPage(page) => self.select_page(page),
+            Do::AddPage(lyrics) => self.add_page(lyrics, fx),
+            Do::DeletePage(confirm) => self.delete_page(confirm, fx),
             Do::Tiles(id) => {
+                if let Some(page) = id.and_then(|id| self.tile_page(id)) {
+                    self.select_page(page);
+                }
                 self.settings_do(mon, Do::Open(Tab::Pill), fx);
                 if let Some(s) = &mut self.settings {
                     s.pill_behavior = false;
@@ -682,7 +706,11 @@ impl App {
                 if form.checking.is_some() {
                     return;
                 }
-                let mut check = PluginCheck { use_session, id: p.id, turn: self.now, public: Default::default(), secrets: Default::default() };
+                // Có thể đóng rồi mở lại cùng plugin trước khi đồng hồ cập nhật.
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static NEXT_CHECK: AtomicU64 = AtomicU64::new(1);
+                let turn = NEXT_CHECK.fetch_add(1, Ordering::Relaxed);
+                let mut check = PluginCheck { use_session, id: p.id, turn, public: Default::default(), secrets: Default::default() };
                 for f in &p.fields {
                     if let Some(v) = form.draft.get(&f.key) && (!use_session || !f.secret) {
                         let to = if f.secret { &mut check.secrets } else { &mut check.public };
@@ -732,6 +760,7 @@ impl App {
                 }
                 match &mut self.settings {
                     Some(s) if s.mail.step != thu::Step::List => s.mail_back(&self.config.thu, fx),
+                    Some(s) if s.delete_page => s.delete_page = false,
                     Some(s) if s.editing.is_some() => {
                         s.editing = None;
                     }
@@ -1194,6 +1223,7 @@ impl App {
     /// Chữ đang có của một ô. Khoá bí mật không bao giờ được đọc lại để hiện.
     fn text_of(&self, slot: &Slot) -> String {
         match slot {
+            Slot::PageName => self.page_name().to_owned(),
             Slot::ThemeSaveName => {
                 let n = self.custom_themes.len() + 1;
                 crate::tf!("Chủ đề của tôi {n}", "My theme {n}")
@@ -1337,6 +1367,7 @@ impl App {
         // "Tên địa chỉ": địa chỉ là từ cuối cùng.
         let pair = || text.rsplit_once(char::is_whitespace).map(|(a, b)| (a.trim().to_string(), b.to_string()));
         match slot {
+            Slot::PageName => self.rename_page(text, fx),
             Slot::Text(section, key) if section.starts_with("plugin.") => {
                 if let Some(s) = &mut self.settings {
                     s.stage_field(&key, text);
@@ -1419,6 +1450,14 @@ impl App {
                             s.editing = Some(Slot::Zone);
                         }
                     }
+                }
+            }
+            Slot::Secret("tro_chuyen", key) => {
+                if let Some(s) = &mut self.settings {
+                    s.text.clear();
+                }
+                if !text.is_empty() {
+                    fx.push(Effect::Settings(Ask::Secret("tro_chuyen".into(), key, text.into())));
                 }
             }
             Slot::Secret(id, key) => {
@@ -1563,6 +1602,33 @@ mod tests {
 
     fn app() -> App {
         App::new(Config::default(), Saved::default())
+    }
+
+    #[test]
+    fn plugin_debug_does_not_print_draft_or_submitted_keys() {
+        let mut form = PluginForm::default();
+        form.draft.insert("key".into(), "gia-lap-nhay-cam".into());
+        let check = PluginCheck {
+            use_session: false,
+            id: "demo",
+            turn: 1,
+            public: Default::default(),
+            secrets: form.draft.clone(),
+        };
+        assert!(!format!("{form:?}").contains("gia-lap-nhay-cam"));
+        assert!(!format!("{:?}", Ask::CheckPlugin(Box::new(check))).contains("gia-lap-nhay-cam"));
+    }
+
+    #[test]
+    fn chat_key_is_saved_separately_from_plugin_drafts() {
+        let mut app = app();
+        let url = "https://example.org/chat".to_owned();
+        run(&mut app, Do::Open(Tab::Ai));
+        run(&mut app, Do::Edit(Some(Slot::Secret("tro_chuyen", url.clone()))));
+        run(&mut app, Do::Typing("gia-lap".into()));
+        let fx = run(&mut app, Do::Save);
+        assert!(fx.contains(&Effect::Settings(Ask::Secret("tro_chuyen".into(), url, "gia-lap".into()))));
+        assert!(app.settings.unwrap().plugin_form.draft.is_empty());
     }
 
     #[test]

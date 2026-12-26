@@ -1,7 +1,7 @@
 //! Đổi `HICON` / `HBITMAP` sang `Pic` (BGRA nhân sẵn alpha) và lấy icon thật của ứng dụng.
 
 use pilune_core::t;
-use std::cell::Cell;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::io;
@@ -64,18 +64,12 @@ impl Drop for ComGuard {
 }
 
 thread_local! {
-    static WORKER_COM_READY: Cell<bool> = const { Cell::new(false) };
+    static WORKER_COM: OnceCell<ComGuard> = const { OnceCell::new() };
 }
 
-/// Khởi tạo COM STA đúng một lần cho luồng nền dùng chung để tránh dựng/huỷ COM lặp lại mỗi việc.
+/// Giữ COM ấm trong lúc luồng chạy và trả đúng một lần khi luồng thoát.
 pub(crate) fn ensure_worker_com() {
-    WORKER_COM_READY.with(|ready| {
-        if !ready.get() {
-            // SAFETY: Luồng nền `Worker` sống suốt tiến trình; khởi tạo COM STA một lần giúp giữ ấm cache Shell.
-            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-            ready.set(true);
-        }
-    });
+    WORKER_COM.with(|slot| { slot.get_or_init(ComGuard::init); });
 }
 
 pub(crate) fn encode_wide_nul(s: &str) -> Vec<u16> {

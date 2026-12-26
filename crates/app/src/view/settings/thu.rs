@@ -30,19 +30,20 @@ pub(super) fn accounts(cx: &Cx, s: &Settings) -> N {
             _ => (t!("Hòm thư", "Mailbox").into(), mail::email_of_entry(entry), false),
         };
         let (status, retry) = match report.map(|b| &b.status) {
+            _ if !mail::is_valid_email(&address) => (t!("Địa chỉ không hợp lệ", "Invalid address"), false),
+            _ if !valid => (t!("Cần đăng nhập lại", "Sign-in required"), true),
             Some(BoxStatus::AuthFailed | BoxStatus::MissingPassword | BoxStatus::Unsupported(_)) => {
                 (t!("Cần đăng nhập lại", "Sign-in required"), true)
             }
             Some(BoxStatus::Error(_) | BoxStatus::Stale) => (t!("Đang thử lại", "Retrying"), true),
             Some(BoxStatus::Ok) => (t!("Đang chạy", "Connected"), false),
-            None if !valid => (t!("Cần đăng nhập lại", "Sign-in required"), true),
             None if cx.app.side_of("thu").is_none() => (t!("Đã lưu", "Saved"), true),
             None => (t!("Đang kiểm tra", "Checking"), false),
         };
         let mut items = vec![
             icon("k-mail", 22.),
             words(&name, &address),
-            text(status, 13., 500).color(if retry { WARN } else { MUTED }),
+            text(status, 13., 500).color(if retry || !valid { WARN } else { MUTED }),
         ];
         if retry {
             items.push(button(t!("Đăng nhập lại", "Sign in again"), action(Mail::Retry(entry.clone()))));
@@ -252,7 +253,7 @@ pub(super) fn wizard(cx: &Cx, s: &Settings) -> Vec<N> {
                     };
                     rows.push(
                         line(vec![
-                            words(t!("Đăng nhập trong trình duyệt", "Sign in in your browser"), &m.email),
+                            words(t!("Đăng nhập trong trình duyệt", "Use your browser to sign in"), &m.email),
                             primary(cx, label),
                         ])
                         .h(Len::Px(64.)),

@@ -161,7 +161,7 @@ impl Hasher {
 
 /// Lớp sẽ phóng to thì vẽ sẵn gấp đôi cỡ, để lúc to vẫn nét.
 fn fineness<A>(n: &Node<A>) -> f32 {
-    if n.zoom.is_some() { 2.0 } else { 1.0 }
+    if n.zoom.is_some() && !matches!(n.motion, Motion::Lyric(_)) { 2.0 } else { 1.0 }
 }
 
 /// Cạnh dài nhất của một mặt vẽ, pixel thật: giới hạn texture của Direct3D 11.
@@ -363,7 +363,8 @@ fn hash_node_content<A>(
                     track,
                 } => {
                     h.byte(2);
-                    h.f32_q(*value);
+                    // Đồng hồ tự chạy trên Composition, không dừng nó mỗi khi có sự kiện khác.
+                    if !matches!(n.motion, Motion::Progress(_)) { h.f32_q(*value); }
                     h.color(*c);
                     h.color(*track);
                 }
@@ -672,10 +673,84 @@ struct OwnedSurface {
     brush: CompositionSurfaceBrush,
     phys_w: i32,
     phys_h: i32,
+    sweep: Option<Box<LiveSweep>>,
+}
+
+struct LiveSweep {
+    clock: crate::node::Sweep,
+    started: Instant,
+    rows: Vec<SpriteVisual>,
+}
+
+impl LiveSweep {
+    fn close(self, parent: &ContainerVisual) {
+        for row in self.rows {
+            if let Ok(kids) = parent.Children() { let _ = kids.Remove(&row); }
+            let _ = row.Close();
+        }
+    }
 }
 
 impl OwnedSurface {
+    fn sync_sweep<A>(&mut self, comp: &Compositor, host: &ContainerVisual, n: &Node<A>, width: f32,
+        scale: f32, now: Instant) -> windows::core::Result<()> {
+        let wanted = n.sweep.as_deref();
+        if let (Some(live), Some(next)) = (&self.sweep, wanted) {
+            let elapsed = if live.clock.playing { now.duration_since(live.started).as_millis() as u64 } else { 0 };
+            if next.playing == live.clock.playing && next.marks == live.clock.marks
+                && next.position.abs_diff(live.clock.position.saturating_add(elapsed)) < 45 {
+                return Ok(());
+            }
+        }
+        if let Some(old) = self.sweep.take() {
+            old.close(host);
+            self.visual.SetOpacity(1.)?;
+        }
+        let (Some(clock), Kind::Text(s, style)) = (wanted, &n.kind) else { return Ok(()) };
+        let mut rows = Vec::new();
+        let linear = comp.CreateLinearEasingFunction()?;
+        for row in clock.rows(s, *style, width) {
+            // Mọi hàng dùng chung ảnh chữ. Chỉ mép phải của clip chạy trên compositor.
+            let copy = comp.CreateSpriteVisual()?;
+            copy.SetBrush(&self.brush)?;
+            copy.SetSize(self.visual.Size()?)?;
+            copy.SetOffset(self.visual.Offset()?)?;
+            let clip = comp.CreateInsetClip()?;
+            let top = (row.top + n.pad[1]) * scale + 1.;
+            clip.SetTopInset(top)?;
+            clip.SetBottomInset((self.phys_h as f32 - top - row.height * scale).max(0.))?;
+            let right = |x: f32| (self.phys_w as f32 - (n.pad[0] + x) * scale - 1.).max(0.);
+            clip.SetRightInset(right(row.x))?;
+            copy.SetClip(&clip)?;
+            if clock.playing && let Some(&(end, _)) = row.points.last() && end > clock.position {
+                let duration = end - clock.position;
+                let anim = comp.CreateScalarKeyFrameAnimation()?;
+                anim.SetDuration(ticks_ms(duration.clamp(1, 3_600_000)))?;
+                anim.InsertKeyFrame(0., right(row.x))?;
+                for (ms, x) in row.points {
+                    if ms > clock.position {
+                        let fraction = (ms - clock.position) as f32 / duration as f32;
+                        // Đi đến đầu từ cuối rồi mở hết clip ngay tại mốc cuối, kể cả khi thiếu thẻ kết thúc.
+                        if ms == end {
+                            anim.InsertKeyFrameWithEasingFunction(1_f32.next_down(), right(x), &linear)?;
+                            anim.InsertKeyFrame(1., 0.)?;
+                        } else {
+                            anim.InsertKeyFrameWithEasingFunction(fraction, right(x), &linear)?;
+                        }
+                    }
+                }
+                clip.StartAnimation(h!("RightInset"), &anim)?;
+            }
+            host.Children()?.InsertAtTop(&copy)?;
+            rows.push(copy);
+        }
+        self.visual.SetOpacity(0.42)?;
+        self.sweep = Some(Box::new(LiveSweep { clock: clock.clone(), started: now, rows }));
+        Ok(())
+    }
+
     fn close(self, parent: &ContainerVisual) {
+        if let Some(sweep) = self.sweep { sweep.close(parent); }
         crate::painter::note_freed(self.phys_w as usize * self.phys_h as usize * 4);
         let _ = self.visual.StopAnimation(h!("Offset"));
         let _ = self.visual.StopAnimation(h!("Offset.X"));
@@ -786,6 +861,7 @@ enum ValueVisualKind {
         clip: CompositionGeometricClip,
         fill_visual: ShapeVisual,
         full_w: f32,
+        ends_at: Option<Instant>,
         color: Color,
         track: Color,
     },
@@ -1252,7 +1328,7 @@ impl LayerSet {
                 let parent_vis = self.parent_container(live.parent_key);
                 // Mặt vẽ từ ngoài (MediaPlayer) tách ngay để không giữ brush sau khi bộ phát đóng.
                 if reduced_motion
-                    || motion == Motion::Jump
+                    || matches!(motion, Motion::Jump | Motion::Lyric(_))
                     || initial
                     || matches!(live.body, LayerBody::External(_))
                 {
@@ -1418,6 +1494,44 @@ impl LayerSet {
         drop(spec_map);
         self.tree = new_tree;
         discarded_any |= self.paint_near(comp, painter, ink, &node_refs, scrolls)?;
+        for spec in &self.tree.layers {
+            if let Motion::Progress(left) = spec.motion
+                && let Some(live) = self.layers.get_mut(&spec.key)
+                && let LayerBody::Value(vv) = &mut live.body
+                && let ValueVisualKind::Bar { fill_geom, full_w, ends_at, .. } = &mut vv.kind
+                && let Some(n) = node_refs.get(&spec.key)
+                && let Kind::Shape(Shape::Bar { value, .. }) = &n.node.kind
+            {
+                // Thanh tua vẫn chạy ở đoạn không lời, không cần đánh thức luồng UI.
+                let end = now + Duration::from_millis(u64::from(left));
+                if left > 0 && ends_at.is_some_and(|t| t.max(end).duration_since(t.min(end)) < Duration::from_millis(45)) {
+                    continue;
+                }
+                if left == 0 && ends_at.is_none() && (vv.val_track.target - *value).abs() < 0.00001 {
+                    continue;
+                }
+                *ends_at = (left > 0).then_some(end);
+                let x = *full_w * value.clamp(0., 1.);
+                vv.val_track.snap(*value);
+                if left == 0 {
+                    jump_to(comp, &*fill_geom, h!("Size.X"), x)?;
+                } else {
+                    let anim = comp.CreateScalarKeyFrameAnimation()?;
+                    anim.SetDuration(ticks_ms(u64::from(left)))?;
+                    anim.InsertKeyFrame(0., x)?;
+                    anim.InsertKeyFrameWithEasingFunction(1., *full_w, &comp.CreateLinearEasingFunction()?)?;
+                    fill_geom.StartAnimation(h!("Size.X"), &anim)?;
+                }
+            }
+            // Khi tắt hiệu ứng, câu cũ chuyển sang Jump nhưng vẫn cần gỡ lớp tô chữ.
+            if let Some(live) = self.layers.get_mut(&spec.key)
+                && let LayerBody::Surface { current: Some(surface), .. } = &mut live.body
+                && let Some(n) = node_refs.get(&spec.key)
+                && (surface.sweep.is_some() || n.node.sweep.is_some())
+            {
+                surface.sync_sweep(comp, &live.holder, n.node, spec.rect.w - n.node.pad[0] - n.node.pad[2], scale, now)?;
+            }
+        }
         Ok(discarded_any)
     }
 
@@ -1813,7 +1927,7 @@ impl LayerSet {
                 body.shape_visual.SetSize(Vector2 { x: body.r.target + 1.0, y: body.b.target + 1.0 })?;
             }
             LayerBody::Stretch(body)
-        } else if spec.motion == Motion::Value
+        } else if matches!(spec.motion, Motion::Value | Motion::Progress(_))
             && let Kind::Shape(sh) = &nref.node.kind
             && let Some(vv) = Self::create_value_visual(comp, host, sh, (pw, ph), scale)?
         {
@@ -2082,6 +2196,7 @@ impl LayerSet {
                         clip,
                         fill_visual,
                         full_w: pw,
+                        ends_at: None,
                         color: *color,
                         track: *track,
                     },
@@ -2194,6 +2309,7 @@ impl LayerSet {
             brush,
             phys_w,
             phys_h,
+            sweep: None,
         })
     }
 
@@ -2299,6 +2415,19 @@ impl LayerSet {
             live.pos_track.snap(target);
             jump_to(comp, &live.holder, h!("Offset.X"), target.x)?;
             jump_to(comp, &live.holder, h!("Offset.Y"), target.y)?;
+            return Ok(());
+        }
+
+        if let Motion::Lyric(delay) = motion {
+            let speed = crate::spring::tune().1;
+            let anim = comp.CreateScalarKeyFrameAnimation()?;
+            let curve = comp.CreateCubicBezierEasingFunction(Vector2 { x: 0.86, y: 0. }, Vector2 { x: 0.2, y: 1. })?;
+            anim.SetDuration(ticks_ms((750. * speed).max(1.) as u64))?;
+            anim.SetDelayTime(ticks_ms((f32::from(delay) * speed) as u64))?;
+            anim.InsertKeyFrameWithEasingFunction(1., target.y, &curve)?;
+            live.pos_track.snap(target);
+            if (from.x - to.x).abs() > 0.01 { jump_to(comp, &live.holder, h!("Offset.X"), target.x)?; }
+            live.holder.StartAnimation(h!("Offset.Y"), &anim)?;
             return Ok(());
         }
 
@@ -2784,6 +2913,92 @@ mod tests {
     use crate::node::*;
     use crate::paint::Ink;
     use pilune_core::color::{OK, WARN, WHITE};
+
+    #[test]
+    fn progress_bar_runs_and_pauses_without_bitmaps() {
+        use crate::painter::PAINTS;
+        let ui = crate::win::Ui::new().unwrap();
+        let (comp, painter, ink) = (ui.compositor(), ui.painter(), ui.ink());
+        let scrolls = HashMap::new();
+        let make = |value, ms| shape::<()>(Shape::Bar { value, color: WHITE, track: WARN },
+            Len::Px(312.), Len::Px(5.)).key(Key(1), Motion::Progress(ms));
+        let n = make(0., 180000);
+        PAINTS.set(0);
+        let mut set = LayerSet::new(comp, painter, ink, Key(1), &n, &layout(ink, &n, 312., 5.), 1., &scrolls).unwrap();
+        for (v, ms) in [(0.5, 90000), (0.5, 0), (0.2, 0), (0.2, 144000)] {
+            let n = make(v, ms);
+            set.sync(comp, painter, ink, &n, &layout(ink, &n, 312., 5.), 1., &scrolls, false, false).unwrap();
+            let LayerBody::Value(vv) = &set.layers[&Key(1)].body else { panic!() };
+            let ValueVisualKind::Bar { ends_at, .. } = &vv.kind else { panic!() };
+            assert_eq!(ends_at.is_some(), ms > 0);
+            assert_eq!(vv.val_track.target, v);
+        }
+        assert_eq!(PAINTS.get(), 0);
+        set.close(&comp.CreateContainerVisual().unwrap());
+    }
+
+    #[test]
+    fn disabling_lyrics_animation_restores_the_base_text_after_pause() {
+        let ui = crate::win::Ui::new().unwrap();
+        let (comp, painter, ink) = (ui.compositor(), ui.painter(), ui.ink());
+        let scrolls = HashMap::new();
+        let mut n = text::<()>("Gió qua", 24., 700).size(300., 50.).key(Key(7), Motion::Lyric(0));
+        let l = layout(ink, &n, 300., 50.);
+        let mut layers = LayerSet::new(comp, painter, ink, Key(1), &n, &l, 1., &scrolls).unwrap();
+        for playing in [Some(true), Some(false), Some(true), None] {
+            n.sweep = playing.map(|playing| Box::new(Sweep {
+                position: 200, playing, marks: vec![(0, 0), (1000, 4)],
+            }));
+            if playing.is_none() { n.motion = Motion::Jump; }
+            layers.sync(comp, painter, ink, &n, &l, 1., &scrolls, false, false).unwrap();
+            let LayerBody::Surface { current: Some(s), .. } = &layers.layers[&Key(7)].body else { panic!() };
+            assert_eq!(s.sweep.as_ref().map(|s| s.clock.playing), playing);
+            assert_eq!(s.visual.Opacity().unwrap(), if playing.is_some() { 0.42 } else { 1. });
+        }
+        layers.close(&comp.CreateContainerVisual().unwrap());
+    }
+
+    #[test]
+    fn lyrics_composition_paints_once_per_line() {
+        use crate::painter::PAINTS;
+        let ui = crate::win::Ui::new().unwrap();
+        let (comp, painter, ink) = (ui.compositor(), ui.painter(), ui.ink());
+        let scrolls = HashMap::new();
+        let make = |ms: u64| {
+            let active = ms / 3000;
+            let first = active.saturating_sub(4);
+            let lines = (first..active + 7).map(|i| {
+                let mut n = text::<()>(format!("Gấp mây thành phố {i}"), 24., 700)
+                    .size(438., 49.).color(WHITE)
+                    .key(Key::at("line", i), Motion::Lyric(15))
+                    .opacity(if active == i { 1. } else { 0.4 })
+                    .zoom(if active == i { 1. } else { 0.95 }, 24.);
+                if active == i {
+                    n.sweep = Some(Box::new(Sweep {
+                        position: ms % 3000,
+                        playing: true,
+                        marks: vec![(0, 0), (1000, 4), (2000, 9), (3000, 17)],
+                    }));
+                }
+                n
+            }).collect::<Vec<_>>();
+            let top = 105. - (active - first) as f32 * 49.;
+            col(lines).size(438., 364.).pad(0., top, 0., 0.).scroll().wheel(|_| ()).key(Key(1), Motion::Jump)
+        };
+        let n = make(0);
+        PAINTS.set(0);
+        let mut layers = LayerSet::new(comp, painter, ink, Key(1), &n, &layout(ink, &n, 438., 364.), 1., &scrolls).unwrap();
+        let mut peak = 0;
+        for ms in (0..180_000).step_by(500) {
+            let n = make(ms);
+            layers.sync(comp, painter, ink, &n, &layout(ink, &n, 438., 364.), 1., &scrolls, false, false).unwrap();
+            peak = peak.max(layers.pixel_bytes());
+        }
+        println!("Composition 180 s: {} lần vẽ, đỉnh {peak} byte", PAINTS.get());
+        assert_eq!(PAINTS.get(), 66);
+        assert_eq!(peak, 11 * 440 * 51 * 4);
+        layers.close(&comp.CreateContainerVisual().unwrap());
+    }
 
     #[test]
     fn diff_same_key_same_content_moved_emits_only_move() {

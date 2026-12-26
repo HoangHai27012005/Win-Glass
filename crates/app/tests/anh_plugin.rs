@@ -340,6 +340,29 @@ fn setup_pages() {
 }
 
 #[test]
+fn old_check_cannot_clear_a_new_draft_when_reopening_the_same_plugin() {
+    use pilune_core::msg::{Event, Msg};
+    use pilune_core::settings::Do;
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    app.widgets.plugins.push(make_plugin("youtube", &[], PluginState::NeedsSetup));
+    let run = |app: &mut App, action| app.on(10, Msg::Do(0, Action::Settings(action)));
+    let check = |app: &mut App, channel| {
+        run(app, Do::Plugin(Some("youtube")));
+        app.settings.as_mut().unwrap().stage_field("kenh", channel);
+        run(app, Do::CheckPlugin);
+        app.settings.as_ref().unwrap().plugin_form.checking.unwrap()
+    };
+    let old = check(&mut app, "@one");
+    run(&mut app, Do::Plugin(None));
+    let new = check(&mut app, "@two");
+    app.on(11, Msg::Event(Event::PluginChecked("youtube", old, Default::default(), Ok("42".into()))));
+    let form = &app.settings.as_ref().unwrap().plugin_form;
+    assert_eq!(form.checking, Some(new));
+    assert_eq!(form.draft["kenh"], "@two");
+}
+
+#[test]
 fn setup_click_and_failed_check_keep_the_draft_private() {
     use pilune_core::msg::{Effect, Event, Msg};
     use pilune_core::settings::{Ask, Do, Slot, Tab};

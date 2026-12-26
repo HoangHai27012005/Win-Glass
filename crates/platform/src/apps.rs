@@ -3232,27 +3232,44 @@ mod tests {
                 }
             }),
         );
-        // Chờ quét đầu và nạp tên/icon xong hẳn trước khi đo nhịp đổi tiêu đề.
-        pump_for(Duration::from_millis(300));
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            pump_now();
+            let st = apps.inner.borrow();
+            if st.tracked_windows.contains(&(win.0.0 as isize))
+                && st.pending_refresh.is_none()
+                && st.meta.values().all(|m| matches!(m, MetaState::Ready(_)))
+            {
+                break;
+            }
+            assert!(Instant::now() < until, "chưa quét xong cửa sổ thử");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         events.lock().unwrap().clear();
 
-        // Đổi tiêu đề 100 lần liên tiếp trong vòng 100 ms, có bơm thông điệp ở giữa.
-        let start = Instant::now();
+        // Mỗi ms ảo một thông báo thật qua bộ xử lý WinEvent. Không bơm WM_TIMER
+        // giữa chừng để tốc độ máy không quyết định số lần quét. Cho timer nổ sớm 16 ms.
+        let weak = Rc::downgrade(&apps.inner);
+        let mut due = None;
         for i in 1..=100u32 {
             let wide = encode_wide_nul(&format!("pilune-burst-{i}"));
-            // SAFETY: win.0 thuộc luồng này; wide kết thúc bằng NUL.
-            unsafe {
-                let _ = SetWindowTextW(win.0, PCWSTR(wide.as_ptr()));
+            // SAFETY: win.0 thuộc luồng này, wide kết thúc bằng NUL.
+            unsafe { SetWindowTextW(win.0, PCWSTR(wide.as_ptr())).unwrap(); }
+            let mut st = apps.inner.borrow_mut();
+            if due == Some(i) {
+                st.on_timer();
+                due = None;
             }
-            pump_now();
+            st.on_win_event(EVENT_OBJECT_NAMECHANGE, win.0, &weak);
+            assert_eq!(st.pending_refresh, Some(RefreshKind::Slow));
+            due.get_or_insert(i + SLOW_DELAY_MS.saturating_sub(16).max(1));
         }
-        assert!(
-            start.elapsed() <= Duration::from_millis(100),
-            "vòng lặp thử kéo dài quá 100 ms: {:?}",
-            start.elapsed()
-        );
-
-        pump_for(Duration::from_millis(200));
+        // Lượt cuối phải đi qua timer và hàng đợi Windows thật.
+        let end = Instant::now() + Duration::from_secs(10);
+        while apps.inner.borrow().pending_refresh.is_some() {
+            assert!(Instant::now() < end, "thiếu lần quét cuối");
+            pump_for(Duration::from_millis(5));
+        }
 
         let captured = events.lock().unwrap();
         let count = captured.len();

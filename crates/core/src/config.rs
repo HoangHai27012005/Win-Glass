@@ -716,6 +716,8 @@ fn default_giay_tin() -> u8 {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PillConfig {
+    pub ten: String,
+    pub trang: Vec<PillPage>,
     pub dang: Shape,
     pub mo_bang: OpenBy,
     /// Mép màn hình của pill.
@@ -746,6 +748,17 @@ pub struct PillConfig {
     pub bo_qua_app: Vec<String>,
 }
 
+pub const MAX_PAGES: usize = 6;
+
+#[derive(Clone, Default, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PillPage {
+    pub ten: String,
+    pub o: Vec<String>,
+    /// Rỗng là lưới ô thông thường, "loi" dành cho lời bài hát.
+    pub id: String,
+}
+
 fn default_hide() -> u8 {
     5
 }
@@ -769,6 +782,8 @@ impl Default for PillConfig {
             an_sau: default_hide(),
             giu_nhac: true,
             o: default_tiles(),
+            ten: String::new(),
+            trang: Vec::new(),
             hom_nay: true,
             giay_tin: default_giay_tin(),
             tai_file: true,
@@ -1223,6 +1238,7 @@ impl CleanConfig {
 /// Một thay đổi Pilune tự ghi vào file cấu hình. Phần còn lại của file, kể cả ghi chú, phải giữ nguyên.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
+    PillPages { first: Vec<String>, pages: Vec<PillPage>, removed: Option<usize> },
     PinnedApps(Vec<String>),
     AppOrder(Vec<String>),
     AppGroups { groups: Vec<AppGroup>, order: Vec<String> },
@@ -1443,6 +1459,11 @@ tai_file = true
 # AppUserModelID hoặc tên app không hiện thông báo trên pill.
 bo_qua_app = []
 
+# Thêm tối đa 5 trang sau trang chính. Một ô chỉ nằm ở một trang.
+# [[pill.trang]]
+# ten = \"Máy tính\"
+# o = [\"may_tinh\", \"mang\", \"o_dia\"]
+
 [t3code]
 # Bật để đọc hạn mức AI và trạng thái agent từ T3 Code.
 enabled = false
@@ -1633,6 +1654,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
     cfg.thanh.co_icon = cfg.thanh.co_icon.clamp(16, 32);
     cfg.thanh.tre_hien = cfg.thanh.tre_hien.min(5000);
     cfg.thanh.truot = cfg.thanh.truot.min(300);
+    cfg.pill.trang.truncate(MAX_PAGES - 1);
+    let mut lyrics = false;
+    cfg.pill.trang.retain(|p| p.id.is_empty() || (p.id == "loi" && !std::mem::replace(&mut lyrics, true)));
     cfg.pill.giay_tin = cfg.pill.giay_tin.clamp(3, 15);
     cfg.giao_dien.kinh_mo = cfg.giao_dien.kinh_mo.min(100);
     cfg.giao_dien.kinh_phu = cfg.giao_dien.kinh_phu.min(100);
@@ -1657,6 +1681,42 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
     })?;
 
     match e {
+        Edit::PillPages { first, pages, removed } => {
+            let pill = table_mut(&mut doc, "pill")?;
+            // Khi chỉ đổi tên hay thêm trang, giữ cả ghi chú giữa các phần tử của mảng cũ.
+            let update_tiles = |t: &mut toml_edit::Table, ids: &[String]| {
+                let same = t.get("o").and_then(toml_edit::Item::as_array).is_some_and(|arr| {
+                    arr.iter().map(toml_edit::Value::as_str).eq(ids.iter().map(|s| Some(s.as_str())))
+                });
+                if !same {
+                    set_value(t, "o", str_array(ids));
+                }
+            };
+            update_tiles(pill, first);
+            let mut tables = pill.remove("trang").and_then(|i| i.into_array_of_tables().ok()).unwrap_or_default();
+            if let Some(i) = *removed && i < tables.len() {
+                tables.remove(i);
+            }
+            for (i, page) in pages.iter().enumerate() {
+                if i == tables.len() {
+                    tables.push(toml_edit::Table::new());
+                }
+                let table = tables.get_mut(i).unwrap();
+                set_value(table, "ten", page.ten.as_str().into());
+                update_tiles(table, &page.o);
+                if page.id.is_empty() {
+                    table.remove("id");
+                } else {
+                    set_value(table, "id", page.id.as_str().into());
+                }
+            }
+            while tables.len() > pages.len() {
+                tables.remove(tables.len() - 1);
+            }
+            if !tables.is_empty() {
+                pill.insert("trang", toml_edit::Item::ArrayOfTables(tables));
+            }
+        }
         Edit::PinnedApps(apps) => {
             let t = table_mut(&mut doc, "ung_dung")?;
             set_value(t, "ghim", str_array(apps));

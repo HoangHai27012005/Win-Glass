@@ -387,6 +387,14 @@ impl Inner {
         }
     }
 
+    fn saved(&mut self, entry: &str, key: &str) {
+        if !self.trackers.iter().any(|t| t.key == key) {
+            self.trackers.push(BoxTracker::new(entry.into()));
+        }
+        // Cả hòm vừa thêm cũng cần số phiên mới để loại kết quả từ lần trước.
+        self.reset(key);
+    }
+
     fn finish(&mut self, key: &str, version: u64, outcome: BoxOutcome) {
         let Some(t) = self.trackers.iter_mut().find(|t| t.key == key && t.version == version) else {
             return;
@@ -548,10 +556,7 @@ fn persist(shared: &Shared, verified: Verified, cancel: &AtomicBool,
     st.saving = None;
     result?;
     if let Some(snapshot) = snapshot && let ParseBox::Ok(spec) = parse_box(&entry) {
-        st.reset(&key);
-        if !st.trackers.iter().any(|t| t.key == key) {
-            st.trackers.push(BoxTracker::new(entry.clone()));
-        }
+        st.saved(&entry, &key);
         if let Some(t) = st.trackers.iter_mut().find(|t| t.key == key) {
             t.access = access;
             t.apply(unix_now(), &spec, Ok(snapshot));
@@ -806,6 +811,23 @@ mod tests {
         st.reset(&key);
         st.finish(&key, version, BoxOutcome::Fetched(spec, Err(MailError::AuthFailed)));
         assert!(st.trackers[0].is_due(1000));
+    }
+
+    #[test]
+    fn readding_before_config_reload_rejects_the_old_mail_request() {
+        let spec = sample_spec();
+        let key = mail::entry_key(&spec.email);
+        let mut st = Inner::default();
+        // Cả hai lượt lưu đều hoàn tất trước khi luồng đọc cấu hình nhận ra hòm mới.
+        st.saved(&spec.email, &key);
+        st.sync_entries(&[spec.email.clone(), "b@gmail.com".into()]);
+        let old = st.trackers[0].version;
+        st.sync_entries(&["b@gmail.com".into()]);
+        st.saved(&spec.email, &key);
+        st.sync_entries(&[spec.email.clone(), "b@gmail.com".into()]);
+        st.finish(&key, old, BoxOutcome::Fetched(spec, Err(MailError::AuthFailed)));
+        assert!(!st.trackers[0].halted);
+        assert!(st.trackers[0].report.is_none());
     }
 
     #[test]

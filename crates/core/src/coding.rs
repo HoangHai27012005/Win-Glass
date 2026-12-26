@@ -155,17 +155,15 @@ impl Coding {
 }
 
 /// Những gì cần đọc cho nơi đang mở và cho các cụm trên thanh.
-fn look(open: Option<&Open>, ports: bool, preview: bool) -> Look {
-    let none = Look { ports, containers: ports, ..Look::default() };
+fn look(open: Option<&Open>, ports: bool, project: bool) -> Look {
+    let none = Look { project, ports, containers: ports, ..Look::default() };
     match open.map(|o| &o.place) {
-        Some(Place::Panel(Page::Home)) => Look { project: true, ports: true, containers: true, ..none },
         Some(Place::Panel(Page::Sweep)) => Look { project: true, ..none },
         Some(Place::Panel(Page::Project) | Place::Card(Card::Project)) => Look { project: true, changes: true, ..none },
         Some(Place::Panel(Page::Ports)) => Look { ports: true, containers: true, ..none },
         Some(Place::Panel(Page::Quota) | Place::Card(Card::Quota)) => Look { tokens: true, ..none },
         Some(Place::Card(Card::GitHub)) => Look { github: true, ..none },
         Some(Place::Card(Card::Walls(tab))) => Look { walls: Some(*tab), ..none },
-        None if preview => Look { project: true, ports: true, containers: true, ..none },
         _ => none,
     }
 }
@@ -245,7 +243,8 @@ impl App {
         let look = if self.away {
             Look::default()
         } else {
-            look(self.open.as_ref(), self.side_of("cong_dev").is_some(), self.pill_preview_open())
+            let ports = self.side_of("cong_dev").is_some() || self.tile_visible("cong_dev");
+            look(self.open.as_ref(), ports, self.tile_visible("du_an"))
         };
         if look != self.coding.private.look {
             if look.walls != self.coding.private.look.walls {

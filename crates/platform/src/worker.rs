@@ -1,7 +1,6 @@
 //! Luồng nền dùng chung. Mọi việc đọc lặp lại đều chạy trong cùng một nhịp 2 giây.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,10 +10,9 @@ pub const TICK: Duration = Duration::from_secs(2);
 type Job = Box<dyn FnOnce() + Send>;
 
 struct Poll {
-    alive: Weak<()>,
+    job: Weak<Mutex<dyn FnMut() + Send>>,
     every: u32,
     left: u32,
-    job: Box<dyn FnMut() + Send>,
 }
 
 #[derive(Default)]
@@ -23,20 +21,37 @@ struct State {
     polls: Vec<Poll>,
     slow: VecDeque<Job>,
     slow_running: bool,
+    paused: bool,
+    closed: bool,
 }
 
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
-    paused: AtomicBool,
+}
+
+// Luồng chỉ giữ hàng đợi. Chủ cuối cùng đánh thức nó để thoát sau các việc đã nhận.
+struct Owner {
+    queue: Arc<Shared>,
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.queue.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.queue.wake.notify_one();
+    }
 }
 
 #[derive(Clone)]
-pub struct Worker(Arc<Shared>);
+pub struct Worker(Arc<Owner>);
 
-/// Còn giữ thì việc lặp còn chạy, bỏ đi thì thôi.
-pub struct PollHandle(#[allow(dead_code)] Arc<()>);
+/// Bỏ nguồn là nhả ngay dữ liệu của nó, kể cả khi đang khoá máy.
+/// Một lượt đã bắt đầu vẫn được chạy xong bên ngoài khoá hàng đợi.
+pub struct PollHandle {
+    _job: Arc<Mutex<dyn FnMut() + Send>>,
+    _worker: Worker,
+}
 
 /// Chạy một việc có thể đứng chờ rất lâu trên luồng riêng của nó.
 pub fn aside(job: impl FnOnce() + Send + 'static) {
@@ -52,22 +67,22 @@ impl Worker {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         thread::Builder::new().name("nen".into()).spawn(move || run(&s)).expect("không tạo được luồng nền");
-        Self(shared)
+        Self(Arc::new(Owner { queue: shared }))
     }
 
     /// Xếp một việc ngắn vào hàng đợi của luồng nền.
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
-        self.0.state.lock().unwrap().jobs.push_back(Box::new(job));
-        self.0.wake.notify_one();
+        self.0.queue.state.lock().unwrap().jobs.push_back(Box::new(job));
+        self.0.queue.wake.notify_one();
     }
 
     /// Xếp một việc lâu, ví dụ chạy công cụ bên ngoài. Các việc lâu chạy lần lượt trên một luồng riêng,
     /// luồng đó tự hết khi không còn việc.
     pub fn slow(&self, job: impl FnOnce() + Send + 'static) {
-        let mut st = self.0.state.lock().unwrap();
+        let mut st = self.0.queue.state.lock().unwrap();
         st.slow.push_back(Box::new(job));
         if !std::mem::replace(&mut st.slow_running, true) {
-            let s = self.0.clone();
+            let s = self.0.queue.clone();
             thread::Builder::new().name("cham".into()).spawn(move || run_slow(&s)).expect("không tạo được luồng chậm");
         }
     }
@@ -75,21 +90,20 @@ impl Worker {
     /// Chạy `job` ngay lần đầu, rồi lặp lại sau mỗi `every` nhịp 2 giây.
     #[must_use]
     pub fn every(&self, every: u32, job: impl FnMut() + Send + 'static) -> PollHandle {
-        let h = Arc::new(());
-        self.0.state.lock().unwrap().polls.push(Poll {
-            alive: Arc::downgrade(&h),
+        let h: Arc<Mutex<dyn FnMut() + Send>> = Arc::new(Mutex::new(job));
+        self.0.queue.state.lock().unwrap().polls.push(Poll {
+            job: Arc::downgrade(&h),
             every: every.max(1),
             left: 0,
-            job: Box::new(job),
         });
-        self.0.wake.notify_one();
-        PollHandle(h)
+        self.0.queue.wake.notify_one();
+        PollHandle { _job: h, _worker: self.clone() }
     }
 
     /// Khoá máy hoặc tắt màn hình thì dừng mọi việc lặp. Việc trong hàng đợi vẫn chạy.
     pub fn pause(&self, on: bool) {
-        self.0.paused.store(on, Ordering::Relaxed);
-        self.0.wake.notify_one();
+        self.0.queue.state.lock().unwrap().paused = on;
+        self.0.queue.wake.notify_one();
     }
 }
 
@@ -98,12 +112,13 @@ fn run(s: &Shared) {
     loop {
         let mut st = s.state.lock().unwrap();
         loop {
-            st.polls.retain(|p| p.alive.strong_count() > 0);
+            st.polls.retain(|p| p.job.strong_count() > 0);
             if !st.jobs.is_empty() {
                 break;
             }
+            if st.closed { return; }
             // Việc lặp mới thêm chạy ngay, không chờ hết nhịp.
-            if !s.paused.load(Ordering::Relaxed) && !st.polls.is_empty() {
+            if !st.paused && !st.polls.is_empty() {
                 let now = Instant::now();
                 if now >= next || st.polls.iter().any(|p| p.left == 0) {
                     break;
@@ -129,8 +144,8 @@ fn run(s: &Shared) {
             if p.left > 0 && ticked {
                 p.left -= 1;
             }
-            if p.left == 0 && p.alive.strong_count() > 0 {
-                (p.job)();
+            if p.left == 0 && let Some(job) = p.job.upgrade() {
+                (job.lock().unwrap())();
                 p.left = p.every;
             }
         }
@@ -191,8 +206,29 @@ fn perf_poll_idle() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicU32;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc;
+
+    #[test]
+    fn drop_releases_paused_source_and_stops_after_queued_jobs() {
+        let w = Worker::start();
+        let queue = Arc::downgrade(&w.0.queue);
+        w.pause(true);
+        let pic = Arc::new(());
+        let weak = Arc::downgrade(&pic);
+        let h = w.every(1, move || { std::hint::black_box(&pic); });
+        drop(h);
+        assert!(weak.upgrade().is_none());
+        let (tx, rx) = mpsc::channel();
+        w.run(move || tx.send(()).unwrap());
+        drop(w);
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while queue.strong_count() > 0 {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
 
     #[test]
     fn runs_jobs_in_order() {

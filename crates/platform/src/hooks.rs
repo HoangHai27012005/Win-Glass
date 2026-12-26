@@ -304,6 +304,14 @@ fn relay_to(
     tool: &str,
     name: impl FnOnce() -> windows::core::Result<String> + Send + 'static,
 ) -> ExitCode {
+    relay_wait(tool, name, |rx, limit| { let _ = rx.recv_timeout(limit); })
+}
+
+fn relay_wait(
+    tool: &str,
+    name: impl FnOnce() -> windows::core::Result<String> + Send + 'static,
+    wait: impl FnOnce(mpsc::Receiver<()>, Duration),
+) -> ExitCode {
     if TOOLS.iter().any(|t| t.1 == tool) {
         let tool = tool.to_owned();
         let (tx, rx) = mpsc::channel();
@@ -313,7 +321,7 @@ fn relay_to(
             }
             let _ = tx.send(());
         });
-        let _ = rx.recv_timeout(Duration::from_millis(85));
+        wait(rx, Duration::from_millis(85));
     }
     ExitCode::SUCCESS
 }

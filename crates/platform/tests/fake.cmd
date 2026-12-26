@@ -8,7 +8,7 @@ if "%1"=="flood" (
  exit /b
 )
 if "%1"=="hang" (
- powershell.exe -NoProfile -NonInteractive -Command "$f=[IO.File]::Create('alive'); Start-Sleep -Seconds 60; $f.Close()"
+ cmd.exe /d /c "ping.exe -n 60 127.0.0.1 > alive"
  exit /b
 )
 echo bad

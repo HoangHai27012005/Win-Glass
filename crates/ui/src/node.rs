@@ -82,6 +82,10 @@ pub enum Motion {
     PageBack,
     /// Đổi ngay, không chuyển động. Dùng cho thanh đang kéo và sóng nhạc.
     Jump,
+    /// Dòng lời, độ trễ trượt tính bằng mili giây.
+    Lyric(u16),
+    /// Thanh tiến độ chạy tuyến tính đến cuối, còn bao nhiêu mili giây (0 khi dừng).
+    Progress(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -190,6 +194,54 @@ pub enum Wheel<A> {
     Named(String, fn(String, i32) -> A),
 }
 
+/// Đồng hồ và mốc ký tự của lớp chữ. Thay đổi chúng không làm bẩn mặt vẽ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sweep {
+    pub position: u64,
+    pub playing: bool,
+    pub marks: Vec<(u64, usize)>,
+}
+
+impl Sweep {
+    /// Đổi vị trí ký tự sang toạ độ từng hàng bằng chính bố cục DirectWrite dùng để vẽ.
+    pub(crate) fn rows(&self, s: &str, style: TextStyle, width: f32) -> Vec<SweepRow> {
+        let Ok(layout) = crate::text::shape(s, style, width + 0.02) else { return Vec::new() };
+        let height = style.line * style.size;
+        let mut rows: Vec<_> = (0..layout.lines).map(|i| SweepRow {
+            top: i as f32 * height, height, points: Vec::new(), x: 0.,
+        }).collect();
+        for &(ms, index) in &self.marks {
+            let (x, y) = crate::text::caret_xy(s, style, width + 0.02, index);
+            // Đầu nét chữ có thể chênh vài pixel so với mép trên của hàng.
+            let at = ((y / height).round() as usize).min(rows.len().saturating_sub(1));
+            for (i, row) in rows.iter_mut().enumerate() {
+                let to = if at < i { 0. } else if at > i { width } else { x };
+                row.points.push((ms, to));
+            }
+        }
+        for row in &mut rows {
+            let i = row.points.partition_point(|&(t, _)| t <= self.position);
+            if i == row.points.len() && i > 0 {
+                // Có nguồn chỉ ghi mốc bắt đầu từ cuối. Tới đó bật trọn từ, không đoán thời lượng.
+                row.x = width;
+            } else if i != 0 {
+                let (t, x) = row.points[i-1];
+                row.x = row.points.get(i).map_or(x, |&(end, to)| {
+                    x + (to - x) * ((self.position - t) as f32 / (end - t) as f32)
+                });
+            }
+        }
+        rows
+    }
+}
+
+pub(crate) struct SweepRow {
+    pub top: f32,
+    pub height: f32,
+    pub x: f32,
+    pub points: Vec<(u64, f32)>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node<A> {
     pub kind: Kind<A>,
@@ -233,6 +285,7 @@ pub struct Node<A> {
     pub drag_file: Option<String>,
     /// Phóng to cả lớp của nút này, như icon trên Dock. Cần có khoá.
     pub zoom: Option<Zoom>,
+    pub sweep: Option<Box<Sweep>>,
     /// Đặt ở nút gốc của khung: báo chỗ của chuột theo chiều ngang mỗi khi nó đi trên một nút bấm trong khung,
     /// và báo `None` một lần khi nó rời đi.
     pub follow: Option<Follow<A>>,
@@ -355,6 +408,7 @@ impl<A> Node<A> {
             over: false,
             drag_file: None,
             zoom: None,
+            sweep: None,
             follow: None,
             on_nav: None,
             on_keys: None,
@@ -573,6 +627,7 @@ impl<A> Node<A> {
             over,
             drag_file,
             zoom,
+            sweep,
             follow,
             on_nav,
             on_keys,
@@ -628,6 +683,7 @@ impl<A> Node<A> {
                 Sort { id, group, make, nest, away: away * k, source }
             }),
             drag_file,
+            sweep,
             zoom: zoom.map(|Zoom { by, y }| Zoom { by, y: y * k }),
             follow,
             on_nav,
@@ -669,6 +725,7 @@ impl<A> Node<A> {
             over: _,
             drag_file: _,
             zoom: _,
+            sweep: _,
             follow: _,
             on_nav: _,
             on_keys: _,
@@ -718,6 +775,7 @@ impl<A> Node<A> {
             over: false,
             drag_file: None,
             zoom: None,
+            sweep: None,
             follow: None,
             on_nav: None,
             on_keys: None,
@@ -797,6 +855,21 @@ pub const INK: Color = WHITE;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn karaoke_uses_real_text_positions() {
+        let _ink = crate::Ink::new().unwrap();
+        let s = "Chở mùa qua ô cửa";
+        let style = TextStyle { lines: 12, line: 1.26, ..TextStyle::new(24., 700) };
+        let sweep = Sweep { position: 11500, playing: false, marks: vec![(9000,0),(11000,8),(12000,12),(14000,17)] };
+        let rows = sweep.rows(s, style, 386.);
+        assert_eq!(rows.len(), 1);
+        assert!((80.0..180.0).contains(&rows[0].x), "{:?}", rows[0].points);
+        let last = Sweep { position: 12000, playing: false, marks: vec![(9000, 0), (12000, 12)] };
+        assert_eq!(last.rows(s, style, 386.)[0].x, 386.);
+        let wrapped = sweep.rows(s, style, 110.);
+        assert!(wrapped.len() > 1 && wrapped[0].x > 80.);
+    }
 
     #[test]
     fn keys_are_stable_and_distinct() {

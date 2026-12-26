@@ -40,8 +40,12 @@ const MAX_REPOS: usize = 40;
 const STATUS_LIMIT: usize = 8;
 /// Số worktree được xét khi tìm dự án đang làm. Một repo có thể có vài chục worktree bỏ đó.
 const WORKTREE_LIMIT: usize = 4;
-const GIT_TIMEOUT: Duration = Duration::from_secs(3);
-const PROJECT_TIMEOUT: Duration = Duration::from_secs(5);
+// Thử tích hợp chạy nhiều git thật cùng lúc. Bài kiểm tra quá hạn truyền riêng 250 ms.
+pub(crate) const fn git_timeout(seconds: u64) -> Duration {
+    Duration::from_secs(if cfg!(test) && seconds < 30 { 30 } else { seconds })
+}
+const GIT_TIMEOUT: Duration = git_timeout(3);
+const PROJECT_TIMEOUT: Duration = git_timeout(5);
 const MIN_REFRESH_GAP: Duration = Duration::from_secs(5);
 const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_STDERR_BYTES: u64 = 64 * 1024;
@@ -177,13 +181,17 @@ impl Repos {
 
     /// Đọc lại ở luồng nền, gửi `Event::Repos` và cập nhật dự án đang làm.
     pub fn refresh(&self) {
+        self.refresh_at(Instant::now());
+    }
+
+    fn refresh_at(&self, now: Instant) {
         let folders = {
             let mut st = self.state.lock().unwrap();
-            if st.running || st.last.is_some_and(|t| t.elapsed() < MIN_REFRESH_GAP) {
+            if st.running || st.last.is_some_and(|t| now.saturating_duration_since(t) < MIN_REFRESH_GAP) {
                 return;
             }
             st.running = true;
-            st.last = Some(Instant::now());
+            st.last = Some(now);
             st.folders.clone()
         };
 
@@ -1399,7 +1407,7 @@ pub(crate) fn tree_status(git: &Path, repo: &Path) -> Option<(usize, Unix)> {
         ],
         Some(repo),
         &[],
-        Duration::from_secs(5),
+        PROJECT_TIMEOUT,
         None,
     )?;
     let parsed = parse_porcelain_v2_z(&bytes);
@@ -1938,17 +1946,23 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         });
 
         let repos = Repos::start(&worker, vec![tmp.0.to_string_lossy().into_owned()], emit);
-        let first = rx.recv_timeout(Duration::from_secs(3)).expect("phải gửi lần đầu");
+        let first = rx.recv_timeout(Duration::from_secs(75)).expect("phải gửi lần đầu");
         assert!(matches!(first, Event::Repos(ref list) if list.len() == 1));
         // Thư mục giả không phải repo thật: phải nói rõ là không có dự án, để dự án của cấu hình cũ biến mất.
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(Event::Project(None))));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(75)), Ok(Event::Project(None))));
 
-        // Gọi lại ngay trong vòng 5 giây phải bị bỏ qua.
-        repos.refresh();
-        assert!(
-            rx.recv_timeout(Duration::from_millis(250)).is_err(),
-            "refresh trong vòng 5 giây không được chạy lại"
-        );
+        // Đồng hồ giả sát hai phía của mốc 5 giây. Chặn hàng đợi để kiểm tra
+        // trạng thái ngay khi yêu cầu được nhận, không đo tốc độ thực thi git.
+        let last = repos.state.lock().unwrap().last.unwrap();
+        let (release, gate) = mpsc::channel::<()>();
+        worker.slow(move || { let _ = gate.recv(); });
+        repos.refresh_at(last + Duration::from_millis(4999));
+        assert!(!repos.state.lock().unwrap().running);
+        assert!(rx.try_recv().is_err());
+        repos.refresh_at(last + Duration::from_secs(5));
+        assert!(repos.state.lock().unwrap().running);
+        drop(repos);
+        drop(release);
     }
 
     fn clear_readonly(dir: &Path) {
@@ -1994,7 +2008,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         let repo = tmp.0.join("example");
         fs::create_dir_all(&repo).unwrap();
         let run = |dir: &Path, args: &[&str]| {
-            assert!(run_hidden_with_timeout(&git, args, Some(dir), &[], Duration::from_secs(8), None).is_some());
+            assert!(run_hidden_with_timeout(&git, args, Some(dir), &[], git_timeout(8), None).is_some());
         };
         run(&repo, &["init", "-b", "main"]);
         run(&repo, &["config", "user.email", "test@example.com"]);

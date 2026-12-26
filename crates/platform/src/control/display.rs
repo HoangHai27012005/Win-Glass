@@ -1186,28 +1186,43 @@ mod tests {
     fn dragging_reads_back_once_on_written_monitor_only() {
         let reads = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
         let reads_d = reads.clone();
+        let (tx, rx) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let gate = Mutex::new(gate);
         let driver: BrightnessDriver = Arc::new(move |screen, _internal, write, max| {
             *max = 100;
             let idx = usize::from(screen.device == "M1");
-            if let Some(v) = write { Some(v) } else { reads_d[idx].fetch_add(1, Ordering::SeqCst); Some(50) }
+            if let Some(v) = write {
+                tx.send((idx, v)).unwrap();
+                if v == 20 { gate.lock().unwrap().recv().unwrap(); }
+                Some(v)
+            } else {
+                reads_d[idx].fetch_add(1, Ordering::SeqCst);
+                Some(50)
+            }
         });
 
-        let timing = Timing { gap: Duration::from_millis(5), readback: Duration::from_millis(100), hang: Duration::from_secs(1) };
+        let timing = Timing { gap: Duration::from_millis(5), readback: Duration::from_millis(100), hang: Duration::from_secs(30) };
         let screens = [fake_screen(1, "M0"), fake_screen(2, "M1")];
         let display = Display::start_with(&Worker::start(), &screens, Arc::new(|_| {}), driver, timing);
         seed_open(&display, &[false, false], &[Some(10), Some(80)], false);
 
-        for level in [20, 30, 40, 50] {
+        // Lệnh đầu còn trong trình điều khiển suốt lúc kéo. Ba lệnh sau phải gộp thành 50.
+        let limit = Duration::from_secs(10);
+        display.set(Set::Brightness(0, 20));
+        assert_eq!(rx.recv_timeout(limit).unwrap(), (0, 20));
+        for level in [30, 40, 50] {
             display.set(Set::Brightness(0, level));
-            std::thread::sleep(Duration::from_millis(20));
         }
+        resume.send(()).unwrap();
+        assert_eq!(rx.recv_timeout(limit).unwrap(), (0, 50));
         assert!(
-            wait_until(Duration::from_millis(350), || {
+            wait_until(limit, || {
                 reads[0].load(Ordering::SeqCst) == 1 && display.shared.state.lock().unwrap().slots[0].run == Run::Idle
             }),
             "phải đọc lại 1 lần rồi thoát luồng"
         );
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(rx.try_recv().is_err());
         assert_eq!(reads[0].load(Ordering::SeqCst), 1, "màn 0 phải đọc lại đúng 1 lần");
         assert_eq!(reads[1].load(Ordering::SeqCst), 0, "màn 1 không được bị đọc lại");
     }
@@ -1232,7 +1247,10 @@ mod tests {
             (s.base, s.last) = (None, None);
         }
         display.set(Set::Brightness(0, 60));
-        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err(), "đang đổi thiết đặt không được phát bản cũ");
+        assert!(wait_until(Duration::from_secs(10), || {
+            display.shared.state.lock().unwrap().slots[0].run == Run::Idle
+        }));
+        assert!(rx.try_recv().is_err(), "đang đổi thiết đặt không được phát bản cũ");
 
         // Khi `refresh` dựng xong `base` mới (nền tối = true, 144 Hz), bản phát gộp sẵn độ sáng mới (60).
         let ev = {
@@ -1252,7 +1270,7 @@ mod tests {
 
         // Nội dung không đổi thì không phát thêm sự kiện.
         assert!(display.shared.state.lock().unwrap().take_event().is_none());
-        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

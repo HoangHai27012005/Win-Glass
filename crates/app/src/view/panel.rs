@@ -29,6 +29,7 @@ const SCREEN_MARGIN_H: f32 = 56.0;
 pub fn panel(cx: &Cx, page: Page) -> Node<Action> {
     let max_h = max_panel_h(cx);
     let content = match page {
+        Page::Lyrics => super::lyrics(cx, PANEL_W, max_h),
         Page::Home => page_home(cx, max_h),
         Page::Agents => page_agents(cx, max_h),
         Page::Quota => page_quota(cx, max_h),
@@ -67,6 +68,7 @@ fn max_panel_h(cx: &Cx) -> f32 {
 
 fn page_slug(page: Page) -> &'static str {
     match page {
+        Page::Lyrics => "loi",
         Page::Home => "home",
         Page::Agents => "agents",
         Page::Quota => "quota",
@@ -176,7 +178,8 @@ fn panel_shell_with(
 }
 
 fn full_art(cx: &Cx) -> bool {
-    cx.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang
+    (cx.app.page_index() == 0 || cx.app.tile_page("nhac") == Some(cx.app.page_index()))
+        && cx.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang
         && cx.app.media.as_ref().is_some_and(|m| m.cover.is_some() || cx.art.is_some())
 }
 
@@ -254,7 +257,7 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
         return None;
     }
     const OVERFLOW: f32 = 32.0;
-    let glow_top = (HOME_HEADER_H - OVERFLOW).max(0.0);
+    let glow_top = (home_header_h(cx) - OVERFLOW).max(0.0);
     let glow_h = 71.0 + OVERFLOW * 2.0;
     // Bìa động và ảnh mờ khác loại lớp vẽ nên phải khác khoá, không thì lớp cũ bị giữ lại.
     let (bg, key) = if let Some(art) = cx.art {
@@ -319,15 +322,58 @@ fn fmt_mmss(secs: u32) -> String {
 
 // ---- Trang chủ ----
 
-fn page_home(cx: &Cx, max_h: f32) -> Node<Action> {
-    let header = home_header(cx);
-    let body = home_grid(cx)
-        .pad(18.0, 0.0, 18.0, 14.0)
-        .max_h((max_h - HOME_HEADER_H).max(0.0))
-        .scroll()
-        .key(Key::at("panel-scroll", "home"), Motion::Slide);
+pub(super) fn home_header_h(cx: &Cx) -> f32 {
+    if cx.app.page_index() == 0 { HOME_HEADER_H } else { 54.0 }
+}
 
-    col([header, body]).w(Len::Px(PANEL_W))
+pub(super) fn page_title(cx: &Cx, i: usize) -> String {
+    let pill = &cx.app.config.pill;
+    let p = i.checked_sub(1).and_then(|n| pill.trang.get(n));
+    let name = p.map_or(&pill.ten, |p| &p.ten);
+    if !name.trim().is_empty() {
+        single_line(name)
+    } else if p.is_some_and(|p| p.id == "loi") {
+        t!("Lời bài hát", "Lyrics").into()
+    } else if i == 0 {
+        t!("Trang chính", "Home").into()
+    } else {
+        tf!("Trang {}", "Page {}", i + 1)
+    }
+}
+
+fn page_home(cx: &Cx, max_h: f32) -> Node<Action> {
+    let page = cx.app.page_index();
+    let count = cx.app.config.pill.trang.len() + 1;
+    let footer = if count > 1 { 38.0 } else { 0.0 };
+    let lyrics = cx.app.extra_page().is_some_and(|p| p.id == "loi");
+    let mut kids = if lyrics { vec![super::lyrics(cx, PANEL_W, max_h - footer)] } else {
+        let body = home_grid(cx)
+            .pad(18.0, 0.0, 18.0, if count > 1 { 3.0 } else { 14.0 })
+            .max_h((max_h - home_header_h(cx) - footer).max(0.0))
+            .scroll()
+            .key(Key::at("home-scroll", page), Motion::Slide);
+        vec![home_header(cx), body]
+    };
+    if count > 1 {
+        let dots = (0..count).map(|i| {
+            let active = page == i;
+            let dot = space().size(if active { 18.0 } else { 6.0 }, 6.0).radius(3.0)
+                .bg(WHITE.alpha(if active { 0.94 } else { 0.38 }));
+            let name = page_title(cx, i);
+            let n = i + 1;
+            row([dot]).size(28.0, 28.0).center().radius(14.0).hover(WHITE.alpha(0.08))
+                .button(tf!("{name}, trang {n} trên {count}", "{name}, page {n} of {count}"), Action::Settings(settings::Do::PillPage(i)))
+        }).collect::<Vec<_>>();
+        kids.push(row([space().grow(), row(dots), space().grow(), add_tile()])
+            .pad(46.0, 0.0, 18.0, 7.0).h(Len::Px(footer)).align(Align::Center));
+    }
+    col(kids).w(Len::Px(PANEL_W))
+}
+
+fn add_tile() -> Node<Action> {
+    row([icon("f-add", 16.0).color(MUTED)]).size(28.0, 28.0).center()
+        .radius(14.0).hover(WHITE.alpha(0.10))
+        .button(t!("Sắp xếp ô", "Arrange tiles"), Action::Settings(settings::Do::Tiles(None)))
 }
 
 fn home_weather(cx: &Cx) -> Node<Action> {
@@ -558,9 +604,18 @@ fn home_today(cx: &Cx) -> Node<Action> {
 
 pub(super) fn home_header(cx: &Cx) -> Node<Action> {
     let c = &cx.app.clock;
+    if cx.app.page_index() > 0 {
+        return row([
+            ellipsis(page_title(cx, cx.app.page_index()), 19.0, 650).color(WHITE).grow(),
+            text(format!("{:02}:{:02}", c.hour, c.minute), 17.0, 600).color(MUTED),
+        ]).align(Align::Center).pad(20.0, 0.0, 20.0, 0.0).gap(12.0)
+            .size(PANEL_W, home_header_h(cx));
+    }
     let base_greet = fmt::greeting(c.hour);
     let trimmed_name = single_line(cx.app.name.trim());
-    let greet = if trimmed_name.is_empty() {
+    let greet = if !cx.app.page_name().is_empty() {
+        single_line(cx.app.page_name())
+    } else if trimmed_name.is_empty() {
         base_greet.to_string()
     } else {
         format!("{base_greet}, {trimmed_name}")
@@ -596,7 +651,12 @@ pub(super) fn home_header(cx: &Cx) -> Node<Action> {
         WHITE,
     );
 
-    row([left, clock])
+    let mut kids = vec![left];
+    if cx.app.config.pill.trang.is_empty() {
+        kids.push(add_tile());
+    }
+    kids.push(clock);
+    row(kids)
         .w(Len::Px(PANEL_W))
         .h(Len::Px(HOME_HEADER_H))
         .pad(20.0, 0.0, 20.0, 0.0)
@@ -634,7 +694,7 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
         }
         .min(media.length);
         let frac = (elapsed as f32 / media.length as f32).clamp(0.0, 1.0);
-        let seek_bar = seek_bar(cx, media, frac);
+        let seek_bar = seek_bar(cx, media, frac, None);
 
         let seek = row([
             text(fmt_mmss((elapsed / 1_000) as u32), 13.0, 500).color(MUTED),
@@ -662,6 +722,10 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
     let next = media_ctl_btn("f-fast-forward", t!("Bài sau", "Next"), MediaKey::Next, media.can_next);
     let controls = row([prev, toggle, next]).gap(7.0);
 
+    let lyrics = super::icon_button("f-mic", 15., t!("Lời bài hát", "Lyrics"), Action::Open(Place::Panel(Page::Lyrics)))
+        .radius(14.).bg(BLACK.alpha(0.72)).color(WHITE);
+    let badge = row([lyrics]).size(65., 65.).justify(Align::End).align(Align::End);
+    let cover = stack([cover, badge]).size(65., 65.);
     let left_group = row([cover, info]).gap(14.0);
     // `.now` cao 65 px + margin-bottom 16 px, trong đó 10 px là khoảng cách giữa các ô.
     row([left_group, space(), controls])
@@ -673,13 +737,18 @@ fn home_media(cx: &Cx, media: &Media) -> Node<Action> {
 const SEEK_H: f32 = 28.0;
 
 /// Thanh tua: bấm hay kéo tới đâu thì nhạc nhảy tới đó. Núm chỉ hiện khi chuột ở trên hoặc đang kéo.
-fn seek_bar(cx: &Cx, media: &Media, frac: f32) -> Node<Action> {
+pub(super) fn seek_bar(cx: &Cx, media: &Media, frac: f32, remaining: Option<u32>) -> Node<Action> {
     const KNOB: f32 = 11.0;
     let line = |n: Node<Action>| row([n]).h(Len::Px(SEEK_H)).align(Align::Center);
     // Đang kéo thì thanh bám sát chuột, còn lại thì chạy êm theo bài.
-    let motion = if cx.app.seeking() { Motion::Jump } else { Motion::Value };
+    let motion = match remaining {
+        Some(ms) => Motion::Progress(ms),
+        None if cx.app.seeking() => Motion::Jump,
+        None => Motion::Value,
+    };
     let fill = Shape::Bar { value: frac, color: WHITE, track: WHITE.alpha(0.28) };
-    let bar = shape(fill, Len::Fill(1.0), Len::Px(5.0)).key(Key::of("home-media-seek"), motion);
+    let key = if remaining.is_some() { "lyrics-seek" } else { "home-media-seek" };
+    let bar = shape(fill, Len::Fill(1.0), Len::Px(5.0)).key(Key::of(key), motion);
     if !media.can_seek {
         return bar;
     }
@@ -689,17 +758,18 @@ fn seek_bar(cx: &Cx, media: &Media, frac: f32) -> Node<Action> {
         let knob = Node::new(Kind::Space).size(KNOB, KNOB).bg(WHITE).radius(KNOB * 0.5);
         layers.push(line(row([part(frac), knob, part(1.0 - frac)]).w(Len::Fill(1.0)).align(Align::Center)));
     }
+    let track = pilune_core::lyrics::track_key(media).map_or(0, |key| key.id());
     let mut n = stack(layers)
         .w(Len::Fill(1.0))
         .h(Len::Px(SEEK_H))
-        .drag(0, KNOB * 0.5, |_, at| Action::Seek((at * 1_000.0).round() as u16))
+        .drag(track, KNOB * 0.5, |_, at| Action::Seek((at * 1_000.0).round() as u16))
         .on(Gesture::Enter, Action::SeekNear(true))
         .on(Gesture::Leave, Action::SeekNear(false));
     n.label = Some(t!("Tua bài hát", "Seek").into());
     n
 }
 
-fn media_ctl_btn(
+pub(super) fn media_ctl_btn(
     ic: &'static str,
     label: &'static str,
     key: MediaKey,

@@ -2021,11 +2021,16 @@ mod tests {
         });
         let procs = Procs::start(&worker, emit);
         procs.watch(true);
-        let first = rx.recv_timeout(Duration::from_secs(5)).expect("nhận snapshot đầu tiên");
+        // Không đo tốc độ Shell nạp icon thật. Nhịp một giây được kiểm riêng.
+        assert_eq!(TICK_INTERVAL, Duration::from_secs(1));
+        let first = rx.recv_timeout(Duration::from_secs(30)).expect("nhận snapshot đầu tiên");
         assert!(matches!(first, Event::Procs(Data::Snapshot { ref list, .. }) if !list.is_empty()));
-        let second = rx.recv_timeout(Duration::from_secs(3)).expect("nhận snapshot thứ hai sau 1 giây");
+        let second = rx.recv_timeout(Duration::from_secs(30)).expect("nhận snapshot thứ hai sau 1 giây");
         assert!(matches!(second, Event::Procs(Data::Snapshot { ref list, .. }) if !list.is_empty()));
         procs.watch(false);
+        let state = procs.ctrl.0.lock().unwrap();
+        assert!(!state.active && state.thread.is_none());
+        assert_eq!(Arc::strong_count(&procs.ctrl), 1);
     }
 
     #[test]

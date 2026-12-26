@@ -493,7 +493,7 @@ mod tests {
 
     struct TestWin(HWND);
     impl TestWin {
-        fn open(x: i32, y: i32, w: i32, h: i32) -> Self {
+        fn open(w: i32, h: i32) -> Self {
             static REG: Once = Once::new();
             // SAFETY: Đăng ký lớp cửa sổ tĩnh một lần rồi mở cửa sổ nhỏ do test sở hữu, tự huỷ trong Drop.
             unsafe {
@@ -512,9 +512,9 @@ mod tests {
                     WS_EX_NOACTIVATE,
                     w!("PiluneSnapTestWin"),
                     w!("PiluneSnapTest"),
-                    WS_POPUP | WS_VISIBLE,
-                    x,
-                    y,
+                    WS_POPUP,
+                    GetSystemMetrics(SM_XVIRTUALSCREEN) - w - 512,
+                    GetSystemMetrics(SM_YVIRTUALSCREEN) - h - 512,
                     w,
                     h,
                     None,
@@ -523,9 +523,15 @@ mod tests {
                     None,
                 )
                 .unwrap();
+                let win = Self(hwnd);
+                // WGC cần DWM kết xuất. Chỉ cho vẽ khi cửa sổ đã ở ngoài mọi màn hình.
+                let mut rect = RECT::default();
+                GetWindowRect(hwnd, &mut rect).unwrap();
+                assert!(rect.right < GetSystemMetrics(SM_XVIRTUALSCREEN));
+                assert!(rect.bottom < GetSystemMetrics(SM_YVIRTUALSCREEN));
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 Self::pump();
-                Self(hwnd)
+                win
             }
         }
         fn pump() {
@@ -567,7 +573,7 @@ mod tests {
 
     #[test]
     fn wgc_captures_test_owned_window_and_excludes_pilune_windows() {
-        let win = TestWin::open(80, 80, 200, 140);
+        let win = TestWin::open(200, 140);
         std::thread::sleep(std::time::Duration::from_millis(80));
         TestWin::pump();
 

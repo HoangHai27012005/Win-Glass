@@ -1620,6 +1620,16 @@ fn run_command_with_timeout(
 }
 
 fn run_bytes(dir: &Path, cmd: &[String], env: &[(String, String)], timeout: Duration) -> Result<Vec<u8>, String> {
+    run_bytes_timed(dir, cmd, env, timeout, Instant::elapsed)
+}
+
+fn run_bytes_timed(
+    dir: &Path,
+    cmd: &[String],
+    env: &[(String, String)],
+    timeout: Duration,
+    mut elapsed: impl FnMut(&Instant) -> Duration,
+) -> Result<Vec<u8>, String> {
     let (program, args) = cmd.split_first().ok_or_else(|| t!("lệnh trống", "Empty command").to_string())?;
     let job = crate::quota::job().ok_or_else(|| t!("không tạo được nhóm tiến trình", "Could not create process group").to_string())?;
     let mut command = Command::new(resolve_program(dir, program));
@@ -1648,7 +1658,7 @@ fn run_bytes(dir: &Path, cmd: &[String], env: &[(String, String)], timeout: Dura
         let _ = tx.send(res);
     });
 
-    let read_res = rx.recv_timeout(timeout.saturating_sub(start.elapsed()));
+    let read_res = rx.recv_timeout(timeout.saturating_sub(elapsed(&start)));
     let bytes = match read_res {
         Ok(Ok(buf)) if buf.len() as u64 <= CMD_LIMIT => buf,
         Ok(Ok(_)) => {
@@ -1675,7 +1685,7 @@ fn run_bytes(dir: &Path, cmd: &[String], env: &[(String, String)], timeout: Dura
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
-            Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(15)),
+            Ok(None) if elapsed(&start) < timeout => thread::sleep(Duration::from_millis(15)),
             _ => break None,
         }
     };
@@ -2049,7 +2059,7 @@ manh = [{{so = "{{r.value}}"}}]
             &dir.0,
             &ok_cmd,
             &[("PILUNE_GOI".into(), "pilune".into())],
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         )
         .unwrap();
         assert_eq!(val["goi"], "pilune");
@@ -2057,22 +2067,34 @@ manh = [{{so = "{{r.value}}"}}]
 
         // Quá giờ: cả tiến trình cha (`cmd.exe`) lẫn tiến trình con (`ping.exe` giữ file `alive`) đều bị dừng.
         let hang_script = dir.0.join("hang.cmd");
-        fs::write(&hang_script, "@ping -n 30 127.0.0.1 > alive\r\n").unwrap();
+        fs::write(&hang_script, "@cmd.exe /d /c \"ping -n 30 127.0.0.1 > alive\"\r\n").unwrap();
         let hang_cmd = vec!["hang.cmd".to_string()];
-        let start = Instant::now();
-        let err = run_command_with_timeout(&dir.0, &hang_cmd, &[], Duration::from_millis(800))
-            .expect_err("lệnh treo phải bị dừng quá giờ");
+        // Đóng băng đồng hồ thử tới khi tiến trình con thực sự đã mở tệp.
+        // Máy bận có thể mất hơn 800 ms chỉ để khởi động cmd.exe.
+        let alive = dir.0.join("alive");
+        let mut ready: Option<Instant> = None;
+        let timeout = Duration::from_millis(800);
+        let err = run_bytes_timed(&dir.0, &hang_cmd, &[], timeout, |start| {
+            if let Some(t) = ready {
+                return t.elapsed();
+            }
+            while !alive.exists() && start.elapsed() < Duration::from_secs(20) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(alive.exists(), "tiến trình con phải đã mở file alive");
+            ready = Some(Instant::now());
+            Duration::ZERO
+        }).expect_err("lệnh treo phải bị dừng quá giờ");
+        let elapsed = ready.unwrap().elapsed();
         assert_eq!(err, "lệnh chạy quá giờ");
-        assert!(start.elapsed() < Duration::from_secs(4));
-        assert!(dir.0.join("alive").exists(), "tiến trình con phải đã mở file alive");
-        thread::sleep(Duration::from_millis(200));
+        assert!((timeout..Duration::from_secs(4)).contains(&elapsed));
         // Nếu tiến trình con vẫn sống, Windows sẽ chặn xoá file `alive`.
-        fs::remove_file(dir.0.join("alive")).expect("tiến trình con phải đã bị dừng");
+        fs::remove_file(alive).expect("tiến trình con phải đã bị dừng");
 
         // Quá 1 MB stdout bị chặn.
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake.cmd");
         let flood_cmd = vec![fake.to_string_lossy().into_owned(), "flood".into()];
-        let err = run_command_with_timeout(&dir.0, &flood_cmd, &[], Duration::from_secs(10))
+        let err = run_command_with_timeout(&dir.0, &flood_cmd, &[], Duration::from_secs(30))
             .expect_err("đầu ra quá 1 MB phải bị chặn");
         assert_eq!(err, "kết quả lệnh vượt quá 1 MB");
     }

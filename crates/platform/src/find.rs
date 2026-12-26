@@ -40,7 +40,7 @@ const FIND_LIMIT: usize = 6;
 const RECENT_LIMIT: usize = 8;
 const RECENT_SCAN_CAP: usize = 96;
 const REPO_CACHE_CAP: usize = 32;
-const GIT_LS_TIMEOUT: Duration = Duration::from_secs(3);
+const GIT_LS_TIMEOUT: Duration = crate::repos::git_timeout(3);
 const NET_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
 const FILETIME_UNIX_DIFF_SECS: u64 = 11_644_473_600;
 
@@ -1322,9 +1322,10 @@ mod tests {
         assert_eq!(ranked[0].name, "Báo cáo hai.md");
 
         // Thêm file mới vào index: cache phải tự cập nhật khi `.git/index` đổi.
-        thread::sleep(Duration::from_millis(30));
+        let before = index_stamp(&repo_dir).unwrap();
         fs::write(repo_dir.join("Báo cáo ba.md"), "# 3\r\n").unwrap();
         run_git(&["-c", "core.autocrlf=false", "add", "."]);
+        assert!(index_stamp(&repo_dir).unwrap() != before);
         let second = search_repo_files(&repos, "bao cao", &mut cache, &|| false);
         assert_eq!(second.len(), 3, "cache phải đọc lại khi .git/index đổi");
     }

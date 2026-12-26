@@ -159,6 +159,11 @@ pub struct WarpPainter {
     graphics_device: CompositionGraphicsDevice,
 }
 
+#[cfg(any(test, feature = "mau"))]
+thread_local! {
+    pub(crate) static PAINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl WarpPainter {
     pub fn new(compositor: &Compositor, d2d_factory: &ID2D1Factory1) -> windows::core::Result<Self> {
         let mut device = None;
@@ -253,6 +258,8 @@ impl WarpPainter {
         } else {
             1.0
         };
+        #[cfg(any(test, feature = "mau"))]
+        PAINTS.set(PAINTS.get() + 1);
         let dpi = 96.0 * s;
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut offset = POINT::default();

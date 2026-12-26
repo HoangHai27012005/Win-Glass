@@ -139,6 +139,7 @@ pub enum Event {
     Spots(Vec<(WindowId, crate::layout::Spot)>),
     /// Kết quả tìm lời bài hát cho một bài.
     Lyrics(TrackKey, Option<Lyrics>),
+    LyricsFailed(TrackKey),
     /// Kết quả tải bìa album động cho một bài (đường dẫn file `.mp4` cục bộ, hoặc `None`).
     Artwork(ArtKey, Option<String>),
     /// Tai nghe hoặc loa Bluetooth vừa kết nối.
@@ -168,6 +169,7 @@ pub enum Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Home,
+    Lyrics,
     Agents,
     Quota,
     Timer,
@@ -590,6 +592,7 @@ pub enum Action {
     Media(MediaKey),
     /// Kéo tới chỗ này của bài đang phát, tính theo phần nghìn.
     Seek(u16),
+    Lyric(crate::lyrics::LyricDo),
     /// Chuột vào hoặc rời thanh tua.
     SeekNear(bool),
     TreePage(Option<String>),

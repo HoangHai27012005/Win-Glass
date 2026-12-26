@@ -1103,10 +1103,10 @@ fn store_head(s: &Settings) -> (N, f32) {
 
 fn bar(cx: &Cx, s: &Settings) -> Vec<N> {
     let side = roomier(cx);
-    let in_pill = cx.app.tiles();
+    let in_pill = |id| cx.app.tile_page(id).is_some();
     let mut out = vec![];
     if s.query.trim().is_empty() {
-        let held = ALL.iter().filter(|i| in_pill.contains(&i.id) && s.group.is_none_or(|g| g == i.group)).count();
+        let held = ALL.iter().filter(|i| in_pill(i.id) && s.group.is_none_or(|g| g == i.group)).count();
         if held > 0 {
             let words = text(tf!("{held} tiện ích đã nằm sẵn trong pill nên không lặp lại ở đây.", "{held} widgets already in the pill are hidden here."), 13.0, 500).color(MUTED).grow();
             out.push(
@@ -1123,7 +1123,7 @@ fn bar(cx: &Cx, s: &Settings) -> Vec<N> {
         for g in Group::ALL.into_iter().filter(|g| s.group.is_none_or(|x| x == *g)) {
             let list: Vec<N> = ALL
                 .iter()
-                .filter(|i| i.group == g && !in_pill.contains(&i.id))
+                .filter(|i| i.group == g && !in_pill(i.id))
                 .map(|i| tile(cx, side, i.id, i.name, i.about))
                 .collect();
             if !list.is_empty() {
@@ -1156,7 +1156,7 @@ fn tiles(list: Vec<N>) -> N {
 /// Một tiện ích trong kho: bấm là đặt lên thanh hoặc bỏ xuống. Thứ đã ở trong pill thì dẫn sang trang Pill.
 fn tile(cx: &Cx, side: Side, id: WidgetId, name: &str, about: &str) -> N {
     let on = cx.app.side_of(id).is_some();
-    let in_pill = !on && cx.app.tiles().contains(&id);
+    let in_pill = !on && cx.app.tile_page(id).is_some();
     let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == id);
     let about = if in_pill { t!("Đang ở trong pill", "In pill") } else { plugin.map(plugin_level).unwrap_or(about) };
     let accent = cx.theme().accent;
@@ -2403,12 +2403,14 @@ fn preview_tile(cx: &Cx, s: &Settings, id: WidgetId, full: bool) -> N {
 fn pill_preview(cx: &Cx, s: &Settings, col_h: f32) -> N {
     let pill_cx = cx.for_pill();
     let ids = cx.app.tiles();
-    let header_h = super::panel::HOME_HEADER_H * PREVIEW_SCALE;
+    let header_h = super::panel::home_header_h(cx) * PREVIEW_SCALE;
     let header = super::panel::home_header(&pill_cx)
         .inert()
         .shrink(PREVIEW_SCALE)
         .key(Key::of("pill-preview-head"), Motion::Slide);
-    let grid = if ids.is_empty() {
+    let grid = if cx.app.extra_page().is_some_and(|p| p.id == "loi") {
+        col([row([text(t!("Lời bài hát", "Lyrics"), 13.0, 500).color(MUTED)]).center().h(Len::Px(72.0))])
+    } else if ids.is_empty() {
         let empty = stack([
             row([text(t!("Kéo một mục vào đây", "Drop an item here"), 12.5, 500).color(MUTED)])
                 .w(Len::Fill(1.0))
@@ -2483,10 +2485,7 @@ fn pill_spare(cx: &Cx, col_h: f32) -> N {
         .bg(CHIP)
         .hover(HOVER)
         .button(t!("Thêm từ plugin", "Add plugin"), act(Do::Open(Tab::Plugins)));
-    let spare = cx.app.spare_tiles().into_iter().filter(|id| {
-        let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == *id);
-        plugin.is_none_or(|p| !p.bundled || cx.app.side_of(id).is_some())
-    });
+    let spare = cx.app.spare_tiles().into_iter();
     let mut rows = vec![];
     let mut items = spare.map(|id| spare_cell(cx, id)).chain([extra]).peekable();
     while items.peek().is_some() {
@@ -2506,19 +2505,61 @@ fn pill_spare(cx: &Cx, col_h: f32) -> N {
     col([head, grid]).w(Len::Px(SPARE_W)).h(Len::Px(col_h))
 }
 
+fn page_strip(cx: &Cx, s: &Settings) -> N {
+    let page = cx.app.page_index();
+    let pages = &cx.app.config.pill.trang;
+    let line = |kids| row(kids).align(Align::Center).gap(6.0).size(W, 44.0);
+    if s.delete_page {
+        return line(vec![
+            ellipsis(t!("Xoá trang và trả các ô về kho?", "Delete this page and return its tiles?"), 14.0, 500).grow(),
+            button(t!("Huỷ", "Cancel"), act(Do::PillPage(page))),
+            button(t!("Xoá trang", "Delete page"), act(Do::DeletePage(true))),
+        ]);
+    }
+    if s.editing == Some(Slot::PageName) {
+        return typing(cx, s, t!("Tên trang", "Page name"), false).h(Len::Px(44.0));
+    }
+    let mut kids = vec![];
+    for i in 0..=pages.len() {
+        let active = page == i;
+        let label = super::panel::page_title(cx, i);
+        let mut tab = row([text((i + 1).to_string(), 13.0, 650).color(if active { BLACK } else { WHITE })])
+            .size(30.0, 30.0).center().radius(10.0).bg(if active { cx.theme().accent } else { CHIP })
+            .hover(HOVER).button(label.clone(), act(Do::PillPage(i))).tip(label);
+        if i == 0 || pages[i - 1].id.is_empty() {
+            tab = tab.sort_in(super::panel::TILES, pilune_core::tiles::page_slot(i), None);
+        }
+        kids.push(tab);
+    }
+    if pages.len() + 1 < pilune_core::config::MAX_PAGES {
+        kids.push(button(t!("+ Thêm trang", "+ Add page"), act(Do::AddPage(false))));
+        if !pages.iter().any(|p| p.id == "loi") {
+            kids.push(button(t!("+ Lời bài hát", "+ Lyrics"), act(Do::AddPage(true))));
+        }
+    }
+    kids.push(space().grow());
+    kids.push(button(t!("Đổi tên", "Rename"), act(Do::Edit(Some(Slot::PageName)))));
+    if page != 0 {
+        kids.push(button(t!("Xoá", "Delete"), act(Do::DeletePage(false))));
+    }
+    line(kids)
+}
+
 /// Trang "Sắp xếp ô": trái là pill giả lập, phải là các mục chưa thêm, dưới là thông tin ô đang chọn.
 fn pill_editor(cx: &Cx, s: &Settings, avail_h: f32) -> N {
     const TOP_PAD: f32 = 2.0;
     const BOT_PAD: f32 = 8.0;
     const FOOT_GAP: f32 = 8.0;
-    let col_h = (avail_h - TOP_PAD - BOT_PAD - FOOT_GAP - ABOUT_TILE_H).max(120.0);
+    let col_h = (avail_h - TOP_PAD - BOT_PAD - FOOT_GAP * 2.0 - ABOUT_TILE_H - 44.0).max(120.0);
     let ids = cx.app.tiles();
-    let cols = row([pill_preview(cx, s, col_h), pill_spare(cx, col_h)])
+    let lyrics = cx.app.extra_page().is_some_and(|p| p.id == "loi");
+    let right = if lyrics { space().grow() } else { pill_spare(cx, col_h) };
+    let cols = row([pill_preview(cx, s, col_h), right])
         .gap(PILL_COL_GAP)
         .align(Align::Start)
         .size(W, col_h);
     let about = about_tile(cx, s.picked.filter(|id| ids.contains(id)));
-    col([cols, about])
+    col([page_strip(cx, s), cols, if lyrics { space() } else { about }])
         .gap(FOOT_GAP)
         .pad(PAD, TOP_PAD, PAD, BOT_PAD)
         .size(SIZE.0 - SIDE_W, avail_h)
@@ -2528,7 +2569,7 @@ fn pill_editor(cx: &Cx, s: &Settings, avail_h: f32) -> N {
 fn about_tile(cx: &Cx, picked: Option<WidgetId>) -> N {
     let base = |kids: Vec<N>| row(kids).gap(8.0).align(Align::Center).h(Len::Px(ABOUT_TILE_H)).pad(4.0, 0.0, 0.0, 0.0).w(Len::Px(W));
     let Some(id) = picked else {
-        let how = t!("Kéo một mục vào pill để đặt đúng chỗ đó. Kéo ô ra ngoài để bỏ.", "Drag into position in the pill. Drag out to remove.");
+        let how = t!("Kéo ô lên số trang để chuyển, kéo ra ngoài để bỏ.", "Drag to a page number to move a tile, or outside to remove it.");
         return base(vec![ellipsis(how, 13.0, 500).color(MUTED)]);
     };
     let shows = super::panel::tile_span(cx, id).is_some();
@@ -2892,7 +2933,7 @@ fn plugin(cx: &Cx, s: &Settings, p: &Plugin) -> Vec<N> {
         rows.push(line(vec![ellipsis(why, 13.0, 500).color(WARN).grow()]));
     }
     if !rows.is_empty() { out.push(group("", rows)); }
-    let on = cx.app.tiles().contains(&p.id);
+    let on = cx.app.tile_page(p.id).is_some();
     out.push(group("", vec![
         line(vec![cluster_icon(cx, p.id, 28.0), words(&p.about, &reach(p))]),
         setting(t!("Hiện trên thanh", "Show on bar"), "", placed(cx, roomier(cx), p.id)),

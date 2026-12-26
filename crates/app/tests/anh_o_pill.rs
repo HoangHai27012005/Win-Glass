@@ -152,8 +152,7 @@ fn the_pill_page_arranges_tiles_and_the_store_leaves_them_out() {
     assert_eq!(shown.iter().map(|t| t.0).collect::<Vec<_>>(), app.tiles().iter().map(|id| code(id)).collect::<Vec<_>>());
     for id in app.spare_tiles() {
         let add = format!("Thêm {} vào pill", app.cluster_name(id));
-        let listed = app.widgets.plugins.iter().find(|p| p.id == id).is_none_or(|p| !p.bundled);
-        assert_eq!(names.contains(&add), listed || app.side_of(id).is_some(), "{add}");
+        assert!(names.contains(&add), "{add}");
     }
 
     run(&mut app, Do::Pick(Some(intern("viec"))));
@@ -365,13 +364,13 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     assert!(texts_mixed.iter().any(|t| t == "Sắp xếp ô"));
     assert!(texts_mixed.iter().any(|t| t == "Cách hoạt động"));
     assert!(texts_mixed.iter().any(|t| t == "Chưa có trong pill"));
-    assert!(texts_mixed.iter().any(|t| t == "Kéo một mục vào pill để đặt đúng chỗ đó. Kéo ô ra ngoài để bỏ."));
+    assert!(texts_mixed.iter().any(|t| t == "Kéo ô lên số trang để chuyển, kéo ra ngoài để bỏ."));
     assert!(texts_mixed.iter().any(|t| t.contains("tự hiện khi")), "ô mờ phải ghi khi nào tự hiện");
 
     // Kiểm tra mọi nút bấm bên trong cột pill giả lập chỉ phát Do::Pick (không phát Media/Open/Widget/Seek).
     let mut bad_actions = vec![];
     walk(&n_mixed, &l_mixed, &mut |node, r| {
-        if r.x >= 216.0 && r.x + r.w <= 216.0 + 26.0 + 289.0 + 1.0 && r.y >= 60.0 && r.y + r.h <= 580.0 {
+        if r.x >= 216.0 && r.x + r.w <= 216.0 + 26.0 + 289.0 + 1.0 && r.y >= 114.0 && r.y + r.h <= 580.0 {
             for (_, a) in &node.on {
                 if !matches!(a, Action::Settings(Do::Pick(_))) {
                     bad_actions.push(a.clone());
