@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Mail setup with optional Microsoft and Google browser sign-in, app password guidance and automatic IMAP discovery. Existing IMAP accounts keep their saved credentials.
+
 ## 0.1.0
 
 First public version.

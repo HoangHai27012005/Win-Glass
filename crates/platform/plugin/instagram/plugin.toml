@@ -6,10 +6,24 @@ nhip = 3600
 trang_khoa = "https://developers.facebook.com/apps/"
 huong_dan = "https://developers.facebook.com/docs/instagram-platform"
 
+[[buoc]]
+chu = "Mở ứng dụng Meta có Instagram API with Instagram Login."
+link = "https://developers.facebook.com/apps/"
+
+[[buoc]]
+chu = "Thêm tài khoản Business hoặc Creator trong API setup."
+
+[[buoc]]
+chu = "Chỉ cần instagram_business_basic để đọc số liệu này."
+
+[[buoc]]
+chu = "Chọn Generate token rồi chép dòng Access token."
+
 [[o]]
 khoa = "khoa"
-ten = "Access token của tài khoản chuyên nghiệp (Business hoặc Creator)"
+ten = "Khoá Instagram"
 goi_y = "IGAA…"
+giai_thich = "Lấy trong Instagram → API setup của ứng dụng Meta."
 bi_mat = true
 
 [[hoi]]

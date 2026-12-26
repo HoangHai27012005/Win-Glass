@@ -6,9 +6,18 @@ nhip = 600
 trang_khoa = "https://app.gumroad.com/settings/advanced"
 huong_dan = "https://app.gumroad.com/settings/advanced"
 
+[[buoc]]
+chu = "Trong Applications, tạo ứng dụng riêng rồi chọn Edit."
+link = "https://app.gumroad.com/settings/advanced"
+
+[[buoc]]
+chu = "Chọn Generate access token rồi chép cả dòng Access token."
+
 [[o]]
 khoa = "khoa"
-ten = "Access token có quyền view_sales"
+ten = "Khoá bán hàng"
+goi_y = "aB12cD34…"
+giai_thich = "Cần view_sales, khoá cá nhân có thể có thêm quyền."
 bi_mat = true
 
 [[hoi]]

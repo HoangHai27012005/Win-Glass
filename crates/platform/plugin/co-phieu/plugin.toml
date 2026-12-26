@@ -6,27 +6,39 @@ nhip = 900
 trang_khoa = "https://twelvedata.com/account/api-keys"
 huong_dan = "https://twelvedata.com/account/api-keys"
 
+[[buoc]]
+chu = "Mở API Keys của Twelve Data."
+link = "https://twelvedata.com/account/api-keys"
+
+[[buoc]]
+chu = "Chép cả dòng API Key của gói đang dùng."
+
 [[o]]
 khoa = "khoa"
-ten = "API key của Twelve Data, có gói miễn phí"
+ten = "Khoá Twelve Data"
+goi_y = "a1b2c3d4…"
+giai_thich = "Lấy ở API Keys, có gói miễn phí."
 bi_mat = true
 
 [[o]]
 khoa = "ma"
-ten = "Mã thứ nhất"
+ten = "Mã cổ phiếu"
 goi_y = "AAPL"
+giai_thich = "Dùng mã trên sàn, ví dụ AAPL cho Apple."
 mac_dinh = "AAPL"
 
 [[o]]
 khoa = "ma2"
 ten = "Mã thứ hai"
 goi_y = "MSFT"
+giai_thich = "Có thể bỏ trống nếu chỉ xem một mã."
 khong_bat_buoc = true
 
 [[o]]
 khoa = "ma3"
 ten = "Mã thứ ba"
 goi_y = "NVDA"
+giai_thich = "Có thể thêm một mã trên sàn."
 khong_bat_buoc = true
 
 [[hoi]]

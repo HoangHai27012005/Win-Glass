@@ -11,7 +11,7 @@ use pilune_core::look::{self, CATALOG_FILTERS, CATALOG_PREFIX, CUSTOM_PREFIX, Co
 use pilune_core::msg::{Action, Sys};
 use pilune_core::settings::{self, Do, LEFT_END, RIGHT_END, Settings, Side, Slot, Tab, ThemeColorSlot};
 use pilune_core::widget::time::city_now;
-use pilune_core::widget::{ALL, Group, Plugin, PluginField, PluginState, WidgetId, find, zones};
+use pilune_core::widget::{ALL, Group, Plugin, PluginState, WidgetId, find, zones};
 use pilune_ui::node::{
     Align, Fill, Gesture, Key, Kind, Len, Live, Motion, Node, Shape, TextStyle, col, icon, pic, row, shape, space, stack, text,
 };
@@ -36,6 +36,9 @@ macro_rules! t {
         label
     }};
 }
+
+mod thu;
+use pilune_core::settings::thu::Step as MailStep;
 
 /// Cỡ cửa sổ mặc định, chưa nhân tỉ lệ hiển thị.
 pub const SIZE: (f32, f32) = (900.0, 640.0);
@@ -101,6 +104,7 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
             // Đổi nhóm trong kho thì danh sách mới bắt đầu lại từ đầu.
             None if s.tab == Tab::Bar && !s.query.trim().is_empty() => "Bar/tìm".into(),
             None if s.tab == Tab::Bar => format!("Bar/{}", s.group.map_or("", Group::name)),
+            None if s.tab == Tab::Clock && s.mail.step != MailStep::List => format!("Clock/{:?}", s.mail.step),
             None if s.tab == Tab::Pill => {
                 if s.pill_behavior { "Pill/behavior".into() } else { "Pill/tiles".into() }
             }
@@ -127,7 +131,7 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
                 let apps = super::cluster(&demo, super::Cluster::Apps).inert();
                 (Some(row([apps]).center().size(win_w - SIDE_W, 66.)), 66.)
             }
-            Tab::Clock if !searching => {
+            Tab::Clock if !searching && s.mail.step == MailStep::List => {
                 let date = ellipsis(cx.app.bar_date(), 13., 500).color(MUTED).max_w(160.);
                 let time = text(cx.app.bar_time(), 14., 600).color(WHITE);
                 let clock = if cx.app.config.dong_ho.hai_dong { col([time, date]).center() }
@@ -160,6 +164,8 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
         // Cuộn tới dòng vừa nhảy từ ô tìm, hoặc danh sách thành phố đang mở ở cuối trang.
         let body = if highlighted {
             body.reveal(Key::of("settings-highlight"), s.turn, false)
+        } else if !searching && s.tab == Tab::Clock && s.mail.reveal_list {
+            body.reveal(Key::of("mail-accounts"), s.turn, false)
         } else if !searching && s.editing == Some(Slot::Zone) {
             body.reveal(Key::of("zone-pick"), s.turn, false)
         } else {
@@ -226,6 +232,8 @@ fn side(cx: &Cx, s: &Settings, win_h: f32) -> N {
     })
     .grow()
     .key(Key::of("settings-find"), Motion::Slide);
+    // Giữ bàn phím ở biểu mẫu thư, tránh gõ mật khẩu vào ô tìm cài đặt.
+    let find_input = if s.mail.step == MailStep::List { find_input } else { find_input.inert() };
     let find_box = row([icon("f-search", 14.0).color(MUTED), find_input])
         .gap(7.0)
         .align(Align::Center)
@@ -767,7 +775,7 @@ fn weather_rows(cx: &Cx, s: &Settings) -> Vec<N> {
     } else if c.thoi_tiet.noi.is_empty() {
         rows.push(setting(
             t!("Nơi xem thời tiết", "Weather location"),
-            t!("Chưa chọn", "Not set"),
+            t!("Nhập thành phố một lần cho thời tiết, không khí và giờ mặt trời", "Choose a city once for weather, air quality and sunrise"),
             button(t!("Chọn", "Choose"), act(Do::Edit(Some(Slot::City)))),
         ));
     } else {
@@ -1149,7 +1157,8 @@ fn tiles(list: Vec<N>) -> N {
 fn tile(cx: &Cx, side: Side, id: WidgetId, name: &str, about: &str) -> N {
     let on = cx.app.side_of(id).is_some();
     let in_pill = !on && cx.app.tiles().contains(&id);
-    let about = if in_pill { t!("Đang ở trong pill", "In pill") } else { about };
+    let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == id);
+    let about = if in_pill { t!("Đang ở trong pill", "In pill") } else { plugin.map(plugin_level).unwrap_or(about) };
     let accent = cx.theme().accent;
     let image = if on { "f-checkmark" } else if in_pill { "f-chevron-right" } else { "f-add" };
     let mark = row([icon(image, 13.0).color(if on { BLACK } else { WHITE })])
@@ -1160,7 +1169,7 @@ fn tile(cx: &Cx, side: Side, id: WidgetId, name: &str, about: &str) -> N {
     let style = TextStyle { lines: 2, line: 1.3, ..TextStyle::new(12.5, 500) };
     let words = col([ellipsis(name, 14.0, 600), Node::new(Kind::Text(about.into(), style)).color(MUTED)]).gap(1.0).grow();
     // Plugin còn thiếu khoá thì mở trang của nó để điền trước.
-    let setup = cx.app.widgets.plugins.iter().any(|p| p.id == id && p.state == PluginState::NeedsSetup);
+    let setup = plugin.is_some_and(|p| p.state == PluginState::NeedsSetup);
     let click = match (on, setup) {
         (true, _) => Do::Place(id, None),
         _ if in_pill => Do::Tiles(Some(id)),
@@ -2677,6 +2686,18 @@ fn reach(p: &Plugin) -> String {
     }
 }
 
+fn plugin_level(p: &Plugin) -> &'static str {
+    if p.login.is_some() {
+        t!("Đăng nhập", "Sign in")
+    } else if p.fields.iter().any(|f| f.secret) {
+        t!("Cần khoá", "Key required")
+    } else if p.state == PluginState::NeedsSetup {
+        t!("Nhập tên", "Enter name")
+    } else {
+        t!("Dùng ngay", "Ready to use")
+    }
+}
+
 fn plugin_state(p: &Plugin) -> Option<(String, Color)> {
     match &p.state {
         PluginState::NeedsSetup => Some((t!("Cần điền thông tin", "Setup required").into(), WARN)),
@@ -2689,13 +2710,13 @@ fn plugins(cx: &Cx) -> Vec<N> {
     let side = roomier(cx);
     let list = &cx.app.widgets.plugins;
     let line_of = |p: &Plugin| {
-        let sub = plugin_state(p);
+        let sub = plugin_state(p).filter(|_| matches!(p.state, PluginState::Failed(_)));
         let words = col([
             ellipsis(&p.name, 14.0, 600),
             ellipsis(sub.as_ref().map_or(p.about.as_str(), |s| &s.0), 13.0, 500).color(sub.as_ref().map_or(MUTED, |s| s.1)),
         ])
         .grow();
-        let open = row([cluster_icon(cx, p.id, 27.0), words])
+        let open = row([cluster_icon(cx, p.id, 27.0), words, text(plugin_level(p), 12.5, 600).color(MUTED)])
             .gap(12.0)
             .h(Len::Px(46.0))
             .pad(8.0, 0.0, 8.0, 0.0)
@@ -2708,7 +2729,7 @@ fn plugins(cx: &Cx) -> Vec<N> {
     let mine: Vec<N> = list.iter().filter(|p| !p.bundled).map(line_of).collect();
     let mut out = vec![];
     if mine.is_empty() {
-        out.push(note(t!("Plugin là một thư mục nhỏ đọc một địa chỉ web hoặc chạy một lệnh, rồi hiện thành cụm trên thanh. Mở thư mục plugin để có sẵn một mẫu và bắt đầu từ đó.", "A plugin is a folder that reads a URL or runs a command to show a bar cluster. Open the plugins folder for a starter sample.")));
+        out.push(note(t!("Chọn tên plugin để thiết lập. Bật công tắc để hiện trên thanh.", "Select a plugin to set it up. Turn on its switch to show it on the bar.")));
         out.push(blank(Len::Px(1.0), 12.0));
     }
     out.push(
@@ -2734,88 +2755,149 @@ fn plugins(cx: &Cx) -> Vec<N> {
 }
 
 fn plugin(cx: &Cx, s: &Settings, p: &Plugin) -> Vec<N> {
-    let side = roomier(cx);
-    let field = |f: &PluginField| {
-        let slot = if f.secret { Slot::Secret(p.id, f.key.clone()) } else { Slot::Text(format!("plugin.{}", p.id), f.key.clone()) };
-        if s.editing.as_ref() == Some(&slot) {
-            return typing(cx, s, &f.hint, f.secret);
-        }
-        let has = !f.value.is_empty();
-        let shown = match (f.secret, has) {
-            (true, true) => t!("Đã lưu trong Windows", "Saved in Windows").to_string(),
-            (_, false) if f.hint.is_empty() => t!("Chưa có", "None").into(),
-            (_, false) => tf!("Chưa có, ví dụ {}", "Not set, e.g. {}", f.hint),
-            _ => f.value.clone(),
-        };
-        let mut right = vec![button(if has { t!("Sửa", "Edit") } else { t!("Điền", "Set") }, act(Do::Edit(Some(slot))))];
-        if f.secret && has {
-            right.insert(0, button(t!("Xoá", "Delete"), act(Do::Forget(p.id, f.key.clone()))));
-        }
-        setting(&f.name, &shown, row(right).gap(8.0))
-    };
-    let state = match plugin_state(p) {
-        Some((s, c)) => ellipsis(s, 13.0, 600).color(c),
-        None if matches!(p.state, PluginState::Ok(_)) => text(t!("Đang chạy", "Running"), 13.0, 600).color(MUTED),
-        None => text(t!("Đang tắt", "Off"), 13.0, 600).color(MUTED),
-    };
-    let mut out = vec![group(
-        "",
-        vec![
-            line(vec![cluster_icon(cx, p.id, 38.0), words(&p.about, &reach(p)), state]).h(Len::Px(64.0)),
-            setting(t!("Hiện trên thanh", "Show on bar"), "", placed(cx, side, p.id)),
-            {
-                let on = cx.app.tiles().contains(&p.id);
-                setting(t!("Hiện trong pill", "Show in pill"), t!("Một ô ở bảng chính, đọc khi bạn mở bảng", "A tile loaded when you open the panel"), onoff(cx, t!("Hiện trong pill", "Show in pill"), on, act(Do::Tile(p.id, !on))))
-            },
-        ],
-    )];
     use pilune_core::settings::Account;
     use pilune_core::widget::LoginState;
+    let form = &s.plugin_form;
+    let busy = form.checking.is_some();
+    let primary = |label: &str, action| {
+        row([text(label, 14.0, 600).color(BLACK)])
+            .h(Len::Px(36.0)).pad(18.0, 0.0, 18.0, 0.0).center()
+            .bg(cx.theme().accent).hover(WHITE.alpha(0.15)).radius(10.0).button(label, act(action))
+    };
+    let mut out = vec![];
     let mut hidden = None;
+    let mut can_check = true;
     if let Some((key, state)) = &p.login {
-        let action = |op| act(Do::Account(p.id, op));
-        let rows = match state {
-            LoginState::Ready => {
-                let label = tf!("Đăng nhập với {}", "Sign in with {}", p.name);
-                let sign_in = row([cluster_icon(cx, p.id, 18.0), text(&label, 13.0, 600).color(BLACK)])
-                    .gap(8.0).pad(13.0, 0.0, 13.0, 0.0).h(Len::Px(32.0)).center()
-                    .bg(cx.theme().accent).hover(WHITE.alpha(0.15)).radius(9.0)
-                    .button(&label, action(Account::Login));
-                vec![line(vec![sign_in, button(if s.show_key { t!("Ẩn API key", "Hide API key") } else { t!("Dùng API key", "Use API key") }, act(Do::ToggleKey))]).h(Len::Px(50.0))]
+        let action = |op| Do::Account(p.id, op);
+        let mut rows = vec![];
+        match state {
+            LoginState::Local { tool, connected } => {
+                let label = tf!("Dùng phiên {tool}", "Use {tool} session");
+                if *connected {
+                    rows.push(setting(&tf!("Đang dùng {tool}", "Using {tool}"), "",
+                        button(t!("Ngắt kết nối", "Disconnect"), act(Do::Forget(p.id, key.clone())))));
+                } else if !busy {
+                    let toggle = if s.show_key { t!("Ẩn khoá API", "Hide API key") } else { t!("Dùng khoá API", "Use API key") };
+                    rows.push(line(vec![primary(&label, Do::UseSession), button(toggle, act(Do::ToggleKey))]));
+                    rows.push(line(vec![words(t!("Chỉ dùng khi bạn đã đăng nhập trên máy này", "Use only if already signed in on this PC"),
+                        t!("Pilune sẽ kiểm tra trước khi kết nối.", "Pilune checks access before connecting."))]));
+                }
+                can_check = *connected || s.show_key || busy || form.result.is_some();
             }
-            LoginState::Waiting => vec![setting(t!("Đang chờ bạn đồng ý trên trình duyệt", "Waiting for browser approval"), "", button(t!("Thôi", "Cancel"), action(Account::Cancel)))],
-            LoginState::Connected => vec![setting(t!("Đã đăng nhập", "Signed in"), "", button(t!("Đăng xuất", "Sign out"), action(Account::Logout)))],
-            LoginState::SigningOut => vec![line(vec![words(t!("Đang đăng xuất", "Signing out"), "")]).h(Len::Px(44.0))],
-        };
-        if !s.show_key || *state != LoginState::Ready {
+            LoginState::Ready => {
+                let label = tf!("Đăng nhập {}", "Sign in to {}", p.name);
+                let toggle = if s.show_key { t!("Ẩn khoá API", "Hide API key") } else { t!("Dùng khoá API", "Use API key") };
+                rows.push(line(vec![primary(&label, action(Account::Login)), button(toggle, act(Do::ToggleKey))]));
+                if p.id == "openrouter" {
+                    rows.push(line(vec![words(t!("Chọn hạn mức thấp nhất khi cấp khoá", "Choose the lowest spending limit"),
+                        t!("Khoá có thể dùng số dư. Pilune chỉ đọc số dư.", "This key can spend credits. Pilune only checks the balance."))]));
+                }
+                can_check = s.show_key || p.fields.iter().any(|f| f.key == *key && !f.value.is_empty());
+            }
+            LoginState::Waiting => {
+                rows.push(setting(t!("Chờ bạn đồng ý trên trình duyệt", "Waiting for browser approval"), "", button(t!("Thôi", "Cancel"), act(action(Account::Cancel)))));
+                can_check = false;
+            }
+            LoginState::Connected => {
+                rows.push(setting(t!("Đã đăng nhập", "Signed in"), "", button(t!("Đăng xuất", "Sign out"), act(action(Account::Logout)))));
+                if p.id == "openrouter" {
+                    rows.push(setting(t!("Đăng xuất chỉ xoá khoá trên máy này", "Signing out only removes the local key"), "",
+                        button(t!("Quản lý khoá", "Manage keys"), Action::Url("https://openrouter.ai/settings/keys".into()))));
+                }
+            }
+            LoginState::SigningOut => {
+                rows.push(line(vec![words(t!("Đang đăng xuất", "Signing out"), "")]));
+                can_check = false;
+            }
+        }
+        if !s.show_key || !matches!(state, LoginState::Ready | LoginState::Local { connected: false, .. }) {
             hidden = Some(key);
         }
-        out.push(group(t!("Tài khoản", "Account"), rows));
+        if !rows.is_empty() && !busy { out.push(group("", rows)); }
     }
-    let visible: Vec<_> = p.fields.iter().filter(|f| hidden != Some(&f.key)).collect();
-    if !visible.is_empty() {
-        out.push(group(t!("Thông tin", "Info"), visible.iter().copied().map(field).collect()));
-    }
-    if visible.iter().any(|f| f.secret) {
-        out.push(note(t!("Khoá nằm trong Credential Manager của Windows và chỉ được gửi tới địa chỉ ghi ở trên. Nên tạo khoá chỉ có quyền đọc.", "Windows Credential Manager stores your key. It only goes to the URL above. Use a read-only key.")));
-        out.push(blank(Len::Px(1.0), 12.0));
-    }
+    let mut rows = vec![];
     if hidden.is_none() {
-        let mut links = Vec::new();
-        if p.key_page.is_some() {
-            links.push(button(t!("Lấy khoá", "Get key"), act(Do::KeyPage)));
+        for (i, step) in p.steps.iter().enumerate() {
+            let style = TextStyle { lines: 4, line: 1.35, ..TextStyle::new(14.0, 500) };
+            let mut parts = vec![
+                row([text((i + 1).to_string(), 12.5, 600)]).size(24.0, 24.0).center().bg(CHIP).radius(12.0),
+                Node::new(Kind::Text(step.chu.clone(), style)).grow(),
+            ];
+            if let Some(url) = &step.link {
+                let click = if p.key_page.as_ref() == Some(url) { act(Do::KeyPage) } else { Action::Url(url.clone()) };
+                parts.push(button(t!("Mở trang", "Open page"), click));
+            }
+            rows.push(line(parts).align(Align::Center));
         }
-        if !p.help.is_empty() && p.key_page.as_ref() != Some(&p.help) {
-            links.push(button(t!("Hướng dẫn", "Guide"), Action::Url(p.help.clone())));
+        if p.steps.is_empty() {
+            let mut links = vec![];
+            if p.key_page.is_some() {
+                links.push(button(t!("Lấy khoá", "Get key"), act(Do::KeyPage)));
+            }
+            if !p.help.is_empty() && p.key_page.as_ref() != Some(&p.help) {
+                links.push(button(t!("Hướng dẫn", "Guide"), Action::Url(p.help.clone())));
+            }
+            if !links.is_empty() { rows.push(line(links)); }
         }
         if s.key_offer.is_some() {
-            out.push(group("", vec![setting(t!("Dùng khoá vừa chép?", "Use copied key?"), "", row([
-                button(t!("Dùng", "Use"), act(Do::UseKey)), button(t!("Thôi", "Cancel"), act(Do::SkipKey))
-            ]).gap(8.0))]));
-        } else if !links.is_empty() {
-            out.push(row(links).gap(8.0));
+            rows.push(setting(t!("Dùng khoá vừa chép?", "Use copied key?"), "", row([
+                button(t!("Dùng", "Use"), act(Do::UseKey)), button(t!("Thôi", "Cancel"), act(Do::SkipKey)),
+            ]).gap(8.0)));
         }
     }
+    for f in p.fields.iter().filter(|f| hidden != Some(&f.key)) {
+        let slot = if f.secret { Slot::Secret(p.id, f.key.clone()) } else { Slot::Text(format!("plugin.{}", p.id), f.key.clone()) };
+        if s.editing.as_ref() == Some(&slot) {
+            rows.push(line(vec![words(&f.name, &f.detail)]).pad(15.0, 7.0, 13.0, 0.0));
+            rows.push(typing_with(cx, s, &f.hint, f.secret, t!("Xong", "Done")));
+            continue;
+        }
+        let draft = form.draft.get(&f.key);
+        let value = draft.unwrap_or(&f.value);
+        let shown = match (f.secret, value.is_empty()) {
+            (true, false) if draft.is_some() => "••••••••",
+            (true, false) => t!("Đã lưu trong Windows", "Saved in Windows"),
+            (_, true) => &f.hint,
+            _ => value,
+        };
+        let mut field = row([ellipsis(shown, 13.5, 500).color(if value.is_empty() { MUTED } else { WHITE }).grow()])
+            .pad(11.0, 0.0, 11.0, 0.0).size(232.0, 34.0).bg(BLACK.alpha(0.35)).radius(9.0);
+        if !busy {
+            field = field.hover(HOVER).button(&f.name, act(Do::Edit(Some(slot))));
+        }
+        let style = TextStyle { lines: 3, line: 1.3, ..TextStyle::new(12.5, 500) };
+        let mut parts = vec![col([ellipsis(&f.name, 14.0, 600), Node::new(Kind::Text(f.detail.clone(), style)).color(MUTED)]).grow(), field];
+        if f.secret && !f.value.is_empty() && !busy {
+            parts.push(button(t!("Xoá", "Delete"), act(Do::Forget(p.id, f.key.clone()))));
+        }
+        rows.push(line(parts).align(Align::Center));
+    }
+    if can_check && !p.fields.is_empty() {
+        let (msg, color) = match &form.result {
+            _ if busy => (t!("Đang kiểm tra…", "Checking…").into(), MUTED),
+            Some(Ok(data)) if data.is_empty() => (t!("Đã kiểm tra và lưu", "Checked and saved").into(), cx.theme().accent_light),
+            Some(Ok(data)) => (tf!("Đã lưu · {data}", "Saved · {data}"), cx.theme().accent_light),
+            Some(Err(why)) => (why.clone(), WARN),
+            None => (t!("Tự lưu khi đọc được dữ liệu", "Saves after a successful check").into(), MUTED),
+        };
+        let mut parts = vec![];
+        if !(busy || hidden.is_some() && matches!(p.login, Some((_, LoginState::Local { connected: false, .. })))) {
+            parts.push(primary(t!("Kiểm tra", "Check"), Do::CheckPlugin));
+        }
+        let style = TextStyle { lines: 4, line: 1.35, ..TextStyle::new(13.0, 500) };
+        parts.push(Node::new(Kind::Text(msg, style)).color(color).grow());
+        rows.push(line(parts).align(Align::Center));
+    }
+    if let PluginState::Failed(why) = &p.state && form.result.is_none() && !busy {
+        rows.push(line(vec![ellipsis(why, 13.0, 500).color(WARN).grow()]));
+    }
+    if !rows.is_empty() { out.push(group("", rows)); }
+    let on = cx.app.tiles().contains(&p.id);
+    out.push(group("", vec![
+        line(vec![cluster_icon(cx, p.id, 28.0), words(&p.about, &reach(p))]),
+        setting(t!("Hiện trên thanh", "Show on bar"), "", placed(cx, roomier(cx), p.id)),
+        setting(t!("Hiện trong pill", "Show in pill"), t!("Đọc dữ liệu khi bạn mở bảng", "Loads when you open the panel"), onoff(cx, t!("Hiện trong pill", "Show in pill"), on, act(Do::Tile(p.id, !on)))),
+    ]));
     out
 }
 
@@ -3256,6 +3338,9 @@ fn clock_options(cx: &Cx, s: &Settings) -> N {
 }
 
 fn clock(cx: &Cx, s: &Settings) -> Vec<N> {
+    if s.mail.step != MailStep::List {
+        return thu::wizard(cx, s);
+    }
     let c = &cx.app.config;
     let calendars: Vec<_> = c
         .lich
@@ -3277,27 +3362,17 @@ fn clock(cx: &Cx, s: &Settings) -> Vec<N> {
         ),
     ];
     rows.extend(list(cx, s, &calendars, t!("Nối thêm lịch", "Add calendar"), t!("Tên rồi tới địa chỉ, ví dụ Việc https://….ics", "Name and URL, e.g. Work https://….ics"), Slot::Calendar));
-    let mut mail_rows = mail_group_rows(cx, s);
-    if let Some(err) = &s.mail_err {
-        mail_rows.push(
-            Node::new(Kind::Text(err.clone(), TextStyle { lines: 3, line: 1.35, ..TextStyle::new(13.0, 500) }))
-                .color(WARN)
-                .w(Len::Px(W - 30.0))
-                .pad(15.0, 2.0, 15.0, 6.0),
-        );
-    }
     vec![
         clock_options(cx, s),
         group(t!("Lịch", "Calendar"), rows),
         note(t!("Google Lịch: Cài đặt, chọn lịch, chép Địa chỉ bí mật ở định dạng iCal. Outlook: Cài đặt, Lịch dùng chung, Phát hành lịch, chép liên kết ICS.", "Google Calendar settings > calendar > copy secret iCal address. Outlook settings > Shared calendars > Publish > copy ICS link.")),
         blank(Len::Px(1.0), 20.0),
-        group(t!("Thư", "Mail"), mail_rows),
-        note(pilune_core::widget::mail::read_only_note()),
-        note(t!("Gmail: vào Tài khoản Google, mục Bảo mật, bật Xác minh 2 bước rồi tạo Mật khẩu ứng dụng tại myaccount.google.com/apppasswords. Tên miền riêng: ghi địa chỉ rồi cách ra tên máy chủ IMAP. Outlook và Hotmail không còn hỗ trợ cách này.", "Gmail users can enable 2-Step Verification under Google Account > Security, then create an app password at myaccount.google.com/apppasswords. For custom domains, add a space and the IMAP host. Outlook and Hotmail no longer support this.")),
+        thu::accounts(cx, s),
+        note(thu::privacy_note()),
         blank(Len::Px(1.0), 20.0),
         group(t!("Thời tiết", "Weather"), weather_rows(cx, s)),
         group(t!("Giờ thế giới", "World clock"), world_rows(cx, s)),
-        group(t!("Nguồn tin", "Feeds"), plain_list(cx, s, &c.tin.nguon, "tin", "nguon", t!("Thêm trang", "Add feed"), t!("Địa chỉ RSS hoặc Atom", "RSS or Atom URL"))),
+        group(t!("Nguồn tin", "Feeds"), plain_list(cx, s, &c.tin.nguon, "tin", "nguon", t!("Thêm trang", "Add feed"), t!("Dán liên kết RSS hoặc Atom, ví dụ https://hnrss.org/frontpage", "Paste an RSS or Atom link, e.g. https://hnrss.org/frontpage"))),
     ]
 }
 
@@ -3333,76 +3408,6 @@ fn world_rows(cx: &Cx, s: &Settings) -> Vec<N> {
             .button(tf!("Thêm {}", "Add {}", zones::display_name(city.name)), act(Do::Typed(city.name.into())))
     }));
     rows.push(col(pick).key(Key::of("zone-pick"), Motion::Slide));
-    rows
-}
-
-fn mail_group_rows(cx: &Cx, s: &Settings) -> Vec<N> {
-    use pilune_core::widget::mail::{ParseBox, parse_box};
-    let mut rows: Vec<N> = cx
-        .app
-        .config
-        .thu
-        .hop
-        .iter()
-        .map(|entry| {
-            let (name, sub, can_pw) = match parse_box(entry) {
-                ParseBox::Ok(spec) => {
-                    (spec.email, tf!("{} · mật khẩu nằm trong Windows", "{} · password in Windows", spec.host), true)
-                }
-                ParseBox::Unsupported { email, reason } => (email, reason.to_string(), false),
-                ParseBox::NeedsHost { email } => (email, t!("Thiếu tên máy chủ IMAP", "IMAP host missing").to_string(), false),
-                ParseBox::Invalid(reason) => (entry.clone(), reason.to_string(), false),
-            };
-            let drop = row([icon("f-dismiss", 12.0).color(MUTED)])
-                .size(30.0, 30.0)
-                .center()
-                .radius(9.0)
-                .hover(CHIP)
-                .button(tf!("Bỏ {name}", "Remove {name}"), act(Do::RemoveMail(entry.clone())));
-            let right = if can_pw {
-                let change = button(
-                    t!("Đổi mật khẩu", "Change password"),
-                    act(Do::Edit(Some(Slot::MailPassword { entry: entry.clone(), email: name.clone() }))),
-                );
-                row([change, drop]).gap(6.0)
-            } else {
-                drop
-            };
-            setting(&name, &sub, right)
-        })
-        .collect();
-    match &s.editing {
-        Some(Slot::MailAddress) => {
-            rows.push(typing_with(
-                cx,
-                s,
-                t!("Bước 1/2: ten@gmail.com hoặc ten@congty.vn imap.congty.vn", "1/2: name@gmail.com or name@example.org imap.example.org"),
-                false,
-                t!("Tiếp", "Next"),
-            ));
-        }
-        Some(Slot::MailPassword { email, .. }) => {
-            rows.push(typing_with(
-                cx,
-                s,
-                &tf!("Bước 2/2: mật khẩu ứng dụng cho {email}", "2/2: app password for {email}"),
-                true,
-                t!("Lưu", "Save"),
-            ));
-        }
-        _ => {
-            let plus = row([icon("f-add", 14.0), text(t!("Thêm hòm thư", "Add mailbox"), 13.0, 600)]).gap(8.0);
-            rows.push(
-                row([plus])
-                    .h(Len::Px(40.0))
-                    .pad(15.0, 0.0, 15.0, 0.0)
-                    .w(Len::Px(W))
-                    .radius(10.0)
-                    .hover(HOVER)
-                    .button(t!("Thêm hòm thư", "Add mailbox"), act(Do::Edit(Some(Slot::MailAddress)))),
-            );
-        }
-    }
     rows
 }
 
@@ -3485,7 +3490,12 @@ fn privacy(cx: &Cx) -> Vec<N> {
         .hop
         .iter()
         .filter_map(|e| match pilune_core::widget::mail::parse_box(e) {
-            pilune_core::widget::mail::ParseBox::Ok(spec) => Some(format!("{}:993", spec.host)),
+            pilune_core::widget::mail::ParseBox::Ok(spec) => Some(match spec.host.as_str() {
+                pilune_core::widget::mail::GOOGLE => "gmail.googleapis.com".into(),
+                pilune_core::widget::mail::MICROSOFT => "graph.microsoft.com".into(),
+                host if host.contains(':') => host.into(),
+                host => format!("{host}:993"),
+            }),
             _ => None,
         })
         .collect();
@@ -3494,7 +3504,7 @@ fn privacy(cx: &Cx) -> Vec<N> {
     add(
         cx.app.side_of("thu").is_some() && !mail_hosts.is_empty(),
         t!("Thư", "Mail"),
-        &tf!("{}, 5 phút một lần qua IMAP", "{} via IMAP every 5 min", mail_hosts.join(", ")),
+        &tf!("{}, 5 phút một lần", "{} every 5 min", mail_hosts.join(", ")),
     );
     for id in cx.app.on_bar() {
         if let Some(i) = find(id).filter(|i| !i.net.is_empty()) {

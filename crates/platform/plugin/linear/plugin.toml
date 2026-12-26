@@ -6,10 +6,24 @@ nhip = 300
 trang_khoa = "https://linear.app/settings/account/security"
 huong_dan = "https://linear.app/settings/account/security"
 
+[dang_nhap]
+may_chu = "https://mcp.linear.app"
+quyen = ["read"]
+o = "khoa"
+tai_nguyen = "https://mcp.linear.app/mcp"
+
+[[buoc]]
+chu = "Trong Security & Access, tạo Personal API key."
+link = "https://linear.app/settings/account/security"
+
+[[buoc]]
+chu = "Chỉ chọn Read cho nhóm cần xem rồi chép cả khoá."
+
 [[o]]
 khoa = "khoa"
-ten = "Personal API key"
+ten = "Khoá cá nhân"
 goi_y = "lin_api_…"
+giai_thich = "Lấy trong Account → Security & Access."
 bi_mat = true
 
 [[hoi]]

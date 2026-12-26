@@ -4,7 +4,9 @@ Mỗi plugin là một thư mục trong `%APPDATA%\Pilune\plugin\<tên>\` chứa
 
 - `<tên>` là mã của plugin (`Plugin::id`). Nếu trùng tên một tiện ích có sẵn thì Pilune bỏ qua và ghi nhật ký.
 - Để đặt plugin lên thanh, thêm `<tên>` vào `[thanh] trai` hoặc `phai` trong `%APPDATA%\Pilune\config.toml`, hoặc bật trong cửa sổ Cài đặt.
-- Plugin chỉ chạy khi đang nằm trên thanh hoặc đang mở thẻ. Khi khoá máy thì dừng.
+- Plugin chạy khi nằm trên thanh, đang mở thẻ hoặc khi bạn bấm **Kiểm tra**. Khi khoá máy thì dừng.
+- **Kiểm tra** gọi nguồn dữ liệu thật, kể cả lệnh của plugin ngoài. Chỉ thử plugin bạn tin cậy. Pilune hiển thị kết quả và tự lưu khi thành công. Nếu lỗi, bản nháp còn trong trang để bạn sửa.
+- Mỗi mục `[[buoc]]` là một câu hướng dẫn, có thể kèm `link` HTTPS cố định. Pilune đánh số theo thứ tự khai báo. Plugin cũ có thể bỏ qua các mục này.
 
 ## Cấu trúc `plugin.toml`
 
@@ -18,10 +20,18 @@ icon = "i-node"              # tên PNG trong thư mục plugin (vd "icon.png"),
 nhip = 3600                  # giây giữa các lần đọc, tối thiểu 30 (mặc định 300)
 huong_dan = "https://…"      # trang hướng dẫn lấy khoá (chỉ http/https), không bắt buộc
 
+[[buoc]]
+chu = "Mở npm rồi tìm gói bạn muốn theo dõi."
+link = "https://www.npmjs.com/search"
+
+[[buoc]]
+chu = "Chép tên gói vào ô dưới."
+
 [[o]]                        # ô người dùng điền
 khoa = "goi"
 ten = "Tên gói"
 goi_y = "react"
+giai_thich = "Tên ở đầu trang gói trên npm."
 mac_dinh = "react"
 # bi_mat = true              # cất trong Windows Credential Manager
 # khong_bat_buoc = true      # cho phép bỏ trống

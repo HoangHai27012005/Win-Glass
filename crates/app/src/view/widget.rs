@@ -68,14 +68,19 @@ pub(super) fn cluster(cx: &Cx, id: WidgetId) -> Option<Node<Action>> {
     {
         let dim = |s: &str| text(s, 14.5, 500).color(MUTED);
         match p.state {
-            PluginState::NeedsSetup => kids.push(dim(t!("cần cài đặt", "setup needed"))),
+            PluginState::NeedsSetup => kids.push(dim(t!("Bấm để thiết lập", "Click to set up"))),
             PluginState::Failed(_) => kids.push(dim(t!("lỗi", "error"))),
             _ => {}
         }
     }
     kids.extend(face.chip.iter().enumerate().map(|(i, b)| bit(cx, id, i, b)));
     let place = find(id).and_then(|i| i.page).map_or(Place::Card(pilune_core::msg::Card::Widget(id)), Place::Panel);
-    Some(row(kids).gap(7.0).button(name, Action::Toggle(place)))
+    let click = if plugin.is_some_and(|p| p.state == PluginState::NeedsSetup) {
+        Action::Settings(pilune_core::settings::Do::Plugin(Some(id)))
+    } else {
+        Action::Toggle(place)
+    };
+    Some(row(kids).gap(7.0).button(name, click))
 }
 
 /// Icon của một tiện ích, một ô của pill hay một plugin.
@@ -97,7 +102,7 @@ pub(super) fn chip_bits(cx: &Cx, id: WidgetId) -> Node<Action> {
     if kids.is_empty() {
         let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == id);
         let about = match plugin.map(|p| &p.state) {
-            Some(PluginState::NeedsSetup) => t!("Cần cài đặt", "Setup needed"),
+            Some(PluginState::NeedsSetup) => t!("Bấm để thiết lập", "Click to set up"),
             Some(PluginState::Failed(_)) => t!("Không đọc được", "Unavailable"),
             Some(_) => t!("Đang đọc…", "Loading…"),
             None => find_tile(id).map_or("", |i| i.about),
@@ -163,9 +168,9 @@ pub(super) fn card(cx: &Cx, id: WidgetId) -> Vec<Node<Action>> {
     match plugin.map(|p| &p.state) {
         Some(PluginState::NeedsSetup) => {
             out.push(note(t!("Còn thiếu thông tin để chạy.", "Setup incomplete.")));
-            let open = Action::Settings(pilune_core::settings::Do::Open(pilune_core::settings::Tab::Plugins));
+            let open = Action::Settings(pilune_core::settings::Do::Plugin(Some(id)));
             out.push(gap(12.0));
-            out.push(buttons(cx, &[Button::new(t!("Mở cài đặt", "Open settings"), open).main()]));
+            out.push(buttons(cx, &[Button::new(t!("Bấm để thiết lập", "Click to set up"), open).main()]));
             return out;
         }
         Some(PluginState::Loading) if face.card.is_empty() => {

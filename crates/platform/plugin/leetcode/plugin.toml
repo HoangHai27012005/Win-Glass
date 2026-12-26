@@ -4,10 +4,18 @@ nhom = "Viết code"
 icon = "i-leetcode"
 nhip = 1800
 
+[[buoc]]
+chu = "Mở hồ sơ công khai của bạn trên LeetCode."
+link = "https://leetcode.com/profile/"
+
+[[buoc]]
+chu = "Dán liên kết hồ sơ hoặc tên sau /u/."
+
 [[o]]
 khoa = "ten"
 ten = "Tên tài khoản"
-goi_y = "tentaikhoan"
+goi_y = "northwind"
+giai_thich = "Dùng tên trên liên kết hồ sơ, bỏ phần còn lại."
 
 [[hoi]]
 ten = "l"

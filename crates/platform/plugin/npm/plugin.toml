@@ -4,10 +4,18 @@ nhom = "Viết code"
 icon = "i-node"
 nhip = 3600
 
+[[buoc]]
+chu = "Tìm gói trên npm."
+link = "https://www.npmjs.com/search?q=react"
+
+[[buoc]]
+chu = "Dán liên kết hoặc chép tên gói."
+
 [[o]]
 khoa = "goi"
-ten = "Tên gói"
+ten = "Tên gói npm"
 goi_y = "react"
+giai_thich = "Giữ cả phần @nhóm nếu tên gói có phần này."
 mac_dinh = "react"
 
 [[hoi]]

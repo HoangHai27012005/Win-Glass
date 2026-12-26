@@ -11,16 +11,28 @@ may_chu = "https://api.supabase.com"
 quyen = ["projects:read", "analytics:read", "organizations:read"]
 o = "khoa"
 
+[[buoc]]
+chu = "Chọn Generate new token trong Access Tokens."
+link = "https://supabase.com/dashboard/account/tokens"
+
+[[buoc]]
+chu = "Khoá cá nhân có quyền rộng, hãy chọn hạn dùng ngắn."
+
+[[buoc]]
+chu = "Chép dòng Personal access token."
+
 [[o]]
 khoa = "khoa"
-ten = "Personal access token"
+ten = "Khoá cá nhân"
 goi_y = "sbp_…"
+giai_thich = "Lấy trong Account → Access Tokens."
 bi_mat = true
 
 [[o]]
 khoa = "du_an"
-ten = "Mã dự án, đứng trước .supabase.co"
+ten = "Dự án"
 goi_y = "abcdefghijklmnopqrst"
+giai_thich = "Dán liên kết dự án hoặc mã trước .supabase.co."
 
 [[hoi]]
 ten = "khoe"

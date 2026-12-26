@@ -6,16 +6,28 @@ nhip = 21600
 trang_khoa = "https://developer.x.com/en/portal/dashboard"
 huong_dan = "https://developer.x.com/en/portal/dashboard"
 
+[[buoc]]
+chu = "Mở ứng dụng trong Developer Console → Keys and tokens."
+link = "https://developer.x.com/en/portal/dashboard"
+
+[[buoc]]
+chu = "Chọn quyền đọc nếu có, X có thể tính phí mỗi lần xem."
+
+[[buoc]]
+chu = "Chép dòng Bearer Token của ứng dụng."
+
 [[o]]
 khoa = "khoa"
-ten = "Bearer token của X API (X tính tiền mỗi lần hỏi)"
+ten = "Khoá ứng dụng"
 goi_y = "AAAA…"
+giai_thich = "Dùng Bearer Token trong Keys and tokens."
 bi_mat = true
 
 [[o]]
 khoa = "ten"
-ten = "Tên tài khoản (không có @)"
+ten = "Tài khoản X"
 goi_y = "northwind"
+giai_thich = "Dán liên kết hồ sơ hoặc tên có @."
 
 [[hoi]]
 ten = "u"

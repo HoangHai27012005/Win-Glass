@@ -6,10 +6,21 @@ nhip = 300
 trang_khoa = "https://resend.com/api-keys"
 huong_dan = "https://resend.com/api-keys"
 
+[[buoc]]
+chu = "Chọn Create API Key và đặt tên Pilune."
+link = "https://resend.com/api-keys"
+
+[[buoc]]
+chu = "Đọc danh sách thư cần Full access, quyền này cũng cho phép gửi."
+
+[[buoc]]
+chu = "Chép cả khoá trước khi đóng cửa sổ."
+
 [[o]]
 khoa = "khoa"
-ten = "API key, cần quyền Full access"
+ten = "Khoá Resend"
 goi_y = "re_…"
+giai_thich = "Lấy trong API Keys, chỉ dùng nếu bạn đồng ý cấp toàn quyền."
 bi_mat = true
 
 [[hoi]]

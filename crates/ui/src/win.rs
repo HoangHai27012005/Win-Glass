@@ -4789,6 +4789,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             };
 
             if target.is_input {
+                if st.input_state.is_some() { out.extend(self.tell(&mut st)); }
                 self.activate_input_target(&mut st, tr, Some(lx));
                 need_focus = self.takes_keys.get();
                 if !need_focus {
@@ -5480,6 +5481,10 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
+        // Có thể còn chữ chưa báo do bộ gõ gửi cả tràng phím ngay trước Tab.
+        if vk == VK_TAB.0 && st.input_state.is_some() {
+            out.extend(self.tell(&mut st));
+        }
         // Điều hướng bàn phím: Tab, phím mũi tên, Enter / Space.
         let Some(active_frame) = st.frames.last() else {
             return out;
@@ -5490,7 +5495,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let next_idx = match vk {
             v if v == VK_TAB.0 => {
                 // Shift+Tab thì đi ngược.
-                hit::next_tab(&active_frame.hit, cur_idx, held(VK_SHIFT))
+                hit::next_tab(&active_frame.hit, cur_idx, shift)
             }
             v if v == VK_UP.0 => hit::next_arrow(&active_frame.hit, cur_idx, Dir::Up),
             v if v == VK_DOWN.0 => hit::next_arrow(&active_frame.hit, cur_idx, Dir::Down),
@@ -7495,6 +7500,28 @@ mod tests {
         assert_eq!(win.inner.handle_key_down_inner(VK_F10.0, false, true), [Input::Do(TrayNav::Menu)]);
         assert_eq!(win.inner.handle_key_down_inner(VK_F10.0, false, false), []);
         assert_eq!(win.inner.handle_key_down_inner(VK_ESCAPE.0, false, false), [Input::Escape]);
+    }
+
+    #[test]
+    fn tab_flushes_pending_vietnamese_and_paste_before_changing_field() {
+        let ui = Ui::new().unwrap();
+        let win: Win<String> = Win::new(&ui, true, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let field = |secret| Node::new(Kind::Input {
+            hint: String::new(), style: TextStyle::new(14., 500), make: |s| s,
+            live: Some(Live { value: String::new(), turn: 0, typed: |s| s, nav: |_| None }),
+            secret,
+        }).size(180., 32.).key(Key::at("field", secret), Motion::Slide);
+        win.set(vec![at_origin(col([field(false), field(true)]).size(240., 120.), 240., 120.)]);
+        win.inner.autofocus_input(&mut win.inner.state.borrow_mut());
+        win.inner.state.borrow_mut().input_state.as_mut().unwrap().insert_str("thư@example.org");
+        let tab = |shift| win.inner.handle_key_down_inner(VK_TAB.0, false, shift);
+        assert_eq!(tab(false), [Input::Do("thư@example.org".into())]);
+        assert!(win.inner.state.borrow().input_state.as_ref().unwrap().secret);
+        let mut pasted: Vec<_> = win.inner.paste("abcd efgh").into_iter().collect();
+        pasted.extend(tab(true));
+        assert_eq!(pasted, [Input::Do("abcd efgh".into())]);
+        assert!(!win.inner.state.borrow().input_state.as_ref().unwrap().secret);
     }
 
     #[test]

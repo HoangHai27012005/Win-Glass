@@ -6,21 +6,28 @@ nhip = 600
 trang_khoa = "https://polar.sh/dashboard"
 huong_dan = "https://polar.sh/docs/integrate/oat"
 
-[dang_nhap]
-may_chu = "https://api.polar.sh"
-quyen = ["metrics:read", "orders:read", "organizations:read"]
-o = "khoa"
+[[buoc]]
+chu = "Chọn tổ chức rồi mở Settings → Access Tokens."
+link = "https://polar.sh/dashboard"
+
+[[buoc]]
+chu = "Chỉ chọn metrics:read và orders:read."
+
+[[buoc]]
+chu = "Tạo khoá rồi chép dòng Organization access token."
 
 [[o]]
 khoa = "khoa"
-ten = "Organization access token, cần quyền metrics:read và orders:read"
+ten = "Khoá tổ chức"
 goi_y = "polar_oat_…"
+giai_thich = "Chép khoá mới trong Access Tokens."
 bi_mat = true
 
 [[o]]
 khoa = "mui_gio"
-ten = "Múi giờ để chia ngày"
+ten = "Múi giờ báo cáo"
 goi_y = "Asia/Ho_Chi_Minh"
+giai_thich = "Dùng tên vùng và thành phố, ví dụ Asia/Tokyo."
 mac_dinh = "Asia/Ho_Chi_Minh"
 
 [[hoi]]

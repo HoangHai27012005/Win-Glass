@@ -6,10 +6,18 @@ nhip = 600
 trang_khoa = "https://app.lemonsqueezy.com/settings/api"
 huong_dan = "https://app.lemonsqueezy.com/settings/api"
 
+[[buoc]]
+chu = "Tắt Test mode và chọn tạo API key."
+link = "https://app.lemonsqueezy.com/settings/api"
+
+[[buoc]]
+chu = "Đặt tên Pilune rồi chép cả dòng API key."
+
 [[o]]
 khoa = "khoa"
-ten = "API key"
+ten = "Khoá cửa hàng"
 goi_y = "eyJ0eXAi…"
+giai_thich = "Khoá trong Settings → API có thể sửa dữ liệu."
 bi_mat = true
 
 [[hoi]]

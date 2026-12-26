@@ -843,7 +843,12 @@ fn tile_widget(cx: &Cx, id: WidgetId) -> Node<Action> {
         _ => super::widget::chip_bits(cx, id),
     };
     let name = cx.app.cluster_name(id);
-    tile_box(super::widget::badge(cx, id, 16.0), name, None, val.h(Len::Px(20.0)), Action::Open(widget::place(id)))
+    let click = if cx.app.widgets.plugins.iter().any(|p| p.id == id && p.state == widget::PluginState::NeedsSetup) {
+        Action::Settings(pilune_core::settings::Do::Plugin(Some(id)))
+    } else {
+        Action::Open(widget::place(id))
+    };
+    tile_box(super::widget::badge(cx, id, 16.0), name, None, val.h(Len::Px(20.0)), click)
 }
 
 pub(super) fn tile_frame(

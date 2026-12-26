@@ -1,4 +1,5 @@
 //! Đăng nhập trên trình duyệt hệ thống. Không chuyển lỗi mạng hay phản hồi thô lên giao diện.
+mod openrouter;
 use pilune_core::t;
 use crate::{
     google::{base64url_encode, sha256},
@@ -90,11 +91,13 @@ fn params(q: &str) -> Option<BTreeMap<String, String>> {
     }
     Some(map)
 }
-fn callback(raw: &str, host: &str, state: &str, issuer: &str) -> Option<Result<String>> {
+fn callback(raw: &str, host: &str, path: &str, state: &str, issuer: &str) -> Option<Result<String>> {
     let mut lines = raw.split("\r\n");
     let query = lines
         .next()?
-        .strip_prefix("GET /xong?")?
+        .strip_prefix("GET ")?
+        .strip_prefix(path)?
+        .strip_prefix('?')?
         .strip_suffix(" HTTP/1.1")?;
     let mut hosts = lines
         .filter_map(|l| l.split_once(':'))
@@ -130,12 +133,14 @@ fn read_request(s: &mut TcpStream, end: Instant) -> Option<String> {
 }
 fn wait(
     listener: TcpListener,
+    redirect: &str,
     state: &str,
     issuer: &str,
     cancel: &AtomicBool,
     end: Instant,
 ) -> Result<(String, TcpStream)> {
-    let host = listener.local_addr().map_err(|_| bad())?.to_string();
+    let (host, path) = redirect.strip_prefix("http://").and_then(|s| s.split_once('/')).ok_or(bad())?;
+    let path = format!("/{path}");
     listener.set_nonblocking(true).map_err(|_| bad())?;
     while Instant::now() < end {
         if cancel.load(Ordering::Acquire) {
@@ -153,7 +158,7 @@ fn wait(
         s.set_write_timeout(Some(Duration::from_secs(1)))
             .map_err(|_| bad())?;
         match read_request(&mut s, end.min(Instant::now() + Duration::from_secs(2)))
-            .and_then(|r| callback(&r, &host, state, issuer))
+            .and_then(|r| callback(&r, host, &path, state, issuer))
         {
             Some(Ok(code)) => return Ok((code, s)),
             Some(Err(e)) => {
@@ -226,7 +231,33 @@ struct Saved {
     refresh: String,
     until: u64,
 }
+/// Ứng dụng Desktop đã đăng ký sẵn. Các điểm cuối do mã ứng dụng xác định.
+pub struct Fixed<'a> {
+    pub id: &'a str,
+    pub secret: &'a str,
+    pub issuer: &'a str,
+    pub authorize: &'a str,
+    pub token: &'a str,
+    pub scope: &'a str,
+    pub localhost: bool,
+    pub consent_offline: bool,
+}
+
+/// Chỉ cất mã làm mới. Mã truy cập Graph có thể vượt giới hạn một mục Credential Manager.
+#[derive(Default)]
+pub struct Access {
+    token: String,
+    until: u64,
+}
+
+impl Access {
+    pub fn current(&self) -> Option<&str> {
+        (self.until > now() + 60).then_some(&self.token)
+    }
+}
+
 pub struct Flow<'a> {
+    fixed: Option<&'a Fixed<'a>>,
     key: &'a str,
     issuer: &'a str,
     scopes: &'a [String],
@@ -249,6 +280,7 @@ impl<'a> Flow<'a> {
     ) -> Self {
         let binding = json!([issuer, scopes, resource, owner, desktop]).to_string();
         Self {
+            fixed: None,
             key,
             issuer,
             scopes,
@@ -260,7 +292,26 @@ impl<'a> Flow<'a> {
             memory: Mutex::default(),
         }
     }
+    pub fn fixed(client: &'a Fixed<'a>, send: &'a SendRequest<'a>) -> Self {
+        let mut flow = Self::new("", client.issuer, &[], "", "", Some(client.id), send);
+        flow.binding = json!([client.issuer, client.id, client.scope]).to_string();
+        flow.fixed = Some(client);
+        flow
+    }
+
     fn discover(&self) -> Result<Server> {
+        if let Some(c) = self.fixed {
+            if !https(c.authorize) || !https(c.token) || c.id.is_empty() {
+                return Err(bad());
+            }
+            return Ok(Server {
+                issuer: c.issuer.into(),
+                authorization_endpoint: c.authorize.into(),
+                token_endpoint: c.token.into(),
+                registration_endpoint: None,
+                revocation_endpoint: None,
+            });
+        }
         if !https(self.issuer)
             || self.issuer.contains('?')
             || (!self.resource.is_empty() && !https(self.resource))
@@ -277,6 +328,9 @@ impl<'a> Flow<'a> {
         metadata(&(self.send)(&url, None)?, self.issuer)
     }
     fn load(&self) -> Option<Saved> {
+        if self.fixed.is_some() {
+            return None;
+        }
         #[cfg(not(test))]
         let raw = crate::secrets::get("dang-nhap", self.key)?;
         #[cfg(test)]
@@ -330,17 +384,23 @@ impl<'a> Flow<'a> {
             self.save(s)?;
             return Err(again());
         }
-        s.access = field(&v, "access_token")?.into();
+        Self::update(s, &v)?;
+        self.save(s)?;
+        Ok(s.access.clone())
+    }
+
+    fn update(s: &mut Saved, v: &Value) -> Result<()> {
+        s.access = field(v, "access_token")?.into();
         if v.get("refresh_token").is_some() {
-            s.refresh = field(&v, "refresh_token")?.into()
+            s.refresh = field(v, "refresh_token")?.into()
         }
         s.until = match v.get("expires_in") {
             Some(n) => now().saturating_add(n.as_u64().ok_or(bad())?),
             None => u64::MAX,
         };
-        self.save(s)?;
-        Ok(s.access.clone())
+        Ok(())
     }
+
     pub fn access(&self) -> Result<String> {
         let _guard = LOCK.lock().map_err(|_| bad())?;
         let mut s = self.load().ok_or(again())?;
@@ -355,6 +415,11 @@ impl<'a> Flow<'a> {
             self.save(&s)?;
             return Err(again());
         }
+        let v = self.refresh_request(&s)?;
+        self.store_token(&mut s, v)
+    }
+
+    fn refresh_request(&self, s: &Saved) -> Result<Value> {
         let m = self.discover()?;
         let mut args = vec![
             ("grant_type", "refresh_token"),
@@ -363,11 +428,41 @@ impl<'a> Flow<'a> {
         if !self.resource.is_empty() {
             args.push(("resource", self.resource))
         }
-        let v = self.post(&s, &m.token_endpoint, args)?;
-        self.store_token(&mut s, v)
+        self.post(s, &m.token_endpoint, args)
+    }
+
+    fn refresh_value(&self, raw: &str) -> Result<String> {
+        let (binding, token): (String, String) = serde_json::from_str(raw).map_err(|_| again())?;
+        if binding != self.binding || token.is_empty() {
+            return Err(again());
+        }
+        Ok(token)
+    }
+
+    fn grant(&self, s: Saved) -> Result<(Access, String)> {
+        if s.refresh.is_empty() || s.until == u64::MAX || s.until <= now()
+            || !s.access.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(bad());
+        }
+        Ok((Access { token: s.access, until: s.until }, json!([self.binding, s.refresh]).to_string()))
+    }
+
+    /// Bên gọi giữ khoá từ khi đọc đến khi ghi xong mã mới, kể cả khi gỡ tài khoản.
+    pub fn refresh_fixed(&self, raw: &str) -> Result<(Access, String)> {
+        let c = self.fixed.ok_or(bad())?;
+        let mut s = Saved {
+            id: c.id.into(), secret: c.secret.into(), refresh: self.refresh_value(raw)?, ..Saved::default()
+        };
+        let v = self.refresh_request(&s)?;
+        if v["error"] == "invalid_grant" {
+            return Err(again());
+        }
+        Self::update(&mut s, &v)?;
+        self.grant(s)
     }
     pub fn logout(&self) -> Result<()> {
         let _guard = LOCK.lock().map_err(|_| bad())?;
+        if self.issuer == "https://openrouter.ai" { return self.write(""); }
         if let Some(s) = self.load() {
             let revoked = self.discover().and_then(|m| {
                 if let Some(url) = m.revocation_endpoint {
@@ -392,17 +487,48 @@ impl<'a> Flow<'a> {
         Ok(())
     }
     pub fn login(&self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+        if self.issuer == "https://openrouter.ai" { return self.openrouter(cancel, open); }
+        if self.fixed.is_some() {
+            return Err(bad());
+        }
+        self.authorize(cancel, open, |mut s, v| {
+            let _guard = LOCK.lock().map_err(|_| bad())?;
+            s.refresh.clear();
+            s.session = random()?;
+            self.store_token(&mut s, v).map(|_| ())
+        })
+    }
+
+    /// Trả về trước khi cất để bên gọi xác minh đúng tài khoản và quyền.
+    pub fn login_fixed(&self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>) -> Result<(Access, String)> {
+        self.fixed.ok_or(bad())?;
+        self.authorize(cancel, open, |mut s, v| {
+            Self::update(&mut s, &v)?;
+            self.grant(s)
+        })
+    }
+
+    fn authorize<T>(&self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>,
+        finish: impl FnOnce(Saved, Value) -> Result<T>) -> Result<T> {
         let m = self.discover()?;
         let mut s = self.load().unwrap_or_default();
         let listener = TcpListener::bind(("127.0.0.1", s.port))
             .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
             .map_err(|_| t!("Không mở được cổng đăng nhập", "Could not open login port"))?;
         let addr = listener.local_addr().map_err(|_| bad())?;
-        let uri = format!("http://{addr}/xong");
+        let uri = match self.fixed {
+            Some(c) if c.localhost => format!("http://localhost:{}/", addr.port()),
+            Some(_) => format!("http://{addr}/"),
+            None => format!("http://{addr}/xong"),
+        };
         if let Some(id) = self.desktop {
-            s.id = id.into()
+            s.id = id.into();
+            if let Some(c) = self.fixed {
+                s.secret = c.secret.into();
+            }
         } else if s.id.is_empty() || s.port != addr.port() {
-            let data = json!({"client_name":"Pilune","redirect_uris":[uri],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"]});
+            let auth = if self.issuer == "https://api.supabase.com" { "client_secret_post" } else { "none" };
+            let data = json!({"client_name":"Pilune","redirect_uris":[uri],"token_endpoint_auth_method":auth,"grant_types":["authorization_code","refresh_token"],"response_types":["code"]});
             let v = (self.send)(
                 m.registration_endpoint.as_deref().ok_or(bad())?,
                 Some(("application/json", &data.to_string())),
@@ -413,13 +539,13 @@ impl<'a> Flow<'a> {
         s.binding = self.binding.clone();
         s.port = addr.port();
         // Giữ đăng ký nếu trình duyệt không mở được hoặc người dùng từ chối.
-        if s.access.is_empty() {
+        if self.fixed.is_none() && s.access.is_empty() {
             self.save(&s)?;
         }
         let state = random()?;
         let verifier = random()?;
         let challenge = base64url_encode(&sha256(verifier.as_bytes()).ok_or(bad())?);
-        let scope = self.scopes.join(" ");
+        let scope = self.fixed.map_or_else(|| self.scopes.join(" "), |c| c.scope.to_string());
         let mut fields = vec![
             ("response_type", "code"),
             ("client_id", &s.id),
@@ -432,7 +558,14 @@ impl<'a> Flow<'a> {
         if !self.resource.is_empty() {
             fields.push(("resource", self.resource))
         }
-        if self.desktop.is_some() {
+        if let Some(c) = self.fixed {
+            if c.consent_offline {
+                fields.push(("access_type", "offline"));
+                fields.push(("prompt", "consent select_account"));
+            } else {
+                fields.push(("prompt", "select_account"));
+            }
+        } else if self.desktop.is_some() {
             fields.push(("access_type", "offline"))
         }
         let sep = if m.authorization_endpoint.contains('?') {
@@ -450,6 +583,7 @@ impl<'a> Flow<'a> {
         ))?;
         let (code, mut socket) = wait(
             listener,
+            &uri,
             &state,
             self.issuer,
             cancel,
@@ -465,24 +599,30 @@ impl<'a> Flow<'a> {
             args.push(("resource", self.resource))
         }
         let result = self.post(&s, &m.token_endpoint, args).and_then(|v| {
-            let _guard = LOCK.lock().map_err(|_| bad())?;
             if cancel.load(Ordering::Acquire) {
                 return Err(login_cancelled());
             }
-            s.refresh.clear();
-            // Dấu phiên riêng để không trộn lịch sử hai lần đăng nhập.
-            s.session = random()?;
-            self.store_token(&mut s, v).map(|_| ())
+            finish(s, v)
         });
         page(
             &mut socket,
             result
-                .err()
+                .as_ref().err().copied()
                 .unwrap_or(t!("Đã đăng nhập, bạn đóng trang này được rồi", "Signed in. You can close this page")),
         );
         result
     }
 }
+/// Mã gọi chọn địa chỉ thu hồi, không lấy địa chỉ từ file cấu hình.
+pub fn revoke_fixed(raw: &str, endpoint: &str) -> Result<()> {
+    let (_, token): (String, String) = serde_json::from_str(raw).map_err(|_| bad())?;
+    if !https(endpoint) {
+        return Err(bad());
+    }
+    request(endpoint, Some(("application/x-www-form-urlencoded", &form(&[("token", &token)]))))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +633,7 @@ mod tests {
             callback(
                 &format!("GET /xong?{q} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
                 "local",
+                "/xong",
                 "ok",
                 "https://issuer",
             )
@@ -517,7 +658,7 @@ mod tests {
             "a+b"
         );
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        assert!(wait(listener, "", "", &AtomicBool::new(false), Instant::now()).is_err());
+        assert!(wait(listener, "http://local/", "", "", &AtomicBool::new(false), Instant::now()).is_err());
     }
     #[test]
     fn rejects_garbage_and_redirects() {
@@ -560,6 +701,69 @@ mod tests {
             assert!(!flow.connected());
         }
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn fixed_desktop_checks_pkce_state_cancel_and_rotation() {
+        for localhost in [true, false] {
+            let client = Fixed {
+                id: "desktop", secret: if localhost { "" } else { "public" },
+                issuer: "https://example.org", authorize: "https://example.org/auth",
+                token: "https://example.org/token", scope: "metadata", localhost, consent_offline: !localhost,
+            };
+            let challenge = Mutex::new(String::new());
+            let mock = |url: &str, body: Option<(&str, &str)>| {
+                assert_eq!(url, client.token);
+                let form = params(body.unwrap().1).unwrap();
+                assert_eq!(form.contains_key("client_secret"), !localhost);
+                if let Some(refresh) = form.get("refresh_token") {
+                    return Ok(match refresh.as_str() {
+                        "one" => json!({"access_token":"b","refresh_token":"two","expires_in":3600}),
+                        "two" => json!({"access_token":"c","expires_in":3600}),
+                        _ => json!({"error":"invalid_grant"}),
+                    });
+                }
+                let hash = sha256(form["code_verifier"].as_bytes()).unwrap();
+                assert_eq!(*challenge.lock().unwrap(), base64url_encode(&hash));
+                Ok(match form["code"].as_str() {
+                    "valid" => json!({"access_token":"abc","refresh_token":"one","expires_in":3600}),
+                    "no_refresh" => json!({"access_token":"abc","expires_in":3600}),
+                    _ => json!({"access_token":"a\\r\\nb","refresh_token":null}),
+                })
+            };
+            let flow = Flow::fixed(&client, &mock);
+            let attempt = |reply: &str| {
+                let cancel = AtomicBool::new(false);
+                flow.login_fixed(&cancel, |url| {
+                    let q = params(url.split_once('?').unwrap().1).unwrap();
+                    assert_eq!(q["code_challenge_method"], "S256");
+                    *challenge.lock().unwrap() = q["code_challenge"].clone();
+                    let host = q["redirect_uri"].strip_prefix("http://").unwrap().trim_end_matches('/');
+                    assert!(host.starts_with(if localhost { "localhost:" } else { "127.0.0.1:" }));
+                    let port = host.split_once(':').unwrap().1.parse::<u16>().unwrap();
+                    if reply == "cancel" {
+                        cancel.store(true, Ordering::Release);
+                        return Ok(());
+                    }
+                    for state in ["wrong", q["state"].as_str()] {
+                        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                        write!(s, "GET /?state={state}&{reply} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+                    }
+                    Ok(())
+                })
+            };
+            for reply in ["cancel", "error=access_denied", "code=broken", "code=no_refresh"] {
+                assert!(attempt(reply).is_err());
+            }
+            let (token, raw) = attempt("code=valid").unwrap();
+            assert_eq!(token.current(), Some("abc"));
+            assert!(!raw.contains("abc"));
+            let (_, rotated) = flow.refresh_fixed(&raw).unwrap();
+            assert_eq!(flow.refresh_value(&rotated).unwrap(), "two");
+            let (_, same) = flow.refresh_fixed(&rotated).unwrap();
+            assert_eq!(rotated, same);
+            assert!(flow.refresh_fixed("bad").is_err());
+        }
     }
 
     #[test]

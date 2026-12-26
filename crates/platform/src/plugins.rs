@@ -21,7 +21,7 @@ use pilune_core::config::Config;
 use pilune_core::data::{Bitmap, Pic, Unix};
 use pilune_core::msg::{Emit, Event};
 use pilune_core::plugin::{self, History, IconRef, MAX_PAGES, Now, PreparedRequest, Spec};
-use pilune_core::settings::{Account, Ask};
+use pilune_core::settings::{Account, Ask, PluginCheck};
 use pilune_core::widget::LoginState;
 use std::sync::atomic::{AtomicBool, Ordering};
 use pilune_core::widget::{self, Face, Glyph, Plugin, PluginState, WidgetId, intern, time};
@@ -154,6 +154,7 @@ type SecretReader = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 type SecretWriter = Arc<dyn Fn(&str, &str, &str) -> Result<(), String> + Send + Sync>;
 
 struct Entry {
+    local_tool: Option<&'static str>,
     busy: Option<LoginState>,
     id: WidgetId,
     spec: Spec,
@@ -187,7 +188,7 @@ impl Entry {
 
 /// Khoá của plugin tự cài gắn với nơi nó gửi tới và lệnh nó chạy, nên bản khác trùng tên không đọc được khoá cũ.
 fn secret_owner(spec: &Spec, bundled: bool, cfg: &BTreeMap<String, String>) -> String {
-    if bundled {
+    if bundled && !spec.fields.iter().any(|f| f.is_domain && cfg.get(&f.key).is_some_and(|s| !s.is_empty() && *s != f.default)) {
         return spec.id.clone();
     }
     // Có cả ô ký, để không đổi ô ký thành ô bí mật thường rồi đọc lại JSON riêng được.
@@ -209,6 +210,7 @@ struct Shared {
     account_jobs: Vec<(WidgetId, Account)>,
     active: HashMap<WidgetId, Arc<AtomicBool>>,
     finished: Vec<(WidgetId, Option<&'static str>)>,
+    checks: std::collections::VecDeque<PluginCheck>,
     pending_secrets: Vec<(String, String, String)>,
     stopped: bool,
 }
@@ -304,6 +306,7 @@ impl Plugins {
                 account_jobs: Vec::new(),
                 active: HashMap::new(),
                 finished: Vec::new(),
+                checks: Default::default(),
                 pending_secrets: Vec::new(),
                 stopped: false,
             }),
@@ -340,6 +343,11 @@ impl Plugins {
 
     pub fn ask(&mut self, what: &Ask) {
         match what {
+            Ask::CheckPlugin(check) => {
+                let mut st = self.shared.0.lock().unwrap();
+                st.checks.push_back((**check).clone());
+                self.shared.1.notify_one();
+            }
             Ask::Reload => {
                 let folder = {
                     let mut st = self.shared.0.lock().unwrap();
@@ -381,7 +389,8 @@ impl Plugins {
                 }
                 self.shared.1.notify_one();
             }
-            Ask::Minimize
+            Ask::Mail(..) | Ask::CancelMail(_)
+            | Ask::Minimize
             | Ask::KeyPage
             | Ask::UseKey
             | Ask::ExportConfig
@@ -551,6 +560,37 @@ fn run_loop(
                         changed = true;
                     }
                 }
+                if let Some(mut check) = st.checks.pop_front() {
+                    let cfg = cfg_for(&st.config, check.id).clone();
+                    drop(st);
+                    // Không giữ mutex trong khi hỏi mạng hoặc cất khoá.
+                    let result = match entries.iter_mut().find(|e| e.id == check.id) {
+                        Some(e) => check_plugin(e, cfg, &mut check, &read_secret, &write_secret),
+                        None => Err(t!("Plugin đã bị gỡ", "Plugin removed").into()),
+                    };
+                    st = shared.0.lock().unwrap();
+                    let result = result.map(|(summary, face)| {
+                        st.config.plugin.entry(check.id.into()).or_default().extend(check.public.clone());
+                        refresh_inputs(&mut entries, &st.history_dir, &st.config, &read_secret);
+                        // Dùng lại lần đọc vừa kiểm tra, tránh tính phí hai lần khi plugin đang bật.
+                        if let Some(e) = entries.iter_mut().find(|e| e.id == check.id) {
+                            let now = Instant::now();
+                            e.face = face;
+                            e.last_ok = Some((now, unix_now()));
+                            e.last_attempt = Some(now);
+                            e.errors = 0;
+                            e.state = PluginState::Off;
+                            e.next_run = Some(now + Duration::from_secs(e.spec.interval));
+                        }
+                        changed = true;
+                        summary
+                    });
+                    emit(Event::PluginChecked(check.id, check.turn, check.public, result));
+                    if changed {
+                        emit_all(&emit, &entries, &st.config, &read_secret);
+                    }
+                    continue;
+                }
                 let now = Instant::now();
                 let mut pick: Option<usize> = None;
                 let mut earliest: Option<Instant> = None;
@@ -701,6 +741,12 @@ const GOOGLE_DESKTOP_ID: Option<&str> = None;
 
 fn account<'a>(spec: &'a Spec, owner: &str) -> Option<(&'a str, crate::oauth::Flow<'a>)> {
     let (key, issuer, scopes, resource, desktop) = if let Some(l) = &spec.login {
+        // Chỉ bản đi kèm được đổi mã lấy khoá chi tiêu hoặc dùng cầu nối Linear.
+        match l.may_chu.as_str() {
+            "https://openrouter.ai" if owner != "openrouter" => return None,
+            "https://mcp.linear.app" if owner != "linear" => return None,
+            _ => {}
+        }
         (l.o.as_str(), l.may_chu.as_str(), &l.quyen, l.tai_nguyen.as_str(), None)
     } else {
         let g = spec.google.as_ref()?;
@@ -785,7 +831,7 @@ fn emit_all(emit: &Emit, entries: &[Entry], config: &Config, read_secret: &Secre
         .map(|e| {
             let cfg = cfg_for(config, e.id);
             let secs = secrets_for(&e.spec, &e.owner, read_secret);
-            let (fields, _) = e.spec.effective_fields(cfg, &secs);
+            let (fields, missing) = e.spec.effective_fields(cfg, &secs);
             Plugin {
                 id: e.id,
                 name: e.spec.name.clone(),
@@ -799,10 +845,16 @@ fn emit_all(emit: &Emit, entries: &[Entry], config: &Config, read_secret: &Secre
                 login: account(&e.spec, &e.owner).map(|(key, flow)| {
                     let state = e.busy.unwrap_or_else(|| if flow.connected() { LoginState::Connected } else { LoginState::Ready });
                     (key.into(), state)
+                }).or_else(|| {
+                    let key = e.spec.fields.iter().find(|f| f.secret)?;
+                    let connected = secs.get(&key.key).is_some_and(|v| v == LOCAL_SESSION);
+                    let tool = e.local_tool.or_else(|| session_tool(e.id).filter(|_| e.bundled && connected))?;
+                    Some((key.key.clone(), LoginState::Local { tool, connected }))
                 }),
                 help: e.spec.help.clone(),
                 key_page: e.spec.key_page.clone(),
-                state: e.secret_error.clone().map_or_else(|| e.state.clone(), PluginState::Failed),
+                steps: e.spec.steps.clone(),
+                state: e.secret_error.clone().map_or_else(|| if missing && e.state == PluginState::Off { PluginState::NeedsSetup } else { e.state.clone() }, PluginState::Failed),
                 face: e.face.clone(),
             }
         })
@@ -829,7 +881,14 @@ fn load_all(
                 continue;
             }
             match Spec::parse(name, src) {
-                Ok(spec) => {
+                Ok(mut spec) => {
+                    if name == "polar"
+                        && let Some(field) = spec.fields.iter_mut().find(|f| f.key == "mui_gio")
+                        && let Ok(zone) = windows::Globalization::Calendar::new().and_then(|c| c.GetTimeZone())
+                        && !zone.is_empty()
+                    {
+                        field.default = zone.to_string_lossy();
+                    }
                     let id = intern(name);
                     let icon = resolve_icon(&spec, None);
                     out.push(merge_entry(id, spec, None, true, icon, history_dir, config, read_secret, old_map.remove(id)));
@@ -903,13 +962,14 @@ fn merge_entry(
     let owner = secret_owner(&spec, bundled, cfg);
     let secs = secrets_for(&spec, &owner, read_secret);
     let sig = input_signature(&spec, cfg, &secs);
+    let local_tool = if bundled { session_tool(id).filter(|_| session_program(id).is_some()) } else { None };
     if let Some(old) = prev
         && old.owner == owner
         && old.spec == spec
         && old.dir == dir
         && old.input_sig == sig
     {
-        return Entry { icon, bundled, ..old };
+        return Entry { icon, bundled, local_tool, ..old };
     }
     let history = if spec.keeps.is_empty() {
         History::default()
@@ -917,6 +977,7 @@ fn merge_entry(
         load_history(history_dir, id, sig)
     };
     Entry {
+        local_tool,
         busy: None,
         id,
         spec,
@@ -1057,7 +1118,7 @@ fn decode_png(bytes: &[u8]) -> Option<Pic> {
 
 // ---- Thực thi plugin: HTTP hoặc lệnh ngoài ----
 
-fn mcp_error() -> &'static str { t!("Không đọc được dữ liệu MCP", "Could not read MCP data") }
+fn mcp_error() -> &'static str { t!("Không đọc được dữ liệu, hãy thử lại", "Cannot read data. Please try again") }
 
 fn rpc_result(body: &[u8], id: u32) -> Result<Value, String> {
     let response = |mut v: Value| {
@@ -1086,12 +1147,30 @@ fn rpc_result(body: &[u8], id: u32) -> Result<Value, String> {
 
 fn mcp_value(result: &Value) -> Result<Value, String> {
     if result["isError"] == true {
-        return Err(t!("Công cụ MCP không đọc được số liệu", "MCP tool could not read data").into());
+        return Err(t!("Hãy kiểm tra tên và quyền đọc của tài khoản", "Check the name and account permissions").into());
     }
     if let Some(v) = result.get("structuredContent").filter(|v| !v.is_null()) {
         return Ok(v.clone());
     }
     serde_json::from_str(result["content"][0]["text"].as_str().ok_or(mcp_error())?).map_err(|_| mcp_error().into())
+}
+
+// Giữ nguyên dữ liệu GraphQL cho khoá cá nhân. Phiên MCP chỉ dùng để đọc việc của chính mình.
+fn linear_issues(mut result: Value) -> Result<Value, String> {
+    let mut issues = result.get_mut("issues").map(Value::take).unwrap_or(result);
+    let rows = issues.as_array_mut().ok_or(mcp_error())?;
+    rows.retain(|v| !matches!(v["statusType"].as_str(), Some("completed" | "canceled" | "duplicate"))
+        && !matches!(v["status"].as_str(), Some("Done" | "Canceled" | "Duplicate")));
+    for row in rows {
+        if !row.is_object() { return Err(mcp_error().into()); }
+        let kind = row["statusType"].as_str().unwrap_or_else(|| if row["status"] == "In Progress" { "started" } else { "unstarted" });
+        row["state"] = serde_json::json!({"type":kind, "name":row["status"]});
+        if row["priority"].is_object() {
+            row["priorityLabel"] = row["priority"]["name"].take();
+            row["priority"] = row["priority"]["value"].take();
+        }
+    }
+    Ok(serde_json::json!({"data":{"viewer":{"assignedIssues":{"nodes":issues}}}}))
 }
 
 fn fetch_mcp(req: &PreparedRequest, call: &plugin::McpCall) -> Result<Value, String> {
@@ -1102,9 +1181,12 @@ fn fetch_mcp(req: &PreparedRequest, call: &plugin::McpCall) -> Result<Value, Str
     }
     let send = |headers: &[(&str, &str)], body: Value| {
         let r = http::send("POST", &call.url, headers, Some(body.to_string().as_bytes()), HTTP_LIMIT, HTTP_TIMEOUT, Redirects::Never)
-            .map_err(|_| mcp_error())?;
+            .map_err(connection_error)?;
+        if r.status == 401 {
+            return Err(t!("Phiên đã hết hạn, hãy đăng nhập lại", "Session expired. Sign in again").into());
+        }
         if !(200..300).contains(&r.status) {
-            return Err(mcp_error());
+            return Err(service_error(r.status, &serde_json::from_slice(&r.body).unwrap_or_default()));
         }
         Ok(r)
     };
@@ -1125,7 +1207,111 @@ fn fetch_mcp(req: &PreparedRequest, call: &plugin::McpCall) -> Result<Value, Str
     mcp_value(&rpc_result(&reply.body, 2)?)
 }
 
+/// Dùng cùng mẫu yêu cầu và cách dựng mặt với lần đọc định kỳ, không ghi lịch sử thử.
+fn check_plugin(
+    e: &mut Entry,
+    mut cfg: BTreeMap<String, String>,
+    check: &mut PluginCheck,
+    read: &SecretReader,
+    write: &SecretWriter,
+) -> Result<(String, Face), String> {
+    let spec = &e.spec;
+    if check.public.keys().any(|k| !spec.fields.iter().any(|f| f.key == *k && !f.secret))
+        || check.secrets.keys().any(|k| !spec.fields.iter().any(|f| f.key == *k && f.secret))
+    {
+        return Err(t!("Plugin đã đổi, hãy mở lại trang này", "Plugin changed. Reopen this page").into());
+    }
+    cfg.extend(check.public.clone());
+    if e.bundled && spec.id == "shopify" && !cfg.get("cua_hang").is_some_and(|s| {
+        s.strip_suffix(".myshopify.com").is_some_and(|shop| !shop.is_empty() && shop.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    }) {
+        return Err(t!("Hãy nhập đúng tên miền đuôi .myshopify.com", "Enter the store domain ending in .myshopify.com").into());
+    }
+    let owner = secret_owner(spec, e.bundled, &cfg);
+    let mut secrets = secrets_for(spec, &owner, read);
+    let mut signed_in = false;
+    if let Some((k, flow)) = account(spec, &owner)
+        && secrets.get(k).is_some_and(|v| v.starts_with("\0oauth:"))
+    {
+        if check.secrets.contains_key(k) {
+            return Err(t!("Hãy đăng xuất trước khi đổi khoá", "Sign out before changing the key").into());
+        }
+        secrets.insert(k.into(), flow.access()?);
+        signed_in = true;
+    }
+    if check.use_session {
+        let key = spec.fields.iter().find(|f| f.secret).ok_or_else(session_error)?;
+        if !e.bundled || e.local_tool.is_none() { return Err(session_error().into()); }
+        if secrets.get(&key.key).is_some_and(|v| v != LOCAL_SESSION) {
+            return Err(t!("Hãy xoá khoá đã lưu trước khi dùng phiên trên máy", "Remove the saved key before switching to a local session").into());
+        }
+        check.secrets.insert(key.key.clone(), LOCAL_SESSION.into());
+    } else if let Some(g) = &spec.google && let Some(raw) = check.secrets.get_mut(&g.key_field) {
+        *raw = google::prepare_secret(raw)?;
+    }
+    secrets.extend(check.secrets.clone());
+    for f in &spec.fields {
+        let value = if f.secret { secrets.get(&f.key) } else { cfg.get(&f.key) };
+        if !f.optional && value.is_none_or(String::is_empty) && (f.secret || f.default.is_empty()) {
+            return Err(tf!("Hãy điền ô “{}”", "Fill in “{}”", f.name));
+        }
+    }
+    let local = e.bundled && local_session(spec, &secrets);
+    let google = if let Some(g) = &spec.google {
+        let raw = secrets.get(&g.key_field).ok_or(t!("Hãy chọn tệp khoá Google", "Choose your Google key file"))?;
+        Some(if local { google_session(&spec.id)? } else if signed_in { raw.clone() } else { google::access_token(raw, &g.scopes, 0, None)?.0 })
+    } else { None };
+    let data = collect_data(spec, e.dir.as_deref(), &cfg, &secrets, google.as_deref(), signed_in)?;
+    if data.is_empty() {
+        return Err(t!("Chưa nhận được dữ liệu, hãy thử lại", "No data received. Try again").into());
+    }
+    let face = spec.render(&data, &cfg, local_now());
+    let summary = face.chip.iter().filter_map(|b| match b {
+        widget::Bit::Number(v) | widget::Bit::Text(v, _) if !v.is_empty() => Some(v.as_str()),
+        _ => None,
+    }).collect::<Vec<_>>().join(" ");
+    let hidden: Vec<_> = secrets.values().chain(google.iter()).map(String::as_str).collect();
+    let preview = plugin::sanitize_error(&summary, &hidden);
+    for (k, v) in &check.secrets {
+        write(&owner, k, v).map_err(|_| t!("Windows chưa lưu được khoá, hãy thử lại", "Windows could not save the key. Try again"))?;
+    }
+    e.secret_error = None;
+    Ok((preview, face))
+}
+
+fn connection_error(e: io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::TimedOut => t!("Chờ quá lâu, hãy kiểm tra mạng và thử lại", "Timed out. Check your connection and retry").to_string(),
+        io::ErrorKind::PermissionDenied => t!("chuyển hướng sang tên miền khác", "Cross-domain redirect").to_string(),
+        io::ErrorKind::InvalidData => t!("phản hồi vượt quá 4 MB", "Response over 4 MB").to_string(),
+        _ => t!("Không kết nối được, hãy kiểm tra mạng", "Cannot connect. Check your internet connection").to_string(),
+    }
+}
+
+fn service_error(status: u16, v: &Value) -> String {
+    let code = v["error"]["code"].as_str().unwrap_or_default();
+    let message = v["error"]["message"].as_str().unwrap_or_default().to_ascii_lowercase();
+    if matches!(code, "token_expired" | "expired_token") || message.contains("expired") || v["error"]["error_subcode"] == 463 {
+        return t!("Khoá đã hết hạn, hãy tạo khoá mới hoặc đăng nhập lại", "Key expired. Create a new key or sign in again").into();
+    }
+    if v["error"]["type"] == "OAuthException" || v["error"]["details"][0]["reason"] == "API_KEY_INVALID" {
+        return t!("Khoá không hợp lệ, hãy chép lại toàn bộ khoá", "Invalid key. Copy the entire key again").into();
+    }
+    match status {
+        401 if v["name"] != "restricted_api_key" => t!("Khoá không đúng, hãy chép lại toàn bộ khoá", "Invalid key. Copy the entire key again"),
+        401 | 403 => t!("Thiếu quyền đọc, hãy kiểm tra quyền đã chọn", "Read access denied. Check the permissions"),
+        400 | 404 | 422 => t!("Không tìm thấy dữ liệu, hãy xem lại tên hoặc mã", "Not found. Check the name or ID"),
+        402 => t!("Hãy kiểm tra gói dịch vụ và số dư", "Check your plan and balance"),
+        429 => t!("Đã hỏi quá nhiều lần, hãy thử lại sau", "Too many requests. Try again later"),
+        _ => return tf!("Dịch vụ đang bận, hãy thử lại sau ({status})", "Service busy. Try again later ({status})"),
+    }.into()
+}
+
 fn fetch_json(req: &PreparedRequest) -> Result<Value, String> {
+    fetch_with_timeout(req, HTTP_TIMEOUT)
+}
+
+fn fetch_with_timeout(req: &PreparedRequest, timeout: Duration) -> Result<Value, String> {
     let hdrs: Vec<(&str, &str)> = req.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let redirects = if req.uses_secret { Redirects::SameHost } else { Redirects::Follow };
     let reply = http::send(
@@ -1134,34 +1320,30 @@ fn fetch_json(req: &PreparedRequest) -> Result<Value, String> {
         &hdrs,
         req.body.as_deref().map(str::as_bytes),
         HTTP_LIMIT,
-        HTTP_TIMEOUT,
+        timeout,
         redirects,
     )
-    .map_err(|e| match e.kind() {
-        io::ErrorKind::TimedOut => t!("hết thời gian chờ", "Timed out").to_string(),
-        io::ErrorKind::PermissionDenied => t!("chuyển hướng sang tên miền khác", "Cross-domain redirect").to_string(),
-        io::ErrorKind::InvalidData => t!("phản hồi vượt quá 4 MB", "Response over 4 MB").to_string(),
-        _ => t!("không kết nối được", "Connection failed").to_string(),
-    })?;
+    .map_err(connection_error)?;
+    let parsed = serde_json::from_slice::<Value>(&reply.body);
     if !(200..300).contains(&reply.status) {
-        // Meta/Instagram trả HTTP 400 kèm OAuthException khi access token sai hoặc hết hạn.
-        if reply.status == 400
-            && let Ok(v) = serde_json::from_slice::<Value>(&reply.body)
-            && v.get("error")
-                .and_then(|e| e.get("type").and_then(Value::as_str))
-                .is_some_and(|t| t == "OAuthException")
-        {
-            return Err(t!("khoá không hợp lệ hoặc bị từ chối", "Invalid or rejected key").into());
-        }
-        return Err(match reply.status {
-            401 | 403 => t!("khoá không hợp lệ hoặc bị từ chối", "Invalid or rejected key").into(),
-            400 | 422 => tf!("thông tin đã điền không đúng (HTTP {})", "Invalid input (HTTP {})", reply.status),
-            404 => t!("không tìm thấy, xem lại tên đã điền (HTTP 404)", "Not found. Check the name (HTTP 404)").into(),
-            429 => t!("vượt giới hạn gọi API (HTTP 429)", "API rate limit (HTTP 429)").into(),
-            code => tf!("máy chủ trả lỗi HTTP {code}", "Server error HTTP {code}"),
-        });
+        return Err(service_error(reply.status, &parsed.unwrap_or_default()));
     }
-    serde_json::from_slice::<Value>(&reply.body).map_err(|_| t!("phản hồi không phải JSON", "Invalid JSON response").to_string())
+    let v = parsed.map_err(|_| t!("Dịch vụ trả dữ liệu không đọc được, hãy thử lại", "Unreadable response. Try again"))?;
+    // Một số dịch vụ trả lỗi trong nội dung dù HTTP báo thành công.
+    if v["status"] == "error" && req.url.starts_with("https://api.twelvedata.com/") {
+        return Err(service_error(v["code"].as_u64().unwrap_or(400) as u16, &v));
+    }
+    if req.url.starts_with("https://leetcode.com/") && v["data"]["matchedUser"].is_null()
+        || req.url.starts_with("https://www.googleapis.com/youtube/v3/channels?") && v["items"][0].is_null()
+        || req.url.starts_with("https://api.x.com/") && v["data"].is_null()
+        || req.url.starts_with("https://api.coingecko.com/") && v[0].is_null()
+    {
+        return Err(service_error(404, &v));
+    }
+    if req.url.starts_with("https://api.linear.app/") && v["data"]["viewer"].is_null() {
+        return Err(service_error(403, &v));
+    }
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -1203,7 +1385,12 @@ fn execute_plugin_with(
         let Some(raw) = secrets.get(&g.key_field).filter(|s| !s.is_empty()) else {
             return (Err(t!("thiếu khoá JSON của Google", "Google JSON key missing").into()), None);
         };
-        if signed_in {
+        if dir.is_none() && local_session(spec, secrets) {
+            match google_session(&spec.id) {
+                Ok(token) => Some(token),
+                Err(why) => return (Err(why), None),
+            }
+        } else if signed_in {
             Some(raw.clone())
         } else {
             match google::access_token(raw, &g.scopes, sig, google_cache.as_ref()) {
@@ -1224,7 +1411,7 @@ fn execute_plugin_with(
         Ok(d) => d,
         Err(e) => {
             // Token bị từ chối thì bỏ cache trong RAM để lần sau xin token mới.
-            if matches!(e.as_str(), "khoá không hợp lệ hoặc bị từ chối" | "Invalid or rejected key") {
+            if token_str.is_some() {
                 google_cache = None;
             }
             let cleaned = match token_str.as_deref() {
@@ -1255,6 +1442,9 @@ fn collect_data(
     signed_in: bool,
 ) -> Result<Map<String, Value>, String> {
     let now = local_now();
+    if dir.is_none() && local_session(spec, secrets) && spec.google.is_none() {
+        return local_data(&spec.id, cfg, |args| session_output(&spec.id, args));
+    }
     if !spec.command.is_empty() {
         let cwd = dir.ok_or_else(|| t!("plugin lệnh phải nằm trong thư mục riêng", "Command plugin needs its own folder").to_string())?;
         let env = spec.env_vars(cfg, secrets);
@@ -1267,14 +1457,24 @@ fn collect_data(
     let mut data = Map::new();
     for i in 0..spec.requests.len() {
         let allow_error = spec.requests[i].allow_error;
-        let req = match spec.prepare_request_with_google(i, &data, cfg, secrets, google_token, now) {
+        let mut req = match spec.prepare_request_with_google(i, &data, cfg, secrets, google_token, now) {
             Ok(Some(req)) => req,
             Ok(None) => continue,
             Err(_) if allow_error => continue,
             Err(e) => return Err(e),
         };
         let name = req.name.clone();
+        let linear = signed_in && spec.id == "linear"
+            && spec.login.as_ref().is_some_and(|l| l.may_chu == "https://mcp.linear.app");
+        if linear {
+            req.mcp = Some(plugin::McpCall {
+                url: "https://mcp.linear.app/mcp".into(), tool: "list_issues".into(), rest_fallback: false,
+                args: [("assignee".into(), "me".into()), ("limit".into(), 50.into())].into_iter().collect(),
+            });
+            req.headers = vec![("Authorization".into(), format!("Bearer {}", secrets.get("khoa").ok_or(mcp_error())?))];
+        }
         let result = match &req.mcp {
+            Some(call) if linear => fetch_mcp(&req, call).and_then(linear_issues),
             Some(call) if signed_in || !call.rest_fallback => fetch_mcp(&req, call),
             _ => fetch_json(&req),
         };
@@ -1318,6 +1518,87 @@ fn collect_data(
     Ok(data)
 }
 
+// Chỉ cất dấu chọn trong Credential Manager. Không sao chép tệp đăng nhập của công cụ.
+const LOCAL_SESSION: &str = "\0pilune-local-session";
+
+fn session_tool(id: &str) -> Option<&'static str> {
+    match id {
+        "google-analytics" | "search-console" => Some("gcloud"),
+        "sentry" => Some("sentry"),
+        "vercel" => Some("vercel"),
+        _ => None,
+    }
+}
+
+fn session_program(id: &str) -> Option<PathBuf> {
+    crate::repos::find_in_path(session_tool(id)?, &["exe", "cmd"])
+}
+
+fn local_session(spec: &Spec, secrets: &BTreeMap<String, String>) -> bool {
+    session_tool(&spec.id).is_some() && secrets.values().any(|v| v == LOCAL_SESSION)
+}
+
+fn session_error() -> &'static str {
+    t!("Không đọc được phiên trên máy. Kiểm tra đăng nhập và quyền đọc hoặc dùng khoá API.",
+       "Cannot use the local session. Check sign-in and read access or use an API key.")
+}
+
+fn session_output(id: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let path = session_program(id).ok_or_else(session_error)?;
+    let dir = path.parent().ok_or_else(session_error)?;
+    let mut cmd = vec![path.to_str().ok_or_else(session_error)?.to_owned()];
+    cmd.extend(args.iter().map(|s| s.to_string()));
+    run_bytes(dir, &cmd, &[("CI".into(), "1".into())], CMD_TIMEOUT).map_err(|_| session_error().into())
+}
+
+fn google_session(id: &str) -> Result<String, String> {
+    let bytes = session_output(id, &["auth", "application-default", "print-access-token"])?;
+    let token = std::str::from_utf8(&bytes).map_err(|_| session_error())?.trim();
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(session_error().into());
+    }
+    Ok(token.into())
+}
+
+fn local_data(
+    id: &str,
+    cfg: &BTreeMap<String, String>,
+    run: impl FnOnce(&[&str]) -> Result<Vec<u8>, String>,
+) -> Result<Map<String, Value>, String> {
+    let slug = |key: &str| {
+        let s = cfg.get(key).map_or("", String::as_str);
+        if s.len() > 128 || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+            return Err(service_error(400, &Value::Null));
+        }
+        Ok(s)
+    };
+    let (key, bytes) = match id {
+        "vercel" => {
+            let team = slug("nhom")?;
+            let mut args = vec!["api", "/v7/deployments", "--method", "GET", "-f", "limit=12", "--raw"];
+            let item = format!("teamId={team}");
+            if !team.is_empty() { args.extend(["-f", &item]); }
+            ("d", run(&args)?)
+        }
+        "sentry" => {
+            let org = slug("to_chuc")?;
+            if org.is_empty() || cfg.get("may").is_some_and(|s| !s.is_empty() && s != "sentry.io") {
+                return Err(t!("Phiên Sentry cần tên tổ chức trên sentry.io", "Enter an organization on sentry.io").into());
+            }
+            let endpoint = format!("organizations/{org}/issues/");
+            ("loi", run(&["api", &endpoint, "--method", "GET", "-f", "query=is:unresolved",
+                "-f", "statsPeriod=24h", "-f", "sort=freq", "-f", "limit=25", "--json"])?)
+        }
+        _ => return Err(session_error().into()),
+    };
+    let mut v: Value = serde_json::from_slice(&bytes).map_err(|_| session_error())?;
+    if id == "sentry" && v["data"].is_array() { v = v["data"].take(); }
+    if (id == "sentry" && !v.is_array()) || (id == "vercel" && !v["deployments"].is_array()) {
+        return Err(session_error().into());
+    }
+    Ok([(key.into(), v)].into_iter().collect())
+}
+
 fn resolve_program(dir: &Path, program: &str) -> PathBuf {
     if !program.contains(['\\', '/', ':']) {
         let local = dir.join(program);
@@ -1334,6 +1615,11 @@ fn run_command_with_timeout(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Result<Value, String> {
+    let bytes = run_bytes(dir, cmd, env, timeout)?;
+    serde_json::from_slice(&bytes).map_err(|_| t!("kết quả lệnh không phải JSON", "Output is not JSON").to_string())
+}
+
+fn run_bytes(dir: &Path, cmd: &[String], env: &[(String, String)], timeout: Duration) -> Result<Vec<u8>, String> {
     let (program, args) = cmd.split_first().ok_or_else(|| t!("lệnh trống", "Empty command").to_string())?;
     let job = crate::quota::job().ok_or_else(|| t!("không tạo được nhóm tiến trình", "Could not create process group").to_string())?;
     let mut command = Command::new(resolve_program(dir, program));
@@ -1402,7 +1688,7 @@ fn run_command_with_timeout(
     if !status.success() {
         return Err(t!("lệnh trả mã lỗi", "Command failed").into());
     }
-    serde_json::from_slice::<Value>(&bytes).map_err(|_| t!("kết quả lệnh không phải JSON", "Output is not JSON").to_string())
+    Ok(bytes)
 }
 
 // ---- Theo dõi thư mục plugin đổi ----
@@ -1612,6 +1898,129 @@ tham_so = { startAt = "{nay|iso:ngay}" }
                 assert!(!vietnamese(line), "{id}: chưa dịch {line}");
             }
         }
+    }
+
+    #[test]
+    fn check_with_local_server_only_saves_successful_drafts() {
+        let dir = Temp::new();
+        let reader: SecretReader = Arc::new(no_secrets);
+        let writes = Arc::new(AtomicUsize::new(0));
+        let saved = writes.clone();
+        let writer: SecretWriter = Arc::new(move |_, key, val| {
+            assert_eq!((key, val), ("key", "demo-key"));
+            saved.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        });
+        for (code, body, expected) in [
+            (401, "{}", "Khoá không đúng"),
+            (401, r#"{"error":{"code":"expired_token"}}"#, "hết hạn"),
+            (403, "{}", "Thiếu quyền"),
+            (404, "{}", "tên hoặc mã"),
+            (429, "{}", "quá nhiều"),
+            (503, "{}", "đang bận"),
+            (200, "<html>demo-key</html>", "không đọc được"),
+            (200, r#"{"value":42}"#, "42"),
+        ] {
+            let listener = TcpListener::bind("localhost:0").unwrap();
+            let src = format!(r#"
+ten = "Demo"
+[[o]]
+khoa = "key"
+bi_mat = true
+[[hoi]]
+ten = "r"
+url = "http://localhost:{}/demo"
+dau = {{ Authorization = "Bearer {{o.key}}" }}
+[thanh]
+manh = [{{so = "{{r.value}}"}}]
+"#, listener.local_addr().unwrap().port());
+            let spec = Spec::parse("demo", &src).unwrap();
+            let server = thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                assert!(google::tests::read_http_request(&mut s).contains("Bearer demo-key"));
+                write!(s, "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let mut e = merge_entry("demo", spec, None, false, None, &dir.0, &Config::default(), &reader, None);
+            let mut draft = PluginCheck {
+                use_session: false, id: "demo", turn: 1, public: BTreeMap::new(),
+                secrets: BTreeMap::from([("key".into(), "demo-key".into())]),
+            };
+            let result = check_plugin(&mut e, BTreeMap::new(), &mut draft, &reader, &writer);
+            server.join().unwrap();
+            assert_eq!(result.is_ok(), expected == "42", "{result:?}");
+            let msg = result.map(|(summary, _)| summary).unwrap_or_else(|e| e);
+            assert!(msg.contains(expected) && !msg.contains("demo-key"), "{code} {msg}");
+            assert_eq!(writes.load(Ordering::Relaxed), usize::from(expected == "42"));
+        }
+    }
+
+    #[test]
+    fn check_timeout_is_distinct_from_no_network() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/demo", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (_s, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(600));
+        });
+        let req = PreparedRequest { mcp: None, name: "demo".into(), method: "GET".into(), url,
+            headers: vec![], body: None, uses_secret: false };
+        let err = fetch_with_timeout(&req, Duration::from_millis(200)).unwrap_err();
+        assert!(err.contains("Chờ quá lâu"), "{err}");
+        server.join().unwrap();
+        assert!(fetch_with_timeout(&req, Duration::from_secs(4)).unwrap_err().contains("kết nối"));
+    }
+
+    #[test]
+    fn local_sessions_request_only_expected_data() {
+        let mut cfg = BTreeMap::from([("nhom".into(), "team_123".into()), ("to_chuc".into(), "sample".into())]);
+        let data = local_data("vercel", &cfg, |args| {
+            assert_eq!(args, ["api", "/v7/deployments", "--method", "GET", "-f", "limit=12", "--raw", "-f", "teamId=team_123"]);
+            Ok(br#"{"deployments":[]}"#.to_vec())
+        }).unwrap();
+        assert!(data["d"]["deployments"].is_array());
+        let data = local_data("sentry", &cfg, |args| {
+            assert_eq!(args[..4], ["api", "organizations/sample/issues/", "--method", "GET"]);
+            Ok(br#"{"data":[{"id":42}]}"#.to_vec())
+        }).unwrap();
+        assert_eq!(data["loi"][0]["id"], 42);
+        assert!(local_data("vercel", &cfg, |_| Ok(b"{}".to_vec())).is_err());
+        cfg.insert("to_chuc".into(), "../other".into());
+        assert!(local_data("sentry", &cfg, |_| unreachable!()).is_err());
+        cfg.insert("nhom".into(), "team & echo".into());
+        assert!(local_data("vercel", &cfg, |_| unreachable!()).is_err());
+    }
+
+    #[test]
+    fn setup_guides_cover_all_fields_and_translate() {
+        for &(id, src) in BUNDLED {
+            let spec = Spec::parse(id, src).unwrap();
+            if spec.fields.is_empty() { continue; }
+            let en = Spec::parse(id, &plugin::to_english(src).unwrap()).unwrap();
+            assert!(!spec.steps.is_empty(), "{id}");
+            assert_eq!(spec.steps.len(), en.steps.len());
+            assert!(spec.steps.iter().any(|s| s.link.is_some()), "{id}");
+            for (a, b) in spec.steps.iter().zip(en.steps) {
+                assert_ne!(a.chu, b.chu, "{id}");
+                assert_eq!(a.link, b.link);
+                assert!(a.link.as_ref().is_none_or(|u| u.starts_with("https://")));
+            }
+            for (a, b) in spec.fields.iter().zip(en.fields) {
+                assert!(!a.detail.is_empty() && !a.hint.is_empty(), "{id}");
+                assert_ne!(a.detail, b.detail, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn linear_mcp_maps_to_the_existing_card() {
+        let data = linear_issues(serde_json::json!({"issues":[
+            {"status":"Done"}, {"title":"Demo","status":"In Progress","priority":{"name":"Urgent","value":1}}
+        ]})).unwrap();
+        let nodes = &data["data"]["viewer"]["assignedIssues"]["nodes"];
+        assert_eq!(nodes.as_array().unwrap().len(), 1);
+        assert_eq!(nodes[0]["state"]["type"], "started");
+        assert_eq!(nodes[0]["priority"], 1);
+        assert!(linear_issues(Value::Null).is_err());
     }
 
     #[test]
@@ -2091,6 +2500,11 @@ manh = [
     #[test]
     fn credential_scope_follows_destination() {
         let cfg = BTreeMap::new();
+        for &(id, src) in BUNDLED.iter().filter(|(id, _)| matches!(*id, "openrouter" | "linear")) {
+            let spec = Spec::parse(id, src).unwrap();
+            assert!(account(&spec, id).is_some());
+            assert!(account(&spec, &secret_owner(&spec, false, &cfg)).is_none());
+        }
         let mut spec = Spec::parse("demo", SAMPLE_PLUGIN).unwrap();
         let owner = secret_owner(&spec, false, &cfg);
         assert_eq!(owner.len(), "demo~".len() + 16);
@@ -2187,7 +2601,8 @@ manh = [{ so = "{t.clicks}" }]
                 break list.into_iter().next().unwrap();
             }
         };
-        assert_eq!(ok_p.state, PluginState::Off);
+        // Ô api thứ hai vẫn thiếu kể cả khi plugin chưa nằm trên thanh.
+        assert_eq!(ok_p.state, PluginState::NeedsSetup);
         let saved = {
             let map = store.lock().unwrap();
             let ((owner, key), value) = map.iter().next().unwrap();
@@ -2317,7 +2732,7 @@ manh = [{ so = "{t.clicks}" }]
                 .expect_err(&format!("{id}: khoá bịa không được thành công"));
             println!("{id}: {err}");
             assert!(
-                err.contains("khoá không hợp lệ") || err.contains("từ chối"),
+                err.starts_with("Khoá ") || err.contains("Thiếu quyền"),
                 "{id}: phải trả đúng lỗi thiếu quyền, nhưng nhận: {err}"
             );
         }

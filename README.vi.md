@@ -38,6 +38,7 @@ Trên máy phát triển, Pilune dùng **16,5 MB** RAM riêng và **0,055 %** CP
 
 - **Pill** hiện giờ, nhạc, hẹn giờ và thông báo, rê chuột là bung thành bảng đầy đủ.
 - **Khay hệ thống, Start và Control Center riêng**, trên mọi màn hình, ở mép trên hoặc dưới.
+- **Thư** hiện người gửi, tiêu đề và ngày của thư chưa đọc. Vào Cài đặt → Lịch và thời tiết → Thư để thêm hòm thư. Gmail, iCloud và Yahoo dùng được mật khẩu ứng dụng. Với hòm thư khác, Pilune tự tìm máy chủ IMAP. Đăng nhập Microsoft và Google qua trình duyệt cần [đăng ký ứng dụng](docs/dang-ky-dang-nhap.md).
 - **29 plugin** cho Stripe, Vercel, Sentry, Linear, npm, crates.io và nhiều dịch vụ khác. [Tự viết](docs/plugin.md) chỉ cần một file TOML.
 - **Tiếng Anh và tiếng Việt**, đổi trong Cài đặt → Giao diện.
 

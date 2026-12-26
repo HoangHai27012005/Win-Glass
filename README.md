@@ -38,6 +38,7 @@ On the development PC it used **16.5 MB** of private memory and **0.055 %** of t
 
 - **The pill** shows the clock, music, timers and notifications, and opens into a full panel on hover.
 - **Your own system tray, Start and Control Center**, on every monitor, at the top or bottom edge.
+- **Mail** shows unread senders, subjects and dates. Add a mailbox under Settings → Date and weather → Mail. Gmail, iCloud and Yahoo support app passwords. Other accounts use automatic IMAP discovery. Microsoft and Google browser sign-in require [app registration](docs/dang-ky-dang-nhap.md) (Vietnamese).
 - **29 plugins** for services such as Stripe, Vercel, Sentry, Linear, npm and crates.io. [Write one](docs/plugins.md) with a single TOML file.
 - **English and Vietnamese**, switchable in Settings → Appearance.
 

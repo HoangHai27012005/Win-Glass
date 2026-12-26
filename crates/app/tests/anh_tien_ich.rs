@@ -97,6 +97,7 @@ fn app(ink: &Ink) -> App {
             hosts: vec![],
             command: String::new(),
             fields: vec![],
+            steps: vec![],
             login: None,
             key_page: None,
             help: String::new(),
@@ -299,8 +300,8 @@ fn every_settings_page_fits_its_window() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     app.widgets.plugins[0].fields = vec![
-        PluginField { key: "a".into(), name: "Khoá API".into(), hint: "sk_live_…".into(), secret: true, value: "1".into() },
-        PluginField { key: "b".into(), name: "Tên gói".into(), hint: "react".into(), secret: false, value: String::new() },
+        PluginField { detail: String::new(), key: "a".into(), name: "Khoá API".into(), hint: "sk_live_…".into(), secret: true, value: "1".into() },
+        PluginField { detail: String::new(), key: "b".into(), name: "Tên gói".into(), hint: "react".into(), secret: false, value: String::new() },
     ];
     app.widgets.plugins[0].hosts = vec!["api.example.com".into()];
     for tab in Tab::ALL {

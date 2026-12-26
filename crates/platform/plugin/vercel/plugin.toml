@@ -6,15 +6,28 @@ nhip = 120
 trang_khoa = "https://vercel.com/account/settings/tokens"
 huong_dan = "https://vercel.com/account/settings/tokens"
 
+[[buoc]]
+chu = "Trong Tokens, đặt tên Pilune và chọn nhóm cần xem."
+link = "https://vercel.com/account/settings/tokens"
+
+[[buoc]]
+chu = "Chọn hạn dùng ngắn rồi bấm Create."
+
+[[buoc]]
+chu = "Chép cả dòng Token trước khi đóng cửa sổ."
+
 [[o]]
 khoa = "khoa"
-ten = "Access token"
+ten = "Khoá Vercel"
+goi_y = "vcp_…"
+giai_thich = "Khoá trong Account → Tokens có thể sửa dự án."
 bi_mat = true
 
 [[o]]
 khoa = "nhom"
-ten = "Team ID, bỏ trống nếu là tài khoản cá nhân"
+ten = "Mã nhóm"
 goi_y = "team_…"
+giai_thich = "Lấy Team ID trong Settings → General, có thể bỏ trống."
 khong_bat_buoc = true
 
 [[hoi]]

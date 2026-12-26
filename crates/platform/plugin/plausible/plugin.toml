@@ -6,20 +6,31 @@ nhip = 900
 trang_khoa = "https://plausible.io/settings/api-keys"
 huong_dan = "https://plausible.io/docs/stats-api"
 
+[[buoc]]
+chu = "Chọn nhóm có trang web rồi tạo Stats API key."
+link = "https://plausible.io/settings/api-keys"
+
+[[buoc]]
+chu = "Chép cả dòng khoá chỉ đọc số liệu."
+
 [[o]]
 khoa = "khoa"
-ten = "Stats API key"
+ten = "Khoá thống kê"
+goi_y = "aB12cD34…"
+giai_thich = "Chọn Stats API trong Settings → API keys."
 bi_mat = true
 
 [[o]]
 khoa = "trang"
-ten = "Trang web"
+ten = "Tên miền trang web"
 goi_y = "example.com"
+giai_thich = "Chép đúng tên trang trong bảng Plausible."
 
 [[o]]
 khoa = "may"
-ten = "Máy chủ, đổi nếu bạn tự dựng Plausible"
+ten = "Máy chủ nhận khoá"
 goi_y = "plausible.io"
+giai_thich = "Chỉ đổi nếu bạn tự chạy Plausible."
 mac_dinh = "plausible.io"
 la_ten_mien = true
 

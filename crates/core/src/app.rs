@@ -1511,7 +1511,40 @@ impl App {
             Event::Sweep(b) => self.sweep.merge(b),
             Event::Sort(b) => self.sort_event(now, b, fx),
             Event::Widget(data) => self.widget_event(now, data, fx),
-            Event::Plugins(list) => self.widgets.plugins = list,
+            Event::Plugins(list) => {
+                // Khi nạp lại plugin ngoài, không chuyển bản nháp bí mật sang ô công khai hoặc máy chủ khác.
+                if let Some(s) = &mut self.settings
+                    && let Some(id) = s.plugin
+                    && let Some(old) = self.widgets.plugins.iter().find(|p| p.id == id && !p.bundled)
+                    && !list.iter().any(|p| p.id == id && p.hosts == old.hosts && p.command == old.command
+                        && p.fields.iter().map(|f| (&f.key, f.secret)).eq(old.fields.iter().map(|f| (&f.key, f.secret))))
+                {
+                    s.plugin_form = Default::default();
+                    s.editing = None;
+                    s.text.clear();
+                    s.key_offer = None;
+                    s.key_watch = None;
+                }
+                self.widgets.plugins = list;
+            }
+            Event::PluginChecked(id, turn, public, result) => {
+                if result.is_ok() {
+                    for (key, value) in public {
+                        fx.push(Effect::EditConfig(crate::config::Edit::Put(
+                            format!("plugin.{id}"), key, crate::config::Value::Text(value),
+                        )));
+                    }
+                }
+                if let Some(s) = &mut self.settings
+                    && s.plugin == Some(id) && s.plugin_form.checking == Some(turn)
+                {
+                    if result.is_ok() {
+                        s.plugin_form.draft.clear();
+                    }
+                    s.plugin_form.checking = None;
+                    s.plugin_form.result = Some(result);
+                }
+            }
             Event::Shelf(list) => self.shelf = list,
             Event::Spots(spots) => self.layout_read(now, spots, fx),
             Event::Lyrics(key, lyr) => self.lyrics.insert(key, lyr),

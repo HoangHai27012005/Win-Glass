@@ -1,8 +1,14 @@
-//! Nguồn đọc thư IMAP qua TLS bằng `Windows.Networking.Sockets.StreamSocket` (cổng 993, TLS 1.2 trở lên).
+//! Nguồn đọc thư qua Graph, Gmail API và IMAP qua TLS bằng `Windows.Networking.Sockets.StreamSocket` (cổng 993, TLS 1.2 trở lên).
 //!
 //! Không chạy chương trình ngoài, không bao giờ bỏ qua lỗi chứng chỉ TLS, không lưu mật khẩu hay tiêu đề thư
 //! ra đĩa hoặc log. Sai mật khẩu thì dừng hẳn cho tới khi người dùng đổi mật khẩu trong Cài đặt.
 
+mod discovery;
+mod web;
+
+use crate::oauth;
+use pilune_core::config::MailConfig;
+use pilune_core::settings::thu::{Job, Failure};
 use pilune_core::t;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +39,31 @@ use crate::worker::{self, PollHandle};
 
 const INTERVAL_SECS: Unix = 5 * 60;
 const TURN_TIMEOUT: Duration = Duration::from_secs(20);
-const IMAP_PORT: &str = "993";
+// Tuần tự hoá cả việc đổi mã làm mới và xoá, tránh ghi lại sau khi người dùng gỡ.
+static WRITE: Mutex<()> = Mutex::new(());
+
+#[derive(Default)]
+struct Verified {
+    entry: String,
+    secret: String,
+    snapshot: Option<MailboxSnapshot>,
+    access: oauth::Access,
+}
+
+fn no_network() -> &'static str { t!("Không có mạng. Kiểm tra kết nối rồi thử lại.", "You’re offline. Check your connection and try again.") }
+
+fn explain(error: &MailError, app_password: bool) -> &'static str {
+    match error {
+        MailError::AppPassword => t!("Hãy dùng mật khẩu ứng dụng thay cho mật khẩu thường.", "Use an app password instead of your usual password."),
+        MailError::AuthFailed if app_password => t!("Sai địa chỉ hoặc mật khẩu. Hãy dùng mật khẩu ứng dụng.", "Check your email and use an app password, not the usual password."),
+        MailError::AuthFailed => t!("Kiểm tra lại địa chỉ và mật khẩu.", "Check your email address and password."),
+        MailError::Disabled => t!("Không mở được hộp thư đến. Kiểm tra xem IMAP đã bật chưa.", "Cannot open the inbox. Check that IMAP is enabled."),
+        MailError::Busy => t!("Máy chủ đang bận. Thử lại sau vài phút.", "Server busy. Try again in a few minutes."),
+        MailError::Io(_) if discovery::offline() => no_network(),
+        MailError::Io(_) => t!("Máy chủ không trả lời. Kiểm tra mạng rồi thử lại.", "Server not responding. Check your connection and retry."),
+        _ => t!("Không đọc được thư. Kiểm tra quyền truy cập.", "Could not read mail. Check your permissions."),
+    }
+}
 
 struct RoGuard {
     uninit: bool,
@@ -215,15 +245,16 @@ impl Drop for WinRtTlsStream {
 pub(crate) fn fetch_tls(spec: &BoxSpec, password: &str) -> Result<MailboxSnapshot, MailError> {
     let _ro = RoGuard::init().map_err(|e| MailError::Io(e.to_string()))?;
     let deadline = Instant::now() + TURN_TIMEOUT;
-    let mut stream = WinRtTlsStream::connect(&spec.host, IMAP_PORT, deadline)
+    let (host, port) = mail::imap_endpoint(&spec.host).ok_or_else(|| MailError::Protocol(String::new()))?;
+    let mut stream = WinRtTlsStream::connect(host, &port.to_string(), deadline)
         .map_err(|e| MailError::Io(e.to_string()))?;
     fetch_mailbox(&mut stream, &spec.email, password, MAX_SESSION_BYTES)
 }
 
 // ---- Theo dõi từng hòm thư: 5 phút/lần, lùi dần khi lỗi mạng, dừng hẳn khi sai mật khẩu ----
 
-#[derive(Clone, Debug)]
 struct BoxTracker {
+    access: oauth::Access,
     entry: String,
     key: String,
     version: u64,
@@ -235,6 +266,7 @@ struct BoxTracker {
 impl BoxTracker {
     fn new(entry: String) -> Self {
         Self {
+            access: oauth::Access::default(),
             key: mail::entry_key(&entry),
             entry,
             version: 0,
@@ -265,7 +297,7 @@ impl BoxTracker {
                     read_at: now,
                 });
             }
-            Err(MailError::AuthFailed) => {
+            Err(MailError::AuthFailed | MailError::AppPassword | MailError::Disabled) => {
                 // Sai mật khẩu: dừng hẳn tới khi người dùng đổi mật khẩu để tránh bị khoá tài khoản.
                 self.halted = true;
                 self.report = Some(BoxReport {
@@ -281,7 +313,7 @@ impl BoxTracker {
                 });
             }
             Err(err) => {
-                self.retry.fail(now);
+                if err == MailError::Busy { self.retry.ok(now); } else { self.retry.fail(now); }
                 if let Some(prev) = &mut self.report
                     && matches!(prev.status, BoxStatus::Ok | BoxStatus::Stale)
                 {
@@ -311,7 +343,7 @@ impl BoxTracker {
 
 fn short_error(err: &MailError) -> String {
     match err {
-        MailError::AuthFailed => t!("sai mật khẩu", "Wrong password").into(),
+        MailError::AuthFailed | MailError::AppPassword | MailError::Disabled | MailError::Busy => explain(err, false).into(),
         MailError::TooLarge => t!("phản hồi quá lớn", "Reply too large").into(),
         MailError::Protocol(_) => t!("lỗi máy chủ thư", "Mail server error").into(),
         MailError::Io(_) => t!("lỗi kết nối", "Connection failed").into(),
@@ -320,6 +352,7 @@ fn short_error(err: &MailError) -> String {
 
 #[derive(Default)]
 struct Inner {
+    config: MailConfig,
     trackers: Vec<BoxTracker>,
     version: u64,
     saving: Option<String>,
@@ -391,17 +424,19 @@ struct Shared {
 pub(super) struct Mail {
     shared: Arc<Shared>,
     poll: Option<PollHandle>,
+    pending: Option<(u64, Arc<AtomicBool>)>,
 }
 
 impl Drop for Mail {
     fn drop(&mut self) {
+        if let Some((_, cancel)) = self.pending.take() { cancel.store(true, Ordering::Release); }
         self.shared.active.store(false, Ordering::Release);
     }
 }
 
 impl Mail {
     pub(super) fn new(ctx: &Ctx) -> Self {
-        let mut inner = Inner::default();
+        let mut inner = Inner { config: ctx.config.thu.clone(), ..Inner::default() };
         inner.sync_entries(&ctx.config.thu.hop);
         Self {
             shared: Arc::new(Shared {
@@ -411,6 +446,7 @@ impl Mail {
                 emit: ctx.emit.clone(),
             }),
             poll: None,
+            pending: None,
         }
     }
 
@@ -430,58 +466,113 @@ impl Mail {
 
     pub(super) fn config(&self, config: &Config) {
         let mut st = self.shared.inner.lock().unwrap();
+        if config.thu.google() != st.config.google() || config.thu.microsoft() != st.config.microsoft() {
+            st.trackers.retain(|t| !is_web(&t.entry));
+        }
+        st.config.clone_from(&config.thu);
         st.sync_entries(&config.thu.hop);
         st.publish(&self.shared.emit);
         drop(st);
         fetch_aside(&self.shared);
     }
 
+    pub(super) fn cancel(&mut self, id: u64) {
+        if let Some((current, flag)) = &self.pending && id == *current {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
     pub(super) fn save(
-        &self, ctx: &Ctx, files: &crate::files::Files, entry: String, password: String,
-        done: impl FnOnce(Result<(), &'static str>) + Send + 'static,
+        &mut self, ctx: &Ctx, files: &crate::files::Files, id: u64, job: Job,
+        done: impl FnOnce(Result<(), Failure>) + Send + 'static,
     ) {
-        use pilune_core::config::{Edit, Value};
         let edit = files.editor();
-        let s = self.shared.clone();
-        ctx.worker.slow(move || {
-            let key = mail::entry_key(&entry);
-            let removing = password.is_empty();
-            let valid = matches!(parse_box(&entry), ParseBox::Ok(_));
-            if !valid && !removing {
-                return done(Err(t!("Địa chỉ hoặc máy chủ thư không hợp lệ", "Invalid address or mail server")));
-            }
-            s.inner.lock().unwrap().saving = Some(key.clone());
-            let result = save_in_order(
-                &password,
-                || secrets::get(settings::MAIL, &key),
-                |value| !valid || secrets::set(settings::MAIL, &key, value).is_ok(),
-                || edit(&|cfg| {
-                    let mut list = cfg.thu.hop.clone();
-                    if removing {
-                        list.retain(|e| mail::entry_key(e) != key);
-                    } else if !list.iter().any(|e| mail::entry_key(e) == key) {
-                        let email = mail::email_of_entry(&entry);
-                        if let Some(old) = list.iter_mut().find(|e| mail::email_of_entry(e).eq_ignore_ascii_case(&email)) {
-                            old.clone_from(&entry);
-                        } else {
-                            list.push(entry.clone());
-                        }
-                    }
-                    Edit::Put("thu".into(), "hop".into(), Value::List(list))
-                }),
-            );
-            let mut st = s.inner.lock().unwrap();
-            if result.is_ok() && !removing {
-                st.reset(&key);
-            }
-            st.saving = None;
-            drop(st);
-            done(result);
-            if result.is_ok() && !removing {
-                fetch_aside(&s);
-            }
+        let shared = self.shared.clone();
+        let config = ctx.config.thu.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.pending = Some((id, cancel.clone()));
+        worker::aside(move || {
+            let result = match job {
+                Job::Web(provider, expected) => web::login(&config, provider, expected, &cancel),
+                Job::Imap { email, password, host } => discovery::check(email, password.0, host, &cancel),
+                Job::Remove(entry) => Ok(Verified { entry, ..Verified::default() }),
+            };
+            done(result.and_then(|verified| persist(&shared, verified, &cancel, edit)));
         });
     }
+}
+
+fn is_web(entry: &str) -> bool {
+    matches!(parse_box(entry), ParseBox::Ok(spec) if matches!(spec.host.as_str(), mail::GOOGLE | mail::MICROSOFT))
+}
+
+fn persist(shared: &Shared, verified: Verified, cancel: &AtomicBool,
+    edit: impl FnOnce(&dyn Fn(&Config) -> pilune_core::config::Edit) -> bool) -> Result<(), Failure> {
+    use pilune_core::config::{Edit, Value};
+    let Verified { entry, secret, snapshot, access } = verified;
+    let key = mail::entry_key(&entry);
+    let removing = snapshot.is_none();
+    let guard = WRITE.lock().unwrap();
+    if cancel.load(Ordering::Acquire) {
+        return Err(t!("Đã huỷ", "Cancelled").into());
+    }
+    let old = std::cell::RefCell::new(None);
+    let revoke = |entry: &str| {
+        if matches!(parse_box(entry), ParseBox::Ok(spec) if spec.host == mail::GOOGLE) {
+            secrets::get(settings::MAIL, &mail::entry_key(entry))
+        } else { None }
+    };
+    let removed = removing.then(|| revoke(&entry)).flatten();
+    shared.inner.lock().unwrap().saving = Some(key.clone());
+    let result = save_in_order(
+        &secret,
+        || secrets::get(settings::MAIL, &key),
+        |value| secrets::set(settings::MAIL, &key, value).is_ok(),
+        || edit(&|cfg| {
+            let mut list = cfg.thu.hop.clone();
+            if removing {
+                list.retain(|e| mail::entry_key(e) != key);
+                *old.borrow_mut() = Some(entry.clone());
+            } else if !list.iter().any(|e| mail::entry_key(e) == key) {
+                let email = mail::email_of_entry(&entry);
+                if let Some(prev) = list.iter_mut().find(|e| mail::email_of_entry(e).eq_ignore_ascii_case(&email)) {
+                    *old.borrow_mut() = Some(std::mem::replace(prev, entry.clone()));
+                } else {
+                    list.push(entry.clone());
+                }
+            }
+            Edit::Put("thu".into(), "hop".into(), Value::List(list))
+        }),
+    );
+    let mut st = shared.inner.lock().unwrap();
+    st.saving = None;
+    result?;
+    if let Some(snapshot) = snapshot && let ParseBox::Ok(spec) = parse_box(&entry) {
+        st.reset(&key);
+        if !st.trackers.iter().any(|t| t.key == key) {
+            st.trackers.push(BoxTracker::new(entry.clone()));
+        }
+        if let Some(t) = st.trackers.iter_mut().find(|t| t.key == key) {
+            t.access = access;
+            t.apply(unix_now(), &spec, Ok(snapshot));
+        }
+    }
+    // File được đọc lại bất đồng bộ. Phát lại báo cáo cả sau khi đọc.
+    let synced = st.config.hop.iter().any(|e| mail::entry_key(e) == key);
+    if synced && !removing { st.publish(&shared.emit); } else { st.last_emitted = None; }
+    drop(st);
+    if let Some(prev) = old.into_inner() {
+        let old_key = mail::entry_key(&prev);
+        let revoke_token = if removing { removed } else { revoke(&prev) };
+        if !removing {
+            secrets::set(settings::MAIL, &old_key, "").map_err(|_| t!("Không xoá được khoá cũ trong Windows.", "Could not remove old Windows credentials."))?;
+        }
+        drop(guard);
+        if let Some(token) = revoke_token {
+            web::revoke(&token)?;
+        }
+    }
+    Ok(())
 }
 
 fn save_in_order(
@@ -522,13 +613,19 @@ fn fetch_aside(shared: &Arc<Shared>) {
     worker::aside(move || {
         let _guard = BusyGuard(s.busy.clone());
         while s.active.load(Ordering::Acquire) {
-            let (entry, key, version) = {
-                let st = s.inner.lock().unwrap();
+            let (entry, key, version, config, mut access) = {
+                let mut st = s.inner.lock().unwrap();
                 let Some(t) = st.due(unix_now()) else { break };
-                (t.entry.clone(), t.key.clone(), t.version)
+                let (entry, key, version) = (t.entry.clone(), t.key.clone(), t.version);
+                let t = st.trackers.iter_mut().find(|t| t.key == key).unwrap();
+                let access = std::mem::take(&mut t.access);
+                (entry, key, version, st.config.clone(), access)
             };
-            let outcome = run_one(&entry);
+            let outcome = run_one(&entry, &config, &mut access);
             let mut st = s.inner.lock().unwrap();
+            if let Some(t) = st.trackers.iter_mut().find(|t| t.key == key && t.version == version) {
+                t.access = access;
+            }
             st.finish(&key, version, outcome);
             st.publish(&s.emit);
         }
@@ -540,7 +637,7 @@ enum BoxOutcome {
     Static(BoxReport, bool),
 }
 
-fn run_one(entry: &str) -> BoxOutcome {
+fn run_one(entry: &str, config: &MailConfig, access: &mut oauth::Access) -> BoxOutcome {
     let now = unix_now();
     match parse_box(entry) {
         ParseBox::Unsupported { email, reason } => BoxOutcome::Static(
@@ -585,6 +682,10 @@ fn run_one(entry: &str) -> BoxOutcome {
             },
             true,
         ),
+        ParseBox::Ok(spec) if matches!(spec.host.as_str(), mail::GOOGLE | mail::MICROSOFT) => {
+            let result = web::fetch(config, &spec, &mail::entry_key(entry), access);
+            BoxOutcome::Fetched(spec, result)
+        }
         ParseBox::Ok(spec) => {
             let Some(password) = secrets::get(settings::MAIL, &mail::entry_key(entry)).filter(|p| !p.is_empty()) else {
                 return BoxOutcome::Static(
@@ -743,7 +844,7 @@ mod tests {
         {
             let mut st = source.shared.inner.lock().unwrap();
             for t in &mut st.trackers {
-                let BoxOutcome::Static(rep, _) = run_one(&t.entry) else { panic!() };
+                let BoxOutcome::Static(rep, _) = run_one(&t.entry, &MailConfig::default(), &mut oauth::Access::default()) else { panic!() };
                 t.report = Some(BoxReport { status: BoxStatus::AuthFailed, ..rep });
                 t.halted = true;
             }

@@ -607,6 +607,23 @@ pub struct MailConfig {
     /// Địa chỉ hòm thư, ví dụ `"ten@gmail.com"` hoặc `"ten@congty.vn imap.congty.vn"`.
     /// Mật khẩu ứng dụng nằm trong Credential Manager, chủ là `thu`, khoá gồm địa chỉ thư và máy chủ.
     pub hop: Vec<String>,
+    pub microsoft_client_id: Option<String>,
+    pub google_client_id: Option<String>,
+    pub google_client_secret: Option<String>,
+}
+
+impl MailConfig {
+    // Chỉ là thông tin định danh ứng dụng Desktop. Chuỗi rỗng tắt cả mã có sẵn khi biên dịch.
+    pub fn microsoft(&self) -> Option<&str> {
+        self.microsoft_client_id.as_deref().or(option_env!("PILUNE_MICROSOFT_CLIENT_ID"))
+            .map(str::trim).filter(|id| !id.is_empty())
+    }
+
+    pub fn google(&self) -> Option<(&str, &str)> {
+        let id = self.google_client_id.as_deref().or(option_env!("PILUNE_GOOGLE_CLIENT_ID"))?.trim();
+        let secret = self.google_client_secret.as_deref().or(option_env!("PILUNE_GOOGLE_CLIENT_SECRET"))?.trim();
+        (!id.is_empty() && !secret.is_empty()).then_some((id, secret))
+    }
 }
 
 /// Lệnh riêng trong tiện ích Nút nhanh.
@@ -1785,6 +1802,11 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
     })?;
     let mut stripped = Vec::new();
 
+    if let Some(t) = doc.get_mut("thu").and_then(as_table) {
+        for key in ["microsoft_client_id", "google_client_id", "google_client_secret"] {
+            t.remove(key);
+        }
+    }
     if let Some(t) = doc.get_mut("thu").and_then(as_table)
         && t.get("hop").and_then(|i| i.as_array()).is_some_and(|a| !a.is_empty())
     {
@@ -2178,6 +2200,9 @@ kinh = true
 
 [thu]
 hop = ["an@gmail.com", "bi@congty.vn imap.congty.vn"]
+microsoft_client_id = "sample-client"
+google_client_id = "sample-client"
+google_client_secret = "sample-secret"
 
 [lich]
 dau_tuan = "chu_nhat"
@@ -2213,6 +2238,9 @@ an = ["C:\\Games\\game.exe"]
 
         // Địa chỉ thư, lịch đã nối, thư mục riêng, icon riêng và đường dẫn ổ đĩa riêng đều bị bỏ.
         assert!(parsed.thu.hop.is_empty());
+        assert_eq!(parsed.thu.microsoft_client_id, None);
+        assert_eq!(parsed.thu.google_client_id, None);
+        assert_eq!(parsed.thu.google_client_secret, None);
         assert!(parsed.lich.nguon.is_empty());
         assert!(parsed.hinh_nen.thu_muc.is_empty());
         assert!(parsed.chup.thu_muc.is_empty() && parsed.tai_xuong.thu_muc.is_empty());

@@ -12,15 +12,25 @@ quyen = ["analytics:read", "websites:read"]
 o = "khoa"
 tai_nguyen = "https://datafa.st/api/mcp"
 
+[[buoc]]
+chu = "Chọn trang web rồi mở Website settings → API."
+link = "https://datafa.st/dashboard"
+
+[[buoc]]
+chu = "Tạo khoá cho riêng trang này rồi chép dòng Website API key."
+
 [[o]]
 khoa = "khoa"
-ten = "API key của trang web"
+ten = "Khoá trang web"
 goi_y = "df_…"
+giai_thich = "Chép khoá df_ của trang, tránh dùng khoá toàn tài khoản."
 bi_mat = true
 
 [[o]]
 khoa = "website"
-ten = "Mã website khi đăng nhập (nếu cần)"
+ten = "Mã trang web"
+goi_y = "abc123…"
+giai_thich = "Nếu có nhiều trang, lấy Website ID trong Settings."
 khong_bat_buoc = true
 
 [[hoi]]

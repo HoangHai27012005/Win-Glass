@@ -532,7 +532,7 @@ fn parse_unix_value(v: &Value) -> Option<Unix> {
 }
 
 /// Đọc thời điểm ISO-8601 (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`) thành giây Unix.
-fn parse_iso_unix(s: &str) -> Option<Unix> {
+pub fn parse_iso_unix(s: &str) -> Option<Unix> {
     let s = s.trim();
     let b = s.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {

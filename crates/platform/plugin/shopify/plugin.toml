@@ -6,16 +6,32 @@ nhip = 600
 trang_khoa = "https://dev.shopify.com/dashboard"
 huong_dan = "https://help.shopify.com/manual/apps/app-types/custom-apps"
 
+[[buoc]]
+chu = "Chọn ứng dụng của cửa hàng trong Dev Dashboard."
+link = "https://dev.shopify.com/dashboard"
+
+[[buoc]]
+chu = "Chỉ cấp read_orders rồi cài ứng dụng vào cửa hàng."
+
+[[buoc]]
+chu = "Lấy access_token theo hướng dẫn cho ứng dụng nội bộ."
+link = "https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens/client-credentials-grant"
+
+[[buoc]]
+chu = "Chép giá trị access_token, có thể hết hạn sau 24 giờ."
+
 [[o]]
 khoa = "cua_hang"
 ten = "Tên miền cửa hàng"
-goi_y = "ten-cua-hang.myshopify.com"
+goi_y = "northwind.myshopify.com"
+giai_thich = "Lấy tên miền .myshopify.com trong Settings → Domains."
 la_ten_mien = true
 
 [[o]]
 khoa = "khoa"
-ten = "Admin API access token, cần quyền read_orders"
+ten = "Khoá quản trị"
 goi_y = "shpat_…"
+giai_thich = "Dán Admin API access token, không dán Client secret."
 bi_mat = true
 
 [[hoi]]

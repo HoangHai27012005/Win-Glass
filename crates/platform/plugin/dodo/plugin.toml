@@ -6,15 +6,28 @@ nhip = 600
 trang_khoa = "https://app.dodopayments.com/developer/api-keys"
 huong_dan = "https://docs.dodopayments.com/api-reference/introduction"
 
+[[buoc]]
+chu = "Chọn Live rồi bấm Create API key."
+link = "https://app.dodopayments.com/developer/api-keys"
+
+[[buoc]]
+chu = "Chọn None cho tất cả, riêng Payments chọn Read."
+
+[[buoc]]
+chu = "Chép dòng API key vừa tạo."
+
 [[o]]
 khoa = "khoa"
-ten = "API key"
+ten = "Khoá thanh toán"
+goi_y = "aB12cD34…"
+giai_thich = "Lấy ở Developer → API Keys trong chế độ Live."
 bi_mat = true
 
 [[o]]
 khoa = "tien"
-ten = "Loại tiền muốn cộng"
+ten = "Tiền nhận về"
 goi_y = "USD"
+giai_thich = "Điền mã tiền trên đơn, ví dụ USD."
 mac_dinh = "USD"
 
 [[hoi]]

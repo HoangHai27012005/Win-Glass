@@ -54,8 +54,9 @@ fn every_service_draws_from_its_documented_reply() {
             fields: spec
                 .fields
                 .iter()
-                .map(|f| PluginField { key: f.key.clone(), name: f.name.clone(), hint: f.hint.clone(), secret: f.secret, value: f.default.clone() })
+                .map(|f| PluginField { detail: f.detail.clone(), key: f.key.clone(), name: f.name.clone(), hint: f.hint.clone(), secret: f.secret, value: f.default.clone() })
                 .collect(),
+            steps: spec.steps.clone(),
             login: None,
             key_page: spec.key_page.clone(),
             help: spec.help.clone(),

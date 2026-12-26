@@ -15,10 +15,13 @@ use crate::msg::{Action, Effect};
 use crate::settings;
 
 pub const MICROSOFT_UNSUPPORTED: &str = "Microsoft không còn cho đọc bằng mật khẩu ứng dụng";
-pub const READ_ONLY_NOTE: &str = "Qua IMAP, Pilune đếm thư chưa đọc và lấy người gửi, tiêu đề và ngày của tối đa 8 thư chưa đọc mỗi hòm, không đánh dấu đã đọc.";
+pub const READ_ONLY_NOTE: &str = "Pilune đếm thư chưa đọc và lấy người gửi, tiêu đề và ngày của tối đa 8 thư chưa đọc mỗi hòm, không đánh dấu đã đọc.";
 pub fn read_only_note() -> &'static str {
-    crate::t!(READ_ONLY_NOTE, "Pilune uses IMAP to count unread mail and fetch the sender, subject and date of up to 8 unread messages per account without marking them read.")
+    crate::t!(READ_ONLY_NOTE, "Pilune counts unread mail and fetches the sender, subject and date of up to 8 unread messages per account without marking them read.")
 }
+// Dấu @ không thể là tên máy chủ IMAP, kể cả trong cấu hình cũ.
+pub const GOOGLE: &str = "@google";
+pub const MICROSOFT: &str = "@microsoft";
 pub const MAX_PREVIEW: usize = 8;
 pub const MAX_SESSION_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOKENS: usize = 65_536;
@@ -96,6 +99,9 @@ pub enum Data {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MailError {
     AuthFailed,
+    AppPassword,
+    Disabled,
+    Busy,
     Protocol(String),
     TooLarge,
     Io(String),
@@ -165,11 +171,28 @@ pub fn parse_box(entry: &str) -> ParseBox {
         return ParseBox::Unsupported { email: email.into(), reason: crate::t!(MICROSOFT_UNSUPPORTED, "Microsoft no longer accepts app passwords") };
     }
     if let Some(host) = explicit_host {
-        if !is_valid_host(host) {
+        if matches!(host, GOOGLE | MICROSOFT) {
+            let (provider, web) = if host == GOOGLE {
+                ("Gmail", "https://mail.google.com/")
+            } else if is_microsoft_domain(&domain) {
+                ("Outlook", "https://outlook.live.com/mail/")
+            } else {
+                ("Microsoft 365", "https://outlook.office.com/mail/")
+            };
+            return ParseBox::Ok(BoxSpec {
+                email: email.into(), host: host.into(), provider: provider.into(), webmail: Some(web.into()),
+            });
+        }
+        if imap_endpoint(host).is_none() {
             return ParseBox::Invalid(crate::t!("Tên máy chủ IMAP không hợp lệ", "Invalid IMAP host"));
         }
         let host_low = host.to_ascii_lowercase();
-        let (provider, webmail) = infer_provider(&domain)
+        let (provider, webmail) = match host_low.as_str() {
+            "imap.gmail.com" => infer_provider("gmail.com"),
+            "imap.mail.me.com" => infer_provider("icloud.com"),
+            "imap.mail.yahoo.com" => infer_provider("yahoo.com"),
+            _ => infer_provider(&domain),
+        }
             .map(|(_, p, w)| (p.to_string(), Some(w.to_string())))
             .unwrap_or_else(|| (domain.clone(), Some(format!("https://{domain}"))));
         return ParseBox::Ok(BoxSpec { email: email.into(), host: host_low, provider, webmail });
@@ -186,7 +209,15 @@ pub fn parse_box(entry: &str) -> ParseBox {
     }
 }
 
-fn is_valid_email(s: &str) -> bool {
+pub fn imap_endpoint(host: &str) -> Option<(&str, u16)> {
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, port.parse().ok()?),
+        None => (host, 993),
+    };
+    (is_valid_host(name) && port != 0).then_some((name, port))
+}
+
+pub fn is_valid_email(s: &str) -> bool {
     if s.len() > 254 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
     }
@@ -1129,7 +1160,14 @@ pub fn fetch_mailbox<S: Read + Write>(
     match status {
         TagStatus::Ok => {}
         TagStatus::No => {
-            if text.to_ascii_uppercase().contains("[UNAVAILABLE]") {
+            let reason = text.to_ascii_lowercase();
+            if ["app password", "application-specific password", "app-specific password"].iter().any(|s| reason.contains(s)) {
+                return Err(MailError::AppPassword);
+            }
+            if ["imap is disabled", "imap disabled", "imap access is disabled", "enable imap", "imap is not enabled"].iter().any(|s| reason.contains(s)) {
+                return Err(MailError::Disabled);
+            }
+            if reason.contains("[unavailable]") {
                 return Err(MailError::Protocol(crate::t!("máy chủ thư tạm bận", "mail server busy").into()));
             }
             return Err(MailError::AuthFailed);
@@ -1141,7 +1179,7 @@ pub fn fetch_mailbox<S: Read + Write>(
     conn.write_all(b"A002 EXAMINE INBOX\r\n")?;
     let (status, _, examine_lines) = conn.read_until_tag("A002")?;
     if status != TagStatus::Ok {
-        return Err(MailError::Protocol(crate::t!("không mở được hộp thư đến", "could not open inbox").into()));
+        return Err(MailError::Disabled);
     }
     let total = examine_lines
         .iter()
@@ -1283,9 +1321,9 @@ fn mail_face(app: &App) -> Face {
         return Face {
             chip: vec![Bit::Text(crate::t!("chưa cài", "not set up").into(), Tone::Muted)],
             card: vec![
-                Block::Note(crate::t!("Chưa có hòm thư nào. Thêm địa chỉ và mật khẩu ứng dụng trong Cài đặt.", "Add an email address and app password in Settings.").into()),
+                Block::Note(crate::t!("Chưa có hòm thư nào. Thêm hòm thư trong Cài đặt.", "Add a mailbox in Settings.").into()),
                 Block::Buttons(vec![
-                    Button::new(crate::t!("Thêm hòm thư", "Add account"), Action::Settings(settings::Do::Open(settings::Tab::Clock))).main(),
+                    Button::new(crate::t!("Thêm hòm thư", "Add account"), Action::Settings(settings::Do::Mail(settings::thu::Do::Add))).main(),
                 ]),
                 Block::Note(read_only_note().into()),
             ],
@@ -1308,7 +1346,7 @@ fn mail_face(app: &App) -> Face {
                 card: vec![
                     Block::Lines(lines),
                     Block::Buttons(vec![
-                        Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Open(settings::Tab::Clock))).main(),
+                        Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Mail(settings::thu::Do::Accounts))).main(),
                     ]),
                     Block::Note(read_only_note().into()),
                 ],
@@ -1338,7 +1376,7 @@ fn mail_face(app: &App) -> Face {
         if all_unsupported {
             vec![Bit::Text(crate::t!("không hỗ trợ", "unsupported").into(), Tone::Warn)]
         } else if any_auth {
-            vec![Bit::Text(crate::t!("sai mật khẩu", "wrong password").into(), Tone::Warn)]
+            vec![Bit::Text(crate::t!("cần đăng nhập", "sign in again").into(), Tone::Warn)]
         } else {
             vec![Bit::Text(crate::t!("lỗi mạng", "network error").into(), Tone::Warn)]
         }
@@ -1378,16 +1416,21 @@ fn mail_face(app: &App) -> Face {
             card.push(Block::Lines(box_lines));
         }
 
-        let mut all_msgs: Vec<&MailItem> = ok_boxes.iter().flat_map(|b| b.messages.iter()).collect();
-        all_msgs.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.uid.cmp(&a.uid)));
+        let mut all_msgs: Vec<_> = ok_boxes.iter()
+            .flat_map(|b| b.messages.iter().map(move |m| (*b, m))).collect();
+        all_msgs.sort_by(|(_, a), (_, b)| b.date.cmp(&a.date).then_with(|| b.uid.cmp(&a.uid)));
         all_msgs.truncate(MAX_PREVIEW);
         if !all_msgs.is_empty() {
             card.push(Block::Section(crate::t!("Thư mới nhất", "Latest mail").into()));
             let lines: Vec<Line> = all_msgs
                 .into_iter()
-                .map(|m| {
+                .map(|(b, m)| {
                     let time = if m.date > 0 { fmt::reset(&app.clock, m.date) } else { String::new() };
-                    Line::new(&m.from, time).under(&m.subject).tone(Tone::Muted)
+                    let line = Line::new(&m.from, time).under(&m.subject).tone(Tone::Muted);
+                    match b.webmail.as_ref().filter(|url| is_web_url(url)) {
+                        Some(url) => line.action(Action::Url(url.clone())),
+                        None => line,
+                    }
                 })
                 .collect();
             card.push(Block::Lines(lines));
@@ -1402,7 +1445,7 @@ fn mail_face(app: &App) -> Face {
     let mut btns = webmail_buttons(boxes, !any_auth);
     if any_auth || ok_boxes.is_empty() {
         btns.push(
-            Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Open(settings::Tab::Clock))).main(),
+            Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Mail(settings::thu::Do::Accounts))).main(),
         );
     }
     if !btns.is_empty() {
@@ -1419,7 +1462,7 @@ fn box_summary_line(b: &BoxReport) -> Line {
         BoxStatus::Ok => Line::new(&b.email, crate::tf!("{} chưa đọc", "{} unread", b.unread)),
         BoxStatus::Stale if b.unread == 0 => Line::new(&b.email, crate::t!("hết thư · cũ", "all read · stale")).tone(Tone::Muted),
         BoxStatus::Stale => Line::new(&b.email, crate::tf!("{} · cũ", "{} · stale", b.unread)).tone(Tone::Muted),
-        BoxStatus::AuthFailed => Line::new(&b.email, crate::t!("sai mật khẩu", "wrong password")).tone(Tone::Warn),
+        BoxStatus::AuthFailed => Line::new(&b.email, crate::t!("cần đăng nhập", "sign in again")).tone(Tone::Warn),
         BoxStatus::MissingPassword => Line::new(&b.email, crate::t!("chưa có mật khẩu", "no password")).tone(Tone::Warn),
         BoxStatus::Unsupported(reason) => Line::new(&b.email, "").under(reason).tone(Tone::Warn),
         BoxStatus::Error(err) => Line::new(&b.email, err).tone(Tone::Warn),
@@ -1802,6 +1845,8 @@ mod tests {
         assert_eq!(line_blocks.len(), 2, "phải có phần từng hòm và phần thư mới nhất");
         assert_eq!(line_blocks[0].len(), 2);
         assert_eq!(line_blocks[1].len(), 8);
+        assert_eq!(line_blocks[1][0].action, Some(Action::Url("https://mail.google.com/".into())));
+        assert_eq!(line_blocks[1][1].action, Some(Action::Url("https://congty.vn".into())));
         assert!(f2.card.iter().any(|b| matches!(b, Block::Note(s) if s == READ_ONLY_NOTE)));
     }
 
@@ -1875,6 +1920,29 @@ mod tests {
             assert_eq!(decode_rfc2047(&malformed).len(), 1000);
         }
         assert!(start.elapsed().as_secs() < 3);
+    }
+
+    #[test]
+    fn login_errors_distinguish_explicit_server_hints_without_echoing_the_reply() {
+        for (text, expected) in [
+            ("Application-specific password required", MailError::AppPassword),
+            ("IMAP access is disabled", MailError::Disabled),
+            ("invalid credentials", MailError::AuthFailed),
+        ] {
+            let mut wire = std::io::Cursor::new(format!("* OK Ready\r\nA001 NO {text}\r\n").into_bytes());
+            assert_eq!(fetch_mailbox(&mut wire, "a@example.org", "pass", MAX_SESSION_BYTES), Err(expected));
+        }
+    }
+
+    #[test]
+    fn old_and_web_accounts_have_separate_keys() {
+        let cfg = crate::config::parse("[thu]\nhop=['a@gmail.com','b@org.test imap.org.test','a@gmail.com @google','b@org.test @microsoft']").unwrap();
+        assert_eq!(cfg.thu.hop.len(), 4);
+        assert_eq!(entry_key(&cfg.thu.hop[0]), "a@gmail.com imap.gmail.com");
+        assert_eq!(entry_key(&cfg.thu.hop[1]), "b@org.test imap.org.test");
+        assert_eq!(entry_key(&cfg.thu.hop[2]), "a@gmail.com @google");
+        assert_eq!(imap_endpoint("mx.org.test:999"), Some(("mx.org.test", 999)));
+        assert!(imap_endpoint("@google").is_none());
     }
 
     #[test]

@@ -121,11 +121,15 @@ impl Widgets {
         }
     }
 
+    pub fn cancel_mail(&mut self, id: u64) {
+        self.mail.cancel(id);
+    }
+
     pub fn save_mail(
-        &self, files: &crate::files::Files, entry: String, password: String,
-        done: impl FnOnce(Result<(), &'static str>) + Send + 'static,
+        &mut self, files: &crate::files::Files, id: u64, job: pilune_core::settings::thu::Job,
+        done: impl FnOnce(Result<(), pilune_core::settings::thu::Failure>) + Send + 'static,
     ) {
-        self.mail.save(&self.ctx, files, entry, password, done);
+        self.mail.save(&self.ctx, files, id, job, done);
     }
 
     pub fn secret(&mut self, owner: &str) {

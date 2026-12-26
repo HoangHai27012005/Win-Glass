@@ -98,6 +98,7 @@ pub struct Settings {
     /// Plugin đang xem chi tiết.
     pub plugin: Option<WidgetId>,
     pub show_key: bool,
+    pub plugin_form: PluginForm,
     /// Chỉ lưu số thứ tự clipboard, không giữ khoá người dùng chưa đồng ý.
     pub key_watch: Option<u32>,
     pub key_offer: Option<u32>,
@@ -105,8 +106,7 @@ pub struct Settings {
     pub editing: Option<Slot>,
     pub text: String,
     pub turn: u32,
-    /// Thông báo lỗi ngắn khi thêm hòm thư (ví dụ Outlook không còn hỗ trợ).
-    pub mail_err: Option<String>,
+    pub mail: thu::Wizard,
     /// Thời điểm viên thuốc xem thử chuyển động co lại về cỡ nghỉ.
     pub motion_pulse_until: Option<Ms>,
     pub wheel_preview: Option<u8>,
@@ -137,6 +137,34 @@ pub struct Settings {
     pub share_note: Option<(String, bool)>,
     /// Chủ đề riêng đang chờ bấm lần hai trong 4 giây để xoá.
     pub delete_theme_confirm: Option<(String, Ms)>,
+}
+
+/// Chỉ giữ bản nháp trong trang hiện tại. Khoá chưa kiểm tra không vào cấu hình.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct PluginForm {
+    pub draft: std::collections::BTreeMap<String, String>,
+    pub checking: Option<Ms>,
+    pub result: Option<Result<String, String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginCheck {
+    pub use_session: bool,
+    pub id: WidgetId,
+    pub turn: Ms,
+    pub public: std::collections::BTreeMap<String, String>,
+    pub secrets: std::collections::BTreeMap<String, String>,
+}
+
+impl Settings {
+    pub fn stage_field(&mut self, key: &str, text: &str) {
+        let Some(id) = self.plugin else { return };
+        let value = crate::plugin::clean_input(id, key, text);
+        self.plugin_form.draft.insert(key.into(), value);
+        self.plugin_form.result = None;
+        self.text.clear();
+        self.editing = None;
+    }
 }
 
 /// Ô màu đang chọn bằng kính lúp lấy màu trên màn hình.
@@ -181,6 +209,8 @@ pub fn key_matches(hint: &str, text: &str) -> bool {
         && text.starts_with(prefix) && (16..=2560).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
+pub mod thu;
+
 impl Settings {
     /// Danh sách trang hiện ở cột trái.
     pub fn tabs(&self) -> &'static [Tab] {
@@ -204,10 +234,6 @@ pub enum Slot {
     City,
     /// Chọn thành phố cho Giờ thế giới.
     Zone,
-    /// Bước 1 thêm hòm thư: địa chỉ (kèm máy chủ IMAP nếu tên miền riêng).
-    MailAddress,
-    /// Bước 2 thêm hoặc đổi mật khẩu ứng dụng của hòm thư.
-    MailPassword { entry: String, email: String },
     /// Khoá bí mật của plugin.
     Secret(WidgetId, String),
     /// Lưu chủ đề hiện tại thành chủ đề riêng mới.
@@ -268,7 +294,7 @@ pub enum Do {
     Remove(String, String, String),
     RemoveSite(String),
     RemoveCalendar(String),
-    RemoveMail(String),
+    Mail(thu::Do),
     /// Đặt lên thanh, hoặc bỏ xuống khi `None`.
     Place(WidgetId, Option<Side>),
     /// Hiện hoặc ẩn một phần của cụm trên thanh. Phần cuối cùng còn lại thì không ẩn được.
@@ -302,6 +328,8 @@ pub enum Do {
     PluginReload,
     Account(WidgetId, Account),
     ToggleKey,
+    CheckPlugin,
+    UseSession,
     KeyPage,
     UseKey,
     SkipKey,
@@ -380,8 +408,11 @@ pub enum Account {
 /// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
+    Mail(u64, thu::Job),
+    CancelMail(u64),
     /// Cất vào Credential Manager. Trống là xoá.
     Secret(String, String, String),
+    CheckPlugin(Box<PluginCheck>),
     Account(WidgetId, Account),
     KeyPage,
     UseKey,
@@ -452,6 +483,11 @@ impl App {
     }
 
     pub(crate) fn settings_do(&mut self, mon: MonitorId, what: Do, fx: &mut Vec<Effect>) {
+        if matches!(what, Do::Open(_) | Do::Close | Do::Jump { .. } | Do::Find(_))
+            && let Some(s) = &mut self.settings {
+            s.cancel_mail(fx);
+            s.mail = thu::Wizard::default();
+        }
         match what {
             Do::Open(tab) => {
                 // Bấm sang trang khác ngay trong cửa sổ thì nó đang ở trước rồi.
@@ -484,12 +520,14 @@ impl App {
             }
             Do::Plugin(id) => {
                 // Mở từ kho tiện ích hay từ menu trên thanh thì phải sang trang Plugin trước.
-                if id.is_some() && self.settings.as_ref().is_none_or(|s| s.tab != Tab::Plugins) {
+                if id.is_some() && (self.open.is_some() || self.settings.as_ref().is_none_or(|s| s.tab != Tab::Plugins)) {
                     self.settings_do(mon, Do::Open(Tab::Plugins), fx);
                 }
                 if let Some(s) = &mut self.settings {
                     s.back = id.is_none();
                     s.plugin = id;
+                    s.plugin_form = PluginForm::default();
+                    s.text.clear();
                     s.key_watch = None;
                     s.key_offer = None;
                     s.show_key = false;
@@ -543,8 +581,14 @@ impl App {
                 fx.push(Effect::Settings(Ask::Secret(CALENDARS.into(), name, String::new())));
                 put(fx, "lich", "nguon", Value::List(list));
             }
-            Do::RemoveMail(entry) => {
-                fx.push(Effect::Settings(Ask::Secret(MAIL.into(), entry, String::new())));
+            Do::Mail(action) => {
+                if action == thu::Do::Accounts
+                    || (action == thu::Do::Add && (self.open.is_some() || self.settings.as_ref().is_none_or(|s| s.tab != Tab::Clock))) {
+                    self.settings_do(mon, Do::Open(Tab::Clock), fx);
+                }
+                if let Some(s) = &mut self.settings {
+                    s.mail_do(&self.config.thu, action, fx);
+                }
             }
             Do::Place(id, side) => {
                 if matches!(self.open, Some(Open { place: Place::Menu(Menu::Cluster(_)), .. })) {
@@ -627,21 +671,54 @@ impl App {
                     s.picked = id;
                 }
             }
+            Do::CheckPlugin | Do::UseSession => {
+                let use_session = matches!(what, Do::UseSession);
+                if self.settings.as_ref().is_some_and(|s| s.plugin.is_some() && s.editing.is_some()) {
+                    self.settings_do(mon, Do::Save, fx);
+                }
+                let Some(s) = &mut self.settings else { return };
+                let Some(p) = self.widgets.plugins.iter().find(|p| s.plugin == Some(p.id)) else { return };
+                let form = &mut s.plugin_form;
+                if form.checking.is_some() {
+                    return;
+                }
+                let mut check = PluginCheck { use_session, id: p.id, turn: self.now, public: Default::default(), secrets: Default::default() };
+                for f in &p.fields {
+                    if let Some(v) = form.draft.get(&f.key) && (!use_session || !f.secret) {
+                        let to = if f.secret { &mut check.secrets } else { &mut check.public };
+                        to.insert(f.key.clone(), v.clone());
+                    }
+                }
+                s.key_offer = None;
+                s.key_watch = None;
+                form.result = None;
+                form.checking = Some(check.turn);
+                fx.push(Effect::Settings(Ask::CheckPlugin(Box::new(check))));
+            }
             Do::Edit(slot) => {
+                if slot.is_some() && self.settings.as_ref().is_some_and(|s| s.plugin.is_some() && s.editing.is_some()) {
+                    self.settings_do(mon, Do::Save, fx);
+                }
                 let text = slot.as_ref().map(|s| self.text_of(s)).unwrap_or_default();
                 if slot == Some(Slot::Zone) {
                     use crate::widget::{Ask, time};
                     fx.push(Effect::Widget(Ask::Time(time::Ask::Zones)));
                 }
                 if let Some(s) = &mut self.settings {
-                    (s.editing, s.text, s.mail_err) = (slot, text, None);
+                    let text = match &slot {
+                        Some(Slot::Text(section, key)) if section.starts_with("plugin.") => s.plugin_form.draft.get(key).cloned().unwrap_or(text),
+                        Some(Slot::Secret(_, key)) => s.plugin_form.draft.get(key).cloned().unwrap_or_default(),
+                        _ => text,
+                    };
+                    s.mail.reveal_list = false;
+                    (s.editing, s.text) = (slot, text);
                     s.turn += 1;
                 }
             }
             Do::Typing(text) => {
                 if let Some(s) = &mut self.settings {
                     s.text = text;
-                    s.mail_err = None;
+                    s.plugin_form.result = None;
                 }
             }
             Do::Save => {
@@ -654,9 +731,9 @@ impl App {
                     return;
                 }
                 match &mut self.settings {
+                    Some(s) if s.mail.step != thu::Step::List => s.mail_back(&self.config.thu, fx),
                     Some(s) if s.editing.is_some() => {
                         s.editing = None;
-                        s.mail_err = None;
                     }
                     Some(s) if s.material_menu => s.material_menu = false,
                     Some(s) if s.blank_menu.is_some() => s.blank_menu = None,
@@ -672,7 +749,7 @@ impl App {
                         s.find.clear();
                         s.turn = s.turn.wrapping_add(1);
                     }
-                    Some(s) if s.plugin.is_some() => (s.plugin, s.back) = (None, true),
+                    Some(s) if s.plugin.is_some() => self.settings_do(mon, Do::Plugin(None), fx),
                     Some(s) if !s.query.is_empty() => {
                         s.query.clear();
                         s.turn = s.turn.wrapping_add(1);
@@ -685,8 +762,7 @@ impl App {
             Do::Typed(text) => {
                 let slot = self.settings.as_mut().and_then(|s| s.editing.take());
                 if let Some(slot) = slot {
-                    let text = if matches!(slot, Slot::MailPassword { .. }) { &text } else { text.trim() };
-                    self.typed(slot, text, fx);
+                    self.typed(slot, text.trim(), fx);
                 }
             }
             Do::Tool(tool, on) => fx.push(Effect::Hook(tool, on)),
@@ -698,7 +774,14 @@ impl App {
                 }
             }
             Do::Account(id, action) => {
+                if self.settings.as_ref().is_some_and(|s| s.plugin.is_some() && s.editing.is_some()) {
+                    self.settings_do(mon, Do::Save, fx);
+                }
                 if let Some(s) = &mut self.settings {
+                    s.plugin_form.result = None;
+                    if let Some(p) = self.widgets.plugins.iter().find(|p| p.id == id) {
+                        s.plugin_form.draft.retain(|k, _| p.fields.iter().any(|f| &f.key == k && !f.secret));
+                    }
                     s.show_key = false;
                     s.key_offer = None;
                     s.key_watch = None;
@@ -708,6 +791,9 @@ impl App {
                 fx.push(Effect::Settings(Ask::Account(id, action)));
             }
             Do::ToggleKey => {
+                if self.settings.as_ref().is_some_and(|s| s.plugin.is_some() && s.editing.is_some()) {
+                    self.settings_do(mon, Do::Save, fx);
+                }
                 if let Some(s) = &mut self.settings {
                     s.show_key = !s.show_key;
                     s.key_offer = None;
@@ -718,7 +804,13 @@ impl App {
             }
             Do::PluginFolder => fx.push(Effect::Settings(Ask::Folder)),
             Do::PluginReload => fx.push(Effect::Settings(Ask::Reload)),
-            Do::Forget(id, key) => fx.push(Effect::Settings(Ask::Secret(id.into(), key, String::new()))),
+            Do::Forget(id, key) => {
+                if let Some(s) = &mut self.settings {
+                    s.plugin_form.draft.remove(&key);
+                    s.plugin_form.result = None;
+                }
+                fx.push(Effect::Settings(Ask::Secret(id.into(), key, String::new())));
+            }
             Do::BarSize(height, size) => {
                 if let Some(s) = &mut self.settings {
                     s.bar_size = Some((height, size));
@@ -757,8 +849,9 @@ impl App {
                     s.pill_reveal = None;
                     s.find.clear();
                     s.plugin = None;
+                    s.plugin_form = PluginForm::default();
+                    s.text.clear();
                     s.editing = None;
-                    s.mail_err = None;
                     s.material_menu = false;
                     s.blank_menu = None;
                     s.highlight = Some(row);
@@ -1244,6 +1337,11 @@ impl App {
         // "Tên địa chỉ": địa chỉ là từ cuối cùng.
         let pair = || text.rsplit_once(char::is_whitespace).map(|(a, b)| (a.trim().to_string(), b.to_string()));
         match slot {
+            Slot::Text(section, key) if section.starts_with("plugin.") => {
+                if let Some(s) = &mut self.settings {
+                    s.stage_field(&key, text);
+                }
+            }
             Slot::Text(section, key) => {
                 self.settings_do(0, Do::Put(section, key, Value::Text(text.into())), fx);
             }
@@ -1323,65 +1421,13 @@ impl App {
                     }
                 }
             }
-            Slot::MailAddress => {
-                use crate::widget::mail::{ParseBox, parse_box};
-                match parse_box(text) {
-                    ParseBox::Ok(spec) => {
-                        let has_host = text.split_whitespace().nth(1).is_some();
-                        let entry = if has_host {
-                            format!("{} {}", spec.email, spec.host)
-                        } else {
-                            spec.email.clone()
-                        };
-                        if let Some(s) = &mut self.settings {
-                            s.mail_err = None;
-                            s.editing = Some(Slot::MailPassword { entry, email: spec.email });
-                            s.text.clear();
-                            s.turn += 1;
-                        }
-                    }
-                    ParseBox::Unsupported { reason, .. } => {
-                        if let Some(s) = &mut self.settings {
-                            s.mail_err = Some(reason.into());
-                            s.editing = Some(Slot::MailAddress);
-                        }
-                    }
-                    ParseBox::NeedsHost { .. } => {
-                        if let Some(s) = &mut self.settings {
-                            s.mail_err = Some(
-                                crate::t!("Tên miền riêng cần ghi thêm máy chủ IMAP, ví dụ ten@congty.vn imap.congty.vn", "For custom domains, add the IMAP host, e.g. name@example.org imap.example.org").into(),
-                            );
-                            s.editing = Some(Slot::MailAddress);
-                        }
-                    }
-                    ParseBox::Invalid(reason) => {
-                        if let Some(s) = &mut self.settings {
-                            s.mail_err = Some(reason.into());
-                            s.editing = Some(Slot::MailAddress);
-                        }
-                    }
-                }
-            }
-            Slot::MailPassword { entry, email } => {
-                use crate::widget::mail::{ParseBox, parse_box};
-                let ParseBox::Ok(spec) = parse_box(&entry) else { return };
-                let password = if spec.host == "imap.gmail.com" { text.replace(' ', "") } else { text.into() };
-                if password.is_empty() {
-                    if let Some(s) = &mut self.settings {
-                        s.mail_err = Some(crate::t!("Cần nhập mật khẩu ứng dụng", "Enter an app password").into());
-                        s.editing = Some(Slot::MailPassword { entry, email });
-                    }
-                    return;
-                }
-                if let Some(s) = &mut self.settings {
-                    s.mail_err = None;
-                    s.text.clear();
-                }
-                fx.push(Effect::Settings(Ask::Secret(MAIL.into(), entry, password)));
-            }
             Slot::Secret(id, key) => {
-                if !text.is_empty() {
-                    fx.push(Effect::Settings(Ask::Secret(id.into(), key, text.into())));
+                if let Some(s) = &mut self.settings && s.plugin == Some(id) {
+                    if !text.is_empty() {
+                        s.stage_field(&key, text);
+                    } else {
+                        s.plugin_form.draft.remove(&key);
+                    }
                 }
             }
             Slot::ThemeSaveName => {
@@ -1788,49 +1834,34 @@ mod tests {
     }
 
     #[test]
-    fn adding_mailbox_uses_two_steps_rejects_outlook_and_removes_secret() {
+    fn mail_preserves_input_and_ignores_cancelled_results() {
+        use thu::{Do as M, Job, Provider, Step};
         let mut app = app();
-        run(&mut app, Do::Open(Tab::Clock));
-
-        // Outlook bị từ chối với đúng thông báo.
-        run(&mut app, Do::Edit(Some(Slot::MailAddress)));
-        let fx = run(&mut app, Do::Typed("an@outlook.com".into()));
-        assert!(fx.is_empty());
-        assert_eq!(
-            app.settings.as_ref().unwrap().mail_err.as_deref(),
-            Some(crate::widget::mail::MICROSOFT_UNSUPPORTED)
-        );
-        assert_eq!(app.settings.as_ref().unwrap().editing, Some(Slot::MailAddress));
-
-        // Bước 1 hợp lệ -> chuyển sang bước 2 nhập mật khẩu.
-        let fx = run(&mut app, Do::Typed("an@gmail.com".into()));
-        assert!(fx.is_empty());
-        assert_eq!(app.settings.as_ref().unwrap().mail_err, None);
-        assert_eq!(
-            app.settings.as_ref().unwrap().editing,
-            Some(Slot::MailPassword { entry: "an@gmail.com".into(), email: "an@gmail.com".into() })
-        );
-
-        // Bước 2 lưu mật khẩu vào Credential Manager trước khi ghi [thu].hop.
-        let fx = run(&mut app, Do::Typed("abcd efgh ijkl mnop".into()));
-        assert!(matches!(&fx[..], [Effect::Settings(Ask::Secret(_, _, p))] if p == "abcdefghijklmnop"));
-        assert_eq!(app.settings.as_ref().unwrap().editing, None);
-
-        // Bỏ hòm thư phải xoá cả mật khẩu trong Credential Manager.
-        app.config.thu.hop = vec!["an@gmail.com".into()];
-        let fx = run(&mut app, Do::RemoveMail("an@gmail.com".into()));
-        assert!(matches!(&fx[..], [Effect::Settings(Ask::Secret(_, _, p))] if p.is_empty()));
-    }
-
-    #[test]
-    fn mailbox_password_keeps_spaces_and_binds_host() {
-        let mut app = app();
-        run(&mut app, Do::Open(Tab::Clock));
-        run(&mut app, Do::Edit(Some(Slot::MailAddress)));
-        run(&mut app, Do::Typed("  A@example.org IMAP.Example.org  ".into()));
-        let fx = run(&mut app, Do::Typed("  test  ".into()));
-        assert!(matches!(&fx[..], [Effect::Settings(Ask::Secret(_, entry, password))]
-            if entry == "A@example.org imap.example.org" && password == "  test  "));
+        app.config.thu.google_client_id = Some(String::new());
+        let mut send = |action| run(&mut app, Do::Mail(action));
+        send(M::Add);
+        send(M::Choose(Provider::Gmail));
+        send(M::Email("an@gmail.com".into()));
+        send(M::Password(crate::data::Secret("abcd efgh ijkl mnop".into())));
+        let fx = send(M::Submit);
+        let [Effect::Settings(Ask::Mail(id, Job::Imap { password, .. }))] = &fx[..] else { panic!() };
+        assert_eq!(password.0, "abcdefghijklmnop");
+        send(M::Done(*id, Err(thu::Failure::Message("lỗi"))));
+        let m = &app.settings.as_ref().unwrap().mail;
+        assert_eq!(m.password.0, "abcd efgh ijkl mnop");
+        assert_eq!(m.error, Some("lỗi"));
+        let fx = run(&mut app, Do::Mail(M::Submit));
+        let [Effect::Settings(Ask::Mail(id, _))] = &fx[..] else { panic!() };
+        assert!(run(&mut app, Do::Escape).contains(&Effect::Settings(Ask::CancelMail(*id))));
+        run(&mut app, Do::Mail(M::Done(*id, Ok(()))));
+        assert_eq!(app.settings.as_ref().unwrap().mail.step, Step::Form(Provider::Gmail));
+        run(&mut app, Do::Escape);
+        assert_eq!(app.settings.as_ref().unwrap().mail.step, Step::Choose);
+        run(&mut app, Do::Mail(M::Choose(Provider::Other)));
+        run(&mut app, Do::Mail(M::Email("a@example.org".into())));
+        run(&mut app, Do::Mail(M::Password(crate::data::Secret("  test  ".into()))));
+        let fx = run(&mut app, Do::Mail(M::Submit));
+        assert!(matches!(&fx[..], [Effect::Settings(Ask::Mail(_, Job::Imap {password, host: None, ..}))] if password.0 == "  test  "));
     }
 
     #[test]

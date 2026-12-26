@@ -132,6 +132,7 @@ pub enum Event {
     Widget(widget::Data),
     /// Mọi plugin tìm thấy, kể cả cái đang tắt.
     Plugins(Vec<widget::Plugin>),
+    PluginChecked(widget::WidgetId, crate::data::Ms, std::collections::BTreeMap<String, String>, Result<String, String>),
     /// Danh sách file đang nằm trên Kệ file.
     Shelf(Vec<ShelfItem>),
     /// Chỗ đứng của các cửa sổ, trả lời [`crate::layout::Ask::Read`].

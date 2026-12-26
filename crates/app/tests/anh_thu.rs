@@ -7,7 +7,7 @@ use pilune_core::app::App;
 use pilune_core::data::{Clock, Notice};
 use pilune_core::msg::{Action, Card, Event, Msg};
 use pilune_core::sample;
-use pilune_core::settings::{Do as SettingsDo, Settings, Slot, Tab};
+use pilune_core::settings::{Do as SettingsDo, Settings, Tab};
 use pilune_core::widget::mail::{self, BoxReport, BoxStatus, MailItem, MailReport};
 use pilune_core::widget::quote;
 use pilune_core::widget::{Data, Do, intern};
@@ -176,20 +176,90 @@ fn mail_widget_states_and_settings_draw_cleanly() {
     let laid = look("cai-dat-thu", &ink, &f.content.fill(f.fill));
     assert_eq!((laid.rect.w, laid.rect.h), view::settings::SIZE);
 
-    let mut app_step = base_app(&ink);
-    app_step.config.thu.hop = vec!["an@gmail.com".into()];
-    app_step.on(1, Msg::Do(0, Action::Settings(SettingsDo::Open(Tab::Clock))));
-    app_step.on(2, Msg::Do(0, Action::Settings(SettingsDo::Edit(Some(Slot::MailAddress)))));
-    app_step.on(3, Msg::Do(0, Action::Settings(SettingsDo::Typed("an@outlook.com".into()))));
-    let s_err = app_step.settings.clone().unwrap();
-    let f_err = pilune::frames::settings(&Cx::new(&app_step, 0, &ink), &s_err);
-    let laid_err = look("cai-dat-thu-outlook", &ink, &f_err.content.fill(f_err.fill));
-    assert_eq!((laid_err.rect.w, laid_err.rect.h), view::settings::SIZE);
+    mail_steps(&ink, &mut app_unread);
 
     let s_priv = Settings { tab: Tab::Privacy, ..Settings::default() };
     let f_priv = pilune::frames::settings(&Cx::new(&app_unread, 0, &ink), &s_priv);
     let laid_priv = look("cai-dat-rieng-tu-thu", &ink, &f_priv.content.fill(f_priv.fill));
     assert_eq!((laid_priv.rect.w, laid_priv.rect.h), view::settings::SIZE);
+}
+
+fn mail_steps(ink: &Ink, app: &mut App) {
+    use pilune_core::settings::thu::{Do as M, Provider::*, Step, Wizard};
+    use pilune_ui::hit::{at, build, next_tab, rect_contains};
+    use pilune_ui::node::{Gesture, Key};
+    let mut lang = "vi";
+    if std::env::var_os("THU_EN").is_some() {
+        pilune_core::lang::set_english(true);
+        lang = "en";
+    }
+    app.config.thu.google_client_id = Some("test".into());
+    app.config.thu.google_client_secret = Some("desktop".into());
+    app.widgets.mail.report.as_mut().unwrap().boxes[1].status = BoxStatus::AuthFailed;
+    for (name, step, fields) in [
+        ("danh-sach", Step::List, 0),
+        ("chon", Step::Choose, 0),
+        ("google", Step::Web(Gmail), 0),
+        ("microsoft-tat", Step::Web(Outlook), 0),
+        ("microsoft", Step::Web(Outlook), 0),
+        ("gmail", Step::Form(Gmail), 2),
+        ("icloud", Step::Form(ICloud), 2),
+        ("yahoo", Step::Form(Yahoo), 2),
+        ("khac", Step::Form(Other), 2),
+        ("may-chu", Step::Form(Other), 3),
+        ("loi", Step::Form(Gmail), 2),
+        ("cho", Step::Web(Outlook), 0),
+        ("kiem-tra", Step::Form(Gmail), 0),
+        ("dang-nhap-lai", Step::Form(Gmail), 1),
+    ] {
+        let mut mail = Wizard { step, ..Default::default() };
+        app.config.thu.microsoft_client_id = Some(if name == "microsoft-tat" { "" } else { "test" }.into());
+        if name == "may-chu" { mail.host = Some("imap.example.com".into()); }
+        if matches!(name, "cho" | "kiem-tra") { mail.pending = Some(1); }
+        if matches!(name, "loi" | "dang-nhap-lai" | "may-chu") {
+            mail.email = "an@example.com".into();
+            mail.password.0 = "abcd efgh ijkl mnop".into();
+            if name == "dang-nhap-lai" { mail.original = Some(mail.email.clone()); }
+            else if name == "loi" {
+                mail.error = Some(pilune_core::t!("Sai địa chỉ hoặc mật khẩu. Hãy dùng mật khẩu ứng dụng.", "Check your email and use an app password, not the usual password."));
+            }
+        }
+        let s = Settings { tab: Tab::Clock, mail, ..Settings::default() };
+        let frame = pilune::frames::settings(&Cx::new(app, 0, ink), &s);
+        let mut node = frame.content.fill(frame.fill);
+        if step == Step::List {
+            fn accounts(n: &Node<Action>) -> Option<Node<Action>> {
+                if n.key == Some(Key::of("mail-accounts")) { return Some(n.clone()); }
+                match &n.kind {
+                    Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) => k.iter().find_map(accounts),
+                    _ => None,
+                }
+            }
+            node = accounts(&node).unwrap().bg(pilune_core::color::BLACK);
+        }
+        let laid = look(&format!("thu-{lang}-{name}"), ink, &node);
+        let tree = build(&node, &laid, (0., 0.), &Default::default());
+        let mut buttons = 0;
+        let mut inputs = vec![];
+        for target in &tree.targets {
+            if target.is_input { inputs.push(target.id); }
+            let click = target.gesture(Gesture::Click);
+            let mail_button = matches!(click, Some(Action::Settings(SettingsDo::Mail(_) | SettingsDo::Escape) | Action::Url(_)));
+            if !mail_button && !target.is_input { continue; }
+            let r = target.rect;
+            let (x, y) = (r.x + r.w / 2., r.y + r.h / 2.);
+            assert!(rect_contains(laid.rect, x, y), "{name}: {:?}", target.label);
+            assert_eq!(at(&tree, x, y).map(|t| t.id), Some(target.id), "{name}: {:?}", target.label);
+            if mail_button { buttons += 1; }
+            if name == "microsoft-tat" { assert!(!matches!(click, Some(Action::Settings(SettingsDo::Mail(M::Submit))))); }
+        }
+        assert!(buttons > 0);
+        assert_eq!(inputs.len(), fields, "{name}");
+        for adjacent in inputs.windows(2) {
+            assert_eq!(next_tab(&tree, Some(adjacent[0]), false), Some(adjacent[1]));
+        }
+    }
+    pilune_core::lang::set_english(false);
 }
 
 #[test]

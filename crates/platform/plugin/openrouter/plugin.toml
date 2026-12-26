@@ -3,13 +3,30 @@ mo_ta = "Tiền còn lại và đã dùng"
 nhom = "Viết code"
 icon = "i-openrouter"
 nhip = 900
-trang_khoa = "https://openrouter.ai/settings/management-keys"
-huong_dan = "https://openrouter.ai/settings/management-keys"
+trang_khoa = "https://openrouter.ai/settings/keys"
+huong_dan = "https://openrouter.ai/settings/keys"
+
+[dang_nhap]
+may_chu = "https://openrouter.ai"
+quyen = []
+o = "khoa"
+
+[[buoc]]
+chu = "Chọn Create Key rồi đặt hạn mức chi tiêu thấp."
+link = "https://openrouter.ai/settings/keys"
+
+[[buoc]]
+chu = "Chép cả dòng API Key của tài khoản cá nhân."
+
+[[buoc]]
+chu = "Với tổ chức, tạo Management key chỉ đọc."
+link = "https://openrouter.ai/settings/management-keys"
 
 [[o]]
 khoa = "khoa"
-ten = "Management key"
+ten = "Khoá đọc số dư"
 goi_y = "sk-or-v1-…"
+giai_thich = "Lấy trong Keys hoặc Management Keys của tổ chức."
 bi_mat = true
 
 [[hoi]]

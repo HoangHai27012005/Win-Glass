@@ -6,10 +6,21 @@ nhip = 600
 trang_khoa = "https://dashboard.stripe.com/apikeys"
 huong_dan = "https://dashboard.stripe.com/apikeys"
 
+[[buoc]]
+chu = "Chọn Create restricted key và đặt tên Pilune."
+link = "https://dashboard.stripe.com/apikeys"
+
+[[buoc]]
+chu = "Chọn Read cho Balance, các quyền khác để None."
+
+[[buoc]]
+chu = "Chép dòng Restricted key bắt đầu bằng rk_live_."
+
 [[o]]
 khoa = "khoa"
-ten = "Khoá hạn chế, chỉ cần quyền đọc Balance"
+ten = "Khoá chỉ đọc"
 goi_y = "rk_live_…"
+giai_thich = "Lấy trong Restricted keys ở chế độ Live."
 bi_mat = true
 
 [[hoi]]

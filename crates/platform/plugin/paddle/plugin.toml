@@ -6,10 +6,18 @@ nhip = 600
 trang_khoa = "https://vendors.paddle.com/authentication-v2"
 huong_dan = "https://vendors.paddle.com/authentication-v2"
 
+[[buoc]]
+chu = "Ở chế độ Live, chọn New API key."
+link = "https://vendors.paddle.com/authentication-v2"
+
+[[buoc]]
+chu = "Chỉ bật Transactions → Read rồi chép dòng API key."
+
 [[o]]
 khoa = "khoa"
-ten = "API key, chỉ cần quyền đọc Transactions"
+ten = "Khoá giao dịch"
 goi_y = "pdl_live_apikey_…"
+giai_thich = "Lấy trong Authentication → API keys."
 bi_mat = true
 
 [[hoi]]

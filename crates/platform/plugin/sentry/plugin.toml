@@ -6,21 +6,31 @@ nhip = 300
 trang_khoa = "https://sentry.io/settings/account/api/auth-tokens/"
 huong_dan = "https://docs.sentry.io/account/auth-tokens/"
 
+[[buoc]]
+chu = "Tạo User Auth Token trong tài khoản Sentry."
+link = "https://sentry.io/settings/account/api/auth-tokens/"
+
+[[buoc]]
+chu = "Chỉ chọn event:read rồi chép dòng Auth Token."
+
 [[o]]
 khoa = "khoa"
-ten = "Auth token, cần quyền event:read"
+ten = "Khoá cá nhân"
 goi_y = "sntryu_…"
+giai_thich = "Lấy trong User Auth Tokens của Sentry."
 bi_mat = true
 
 [[o]]
 khoa = "to_chuc"
-ten = "Tên tổ chức trong địa chỉ Sentry"
-goi_y = "ten-to-chuc"
+ten = "Tổ chức"
+goi_y = "northwind"
+giai_thich = "Dán liên kết nhóm hoặc chép tên trước .sentry.io."
 
 [[o]]
 khoa = "may"
-ten = "Máy chủ"
+ten = "Máy chủ nhận khoá"
 goi_y = "sentry.io"
+giai_thich = "Chỉ đổi nếu bạn tự chạy Sentry."
 mac_dinh = "sentry.io"
 la_ten_mien = true
 

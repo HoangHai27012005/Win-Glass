@@ -11,10 +11,18 @@ may_chu = "https://app.dub.co"
 quyen = ["analytics.read"]
 o = "khoa"
 
+[[buoc]]
+chu = "Chọn nhóm rồi mở Settings → API Keys."
+link = "https://app.dub.co/settings/tokens"
+
+[[buoc]]
+chu = "Chỉ chọn Analytics → Read rồi chép dòng API key."
+
 [[o]]
 khoa = "khoa"
-ten = "API key, cần gói Pro và quyền đọc analytics"
+ten = "Khoá thống kê"
 goi_y = "dub_…"
+giai_thich = "Lấy ở API Keys của nhóm có gói hỗ trợ thống kê."
 bi_mat = true
 
 [[hoi]]

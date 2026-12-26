@@ -409,8 +409,8 @@ pub static ALL: crate::lang::Table<Info> = crate::lang::table!(label, [
     info("cau_noi", label("Mỗi ngày một câu", "Daily quote"), Group::Work, "f-sparkle", label("Ca dao, tục ngữ và danh ngôn mỗi ngày", "A proverb or quote each day")),
     info("tien_te", label("Tỷ giá", "Exchange rates"), Group::Online, "k-coin-multiple", label("Đổi tiền, có đồng Việt Nam", "Convert currencies including VND")).net("cdn.jsdelivr.net"),
     info("tin_tuc", label("Tin tức", "News"), Group::Online, "k-news", label("Tin mới từ các trang RSS bạn chọn", "Latest stories from your RSS feeds")).net(label("các trang bạn chọn", "feeds you choose")),
-    info("thu", label("Thư", "Mail"), Group::Online, "k-mail", label("Số thư chưa đọc và thư mới nhất qua IMAP", "Unread count and latest mail via IMAP"))
-        .net(label("máy chủ IMAP của hòm thư đã thêm", "IMAP servers for your accounts")),
+    info("thu", label("Thư", "Mail"), Group::Online, "k-mail", label("Số thư chưa đọc và thư mới nhất", "Unread count and latest mail"))
+        .net(label("dịch vụ thư đã thêm", "Mail services for your accounts")),
     info("tin_nhan", label("Tin nhắn", "Messages"), Group::Online, "f-chat", label("Tin mới từ Zalo, Messenger, WhatsApp, Telegram và các app chat", "New messages from Zalo, Messenger, WhatsApp, Telegram and more")),
 ]);
 
@@ -493,6 +493,7 @@ pub struct Plugin {
     pub hosts: Vec<String>,
     /// Lệnh nó chạy trên máy. Trống là không chạy lệnh nào.
     pub command: String,
+    pub steps: Vec<crate::plugin::SetupStep>,
     pub fields: Vec<PluginField>,
     pub login: Option<(String, LoginState)>,
     /// Trang hướng dẫn lấy khoá.
@@ -504,6 +505,8 @@ pub struct Plugin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginState {
+    /// Dùng phiên có sẵn qua công cụ chính thức trên máy, chỉ khi người dùng chọn.
+    Local { tool: &'static str, connected: bool },
     Ready,
     Waiting,
     Connected,
@@ -512,6 +515,7 @@ pub enum LoginState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginField {
+    pub detail: String,
     pub key: String,
     pub name: String,
     pub hint: String,

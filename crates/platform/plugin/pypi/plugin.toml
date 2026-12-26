@@ -4,10 +4,18 @@ nhom = "Viết code"
 icon = "i-pypi"
 nhip = 3600
 
+[[buoc]]
+chu = "Tìm gói Python trên PyPI."
+link = "https://pypi.org/search/?q=requests"
+
+[[buoc]]
+chu = "Dán liên kết hoặc chép tên gói."
+
 [[o]]
 khoa = "goi"
-ten = "Tên gói"
+ten = "Tên gói Python"
 goi_y = "requests"
+giai_thich = "Tên đứng sau /project/ trong liên kết."
 mac_dinh = "requests"
 
 [[hoi]]

@@ -144,7 +144,8 @@ fn make_plugin(id: &str, entries: &[(&str, &str)], state: PluginState) -> Plugin
         hosts: spec.hosts(&cfg),
         command: spec.command_display(),
         fields,
-        login: None,
+        steps: spec.steps.clone(),
+        login: spec.login.as_ref().map(|l| (l.o.clone(), pilune_core::widget::LoginState::Ready)),
         key_page: spec.key_page.clone(),
         help: spec.help.clone(),
         state,
@@ -254,4 +255,137 @@ fn account_settings() {
         let laid = look(&format!("dub-{name}"), &ink, &frame.content.fill(frame.fill));
         assert_eq!((laid.rect.w, laid.rect.h), view::settings::SIZE);
     }
+}
+
+fn check_buttons(name: &str, n: &Node<Action>, laid: &Laid) {
+    use pilune_ui::hit::{at, build, rect_contains};
+    let tree = build(n, laid, (0., 0.), &Default::default());
+    let mut offsets = vec![std::collections::HashMap::new()];
+    for scroll in &tree.targets {
+        if let Some(key) = scroll.scroll_key && scroll.scroll_max > 0.0 {
+            let steps = (scroll.scroll_max / (scroll.rect.h * 0.75)).ceil() as usize;
+            for i in 1..=steps {
+                offsets.push([(key, scroll.scroll_max * i as f32 / steps as f32)].into());
+            }
+        }
+    }
+    let mut count = 0;
+    for offset in offsets {
+        let tree = build(n, laid, (0., 0.), &offset);
+        for t in &tree.targets {
+            let Some(label) = &t.label else { continue };
+            let (x, y) = (t.rect.x + t.rect.w * 0.5, t.rect.y + t.rect.h * 0.5);
+            if !t.is_clickable() || !rect_contains(laid.rect, x, y)
+                || t.clip.is_some_and(|clip| !rect_contains(clip, x, y)) { continue; }
+            assert_eq!(at(&tree, x, y).map(|h| h.id), Some(t.id), "{name}: {label}");
+            count += 1;
+        }
+    }
+    assert!(count > 0, "{name}");
+}
+
+#[test]
+fn setup_pages() {
+    use pilune_core::settings::{Settings, Slot, Tab};
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    if std::env::var_os("PLUGIN_EN").is_some() { pilune_core::lang::set_english(true); }
+    app.widgets.plugins = BUNDLED.iter().map(|(id, _)| {
+        let spec = bundled_spec(id);
+        let missing = spec.effective_fields(&BTreeMap::new(), &BTreeMap::new()).1;
+        make_plugin(id, &[], if missing { PluginState::NeedsSetup } else { PluginState::Off })
+    }).collect();
+    let render = |name: &str, s: &Settings| {
+        let frame = pilune::frames::settings(&Cx::new(&app, 0, &ink), s);
+        let n = frame.content.fill(frame.fill);
+        let laid = look(name, &ink, &n);
+        check_buttons(name, &n, &laid);
+    };
+    let mut s = Settings { tab: Tab::Plugins, ..Settings::default() };
+    render("kho", &s);
+    for &(id, _) in BUNDLED {
+        s.plugin = Some(id);
+        s.show_key = false;
+        render(id, &s);
+        if bundled_spec(id).login.is_some() {
+            s.show_key = true;
+            render(&format!("{id}-api"), &s);
+        }
+    }
+    s.plugin = Some("stripe");
+    s.editing = Some(Slot::Secret("stripe", "khoa".into()));
+    s.text = "rk_live_fake_secret".into();
+    render("nhap-khoa", &s);
+    s.stage_field("khoa", "rk_live_fake_secret");
+    s.plugin_form.result = Some(Err(pilune_core::t!("Thiếu quyền đọc, hãy kiểm tra quyền đã chọn", "Read access denied. Check the permissions").into()));
+    render("loi", &s);
+    s.plugin_form.result = Some(Ok(pilune_core::t!("850 USD · 12 đơn", "$850 · 12 orders").into()));
+    s.plugin_form.draft.clear();
+    render("thanh-cong", &s);
+    for (name, state) in [
+        ("cho", pilune_core::widget::LoginState::Waiting),
+        ("ket-noi", pilune_core::widget::LoginState::Connected),
+        ("dang-xuat", pilune_core::widget::LoginState::SigningOut),
+        ("phien-may", pilune_core::widget::LoginState::Local { tool: "vercel", connected: false }),
+        ("da-noi", pilune_core::widget::LoginState::Local { tool: "vercel", connected: true }),
+    ] {
+        let id = if name == "phien-may" || name == "da-noi" { "vercel" } else { "dub" };
+        let p = app.widgets.plugins.iter_mut().find(|p| p.id == id).unwrap();
+        p.login = Some(("khoa".into(), state));
+        let s = Settings { tab: Tab::Plugins, plugin: Some(id), ..Settings::default() };
+        let frame = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        let n = frame.content.fill(frame.fill);
+        check_buttons(name, &n, &look(name, &ink, &n));
+    }
+}
+
+#[test]
+fn setup_click_and_failed_check_keep_the_draft_private() {
+    use pilune_core::msg::{Effect, Event, Msg};
+    use pilune_core::settings::{Ask, Do, Slot, Tab};
+    use pilune_ui::node::Gesture;
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+    app.widgets.plugins.push(make_plugin("youtube", &[], PluginState::NeedsSetup));
+    let cx = Cx::new(&app, 0, &ink);
+    let open = Action::Settings(Do::Plugin(Some("youtube")));
+    for n in [view::cluster(&cx, Cluster::Widget("youtube")), view::card(&cx, &Card::Widget("youtube"))] {
+        let laid = layout(&ink, &n, 800., 600.);
+        let tree = pilune_ui::hit::build(&n, &laid, (0., 0.), &Default::default());
+        assert!(tree.targets.iter().any(|t| t.gesture(Gesture::Click) == Some(&open)));
+    }
+    app.on(1, Msg::Do(0, open));
+    assert_eq!(app.settings.as_ref().unwrap().tab, Tab::Plugins);
+    let run = |app: &mut App, action| app.on(2, Msg::Do(0, Action::Settings(action)));
+    run(&mut app, Do::Edit(Some(Slot::Secret("youtube", "khoa".into()))));
+    run(&mut app, Do::Typing("  demo-key\r\n".into()));
+    run(&mut app, Do::Edit(Some(Slot::Text("plugin.youtube".into(), "kenh".into()))));
+    run(&mut app, Do::Typing("https://youtube.com/@demo/videos".into()));
+    let fx = run(&mut app, Do::CheckPlugin);
+    assert!(!fx.iter().any(|f| matches!(f, Effect::EditConfig(_))));
+    let req = fx.iter().find_map(|f| match f {
+        Effect::Settings(Ask::CheckPlugin(c)) => Some(c),
+        _ => None,
+    }).unwrap();
+    assert_eq!(req.secrets["khoa"], "demo-key");
+    assert_eq!(req.public["kenh"], "@demo");
+    assert!(!req.public.contains_key("khoa"));
+    let fx = app.on(3, Msg::Event(Event::PluginChecked(req.id, req.turn, req.public.clone(), Err("error".into()))));
+    assert!(!fx.iter().any(|f| matches!(f, Effect::EditConfig(_))));
+    assert_eq!(app.settings.as_ref().unwrap().plugin_form.draft["khoa"], "demo-key");
+    run(&mut app, Do::CheckPlugin);
+    let next = app.settings.as_ref().unwrap().plugin_form.checking.unwrap();
+    let fx = app.on(4, Msg::Event(Event::PluginChecked(req.id, next, req.public.clone(), Ok("42".into()))));
+    assert!(fx.iter().any(|f| matches!(f, Effect::EditConfig(_))));
+    assert!(app.settings.as_ref().unwrap().plugin_form.draft.is_empty());
+
+    let mut custom = make_plugin("youtube", &[], PluginState::NeedsSetup);
+    custom.bundled = false;
+    custom.id = "demo";
+    app.widgets.plugins.push(custom.clone());
+    run(&mut app, Do::Plugin(Some("demo")));
+    app.settings.as_mut().unwrap().stage_field("khoa", "draft");
+    custom.fields[0].secret = false;
+    app.on(5, Msg::Event(Event::Plugins(vec![custom])));
+    assert!(app.settings.as_ref().unwrap().plugin_form.draft.is_empty());
 }

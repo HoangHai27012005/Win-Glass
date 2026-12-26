@@ -6,16 +6,36 @@ nhip = 3600
 trang_khoa = "https://console.cloud.google.com/iam-admin/serviceaccounts"
 huong_dan = "https://search.google.com/search-console"
 
+[[buoc]]
+chu = "Bật Search Console API cho dự án."
+link = "https://console.cloud.google.com/apis/library/searchconsole.googleapis.com"
+
+[[buoc]]
+chu = "Tạo tài khoản dịch vụ, bỏ qua bước cấp vai trò dự án."
+link = "https://console.cloud.google.com/iam-admin/serviceaccounts"
+
+[[buoc]]
+chu = "Trong Keys, chọn Add key → Create new key → JSON."
+
+[[buoc]]
+chu = "Trong Users and permissions, thêm email tài khoản dịch vụ làm Restricted."
+link = "https://search.google.com/search-console/users"
+
+[[buoc]]
+chu = "Dán đường dẫn tệp và tên trang đã cấp quyền."
+
 [[o]]
 khoa = "khoa_json"
-ten = "Khoá JSON của tài khoản dịch vụ Google (dán nội dung hoặc đường dẫn file)"
-goi_y = "C:\\duong-dan\\khoa.json"
+ten = "Tệp khoá Google"
+goi_y = "C:\\Pilune\\key.json"
+giai_thich = "Dán đường dẫn hoặc cả nội dung tệp JSON vừa tải."
 bi_mat = true
 
 [[o]]
 khoa = "trang"
-ten = "Trang web trong Search Console"
-goi_y = "sc-domain:example.com hoặc https://example.com/"
+ten = "Trang đã xác minh"
+goi_y = "sc-domain:example.com"
+giai_thich = "Dán liên kết báo cáo hoặc dùng sc-domain:tên-miền."
 
 [google]
 khoa = "khoa_json"

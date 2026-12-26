@@ -151,7 +151,6 @@ enum Item {
     AdminStatus(bool),
     Term(term::Event),
     Shells(Vec<String>),
-    MailSaved(Result<(), &'static str>),
     ConfigIo { text: String, error: bool },
     Msg(Msg),
     Pick(Pick),
@@ -895,11 +894,6 @@ impl Shell {
                     }
                     Item::Shells(list) => self.app.terminal_shells = Some(list),
                     Item::Term(e) => self.term_event(e),
-                    Item::MailSaved(result) => {
-                        if let Some(s) = &mut self.app.settings {
-                            s.mail_err = result.err().map(String::from);
-                        }
-                    }
                     Item::ConfigIo { text, error } => {
                         if let Some(s) = &mut self.app.settings {
                             s.io_note = Some((text, error));
@@ -1183,7 +1177,7 @@ impl Shell {
             return;
         }
         if confirmed {
-            self.src.plugins.ask(&settings::Ask::Secret(p.id.into(), field.key.clone(), text.trim().into()));
+            s.stage_field(&field.key, &text);
         } else {
             s.key_offer = Some(current);
         }
@@ -2746,10 +2740,12 @@ impl Shell {
             Effect::Settings(settings::Ask::Secret(owner, entry, password)) if owner == "tro_chuyen" => {
                 self.aside("khoa", move || secrets::set(&owner, &entry, &password));
             }
-            Effect::Settings(settings::Ask::Secret(owner, entry, password)) if owner == settings::MAIL => {
+            Effect::Settings(settings::Ask::CancelMail(id)) => self.src.widgets.cancel_mail(id),
+            Effect::Settings(settings::Ask::Mail(id, job)) => {
                 let queue = self.queue.clone();
-                self.src.widgets.save_mail(&self.files, entry, password, move |result| {
-                    queue.push(Item::MailSaved(result));
+                self.src.widgets.save_mail(&self.files, id, job, move |result| {
+                    let done = settings::thu::Do::Done(id, result);
+                    queue.push(Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Mail(done)))));
                 });
             }
             Effect::Settings(settings::Ask::KeyPage) => {

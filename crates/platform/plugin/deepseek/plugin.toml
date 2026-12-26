@@ -6,10 +6,18 @@ nhip = 900
 trang_khoa = "https://platform.deepseek.com/api_keys"
 huong_dan = "https://platform.deepseek.com/api_keys"
 
+[[buoc]]
+chu = "Chọn Create new API key và đặt tên Pilune."
+link = "https://platform.deepseek.com/api_keys"
+
+[[buoc]]
+chu = "Chép cả khoá trước khi đóng cửa sổ."
+
 [[o]]
 khoa = "khoa"
-ten = "API key"
+ten = "Khoá DeepSeek"
 goi_y = "sk-…"
+giai_thich = "Khoá trong API Keys có thể dùng số dư của bạn."
 bi_mat = true
 
 [[hoi]]

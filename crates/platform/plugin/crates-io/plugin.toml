@@ -4,10 +4,18 @@ nhom = "Viết code"
 icon = "m-rust"
 nhip = 3600
 
+[[buoc]]
+chu = "Tìm gói Rust trên crates.io."
+link = "https://crates.io/search"
+
+[[buoc]]
+chu = "Dán liên kết hoặc chép tên gói."
+
 [[o]]
 khoa = "goi"
-ten = "Tên crate"
+ten = "Tên gói Rust"
 goi_y = "serde"
+giai_thich = "Tên đứng sau /crates/ trong liên kết."
 mac_dinh = "serde"
 
 [[hoi]]

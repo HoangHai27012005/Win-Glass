@@ -5,6 +5,8 @@ mod dev;
 mod hash;
 mod units;
 
+pub(crate) use hash::url_decode;
+
 use serde::{Deserialize, Serialize};
 
 use super::{Ask, Bit, Block, Do as WidgetDo, End, Face, Field, Line, Tone};

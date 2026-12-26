@@ -48,6 +48,7 @@ pub struct Spec {
     pub interval: u64,
     pub help: String,
     pub key_page: Option<String>,
+    pub steps: Vec<SetupStep>,
     pub command: Vec<String>,
     pub requests: Vec<RequestSpec>,
     pub fields: Vec<FieldSpec>,
@@ -60,12 +61,69 @@ pub struct Spec {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SetupStep {
+    pub chu: String,
+    pub link: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Login {
     pub may_chu: String,
     pub quyen: Vec<String>,
     pub o: String,
     #[serde(default)]
     pub tai_nguyen: String,
+}
+
+/// Chỉ rút mã ở đường dẫn đã biết. Không suy đoán từ miền lạ hoặc từ ô khoá.
+pub fn clean_input(id: &str, key: &str, raw: &str) -> String {
+    let value = raw.trim();
+    if id == "x" && key == "ten" && let Some(name) = value.strip_prefix('@') {
+        return name.into();
+    }
+    if matches!(id, "coin" | "dodo") && key == "tien" {
+        return value.to_ascii_uppercase();
+    }
+    let Some(url) = value.strip_prefix("https://").or_else(|| value.strip_prefix("http://")) else {
+        return value.into();
+    };
+    let (host, path) = url.split_once('/').unwrap_or((url, ""));
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let path = path.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    let first = |s: &str| s.split('/').next().unwrap_or("").to_owned();
+    let part = |prefix| path.strip_prefix(prefix).map(first);
+    let found = match (id, key, host) {
+        ("supabase", "du_an", "supabase.com") => part("dashboard/project/"),
+        ("supabase", "du_an", h) => h.strip_suffix(".supabase.co").filter(|s| !s.contains('.')).map(String::from),
+        ("youtube", "kenh", "youtube.com" | "m.youtube.com") if path.starts_with('@') => Some(first(path)),
+        ("leetcode", "ten", "leetcode.com") => part("u/"),
+        ("x", "ten", "x.com" | "twitter.com") if !path.contains('/') &&
+            !matches!(path, "home" | "search" | "explore" | "settings" | "notifications" | "messages") => Some(path.into()),
+        ("sentry", "to_chuc", "sentry.io") => part("organizations/").or_else(|| part("settings/")),
+        ("sentry", "to_chuc", h) => h.strip_suffix(".sentry.io").filter(|s| !s.contains('.')).map(String::from),
+        ("shopify", "cua_hang", h) if h.ends_with(".myshopify.com") => Some(h.into()),
+        ("crates-io", "goi", "crates.io") => part("crates/"),
+        ("pypi", "goi", "pypi.org") => part("project/"),
+        ("npm", "goi", "npmjs.com") => path.strip_prefix("package/").map(|p| p.split("/v/").next().unwrap_or(p).into()),
+        ("coin", "ma", "coingecko.com") => path.split_once("/coins/").map(|(_, p)| first(p)),
+        ("search-console", "trang", "search.google.com") if path.starts_with("search-console/") || path == "search-console" => {
+            url.split_once('?').and_then(|(_, query)| query.split('#').next())
+                .and_then(|query| query.split('&').find_map(|p| p.strip_prefix("resource_id=")))
+                .and_then(|s| crate::widget::tools::url_decode(s).ok())
+                .filter(|s| !s.contains(char::is_whitespace) && !s.contains(char::is_control)
+                    && (s.starts_with("sc-domain:") || s.starts_with("https://") || s.starts_with("http://")))
+        }
+        ("google-analytics", "ma", "analytics.google.com") => url.split('/').find_map(|s| {
+            let (account, n) = s.split_once('p')?;
+            if !account.is_empty() && !account.strip_prefix('a').is_some_and(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit())) {
+                return None;
+            }
+            (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.to_owned())
+        }),
+        _ => None,
+    };
+    found.filter(|s| !s.is_empty()).unwrap_or_else(|| value.into())
 }
 
 fn fixed_https(url: &str) -> bool {
@@ -106,6 +164,7 @@ pub struct FieldSpec {
     pub key: String,
     pub name: String,
     pub hint: String,
+    pub detail: String,
     pub default: String,
     pub secret: bool,
     pub optional: bool,
@@ -173,6 +232,7 @@ struct RawSpec {
     nhip: Option<u64>,
     huong_dan: String,
     trang_khoa: Option<String>,
+    buoc: Vec<SetupStep>,
     lenh: Vec<String>,
     o: Vec<RawField>,
     hoi: Vec<RawRequest>,
@@ -203,6 +263,7 @@ struct RawField {
     khoa: String,
     ten: String,
     goi_y: String,
+    giai_thich: String,
     mac_dinh: String,
     bi_mat: bool,
     khong_bat_buoc: bool,
@@ -469,6 +530,7 @@ impl Spec {
                 name: if f.ten.trim().is_empty() { key.clone() } else { f.ten.trim().to_string() },
                 key,
                 hint: f.goi_y,
+                detail: f.giai_thich,
                 default: f.mac_dinh,
                 secret: f.bi_mat,
                 optional: f.khong_bat_buoc,
@@ -611,6 +673,11 @@ impl Spec {
             });
         }
 
+        for step in &raw.buoc {
+            if step.chu.trim().is_empty() || step.link.as_deref().is_some_and(|s| !fixed_https(s)) {
+                return Err(crate::t!("Bước hướng dẫn cần chữ và chỉ dùng liên kết HTTPS cố định", "Steps require text and fixed HTTPS links only").into());
+            }
+        }
         if raw.trang_khoa.as_deref().is_some_and(|url| !fixed_https(url)) {
             return Err(crate::t!("trang lấy khoá phải là HTTPS cố định", "key page must use a fixed HTTPS URL").into());
         }
@@ -629,6 +696,7 @@ impl Spec {
             interval: raw.nhip.unwrap_or(DEFAULT_INTERVAL).max(MIN_INTERVAL),
             help,
             key_page: raw.trang_khoa,
+            steps: raw.buoc,
             command: raw.lenh,
             requests,
             fields,
@@ -700,6 +768,7 @@ impl Spec {
                     key: f.key.clone(),
                     name: f.name.clone(),
                     hint: f.hint.clone(),
+                    detail: f.detail.clone(),
                     secret: true,
                     value: if present { SECRET_MASK.into() } else { String::new() },
                 });
@@ -713,6 +782,7 @@ impl Spec {
                     key: f.key.clone(),
                     name: f.name.clone(),
                     hint: f.hint.clone(),
+                    detail: f.detail.clone(),
                     secret: false,
                     value: effective.to_string(),
                 });
@@ -2708,6 +2778,30 @@ mod tests {
     const NOW_UNIX: Unix = 1_798_192_800; // 2026-12-25 10:00:00 UTC
     const NOW: Now = Now::utc(NOW_UNIX);
     const NOW_VN: Now = Now { unix: 1_798_236_000, tz: 7 * 3_600 }; // 2026-12-25 22:00:00 UTC = 2026-12-26 05:00:00 UTC+7
+
+    #[test]
+    fn steps_and_pasted_fields() {
+        let src = "ten='A'\nlenh=['demo']\n";
+        assert!(Spec::parse("a", src).unwrap().steps.is_empty());
+        for bad in ["http://example.org", "https://{o.key}", "file:///tmp", "https://a@b.test"] {
+            assert!(Spec::parse("a", &format!("{src}[[buoc]]\nchu='A'\nlink='{bad}'")).is_err());
+        }
+        for (id, key, input, want) in [
+            ("supabase", "du_an", " https://supabase.com/dashboard/project/ref/editor\r\n", "ref"),
+            ("supabase", "du_an", "https://ref.supabase.co", "ref"),
+            ("youtube", "kenh", "https://www.youtube.com/@demo/videos?x=1", "@demo"),
+            ("google-analytics", "ma", "https://analytics.google.com/analytics/web/#/p1234/reports", "1234"),
+            ("google-analytics", "ma", "https://analytics.google.com/analytics/web/#/a12p345/reports", "345"),
+            ("search-console", "trang", "https://search.google.com/search-console?resource_id=sc-domain%3Aexample.org", "sc-domain:example.org"),
+            ("search-console", "trang", "https://search.google.com/search-console/users?resource_id=https%3A%2F%2Fexample.org%2F&x=1", "https://example.org/"),
+            ("x", "ten", " @demo ", "demo"),
+            ("npm", "goi", "https://www.npmjs.com/package/@org/name", "@org/name"),
+            ("leetcode", "ten", "https://leetcode.com/u/test/", "test"),
+            ("sentry", "to_chuc", "https://team.sentry.io/issues", "team"),
+            ("youtube", "kenh", "https://example.org/@demo", "https://example.org/@demo"),
+            ("youtube", "khoa", "  key \r\n", "key"),
+        ] { assert_eq!(clean_input(id, key, input), want); }
+    }
 
     #[test]
     fn odd_letters_in_a_date_are_not_a_date() {

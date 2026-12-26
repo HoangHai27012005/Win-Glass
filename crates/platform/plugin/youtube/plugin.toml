@@ -6,16 +6,32 @@ nhip = 3600
 trang_khoa = "https://console.cloud.google.com/apis/credentials"
 huong_dan = "https://console.cloud.google.com/apis/library/youtube.googleapis.com"
 
+[[buoc]]
+chu = "Bật YouTube Data API v3 cho dự án."
+link = "https://console.cloud.google.com/apis/library/youtube.googleapis.com"
+
+[[buoc]]
+chu = "Chọn Create credentials → API key."
+link = "https://console.cloud.google.com/apis/credentials"
+
+[[buoc]]
+chu = "Trong API restrictions, chỉ cho phép YouTube Data API v3."
+
+[[buoc]]
+chu = "Lưu rồi chép cả dòng API key."
+
 [[o]]
 khoa = "khoa"
-ten = "API key của Google Cloud, đã bật YouTube Data API"
+ten = "Khoá YouTube"
 goi_y = "AIza…"
+giai_thich = "Lấy trong Google Cloud → Credentials."
 bi_mat = true
 
 [[o]]
 khoa = "kenh"
 ten = "Tên kênh"
-goi_y = "@tenkenh"
+goi_y = "@northwind"
+giai_thich = "Dán liên kết có @ hoặc tên sau youtube.com/."
 
 [[hoi]]
 ten = "k"

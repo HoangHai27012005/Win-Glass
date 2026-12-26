@@ -174,6 +174,7 @@ fn plugin(id: &str) -> Plugin {
         hosts: vec![],
         command: String::new(),
         fields: vec![],
+        steps: spec.steps.clone(),
         login: None,
         key_page: None,
         help: String::new(),

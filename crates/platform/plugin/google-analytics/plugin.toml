@@ -6,16 +6,36 @@ nhip = 900
 trang_khoa = "https://console.cloud.google.com/iam-admin/serviceaccounts"
 huong_dan = "https://analytics.google.com/"
 
+[[buoc]]
+chu = "Bật Google Analytics Data API cho dự án."
+link = "https://console.cloud.google.com/apis/library/analyticsdata.googleapis.com"
+
+[[buoc]]
+chu = "Tạo tài khoản dịch vụ, bỏ qua bước cấp vai trò dự án."
+link = "https://console.cloud.google.com/iam-admin/serviceaccounts"
+
+[[buoc]]
+chu = "Trong Keys, chọn Add key → Create new key → JSON."
+
+[[buoc]]
+chu = "Thêm email tài khoản đó làm Viewer trong Property access management."
+link = "https://analytics.google.com/analytics/web/"
+
+[[buoc]]
+chu = "Dán đường dẫn tệp và mã của trang cần xem."
+
 [[o]]
 khoa = "khoa_json"
-ten = "Khoá JSON của tài khoản dịch vụ Google (dán nội dung hoặc đường dẫn file)"
-goi_y = "C:\\duong-dan\\khoa.json"
+ten = "Tệp khoá Google"
+goi_y = "C:\\Pilune\\key.json"
+giai_thich = "Dán đường dẫn hoặc cả nội dung tệp JSON vừa tải."
 bi_mat = true
 
 [[o]]
 khoa = "ma"
-ten = "Mã property GA4 (chỉ phần số)"
+ten = "Mã thuộc tính GA4"
 goi_y = "123456789"
+giai_thich = "Lấy số trong Property details hoặc dán liên kết báo cáo."
 
 [google]
 khoa = "khoa_json"
