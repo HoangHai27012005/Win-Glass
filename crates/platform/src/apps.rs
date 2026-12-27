@@ -119,6 +119,7 @@ thread_local! {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RefreshKind {
+    Title(WindowId),
     Fast,
     Slow,
 }
@@ -442,17 +443,23 @@ impl Inner {
         if self.helper_hwnd.0.is_null() {
             return;
         }
+        // Giữ nguyên hạn của timer chậm. Khi có thay đổi khác hoặc nhiều
+        // cửa sổ cùng đổi tên, quét đầy đủ một lần ở hạn cũ.
         match (self.pending_refresh, kind) {
-            // Đã có nhịp nhanh thì giữ nguyên; sự kiện đổi tiêu đề không ghi đè nhịp đang chờ.
-            (Some(RefreshKind::Fast), _) | (Some(RefreshKind::Slow), RefreshKind::Slow) => {}
-            (None, RefreshKind::Slow) => {
+            (Some(RefreshKind::Title(a)), RefreshKind::Title(b)) if a == b => {}
+            (Some(RefreshKind::Title(_)), RefreshKind::Title(_) | RefreshKind::Slow) => {
                 self.pending_refresh = Some(RefreshKind::Slow);
+            }
+            // Đã có nhịp nhanh thì giữ nguyên; sự kiện đổi tiêu đề không ghi đè nhịp đang chờ.
+            (Some(RefreshKind::Fast), _) | (Some(RefreshKind::Slow), RefreshKind::Slow | RefreshKind::Title(_)) => {}
+            (None, RefreshKind::Slow | RefreshKind::Title(_)) => {
+                self.pending_refresh = Some(kind);
                 // SAFETY: helper_hwnd thuộc luồng hiện tại; SetTimer một lần được huỷ trong WM_TIMER.
                 unsafe {
                     let _ = SetTimer(Some(self.helper_hwnd), TIMER_REFRESH, SLOW_DELAY_MS, None);
                 }
             }
-            (None | Some(RefreshKind::Slow), RefreshKind::Fast) => {
+            (_, RefreshKind::Fast) => {
                 self.pending_refresh = Some(RefreshKind::Fast);
                 // SAFETY: helper_hwnd thuộc luồng hiện tại; nâng lên nhịp nhanh 16 ms.
                 unsafe {
@@ -463,14 +470,36 @@ impl Inner {
     }
 
     fn on_timer(&mut self) {
-        self.pending_refresh = None;
+        let pending = self.pending_refresh.take();
         if !self.helper_hwnd.0.is_null() {
             // SAFETY: Huỷ bộ hẹn giờ một lần sau khi đã nổ để không lặp khi rảnh.
             unsafe {
                 let _ = KillTimer(Some(self.helper_hwnd), TIMER_REFRESH);
             }
         }
+        if let Some(RefreshKind::Title(id)) = pending && self.refresh_title(id) {
+            return;
+        }
         self.scan_and_emit();
+    }
+
+    fn refresh_title(&mut self, id: WindowId) -> bool {
+        let hwnd = HWND(id as _);
+        let mut pid = 0;
+        // SAFETY: HWND có thể đã biến mất trong lúc chờ timer. Khi đó quét lại.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == 0 || self.hwnd_cache.get(&id).is_none_or(|(old, _)| *old != pid) {
+            return false;
+        }
+        let Some(apps) = &mut self.last_apps else { return false };
+        let Some(win) = apps.iter_mut().flat_map(|a| &mut a.windows).find(|w| w.id == id)
+            else { return false };
+        let title = read_window_title(hwnd);
+        if win.title != title {
+            win.title = title;
+            (self.emit)(Event::Apps(apps.clone()));
+        }
+        true
     }
 
     fn drain_meta_inbox(&mut self) {
@@ -559,6 +588,12 @@ impl Inner {
     }
 
     fn scan_and_emit(&mut self) {
+        let start = app_cycles();
+        self.scan_windows();
+        add_cost(0, app_cycles().saturating_sub(start));
+    }
+
+    fn scan_windows(&mut self) {
         let mut all_own = self.own_hwnds.clone();
         if !self.helper_hwnd.0.is_null() {
             all_own.push(self.helper_hwnd.0 as isize);
@@ -792,7 +827,7 @@ impl Inner {
             }
             EVENT_OBJECT_NAMECHANGE => {
                 if self.tracked_windows.contains(&wid) {
-                    self.schedule_refresh(RefreshKind::Slow);
+                    self.schedule_refresh(RefreshKind::Title(wid));
                 }
             }
             EVENT_OBJECT_DESTROY => {
@@ -968,6 +1003,32 @@ unsafe extern "system" fn helper_wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+// Chỉ đếm các nhánh bị lọc, không gọi Windows thêm trên đường nóng này.
+thread_local! {
+    static EVENT_COUNTS: std::cell::Cell<[u64; 4]> = const { std::cell::Cell::new([0; 4]) };
+    static APP_COSTS: std::cell::Cell<[(u64, u64); 2]> = const { std::cell::Cell::new([(0, 0); 2]) };
+}
+
+fn app_cycles() -> u64 {
+    use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
+    let mut n = 0;
+    // SAFETY: Đọc chu kỳ trên luồng đăng ký.
+    let _ = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) };
+    n
+}
+
+fn add_cost(index: usize, cycles: u64) {
+    let mut costs = APP_COSTS.get();
+    costs[index].0 += 1;
+    costs[index].1 += cycles;
+    APP_COSTS.set(costs);
+}
+
+/// Số sự kiện theo nhánh lọc và chi phí quét, xử lý sự kiện hợp lệ từ lần đọc trước.
+pub fn take_app_costs() -> ([u64; 4], [(u64, u64); 2]) {
+    (EVENT_COUNTS.take(), APP_COSTS.take())
+}
+
 unsafe extern "system" fn win_event_proc(
     hook: HWINEVENTHOOK,
     event: u32,
@@ -977,14 +1038,24 @@ unsafe extern "system" fn win_event_proc(
     _event_thread: u32,
     _event_time: u32,
 ) {
-    if hwnd.0.is_null() || id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 {
+    let bucket = if hwnd.0.is_null() { 0 } else if id_object != OBJID_WINDOW.0 { 1 }
+        else if id_child != CHILDID_SELF as i32 { 2 } else { 3 };
+    let mut counts = EVENT_COUNTS.get();
+    counts[bucket] += 1;
+    EVENT_COUNTS.set(counts);
+    if bucket != 3 {
         return;
     }
+    // Mỗi 32 callback lấy một mẫu để chi phí đo không lấn át xử lý.
+    let start = (counts[3] % 32 == 1).then(app_cycles);
     let Some((rc, weak)) = lookup_by_hook(hook) else {
         return;
     };
     if let Ok(mut st) = rc.try_borrow_mut() {
         st.on_win_event(event, hwnd, &weak);
+    }
+    if let Some(start) = start {
+        add_cost(1, app_cycles().saturating_sub(start));
     }
 }
 
@@ -2005,14 +2076,14 @@ fn inspect_candidate(h: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> C
     }
 }
 
-fn representative_window(h: HWND, own: &[WindowId], desktop: HWND, shell: HWND) -> HWND {
+fn representative_window(h: HWND, app: bool, own: &[WindowId], desktop: HWND, shell: HWND) -> HWND {
     // SAFETY: Đọc chuỗi chủ sở hữu và popup gần nhất, giới hạn 64 bước để không lặp vô hạn.
     unsafe {
         let mut root = h;
         for _ in 0..64 {
-            if inspect_candidate(root, own, desktop, shell).app {
-                break;
-            }
+            // collect_app_window vừa kiểm tra HWND đầu tiên, kể cả trạng thái DWM.
+            let is_app = if root == h { app } else { inspect_candidate(root, own, desktop, shell).app };
+            if is_app { break; }
             let Ok(owner) = GetWindow(root, GW_OWNER) else {
                 break;
             };
@@ -2046,7 +2117,7 @@ unsafe extern "system" fn collect_app_window(h: HWND, data: LPARAM) -> BOOL {
     let st = unsafe { &mut *(data.0 as *mut EnumAppsState<'_>) };
     let mut c = inspect_candidate(h, st.own, st.desktop, st.shell);
     if !c.hidden && !c.tool && !c.shell && !c.own && c.cloaked == 0 {
-        c.representative = representative_window(h, st.own, st.desktop, st.shell) == h;
+        c.representative = representative_window(h, c.app, st.own, st.desktop, st.shell) == h;
         if c.switchable() {
             st.list.push(h);
         }
@@ -3275,6 +3346,95 @@ mod tests {
     static LIVE_HWND_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
+    #[ignore = "đo chu kỳ trên desktop thử riêng"]
+    fn cpu_titles() {
+        use windows::Win32::System::{
+            StationsAndDesktops::{CreateDesktopW, SetThreadDesktop},
+            Threading::{GetCurrentThread, GetCurrentThreadId},
+            WindowsProgramming::QueryThreadCycleTime,
+        };
+        fn cycles() -> u64 {
+            let mut n = 0;
+            // SAFETY: Đọc bộ đếm của luồng thử.
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n).unwrap() };
+            n
+        }
+        let name = windows::core::HSTRING::from(format!("PiluneTitles{}", std::process::id()));
+        // SAFETY: Chưa tạo HWND, không chuyển desktop nhập liệu.
+        unsafe {
+            let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+        }
+        let wins: Vec<_> = (0..20).map(|_| TestWindow::create(
+            WS_EX_APPWINDOW, WS_POPUP, "sample",
+            Rect { x: -3200, y: -3200, w: 200, h: 120 }, None,
+        )).collect();
+        let worker = Worker::start();
+        let apps = Apps::start(&worker, Arc::new(|_| {}));
+        pump_for(Duration::from_millis(500));
+        let hwnd = wins[0].0;
+        let hook = apps.inner.borrow().static_hooks[0];
+        assert_eq!(apps.inner.borrow().tracked_windows.len(), wins.len());
+        // SAFETY: HWND và hook đều thuộc luồng thử, chỉ phát lại tham số giả.
+        unsafe {
+            let start = cycles();
+            for _ in 0..125 { apps.inner.borrow_mut().scan_and_emit(); }
+            eprintln!("scan {}", cycles() - start);
+            EVENT_COUNTS.set([0; 4]);
+            let wall = Instant::now();
+            let start = cycles();
+            for i in 0..1000 {
+                windows::Win32::UI::Accessibility::NotifyWinEvent(
+                    EVENT_OBJECT_NAMECHANGE, hwnd, if i % 2 == 0 { -4 } else { 0 }, i % 3,
+                );
+                if i % 10 == 9 {
+                    pump_now();
+                    std::thread::sleep(Duration::from_millis(i as u64 + 1).saturating_sub(wall.elapsed()));
+                }
+            }
+            pump_for(Duration::from_millis(20));
+            eprintln!("UI tid={} callback {:?} cycles={} elapsed={:?}",
+                GetCurrentThreadId(), EVENT_COUNTS.get(), cycles() - start, wall.elapsed());
+            assert!(EVENT_COUNTS.get()[3] > 0);
+            for (object, child) in [(-4, 0), (0, 1), (0, 0)] {
+                let start = cycles();
+                for _ in 0..10000 {
+                    win_event_proc(hook, EVENT_OBJECT_NAMECHANGE, hwnd, object, child, 0, 0);
+                }
+                eprintln!("callback {object}/{child} {}", (cycles() - start) / 10000);
+            }
+            take_app_costs();
+            let start = cycles();
+            for i in 0..125 {
+                let title = encode_wide_nul(&format!("sample-{i}"));
+                SetWindowTextW(hwnd, PCWSTR(title.as_ptr())).unwrap();
+                for _ in 0..80 {
+                    win_event_proc(hook, EVENT_OBJECT_NAMECHANGE, hwnd, 0, 0, 0, 0);
+                }
+                apps.inner.borrow_mut().on_timer();
+            }
+            eprintln!("titles {}", cycles() - start);
+            let (_, [(scans, _), (events, _)]) = take_app_costs();
+            assert_eq!(scans, 0);
+            assert!((312..=313).contains(&events));
+        }
+        assert!(apps.inner.borrow().last_apps.iter().flatten()
+            .flat_map(|a| &a.windows).any(|w| w.title == "sample-124"));
+
+        let mut st = apps.inner.borrow_mut();
+        let id = hwnd.0 as isize;
+        st.schedule_refresh(RefreshKind::Title(id));
+        st.schedule_refresh(RefreshKind::Title(id));
+        assert_eq!(st.pending_refresh, Some(RefreshKind::Title(id)));
+        st.schedule_refresh(RefreshKind::Slow);
+        st.schedule_refresh(RefreshKind::Title(id));
+        assert_eq!(st.pending_refresh, Some(RefreshKind::Slow));
+        st.schedule_refresh(RefreshKind::Fast);
+        st.schedule_refresh(RefreshKind::Title(id));
+        assert_eq!(st.pending_refresh, Some(RefreshKind::Fast));
+    }
+
+    #[test]
     fn title_burst_100_in_100ms_emits_at_most_twice() {
         let _serial = LIVE_HWND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let off = Rect {
@@ -3331,7 +3491,7 @@ mod tests {
                 due = None;
             }
             st.on_win_event(EVENT_OBJECT_NAMECHANGE, win.0, &weak);
-            assert_eq!(st.pending_refresh, Some(RefreshKind::Slow));
+            assert_eq!(st.pending_refresh, Some(RefreshKind::Title(win.0.0 as isize)));
             due.get_or_insert(i + SLOW_DELAY_MS.saturating_sub(16).max(1));
         }
         // Lượt cuối phải đi qua timer và hàng đợi Windows thật.

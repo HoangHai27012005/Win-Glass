@@ -2,7 +2,7 @@
 use super::panel::{HOME_HEADER_H, home_media};
 use super::{Cx, ellipsis, icon_button, small_button};
 use pilune_core::color::{MUTED, WHITE};
-use pilune_core::lyrics::{LEAD, LyricDo as Do, Lyrics, media_position, track_key};
+use pilune_core::lyrics::{LEAD, LyricDo as Do, Lyrics, guess_words, media_position, track_key};
 use pilune_core::msg::Action;
 use pilune_core::t;
 use pilune_ui::layout;
@@ -205,12 +205,14 @@ fn verses(cx: &Cx, lyr: &Lyrics, pos: u64, id: u64, w: f32, h: f32) -> Node<Acti
         };
         // Đừng đưa lớp đệm về đúng 0. Khi đó lớp bị coi là rỗng và phải vẽ lại lúc đi vào.
         n = n.opacity((alpha * edge).max(0.001));
-        if selected && animated && !lyr.lines[i].words.is_empty() {
-            n.sweep = Some(Box::new(Sweep {
-                position: pos,
-                playing: moving,
-                marks: lyr.lines[i].words.clone(),
-            }));
+        if animated && !lyr.plain {
+            n = n.zoom(if selected { 1. } else { 0.95 }, height * 0.5);
+        }
+        if selected && animated && !lyr.lines[i].text.is_empty() {
+            let line = &lyr.lines[i];
+            let end = lyr.lines.get(i + 1).map_or(m.length, |l| l.at);
+            let marks = if line.words.is_empty() { guess_words(&line.text, line.at, end) } else { line.words.clone() };
+            n.sweep = (!marks.is_empty()).then(|| Box::new(Sweep { position: pos, playing: moving, marks }));
         }
         nodes.push(n);
     }

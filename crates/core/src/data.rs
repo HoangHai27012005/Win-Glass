@@ -219,7 +219,10 @@ pub struct Media {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// Bản nhỏ cho pill và ô nhạc.
     pub cover: Option<Pic>,
+    /// Bản nét để phủ cả bảng.
+    pub backdrop: Option<Pic>,
     pub playing: bool,
     /// Vị trí tại thời điểm `at`. Đang phát thì vị trí hiện tại là `position + (now - at)`.
     pub position: Ms,
@@ -230,6 +233,8 @@ pub struct Media {
     pub can_next: bool,
     /// App nhạc cho nhảy tới chỗ khác trong bài.
     pub can_seek: bool,
+    /// Video chứ không phải bài hát.
+    pub video: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -455,8 +460,46 @@ pub struct Cleaned {
 /// Thời gian gộp thông báo trùng từ Phone Link (10 phút).
 pub const PHONE_LINK_DEDUP_SECS: Unix = 10 * 60;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Toast {
+    pub scenario: String,
+    pub launch: Option<Activation>,
+    pub buttons: Vec<ToastButton>,
+    pub inputs: Vec<ToastInput>,
+}
+
+impl Toast {
+    pub fn persistent(&self) -> bool {
+        matches!(self.scenario.as_str(), "incomingCall" | "reminder" | "alarm")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Activation {
+    Protocol(String),
+    Callback { clsid: u128, args: String, background: bool },
+    Dismiss,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastButton {
+    pub label: String,
+    pub input: Option<String>,
+    pub style: String,
+    pub target: Activation,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToastInput {
+    pub id: String,
+    pub hint: String,
+    pub choices: Vec<(String, String)>,
+    pub initial: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
+    pub toast: std::sync::Arc<Toast>,
     pub id: u32,
     pub app_id: String,
     pub app: String,

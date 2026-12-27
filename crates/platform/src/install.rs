@@ -303,6 +303,9 @@ pub fn uninstall(target: &Target, opts: UninstallOptions) -> Result<Vec<String>,
 
     // Dừng Pilune và trả taskbar.
     stop_running(target, opts.stop_timeout)?;
+    if target.restore_taskbar {
+        crate::banners::restore();
+    }
 
     // Gỡ hook của các công cụ AI đã nối (lỗi ở file công cụ ngoài không chặn việc gỡ).
     let warnings = update_hooks(target, None);

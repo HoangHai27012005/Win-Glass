@@ -779,6 +779,7 @@ struct MediaState {
     /// App, tên bài, ca sĩ, album. Album có thể đổi sau tên bài một nhịp.
     track_key: Option<(String, String, String, String)>,
     cover: Option<Pic>,
+    backdrop: Option<Pic>,
     /// Vừa bảo app nhạc nhảy chỗ: trước lúc này thì số nó báo có thể còn là chỗ cũ.
     settle: Option<Ms>,
     /// Lúc bài đang hiện bị tạm dừng trong khi còn nguồn phát khác.
@@ -810,6 +811,7 @@ impl MediaState {
         let Some(r) = raw else {
             self.track_key = None;
             self.cover = None;
+            self.backdrop = None;
             return self.emitted.take().map(|_| None);
         };
 
@@ -822,11 +824,16 @@ impl MediaState {
             self.track_key = Some(key);
             if !same_album {
                 self.cover = None;
+                self.backdrop = None;
             }
         }
         if self.cover.is_none() && r.has_cover {
             // Cùng bài nhưng bìa tới trễ hơn tên bài: giải mã rồi gửi lại.
-            self.cover = fetch_cover().and_then(|bytes| decode(&bytes, cover_px));
+            let bytes = fetch_cover();
+            self.cover = bytes.as_ref().and_then(|b| decode(b, cover_px));
+            // 548 là chiều cao trang lời, còn ô nhạc vẽ `cover_px` cho 65.
+            self.backdrop = bytes.as_ref().and_then(|b| decode(b, (cover_px * 548).div_ceil(130)))
+                .filter(|p| p.0.w.min(p.0.h) > cover_px);
         }
 
         let settling = same_track
@@ -840,11 +847,13 @@ impl MediaState {
             Some(p) if settling => p.position,
             _ => resolve_position(r.raw_pos_ms, r.last_updated_ft, now_ft, r.playing, r.length),
         };
+        let video = is_web(self.track_key.as_ref().map_or("", |k| k.0.as_str())) && r.album.is_empty();
         let next = Media {
             title: r.title,
             artist: r.artist,
             album: r.album,
             cover: self.cover.clone(),
+            backdrop: self.backdrop.clone(),
             playing: r.playing,
             position,
             at: now_tick,
@@ -852,6 +861,8 @@ impl MediaState {
             can_prev: r.can_prev,
             can_next: r.can_next,
             can_seek: r.can_seek,
+            // Trình duyệt chỉ ghi tên album khi phát nhạc.
+            video,
         };
 
         if let Some(prev) = &self.emitted {
@@ -1096,7 +1107,8 @@ mod tests {
             )
             .flatten()
             .expect("phải phát bài mới");
-        assert_eq!(DECODE_COUNT.with(Cell::get), 1);
+        // Một bản nhỏ cho pill, một bản nét phủ cả bảng.
+        assert_eq!(DECODE_COUNT.with(Cell::get), 2);
         let first_pic = first.cover.clone().expect("phải có bìa");
 
         // Tua sang 60 giây trên cùng bài: phải phát lại Media nhưng dùng lại Pic cũ, không giải mã lại.
@@ -1111,8 +1123,9 @@ mod tests {
             )
             .flatten()
             .expect("tua quá 1,5 giây phải phát lại Media");
-        assert_eq!(DECODE_COUNT.with(Cell::get), 1);
+        assert_eq!(DECODE_COUNT.with(Cell::get), 2);
         assert_eq!(second.cover, Some(first_pic));
+        assert!(second.backdrop.is_some() && second.backdrop == first.backdrop);
     }
 
     #[test]

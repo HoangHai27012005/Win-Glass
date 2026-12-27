@@ -682,17 +682,22 @@ struct OwnedSurface {
     drifting: Option<bool>,
 }
 
+/// Phần chưa hát tới.
+const SWEEP_DIM: f32 = 0.42;
+/// Viền mềm của phần đang sáng: ba bản sao lệch nhau vài pixel, chồng lên phần mờ thì ra 0,61 rồi 0,8 rồi 1.
+const SWEEP_EDGE: [(f32, f32); 3] = [(10., 0.33), (5., 0.49), (0., 1.)];
+
 struct LiveSweep {
     clock: crate::node::Sweep,
     started: Instant,
-    rows: Vec<SpriteVisual>,
+    words: Vec<ContainerVisual>,
 }
 
 impl LiveSweep {
     fn close(self, parent: &ContainerVisual) {
-        for row in self.rows {
-            if let Ok(kids) = parent.Children() { let _ = kids.Remove(&row); }
-            let _ = row.Close();
+        for word in self.words {
+            if let Ok(kids) = parent.Children() { let _ = kids.Remove(&word); }
+            let _ = word.Close();
         }
     }
 }
@@ -747,45 +752,82 @@ impl OwnedSurface {
             self.visual.SetOpacity(1.)?;
         }
         let (Some(clock), Kind::Text(s, style)) = (wanted, &n.kind) else { return Ok(()) };
-        let mut rows = Vec::new();
+        // Mỗi chữ là một nhóm bản sao cùng ảnh chữ, cắt đúng phần của mình. Tạo một lần lúc vào câu, sau đó compositor
+        // tự chạy: chữ sáng dần từ trái sang với viền mềm và nảy nhẹ đúng lúc được hát.
+        let mut words = Vec::new();
         let linear = comp.CreateLinearEasingFunction()?;
-        for row in clock.rows(s, *style, width) {
-            // Mọi hàng dùng chung ảnh chữ. Chỉ mép phải của clip chạy trên compositor.
-            let copy = comp.CreateSpriteVisual()?;
-            copy.SetBrush(&self.brush)?;
-            copy.SetSize(self.visual.Size()?)?;
-            copy.SetOffset(self.visual.Offset()?)?;
+        let ease = comp.CreateCubicBezierEasingFunction(Vector2 { x: 0.33, y: 0. }, Vector2 { x: 0.3, y: 1. })?;
+        let (size, origin) = (self.visual.Size()?, self.visual.Offset()?);
+        let right = |x: f32| (self.phys_w as f32 - (n.pad[0] + x) * scale - 1.).max(0.);
+        let pos = clock.position;
+        let list = clock.words(s, *style, width);
+        let fresh = clock.playing && list.first().is_some_and(|w| pos < w.start + 500);
+        for word in list {
+            let group = comp.CreateContainerVisual()?;
+            group.SetSize(size)?;
+            group.SetOffset(origin)?;
             let clip = comp.CreateInsetClip()?;
-            let top = (row.top + n.pad[1]) * scale + 1.;
+            let top = (word.top + n.pad[1]) * scale + 1.;
             clip.SetTopInset(top)?;
-            clip.SetBottomInset((self.phys_h as f32 - top - row.height * scale).max(0.))?;
-            let right = |x: f32| (self.phys_w as f32 - (n.pad[0] + x) * scale - 1.).max(0.);
-            clip.SetRightInset(right(row.x))?;
-            copy.SetClip(&clip)?;
-            if clock.playing && let Some(&(end, _)) = row.points.last() && end > clock.position {
-                let duration = end - clock.position;
-                let anim = comp.CreateScalarKeyFrameAnimation()?;
-                anim.SetDuration(ticks_ms(duration.clamp(1, 3_600_000)))?;
-                anim.InsertKeyFrame(0., right(row.x))?;
-                for (ms, x) in row.points {
-                    if ms > clock.position {
-                        let fraction = (ms - clock.position) as f32 / duration as f32;
-                        // Đi đến đầu từ cuối rồi mở hết clip ngay tại mốc cuối, kể cả khi thiếu thẻ kết thúc.
-                        if ms == end {
-                            anim.InsertKeyFrameWithEasingFunction(1_f32.next_down(), right(x), &linear)?;
-                            anim.InsertKeyFrame(1., 0.)?;
-                        } else {
-                            anim.InsertKeyFrameWithEasingFunction(fraction, right(x), &linear)?;
-                        }
+            clip.SetBottomInset((self.phys_h as f32 - top - word.height * scale).max(0.))?;
+            clip.SetLeftInset(((n.pad[0] + word.x) * scale + 1.).round())?;
+            clip.SetRightInset(right(word.to).round())?;
+            group.SetClip(&clip)?;
+            let kids = group.Children()?;
+            let copy = |opacity: f32| -> windows::core::Result<SpriteVisual> {
+                let copy = comp.CreateSpriteVisual()?;
+                copy.SetBrush(&self.brush)?;
+                copy.SetSize(size)?;
+                copy.SetOpacity(opacity)?;
+                kids.InsertAtTop(&copy)?;
+                Ok(copy)
+            };
+            if pos >= word.end {
+                copy(1.)?;
+            } else {
+                let dim = copy(SWEEP_DIM)?;
+                if fresh {
+                    // Câu vừa tới lượt: mờ dần từ mức đang thấy, không sụp tối một nhịp.
+                    let fade = comp.CreateScalarKeyFrameAnimation()?;
+                    fade.SetDuration(ticks_ms(260))?;
+                    fade.InsertKeyFrame(0., 0.8)?;
+                    fade.InsertKeyFrame(1., SWEEP_DIM)?;
+                    dim.StartAnimation(h!("Opacity"), &fade)?;
+                }
+                let sung = (pos.saturating_sub(word.start) as f32 / (word.end - word.start) as f32).min(1.);
+                let wait = word.start.saturating_sub(pos);
+                let left = word.end - pos.max(word.start);
+                for (lead, opacity) in SWEEP_EDGE {
+                    let lit = copy(opacity)?;
+                    let clip = comp.CreateInsetClip()?;
+                    let at = |t: f32| right(word.x + (word.to + lead - word.x) * t);
+                    // Chưa tới lượt thì giấu hẳn, kể cả nét chờm qua mép chữ.
+                    clip.SetRightInset(if pos < word.start { size.x } else { at(sung) })?;
+                    lit.SetClip(&clip)?;
+                    if clock.playing {
+                        let anim = comp.CreateScalarKeyFrameAnimation()?;
+                        anim.SetDelayTime(ticks_ms(wait))?;
+                        anim.SetDuration(ticks_ms(left.min(3_600_000)))?;
+                        anim.InsertKeyFrame(0., at(sung))?;
+                        anim.InsertKeyFrameWithEasingFunction(1., at(1.), &linear)?;
+                        clip.StartAnimation(h!("RightInset"), &anim)?;
                     }
                 }
-                clip.StartAnimation(h!("RightInset"), &anim)?;
+                if clock.playing && pos <= word.start {
+                    let hop = comp.CreateScalarKeyFrameAnimation()?;
+                    hop.SetDelayTime(ticks_ms(wait))?;
+                    hop.SetDuration(ticks_ms((word.end - word.start).clamp(420, 1_400)))?;
+                    hop.InsertKeyFrame(0., origin.y)?;
+                    hop.InsertKeyFrameWithEasingFunction(0.35, origin.y - style.size * 0.08 * scale, &ease)?;
+                    hop.InsertKeyFrameWithEasingFunction(1., origin.y, &ease)?;
+                    group.StartAnimation(h!("Offset.Y"), &hop)?;
+                }
             }
-            host.Children()?.InsertAtTop(&copy)?;
-            rows.push(copy);
+            host.Children()?.InsertAtTop(&group)?;
+            words.push(group);
         }
-        self.visual.SetOpacity(0.42)?;
-        self.sweep = Some(Box::new(LiveSweep { clock: clock.clone(), started: now, rows }));
+        self.visual.SetOpacity(if words.is_empty() { 1. } else { 0. })?;
+        self.sweep = Some(Box::new(LiveSweep { clock: clock.clone(), started: now, words }));
         Ok(())
     }
 
@@ -1045,6 +1087,8 @@ struct LiveLayer {
     press: f32,
     /// Hàng đứng yên khi phóng to, tính bằng pixel thật. `None` thì là giữa lớp.
     zoom_y: Option<f32>,
+    /// Câu hát phóng từ mép trái để chữ luôn thẳng hàng. `None` thì là giữa lớp.
+    zoom_x: Option<f32>,
     opacity: f32,
     opacity_until: Option<Instant>,
     size_px: (f32, f32),
@@ -1070,7 +1114,7 @@ impl LiveLayer {
     fn scale_to(&mut self, comp: &Compositor, spring: Spring, reduced_motion: bool, now: Instant) {
         let to = self.zoom * self.press;
         let y = self.zoom_y.unwrap_or(self.size_px.1 * 0.5);
-        let _ = self.holder.SetCenterPoint(Vector3 { x: self.size_px.0 * 0.5, y, z: 0.0 });
+        let _ = self.holder.SetCenterPoint(Vector3 { x: self.zoom_x.unwrap_or(self.size_px.0 * 0.5), y, z: 0.0 });
         let full = Vector3 { x: to, y: to, z: 1.0 };
         if reduced_motion {
             self.press_track.snap(to);
@@ -2117,8 +2161,9 @@ impl LayerSet {
             Some(v) => parent.Children()?.InsertAbove(&holder, v)?,
             None => parent.Children()?.InsertAtBottom(&holder)?,
         }
+        let zoom_x = matches!(spec.motion, Motion::Lyric(_)).then_some(nref.node.pad[0] * scale);
         if spec.zoom != 1.0 {
-            holder.SetCenterPoint(Vector3 { x: pw * 0.5, y: nref.node.zoom.map_or(0.0, |z| z.y * scale), z: 0.0 })?;
+            holder.SetCenterPoint(Vector3 { x: zoom_x.unwrap_or(pw * 0.5), y: nref.node.zoom.map_or(0.0, |z| z.y * scale), z: 0.0 })?;
             holder.SetScale(Vector3 { x: spec.zoom, y: spec.zoom, z: 1.0 })?;
         }
         Ok(LiveLayer {
@@ -2136,6 +2181,7 @@ impl LayerSet {
             zoom: spec.zoom,
             press: 1.0,
             zoom_y: nref.node.zoom.map(|z| z.y * scale),
+            zoom_x,
             opacity: spec.opacity,
             opacity_until,
             size_px: (pw, ph),
@@ -3151,7 +3197,7 @@ mod tests {
             layers.sync(comp, painter, ink, &n, &l, 1., &scrolls, false, false).unwrap();
             let LayerBody::Surface { current: Some(s), .. } = &layers.layers[&Key(7)].body else { panic!() };
             assert_eq!(s.sweep.as_ref().map(|s| s.clock.playing), playing);
-            assert_eq!(s.visual.Opacity().unwrap(), if playing.is_some() { 0.42 } else { 1. });
+            assert_eq!(s.visual.Opacity().unwrap(), if playing.is_some() { 0. } else { 1. });
         }
         layers.close(&comp.CreateContainerVisual().unwrap());
     }

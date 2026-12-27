@@ -342,14 +342,14 @@ fn lyrics_on_light_and_dark_wallpapers() {
     }
 }
 
-// Dùng cùng bìa vuông neo trên. Chỉ dịch hai phần nội dung như lúc kéo trong Win.
+// Dùng cùng bìa neo trên, trang lời phủ kín chiều cao. Chỉ dịch hai phần nội dung như lúc kéo trong Win.
 fn compare_pages(ink: &Ink, tone: &str, a: Node<Action>, b: Node<Action>) {
     fn shift(l: &mut Laid, dx: f32) {
         l.rect.x += dx;
         for kid in &mut l.kids { shift(kid, dx); }
     }
     let w = view::PANEL_W;
-    let check = |n: &Node<Action>| {
+    let check = |n: &Node<Action>, tall: f32| {
         let l = layout(ink, n, w, 900.);
         let tree = layer::extract(Key::of("panel"), n, &l);
         // Trên trang chính, toạ độ ô nhạc tính từ đầu vùng cuộn, dưới hàng tiêu đề.
@@ -364,11 +364,11 @@ fn compare_pages(ink: &Ink, tone: &str, a: Node<Action>, b: Node<Action>) {
             rect
         };
         let video = rect("home-video");
-        assert_eq!((video.x, video.y, video.w, video.h), (0., 0., w, w));
+        assert_eq!((video.x, video.y, video.w, video.h), (0., 0., w, tall));
         (l.rect.h, rect("media-art-cover"))
     };
-    let (ha, ra) = check(&a);
-    let (hb, rb) = check(&b);
+    let (ha, ra) = check(&a, w);
+    let (hb, rb) = check(&b, 548.);
     assert_eq!(ra, rb, "bìa nhỏ không dịch khi đổi trang");
     let Some(dir) = std::env::var_os("ANH_PILL") else { return };
     let dir = std::path::Path::new(&dir);

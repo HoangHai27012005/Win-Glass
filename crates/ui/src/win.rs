@@ -566,6 +566,8 @@ impl Ui {
 
     /// Đổi độ mờ Gaussian Blur của kính mờ (DIP). Chỉ dựng lại cọ khi số thực sự đổi.
     pub fn set_glass_blur(&self, sigma: f32) -> bool {
+        #[cfg(feature = "measure")]
+        let _span = crate::measure::span("glass");
         let sigma = if sigma.is_finite() { sigma.clamp(1.0, 48.0) } else { GLASS_BLUR_AMOUNT };
         if (self.glass_blur.get() - sigma).abs() < 0.25 {
             return false;
@@ -4044,6 +4046,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     /// Ghim góc khi đang hiện, vì Windows dời cửa sổ và hình bên trong ở hai lúc khác nhau.
     /// Lớp phủ thu gọn chỉ phải dời góc nếu nội dung nở ra ngoài mép trái hoặc trên.
     fn apply_area(&self, st: &mut WinState<A>, area: RECT) {
+        #[cfg(feature = "measure")]
+        let _span = crate::measure::span("region");
         st.area = area;
         let (left, top) = if !st.compact {
             st.origin
@@ -6279,6 +6283,41 @@ impl Drop for ListenerGuard {
     }
 }
 
+// Mỗi mốc kết thúc đúng một khoảng trên luồng UI. GetMessageW cũng chạy
+// callback WinEvent và tin gửi đồng bộ trong khi chờ tin tiếp theo.
+const PHASES: [&str; 8] = ["mo", "lay", "re", "bam-phim", "hen-gio", "ve", "noi-bo", "win"];
+type LoopTotals = [(u64, u64); PHASES.len()];
+thread_local! {
+    static LOOP_CPU: std::cell::RefCell<(u64, LoopTotals)> =
+        const { std::cell::RefCell::new((0, [(0, 0); PHASES.len()])) };
+}
+
+fn mark_cpu(phase: usize) {
+    use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
+    let mut now = 0;
+    // SAFETY: Chỉ đọc chu kỳ của chính luồng này.
+    if unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut now) }.is_err() { return; }
+    LOOP_CPU.with_borrow_mut(|(last, totals)| {
+        let (n, used) = &mut totals[phase];
+        *n += 1;
+        *used += now.saturating_sub(*last);
+        *last = now;
+    });
+}
+
+pub fn take_loop_cpu() -> impl Iterator<Item = (&'static str, (u64, u64))> {
+    PHASES.into_iter().zip(LOOP_CPU.with_borrow_mut(|(_, totals)| std::mem::take(totals)))
+}
+
+#[test]
+fn loop_cpu_counts_each_interval_once() {
+    take_loop_cpu().for_each(drop);
+    for phase in [0, 1, 2, 1, 5] { mark_cpu(phase); }
+    let counts: Vec<_> = take_loop_cpu().map(|(_, (n, _))| n).collect();
+    assert_eq!(counts, [1, 2, 1, 0, 0, 1, 0, 0]);
+    assert!(take_loop_cpu().all(|(_, pair)| pair == (0, 0)));
+}
+
 pub fn run(mut on_display_change: impl FnMut()) -> windows::core::Result<()> {
     ensure_dpi_aware();
     let hinstance = ensure_window_classes()?;
@@ -6309,9 +6348,11 @@ pub fn run(mut on_display_change: impl FnMut()) -> windows::core::Result<()> {
     }
 
     let mut msg = MSG::default();
+    mark_cpu(0);
     loop {
         // SAFETY: Ngủ hoàn toàn trong `GetMessageW` khi rảnh (0% CPU).
         let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        mark_cpu(1);
         if ret.0 == -1 {
             return Err(windows::core::Error::from_thread());
         }
@@ -6327,6 +6368,15 @@ pub fn run(mut on_display_change: impl FnMut()) -> windows::core::Result<()> {
         if pending.swap(false, Ordering::AcqRel) {
             on_display_change();
         }
+        use windows::Win32::UI::WindowsAndMessaging as wm;
+        mark_cpu(match msg.message {
+            WM_MOUSEMOVE | WM_NCHITTEST | WM_SETCURSOR => 2,
+            wm::WM_KEYFIRST..=wm::WM_KEYLAST | wm::WM_MOUSEFIRST..=wm::WM_MOUSELAST => 3,
+            wm::WM_TIMER => 4,
+            wm::WM_PAINT => 5,
+            wm::WM_APP.. => 6,
+            _ => 7,
+        });
     }
 
     Ok(())

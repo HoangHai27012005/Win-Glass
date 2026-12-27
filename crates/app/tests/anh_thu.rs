@@ -305,6 +305,7 @@ fn chat_widget_draws_empty_and_grouped_messages() {
     let edge_pic = sample_pic(&ink, "i-app-edge");
     app.notices = vec![
         Notice {
+            toast: Default::default(),
             id: 10,
             app_id: "com.squirrel.Discord.Discord".into(),
             app: "Discord".into(),
@@ -314,6 +315,7 @@ fn chat_widget_draws_empty_and_grouped_messages() {
             at: NOW - 4 * 60,
         },
         Notice {
+            toast: Default::default(),
             id: 11,
             app_id: "com.squirrel.Discord.Discord".into(),
             app: "Discord".into(),
@@ -323,6 +325,7 @@ fn chat_widget_draws_empty_and_grouped_messages() {
             at: NOW - 19 * 60,
         },
         Notice {
+            toast: Default::default(),
             id: 12,
             app_id: "VNG.Zalo".into(),
             app: "Zalo".into(),
@@ -332,6 +335,7 @@ fn chat_widget_draws_empty_and_grouped_messages() {
             at: NOW - 35 * 60,
         },
         Notice {
+            toast: Default::default(),
             id: 13,
             app_id: "MSEdge".into(),
             app: "Microsoft Edge".into(),
@@ -342,6 +346,7 @@ fn chat_widget_draws_empty_and_grouped_messages() {
         },
         // Không phải app nhắn tin -> phải bị lọc bỏ.
         Notice {
+            toast: Default::default(),
             id: 14,
             app_id: "Valve.Steam".into(),
             app: "Steam".into(),

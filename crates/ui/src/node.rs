@@ -229,6 +229,36 @@ pub struct Sweep {
 }
 
 impl Sweep {
+    /// Từng chữ trên hàng của nó, để nảy và sáng riêng. Mốc cuối câu không có chữ nên không sinh đoạn.
+    pub(crate) fn words(&self, s: &str, style: TextStyle, width: f32) -> Vec<SweepWord> {
+        let Ok(layout) = crate::text::shape(s, style, width + 0.02) else { return Vec::new() };
+        let height = style.line * style.size;
+        let place = |index| {
+            let (x, y) = crate::text::caret_xy(s, style, width + 0.02, index);
+            (x, ((y / height).round() as u32).min(layout.lines.saturating_sub(1)))
+        };
+        let count = s.chars().count();
+        // Câu quá nhiều mốc thì gộp, để số lớp không theo dữ liệu từ mạng.
+        let step = self.marks.len().div_ceil(MAX_WORDS).max(1);
+        let marks: Vec<_> = self.marks.iter().copied().step_by(step)
+            .chain(self.marks.last().copied().filter(|_| step > 1)).collect();
+        let mut out = Vec::with_capacity(marks.len());
+        for (i, &(start, at)) in marks.iter().enumerate() {
+            if at >= count {
+                break;
+            }
+            let (x, row) = place(at);
+            let next = marks.get(i + 1);
+            // Có nguồn chỉ ghi mốc bắt đầu từ cuối.
+            let end = next.map_or(start + 400, |n| n.0);
+            let to = next.filter(|n| n.1 < count).map(|n| place(n.1)).filter(|n| n.1 == row).map_or(width, |n| n.0);
+            // Phần đứng trước mốc đầu, như dấu ngoặc, đi cùng chữ đầu.
+            let x = if i == 0 { 0. } else { x };
+            out.push(SweepWord { x, to, top: row as f32 * height, height, start, end: end.max(start + 1) });
+        }
+        out
+    }
+
     /// Đổi vị trí ký tự sang toạ độ từng hàng bằng chính bố cục DirectWrite dùng để vẽ.
     pub(crate) fn rows(&self, s: &str, style: TextStyle, width: f32) -> Vec<SweepRow> {
         let Ok(layout) = crate::text::shape(s, style, width + 0.02) else { return Vec::new() };
@@ -259,6 +289,17 @@ impl Sweep {
         }
         rows
     }
+}
+
+const MAX_WORDS: usize = 32;
+
+pub(crate) struct SweepWord {
+    pub x: f32,
+    pub to: f32,
+    pub top: f32,
+    pub height: f32,
+    pub start: u64,
+    pub end: u64,
 }
 
 pub(crate) struct SweepRow {

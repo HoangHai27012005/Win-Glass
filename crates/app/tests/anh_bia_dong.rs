@@ -75,6 +75,7 @@ fn base_app(ink: &Ink, title: &str, artist: &str, cover: Pic) -> App {
         artist: artist.into(),
         album: "Dawn FM".into(),
         cover: Some(cover),
+        backdrop: None,
         playing: true,
         position: 92_000,
         at: app.now,
@@ -82,6 +83,7 @@ fn base_app(ink: &Ink, title: &str, artist: &str, cover: Pic) -> App {
         can_prev: true,
         can_next: true,
         can_seek: true,
+        video: false,
     });
     app
 }

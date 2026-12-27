@@ -1940,6 +1940,7 @@ fn guard_inner(bar_args: &[&str]) -> Result<u8, String> {
 
         restore_with_stats(&path, false)?;
         if stopped {
+            crate::banners::restore();
             return Ok(0);
         }
         match status.code().unwrap_or(-1) {
@@ -1949,6 +1950,7 @@ fn guard_inner(bar_args: &[&str]) -> Result<u8, String> {
                 let _ = writeln!(io::stdout(), "restored=1");
                 let _ = io::stdout().flush();
                 if !restarts.allow(Instant::now()) {
+                    crate::banners::restore();
                     return Ok(LIMIT_CODE);
                 }
             }

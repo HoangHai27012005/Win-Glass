@@ -67,7 +67,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
     RegisterClassExW, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetCoalescableTimer, SetForegroundWindow, SetTimer, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_CAPTURECHANGED, WM_ENDSESSION, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
     WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -512,7 +512,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         apps: Apps::start(&worker, emit.clone()),
         landing: (!opt.check).then(Landing::start),
         media: MediaSource::start(emit.clone(), pilune_ui::load_cover),
-        notices: Notices::start(&worker, emit.clone()),
+        notices: Notices::start(&worker, own_banners(&config, opt.check, hidden.is_some()), emit.clone()),
         machine: Machine::start(&worker, emit.clone()),
         procs: Procs::start(&worker, emit.clone()),
         taskmgr: TaskMgr::start(&worker, files.local().into(), config.tac_vu.lich_su, emit.clone()),
@@ -984,6 +984,8 @@ impl Shell {
                 .then(|| QuietBatch::begin(&self.app)).flatten();
             let old_face = items.iter().all(|item| matches!(item, Item::Msg(Msg::Event(Event::Tray(_) | Event::Agents(_)))))
                 .then(|| tray_agent_face(&self.app));
+            let titles = matches!(items.as_slice(), [Item::Msg(Msg::Event(Event::Apps(_)))])
+                .then(|| TitleBatch::begin(&self.app)).flatten();
             let only_term = items.iter().all(|item| matches!(item, Item::Term(_)));
             let mut effects = Vec::new();
             for item in items {
@@ -1137,6 +1139,10 @@ impl Shell {
                     && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
                 {
                     tray_agent_dirty(&self.app, old)
+                } else if let Some(old) = titles
+                    && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
+                {
+                    old.dirty(&self.app, &effects)
                 } else if only_samples
                     && effects.is_empty()
                     && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
@@ -1486,6 +1492,10 @@ impl Shell {
             self.src.widgets.config(c);
             self.src.plugins.config(c);
         }
+        let banners = |c| own_banners(c, self.opt.check, self.src.hidden.is_some());
+        if banners(c) != banners(old) {
+            self.src.notices.banners(banners(c));
+        }
         let quiet_changed = c.don_ram.windows_nam_im != old.don_ram.windows_nam_im;
         let t3 = c.t3code.enabled;
         if t3 != old.t3code.enabled {
@@ -1688,6 +1698,7 @@ impl Shell {
     // ---- Dựng hình ----
 
     fn render(&mut self) {
+        let _cost = crate::ram::cost("dung");
         self.render_once();
         // DWM hoặc compositor có thể từ chối ngay trong lần dựng đầu tiên.
         if self.app.glass() && self.ui.glass_failed() {
@@ -2770,7 +2781,6 @@ impl Shell {
                 if wave_visible(&self.app, i, self.bar_visible(i))
                     && !self.monitors[i].pill.centered_heights(Key::of("pill"), &heights)
                 {
-                    let _cost = crate::ram::cost("song-ve-lai");
                     self.render_pill(i);
                 }
             }
@@ -3244,6 +3254,7 @@ impl Shell {
                     t3.open(&thread);
                 }
             }
+            Effect::InvokeNotice(n,index,values) => self.src.notices.invoke(*n,index,values),
             Effect::OpenNotice(id) => self.src.notices.open(id),
             Effect::CloseNotice(id) => self.src.notices.close(id),
             Effect::RefreshQuota(why) => self.src.quotas.refresh(why),
@@ -3407,6 +3418,14 @@ impl Shell {
     }
 
     fn on_timer(&mut self, id: usize) {
+        let _cost = match id {
+            TIMER_WAVE => None, // wave_tick đã tính riêng
+            TIMER_TERM => Some(crate::ram::cost("hen-terminal")),
+            TIMER_FS_EDGE => Some(crate::ram::cost("mep")),
+            TIMER_TRAY => Some(crate::ram::cost("menu-khay")),
+            TIMER_HOP => Some(crate::ram::cost("nhay")),
+            _ => Some(crate::ram::cost("hen-shell")),
+        };
         match id {
             TIMER_WAKE => {
                 self.timer(TIMER_WAKE, None);
@@ -3743,6 +3762,11 @@ fn host_window() -> windows::core::Result<HWND> {
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        // Tắt máy hay đăng xuất thì Windows dừng Pilune ngay, không kịp chạy phần dọn thường lệ.
+        WM_ENDSESSION if wp.0 != 0 => {
+            pilune_platform::banners::restore();
+            LRESULT(0)
+        }
         WM_QUEUE | WM_TIMER | WM_UI_PING | WM_SETTINGCHANGE | WM_POWERBROADCAST => {
             SHELL.with(|shell| {
                 // Một lời gọi Windows bên trong có thể chạy vòng tin riêng. Tin còn trong hàng đợi, lượt đang chạy lấy tiếp.
@@ -4008,6 +4032,45 @@ impl QuietBatch {
     }
 }
 
+// Khi thanh chỉ hiện icon, tiêu đề mới vẫn vào App để mở thẻ sau này.
+// So sánh cả danh sách sau khi App đã áp dụng ghim, nhóm và icon tùy chỉnh.
+struct TitleBatch(QuietBatch, Vec<pilune_core::data::AppEntry>);
+
+impl TitleBatch {
+    fn begin(app: &App) -> Option<Self> {
+        if app.focus.is_some() { return None; }
+        QuietBatch::begin(app).map(|quiet| Self(quiet, app.apps.clone()))
+    }
+
+    fn dirty(mut self, app: &App, effects: &[Effect]) -> bool {
+        if self.0.lyric_only(app, effects) != Some(false) { return true; }
+        for (old, new) in self.1.iter_mut().zip(&app.apps) {
+            for (a, b) in old.windows.iter_mut().zip(&new.windows) {
+                a.title.clone_from(&b.title);
+            }
+        }
+        self.1 != app.apps
+    }
+}
+
+#[test]
+fn title_batch_keeps_icon_and_attention_changes() {
+    use pilune_core::data::{Bitmap, Pic};
+    let icon = Pic(Arc::new(Bitmap { w: 1, h: 1, px: vec![255; 4] }));
+    let mut app = pilune_core::sample::app(&|_| icon.clone());
+    app.on(0, Msg::Event(Event::Media(None)));
+    let mut renders = 0;
+    for i in 0..100 {
+        let old = TitleBatch::begin(&app).unwrap();
+        let entry = app.apps.iter_mut().find(|a| !a.windows.is_empty()).unwrap();
+        entry.windows[0].title = i.to_string();
+        if i == 40 { entry.icon = None; }
+        if i == 80 { entry.windows[0].attention ^= true; }
+        renders += usize::from(old.dirty(&app, &[]));
+    }
+    assert_eq!(renders, 2);
+}
+
 fn sample_dirty(app: &App, old: pilune_core::data::Sample, visible: bool) -> bool {
     use pilune_core::msg::Tab;
     // Thẻ có đồ thị, còn bảng và Cài đặt có thể hiện cả số ngoài thanh.
@@ -4199,6 +4262,11 @@ fn wave_levels(step: usize, peak: f32) -> [f32; 4] {
         // Làm tròn theo pixel của cột cao 14 px, để lúc im tiếng thì không có gì phải vẽ lại.
         ((0.15 + 0.85 * level * k) * 14.0).round() / 14.0
     })
+}
+
+/// App vẫn giữ banner của Windows khi Pilune nhận phần báo tin, `None` là để Windows tự lo.
+fn own_banners(c: &Config, check: bool, took_over: bool) -> Option<Vec<String>> {
+    (c.pill.an_banner && !check && took_over).then(|| c.pill.bo_qua_app.clone())
 }
 
 fn wave_visible(app: &App, i: MonitorId, bar: bool) -> bool {

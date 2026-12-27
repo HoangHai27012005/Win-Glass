@@ -506,3 +506,61 @@ Chạy `shell::timings::closed_cycles` với feature `measure`, `--ignored --exa
 - Có nhạc vẫn dựng 20 thanh, 48 pill và vẽ 210 mặt cho hai màn hình. Không nhạc tương ứng 8, 8 và 114. Riêng thay 14 câu sau câu đầu mất trung vị 79,12 triệu chu kỳ, khoảng 5,65 triệu/câu cho hai pill, tính đoạn dựng và cập nhật giao diện. Không tính bơm tin sau đó. Bài kiểm tra 600 lần đổi chiều cao ở 125% DPI không vẽ lại mặt và khớp cây cuối.
 - Khi đóng, không có Wake mỗi giây cho tiến độ. Nếu nguồn gửi vị trí mỗi giây đúng dự đoán, bài `media::tests::perf_poll_timeline` tốn 3.251 chu kỳ/mẫu gồm tạo dữ liệu giả, 100.000 mẫu không gửi thêm Event::Media sau mẫu đầu. Không tính COM của GSMTC. Phát lại riêng sáu lần ép gửi Media/phút để đo đường cập nhật, trung vị 60,83 triệu cho sáu lần, khoảng 10,14 triệu/lần. Không cộng với nhịp tiến độ bình thường.
 - Các số nền dùng `perf_poll_*` của pilune-platform, từng tên đầy đủ với `--ignored --exact`. Máy 360 lượt, riêng CPU và RAM 89.712 chu kỳ, KMT 30 lượt. T3 2.000 lượt mốc và 50 lượt mỗi kiểu đọc, mở lại 42.455.913 chu kỳ so với 4.867.189 khi dùng lại. Mốc WAL thông báo 10.000, tin giả 500, nhàn rỗi 100.000, danh sách tiến trình 60, TCP 100, chọn card 100, byte 5.000, pin 100, ổ đĩa 500, thùng rác 30. Đây là chi phí các hàm đọc riêng lẻ, không cộng thành CPU tiến trình.
+
+## Luồng giao diện khi đổi tiêu đề liên tục (27/12/2026)
+
+Đo bằng QueryThreadCycleTime trên desktop riêng, bản test không tối ưu, không debug info.
+So 5 cặp xen kẽ từ 7793636 (8d2778f thêm bộ đo) và bản cuối có bộ đếm WinEvent và ba tối ưu.
+Mỗi lần phát lại khối lượng 10 giây theo nhịp ảo. Cộng chu kỳ các đoạn chạy riêng
+trước khi lấy trung vị. Không tính WM_NULL đối chứng, khởi động hay phần tạo WinEvent kiểm tra.
+
+| Khối lượng | Trước (triệu chu kỳ) | Sau | Giảm |
+|---|---:|---:|---:|
+| 125 lần cập nhật, 20 HWND, 80 NAMECHANGE mỗi lần | 386,2 | 56,0 | 85,5% |
+| 125 lần cập nhật App và giao diện mẫu | 348,7 | 17,0 | 95,1% |
+| Hai đoạn trên + 1.000 tin khay + hit-test và rê 125 Hz | 864,5 | 197,7 | 77,1% |
+| Cùng tải, hit-test và rê 1.000 Hz | 959,1 | 301,7 | 68,5% |
+
+Tổng 1.000 Hz từng cặp (triệu) là 1.059,7/301,7, 959,1/371,6, 1.082,0/324,3,
+813,7/246,2 và 705,8/278,2. Sau sửa vẫn tốn chủ yếu ở WM_NCHITTEST, WM_MOUSEMOVE
+và xử lý khay. Tin khay dùng danh sách ẩn giống nhau, không qua Explorer.
+Không suy rộng sang CPU thực khi không có đợt đổi tên. Chưa đo trên bản đang chạy.
+
+- `apps::tests::cpu_titles` trong pilune-platform phát 1.000 NotifyWinEvent giả,
+  bơm sau mỗi 10 tin. Bản cuối trải đều trong khoảng một giây trước khi đo tiêu đề. Chính luồng đăng ký nhận đủ 1.000 callback trong lượt kiểm tra,
+  500 bị loại theo object, 333 theo child, 167 qua lọc. Đây là tỷ lệ đầu vào tự chọn.
+  Gọi trực tiếp mất khoảng 268/275/2.204 chu kỳ tương ứng ở lượt đầu, gồm bộ đếm test.
+  Chỉ đọc lại tiêu đề nếu một HWND đổi tên, PID còn khớp và không xen thay đổi khác.
+  Vẫn giữ timer 80 ms và nâng lên nhịp nhanh khi cần.
+- `shell::timings::cpu_working` trong pilune với feature measure gửi tin đồng bộ
+  đến HWND ngoài màn hình. Lượt nền đầu có 125 lần dựng thanh, 1.250 lần layout,
+  không paint. Riêng bar 130 triệu, layout 97 triệu, pill 5,8 triệu. Lượt sau sửa
+  không dựng, layout hay paint khi chỉ đổi tên. Lúc dựng ban đầu, diff 0,38 triệu,
+  paint 11,1 triệu, cập nhật vùng 8,46 triệu, đặt độ mờ kính 0,02 triệu.
+- `keys::tests::cpu_input` đo logic không cài hook, khoảng 611 chu kỳ/phím và
+  106 chu kỳ/di chuyển. Hook chạy trên luồng riêng. Chưa tính CallNextHookEx hay
+  chi phí Windows đánh thức luồng. Hook thông báo chỉ nghe PID của host.
+- Chạy từng bài đo với tên đầy đủ và `--ignored --exact --nocapture`.
+  Nhật ký CPU ghi tổng tích luỹ, rồi các khoảng vòng tin đến mốc đã kết thúc gần nhất.
+  Nhóm lay gồm GetMessageW, WinEvent và tin đồng bộ trong lúc chờ. Sau dấu | là các
+  nhóm chi tiết có thể lồng nhau, không cộng vào tổng. loc đếm lần lượt HWND rỗng,
+  object sai, child sai và qua lọc. quet đo mọi lượt quét, mau-sukien chỉ tính số mẫu
+  và chu kỳ mẫu (1/32 callback qua lọc). Không ghi nội dung hay HWND.
+
+Đo bổ sung trong cùng 5 vòng, xen bản chỉ thêm đo trước bản cuối. Quét đầy đủ
+125 lượt với 20 HWND giảm từ 150,6 xuống 132,7 triệu chu kỳ khi dùng lại cờ app
+đã đọc trong cùng lượt duyệt, tránh hỏi lại DWM. Bốn cặp giảm, một cặp tăng.
+Khoảng dao động 135–465 và 121–278 triệu. Phát 1.000 NotifyWinEvent trong khoảng
+1,02 giây trên bản cuối tốn trung vị 128,7 triệu chu kỳ, gồm cả bên phát, bơm,
+timer và chờ. Không dùng số đó làm chi phí riêng của callback. Trung vị gọi trực tiếp
+callback hợp lệ là 2.420 chu kỳ khi lấy mẫu, so với 6.410 nếu đo từng callback.
+
+Nhật ký 30 phút của 8d2778f chỉ có 103 lô app (372 triệu chu kỳ). Kịch bản ép đổi
+tên trên đây dùng để kiểm tra đường xử lý đắt khi có tải. Cần đối chiếu các nhóm
+vòng tin mới trên máy thật để xác định phần CPU còn thiếu khi dùng bình thường.
+
+## Nút và trả lời thông báo trên pill (27/12/2026)
+
+Đo trong cùng bản test debug, SQLite trong RAM, 30 toast văn bản giả, 3 cặp × 500 lượt đọc snapshot. Bản đối chứng dùng hàm đọc từ nhánh gốc với trường toast mặc định để cùng kiểu dữ liệu. Tổng thời gian từng đợt trước 443,47 / 442,80 / 450,22 ms, sau 411,89 / 463,61 / 471,10 ms. Trung vị 0,887 → 0,927 ms/lượt (+0,040 ms). Không có bằng chứng tăng tốc. Đoạn này không tính tra cứu COM, ứng dụng xử lý URI, icon, ghi registry hay vẽ. Tra cứu CLSID dùng chung trong một lần đọc theo ứng dụng, đăng ký mới dùng tín hiệu WAL sẵn có.
+
+Thử COM qua CoRegisterClassObject với GUID ngẫu nhiên, callback nhận đúng app, đối số và cặp khoá/giá trị Unicode giả. Không thử app thật, cuộc gọi thật hoặc thao tác trên taskbar.

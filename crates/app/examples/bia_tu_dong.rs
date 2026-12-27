@@ -87,7 +87,8 @@ fn main() -> ExitCode {
         }.into_iter().map(String::from).collect();
         let m = app.media.as_mut().unwrap();
         m.cover = Some(sample_pic(ink, if tone == "toi" { "bierstadt-nho" } else { "cover" }));
-        m.position = 11_500;
+        m.backdrop = m.cover.clone();
+        m.position = if mode == "loi" { 10_000 } else { 11_500 };
         app.lyrics.insert(lyrics::track_key(m).unwrap(), Some(lyrics::parse_lrc(
             "[00:01]Gió về trên bến\n[00:05]Lá nghiêng theo nắng\n[00:10]Mây trôi qua thềm\n[00:16]Dòng sông xanh biếc\n[00:20]Ngày mới lên rồi"
         )));
@@ -118,6 +119,13 @@ fn main() -> ExitCode {
                 pump(Instant::now() + Duration::from_millis(if tone == "video" { 2500 } else { 950 }));
                 save(&format!("{page}-{tone}"));
             }
+        }
+    } else if mode == "loi" {
+        // Một câu chỉ có mốc đầu câu, xem chữ sáng dần và nảy.
+        show("loi", "sang");
+        for i in 0..8 {
+            save(&format!("cau-{i}"));
+            pump(Instant::now() + Duration::from_millis(80));
         }
     } else if mode == "khung" {
         show("cao", "sang");

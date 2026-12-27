@@ -1,6 +1,7 @@
 //! Đọc thông báo của Windows qua `UserNotificationListener` theo sự kiện và dự phòng bằng WAL.
 //! Nội dung thông báo chỉ nằm trong RAM, không in và không ghi ra log.
 
+mod toast;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -66,6 +67,7 @@ const DEFAULT_SYSTEM_ICON: &str = "ms-resource://Windows.UI.ShellCommon/Files/Im
 /// Số app tối đa giữ trong bộ đệm icon.
 const MAX_ICON_CACHE: usize = 128;
 
+use crate::banners::Banners;
 use crate::catalog;
 use crate::icons;
 use crate::status::{read_reg_string, resource_string};
@@ -98,6 +100,8 @@ impl WakeEvent {
     }
 }
 
+type Invocation = (Notice, usize, Vec<String>);
+
 struct Shared {
     stop: AtomicBool,
     paused: AtomicBool,
@@ -107,8 +111,12 @@ struct Shared {
     reattach_due: AtomicBool,
     last_wal: Mutex<Option<WalStamp>>,
     open_queue: Mutex<Vec<u32>>,
+    invoke_queue: Mutex<Vec<Invocation>>,
     /// Thông báo cần bỏ mà không mở app, `None` là bỏ hết.
     close_queue: Mutex<Vec<Option<u32>>>,
+    /// Tắt banner của Windows, kèm app để nguyên. `None` là không động tới.
+    banners: Mutex<Option<Vec<String>>>,
+    banners_changed: AtomicBool,
     wake: WakeEvent,
 }
 
@@ -118,7 +126,7 @@ pub struct Notices {
 }
 
 impl Notices {
-    pub fn start(worker: &Worker, emit: Emit) -> Self {
+    pub fn start(worker: &Worker, banners: Option<Vec<String>>, emit: Emit) -> Self {
         let Some(wake) = WakeEvent::new() else {
             return Self {
                 shared: None,
@@ -134,7 +142,10 @@ impl Notices {
             reattach_due: AtomicBool::new(false),
             last_wal: Mutex::new(None),
             open_queue: Mutex::new(Vec::new()),
+            invoke_queue: Mutex::new(Vec::new()),
             close_queue: Mutex::new(Vec::new()),
+            banners: Mutex::new(banners),
+            banners_changed: AtomicBool::new(true),
             wake,
         });
         let s = shared.clone();
@@ -159,6 +170,22 @@ impl Notices {
                 s.wal_dirty.store(true, Ordering::Release);
                 s.wake.signal();
             }
+        }
+    }
+
+    /// Đổi việc tắt banner của Windows. Danh sách là app không báo trên pill nên vẫn cần banner.
+    pub fn banners(&self, skip: Option<Vec<String>>) {
+        if let Some(s) = &self.shared {
+            *s.banners.lock().unwrap() = skip;
+            s.banners_changed.store(true, Ordering::Release);
+            s.wake.signal();
+        }
+    }
+
+    pub fn invoke(&self, n: Notice, index: usize, values: Vec<String>) {
+        if let Some(shared) = &self.shared {
+            shared.invoke_queue.lock().unwrap().push((n,index,values));
+            shared.wake.signal();
         }
     }
 
@@ -226,6 +253,9 @@ struct NoticeState {
     tracker: NoticeTracker,
     app_ids: HashMap<u32, String>,
     icons: HashMap<String, Option<Pic>>,
+    protocols: HashMap<String, bool>,
+    /// Chỉ có khi đọc được thông báo: pill không báo thì không được tắt banner của Windows.
+    banners: Option<Banners>,
     /// Mọi tin của lần đọc cuối, kể cả bản trùng đã bị ẩn.
     raw: Vec<Notice>,
 }
@@ -345,6 +375,17 @@ fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
             if shared.stop.load(Ordering::Acquire) {
                 break;
             }
+            let invokes = std::mem::take(&mut *shared.invoke_queue.lock().unwrap());
+            for (n,index,values) in invokes {
+                let button = n.toast.buttons.get(index);
+                if let Some(b) = button && state.raw.iter().any(|item| item == &n)
+                    && listener.GetNotification(n.id).is_ok() {
+                    let data = n.toast.inputs.iter().zip(values).map(|(i,v)| (i.id.clone(),v)).collect();
+                    dispatch(n.id,n.app_id.clone(),b.target.clone(),data,Some(emit.clone()));
+                } else {
+                    emit(Event::NoticeResult(n.id,false));
+                }
+            }
             let opens = std::mem::take(&mut *shared.open_queue.lock().unwrap());
             for id in opens {
                 open_notice(
@@ -373,7 +414,7 @@ fn run(worker: Worker, shared: Arc<Shared>, emit: Emit) {
                     .host_attached
                     .store(host.is_some(), Ordering::Relaxed);
             }
-            if shared.wal_dirty.swap(false, Ordering::AcqRel) {
+            if shared.wal_dirty.swap(false, Ordering::AcqRel) || shared.banners_changed.load(Ordering::Acquire) {
                 pending_read_at = None;
                 refresh(
                     &listener,
@@ -432,6 +473,11 @@ fn refresh(
     emit: &Emit,
 ) {
     state.retry_at = None;
+    if shared.banners_changed.swap(false, Ordering::AcqRel) {
+        // Trả lại hết trước khi tắt theo danh sách mới.
+        state.banners = None;
+        state.banners = shared.banners.lock().unwrap().as_deref().and_then(Banners::start);
+    }
     if shared.paused.load(Ordering::Acquire) { return; }
     if shared.resume.swap(false, Ordering::AcqRel) {
         // Xem các tin trong lúc nghỉ là lịch sử, không bật lại hàng loạt trên pill.
@@ -447,6 +493,8 @@ fn refresh(
             return true;
         }
         *state = NoticeState::default();
+        // Được cấp quyền lại thì tắt banner lại.
+        shared.banners_changed.store(true, Ordering::Release);
         emit(Event::Notices(Vec::new()));
         false
     };
@@ -463,15 +511,19 @@ fn refresh(
     if !allowed(state) {
         return;
     }
+    let mut db = wal_file.filter(|_| state.banners.is_some() || !ids.is_empty()).and_then(|wal| {
+        let path = wal.with_file_name("wpndatabase.db");
+        let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        db.busy_timeout(Duration::from_millis(50)).ok()?;
+        Some(db)
+    });
+    if let (Some(banners), Some(db)) = (&mut state.banners, &db) {
+        let _ = banners.handlers(db);
+    }
     let entries = if ids.is_empty() {
         Vec::new()
     } else {
-        let rows = wal_file.and_then(|wal| {
-            let path = wal.with_file_name("wpndatabase.db");
-            let mut db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-            db.busy_timeout(Duration::from_millis(50)).ok()?;
-            read_snapshot(&mut db, &ids, &state.tracker).ok()
-        });
+        let rows = db.as_mut().and_then(|db| read_snapshot(db, &ids, &state.tracker).ok());
         let Some(rows) = rows.filter(|rows| rows.len() == ids.len()) else {
             if let Some(ms) = [100, 300, 900].get(state.retry) {
                 state.retry_at = Some(Instant::now() + Duration::from_millis(*ms));
@@ -486,6 +538,7 @@ fn refresh(
     }
     state.retry = 0;
 
+    let mut expiry = db.as_ref().and_then(|db| db.prepare("SELECT ExpiryTime FROM Notification WHERE Id=?1").ok());
     let mut raw = Vec::with_capacity(entries.len().min(MAX_NOTICES));
     let mut live_ids = HashMap::with_capacity(entries.len().min(MAX_NOTICES));
 
@@ -493,6 +546,24 @@ fn refresh(
         let id = notice.id;
         // Chỉ đọc chữ và icon cho 30 mục mới nhất hoặc thông báo chưa từng thấy để tránh tốn CPU.
         if state.tracker.should_load(rank, id) {
+            if notice.toast.persistent()
+                && let Some(stmt) = &mut expiry
+                && let Ok(ticks) = stmt.query_row([id], |r| r.get::<_,i64>(0))
+                && ticks > 116_444_736_000_000_000 {
+                let expires = std::time::UNIX_EPOCH + Duration::from_millis((ticks as u64 - 116_444_736_000_000_000) / 10_000);
+                let Ok(left) = expires.duration_since(std::time::SystemTime::now()) else { continue };
+                if let Some(at) = Instant::now().checked_add(left) {
+                    state.retry_at = Some(state.retry_at.map_or(at, |old| old.min(at)));
+                }
+            }
+            if !notice.toast.buttons.is_empty() {
+                Arc::make_mut(&mut notice.toast).buttons.retain(|button| {
+                    let pilune_core::data::Activation::Protocol(url) = &button.target else { return true };
+                    let Some((scheme,_)) = url.split_once(':') else { return false };
+                    if state.protocols.len() >= MAX_ICON_CACHE { state.protocols.clear(); }
+                    *state.protocols.entry(scheme.to_ascii_lowercase()).or_insert_with(|| toast::supported(url))
+                });
+            }
             if !reuse_sender(&mut notice, &state.raw) {
                 fill_sender(&mut notice, &mut state.icons, wic, logo_px);
             }
@@ -503,6 +574,14 @@ fn refresh(
         }
     }
 
+    if let Some(banners) = &mut state.banners {
+        for n in &raw {
+            if n.toast.scenario == "incomingCall" && !n.toast.buttons.iter().any(|b| !matches!(b.target, pilune_core::data::Activation::Dismiss)) {
+                banners.keep_calls(&n.app_id);
+            }
+        }
+        banners.hide(raw.iter().map(|n| (n.app_id.as_str(), n.app.as_str())));
+    }
     state.app_ids = live_ids;
     state.raw.clone_from(&raw);
     let (toasts, updated_list) = state.tracker.update(raw);
@@ -529,6 +608,7 @@ fn read_snapshot(db: &mut rusqlite::Connection, ids: &[u32], tracker: &NoticeTra
             let ticks: i64 = row.get(0)?;
             let app_id: String = row.get(1)?;
             rows.push(Notice {
+                toast: Default::default(),
                 id, at: ticks.div_euclid(10_000_000) - 11_644_473_600,
                 app: app_id.clone(), app_id, icon: None, title: String::new(), body: String::new(),
             });
@@ -539,37 +619,46 @@ fn read_snapshot(db: &mut rusqlite::Connection, ids: &[u32], tracker: &NoticeTra
         "SELECT CASE WHEN length(CAST(Payload AS BLOB)) <= 262144 THEN CAST(Payload AS BLOB) END
          FROM Notification WHERE Id = ?1"
     )?;
+    let mut callbacks = HashMap::new();
     for (rank, n) in rows.iter_mut().enumerate() {
         if tracker.should_load(rank, n.id) {
-            let lines = payload.query_row([n.id], |row| {
-                Ok(row.get_ref(0)?.as_blob().map(toast_lines).unwrap_or_default())
+            let (lines, toast) = payload.query_row([n.id], |row| {
+                Ok(row.get_ref(0)?.as_blob().map(|bytes| parse_payload(bytes, || *callbacks.entry(n.app_id.as_str()).or_insert_with(|| toast::activator(&n.app_id)))).unwrap_or_default())
             })?;
+            n.toast = Arc::new(toast);
             (n.title, n.body) = split_toast_texts(lines);
         }
     }
     Ok(rows)
 }
 
-fn toast_lines(bytes: &[u8]) -> Vec<String> {
+#[cfg(test)]
+fn toast_lines(bytes: &[u8], _: &str) -> (Vec<String>, pilune_core::data::Toast) {
+    parse_payload(bytes, || None)
+}
+
+fn parse_payload(bytes: &[u8], resolve: impl FnOnce() -> Option<u128>) -> (Vec<String>, pilune_core::data::Toast) {
+    if bytes.len() > 262144 { return Default::default(); }
     let decoded;
     let xml = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
-        if !bytes.len().is_multiple_of(2) { return vec![]; }
+        if !bytes.len().is_multiple_of(2) { return Default::default(); }
         let units = bytes[2..].as_chunks::<2>().0.iter().map(|&b| {
             if bytes[0] == 0xff { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
         }).collect::<Vec<_>>();
-        let Ok(text) = String::from_utf16(&units) else { return vec![] };
+        let Ok(text) = String::from_utf16(&units) else { return Default::default() };
         decoded = text;
         decoded.as_str()
     } else {
-        let Ok(text) = std::str::from_utf8(bytes) else { return vec![] };
+        let Ok(text) = std::str::from_utf8(bytes) else { return Default::default() };
         text.trim_start_matches('\u{feff}')
     };
-    let Ok(doc) = roxmltree::Document::parse(xml.trim_end_matches('\0')) else { return vec![] };
-    doc.descendants().find(|n| n.has_tag_name("binding")).into_iter()
+    let Ok(doc) = roxmltree::Document::parse(xml.trim_end_matches('\0')) else { return Default::default() };
+    let lines = doc.descendants().find(|n| n.has_tag_name("binding")).into_iter()
         .flat_map(|binding| binding.descendants())
         .filter(|node| node.has_tag_name("text"))
         .map(|node| node.children().filter(|n| n.is_text()).filter_map(|n| n.text()).collect())
-        .collect()
+        .collect();
+    (lines, toast::parse(doc.root_element(), resolve))
 }
 
 fn reuse_sender(n: &mut Notice, previous: &[Notice]) -> bool {
@@ -738,6 +827,35 @@ fn twins(raw: &[Notice], id: u32) -> Vec<u32> {
     raw.iter().filter(|n| n.id == id || n.phone_link_duplicate(own)).map(|n| n.id).collect()
 }
 
+// Không chặn vòng lặp đọc tin. Hết hạn không thử lại vì app có thể đã nhận yêu cầu.
+fn dispatch(id: u32, app: String, target: pilune_core::data::Activation, data: Vec<(String,String)>, reply: Option<Emit>) {
+    use std::sync::atomic::AtomicUsize;
+    // Một máy chủ COM treo không được tạo thêm luồng vô hạn sau mỗi lần thử.
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    if RUNNING.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < 4).then_some(n+1)).is_err() {
+        if let Some(emit) = reply { emit(Event::NoticeResult(id,false)); }
+        else { activate_app(&app); }
+        return;
+    }
+    let (tx,rx) = std::sync::mpsc::channel();
+    let body = reply.is_none();
+    let started = thread::Builder::new().name("toast-com".into()).spawn(move || {
+        let ro = RoGuard::init();
+        let ok = ro.is_some() && toast::invoke(&app,&target,&data);
+        if !ok && body && ro.is_some() { activate_app(&app); }
+        RUNNING.fetch_sub(1, Ordering::Release);
+        let _ = tx.send(ok);
+    });
+    if started.is_err() { RUNNING.fetch_sub(1, Ordering::Release); }
+    if let Some(emit) = reply {
+        let fallback = emit.clone();
+        if thread::Builder::new().name("toast-result".into()).spawn(move || {
+            let ok = rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false);
+            emit(Event::NoticeResult(id,ok));
+        }).is_err() { fallback(Event::NoticeResult(id,false)); }
+    }
+}
+
 fn open_notice(
     listener: &Listener,
     state: &mut NoticeState,
@@ -750,7 +868,12 @@ fn open_notice(
     if let Some(aumid) = aumid.as_deref()
         && !aumid.is_empty()
     {
-        activate_app(aumid);
+        if let Some(target) = state.raw.iter().find(|n| n.id == id).and_then(|n| n.toast.launch.clone())
+            && listener.GetNotification(id).is_ok() {
+            dispatch(id,aumid.into(),target,Vec::new(),None);
+        } else {
+            activate_app(aumid);
+        }
     }
 
     let _ = listener.RemoveNotification(id);
@@ -957,6 +1080,7 @@ struct NoticeTracker {
 impl NoticeTracker {
     fn should_load(&self, rank: usize, id: u32) -> bool {
         rank < MAX_NOTICES || (self.is_initialized() && !self.has_seen(id))
+            || self.last_list.iter().any(|n| n.id == id && n.toast.persistent())
     }
 
     fn is_initialized(&self) -> bool {
@@ -996,6 +1120,14 @@ impl NoticeTracker {
         false
     }
 
+    fn limit(list: &mut Vec<Notice>) {
+        if list.len() > MAX_NOTICES {
+            list.sort_by_key(|n| !n.toast.persistent());
+            list.truncate(MAX_NOTICES);
+            list.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
+        }
+    }
+
     fn update(&mut self, mut raw: Vec<Notice>) -> (Vec<Notice>, Option<Vec<Notice>>) {
         raw.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
 
@@ -1017,9 +1149,9 @@ impl NoticeTracker {
                     });
                 }
             }
-            deduped.truncate(MAX_NOTICES);
+            Self::limit(&mut deduped);
             self.last_list = deduped.clone();
-            return (Vec::new(), Some(deduped));
+            return (deduped.iter().filter(|n| n.toast.persistent()).cloned().collect(), Some(deduped));
         }
 
         let mut new_raw = Vec::new();
@@ -1040,7 +1172,7 @@ impl NoticeTracker {
         }
 
         let mut deduped = dedup_phone_link_notices(raw);
-        deduped.truncate(MAX_NOTICES);
+        Self::limit(&mut deduped);
         let updated = if deduped != self.last_list {
             self.last_list = deduped.clone();
             Some(deduped)
@@ -1080,6 +1212,7 @@ mod tests {
 
     fn fake_notice(id: u32, at: i64) -> Notice {
         Notice {
+            toast: Default::default(),
             id,
             app_id: format!("App.{id}"),
             app: "Ứng dụng".into(),
@@ -1148,6 +1281,19 @@ mod tests {
         let list = list.expect("lần đầu phải gửi Event::Notices");
         let ids: Vec<u32> = list.iter().map(|n| n.id).collect();
         assert_eq!(ids, [2, 1], "mới nhất phải đứng trước");
+    }
+
+    #[test]
+    fn active_call_survives_history_limit_and_restarts() {
+        let mut tracker = NoticeTracker::default();
+        let mut call = fake_notice(1,1);
+        Arc::make_mut(&mut call.toast).scenario = "incomingCall".into();
+        let mut raw = vec![call];
+        assert_eq!(tracker.update(raw.clone()).0.len(),1);
+        raw.extend((2..40).map(|id| fake_notice(id,id as i64)));
+        let (_,list) = tracker.update(raw);
+        assert!(list.unwrap().iter().any(|n|n.id==1));
+        assert!(tracker.should_load(38,1));
     }
 
     #[test]
@@ -1228,6 +1374,7 @@ mod tests {
         let _ = tracker.update(vec![]);
 
         let pl = |id, at, title: &str, body: &str| Notice {
+            toast: Default::default(),
             id,
             app_id: "Microsoft.YourPhone_8wekyb3d8bbwe!App".into(),
             app: "Phone Link".into(),
@@ -1237,6 +1384,7 @@ mod tests {
             at,
         };
         let zalo = |id, at, title: &str, body: &str| Notice {
+            toast: Default::default(),
             id,
             app_id: "Zalo".into(),
             app: "Zalo".into(),
@@ -1315,13 +1463,13 @@ mod snapshot_tests {
         let xml = "<toast><binding><text>Mã</text></binding></toast>";
         let bytes: Vec<_> = std::iter::once(0xfeff).chain(xml.encode_utf16())
             .flat_map(u16::to_le_bytes).collect();
-        assert_eq!(toast_lines(&bytes), ["Mã"]);
+        assert_eq!(toast_lines(&bytes, "").0, ["Mã"]);
     }
 
     #[test]
     fn reject_invalid_or_active_xml() {
         for bytes in [b"<toast>".as_slice(),b"<!DOCTYPE toast [<!ENTITY x 'bad'>]><toast><binding><text>&x;</text></binding></toast>"] {
-            assert!(toast_lines(bytes).is_empty());
+            assert!(toast_lines(bytes, "").0.is_empty());
         }
     }
 }

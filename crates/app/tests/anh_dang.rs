@@ -1047,6 +1047,7 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
         artist: "Minh Quân".into(),
         album: String::new(),
         cover: Some(sample_pic(&ink, "k-image")),
+        backdrop: None,
         playing: true,
         position: 10_500,
         at: app.now,
@@ -1054,6 +1055,7 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
         can_prev: true,
         can_next: true,
         can_seek: true,
+        video: false,
     };
     let key = track_key(&media).unwrap();
     let now = app.now;

@@ -750,6 +750,9 @@ pub struct PillConfig {
     /// Báo trên pill khi trình duyệt đang tải file và lúc tải xong.
     #[serde(default = "default_true")]
     pub tai_file: bool,
+    /// Tắt banner của Windows để một tin chỉ hiện trên pill.
+    #[serde(default = "default_true")]
+    pub an_banner: bool,
     /// AppUserModelID hoặc tên app không được hiện thông báo trên pill.
     pub bo_qua_app: Vec<String>,
 }
@@ -794,6 +797,7 @@ impl Default for PillConfig {
             hom_nay: true,
             giay_tin: default_giay_tin(),
             tai_file: true,
+            an_banner: true,
             bo_qua_app: Vec::new(),
         }
     }
@@ -1464,6 +1468,8 @@ hom_nay = true
 giay_tin = 6
 # Báo trên pill khi trình duyệt đang tải file và lúc tải xong.
 tai_file = true
+# Tắt banner thông báo của Windows để một tin chỉ hiện trên pill. Vẫn có tiếng và danh sách thông báo.
+an_banner = true
 # AppUserModelID hoặc tên app không hiện thông báo trên pill.
 bo_qua_app = []
 

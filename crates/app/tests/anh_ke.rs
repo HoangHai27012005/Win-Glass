@@ -206,6 +206,7 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
         artist: "Minh Quân".into(),
         album: String::new(),
         cover,
+        backdrop: None,
         playing: true,
         position: 5_000,
         at: 1_000,
@@ -213,6 +214,7 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
         can_prev: true,
         can_next: true,
         can_seek: true,
+        video: false,
     };
     let key = track_key(&media).unwrap();
     let lrc = parse_lrc(

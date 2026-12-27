@@ -145,6 +145,50 @@ pub fn parse_lrc(raw: &str) -> Lyrics {
     Lyrics { lines: deduped, typical, plain: false }
 }
 
+/// Nhịp chữ ước lượng cho câu chỉ có mốc đầu câu, chia theo số âm tiết và chỗ ngắt. `end` là lúc câu sau bắt đầu.
+/// Câu ngắn trước đoạn nghỉ dài vẫn sáng hết theo tốc độ hát thường, không kéo lê tới câu sau.
+pub fn guess_words(text: &str, at: Ms, end: Ms) -> Vec<(Ms, usize)> {
+    const SLOWEST: f32 = 650.;
+    let mut parts: Vec<(usize, f32)> = Vec::new();
+    let mut gap = true;
+    for (i, c) in text.chars().enumerate() {
+        if c.is_whitespace() {
+            gap = true;
+            continue;
+        }
+        // Chữ Hán và kana viết liền, mỗi chữ là một nhịp. Hangul tách theo từ, mỗi chữ một âm tiết.
+        let han = matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}');
+        if gap || han {
+            parts.push((i, 0.));
+        }
+        gap = false;
+        let Some((_, beats)) = parts.last_mut() else { continue };
+        *beats += if han || matches!(c, '\u{ac00}'..='\u{d7a3}') {
+            1.
+        } else if ",.;:!?…".contains(c) {
+            0.5
+        } else if c.is_alphanumeric() {
+            0.28
+        } else {
+            0.
+        };
+    }
+    let beats = |b: f32| b.max(0.6);
+    let total: f32 = parts.iter().map(|&(_, b)| beats(b)).sum();
+    let span = (end.saturating_sub(at) as f32 * 0.92).min(total * SLOWEST);
+    if parts.is_empty() || span < 1. {
+        return Vec::new();
+    }
+    let mut done = 0.;
+    let mut marks: Vec<_> = parts.iter().map(|&(i, b)| {
+        let mark = (at + (span * done / total) as Ms, i);
+        done += beats(b);
+        mark
+    }).collect();
+    marks.push((at + span as Ms, text.chars().count()));
+    marks
+}
+
 /// Vài bản trên LRCLIB bị đăng hỏng: chỗ xuống dòng thành chữ `\n`, hoặc chỉ còn chữ `n`, nên cả bài dính thành một câu.
 fn mend(raw: &str) -> Cow<'_, str> {
     if raw.trim().contains('\n') || !(raw.contains("\\n") || raw.contains("n[") || raw.contains("n<")) {
@@ -451,6 +495,7 @@ mod tests {
             artist: "Ca sĩ".into(),
             album: String::new(),
             cover: None,
+            backdrop: None,
             playing,
             position: pos,
             at,
@@ -458,7 +503,23 @@ mod tests {
             can_prev: true,
             can_next: true,
             can_seek: true,
+            video: false,
         }
+    }
+
+    #[test]
+    fn guessed_words_stay_inside_the_line_and_follow_the_beat() {
+        // Câu sát nhau: sáng hết ngay trước câu sau, từ dài và chỗ ngắt lâu hơn từ ngắn.
+        let w = guess_words("Gió, nghiêng về", 10_000, 11_000);
+        assert_eq!(w.iter().map(|m| m.1).collect::<Vec<_>>(), [0, 5, 13, 15]);
+        assert!(w.is_sorted() && w[0].0 == 10_000 && w[3].0 == 10_920);
+        assert!(w[2].0 - w[1].0 > w[3].0 - w[2].0);
+        // Nghỉ dài sau câu: không kéo lê.
+        assert!(guess_words("Hey", 0, 30_000).last().unwrap().0 < 600);
+        // Chữ Hán từng chữ, Hangul từng từ.
+        assert_eq!(guess_words("我愛你", 0, 900).len(), 4);
+        assert_eq!(guess_words("이 여름 위를", 0, 3_000).iter().map(|m| m.1).collect::<Vec<_>>(), [0, 2, 5, 7]);
+        assert!(guess_words("  ", 0, 900).is_empty() && guess_words("a", 5, 5).is_empty());
     }
 
     #[test]

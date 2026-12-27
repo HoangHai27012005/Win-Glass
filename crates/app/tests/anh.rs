@@ -590,6 +590,7 @@ fn pill_follows_bar_height_across_states_and_shapes() {
         artist: "Minh Quân".into(),
         album: String::new(),
         cover: Some(sample_pic(&ink, "k-image")),
+        backdrop: None,
         playing: true,
         position: 5_000,
         at: 1_000,
@@ -597,6 +598,7 @@ fn pill_follows_bar_height_across_states_and_shapes() {
         can_prev: true,
         can_next: true,
         can_seek: true,
+        video: false,
     };
     let lrc_key = track_key(&base_media).unwrap();
     let lrc = parse_lrc("[00:10.00] Mưa rơi nhẹ trên phố nhỏ\n[00:22.00]");

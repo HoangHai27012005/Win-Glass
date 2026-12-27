@@ -6,6 +6,10 @@ Pilune has no telemetry and no account of its own. Settings stay in `%APPDATA%\P
 
 Subscriptions, prices, notes and reminder dates stay in local `state.json`. They are excluded from configuration exports. Logos are bundled. Never enter card numbers or passwords.
 
+Pilune reads Windows notification text, actions and input definitions locally. Notification content and drafts stay in memory and are never logged by Pilune. When you select an action, Pilune can pass the response to the sending app or ask Windows to open a URI. The app or URI handler may send data over the network. A successful handoff does not confirm message delivery.
+
+Pilune stores app IDs and prior banner preferences in local `banner.json` for restoration. It remembers app IDs with unsupported call controls in `banner.calls.json` so Windows can show their banners.
+
 ## What leaves the PC
 
 Meeting links open only on request. Reset keeps personal files and previous settings backups. Credential deletion is separate and irreversible.

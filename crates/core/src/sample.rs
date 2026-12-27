@@ -65,6 +65,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         artist: "Claude Debussy".into(),
         album: "La Mer".into(),
         cover: Some(pic("cover")),
+        backdrop: None,
         playing: true,
         position: 151_000,
         at: 0,
@@ -72,9 +73,11 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         can_prev: true,
         can_next: true,
         can_seek: true,
+        video: false,
     };
     let todo = |id, text: &str, done| Todo { id, text: text.into(), done };
     let notice = |id, app: &str, icon: &str, title: &str, body: &str, minutes: i64| Notice {
+        toast: Default::default(),
         id,
         app_id: app.to_lowercase(),
         app: app.into(),

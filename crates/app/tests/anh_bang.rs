@@ -319,6 +319,7 @@ fn low_screen_caps_height_at_650_and_scrolls_body() {
             .collect();
         app.notices = (1..=20)
             .map(|i| Notice {
+                toast: Default::default(),
                 id: i,
                 app_id: "discord".into(),
                 app: "Discord".into(),
@@ -610,6 +611,7 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
         done: false,
     }];
     app_long.notices = vec![Notice {
+        toast: Default::default(),
         id: 9,
         app_id: "app".into(),
         app: "App".into(),
@@ -829,4 +831,55 @@ fn the_todo_field_stays_put_however_long_the_list_is() {
     }
     app.on(100, Msg::Do(0, Action::Open(Place::Panel(Page::Todos))));
     assert_eq!(field(&app).1, None);
+}
+
+
+/// Dựng ảnh trong bộ nhớ. Không khởi động Shell hay gọi ứng dụng.
+#[test]
+#[ignore]
+fn toast_gallery() {
+    use pilune_core::data::{Activation, Toast, ToastButton, ToastInput};
+    let dir = std::path::PathBuf::from(std::env::var_os("PILUNE_TOAST_SHOTS").unwrap());
+    let ink = Ink::new().unwrap();
+    let mut app = sample_app(&ink);
+    let mut n = app.notices[0].clone();
+    n.id = 900;
+    n.title = "Minh Anh".into();
+    n.body = "Hẹn cả nhóm lúc 3 giờ nhé?".into();
+    n.at = app.unix();
+    app.notices.clear();
+    app.waiting = false;
+    app.pill = pilune_core::app::Pill::Notice(n.clone());
+    let node = pilune::view::pill(&Cx::new(&app,0,&ink));
+    let laid = layout(&ink,&node,440.,100.);
+    save_png(&paint(&ink,&node,&laid,1.),&dir.join("01-thuong.png")).unwrap();
+    let button = |label: &str,style: &str,input: Option<String>| ToastButton {
+        label: label.into(),style:style.into(),input,
+        target:Activation::Callback { clsid:0,args:String::new(),background:false },
+    };
+    n.toast = Toast {
+        inputs:vec![ToastInput {id:"msg".into(),hint:"Nhập câu trả lời…".into(),..Default::default()}],
+        buttons:vec![button("Gửi","Success",Some("msg".into())),button("Đã đọc","",None)],
+        ..Default::default()
+    }.into();
+    let shot = |app: &App,page,name| {
+        let node = panel(&Cx::new(app,0,&ink),page).bg(pilune_core::color::Color::rgb(0x17181d)).radius(24.);
+        let laid = layout(&ink,&node,438.,800.);
+        save_png(&paint(&ink,&node,&laid,1.),&dir.join(name)).unwrap();
+    };
+    app.notices.push(n.clone());
+    app.on(0,Msg::Do(0,Action::Open(Place::Panel(Page::Reply(n.id)))));
+    shot(&app,Page::Reply(n.id),"02-tra-loi.png");
+    app.on(1,Msg::Do(0,Action::NoticeEdit(0,"Ừ, mình sẽ đến sớm một chút.".into(),false)));
+    shot(&app,Page::Reply(n.id),"03-dang-go.png");
+    n.id+=1;
+    n.title="Nhóm thiết kế".into();
+    n.body="Cuộc gọi đến".into();
+    n.toast = Toast {scenario:"incomingCall".into(),
+        buttons:vec![button("Nghe máy","Success",None),button("Từ chối","Critical",None)],..Default::default()}.into();
+    app.notices.insert(0,n.clone());
+    app.on(2,Msg::Do(0,Action::Open(Place::Panel(Page::Reply(n.id)))));
+    shot(&app,Page::Reply(n.id),"04-cuoc-goi.png");
+    app.on(3,Msg::Do(0,Action::Open(Place::Panel(Page::Notices))));
+    shot(&app,Page::Notices,"05-danh-sach.png");
 }

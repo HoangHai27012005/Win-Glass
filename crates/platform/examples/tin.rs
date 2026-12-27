@@ -108,7 +108,7 @@ fn main() {
 
     let worker = Worker::start();
     let media = MediaSource::start(emit.clone(), decode_cover);
-    let notices = Notices::start(&worker, emit);
+    let notices = Notices::start(&worker, None, emit);
 
     let mut media_events = 0u32;
     let mut notices_events = 0u32;

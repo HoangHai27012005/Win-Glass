@@ -1136,6 +1136,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "đo phần logic, không cài hook"]
+    fn cpu_input() {
+        use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
+        fn cycles() -> u64 {
+            let mut n = 0;
+            // SAFETY: Đọc bộ đếm của chính luồng này.
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n).unwrap() };
+            n
+        }
+        let mut m = Machine::new(ALL);
+        let start = cycles();
+        for i in 0..10000 {
+            std::hint::black_box(m.on(E, i % 2 == 0, i, Mods::default(), || false, || true, || true, || None));
+        }
+        eprintln!("key {}", (cycles() - start) / 10000);
+        let start = cycles();
+        for i in 0..10000 {
+            if spoils_win(std::hint::black_box(WM_MOUSEMOVE), 0) { m.spoil(); }
+            std::hint::black_box(m.cares_about_clicks(i));
+        }
+        eprintln!("mouse {}", (cycles() - start) / 10000);
+    }
+
+    #[test]
     fn full_queue_returns_shortcut() {
         let (tx, _rx) = mpsc::sync_channel(0);
         let mut s = State { machine: Machine::new(ALL), seen: 0, tx, owed: None, dead: false, mouse: None, health: None };

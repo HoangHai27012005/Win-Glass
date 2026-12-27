@@ -46,6 +46,8 @@ pub(crate) enum News {
 impl News {
     pub(crate) fn priority(&self) -> u8 {
         match self {
+            News::Notice(n) if n.toast.scenario == "incomingCall" => 0,
+            News::Notice(n) if n.toast.persistent() => 3,
             News::Code { .. } => 1,
             News::TimeUp(_) => 2,
             News::AgentWaiting(_) => 3,
@@ -61,6 +63,7 @@ impl News {
 
     pub(crate) fn duration(&self, notice_ms: Ms) -> Ms {
         match self {
+            News::Notice(n) if n.toast.persistent() => Ms::MAX,
             News::Code { .. } => CODE_MS,
             News::TimeUp(_) => TIME_UP_MS,
             News::AgentWaiting(_) => AGENT_WAITING_MS,
@@ -212,6 +215,12 @@ impl PillBox {
         }
     }
 
+    pub(crate) fn retain_notices(&mut self, keep: impl Fn(&Notice) -> bool) {
+        let drop = |news: &News| matches!(news, News::Notice(n) if !keep(n));
+        self.queue.retain(|q| !drop(&q.news));
+        if self.active.as_ref().is_some_and(|a| drop(&a.news)) { self.active = None; }
+    }
+
     pub(crate) fn take_active(&mut self) -> Option<News> {
         self.active.take().map(|a| a.news)
     }
@@ -334,6 +343,7 @@ impl PillBox {
             match &q.news {
                 News::Code { ends, .. } => now < *ends && now.saturating_sub(q.queued_at) <= QUEUE_TTL_MS,
                 // Agent chờ duyệt không bị bỏ theo hạn 30 giây.
+                News::Notice(n) if n.toast.persistent() => true,
                 News::AgentWaiting(_) => q.remaining > 0,
                 _ => q.remaining > 0 && now.saturating_sub(q.queued_at) <= QUEUE_TTL_MS,
             }

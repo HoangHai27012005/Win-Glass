@@ -612,6 +612,7 @@ mod tests {
             artist: "Ca sĩ".into(),
             album: String::new(),
             cover: None,
+            backdrop: None,
             playing: true,
             position: 0,
             at: 0,
@@ -619,6 +620,7 @@ mod tests {
             can_prev: false,
             can_next: false,
             can_seek: false,
+            video: false,
         };
         app.on(0, Msg::Event(Event::Media(Some(media.clone()))));
 

@@ -258,6 +258,7 @@ fn every_scene_is_reached_by_real_clicks() {
             artist: "Lune".into(),
             album: "Moonrise".into(),
             cover: Some(cover.clone()),
+            backdrop: None,
             playing: true,
             position: 9_000,
             at: 0,
@@ -265,6 +266,7 @@ fn every_scene_is_reached_by_real_clicks() {
             can_prev: true,
             can_next: true,
             can_seek: true,
+            video: false,
         };
         let key = track_key(&media).unwrap();
         let start = 100_000 * (i as u64 + 1);

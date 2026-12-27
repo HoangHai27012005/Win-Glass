@@ -19,6 +19,8 @@ use pilune_ui::node::{
 use super::{Cx, coding, ellipsis, single_line, tool_badge, tool_logo};
 
 pub const PANEL_W: f32 = 438.0;
+/// Trang lời đầy đủ, gồm cả hàng chấm trang.
+const LYRICS_H: f32 = 548.0;
 pub const PANEL_RAD: f32 = 30.0;
 pub(super) const HOME_HEADER_H: f32 = 74.0;
 const SUB_HEADER_H: f32 = 62.0;
@@ -43,6 +45,7 @@ pub fn panel(cx: &Cx, page: Page) -> Node<Action> {
         Page::Focus => page_timer(cx, TimerKind::Focus, max_h),
         Page::Todos => page_todos(cx, max_h),
         Page::Notices => page_notices(cx, max_h),
+        Page::Reply(id) => reply(cx,id,max_h),
         Page::Project => coding::project(cx, max_h),
         Page::Ports => coding::ports(cx, max_h),
         Page::Sites => coding::sites(cx, max_h),
@@ -83,6 +86,7 @@ fn page_slug(page: Page) -> &'static str {
         Page::Focus => "focus",
         Page::Todos => "todos",
         Page::Notices => "notices",
+        Page::Reply(_) => "reply",
         Page::Project => "project",
         Page::Ports => "ports",
         Page::Sites => "sites",
@@ -217,19 +221,12 @@ fn cover_scrim(pic: &pilune_core::data::Pic) -> [f32; 3] {
 
 /// Lớp phủ trang lời: thấy trọn bìa, chỉ tối thêm khi bìa sáng. Câu hát cỡ lớn và đậm nên cần ít tương phản hơn dòng
 /// chữ nhỏ ở đầu trang. Bìa động có khung sáng hơn ảnh tĩnh nên mức tối thiểu cao hơn một chút.
-fn lyric_scrim(cover: [f32; 3], moving: bool, h: f32, deep: Color) -> Vec<(f32, Color)> {
+fn lyric_scrim(cover: [f32; 3], moving: bool, h: f32) -> Vec<(f32, Color)> {
     let least = if moving { 0.26 } else { 0.18 };
     let top = cover[0].max(least + 0.10);
     // `cover` giữ chỗ sáng nhất dưới 92; câu hát cần dưới 115 để chữ trắng đạt 4,5:1.
     let verse = (1. - (1. - cover[1].max(cover[2])) * 115. / 92.).max(least);
-    let mut stops = vec![(0., BLACK.alpha(top)), (130. / h, BLACK.alpha(top)), (190. / h, BLACK.alpha(verse))];
-    if h > PANEL_W {
-        // Bìa dọc cao hơn trang lời, không có mép dưới cần giấu.
-        stops.push((1., BLACK.alpha(verse)));
-    } else {
-        stops.extend([(0.86, BLACK.alpha(verse)), (0.98, deep), (1., deep)]);
-    }
-    stops
+    vec![(0., BLACK.alpha(top)), (130. / h, BLACK.alpha(top)), (190. / h, BLACK.alpha(verse)), (1., BLACK.alpha(verse))]
 }
 
 #[derive(Clone)]
@@ -249,7 +246,8 @@ fn blurred_cover(pic: &pilune_core::data::Pic) -> CoverBackdrop {
         if let Some((source, blurred)) = last && source.as_ptr() == Arc::as_ptr(&pic.0) {
             return blurred.clone();
         }
-        let image = pilune_ui::surface::album_backdrop(pic);
+        // Ảnh nhỏ phóng to thì vỡ hạt nên làm mềm. Đủ nét thì dùng thẳng.
+        let image = if pic.0.w.min(pic.0.h) < 300 { pilune_ui::surface::album_backdrop(pic) } else { pic.clone() };
         let blurred = CoverBackdrop {
             deep: pilune_core::color::theme(&pic.0, None).deep,
             scrim: cover_scrim(&image),
@@ -262,7 +260,7 @@ fn blurred_cover(pic: &pilune_core::data::Pic) -> CoverBackdrop {
 
 fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     use pilune_core::config::AlbumBackground;
-    let cover = cx.app.current_cover();
+    let cover = cx.app.current_backdrop();
     if cx.app.config.nhac.nen_nhac == AlbumBackground::Tat {
         return None;
     }
@@ -273,7 +271,14 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
         let backdrop = cover.map(blurred_cover);
         let deep = backdrop.as_ref().map_or(cx.theme().deep, |b| b.deep);
         let mut layers = vec![fill(space()).bg(deep).key(Key::of("home-base"), Motion::Jump)];
-        let h = if cx.art.is_some_and(|a| a.portrait) { PANEL_W * 4. / 3. } else { PANEL_W };
+        let h = if cx.art.is_some_and(|a| a.portrait) {
+            PANEL_W * 4. / 3.
+        } else if cx.app.lyrics_open() {
+            // Trang lời không có ô nào ở dưới: bìa phủ hết bảng, cắt đều hai bên.
+            LYRICS_H
+        } else {
+            PANEL_W
+        };
         let mut scrim = [0.60, 0.68, 0.84];
         if let Some(bg) = backdrop {
             scrim = bg.scrim;
@@ -281,22 +286,24 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
             let key = Key::at("home-still", std::sync::Arc::as_ptr(&bg.0) as usize);
             // Mép bìa vuông vẫn phải tan vào nền khi video dọc đang mờ dần vào.
             // Cả hai nút vẽ một lần lên cùng mặt ảnh, không thêm lớp hay mặt nạ GPU.
-            let still = stack([
-                fill(Node::new(Kind::Pic(bg))),
-                fill(space()).fill(Fill::Fade(vec![(0.82, deep.alpha(0.)), (0.98, deep)])),
-            ]);
+            let whole = cx.app.lyrics_open();
+            let mut still = vec![fill(space()).fill(Fill::Pic(bg))];
+            if !whole {
+                still.push(fill(space()).fill(Fill::Fade(vec![(0.82, deep.alpha(0.)), (0.98, deep)])));
+            }
+            let still = stack(still);
             let motion = if cx.app.animated_art_allowed() {
                 Motion::Cover { playing: cx.art.is_none() && cx.app.media.as_ref().is_some_and(|m| m.playing) }
             } else {
                 Motion::Slide
             };
-            layers.push(still.size(PANEL_W, PANEL_W).key(key, motion));
+            layers.push(still.size(PANEL_W, if whole { LYRICS_H } else { PANEL_W }).key(key, motion));
         }
         if let Some(art) = cx.art {
             layers.push(surface(art.clone(), PANEL_W, h).key(Key::at("home-video", art.id), Motion::Slide));
         }
         let stops = if cx.app.lyrics_open() {
-            lyric_scrim(scrim, cx.art.is_some(), h, deep)
+            lyric_scrim(scrim, cx.art.is_some(), h)
         } else {
             let middle = if cx.art.is_some() { 0.46 } else { (scrim[1] - 0.12).max(0.28) };
             // Mốc 150 DIP nằm ngay dưới thanh tua. Tan hết trước mép cuối, kể cả khi trôi nhẹ.
@@ -1806,13 +1813,72 @@ fn notice_row(cx: &Cx, n: &Notice, now: i64) -> Node<Action> {
         .hover(WHITE.alpha(0.14))
         .button(tf!("Đóng thông báo: {title}", "Dismiss: {title}"), Action::NoticeClose(n.id));
     let ago = ellipsis(short_ago(n.at, now), 13.0, 500).color(MUTED).max_w(110.0);
-    row([icon_box, info, row([ago, close]).gap(4.0)])
+    let head = row([icon_box, info, row([ago, close]).gap(4.0)])
     .gap(11.0)
     .pad(0.0, 8.0, 0.0, 8.0)
     .radius(12.0)
     .hover(WHITE.alpha(0.08))
     .key(Key::at("notice", n.id), Motion::Slide)
-    .button(title, Action::NoticeClick(n.id))
+    .button(title, Action::NoticeClick(n.id));
+    if n.toast.buttons.is_empty() || matches!(cx.app.open, Some(pilune_core::app::Open { place: Place::Panel(Page::Reply(_)), .. })) {
+        head
+    } else {
+        col([head, notice_buttons(cx, n)]).pad(0.,0.,0.,10.)
+    }
+}
+
+fn notice_buttons(cx: &Cx, n: &Notice) -> Node<Action> {
+    let mut rows = Vec::new();
+    for (group,buttons) in n.toast.buttons.chunks(3).enumerate() {
+        let mut kids = Vec::new();
+        for (i,b) in buttons.iter().enumerate() {
+            let color = match b.style.as_str() {
+                "Success" => pilune_core::color::OK,
+                "Critical" => BAD,
+                _ => WHITE,
+            };
+            let label = if cx.app.sending == Some(n.id) { "…" }
+                else if b.input.is_some() && !matches!(cx.app.open, Some(pilune_core::app::Open { place: Place::Panel(Page::Reply(_)), .. })) {
+                    t!("Trả lời…","Reply…")
+                } else { &b.label };
+            kids.push(row([ellipsis(label,13.,600).color(color).max_w(118.)]).center().grow().h(Len::Px(35.)).radius(11.)
+                .bg(color.alpha(0.12)).hover(color.alpha(0.21))
+                .button(label, Action::NoticeButton(n.id,group*3+i)));
+        }
+        rows.push(row(kids).gap(6.));
+    }
+    col(rows).gap(6.)
+}
+
+fn reply(cx: &Cx, id: u32, max_h: f32) -> Node<Action> {
+    let Some(n) = cx.app.notices.iter().find(|n| n.id==id) else { return empty_state(t!("Đã đóng","Dismissed")); };
+    let mut items = vec![notice_row(cx,n,cx.app.unix())];
+    for (i,field) in n.toast.inputs.iter().take(5).enumerate() {
+        let value = cx.app.reply_values.get(i).unwrap_or(&field.initial);
+        if !field.choices.is_empty() {
+            let name = field.choices.iter().find(|(v,_)| v==value).map_or("",|(_,s)|s.as_str());
+            items.push(row([ellipsis(&field.hint,13.,500).color(MUTED),ellipsis(name,14.,600).grow(),icon("f-chevron-right",14.)])
+                .gap(8.).h(Len::Px(38.)).pad(12.,0.,12.,0.).bg(TILE).radius(12.)
+                .button(name, Action::NoticeSelect(i)));
+            continue;
+        }
+        let edit: [fn(String)->Action;5] = [
+            |s| Action::NoticeEdit(0,s,false), |s| Action::NoticeEdit(1,s,false), |s| Action::NoticeEdit(2,s,false),
+            |s| Action::NoticeEdit(3,s,false), |s| Action::NoticeEdit(4,s,false),
+        ];
+        let send: [fn(String)->Action;5] = [
+            |s| Action::NoticeEdit(0,s,true), |s| Action::NoticeEdit(1,s,true), |s| Action::NoticeEdit(2,s,true),
+            |s| Action::NoticeEdit(3,s,true), |s| Action::NoticeEdit(4,s,true),
+        ];
+        let hint = if field.hint.is_empty() { t!("Trả lời…","Reply…") } else { &field.hint };
+        let input = Node::new(Kind::Input {
+            hint: hint.into(), style: TextStyle::new(14.,500), make: send[i],
+            live: Some(pilune_ui::node::Live { value:value.clone(), turn:id, typed:edit[i], nav: |_| None }), secret:false
+        }).grow().color(MUTED).h(Len::Px(40.)).align(Align::Center).key(Key::at("reply-input",u64::from(id)*5+i as u64),Motion::Slide);
+        items.push(row([input]).pad(12.,0.,12.,0.).bg(TILE).radius(12.));
+    }
+    items.push(notice_buttons(cx,n));
+    col(items).gap(9.).pad(18.,8.,18.,18.).max_h(max_h).scroll().w(Len::Px(PANEL_W))
 }
 
 // ---- Ô và trang Kệ file ----

@@ -79,6 +79,7 @@ pub enum Event {
     Notice(Notice),
     /// Thông báo đang nằm trong trung tâm thông báo của Windows, mới nhất đứng trước.
     Notices(Vec<Notice>),
+    NoticeResult(u32, bool),
     /// Không ẩn được taskbar, kèm lý do để hiện.
     TaskbarBusy(String),
     Autostart(bool),
@@ -182,6 +183,7 @@ pub enum Page {
     Focus,
     Todos,
     Notices,
+    Reply(u32),
     Project,
     Ports,
     Sites,
@@ -617,6 +619,9 @@ pub enum Action {
     TreeCreate(String),
     AgentClick(String),
     NoticeClick(u32),
+    NoticeButton(u32, usize),
+    NoticeEdit(usize, String, bool),
+    NoticeSelect(usize),
     /// Bỏ một thông báo mà không mở app của nó.
     NoticeClose(u32),
     NoticesRead,
@@ -772,6 +777,7 @@ pub enum Effect {
     OpenAgent(String),
     /// Mở app gửi thông báo rồi bỏ thông báo đó khỏi Windows.
     OpenNotice(u32),
+    InvokeNotice(Box<Notice>, usize, Vec<String>),
     /// Bỏ thông báo khỏi Windows, `None` là bỏ hết.
     CloseNotice(Option<u32>),
     RefreshQuota(Why),

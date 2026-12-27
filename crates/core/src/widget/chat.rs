@@ -217,6 +217,7 @@ mod tests {
 
     fn notice(id: u32, app: &str, app_id: &str, title: &str, body: &str, at: i64, icon: Option<Pic>) -> Notice {
         Notice {
+            toast: Default::default(),
             id,
             app_id: app_id.into(),
             app: app.into(),

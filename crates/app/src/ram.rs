@@ -57,7 +57,7 @@ pub(crate) fn cost(name: &'static str) -> Cost {
 
 impl Drop for Cost {
     fn drop(&mut self) {
-        let used = cycles() - self.1;
+        let used = cycles().saturating_sub(self.1);
         COSTS.with_borrow_mut(|all| match all.iter_mut().find(|c| c.0 == self.0) {
             Some(c) => (c.1, c.2) = (c.1 + 1, c.2 + used),
             None => all.push((self.0, 1, used)),
@@ -71,6 +71,14 @@ pub(crate) fn take_costs() -> String {
     let mut all = COSTS.take();
     all.sort_by_key(|c| std::cmp::Reverse(c.2));
     let mut out = format!("tong {}", cycles() / 1_000_000);
+    for (name, (count, used)) in pilune_ui::win::take_loop_cpu() {
+        if count != 0 {
+            let _ = write!(out, " {name}={count}/{}", used / 1_000_000);
+        }
+    }
+    let (events, [(scans, scan), (calls, callback)]) = pilune_platform::apps::take_app_costs();
+    let _ = write!(out, " | loc={events:?} quet={scans}/{} mau-sukien={calls}/{}",
+        scan / 1_000_000, callback / 1_000_000);
     for (name, count, used) in all {
         let _ = write!(out, " {name}={count}/{}", used / 1_000_000);
     }

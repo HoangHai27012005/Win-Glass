@@ -532,6 +532,69 @@ fn replay(serial: Option<bool>) {
 }
 
 #[test]
+#[ignore = "đo chu kỳ trên desktop riêng"]
+fn cpu_working() {
+    use pilune_ui::measure::take_cycles;
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL};
+    let name = windows::core::HSTRING::from(format!("PiluneWork{}", std::process::id()));
+    // SAFETY: Desktop mới, không thay đổi desktop nhập liệu.
+    unsafe {
+        let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+    }
+    let ui = Ui::new().unwrap();
+    let mut app = scene(false);
+    let mut pair = Pair { bar: Display::new(&ui), pill: Display::new(&ui), room: 0. };
+    pair.bar.win.origin(-16000, -16000, 1.);
+    pair.pill.win.origin(-16000, -16000, 1.);
+    ui.set_glass_blur(20.);
+    pair.draw(Cx::new(&app, 0, ui.ink()), false);
+    commit(&ui);
+    eprintln!("init {:?}", take_cycles());
+    take();
+    for hz in [125, 1000] {
+        for msg in [WM_NULL, WM_NCHITTEST, WM_MOUSEMOVE] {
+            let start = cycles();
+            for i in 0..10 * hz {
+                let offset = if msg == WM_NCHITTEST { -16000 } else { 0 };
+                let pt = ((offset + 16) << 16) | ((offset + i % 1920) & 65535);
+                // SAFETY: Chỉ gửi số nguyên vào HWND thử.
+                unsafe { SendMessageW(pair.bar.win.hwnd(), msg, Some(WPARAM(0)), Some(LPARAM(pt))) };
+            }
+            eprintln!("msg {msg} {hz} {}", cycles() - start);
+        }
+    }
+    let tray = app.tray_hidden.clone();
+    let start = cycles();
+    for i in 0..1000 {
+        let old = tray_agent_face(&app);
+        app.on(i, Msg::Event(Event::Tray(tray.clone())));
+        if tray_agent_dirty(&app, old) {
+            pair.draw(Cx::new(&app, 0, ui.ink()), false);
+        }
+    }
+    eprintln!("tray {} {:?}", cycles() - start, take_cycles());
+    let mut list = app.apps.clone();
+    assert!(list.iter().any(|a| !a.windows.is_empty()));
+    take();
+    let start = cycles();
+    for i in 0..125 {
+        let _render = span("render");
+        list.iter_mut().flat_map(|a| &mut a.windows).next().unwrap().title = format!("sample-{i}");
+        let old = TitleBatch::begin(&app);
+        let effects = app.on(1000 + i * 80, Msg::Event(Event::Apps(list.clone())));
+        if old.is_none_or(|old| old.dirty(&app, &effects)) {
+            pair.draw(Cx::new(&app, 0, ui.ink()), false);
+        }
+    }
+    let stats = take();
+    eprintln!("titles {} {:?} {:?}", cycles() - start, take_cycles(), stats);
+    assert!(stats.get("bar").is_none_or(|s| s.0 <= 1));
+    assert!(stats.get("layout").is_none_or(|s| s.0 <= 10));
+    assert!(!stats.contains_key("paint"));
+}
+
+#[test]
 #[ignore = "Tách CPU nhân và ứng dụng trên desktop riêng"]
 fn measured_messages() {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, GetWindowThreadProcessId, WM_NULL};

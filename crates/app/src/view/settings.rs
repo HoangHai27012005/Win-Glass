@@ -2804,6 +2804,17 @@ fn pill(cx: &Cx, s: &Settings) -> Vec<N> {
             ],
         ),
         group(
+            t!("Thông báo", "Notifications"),
+            vec![toggle(
+                cx,
+                t!("Chỉ hiện thông báo trên pill", "Notifications on the pill only"),
+                t!("Ẩn banner ở góc màn hình của Windows, vẫn có tiếng báo", "Hides the Windows corner banner and keeps the sound"),
+                c.pill.an_banner,
+                "pill",
+                "an_banner",
+            )],
+        ),
+        group(
             t!("Không báo tin từ các app này", "Mute these apps"),
             plain_list(cx, s, &c.pill.bo_qua_app, "pill", "bo_qua_app", t!("Thêm app", "Add app"), t!("Tên app, ví dụ Zalo", "App name, e.g. Zalo")),
         ),

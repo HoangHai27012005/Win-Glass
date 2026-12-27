@@ -49,7 +49,10 @@ fn main() -> ExitCode {
     }
     if has("--restore") {
         pilune_platform::procs::restore_quiet_windows();
-        return taskbar::restore();
+        let done = taskbar::restore();
+        // Sau khi thanh đã dừng, để nó không tắt lại banner.
+        pilune_platform::banners::restore();
+        return done;
     }
     if has("--bar") {
         if needs_guard(has("--khong-an-taskbar"), taskbar::has_guard()) {

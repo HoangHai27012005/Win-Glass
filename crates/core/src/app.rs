@@ -327,6 +327,8 @@ pub struct App {
     pub agents: Option<Vec<Agent>>,
     pub quotas: Vec<Quota>,
     pub notices: Vec<Notice>,
+    pub reply_values: Vec<String>,
+    pub sending: Option<u32>,
 
     pub sample: Sample,
     pub cpu_history: VecDeque<u8>,
@@ -528,6 +530,8 @@ impl App {
             terminal_alert: None,
             quotas,
             notices: Vec::new(),
+            reply_values: Vec::new(),
+            sending: None,
             sample: Sample::default(),
             cpu_history: VecDeque::with_capacity(HISTORY),
             gpu_history: VecDeque::with_capacity(HISTORY),
@@ -828,7 +832,7 @@ impl App {
                 self.media.as_ref(),
             )
         };
-        if self.pill.is_news() || self.shelf_drag {
+        if self.shelf_drag || (self.pill.is_news() && !matches!(&self.pill, Pill::Notice(n) if !n.toast.buttons.is_empty())) {
             self.state.hover_open = None;
         }
     }
@@ -940,6 +944,14 @@ impl App {
         self.lyrics.get(&key)?.as_ref()?.line_at(pos)
     }
 
+    /// Bài đang phát có lời, kể cả lúc đang dạo nhạc. Video thì không tính.
+    fn song_has_lyrics(&self) -> bool {
+        self.config.nhac.loi
+            && self.media.as_ref().filter(|m| !m.video).and_then(lyrics::track_key)
+                .and_then(|key| self.lyrics.get(&key)?.as_ref())
+                .is_some_and(|l| !l.lines.is_empty())
+    }
+
     /// Câu quyết định bề rộng pill lúc đang có lời, xem [`LyricsState::typical_long_line`]. Đoạn dạo dài thì `None`.
     pub fn lyric_for_width(&self) -> Option<&str> {
         let m = self.media.as_ref().filter(|_| self.config.nhac.loi)?;
@@ -980,6 +992,13 @@ impl App {
             return Some(pic);
         }
         local
+    }
+
+    /// Bìa nét nhất đang có, để phủ cả bảng.
+    pub fn current_backdrop(&self) -> Option<&Pic> {
+        let small = self.current_cover();
+        let big = self.media.as_ref().and_then(|m| m.backdrop.as_ref());
+        big.filter(|b| small.is_none_or(|s| s.0.w.min(s.0.h) < b.0.w.min(b.0.h))).or(small)
     }
 
     fn sync_artwork(&mut self, fx: &mut Vec<Effect>) {
@@ -1170,7 +1189,9 @@ impl App {
             && now >= at
         {
             self.state.hover_open = None;
-            if self.config.pill.mo_bang == OpenBy::ReChuot && !self.pill.is_news() {
+            if self.open.is_none() && let Pill::Notice(n) = &self.pill && !n.toast.buttons.is_empty() {
+                self.set_open(Some(Open { monitor: mon, place: Place::Panel(Page::Reply(n.id)), held: false }), fx);
+            } else if self.config.pill.mo_bang == OpenBy::ReChuot && !self.pill.is_news() {
                 self.set_open(Some(Open { monitor: mon, place: Place::Panel(Page::Home), held: false }), fx);
             }
         }
@@ -2174,8 +2195,23 @@ impl App {
             Event::Notice(notice) => {
                 self.on_notice(now, notice);
             }
+            Event::NoticeResult(id, ok) => {
+                self.sending = None;
+                if ok {
+                    self.on_action(now, self.first_bar(), Action::NoticeClose(id), fx);
+                }
+                let message = if ok { crate::t!("Đã gửi yêu cầu", "Request sent") }
+                    else { crate::t!("Không gửi được", "Could not send") };
+                self.state.pill.show_said(now, message.into(), ERROR_MS);
+            }
             Event::Notices(list) => {
-                self.notices = dedup_phone_link_notices(list);
+                let list = dedup_phone_link_notices(list);
+                let live = |n: &Notice| list.iter().any(|m| m.id == n.id && m.app_id == n.app_id && m.toast == n.toast);
+                self.state.pill.retain_notices(live);
+                if let Some(id) = self.reply_id() && !self.notices.iter().any(|n| n.id == id && live(n)) {
+                    self.set_open(None, fx);
+                }
+                self.notices = list;
             }
             Event::TaskbarBusy(reason) => {
                 self.state.pill.show_said(now, reason, ERROR_MS);
@@ -2259,7 +2295,8 @@ impl App {
                     return;
                 }
                 if !self.panel_open() && self.pill.is_news() {
-                    self.state.hover_open = None;
+                    self.state.hover_open = (self.open.is_none() && matches!(&self.pill, Pill::Notice(n) if !n.toast.buttons.is_empty()))
+                        .then_some((mon, now.saturating_add(HOVER_OPEN_MS)));
                     self.state.pill.pause_active(now);
                     return;
                 }
@@ -2275,7 +2312,7 @@ impl App {
                     self.state.pill_hovered = None;
                 }
                 self.state.hover_open = None;
-                self.state.pill.resume_active(now);
+                if self.reply_id().is_none() { self.state.pill.resume_active(now); }
                 // Kéo một ô ra ngoài để bỏ thì bảng vẫn phải mở tới lúc thả tay.
                 if self.tile_sorting.is_none()
                     && matches!(self.open, Some(Open { monitor: m, place: Place::Panel(_), held: false }) if m == mon)
@@ -2316,6 +2353,16 @@ impl App {
             Action::PillClick => {
                 self.state.hover_open = None;
                 self.state.hover_close = None;
+                if let Some(id) = self.reply_id() {
+                    self.set_open(Some(Open { monitor: mon, place: Place::Panel(Page::Reply(id)), held: true }), fx);
+                    return;
+                }
+                if let Pill::Notice(n) = &self.pill && !n.toast.buttons.is_empty() && self.pill_visible_on(mon)
+                    && !self.panel_open() {
+                    self.state.pill.pause_active(now);
+                    self.set_open(Some(Open { monitor: mon, place: Place::Panel(Page::Reply(n.id)), held: true }), fx);
+                    return;
+                }
                 if self.sort_pill_click(now, fx) {
                     return;
                 }
@@ -2360,7 +2407,7 @@ impl App {
                     }
                     return;
                 }
-                if !self.panel_open() && matches!(self.pill, Pill::Media(_)) && self.current_lyric().is_some() {
+                if !self.panel_open() && matches!(self.pill, Pill::Media(_)) && self.song_has_lyrics() {
                     self.on_action(now, mon, Action::Open(Place::Panel(Page::Lyrics)), fx);
                     return;
                 }
@@ -2376,6 +2423,10 @@ impl App {
                     let place = Place::Card(Card::Widget(crate::widget::intern("tai_xuong")));
                     self.set_open(Some(Open { monitor: mon, place, held: true }), fx);
                     return;
+                }
+                if !self.panel_open() {
+                    // Không có lời để xem thì luôn về trang đầu, không ở lại trang mở lần trước.
+                    self.select_page(0);
                 }
                 match &mut self.open {
                     // Bấm trong bảng đang mở chỉ giữ bảng lại, không đóng.
@@ -2907,12 +2958,60 @@ impl App {
                 self.set_open(None, fx);
                 fx.push(Effect::OpenAgent(id));
             }
+            Action::NoticeSelect(i) => {
+                if let Some(id) = self.reply_id()
+                    && let Some(field) = self.notices.iter().find(|n| n.id == id).and_then(|n| n.toast.inputs.get(i))
+                    && let Some(value) = self.reply_values.get_mut(i) && !field.choices.is_empty() {
+                    let next = field.choices.iter().position(|(v,_)| v == value).unwrap_or(0) + 1;
+                    value.clone_from(&field.choices[next % field.choices.len()].0);
+                    if let Some(o) = &mut self.open { o.held = true; }
+                }
+            }
+            Action::NoticeEdit(i, text, submit) => {
+                let Some(id) = self.reply_id() else { return };
+                let Some(value) = self.reply_values.get_mut(i) else { return };
+                *value = text;
+                if let Some(o) = &mut self.open { o.held = true; }
+                self.state.hover_close = None;
+                if submit && let Some(n) = self.notices.iter().find(|n| n.id == id) {
+                    let buttons = &n.toast.buttons;
+                    let index = buttons.iter().position(|b| b.input.as_ref() == Some(&n.toast.inputs[i].id))
+                        .or_else(|| (buttons.len()==1 && matches!(buttons[0].target, Activation::Callback{..})).then_some(0));
+                    if let Some(index) = index { self.on_action(now, mon, Action::NoticeButton(id,index),fx); }
+                }
+            }
+            Action::NoticeButton(id,index) => {
+                if self.sending.is_some() { return; }
+                let Some(n) = self.notices.iter().find(|n| n.id == id) else { return };
+                let Some(b) = n.toast.buttons.get(index) else { return };
+                if b.target == Activation::Dismiss {
+                    self.on_action(now,mon,Action::NoticeClose(id),fx);
+                    return;
+                }
+                let needs_input = b.input.is_some() || !n.toast.buttons.iter().any(|other| other.input.is_some());
+                if needs_input && !n.toast.inputs.is_empty() && matches!(b.target, Activation::Callback{..}) && self.reply_id()!=Some(id) {
+                    self.set_open(Some(Open { monitor: mon, place: Place::Panel(Page::Reply(id)), held: true }),fx);
+                    return;
+                }
+                let values = if needs_input && self.reply_id()==Some(id) { self.reply_values.clone() } else { Vec::new() };
+                if values.iter().any(|s| s.len()>8192 || s.contains('\0')) ||
+                    n.toast.inputs.iter().zip(&values).any(|(f,v)| (b.input.as_ref()==Some(&f.id) ||
+                        (n.toast.buttons.len()==1 && f.choices.is_empty())) && v.trim().is_empty()) {
+                    self.state.pill.show_said(now,crate::t!("Kiểm tra nội dung","Check your reply").into(),ERROR_MS);
+                    return;
+                }
+                self.sending = Some(id);
+                fx.push(Effect::InvokeNotice(Box::new(n.clone()),index,values));
+            }
             Action::NoticeClick(id) => {
+                self.state.pill.retain_notices(|n| n.id != id);
                 self.notices.retain(|n| n.id != id);
                 self.set_open(None, fx);
                 fx.push(Effect::OpenNotice(id));
             }
             Action::NoticeClose(id) => {
+                self.state.pill.retain_notices(|n| n.id != id);
+                if self.reply_id() == Some(id) { self.set_open(None, fx); }
                 self.notices.retain(|n| n.id != id);
                 fx.push(Effect::CloseNotice(Some(id)));
             }
@@ -2921,6 +3020,7 @@ impl App {
                 fx.push(Effect::Save(Box::new(self.saved.clone())));
             }
             Action::NoticesClear => {
+                self.state.pill.retain_notices(|_| false);
                 self.notices.clear();
                 fx.push(Effect::CloseNotice(None));
             }
@@ -3144,6 +3244,10 @@ impl App {
         }
     }
 
+    fn reply_id(&self) -> Option<u32> {
+        match self.open { Some(Open { place: Place::Panel(Page::Reply(id)), .. }) => Some(id), _ => None }
+    }
+
     pub(crate) fn set_open(&mut self, next: Option<Open>, fx: &mut Vec<Effect>) {
         if !matches!(next,Some(Open{place:Place::Panel(Page::Image),..})){ self.image=None; }
         self.new_todo = None;
@@ -3240,7 +3344,25 @@ impl App {
             self.state.tray_kill_until = None;
         }
         self.back = page_rank(&next) < page_rank(&self.open);
+        let old_reply = self.reply_id();
         let before = std::mem::replace(&mut self.open, next);
+        if let Some(id) = self.reply_id() {
+            self.direct = Some(Page::Reply(id));
+        }
+        if old_reply != self.reply_id() {
+            self.reply_values.clear();
+            if old_reply.is_some() && self.state.pill_hovered.is_none() {
+                self.state.pill.resume_active(self.now);
+            }
+            if let Some(id) = self.reply_id() {
+                if matches!(&self.pill, Pill::Notice(n) if n.id == id) {
+                    self.state.pill.pause_active(self.now);
+                }
+                if let Some(n) = self.notices.iter().find(|n| n.id == id) {
+                    self.reply_values.extend(n.toast.inputs.iter().map(|f| f.initial.clone()));
+                }
+            }
+        }
         self.start_moved(before.as_ref(), fx);
         self.control_moved(before.as_ref(), fx);
     }
@@ -4369,7 +4491,7 @@ impl App {
         }
 
         let focus = self.is_focus();
-        if let Some(code) = code::find(&notice.title, &notice.body) {
+        if !notice.toast.persistent() && let Some(code) = code::find(&notice.title, &notice.body) {
             self.state.pill.push(
                 now,
                 News::Code { app: notice.app, code, ends: now.saturating_add(CODE_MS) },
@@ -4661,6 +4783,7 @@ mod tests {
 
     fn mk_notice(id: u32, app: &str, title: &str, body: &str) -> Notice {
         Notice {
+            toast: Default::default(),
             id,
             app_id: app.to_lowercase(),
             app: app.into(),
@@ -4733,6 +4856,7 @@ mod tests {
             artist: "Claude Debussy".into(),
             album: String::new(),
             cover: None,
+            backdrop: None,
             playing,
             position: 0,
             at: 0,
@@ -4740,6 +4864,7 @@ mod tests {
             can_prev: true,
             can_next: true,
             can_seek: true,
+            video: false,
         }
     }
 
@@ -4907,6 +5032,24 @@ mod tests {
         assert_eq!(app4.open, None);
         app4.on(470, Msg::Event(Event::Wake));
         assert_eq!(app4.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: false }));
+    }
+
+    #[test]
+    fn click_opens_lyrics_only_for_songs_that_have_them() {
+        let song = lyrics::parse_lrc("[00:20.00]Gió về");
+        // Tên trường hợp, có lời, là video, mở trang lời.
+        for (name, found, video, wants) in [("có lời", true, false, true), ("không lời", false, false, false), ("video", true, true, false)] {
+            let mut app = mk_app();
+            // Đang ở đoạn dạo, chưa tới câu đầu.
+            let m = Media { position: 1_000, video, ..mk_media(true) };
+            app.lyrics.insert(lyrics::track_key(&m).unwrap(), found.then(|| song.clone()));
+            app.on(0, Msg::Event(Event::Media(Some(m))));
+            assert!(matches!(app.pill, Pill::Media(_)));
+            app.select_page(app.config.pill.trang.len());
+            app.on(10, Msg::Do(0, Action::PillClick));
+            assert_eq!(app.lyrics_open(), wants, "{name}");
+            assert!(app.open.is_some() && (wants || app.page_index() == 0), "{name}");
+        }
     }
 
     #[test]
@@ -5250,6 +5393,48 @@ mod tests {
     // ---- Ưu tiên pill ----
 
     #[test]
+    fn reply_stays_bound_to_original_notice_until_escape_or_removal() {
+        let mut app = mk_app();
+        let mut n = mk_notice(7,"Chat","Lan","A");
+        let toast = std::sync::Arc::make_mut(&mut n.toast);
+        toast.inputs.push(ToastInput { id:"msg".into(), ..Default::default() });
+        toast.buttons.push(ToastButton { label:"Send".into(), input:Some("msg".into()), style:String::new(),
+            target: Activation::Callback { clsid:1, args:String::new(),background:false } });
+        app.on(0,Msg::Event(Event::Notice(n.clone())));
+        app.on(1,Msg::Do(0,Action::PillEnter));
+        app.on(500,Msg::Event(Event::Wake));
+        assert_eq!(app.reply_id(),Some(7));
+        assert!(!app.open.as_ref().unwrap().held);
+        app.on(501,Msg::Do(0,Action::PillClick));
+        app.on(502,Msg::Do(0,Action::NoticeEdit(0,"abc".into(),false)));
+        app.on(503,Msg::Do(0,Action::PillLeave));
+        app.on(70000,Msg::Event(Event::Notice(mk_notice(8,"Chat","An","B"))));
+        assert_eq!(app.reply_id(),Some(7));
+        assert_eq!(app.reply_values,["abc"]);
+        assert!(matches!(app.pill,Pill::Notice(ref n) if n.id==7));
+        let fx=app.on(70001,Msg::Do(0,Action::NoticeEdit(0,"abc".into(),true)));
+        assert!(fx.iter().any(|e| matches!(e,Effect::InvokeNotice(n,0,v) if n.id==7 && v==&["abc"])));
+        app.on(70002,Msg::Do(0,Action::Back));
+        assert!(app.open.is_none() && app.reply_values.is_empty());
+        app.on(70003,Msg::Event(Event::Notices(vec![])));
+        assert!(!matches!(app.pill,Pill::Notice(_)));
+    }
+
+    #[test]
+    fn calls_preempt_and_reminders_survive_queue_ttl() {
+        let mut app = mk_app();
+        for (id,scenario) in [(1,"reminder"),(2,"incomingCall")] {
+            let mut n = mk_notice(id,"Chat","Lan","A");
+            std::sync::Arc::make_mut(&mut n.toast).scenario = scenario.into();
+            app.on(id as u64,Msg::Event(Event::Notice(n)));
+        }
+        app.on(100000,Msg::Event(Event::Wake));
+        assert!(matches!(app.pill,Pill::Notice(ref n) if n.id==2));
+        app.on(100001,Msg::Do(0,Action::NoticeClose(2)));
+        assert!(matches!(app.pill,Pill::Notice(ref n) if n.id==1));
+    }
+
+    #[test]
     fn notice_burst_keeps_fifo_beyond_thirty_seconds() {
         let mut app = mk_app();
         for id in 1..=8 {
@@ -5357,6 +5542,7 @@ mod tests {
     fn phone_link_dedups_within_10_minutes_keeps_desktop_app_and_allows_other_apps_twice() {
         let mut app = mk_app();
         let pl = |id, title: &str, body: &str, at| Notice {
+            toast: Default::default(),
             id,
             app_id: "Microsoft.YourPhone_8wekyb3d8bbwe!App".into(),
             app: "Phone Link".into(),
@@ -5366,6 +5552,7 @@ mod tests {
             at,
         };
         let desk = |id, app_name: &str, title: &str, body: &str, at| Notice {
+            toast: Default::default(),
             id,
             app_id: app_name.to_lowercase(),
             app: app_name.into(),

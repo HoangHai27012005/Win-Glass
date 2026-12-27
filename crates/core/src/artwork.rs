@@ -898,6 +898,7 @@ mod tests {
             artist: artist.into(),
             album: album.into(),
             cover: None,
+            backdrop: None,
             playing,
             position: 0,
             at: 0,
@@ -905,6 +906,7 @@ mod tests {
             can_prev: true,
             can_next: true,
             can_seek: true,
+            video: false,
         }
     }
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Expand notifications on the pill to reply, choose an option or use supported app actions. Calls, alarms and reminders stay visible. Windows banners remain enabled for alarms and apps with unsupported call controls.
+- Notifications from registered apps appear on the pill. The Windows corner banner is hidden while Pilune runs, with its sound and history kept. Turn it off in Settings, Pill.
+- Lyrics light up word by word with a soft edge and a small lift, also for songs that only have line timing (word timing is estimated). The current line grows slightly.
+- Clicking the pill opens lyrics when the song has them, and the first page for videos and songs without lyrics.
+- Sharp album art now covers the whole lyrics page.
 - Focus sessions now support tasks, optional breaks, local history and a seven-day chart. An opt-in block list minimizes distracting apps and browser windows during focus.
 - Added meeting links and reminders, backed-up settings reset and optional credential removal.
 - Name screenshots with local OCR and undo a history rename.
