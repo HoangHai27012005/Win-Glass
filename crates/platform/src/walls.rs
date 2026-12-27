@@ -4,11 +4,11 @@ use pilune_core::t;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{ffi::OsString, fs, io, thread};
 
-use pilune_core::data::{Bitmap, MonitorId, Pic, Rect, Wall, WallTab, Walls, WallsState};
+use pilune_core::data::{Bitmap, MonitorId, Pic, Rect, Wall, WallAsk, WallTab, Walls, WallsState};
 use pilune_core::msg::{Emit, Event};
 use serde_json::{Map, Value};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
@@ -20,6 +20,8 @@ use crate::{http, screens::{Screen, ensure_dpi_aware}, status::ComGuard, worker:
 const CACHE_LIMIT: u64 = 500 * 1024 * 1024;
 const THUMB: (u32, u32) = (340, 192);
 const SHOW_COUNT: usize = 6;
+const SHOW_BIG: usize = 12;
+const FETCH_AT_ONCE: usize = 6;
 const WH_LIMIT_PER_MIN: usize = 45;
 
 /// 24 tranh CC0 chọn sẵn của Cleveland Museum: mã, số hiệu (thư mục ảnh trên máy chủ), tên tiếng Việt, tác giả và năm.
@@ -62,7 +64,7 @@ struct Entry { id: String, title: String, by: String, src: Source }
 
 #[derive(Default)]
 struct Inner {
-    screens: Vec<Screen>, open: Option<(WallTab, WallsState)>, seq: u64,
+    screens: Vec<Screen>, open: Option<(WallAsk, WallsState)>, seq: u64,
     shown: Vec<(Entry, Option<Pic>)>, current: Vec<Option<String>>, busy: Option<String>,
     undo: HashMap<String, PathBuf>, known: HashMap<String, Entry>, art_cursor: usize,
     pools: [Vec<Entry>; 4], wh_hits: VecDeque<Instant>, last_emitted: Option<Walls>,
@@ -91,6 +93,16 @@ impl WallLibrary {
         Self { shared: Arc::new(Shared { local: local.to_path_buf(), folder, decode, emit, wall_io, fetch, dead: AtomicBool::new(false), st: Mutex::new(inner) }) }
     }
 
+    /// Mở hộp thoại chọn ảnh. `None` là đặt cho mọi màn hình.
+    pub fn pick(&self, monitor: Option<MonitorId>) {
+        let s = self.shared.clone();
+        worker::aside(move || {
+            let Some(path) = pick_file() else { return };
+            let entry = Entry { id: path.to_string_lossy().into_owned(), title: file_stem(&path), by: String::new(), src: Source::Local(path) };
+            apply_all(&s, next_turns(&s, monitor), &entry);
+        });
+    }
+
     pub fn screens(&self, screens: &[Screen]) {
         let mut st = self.shared.st.lock().unwrap();
         st.screens = screens.to_vec();
@@ -98,99 +110,112 @@ impl WallLibrary {
     }
 
     /// Nhóm đang mở trong thẻ, `None` là thẻ đã đóng.
-    pub fn look(&self, tab: Option<WallTab>) {
+    pub fn look(&self, ask: Option<WallAsk>) {
         let mut st = self.shared.st.lock().unwrap();
         st.seq = st.seq.wrapping_add(1);
         let seq = st.seq;
-        st.open = tab.map(|t| (t, WallsState::Loading));
+        st.open = ask.map(|a| (a, WallsState::Loading));
         st.shown.clear();
         st.last_emitted = None;
-        if let Some(t) = tab {
+        if let Some(ask) = ask {
             emit_now(&self.shared, &mut st);
             drop(st);
             let s = self.shared.clone();
-            worker::aside(move || load_tab(&s, t, seq));
+            worker::aside(move || load_tab(&s, ask, seq));
         }
     }
 
-    fn turn(&self, monitor: MonitorId) -> u64 {
-        let mut st = self.shared.st.lock().unwrap();
-        let turn = st.turns.entry(monitor).or_default();
-        *turn += 1;
-        *turn
-    }
-
-    pub fn set(&self, monitor: MonitorId, id: String) {
-        let (s, turn) = (self.shared.clone(), self.turn(monitor));
+    /// `None` là mọi màn hình.
+    pub fn set(&self, monitor: Option<MonitorId>, id: String) {
+        let (s, turns) = (self.shared.clone(), next_turns(&self.shared, monitor));
         worker::aside(move || {
             let entry = s.st.lock().unwrap().known.get(&id).cloned().or_else(|| {
                 let p = PathBuf::from(&id);
                 p.is_file().then(|| Entry { id: id.clone(), title: file_stem(&p), by: String::new(), src: Source::Local(p) })
             });
             match entry {
-                Some(e) => apply_entry(&s, monitor, turn, &e),
+                Some(e) => apply_all(&s, turns, &e),
                 // Không còn biết ảnh này (cấu hình vừa đổi): gửi lại trạng thái thật để ô ảnh thôi báo đang tải.
                 None => { let mut st = s.st.lock().unwrap(); st.last_emitted = None; emit_now(&s, &mut st); }
             }
         });
     }
 
-    pub fn random(&self, monitor: MonitorId, tab: WallTab) {
-        let (s, turn) = (self.shared.clone(), self.turn(monitor));
+    pub fn random(&self, monitor: Option<MonitorId>, tab: WallTab) {
+        let (s, turns) = (self.shared.clone(), next_turns(&self.shared, monitor));
         worker::aside(move || {
             let (exclude, cur) = {
                 let st = s.st.lock().unwrap();
-                (st.shown.iter().map(|(e, _)| e.id.clone()).collect::<HashSet<_>>(), st.current.get(monitor).cloned().flatten())
+                (st.shown.iter().map(|(e, _)| e.id.clone()).collect::<HashSet<_>>(), st.current.get(monitor.unwrap_or(0)).cloned().flatten())
             };
-            if let Some(e) = fetch_tab(&s, tab, 1, &exclude, true, cur.as_deref()).into_iter().next() { apply_entry(&s, monitor, turn, &e); }
+            if let Some(e) = fetch_tab(&s, tab, 1, &exclude, true, cur.as_deref()).into_iter().next() { apply_all(&s, turns, &e); }
         });
     }
 
-    pub fn undo(&self, monitor: MonitorId) {
+    pub fn undo(&self, monitor: Option<MonitorId>) {
         let s = self.shared.clone();
-        self.turn(monitor);
-        worker::aside(move || {
-            let (screen, orig) = {
-                let st = s.st.lock().unwrap();
-                let Some(sc) = st.screens.get(monitor).cloned() else { return };
-                (sc.clone(), st.undo.get(&sc.device).cloned())
-            };
-            let Some(orig) = orig else { return };
-            let ok = orig.is_file() && (s.wall_io)(&screen, Some(&orig)).is_some();
-            let mut st = s.st.lock().unwrap();
-            if ok || !orig.is_file() { st.undo.remove(&screen.device); save_undo(&s.local.join("hinh-nen-cu.json"), &st.undo); }
-            if ok {
-                let id = match_path_id(&orig, &s.local.join("hinh-nen"), &st.known);
-                if let Some(slot) = st.current.get_mut(monitor) { *slot = id; }
-            }
-            emit_now(&s, &mut st);
-        });
+        let turns = next_turns(&s, monitor);
+        worker::aside(move || for (monitor, _) in turns { undo_one(&s, monitor); });
     }
 }
 
-fn stale(s: &Shared, tab: WallTab, seq: u64) -> bool {
-    s.dead.load(Ordering::Acquire) || { let st = s.st.lock().unwrap(); st.seq != seq || st.open.map(|o| o.0) != Some(tab) }
+fn undo_one(s: &Shared, monitor: MonitorId) {
+    let (screen, orig) = {
+        let st = s.st.lock().unwrap();
+        let Some(sc) = st.screens.get(monitor).cloned() else { return };
+        (sc.clone(), st.undo.get(&sc.device).cloned())
+    };
+    let Some(orig) = orig else { return };
+    let ok = orig.is_file() && (s.wall_io)(&screen, Some(&orig)).is_some();
+    let mut st = s.st.lock().unwrap();
+    if ok || !orig.is_file() { st.undo.remove(&screen.device); save_undo(&s.local.join("hinh-nen-cu.json"), &st.undo); }
+    if ok {
+        let id = match_path_id(&orig, &s.local.join("hinh-nen"), &st.known);
+        if let Some(slot) = st.current.get_mut(monitor) { *slot = id; }
+    }
+    emit_now(s, &mut st);
+}
+
+/// Bắt đầu một lượt đổi ảnh mới, mọi lượt đang dở trên các màn hình đó thôi.
+fn next_turns(s: &Shared, monitor: Option<MonitorId>) -> Vec<(MonitorId, u64)> {
+    let mut st = s.st.lock().unwrap();
+    let all = st.screens.len();
+    monitor.map_or(0..all, |m| m..m + 1).map(|m| {
+        let turn = st.turns.entry(m).or_default();
+        *turn += 1;
+        (m, *turn)
+    }).collect()
+}
+
+fn apply_all(s: &Shared, turns: Vec<(MonitorId, u64)>, entry: &Entry) {
+    for (monitor, turn) in turns { apply_entry(s, monitor, turn, entry); }
+}
+
+fn stale(s: &Shared, seq: u64) -> bool {
+    s.dead.load(Ordering::Acquire) || s.st.lock().unwrap().seq != seq
 }
 
 fn emit_now(s: &Shared, st: &mut Inner) {
-    let Some((tab, state)) = st.open else { return };
+    let Some((ask, state)) = st.open else { return };
     let undo = st.screens.iter().any(|sc| st.undo.get(&sc.device).is_some_and(|p| p.is_file()));
     let next = Walls {
-        tab, state, current: st.current.clone(), busy: st.busy.clone(), undo,
+        ask, state, current: st.current.clone(), busy: st.busy.clone(), undo,
         list: st.shown.iter().map(|(e, t)| Wall { id: e.id.clone(), title: e.title.clone(), by: e.by.clone(), thumb: t.clone() }).collect(),
     };
     if st.last_emitted.as_ref() != Some(&next) { st.last_emitted = Some(next.clone()); (s.emit)(Event::Walls(next)); }
 }
 
-fn load_tab(s: &Shared, tab: WallTab, seq: u64) {
+fn load_tab(s: &Shared, ask: WallAsk, seq: u64) {
+    let tab = ask.tab;
     let screens = s.st.lock().unwrap().screens.clone();
     let os_paths: Vec<Option<PathBuf>> = screens.iter().map(|sc| (s.wall_io)(sc, None)).collect();
-    if stale(s, tab, seq) { return; }
+    if stale(s, seq) { return; }
     let cache = s.local.join("hinh-nen");
-    let entries = fetch_tab(s, tab, SHOW_COUNT, &HashSet::new(), false, None);
+    let count = if ask.big { SHOW_BIG } else { SHOW_COUNT };
+    let entries = fetch_tab(s, tab, count, &HashSet::new(), false, None);
     if !show(s, tab, seq, &entries, &os_paths) && tab != WallTab::Mine {
         // Mất mạng: không ảnh nhỏ nào tới thì hiện những ảnh đã tải trước đây.
-        show(s, tab, seq, &cached_disk_entries(&cache, tab, &HashSet::new(), SHOW_COUNT), &os_paths);
+        show(s, tab, seq, &cached_disk_entries(&cache, tab, &HashSet::new(), count), &os_paths);
     }
     if tab != WallTab::Mine && !s.dead.load(Ordering::Acquire) { prune(s); }
 }
@@ -212,34 +237,38 @@ fn fetch_ok(url: &str, limit: usize, timeout: Duration) -> io::Result<Vec<u8>> {
 fn show(s: &Shared, tab: WallTab, seq: u64, entries: &[Entry], os_paths: &[Option<PathBuf>]) -> bool {
     {
         let mut st = s.st.lock().unwrap();
-        if s.dead.load(Ordering::Acquire) || st.seq != seq || st.open.map(|o| o.0) != Some(tab) { return false; }
+        if s.dead.load(Ordering::Acquire) || st.seq != seq { return false; }
         for e in entries { st.known.insert(e.id.clone(), e.clone()); }
-        st.current = os_paths.iter().map(|p| p.as_ref().and_then(|p| match_path_id(p, &s.local.join("hinh-nen"), &st.known))).collect();
+        st.current = os_paths.iter().map(|p| match_path_id(p.as_ref()?, &s.local.join("hinh-nen"), &st.known)).collect();
         let state = if !entries.is_empty() { WallsState::Ok } else if tab == WallTab::Mine { WallsState::Empty } else { WallsState::Offline };
-        st.open = Some((tab, state));
+        if let Some(open) = &mut st.open { open.1 = state; }
         st.shown = entries.iter().cloned().map(|e| (e, None)).collect();
         emit_now(s, &mut st);
     }
-    let any = AtomicBool::new(false);
-    thread::scope(|scope| {
-        for (idx, entry) in entries.iter().enumerate() {
-            let any = &any;
-            scope.spawn(move || {
-                if stale(s, tab, seq) { return; }
-                let Some(path) = resolve_file(s, entry, false) else { return };
+    let (any, next) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let run = || {
+        loop {
+            let idx = next.fetch_add(1, Ordering::Relaxed);
+            let Some(entry) = entries.get(idx) else { return };
+            // Hỏng một ảnh thì sang ảnh kế tiếp.
+            let _ = (|| {
+                if stale(s, seq) { return None; }
+                let path = resolve_file(s, entry, false)?;
                 let Some(pic) = (s.decode)(&path, (680, 680)).map(|p| crop_thumb(&p)) else {
                     if matches!(entry.src, Source::Remote { .. }) { let _ = fs::remove_file(&path); }
-                    return;
+                    return None;
                 };
                 any.store(true, Ordering::Relaxed);
                 let mut st = s.st.lock().unwrap();
-                if st.seq == seq && st.open.map(|o| o.0) == Some(tab) && let Some(slot) = st.shown.get_mut(idx) {
+                if st.seq == seq && let Some(slot) = st.shown.get_mut(idx) {
                     slot.1 = Some(pic);
                     emit_now(s, &mut st);
                 }
-            });
+                Some(())
+            })();
         }
-    });
+    };
+    thread::scope(|scope| for _ in 0..entries.len().min(FETCH_AT_ONCE) { scope.spawn(run); });
     any.into_inner()
 }
 
@@ -427,6 +456,25 @@ fn scan_mine(dir: &Path) -> Vec<Entry> {
     found.into_iter().map(|(_, p)| Entry { id: p.to_string_lossy().into_owned(), title: file_stem(&p), by: String::new(), src: Source::Local(p) }).collect()
 }
 
+/// Hộp chọn file của Windows. Gọi ở luồng nền.
+fn pick_file() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows::core::w;
+    let _com = ComGuard::init();
+    // SAFETY: COM đã khởi tạo trên luồng này, các chuỗi là hằng, PWSTR được trả lại bằng CoTaskMemFree.
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let _ = dialog.SetTitle(t!(w!("Chọn hình nền"), w!("Choose wallpaper")));
+        if let Ok(o) = dialog.GetOptions() { let _ = dialog.SetOptions(o | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM); }
+        let _ = dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: t!(w!("Ảnh"), w!("Pictures")), pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp") }]);
+        crate::files::with_dialog_owner(|owner| dialog.Show(owner)).ok()?;
+        let raw = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(raw.0.cast()));
+        path
+    }
+}
+
 fn prune_cache(dir: &Path, max_bytes: u64, keep: &HashSet<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     let keep_low: HashSet<String> = keep.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
@@ -533,7 +581,7 @@ fn os_wall_io(screen: &Screen, set: Option<&Path>) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use pilune_core::data::MonitorInfo;
-    use std::sync::{atomic::AtomicUsize, mpsc};
+    use std::sync::mpsc;
 
     struct Temp(PathBuf);
     impl Temp {
@@ -599,29 +647,29 @@ mod tests {
             (lib, rx)
         };
         let (lib, rx) = open(&cur);
-        lib.look(Some(WallTab::Mine));
+        lib.look(Some(WallTab::Mine.into()));
         let ws = drain(&rx).unwrap();
         assert_eq!((ws.state, ws.undo, ws.list.len()), (WallsState::Ok, false, 6));
         let shown: HashSet<_> = ws.list.iter().map(|x| x.id.clone()).collect();
-        lib.set(0, bad.to_string_lossy().into_owned());
+        lib.set(Some(0), bad.to_string_lossy().into_owned());
         let _ = drain(&rx);
         assert_eq!(*cur.lock().unwrap(), orig);
-        lib.random(0, WallTab::Mine);
+        lib.random(Some(0), WallTab::Mine);
         assert!(drain(&rx).unwrap().undo && !shown.contains(&cur.lock().unwrap().to_string_lossy().into_owned()));
-        lib.set(0, files[6].to_string_lossy().into_owned());
+        lib.set(Some(0), files[6].to_string_lossy().into_owned());
         let _ = drain(&rx);
         drop(lib);
 
         let (lib2, rx2) = open(&cur);
-        lib2.look(Some(WallTab::Mine));
+        lib2.look(Some(WallTab::Mine.into()));
         assert!(drain(&rx2).unwrap().undo);
-        lib2.undo(0);
+        lib2.undo(Some(0));
         assert!(!drain(&rx2).unwrap().undo && *cur.lock().unwrap() == orig);
-        lib2.set(0, files[6].to_string_lossy().into_owned());
+        lib2.set(Some(0), files[6].to_string_lossy().into_owned());
         let _ = drain(&rx2);
         fs::remove_file(&orig).unwrap();
         lib2.look(None);
-        lib2.look(Some(WallTab::Mine));
+        lib2.look(Some(WallTab::Mine.into()));
         assert!(!drain(&rx2).unwrap().undo);
     }
 
@@ -634,7 +682,7 @@ mod tests {
         let lib = WallLibrary::build(&tmp.0, String::new(), &[screen()], decode, Arc::new(move |ev| { let _ = tx.send(ev); }), Arc::new(|_, _| None),
             Arc::new(move |url, _, _| if net.load(Ordering::SeqCst) && url.ends_with("_web.jpg") { Ok(b"img".to_vec()) } else { Err(io::ErrorKind::NotFound.into()) }));
         let next = || { let Ok(Event::Walls(w)) = rx.recv_timeout(Duration::from_secs(2)) else { panic!("không có tin") }; w };
-        lib.look(Some(WallTab::Art));
+        lib.look(Some(WallTab::Art.into()));
         assert_eq!(next().state, WallsState::Loading);
         let names = next();
         assert_eq!((names.state, names.list[0].title.as_str(), names.list[0].by.as_str()), (WallsState::Ok, "Núi Schroon sau cơn bão", "Thomas Cole, 1838"));
@@ -643,11 +691,11 @@ mod tests {
 
         // Mất mạng, chưa lưu bức nào cỡ lớn.
         online.store(false, Ordering::SeqCst);
-        lib.look(Some(WallTab::Art));
+        lib.look(Some(WallTab::Art.into()));
         assert_eq!(drain(&rx).unwrap().state, WallsState::Offline);
         // Mất mạng, đã từng đặt một bức.
         fs::write(tmp.0.join("hinh-nen/art-93014.jpg"), b"img").unwrap();
-        lib.look(Some(WallTab::Art));
+        lib.look(Some(WallTab::Art.into()));
         let saved = drain(&rx).unwrap();
         assert_eq!((saved.state, saved.list.len(), saved.list[0].title.as_str()), (WallsState::Ok, 1, "Núi Schroon sau cơn bão"));
         assert!(saved.list[0].thumb.is_some());
@@ -664,18 +712,18 @@ mod tests {
         let lib = WallLibrary::build(&tmp.0, String::new(), &[screen()], decode, Arc::new(move |ev| { let _ = tx.send(ev); }),
             Arc::new(move |_, to| { let p = to?; log.lock().unwrap().push(file_stem(p)); Some(p.to_path_buf()) }),
             Arc::new(move |url, _, _| { if url.contains("1917.1335_print") { let _ = gate_rx.lock().unwrap().recv_timeout(Duration::from_secs(3)); } Ok(b"img".to_vec()) }));
-        lib.look(Some(WallTab::Art));
+        lib.look(Some(WallTab::Art.into()));
         let _ = drain(&rx);
-        lib.set(0, "art-93014".into());
+        lib.set(Some(0), "art-93014".into());
         std::thread::sleep(Duration::from_millis(60));
-        lib.set(0, "art-125234".into());
+        lib.set(Some(0), "art-125234".into());
         assert_eq!(drain(&rx).unwrap().current, [Some("art-125234".to_string())]);
         gate_tx.send(()).unwrap();
         let _ = drain(&rx);
         assert_eq!(*set.lock().unwrap(), ["art-125234"]);
 
         // Ảnh không còn biết tới: vẫn phải có tin trả lời để ô ảnh thôi báo đang tải.
-        lib.set(0, "wh-khong-co".into());
+        lib.set(Some(0), "wh-khong-co".into());
         assert_eq!(drain(&rx).unwrap().busy, None);
     }
 
@@ -692,12 +740,12 @@ mod tests {
                 let _ = gate_rx.lock().unwrap().recv_timeout(Duration::from_secs(2));
                 Ok(br#"{"data":[{"id":"abc","path":"https://w.wallhaven.cc/full/ab/wallhaven-abc.jpg","dimension_x":1920,"dimension_y":1080}]}"#.to_vec())
             } else { Err(io::ErrorKind::NotFound.into()) }));
-        lib.look(Some(WallTab::Nature));
-        lib.look(Some(WallTab::Mine));
+        lib.look(Some(WallTab::Nature.into()));
+        lib.look(Some(WallTab::Mine.into()));
         let _ = gate_tx.send(());
         let (mut saw_mine, mut nature_after_mine) = (false, false);
         while let Ok(Event::Walls(ws)) = rx.recv_timeout(Duration::from_millis(450)) {
-            if ws.tab == WallTab::Mine { saw_mine = true; } else if saw_mine && ws.tab == WallTab::Nature { nature_after_mine = true; }
+            if ws.ask.tab == WallTab::Mine { saw_mine = true; } else if saw_mine && ws.ask.tab == WallTab::Nature { nature_after_mine = true; }
         }
         assert!(saw_mine && !nature_after_mine);
     }

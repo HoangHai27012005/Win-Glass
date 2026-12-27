@@ -92,6 +92,7 @@ pub enum Event {
     Radios(Radios),
     Wifi(Option<Wifi>),
     Bluetooth(Vec<BtDevice>),
+    Pairing(crate::bluetooth::Update),
     Sound(Option<Sound>),
     Displays(Option<Displays>),
     Power(Power),
@@ -221,7 +222,7 @@ pub struct Look {
     pub ports: bool,
     pub containers: bool,
     pub tokens: bool,
-    pub walls: Option<WallTab>,
+    pub walls: Option<WallAsk>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +230,7 @@ pub enum ControlPage {
     Main,
     Wifi,
     Bluetooth,
+    Batteries,
     Sound,
     Display,
     Power,
@@ -407,6 +409,7 @@ pub enum Set {
     WifiJoin(String, Option<Secret>),
     WifiLeave,
     BtConnect(String, bool),
+    Pairing(crate::bluetooth::Command),
     Brightness(MonitorId, u8),
     Layout(Layout),
     /// Đổi tần số quét tạm thời, chưa ghi vào Windows: hình có thể mất nếu dây không đủ băng thông.
@@ -544,6 +547,8 @@ pub enum Action {
     WallSet(String),
     WallRandom,
     WallUndo,
+    /// Chọn ảnh từ máy.
+    WallPick,
     Hook(Tool, bool),
     /// Mở cửa sổ đăng nhập của `gh`.
     GitHubLogin,
@@ -572,6 +577,7 @@ pub enum Action {
     /// Khởi động lại và tắt máy phải nhận hai lần trong 3 giây.
     Sys(Sys),
     Wifi(wifi::Do),
+    Bt(crate::bluetooth::Do),
 
     /// Bấm vào cụm trạng thái, ngoài mũi tên và icon ghim.
     StatusClick,
@@ -693,9 +699,11 @@ pub enum Effect {
     ClipRead(u32),
     ClipClear,
     /// Đặt hình nền cho một màn hình.
-    WallSet(MonitorId, String),
-    WallRandom(MonitorId, WallTab),
-    WallUndo(MonitorId),
+    /// `None` là mọi màn hình.
+    WallSet(Option<MonitorId>, String),
+    WallRandom(Option<MonitorId>, WallTab),
+    WallUndo(Option<MonitorId>),
+    WallPick(Option<MonitorId>),
     Hook(Tool, bool),
     GitHubLogin,
     /// Đọc trang này của Control Center, `None` là thôi.

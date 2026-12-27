@@ -145,6 +145,7 @@ const TIMER_TYPED: usize = 5;
 const TIMER_SORT_SCROLL: usize = 6;
 mod paging;
 const TIMER_PAGE: usize = 7;
+const FIRST_FRAME_WAIT: Duration = Duration::from_millis(2);
 const TIMER_TRIM: usize = 10;
 
 const TRIM_DELAY_MS: u32 = 15_000;
@@ -699,7 +700,7 @@ pub enum Shadow {
 
 impl Shadow {
     /// Phần đệm (trái, trên, phải, dưới) theo DIP để bóng đổ không bị mép cửa sổ cắt mất.
-    fn margin(self) -> [f32; 4] {
+    pub fn margin(self) -> [f32; 4] {
         match self {
             Self::None => [0.0; 4],
             Self::Small | Self::Bar(_) => [20.0, 14.0, 20.0, 22.0],
@@ -1592,7 +1593,8 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             attach_top_center_expr(comp, &self.shell_outer, &new_view.root, new_view.width_px)?;
             self.shell.Children()?.InsertAtTop(&new_view.root)?;
 
-            let old_view = std::mem::replace(&mut self.view, new_view);
+            let mut old_view = std::mem::replace(&mut self.view, new_view);
+            old_view.cover_visible(comp, false);
 
             // Chiều trượt trang con (nếu gốc đặt PageForward/PageBack) hoặc scale `.v`/`.v.out`.
             match next.content.motion {
@@ -1705,6 +1707,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
     }
 
     fn begin_exit(&mut self, ui: &Ui, scale: f32) -> windows::core::Result<()> {
+        self.view.cover_visible(ui.compositor(), false);
         let comp = ui.compositor();
         let now = Instant::now();
         let rv: Visual = self.root.cast()?;
@@ -2937,12 +2940,44 @@ struct SortPress<A> {
 
 // ---- Trạng thái bên trong cửa sổ `Win<A>` ----
 
+/// Chỉ báo một lần, dù Composition và hẹn giờ cùng hoàn tất. Callback của Composition
+/// giữ tham chiếu yếu để cửa sổ đóng hoặc bị huỷ không giữ lại hàng đợi.
+struct FirstFrame {
+    until: Instant,
+    ready: AtomicBool,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl FirstFrame {
+    fn arm(wake: impl Fn() + Send + Sync + 'static) -> Option<Arc<Self>> {
+        let until = Instant::now() + FIRST_FRAME_WAIT;
+        let frame = Arc::new(Self {
+            until,
+            ready: AtomicBool::new(false),
+            wake: Box::new(wake),
+        });
+        // SetTimer có mức tối thiểu 10 ms, đã hơn một khung ở 180 Hz. Chỉ hẹn một lần
+        // lúc mở lớp phủ, không chặn luồng vẽ và không giữ luồng chờ lúc nghỉ.
+        let pending = Arc::downgrade(&frame);
+        std::thread::Builder::new().name("cho-khung".into()).spawn(move || {
+            std::thread::sleep(until.saturating_duration_since(Instant::now()));
+            if let Some(frame) = pending.upgrade() { frame.signal(); }
+        }).ok()?;
+        Some(frame)
+    }
+
+    fn signal(&self) {
+        if !self.ready.swap(true, Ordering::AcqRel) { (self.wake)(); }
+    }
+}
+
 struct WinState<A> {
     pages: Option<paging::Pages<A>>,
     origin: (i32, i32),
     scale: f32,
     visible: bool,
     compact: bool,
+    first_commit: Option<Arc<FirstFrame>>,
     discarded_while_hidden: bool,
     saved_frames: Vec<Frame<A>>,
     hwnd_rect: RECT,
@@ -3164,6 +3199,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 scale: 1.0,
                 visible: false,
                 compact: false,
+                first_commit: None,
                 discarded_while_hidden: false,
                 saved_frames: Vec::new(),
                 hwnd_rect: RECT {
@@ -3414,11 +3450,38 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
     }
 
+    /// Chờ Composition nhận lớp phủ đầu tiên nhưng vẫn cho luồng giao diện nhận phím thả Alt.
+    /// Mỗi lần mở có cờ riêng, nên phản hồi muộn không thể mở lại bảng đã huỷ.
+    pub fn first_frame_ready(&self, wake: impl Fn() + Send + Sync + 'static) -> bool {
+        let mut st = self.inner.state.borrow_mut();
+        if st.visible || !st.compact { return true; }
+        if let Some(frame) = &st.first_commit {
+            // Nếu đang có tin khác thì kiểm tra luôn trên lượt dựng này.
+            return frame.ready.load(Ordering::Acquire) || Instant::now() >= frame.until;
+        }
+        self.inner.sync_hwnd_bounds(&mut st, true);
+        let Some(ready) = FirstFrame::arm(wake) else { return true; };
+        let pending = Arc::downgrade(&ready);
+        let sent = self.inner.ui.compositor().RequestCommitAsync().and_then(|action| {
+            action.when(move |_| {
+                if let Some(frame) = pending.upgrade() { frame.signal(); }
+            })
+        });
+        // Khi thiết bị vẽ vừa bị đặt lại, vẫn để người dùng mở bảng theo đường thông thường.
+        if sent.is_err() { return true; }
+        st.first_commit = Some(ready);
+        false
+    }
+
     pub fn visible(&self, on: bool) {
         let (show_cmd, need_rebuild) = {
             let mut st = self.inner.state.borrow_mut();
+            st.first_commit = None;
             if st.visible == on {
                 return;
+            }
+            for frame in &mut st.frames {
+                frame.view.cover_visible(self.inner.ui.compositor(), on);
             }
             if on {
                 // SAFETY: Huỷ bộ hẹn bỏ mặt vẽ khi mở lại trước 15 giây.
@@ -3479,10 +3542,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             self.inner.sync_hwnd_bounds(&mut st, true);
             st.visible = true;
             self.inner.sync_thumbs(&mut st);
-            // Gửi cây hình đã dựng trước khi hiện HWND. Không chặn luồng đang chạy DispatcherQueue.
-            if st.compact {
-                let _ = self.inner.ui.compositor().RequestCommitAsync();
-            }
         }
         // Gọi ShowWindow ngoài `borrow_mut` để tránh tái nhập WndProc.
         // SAFETY: Hiện (không cướp tiêu điểm) hoặc ẩn cửa sổ thuộc tiến trình hiện tại.
@@ -5267,7 +5326,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         .and_then(|k| frame.hit.targets.iter().find(|t| t.key == Some(k)))
                         .is_some_and(|t| hit::rect_contains(hit::expanded_rect(t.rect), lx, ly));
                     if on_down || on_now {
-                        if let Some(i) = st.pages.as_ref().and_then(|p| p.button(&click)) {
+                        if let Some(i) = st.pages.as_mut().and_then(|p| p.button(&click)) {
                             out.push(Input::PreparePage(i));
                         } else {
                             out.push(Input::Do(click));
@@ -5342,7 +5401,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             });
             if st.pages.as_ref().is_some_and(paging::Pages::busy) || !owns {
                 drop(st);
-                return self.page_wheel(-delta);
+                return self.page_wheel(-delta, true);
             }
             st.page_wheel.reserve();
         }
@@ -5388,13 +5447,14 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let mut out = Vec::new();
         let mut st = self.state.borrow_mut();
 
-        if let Some(pages) = &st.pages {
+        let typing = st.input_state.is_some();
+        if let Some(pages) = &mut st.pages {
             if vk == VK_ESCAPE.0 && pages.busy() {
                 self.cancel_page(&mut st);
                 return out;
             }
             if (ctrl && vk == VK_TAB.0)
-                || (st.input_state.is_none() && (vk == VK_LEFT.0 || vk == VK_RIGHT.0))
+                || (!typing && (vk == VK_LEFT.0 || vk == VK_RIGHT.0))
             {
                 return pages.key(vk, shift);
             }
@@ -5951,7 +6011,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 let delta = ((wparam.0 >> 16) as i16) as i32;
                 let horizontal = msg == WM_MOUSEHWHEEL;
-                let inputs = if horizontal { self.page_wheel(delta) } else { self.handle_wheel(x, y, delta) };
+                let inputs = if horizontal { self.page_wheel(delta, false) } else { self.handle_wheel(x, y, delta) };
                 self.emit(inputs);
                 Some(LRESULT(0))
             }
@@ -7539,17 +7599,17 @@ mod tests {
         assert_eq!(w.handle_wheel(50, 50, -120), [Input::PreparePage(1)]);
         win.prepare_page(1, frame).unwrap();
         assert!(w.tick_page(Instant::now() + Duration::from_millis(60)).is_empty());
-        assert!(w.page_wheel(-120).is_empty());
+        assert!(w.page_wheel(-120, false).is_empty());
         assert_eq!(end(), [Input::Do(0)]);
-        assert_eq!(w.page_wheel(30), []);
-        assert_eq!(w.page_wheel(30), [Input::PreparePage(1)]);
+        assert_eq!(w.page_wheel(30, false), []);
+        assert_eq!(w.page_wheel(30, false), [Input::PreparePage(1)]);
         win.prepare_page(1, frame).unwrap();
         assert_eq!(end(), [Input::Do(1)]);
-        for _ in 0..5 { assert!(w.page_wheel(30).is_empty()); }
-        assert_eq!(w.page_wheel(120), [Input::PreparePage(2)]);
+        for _ in 0..5 { assert!(w.page_wheel(30, false).is_empty()); }
+        assert_eq!(w.page_wheel(120, false), [Input::PreparePage(2)]);
         win.prepare_page(2, frame).unwrap();
         assert_eq!(end(), [Input::Do(2)]);
-        assert!(w.page_wheel(120).is_empty());
+        assert!(w.page_wheel(120, false).is_empty());
         assert_eq!(end(), [Input::Do(2)]);
         win.paging_motion(1, 3, |n| n, false);
         assert_eq!(w.handle_wheel(50, 50, 120), [Input::Do(0)]);
@@ -7558,6 +7618,34 @@ mod tests {
         for _ in 0..5 { assert!(w.handle_wheel(50, 50, -120).is_empty()); }
         assert_eq!(w.state.borrow().scrolls.get(&Key(88)), Some(&100.));
         assert!(w.handle_wheel(350, 50, -120).is_empty());
+    }
+
+    #[test]
+    fn wheel_raises_the_next_page_from_below_but_keys_slide_sideways() {
+        let ui = Ui::new().unwrap();
+        let win = Win::new(&ui, false, |_| {}).unwrap();
+        let frame = |h: f32| at_origin(row([]).size(400., h), 400., h);
+        win.set(vec![frame(300.)]);
+        win.paging(0, 2, |n| n);
+        let w = &win.inner;
+        let halfway = || {
+            assert!(w.tick_page(Instant::now() + Duration::from_millis(40)).is_empty());
+            let at = w.state.borrow().frames[0].view.root.Offset().unwrap();
+            assert_eq!(w.tick_page(Instant::now() + Duration::from_secs(1)).len(), 1);
+            at
+        };
+        assert_eq!(w.handle_wheel(50, 50, -120), [Input::PreparePage(1)]);
+        win.prepare_page(1, || frame(200.)).unwrap();
+        let at = halfway();
+        assert!(at.x == 0. && at.y < 0., "trang cũ phải đi lên");
+        assert_eq!(w.handle_wheel(50, 50, 120), [Input::PreparePage(0)]);
+        win.prepare_page(0, || frame(300.)).unwrap();
+        let at = halfway();
+        assert!(at.x == 0. && at.y > 0., "lăn ngược thì trang cũ đi xuống");
+        assert_eq!(w.handle_key_down_inner(VK_RIGHT.0, false, false), [Input::PreparePage(1)]);
+        win.prepare_page(1, || frame(200.)).unwrap();
+        let at = halfway();
+        assert!(at.x < 0. && at.y == 0.);
     }
 
     #[test]
@@ -7609,8 +7697,8 @@ mod tests {
         let w = &win.inner;
         assert_eq!(w.handle_key_down_inner(VK_RIGHT.0, false, false), [Input::PreparePage(1)]);
         assert_eq!(w.handle_key_down_inner(VK_TAB.0, true, true), [Input::PreparePage(2)]);
-        assert_eq!(w.page_wheel(30), []);
-        assert_eq!(w.page_wheel(35), [Input::PreparePage(1)]);
+        assert_eq!(w.page_wheel(30, false), []);
+        assert_eq!(w.page_wheel(35, false), [Input::PreparePage(1)]);
         w.handle_lbutton_down(200, 40);
         assert_eq!(w.handle_mouse_move(193, 40), []);
         assert_eq!(w.handle_lbutton_up(193, 40), [Input::Do(10)]);
@@ -7927,6 +8015,61 @@ mod tests {
     }
 
     #[test]
+    fn compact_windows_survive_missing_and_late_commits() {
+        use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+        use windows::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
+        // SAFETY: Luồng thử chỉ dùng desktop ẩn, không đổi màn hình nhập liệu.
+        unsafe {
+            let desk = CreateDesktopW(w!("PiluneThuMatKhung"), None, None, Default::default(), 0x1ff, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+        }
+        let ui = Ui::new().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let make = |id: usize| {
+            let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
+            win.compact_overlay(true);
+            win.set(vec![at_origin(crate::node::text("1", 12., 400), 64., 32.)]);
+            let tx = tx.clone();
+            // Chỉ hẹn giờ, cố ý không gửi callback từ Composition.
+            let request = FirstFrame::arm(move || { let _ = tx.send(id); }).unwrap();
+            let weak = Arc::downgrade(&request);
+            win.inner.state.borrow_mut().first_commit = Some(request);
+            (win, weak)
+        };
+        let (cancelled, _) = make(4);
+        cancelled.visible(false);
+        assert!(cancelled.inner.state.borrow().first_commit.is_none());
+        let (closed, _) = make(5);
+        drop(closed);
+        let windows = [make(0), make(1), make(2), make(3)];
+        let start = Instant::now();
+        let mut shown = 0;
+        while shown < windows.len() {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            // SAFETY: Chỉ bơm tin của các HWND thuộc luồng thử.
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+            while let Ok(id) = rx.try_recv() {
+                // Tin thức có thể đã nằm trong hàng đợi lúc đóng. Chỉ cửa sổ vẫn chờ được hiện.
+                if id >= windows.len() { continue; }
+                let (win, late) = &windows[id];
+                assert!(!win.is_visible());
+                assert!(win.first_frame_ready(|| {}));
+                late.upgrade().unwrap().signal();
+                win.visible(true);
+                assert!(win.inner.state.borrow().first_commit.is_none());
+                shown += 1;
+            }
+            std::thread::yield_now();
+        }
+        assert!(!cancelled.is_visible());
+    }
+
+    #[test]
     fn compact_overlay_restores_content_before_showing() {
         use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
         // SAFETY: Chỉ đặt luồng thử lên desktop ẩn. Không chuyển desktop nhập liệu.
@@ -7943,6 +8086,23 @@ mod tests {
         frame.rect.x = 600.;
         frame.rect.y = 420.;
         win.set(vec![frame]);
+        use windows::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(!win.first_frame_ready(move || { let _ = tx.send(()); }));
+        let start = Instant::now();
+        while rx.try_recv().is_err() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            // SAFETY: Chỉ bơm tin của luồng thử trên desktop ẩn.
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!win.is_visible());
+        assert!(win.first_frame_ready(|| {}));
         win.visible(true);
         let area = win.inner.state.borrow().area;
         assert_eq!(win.inner.state.borrow().hwnd_rect, area);

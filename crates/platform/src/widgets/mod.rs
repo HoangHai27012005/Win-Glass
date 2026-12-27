@@ -57,6 +57,7 @@ static KINDS: &[Kind] = &[
     Kind { ids: &["thung_rac"], start: bin::start },
     Kind { ids: &["pin"], start: battery::start_battery },
     Kind { ids: &["pin_thiet_bi"], start: receiver::start },
+    Kind { ids: &["pin_thiet_bi"], start: crate::control::radio::batteries },
     Kind { ids: &["may_chay"], start: about::start },
     Kind { ids: &["lich"], start: calendar::start_calendar },
     Kind { ids: &["gio_the_gioi"], start: calendar::start_zones },

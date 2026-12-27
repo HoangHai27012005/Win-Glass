@@ -28,8 +28,8 @@ use crate::worker;
 
 /// Giới hạn bộ nhớ đệm đĩa mặc định: 200 MB.
 pub const MAX_CACHE_BYTES: u64 = 200 * 1024 * 1024;
-/// Thời gian nhớ album không có bìa động: 30 ngày.
-pub const NEGATIVE_TTL_SECS: u64 = 30 * 86_400;
+/// Thử lại sau một tuần vì đôi khi Apple bổ sung video sau ngày phát hành.
+pub const NEGATIVE_TTL_SECS: u64 = 7 * 86_400;
 /// Chờ bài hát đứng yên trước khi hỏi mạng.
 pub const DEBOUNCE: Duration = Duration::from_millis(220);
 /// Giới hạn tải: trang HTML 2 MB, JSON/m3u8 256 KB, clip MP4 12 MB.
@@ -145,16 +145,12 @@ fn windows_country() -> Option<String> {
     (code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase())).then_some(code)
 }
 
-fn country_list(preferred: Option<&str>) -> Vec<String> {
-    let mut out = Vec::with_capacity(2);
-    if let Some(c) = preferred
-        && c.len() == 2
-        && c.bytes().all(|b| b.is_ascii_lowercase())
-    {
-        out.push(c.to_string());
-    }
-    if !out.iter().any(|c| c == "us") {
-        out.push("us".into());
+fn country_list(preferred: Option<&str>, key: &ArtKey) -> Vec<String> {
+    let mut out = Vec::with_capacity(3);
+    for c in [preferred, key.storefront(), Some("us")].into_iter().flatten() {
+        if c.len() == 2 && c.bytes().all(|b| b.is_ascii_lowercase()) && !out.iter().any(|v| v == c) {
+            out.push(c.to_string());
+        }
     }
     out
 }
@@ -287,12 +283,12 @@ impl ArtworkSource {
         self.fetch_with_still(key, None, |_| {});
     }
 
-    /// Chỉ truyền hàm giải mã khi GSMTC thiếu ảnh hoặc ảnh nhỏ hơn ô hiển thị.
+    /// Ảnh đang hiện để so với bộ khác. Chỉ tải bìa tĩnh thay thế khi GSMTC thiếu ảnh đủ lớn.
     /// Báo tối đa một lần khi Apple có video để bảng đang mở có thể chuẩn bị bộ giải mã.
     pub fn fetch_with_still(
         &self,
         key: Option<ArtKey>,
-        mut decode: Option<DecodeStill>,
+        images: Option<(Option<Pic>, DecodeStill)>,
         on_video: impl FnOnce(ArtKey) + Send + 'static,
     ) {
         let ticket = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -348,6 +344,10 @@ impl ArtworkSource {
             }
 
             // 4. Hỏi Apple và lưu đệm nếu thành công.
+            let mut decode = images.as_ref().and_then(|(local, load)| {
+                local.as_ref().is_none_or(|p| p.0.w.min(p.0.h) < 130).then_some(*load)
+            });
+            let reference = images.and_then(|(local, load)| local.map(|p| (p, load)));
             let still = |json: &[u8], id| {
                 if decode.is_none() || cancelled() {
                     return;
@@ -372,7 +372,7 @@ impl ArtworkSource {
                 });
             };
             let video = || on_video(key.clone());
-            match fetch_from_apple(&cache_dir, &key, &net, &cache_lock, cancelled, still, video) {
+            match fetch_from_apple(&cache_dir, &key, &net, &cache_lock, cancelled, still, video, reference) {
                 FetchOutcome::Found(path) if !cancelled() => {
                     emit(Event::Artwork(key, Some(path)));
                 }
@@ -400,7 +400,7 @@ enum FetchOutcome {
     Transient,
 }
 
-/// Kiểm tra đệm đĩa: `Some(Some(path))` là có clip, `Some(None)` là album đã nhớ không có bìa động (<30 ngày),
+/// Kiểm tra đệm đĩa: `Some(Some(path))` là có clip, `Some(None)` là album còn hạn nhớ âm tính,
 /// `None` là chưa có trong đệm.
 fn check_disk_cache(dir: &Path, key: &ArtKey, lock: &Mutex<()>) -> Option<Option<String>> {
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -471,6 +471,7 @@ fn album_page(json: &[u8], music: &str, cc: &str, id: u64) -> Option<String> {
     (!slug.is_empty() && !matches!(slug, "." | "..") && tail == id.to_string()).then(|| url.to_owned())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fetch_from_apple(
     cache_dir: &Path,
     key: &ArtKey,
@@ -479,6 +480,7 @@ fn fetch_from_apple(
     cancelled: impl Fn() -> bool,
     mut matched: impl FnMut(&[u8], u64),
     on_video: impl FnOnce(),
+    reference: Option<(Pic, DecodeStill)>,
 ) -> FetchOutcome {
     let mut on_video = Some(on_video);
     let allow = net.allow_url.as_ref();
@@ -501,22 +503,35 @@ fn fetch_from_apple(
         reply
     };
 
-    let countries = country_list(net.country.as_deref());
+    let countries = country_list(net.country.as_deref(), key);
     let prim_artist = primary_artist(&key.artist);
     let itunes = net.itunes_base.trim_end_matches('/');
     let music = net.music_base.trim_end_matches('/');
     let mut saw_clean_200 = false;
     let mut any_network_err = false;
 
-    for cc in &countries {
+    // Trước đây mỗi vùng có tối đa một lượt tìm album, một lượt tìm bài và một trang.
+    // Cả vùng đoán lẫn bộ dự phòng (kể cả ảnh nhỏ) dùng chung đúng hai lượt bổ sung.
+    let regions = if net.country.as_ref().is_some_and(|c| c != "us") { 2 } else { 1 };
+    let has_album = !key.album.trim().is_empty();
+    let has_song = !key.title.trim().is_empty();
+    let mut lookups = regions * (1 + usize::from(has_album) + usize::from(has_song)) + 2;
+    let mut streams = regions;
+    let mut checked = Vec::new();
+    let mut retry = None;
+    for region in countries.iter().map(Some).chain([None]) {
         if cancelled() {
             return FetchOutcome::Transient;
         }
+        let alternate = region.is_none();
+        let Some(cc) = region.or(retry) else { break };
+        if lookups < if alternate { 3 } else { 2 } { break; }
         let mut collection_id = None;
         let mut page_url = None;
 
         // Bước 1a: tìm theo album nếu có tên album.
-        if !key.album.trim().is_empty() {
+        if has_album && !alternate {
+            lookups -= 1;
             let term = format!("{prim_artist} {}", artwork::strip_trailing_groups(&key.album));
             let url = format!(
                 "{itunes}/search?term={}&entity=album&country={cc}&limit=5",
@@ -541,7 +556,9 @@ fn fetch_from_apple(
         }
 
         // Bước 1b: không có album khớp thì tìm theo bài hát (`entity=song`).
-        if collection_id.is_none() && !key.title.trim().is_empty() {
+        let by_album = collection_id.is_some();
+        if !by_album && has_song && lookups >= 2 {
+            lookups -= 1;
             let term = format!("{prim_artist} {}", artwork::strip_trailing_groups(&key.title));
             let url = format!(
                 "{itunes}/search?term={}&entity=song&country={cc}&limit=5",
@@ -550,10 +567,25 @@ fn fetch_from_apple(
             match get(&url, PLAYLIST_LIMIT) {
                 Ok(r) if r.status == 200 => {
                     saw_clean_200 = true;
-                    collection_id = pick_song_result(&r.body, &key.artist, &key.title, &key.album);
+                    if alternate {
+                        let Some((pic, decode)) = &reference else { break };
+                        let Some((id, thumb)) = artwork::alternate_song(&r.body, key, &checked) else { break };
+                        if cancelled() || !allow(&thumb) { break; }
+                        lookups -= 1;
+                        let image = match get(&thumb, PLAYLIST_LIMIT) {
+                            Ok(image) if image.status == 200 => image,
+                            _ => return FetchOutcome::Transient,
+                        };
+                        if cancelled() || !decode(&image.body, 100).is_some_and(|p| artwork::same_thumbnail(pic, &p)) {
+                            break;
+                        }
+                        collection_id = Some(id);
+                    } else {
+                        collection_id = pick_song_result(&r.body, &key.artist, &key.title, &key.album);
+                    }
                     if let Some(id) = collection_id {
                         page_url = album_page(&r.body, music, cc, id);
-                        matched(&r.body, id);
+                        if !alternate { matched(&r.body, id); }
                     }
                 }
                 Ok(_) => {}
@@ -569,6 +601,8 @@ fn fetch_from_apple(
         }
 
         // Bước 2: lấy trang công khai Apple Music và đọc khối JSON `videoArtwork`.
+        lookups -= 1;
+        checked.push(cid);
         let page_url = page_url.unwrap_or_else(|| format!("{music}/{cc}/album/{cid}"));
         let page = match get(&page_url, PAGE_LIMIT) {
             Ok(r) if r.status == 200 => r,
@@ -581,12 +615,17 @@ fn fetch_from_apple(
         let html = String::from_utf8_lossy(&page.body);
         let Some(master_url) = extract_square_video_url_with(&html, allow) else {
             saw_clean_200 = true;
+            if by_album && has_song && reference.is_some() && retry.is_none() {
+                retry = Some(cc);
+            }
             continue;
         };
         if cancelled() {
             return FetchOutcome::Transient;
         }
 
+        if streams == 0 { return FetchOutcome::Transient; }
+        streams -= 1;
         if let Some(start) = on_video.take() {
             start();
         }
@@ -761,6 +800,89 @@ mod tests {
         .err()
         .expect("tên miền lạ phải bị chặn ngay trước khi kết nối");
         assert_eq!(err2.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn storefront_uses_all_fields_once_and_negative_expires_after_seven_days() {
+        let mut key = ArtKey {
+            title: "ひかり".into(), artist: "Band".into(), album: "Live".into(), quality: CoverQuality::Vua,
+        };
+        assert_eq!(country_list(Some("vn"), &key), ["vn", "jp", "us"]);
+        assert_eq!(country_list(Some("jp"), &key), ["jp", "us"]);
+        key.title = "Change".into();
+        key.artist = "서울".into();
+        assert_eq!(country_list(Some("us"), &key), ["us", "kr"]);
+        key.artist = "Band".into();
+        key.album = "เพลง".into();
+        assert_eq!(country_list(None, &key), ["th", "us"]);
+        key.album = "Dòng sông".into();
+        assert_eq!(country_list(Some("gb"), &key), ["gb", "vn", "us"]);
+        key.album = "Live".into();
+        assert_eq!(country_list(None, &key), ["us"]);
+        let dir = TempDir::new("week");
+        let lock = Mutex::new(());
+        for (days, expected) in [(6, Some(None)), (7, None)] {
+            let mut index = CacheIndex::default();
+            index.miss.insert(album_cache_id(&key), now_unix() - days * 86_400);
+            write_index(&dir.0, &index);
+            assert_eq!(check_disk_cache(&dir.0, &key, &lock), expected);
+        }
+    }
+
+    #[test]
+    fn alternate_album_requires_matching_pixels_and_shares_request_budget() {
+        fn decode(bytes: &[u8], _: u32) -> Option<Pic> {
+            let v = *bytes.first()?;
+            let px = (0..256).flat_map(|i| [v, (i % 16 * 12) as u8, 64, 255]).collect();
+            Some(Pic(Arc::new(pilune_core::data::Bitmap { w: 16, h: 16, px })))
+        }
+        for (pixel, expected) in [(210, 4), (23, 5)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let hits = Arc::new(Mutex::new(Vec::new()));
+            let log = hits.clone();
+            thread::spawn(move || {
+                for mut stream in listener.incoming().take(expected).flatten() {
+                    let mut buf = [0; 4096];
+                    let n = stream.read(&mut buf).unwrap();
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let url = req.split_whitespace().nth(1).unwrap();
+                    log.lock().unwrap().push(url.to_owned());
+                    let body = if url.contains("entity=album") {
+                        br#"{"results":[{"artistName":"Band","collectionName":"Album","collectionId":1}]}"#.to_vec()
+                    } else if url.contains("entity=song") {
+                        format!(r#"{{"results":[
+                            {{"artistName":"Band","trackName":"Title","collectionId":1,"artworkUrl100":"invalid"}},
+                            {{"artistName":"Band","trackName":"Other","collectionId":2,"artworkUrl100":"invalid"}},
+                            {{"artistName":"Other","trackName":"Title","collectionId":3,"artworkUrl100":"invalid"}},
+                            {{"artistName":"Band","trackName":"Title","collectionId":4,
+                              "artworkUrl100":"http://127.0.0.1:{port}/thumb"}}
+                        ]}}"#).into_bytes()
+                    } else if url == "/thumb" {
+                        vec![pixel]
+                    } else {
+                        b"<html></html>".to_vec()
+                    };
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                    stream.write_all(&body).unwrap();
+                }
+            });
+            let key = ArtKey {
+                artist: "Band".into(), album: "Album".into(), title: "Title".into(), quality: CoverQuality::Vua,
+            };
+            let dir = TempDir::new("alternate");
+            let lock = Mutex::new(());
+            let result = fetch_from_apple(
+                &dir.0, &key, &mock_net(port, Duration::ZERO, CLIP_LIMIT), &lock,
+                || false, |_, id| assert_eq!(id, 1), || panic!(), Some((decode(&[20], 16).unwrap(), decode)),
+            );
+            assert!(matches!(result, FetchOutcome::NotFound));
+            let hits = hits.lock().unwrap();
+            assert_eq!(hits.len(), expected);
+            assert_eq!(hits[3], "/thumb");
+            assert_eq!(hits.iter().any(|url| url == "/us/album/4"), expected == 5);
+            assert_eq!(check_disk_cache(&dir.0, &key, &lock), Some(None));
+        }
     }
 
     #[test]
@@ -1008,7 +1130,7 @@ mod tests {
             quality: CoverQuality::Vua,
         };
         assert!(matches!(
-            fetch_from_apple(&dir.0, &k_bad, &net, &lock, || false, |_, _| {}, || {}),
+            fetch_from_apple(&dir.0, &k_bad, &net, &lock, || false, |_, _| {}, || {}, None),
             FetchOutcome::Transient
         ));
 
@@ -1020,11 +1142,11 @@ mod tests {
             quality: CoverQuality::Vua,
         };
         assert!(matches!(
-            fetch_from_apple(&dir.0, &k_big, &net, &lock, || false, |_, _| {}, || {}),
+            fetch_from_apple(&dir.0, &k_big, &net, &lock, || false, |_, _| {}, || {}, None),
             FetchOutcome::Transient
         ));
 
-        // 3. Album không có bìa động -> ghi nhớ âm tính 30 ngày, lần sau không gọi mạng nữa.
+        // 3. Album không có bìa động -> ghi nhớ âm tính, lần sau không gọi mạng nữa.
         let k_no = ArtKey {
             artist: "NoAnim".into(),
             album: "Plain".into(),
@@ -1032,7 +1154,7 @@ mod tests {
             quality: CoverQuality::Vua,
         };
         assert!(matches!(
-            fetch_from_apple(&dir.0, &k_no, &net, &lock, || false, |_, _| {}, || {}),
+            fetch_from_apple(&dir.0, &k_no, &net, &lock, || false, |_, _| {}, || {}, None),
             FetchOutcome::NotFound
         ));
         let before = calls.load(Ordering::Relaxed);
@@ -1055,7 +1177,7 @@ mod tests {
             title: "Sacrifice".into(),
             quality: CoverQuality::Vua,
         };
-        match fetch_from_apple(&dir.0, &key, &net, &lock, || false, |_, _| {}, || {}) {
+        match fetch_from_apple(&dir.0, &key, &net, &lock, || false, |_, _| {}, || {}, None) {
             FetchOutcome::Found(path) => {
                 let bytes = fs::read(&path).expect("đọc được file mp4 vừa tải");
                 assert!(bytes.len() > 100_000, "clip quá nhỏ: {} byte", bytes.len());

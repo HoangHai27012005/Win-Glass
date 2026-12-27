@@ -87,11 +87,13 @@ fn caps_output() {
 #[test]
 fn kills_descendants() {
     let dir = empty_dir().unwrap();
-    let start = Instant::now();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake.cmd");
-    assert!(run_for(&path, &["hang"], "", &dir, Duration::from_secs(3)).is_none());
-    assert!((3..8).contains(&start.elapsed().as_secs()));
-    fs::remove_file(dir.join("alive")).unwrap();
+    let alive = dir.join("alive");
+    let mut ready = None;
+    let clock = child_clock(&alive, &mut ready);
+    assert!(run_for(&path, &["hang"], "", &dir, Duration::from_secs(3), clock).is_none());
+    assert!((3..8).contains(&ready.unwrap().elapsed().as_secs()));
+    fs::remove_file(alive).unwrap();
     fs::remove_dir(dir).unwrap();
 }
 

@@ -24,6 +24,23 @@ pub struct ArtKey {
 }
 
 impl ArtKey {
+    /// Chỉ đoán một cửa hàng. Ưu tiên hệ chữ riêng hơn dấu Latin dùng chung.
+    pub fn storefront(&self) -> Option<&'static str> {
+        let mut vietnamese = false;
+        for c in [&self.title, &self.artist, &self.album].into_iter().flat_map(|s| s.chars()) {
+            match c {
+                'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ｦ'..='ﾝ' => return Some("jp"),
+                '가'..='힣' | 'ㄱ'..='ㅣ' | '\u{1100}'..='\u{11ff}' => return Some("kr"),
+                'ก'..='๎' => return Some("th"),
+                'Ạ'..='ỹ' | 'Ă' | 'ă' | 'Đ' | 'đ' | 'Ơ' | 'ơ' | 'Ư' | 'ư' | 'Ĩ' | 'ĩ' | 'Ũ' | 'ũ'
+                | '\u{309}' | '\u{31b}' | '\u{323}' | '\u{306}' => vietnamese = true,
+                c if c.to_lowercase().any(|v| "áàãâéèêíìóòõôúùý".contains(v)) => vietnamese = true,
+                _ => {}
+            }
+        }
+        vietnamese.then_some("vn")
+    }
+
     /// Khi biết album, tên bài chỉ dùng để tìm dự phòng trên Apple.
     fn same_cover(&self, other: &Self) -> bool {
         self.quality == other.quality
@@ -437,6 +454,7 @@ struct ItunesItem {
     collection_name: String,
     #[serde(default)]
     track_name: String,
+    artwork_url100: Option<String>,
 }
 
 /// Chọn `collectionId` khớp nhất từ JSON phản hồi của `itunes.apple.com/search?entity=album`.
@@ -465,7 +483,6 @@ pub fn pick_album_result(json: &[u8], artist: &str, album: &str) -> Option<u64> 
 pub fn pick_song_result(json: &[u8], artist: &str, title: &str, album: &str) -> Option<u64> {
     let reply: ItunesSearchReply = serde_json::from_slice(json).ok()?;
     let has_album = !album.trim().is_empty();
-    let mut fallback = None;
     for item in reply.results {
         let Some(id) = item.collection_id.filter(|&id| id > 0) else {
             continue;
@@ -473,14 +490,40 @@ pub fn pick_song_result(json: &[u8], artist: &str, title: &str, album: &str) -> 
         if !artist_matches(artist, &item.artist_name) || !track_matches(title, &item.track_name) {
             continue;
         }
-        if has_album && album_matches(album, &item.collection_name) {
+        if !has_album || album_matches(album, &item.collection_name) {
             return Some(id);
         }
-        if fallback.is_none() {
-            fallback = Some(id);
+    }
+    None
+}
+
+/// Chỉ chọn một ứng viên khác bộ. Phải so ảnh trước khi lấy trang video.
+pub fn alternate_song(json: &[u8], key: &ArtKey, excluded: &[u64]) -> Option<(u64, String)> {
+    let reply: ItunesSearchReply = serde_json::from_slice(json).ok()?;
+    reply.results.into_iter().find_map(|item| {
+        let id = item.collection_id?;
+        (id != 0 && !excluded.contains(&id)
+            && artist_matches(&key.artist, &item.artist_name)
+            && track_matches(&key.title, &item.track_name))
+            .then_some((id, item.artwork_url100?))
+    })
+}
+
+/// So khối màu theo vị trí, chấp nhận sai số JPEG nhỏ. Từ chối ảnh trống, quá nhỏ hoặc không vuông.
+pub fn same_thumbnail(a: &Pic, b: &Pic) -> bool {
+    const SIDE: u32 = 16;
+    let valid = |p: &Pic| p.0.w == p.0.h && p.0.w >= SIDE
+        && p.0.px.len() == p.0.w as usize * p.0.h as usize * 4;
+    if !valid(a) || !valid(b) { return false; }
+    let (a, b) = (a.0.shrunk(SIDE), b.0.shrunk(SIDE));
+    let mut error = 0;
+    for (l, r) in a.0.px.as_chunks::<4>().0.iter().zip(b.0.px.as_chunks::<4>().0) {
+        if l[3] != 255 || r[3] != 255 { return false; }
+        for c in 0..3 {
+            error += u32::from(l[c].abs_diff(r[c])).pow(2);
         }
     }
-    fallback
+    error <= 12 * 12 * SIDE * SIDE * 3
 }
 
 fn find_video_in_artwork_node(val: &Value, allow: &dyn Fn(&str) -> bool) -> Option<String> {

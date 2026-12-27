@@ -1,28 +1,19 @@
-# Game nháy đen khi Alt+Tab
+# Game nháy đen khi bấm Alt+Tab hoặc phím Windows
 
-Màn hình đen một nhịp khi rời game hoặc quay lại là lúc Windows đổi cách đưa hình ra màn hình, vì game đang chiếm hẳn màn hình. Việc này xảy ra cả khi trong game đã chọn "không viền", do trình điều khiển card đồ hoạ tự nâng game lên chế độ chiếm màn hình.
+Chọn **Không viền** vẫn có thể gặp hiện tượng này. Khi một cửa sổ che lên game, Windows có thể đổi cách ghép hình. Game cũng có thể tự dừng vẽ khi mất tiêu điểm. Để phân biệt, thử giữ Alt+Tab rồi bấm Esc, sau đó thử thả Alt để chuyển hẳn sang ứng dụng khác. So sánh với cùng hai thao tác khi đã thoát Pilune.
 
-## Game OpenGL hoặc Vulkan trên card NVIDIA
+## Nên thử gì trước?
 
-Ví dụ Stardew Valley, Balatro.
+Ghi lại lựa chọn cũ. Mỗi lần chỉ đổi một mục, mở lại game rồi thử cả lúc rời và quay về. Nếu không đỡ hoặc hình giật, trả lại lựa chọn cũ.
 
-1. Tắt game.
-2. Mở **NVIDIA Control Panel**, chọn **Manage 3D settings**, rồi **Program Settings**.
-3. Chọn game. Game mở bằng chương trình khác thì chọn đúng chương trình đó, ví dụ `StardewModdingAPI.exe`.
-4. Đổi **Vulkan/OpenGL present method** thành **Prefer layered on DXGI Swapchain**, bấm **Apply**.
-5. Mở lại game.
+1. **Màn hình có G-SYNC**. Nếu đang dùng cho cả cửa sổ, vào **NVIDIA Control Panel → Display → Set up G-SYNC**, chọn **Full screen mode** rồi **Apply**. [NVIDIA khuyên thử cách này](https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nvdsp/To_use_variable_refresh_rates.htm) khi ứng dụng dạng cửa sổ gặp vấn đề. Lựa chọn này ảnh hưởng cả ứng dụng khác.
+2. **Game OpenGL hoặc Vulkan trên NVIDIA**. Vào **Manage 3D settings → Program Settings**, chọn đúng chương trình chạy game. Nếu có **Vulkan/OpenGL present method**, thử **Prefer layered on DXGI Swapchain** rồi **Apply**. Đây là cách thử riêng cho game được [người chơi chia sẻ](https://steamcommunity.com/app/2379780/discussions/0/4346607305578365689). Có báo cáo về [lỗi hiển thị trên diễn đàn NVIDIA](https://forums.developer.nvidia.com/t/windows-window-gutter-artifact-vk-present-mode-vs-layered-on-dxgi-swapchain/342975).
+3. **Game DirectX 10 hoặc 11 không viền**. Trong **Settings → System → Display → Graphics**, thử bật **Optimizations for windowed games** nếu đang tắt. Nếu đã bật, có thể tắt riêng cho game trong **Options** để so sánh. [Hướng dẫn của Microsoft](https://support.microsoft.com/en-au/windows/hardware/display-graphics/optimizations-for-windowed-games-in-windows-11) giải thích cách này thay đổi cơ chế đưa hình ra màn hình.
 
-Cách này do người chơi chia sẻ ([Balatro trên Steam](https://steamcommunity.com/app/2379780/discussions/0/4346607305578365689)). Một số người báo game trễ phím hơn hoặc lỗi hình, khi đó đổi lại **Auto**.
+Nếu game chạy **Fullscreen** độc quyền, thử **Borderless** hoặc bỏ chọn **Disable fullscreen optimizations** trong **Properties → Compatibility** của file chạy game. [Fullscreen Optimizations](https://devblogs.microsoft.com/directx/demystifying-full-screen-optimizations/) có thể cho game chạy như cửa sổ không viền, giúp chuyển ứng dụng nhanh hơn.
 
-## Game DirectX
+## Pilune làm gì?
 
-Windows có Fullscreen Optimizations: game vẫn tưởng mình chiếm màn hình, nhưng Windows chạy nó như cửa sổ không viền ([Microsoft](https://devblogs.microsoft.com/directx/demystifying-full-screen-optimizations)). Nhiều bài "tối ưu game" tắt tính năng này.
+Khi có game toàn màn hình, bấm nhanh dưới 100 ms sẽ chuyển thẳng. Giữ Alt mới hiện bảng chọn. Bảng giữ tiêu điểm ở game trừ khi hệ thống báo đầu ra đang bị chiếm độc quyền. Start và Win+V cần tiêu điểm để bạn gõ tìm kiếm.
 
-- Tắt riêng cho một game: chuột phải vào file chạy, **Properties**, **Compatibility**, bỏ chọn **Disable fullscreen optimizations**.
-- Tắt cho cả máy: các giá trị `GameDVR_FSEBehaviorMode`, `GameDVR_FSEBehavior`, `GameDVR_HonorUserFSEBehaviorMode`, `GameDVR_DXGIHonorFSEWindowsCompatible` trong `HKCU\System\GameConfigStore` khác 0. Microsoft không có tài liệu chính thức cho các giá trị này. Xuất khoá ra file `.reg` trước khi đổi về 0.
-
-## Pilune làm gì
-
-- Game không chiếm màn hình: bảng Alt+Tab hiện bên trên, không lấy tiêu điểm của game.
-- Game chiếm màn hình: bảng phải lấy tiêu điểm thì mới hiện được, nên vẫn có một lần đổi.
-- Bấm nhanh Alt+Tab thì chuyển thẳng, không hiện bảng.
+Windows có thể dùng [MPO để ghép các lớp hình bằng phần cứng](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/for-best-performance--use-dxgi-flip-model). Pilune không đổi MPO, G-SYNC, registry hay tần số quét. Nếu game phải nhường chế độ hiển thị, cả Alt+Tab của Windows cũng có thể nháy.

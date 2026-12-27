@@ -20,8 +20,8 @@ const HEAT_WEEKS: usize = 26;
 const HEAT_GAP: f32 = 3.0;
 const HEAT_CELL: f32 = (350.0 - HEAT_GAP * (HEAT_WEEKS as f32 - 1.0)) / HEAT_WEEKS as f32;
 const THUMB_W: f32 = 170.0;
-const THUMB_H: f32 = 95.625;
-const CELL_H: f32 = 132.875;
+/// Tên và tác giả bên dưới ảnh.
+const TITLE_H: f32 = 37.25;
 
 fn short_ago(from: Unix, now: Unix) -> String {
     let s = fmt::ago(from, now);
@@ -403,7 +403,7 @@ pub(super) fn walls(cx: &Cx, tab: WallTab) -> Vec<Node<Action>> {
     .radius(12.0);
     out.push(row([tabs]).pad(0.0, 0.0, 0.0, 12.0));
 
-    let data = cx.app.coding.walls.as_ref().filter(|w| w.tab == tab);
+    let data = cx.app.coding.walls.as_ref().filter(|w| w.ask == tab.into());
     let state = data.map_or(WallsState::Loading, |w| w.state);
     let current_id = data.and_then(|w| w.current.get(cx.monitor)).and_then(|c| c.as_deref());
     let busy_id = data.and_then(|w| w.busy.as_deref());
@@ -416,8 +416,8 @@ pub(super) fn walls(cx: &Cx, tab: WallTab) -> Vec<Node<Action>> {
             let list = data.map_or(&[][..], |w| w.list.as_slice());
             let cells: Vec<Node<Action>> = (0..6)
                 .map(|i| match list.get(i) {
-                    Some(w) => wall_cell(cx, w, current_id == Some(w.id.as_str()), busy_id == Some(w.id.as_str())),
-                    None => wall_placeholder(),
+                    Some(w) => wall_cell(cx, w, current_id == Some(w.id.as_str()), busy_id == Some(w.id.as_str()), THUMB_W, Action::WallSet(w.id.clone())),
+                    None => wall_placeholder(THUMB_W),
                 })
                 .collect();
             out.push(wall_grid(cells));
@@ -430,18 +430,22 @@ pub(super) fn walls(cx: &Cx, tab: WallTab) -> Vec<Node<Action>> {
                 let cells: Vec<Node<Action>> = list
                     .iter()
                     .take(6)
-                    .map(|w| wall_cell(cx, w, current_id == Some(w.id.as_str()), busy_id == Some(w.id.as_str())))
+                    .map(|w| wall_cell(cx, w, current_id == Some(w.id.as_str()), busy_id == Some(w.id.as_str()), THUMB_W, Action::WallSet(w.id.clone())))
                     .collect();
                 out.push(wall_grid(cells));
             }
         }
     }
 
+    let mut buttons = vec![
+        action_button(cx, t!("Đổi ngẫu nhiên", "Shuffle"), true, Some(Action::WallRandom)).grow(),
+        action_button(cx, t!("Trả ảnh cũ", "Restore"), false, undo.then_some(Action::WallUndo)).grow(),
+    ];
+    if tab == WallTab::Mine {
+        buttons.insert(1, action_button(cx, t!("Chọn file", "Browse"), false, Some(Action::WallPick)).grow());
+    }
     out.push(
-        row([
-            action_button(cx, t!("Đổi ngẫu nhiên", "Shuffle"), true, Some(Action::WallRandom)).grow(),
-            action_button(cx, t!("Trả ảnh cũ", "Restore"), false, undo.then_some(Action::WallUndo)).grow(),
-        ])
+        row(buttons)
         .gap(8.0)
         .pad(0.0, 14.0, 0.0, 0.0),
     );
@@ -457,26 +461,24 @@ fn wall_grid(cells: Vec<Node<Action>>) -> Node<Action> {
     col(rows).gap(12.0)
 }
 
-fn wall_placeholder() -> Node<Action> {
-    col([
-        blank(Len::Px(THUMB_W), THUMB_H).bg(TILE).radius(12.0),
-        blank(Len::Px(THUMB_W), CELL_H - THUMB_H),
-    ])
-    .size(THUMB_W, CELL_H)
+pub(super) fn wall_placeholder(w: f32) -> Node<Action> {
+    let h = w * 9.0 / 16.0;
+    col([blank(Len::Px(w), h).bg(TILE).radius(12.0), blank(Len::Px(w), TITLE_H)]).size(w, h + TITLE_H)
 }
 
-fn wall_cell(cx: &Cx, w: &Wall, current: bool, busy: bool) -> Node<Action> {
+pub(super) fn wall_cell(cx: &Cx, w: &Wall, current: bool, busy: bool, width: f32, set: Action) -> Node<Action> {
+    let height = width * 9.0 / 16.0;
     let img = match &w.thumb {
-        Some(p) => pic(p, THUMB_W, THUMB_H).radius(12.0),
-        None => blank(Len::Px(THUMB_W), THUMB_H).bg(TILE).radius(12.0),
+        Some(p) => pic(p, width, height).radius(12.0),
+        None => blank(Len::Px(width), height).bg(TILE).radius(12.0),
     };
     let img = if busy { img.opacity(0.5) } else { img };
     let preview = if current || busy {
         let mut layers = Vec::with_capacity(4);
         if current {
             // Vòng chọn nở ra ngoài ảnh 2 px đen + 2 px màu nhấn, khớp box-shadow của mockup.
-            layers.push(blank(Len::Px(THUMB_W + 8.0), THUMB_H + 8.0).bg(cx.theme().accent).radius(16.0));
-            layers.push(blank(Len::Px(THUMB_W + 4.0), THUMB_H + 4.0).bg(BLACK).radius(14.0));
+            layers.push(blank(Len::Px(width + 8.0), height + 8.0).bg(cx.theme().accent).radius(16.0));
+            layers.push(blank(Len::Px(width + 4.0), height + 4.0).bg(BLACK).radius(14.0));
         }
         layers.push(img);
         if busy {
@@ -486,9 +488,9 @@ fn wall_cell(cx: &Cx, w: &Wall, current: bool, busy: bool) -> Node<Action> {
                 .center()
                 .bg(BLACK.alpha(0.65))
                 .radius(12.0);
-            layers.push(row([badge]).size(THUMB_W, THUMB_H).center());
+            layers.push(row([badge]).size(width, height).center());
         }
-        stack(layers).size(THUMB_W, THUMB_H).center()
+        stack(layers).size(width, height).center()
     } else {
         img
     };
@@ -497,11 +499,11 @@ fn wall_cell(cx: &Cx, w: &Wall, current: bool, busy: bool) -> Node<Action> {
         ellipsis(&w.title, 13.0, 600).h(Len::Px(22.25)).pad(0.0, 6.0, 0.0, 0.0),
         ellipsis(&w.by, 12.0, 500).h(Len::Px(15.0)).color(MUTED),
     ])
-    .size(THUMB_W, CELL_H)
-    .button(&w.title, Action::WallSet(w.id.clone()))
+    .size(width, height + TITLE_H)
+    .button(&w.title, set)
 }
 
-fn wall_source(cx: &Cx, tab: WallTab) -> String {
+pub(super) fn wall_source(cx: &Cx, tab: WallTab) -> String {
     match tab {
         WallTab::Art => t!("Tranh CC0 của Bảo tàng Nghệ thuật Cleveland", "CC0 art from Cleveland Museum of Art").into(),
         WallTab::Nature | WallTab::Minimal => t!("Ảnh từ wallhaven.cc", "From wallhaven.cc").into(),

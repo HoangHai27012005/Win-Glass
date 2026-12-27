@@ -2076,22 +2076,12 @@ manh = [{{so = "{{r.value}}"}}]
         let hang_script = dir.0.join("hang.cmd");
         fs::write(&hang_script, "@cmd.exe /d /c \"ping -n 30 127.0.0.1 > alive\"\r\n").unwrap();
         let hang_cmd = vec!["hang.cmd".to_string()];
-        // Đóng băng đồng hồ thử tới khi tiến trình con thực sự đã mở tệp.
-        // Máy bận có thể mất hơn 800 ms chỉ để khởi động cmd.exe.
         let alive = dir.0.join("alive");
-        let mut ready: Option<Instant> = None;
+        let mut ready = None;
         let timeout = Duration::from_millis(800);
-        let err = run_bytes_timed(&dir.0, &hang_cmd, &[], timeout, |start| {
-            if let Some(t) = ready {
-                return t.elapsed();
-            }
-            while !alive.exists() && start.elapsed() < Duration::from_secs(20) {
-                thread::sleep(Duration::from_millis(10));
-            }
-            assert!(alive.exists(), "tiến trình con phải đã mở file alive");
-            ready = Some(Instant::now());
-            Duration::ZERO
-        }).expect_err("lệnh treo phải bị dừng quá giờ");
+        let clock = crate::quota::child_clock(&alive, &mut ready);
+        let err = run_bytes_timed(&dir.0, &hang_cmd, &[], timeout, clock)
+            .expect_err("lệnh treo phải bị dừng quá giờ");
         let elapsed = ready.unwrap().elapsed();
         assert_eq!(err, "lệnh chạy quá giờ");
         assert!((timeout..Duration::from_secs(4)).contains(&elapsed));

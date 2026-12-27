@@ -254,6 +254,32 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
 }
 
 #[test]
+fn still_is_square_and_yields_only_when_video_is_ready() {
+    use pilune_ui::node::Motion;
+    let ink = Ink::new().unwrap();
+    let mut app = base_app(&ink, "Thềm nhà", "Vòm Xanh", pilune_ui::sample_pic(&ink, "cover"));
+    let video = Surface::cover(9, None).with_portrait(true);
+    for (playing, ready, enabled) in [(true, false, true), (false, false, true), (true, true, true), (true, false, false)] {
+        app.config.nhac.bia_dong = enabled;
+        app.media.as_mut().unwrap().playing = playing;
+        for page in [Page::Home, Page::Lyrics] {
+            let cx = Cx { art: ready.then_some(&video), ..Cx::new(&app, 0, &ink) };
+            let panel = view::panel(&cx, page);
+            let l = layout(&ink, &panel, view::PANEL_W, 900.);
+            let mut found = false;
+            walk(&panel, &l, &mut |node, r| {
+                if node.key.is_some() && r.w == view::PANEL_W && r.h == r.w && matches!(node.kind, Kind::Stack(_)) {
+                    assert_eq!(r.y, 0.);
+                    assert_eq!(node.motion, if enabled { Motion::Cover { playing: playing && !ready } } else { Motion::Slide });
+                    found = true;
+                }
+            });
+            assert!(found);
+        }
+    }
+}
+
+#[test]
 fn full_home_art() {
     use pilune_core::config::{Edge, Shape};
     use pilune_ui::node::Key;
@@ -277,7 +303,7 @@ fn full_home_art() {
         ("nua-trang", half_white),
     ] {
         let mut app = base_app(&ink, "Out of Time", "The Weeknd", pic.clone());
-        let art = Surface::cover(9, None).with_preview(Some(pic));
+        let art = Surface::cover(9, None).with_preview(Some(pic)).with_portrait(true);
         for shape in [Shape::Noi, Shape::Notch] {
             for edge in [Edge::Tren, Edge::Duoi] {
                 app.config.pill.dang = shape;
@@ -290,13 +316,13 @@ fn full_home_art() {
                 let mut full = false;
                 walk(&n, &l, &mut |node, r| {
                     if node.key == Some(Key::at("home-video", 9)) {
-                        full = r.h == l.rect.h && r.w == l.rect.w;
+                        full = r.y == 0. && r.h == view::PANEL_W * 4. / 3. && r.w == l.rect.w;
                     }
                     if matches!(node.kind, Kind::Text(..)) && node.color.unwrap_or(WHITE) == WHITE {
                         regions.push(r);
                     }
                 });
-                assert!(full && !regions.is_empty(), "thiếu bìa toàn bảng hoặc vùng chữ");
+                assert!(full && !regions.is_empty(), "thiếu bìa dọc neo trên hoặc vùng chữ");
                 for scale in [1., 1.5] {
                     let bmp = paint(&ink, &n, &l, scale);
                     if let Ok(dir) = std::env::var("RA") {

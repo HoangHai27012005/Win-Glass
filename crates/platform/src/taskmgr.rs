@@ -2495,14 +2495,11 @@ mod tests {
     fn measure_cold_taskmgr() {
         use windows::Win32::System::Threading::*;
         let mark = |name: &str| {
-            let mut count = 0;
+            let [count, keys, events, _] = crate::catalog::measure_shell::counts();
             // SAFETY: Đọc bộ đếm của chính tiến trình thử.
-            let gdi = unsafe {
-                let h = GetCurrentProcess();
-                GetProcessHandleCount(h, &mut count).unwrap();
-                GetGuiResources(h, GR_GDIOBJECTS)
-            };
-            println!("{name} {} KiB {count} handle {gdi} GDI", crate::snap::process_memory_bytes().0 / 1024);
+            let gdi = unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
+            let kib = crate::snap::process_memory_bytes().0 / 1024;
+            println!("{name} {kib} KiB {count} handle {gdi} GDI {keys} Key {events} Event");
         };
         mark("trước");
         let _com = ComGuard::init();
@@ -2553,8 +2550,17 @@ mod tests {
             drop(data);
             if [1, 10, 50].contains(&i) { mark(&i.to_string()); }
         }
+        // Chỉ theo dõi ảnh riêng của phiên, bỏ qua icon chung dùng suốt tiến trình.
+        let pics: Vec<_> = w.exe_meta.values()
+            .filter_map(|em| em.icon.as_ref()?.as_ref())
+            .map(|pic| Arc::downgrade(&pic.0))
+            .collect();
         drop(w);
         drop(_com);
+        let remaining = pics.iter().filter(|p| p.strong_count() > 0).count();
+        println!("icon còn giữ {remaining}/{}", pics.len());
+        assert_eq!(remaining, 0);
+        drop(pics);
         mark("đóng");
         let cmd = std::env::var("SystemRoot").unwrap() + r"\System32\cmd.exe";
         std::hint::black_box(read_file_signature(&cmd));

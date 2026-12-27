@@ -59,14 +59,14 @@ fn pages_match_the_mockup() {
     for (name, page) in [
         ("cc-chinh", ControlPage::Main),
         ("cc-wifi", ControlPage::Wifi),
-        ("cc-bt", ControlPage::Bluetooth),
+        // Trang Bluetooth mới có quét và ghép đôi, kiểm hai ngôn ngữ ở anh_pin_bluetooth.rs.
         ("cc-am", ControlPage::Sound),
         ("cc-man", ControlPage::Display),
     ] {
         let app = app(&ink, page);
         let (node, laid) = view(&ink, &app, page);
-        // Hai trang có một dòng cố ý khác mockup: "có mật khẩu" thay cho "mạng riêng", và pin sắp hết tô màu cam.
-        let edge = if matches!(name, "cc-wifi" | "cc-bt") { 1.5 } else { 1.0 };
+        // Wi-Fi ghi "có mật khẩu" thay cho "mạng riêng". Ô pin có thêm dấu % và mũi tên mở danh sách.
+        let edge = if matches!(name, "cc-wifi" | "cc-chinh") { 1.5 } else { 1.0 };
         let result = compare_with(name, &paint(&ink, &node, &laid, 1.0), Diff { mean: 7.5, edge });
         println!("{name}: {:.2}x{:.2} {result:?}", laid.rect.w, laid.rect.h);
         if let Err(e) = result {
@@ -99,6 +99,7 @@ fn desktop_without_radios_and_battery() {
     let mut app = app(&ink, ControlPage::Main);
     app.net = Net::Ethernet;
     app.battery = None;
+    app.widgets.machine.bt_batteries = None;
     let c = &mut app.control;
     c.radios = Radios::default();
     (c.wifi, c.sound) = (None, None);

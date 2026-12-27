@@ -112,8 +112,8 @@ fn compute_needed(
         .collect()
 }
 
-/// Cụm ở góc trái rộng 42 px, đủ nét tới tỉ lệ hiển thị 300%.
-const THUMB: u32 = 128;
+/// Đủ nét cho cụm ở góc trái và ô xem trước trong Cài đặt.
+const THUMB: u32 = 320;
 
 fn default_theme() -> Theme {
     // Nền một màu cũng phải có cụm ở góc trái, để mở được thẻ hình nền.

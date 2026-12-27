@@ -379,3 +379,21 @@ Với `PILUNE_ART_TRACE=1`, trung vị khởi tạo Media Foundation và D3D tr�
 Cột cuối đo từ lúc gửi lệnh tiếp tục tới lúc lấy lại cọ sau khi bộ giải mã báo đã tạm dừng. Chưa tính bố cục, hiệu ứng mờ dần 300 ms hay thời gian quét ra màn hình. Khi bảng đóng, chỉ giữ khung đầu tối đa 10 giây. Sau hạn này cần khởi động lại khi mở bảng. Bài `art_idle_releases_once_and_only_reopens_on_demand` mô phỏng thời hạn, việc vẽ lại, mở bảng sát hạn và đổi album.
 
 Bài riêng `prepared_worker_exits_when_released` khởi tạo tiến trình con thật không cửa sổ, chờ phản hồi rồi bỏ bộ phát. Handle tiến trình chuyển từ đang chạy tới đã thoát trong 60 ms ở lượt đo này. Thử riêng với đồng hồ mô phỏng ở trên, chưa đo RAM của thanh đang chạy hay độ trễ hẹn giờ Windows thực tế.
+
+## Bìa ở đầu bảng nhạc, 27/12/2026
+
+Đo cửa sổ mẫu 438 × 846 DIP ở 100%, tắt kính, ngoài màn hình, không lấy tiêu điểm. Cùng dữ liệu mẫu cho ba trạng thái, giữ nhạc ở trạng thái phát. Ảnh tĩnh dùng `cover.png` trong kho. Video là bìa dọc 3:4 của Dawn FM lấy qua nguồn Apple của Pilune ở mức Vừa, chạy bằng tiến trình giải mã riêng. Bố cục cũ đặt video trên 438 × 846 DIP. Bố cục mới đặt video trên 438 × 584 DIP, giảm 31% diện tích lớp video, và dùng 438 × 438 DIP cho bìa vuông. Phần dư dưới ảnh là màu tối lấy từ bìa.
+
+Mỗi lượt mở một tiến trình thử mới, chờ 2 giây rồi đo 30 giây. Bảng ghi trung vị từng cột qua ba lượt. Với video, cộng hai tiến trình trong mỗi lượt trước khi lấy trung vị.
+
+| Trạng thái | CPU trong 30 s (ms) | CPU toàn máy (%) | GPU theo PID (%) | Private (MiB) | Working set (MiB) | Mặt vẽ BGRA (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| Ảnh đứng yên | 0 | 0,000 | 0,00 | 19,88 | 2,06 | 5,463 |
+| Ảnh trôi, vòng 24 s | 0 | 0,000 | 0,00 | 19,66 | 2,13 | 5,463 |
+| Video Apple, bố cục cũ | 1.515,63 | 0,316 | 7,93 | 85,27 | 14,63 | 6,850 |
+| Video Apple, bố cục mới | 1.453,13 | 0,303 | 7,84 | 87,65 | 14,81 | 5,725 |
+
+- Lấy chênh lệch thời gian kernel và user từ `GetProcessTimes`, chia cho thời gian đo và 16 luồng logic. Hai trạng thái ảnh có cùng ba mẫu 0, 0 và 15,625 ms khi xếp tăng dần. Không phân biệt được chênh lệch CPU ở độ phân giải này. Thử chuyển giữa chạy, dừng và chạy lại giữ cùng bộ điều khiển và không phát sinh lần vẽ bitmap nào.
+- Lấy hai mẫu `Win32_PerfRawData_GPUPerformanceCounters_GPUEngine` cách nhau 24,2–24,5 giây trong mỗi lượt 30 giây. Cộng chênh lệch `RunningTime` theo từng PID rồi chia cho chênh lệch `Timestamp_Sys100NS`. Tiến trình bảng có 17 engine, đều không tăng. Tiến trình giải mã có 14 engine, tổng 7,70–8,24% trước và 7,79–7,94% sau. Khoảng đo giao nhau. Chưa đủ căn cứ kết luận GPU giảm. Bộ đếm này không tính công việc của DWM và cửa sổ ngoài màn hình có thể bị Windows bỏ qua khi ghép hình.
+- RAM lấy ở cuối khoảng đo. Working set thay đổi theo áp lực bộ nhớ. Cột mặt vẽ lấy từ `Win::layer_bytes`, không tính swap chain. Không chụp ảnh trong chính tiến trình đo hiệu năng. Máy còn có tác vụ biên dịch và thử nghiệm khác, nên chênh lệch nhỏ về RAM và GPU có thể do tải máy.
+- Dùng ví dụ `bia_tu_dong` của crate `pilune` ở profile dev. Truyền lần lượt chế độ (`tinh`, `dong`, `video`), thư mục ảnh, thư mục đệm thử. Khi in `READY`, hai số tiếp theo là PID bảng và PID giải mã (0 nếu không có). Chế độ `anh` chụp từng bảng cao 846, 265 và 548 DIP bằng Windows Graphics Capture với hai ảnh mẫu và video. Chế độ `khung` chụp sáu ảnh cách nhau 4 giây. Đối chiếu bố cục trước bằng cùng ví dụ với `panel.rs` trước 4535686. Không mở thanh thật, không đọc phiên nhạc cá nhân.

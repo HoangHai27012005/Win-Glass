@@ -165,15 +165,15 @@ impl Coding {
 }
 
 /// Những gì cần đọc cho nơi đang mở và cho các cụm trên thanh.
-fn look(open: Option<&Open>, ports: bool, project: bool) -> Look {
-    let none = Look { project, ports, containers: ports, ..Look::default() };
+fn look(open: Option<&Open>, ports: bool, project: bool, walls: Option<WallAsk>) -> Look {
+    let none = Look { project, ports, containers: ports, walls, ..Look::default() };
     match open.map(|o| &o.place) {
         Some(Place::Panel(Page::Sweep)) => Look { project: true, ..none },
         Some(Place::Panel(Page::Project) | Place::Card(Card::Project)) => Look { project: true, changes: true, ..none },
         Some(Place::Panel(Page::Ports)) => Look { ports: true, containers: true, ..none },
         Some(Place::Panel(Page::Quota) | Place::Card(Card::Quota)) => Look { tokens: true, ..none },
         Some(Place::Card(Card::GitHub)) => Look { github: true, ..none },
-        Some(Place::Card(Card::Walls(tab))) => Look { walls: Some(*tab), ..none },
+        Some(Place::Card(Card::Walls(tab))) => Look { walls: Some((*tab).into()), ..none },
         _ => none,
     }
 }
@@ -254,7 +254,8 @@ impl App {
             Look::default()
         } else {
             let ports = self.side_of("cong_dev").is_some() || self.tile_visible("cong_dev");
-            look(self.open.as_ref(), ports, self.tile_visible("du_an"))
+            let walls = self.settings.as_ref().filter(|s| s.tab == crate::settings::Tab::Walls && s.find.trim().is_empty());
+            look(self.open.as_ref(), ports, self.tile_visible("du_an"), walls.map(|s| s.wall_ask()))
         };
         if look != self.coding.private.look {
             if look.walls != self.coding.private.look.walls {
@@ -359,13 +360,33 @@ impl App {
                 }
             }
             // Trả lời tới muộn của nhóm đã đóng thì bỏ.
-            Event::Walls(walls) if c.private.look.walls == Some(walls.tab) => c.walls = Some(walls),
+            Event::Walls(walls) if c.private.look.walls == Some(walls.ask) => c.walls = Some(walls),
             Event::Tokens(tokens) => c.tokens = tokens,
             Event::Hooks(hooks) => c.hooks = hooks,
             Event::Idle(idle) => self.idle = idle,
             Event::Say(text) => self.state.pill.show_said(now, text, ERROR_MS),
             _ => {}
         }
+    }
+
+    /// Đổi hình nền cho một màn hình, `None` là mọi màn hình.
+    pub(crate) fn wall_do(&mut self, on: Option<MonitorId>, action: Action, fx: &mut Vec<Effect>) {
+        let c = &mut self.coding;
+        fx.push(match action {
+            Action::WallSet(id) => {
+                if let Some(w) = &mut c.walls {
+                    w.busy = Some(id.clone());
+                }
+                Effect::WallSet(on, id)
+            }
+            Action::WallRandom => match c.private.look.walls {
+                Some(ask) => Effect::WallRandom(on, ask.tab),
+                None => return,
+            },
+            Action::WallUndo => Effect::WallUndo(on),
+            Action::WallPick => Effect::WallPick(on),
+            _ => return,
+        });
     }
 
     pub(crate) fn coding_action(&mut self, now: Ms, mon: MonitorId, action: Action, fx: &mut Vec<Effect>) {
@@ -404,18 +425,7 @@ impl App {
                 fx.push(Effect::ClipClear);
             }
             Action::Clip(what) => self.clip_do(now, what, fx),
-            Action::WallSet(id) => {
-                if let Some(w) = &mut c.walls {
-                    w.busy = Some(id.clone());
-                }
-                fx.push(Effect::WallSet(mon, id));
-            }
-            Action::WallRandom => {
-                if let Some(tab) = c.private.look.walls {
-                    fx.push(Effect::WallRandom(mon, tab));
-                }
-            }
-            Action::WallUndo => fx.push(Effect::WallUndo(mon)),
+            Action::WallSet(_) | Action::WallRandom | Action::WallUndo | Action::WallPick => self.wall_do(Some(mon), action, fx),
             Action::Hook(tool, on) => {
                 // Công tắc đổi ngay. Không ghi được thì nguồn gửi lại trạng thái thật.
                 if let Some(h) = c.hooks.iter_mut().find(|h| h.tool == tool) {
@@ -680,6 +690,27 @@ mod tests {
     }
 
     #[test]
+    fn wallpaper_page_loads_pictures_only_while_it_is_open() {
+        use crate::settings::{Do, Tab};
+        let mut app = App::new(Config::default(), Saved::default());
+        app.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1.0, hz: 60 }; 2];
+        let mut now = 0;
+        let mut go = |what: Do| {
+            now += 10;
+            app.on(now, Msg::Do(0, Action::Settings(what)))
+        };
+        let asked = |fx: &[Effect]| fx.iter().rev().find_map(|e| match e { Effect::Look(l) => Some(l.walls), _ => None });
+        assert_eq!(asked(&go(Do::Open(Tab::Walls))), Some(Some(WallAsk { tab: WallTab::Art, big: true })));
+        assert_eq!(asked(&go(Do::WallTab(WallTab::Nature))), Some(Some(WallAsk { tab: WallTab::Nature, big: true })));
+
+        let set = || Do::Wall(Box::new(Action::WallSet("art-1".into())));
+        assert!(go(set()).contains(&Effect::WallSet(None, "art-1".into())));
+        go(Do::WallOn(Some(1)));
+        assert!(go(set()).contains(&Effect::WallSet(Some(1), "art-1".into())));
+        assert_eq!(asked(&go(Do::Open(Tab::Look))), Some(None));
+    }
+
+    #[test]
     fn todays_count_uses_local_commits_when_github_lags() {
         let mut app = app();
         assert!(app.coding.days(&app.clock).is_empty());
@@ -752,7 +783,7 @@ mod tests {
         let ports = go(20, Place::Panel(Page::Ports));
         assert!(ports.contains(&Effect::Look(Look { ports: true, containers: true, ..Look::default() })));
         let walls = go(30, Place::Card(Card::Walls(WallTab::Nature)));
-        assert!(walls.contains(&Effect::Look(Look { walls: Some(WallTab::Nature), ..Look::default() })));
+        assert!(walls.contains(&Effect::Look(Look { walls: Some(WallTab::Nature.into()), ..Look::default() })));
         assert!(app.on(40, Msg::Event(Event::Away(true))).contains(&Effect::Look(Look::default())));
         assert!(app.on(50, Msg::Event(Event::Away(false))).iter().any(|f| matches!(f, Effect::Look(l) if l.walls.is_some())));
         assert!(app.on(60, Msg::Do(0, Action::Dismiss)).contains(&Effect::Look(Look::default())));
@@ -761,7 +792,7 @@ mod tests {
     #[test]
     fn walls_of_another_tab_are_dropped() {
         let mut app = app();
-        let walls = |tab| Walls { tab, state: WallsState::Ok, list: vec![], current: vec![], busy: None, undo: false };
+        let walls = |tab| Walls { ask: WallAsk::from(tab), state: WallsState::Ok, list: vec![], current: vec![], busy: None, undo: false };
         app.on(10, Msg::Do(0, Action::Open(Place::Card(Card::Walls(WallTab::Art)))));
         app.on(20, Msg::Event(Event::Walls(walls(WallTab::Nature))));
         assert!(app.coding.walls.is_none());

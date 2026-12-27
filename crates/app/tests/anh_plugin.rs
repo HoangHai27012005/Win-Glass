@@ -1,6 +1,6 @@
-//! Dựng ảnh ba plugin kèm sẵn (`npm`, `crates-io`, `coin`) trên thanh và trong thẻ để soi bằng mắt.
+//! Dựng ảnh từng trang thiết lập, cùng ba plugin kèm sẵn (`npm`, `crates-io`, `coin`) trên thanh và trong thẻ để soi bằng mắt.
 //!
-//! Đặt biến môi trường `RA` là một thư mục thì ảnh PNG được ghi vào đó.
+//! Đặt `RA` là thư mục nhận ảnh PNG, thêm `PLUGIN_EN=1` để dựng cả bộ bằng tiếng Anh.
 
 use std::collections::BTreeMap;
 
@@ -153,8 +153,14 @@ fn make_plugin(id: &str, entries: &[(&str, &str)], state: PluginState) -> Plugin
     }
 }
 
+fn sample_app(ink: &Ink) -> App {
+    let app = sample::app(&|name| sample_pic(ink, name));
+    pilune_core::lang::set_english(std::env::var_os("PLUGIN_EN").is_some());
+    app
+}
+
 fn app(ink: &Ink) -> App {
-    let mut app = sample::app(&|name| sample_pic(ink, name));
+    let mut app = sample_app(ink);
     app.clock = Clock { unix: NOW_UNIX, year: 2026, month: 12, day: 25, weekday: 4, hour: 17, minute: 0 };
     app.clock_at = 0;
     let npm_tuan = npm_tuan_json();
@@ -222,12 +228,12 @@ fn bundled_plugins_render_chips_and_cards_cleanly() {
 #[test]
 fn plugin_setup_and_failed_states_draw_cleanly_with_builtin_icon() {
     let ink = Ink::new().unwrap();
-    let mut app = sample::app(&|name| sample_pic(&ink, name));
+    let mut app = sample_app(&ink);
     app.clock = Clock { unix: NOW_UNIX, year: 2026, month: 12, day: 25, weekday: 4, hour: 17, minute: 0 };
     app.widgets.plugins.push(make_plugin("npm", &[], PluginState::NeedsSetup));
     let coin = coin_json();
     let mut failed = make_plugin("coin", &[("gia", &coin)], PluginState::Ok(NOW_UNIX - 60));
-    failed.state = PluginState::Failed("vượt giới hạn gọi API (HTTP 429)".into());
+    failed.state = PluginState::Failed(pilune_core::t!("Đã hỏi quá nhiều lần, hãy thử lại sau", "Too many requests. Try again later").into());
     app.widgets.plugins.push(failed);
     let cx = Cx::new(&app, 0, &ink);
     look("cum-plugin-npm-setup", &ink, &view::cluster(&cx, Cluster::Widget(intern("npm"))));
@@ -289,39 +295,40 @@ fn setup_pages() {
     use pilune_core::settings::{Settings, Slot, Tab};
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    if std::env::var_os("PLUGIN_EN").is_some() { pilune_core::lang::set_english(true); }
     app.widgets.plugins = BUNDLED.iter().map(|(id, _)| {
         let spec = bundled_spec(id);
         let missing = spec.effective_fields(&BTreeMap::new(), &BTreeMap::new()).1;
         make_plugin(id, &[], if missing { PluginState::NeedsSetup } else { PluginState::Off })
     }).collect();
-    let render = |name: &str, s: &Settings| {
-        let frame = pilune::frames::settings(&Cx::new(&app, 0, &ink), s);
+    let render = |app: &App, name: &str, s: &Settings| {
+        let frame = pilune::frames::settings(&Cx::new(app, 0, &ink), s);
         let n = frame.content.fill(frame.fill);
         let laid = look(name, &ink, &n);
         check_buttons(name, &n, &laid);
     };
     let mut s = Settings { tab: Tab::Plugins, ..Settings::default() };
-    render("kho", &s);
+    render(&app, "kho", &s);
     for &(id, _) in BUNDLED {
         s.plugin = Some(id);
         s.show_key = false;
-        render(id, &s);
+        render(&app, id, &s);
         if bundled_spec(id).login.is_some() {
             s.show_key = true;
-            render(&format!("{id}-api"), &s);
+            render(&app, &format!("{id}-api"), &s);
         }
     }
     s.plugin = Some("stripe");
     s.editing = Some(Slot::Secret("stripe", "khoa".into()));
     s.text = "rk_live_fake_secret".into();
-    render("nhap-khoa", &s);
+    render(&app, "nhap-khoa", &s);
     s.stage_field("khoa", "rk_live_fake_secret");
     s.plugin_form.result = Some(Err(pilune_core::t!("Thiếu quyền đọc, hãy kiểm tra quyền đã chọn", "Read access denied. Check the permissions").into()));
-    render("loi", &s);
+    render(&app, "loi", &s);
     s.plugin_form.result = Some(Ok(pilune_core::t!("850 USD · 12 đơn", "$850 · 12 orders").into()));
     s.plugin_form.draft.clear();
-    render("thanh-cong", &s);
+    let stripe = app.widgets.plugins.iter_mut().find(|p| p.id == "stripe").unwrap();
+    stripe.fields[0].value = "••••••••".into();
+    render(&app, "thanh-cong", &s);
     for (name, state) in [
         ("cho", pilune_core::widget::LoginState::Waiting),
         ("ket-noi", pilune_core::widget::LoginState::Connected),
@@ -333,9 +340,7 @@ fn setup_pages() {
         let p = app.widgets.plugins.iter_mut().find(|p| p.id == id).unwrap();
         p.login = Some(("khoa".into(), state));
         let s = Settings { tab: Tab::Plugins, plugin: Some(id), ..Settings::default() };
-        let frame = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
-        let n = frame.content.fill(frame.fill);
-        check_buttons(name, &n, &look(name, &ink, &n));
+        render(&app, name, &s);
     }
 }
 

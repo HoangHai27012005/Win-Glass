@@ -1090,7 +1090,7 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
         let (bar, places) = frames::bar(&cx, w);
         let pill = frames::pill(&cx, w);
         assert!(pill[0].rect.y < 20.0, "pill phải ở trên: {:?}", pill[0].rect);
-        assert!(pill[0].rect.w > 600.0, "câu dài phải có chỗ rộng: {:?}", pill[0].rect);
+        assert!(pill[0].rect.w > 440.0, "câu dài phải có chỗ rộng: {:?}", pill[0].rect);
         assert!(places.iter().all(|p| p.1.y > h * 0.9), "thanh phải ở dưới");
         // Các cụm liền nhau, không chồng nhau, và nằm giữa màn hình.
         let row: Vec<RectF> =

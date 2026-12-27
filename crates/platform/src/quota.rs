@@ -90,10 +90,42 @@ fn codex_rpc(mut stdin: impl Write, mut stdout: impl BufRead) -> Option<String> 
 }
 
 fn run(path: &Path, args: &[&str], input: &'static str, cwd: &Path) -> Option<String> {
-    run_for(path, args, input, cwd, TIMEOUT)
+    run_for(path, args, input, cwd, TIMEOUT, Instant::elapsed)
 }
 
-fn run_for(path: &Path, args: &[&str], input: &'static str, cwd: &Path, timeout: Duration) -> Option<String> {
+// Chỉ tính hạn thử từ lúc cmd con đang giữ tệp. Thời gian Windows xếp lịch
+// để chạy cha và con không thuộc thời gian chờ đầu ra cần kiểm tra.
+#[cfg(test)]
+pub(crate) fn child_clock<'a>(
+    alive: &'a Path,
+    ready: &'a mut Option<Instant>,
+) -> impl FnMut(&Instant) -> Duration + 'a {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    move |start| {
+        if let Some(t) = *ready {
+            return t.elapsed();
+        }
+        loop {
+            let file = fs::OpenOptions::new().read(true).share_mode(0).open(alive);
+            if file.is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)) {
+                *ready = Some(Instant::now());
+                return Duration::ZERO;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "tiến trình con phải giữ tệp alive");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn run_for(
+    path: &Path,
+    args: &[&str],
+    input: &'static str,
+    cwd: &Path,
+    timeout: Duration,
+    elapsed: impl FnOnce(&Instant) -> Duration,
+) -> Option<String> {
     let job = job()?;
     let mut child = Command::new(path)
         .args(args)
@@ -131,7 +163,7 @@ fn run_for(path: &Path, args: &[&str], input: &'static str, cwd: &Path, timeout:
         })
         .ok()?;
     let result = rx
-        .recv_timeout(timeout.saturating_sub(start.elapsed()))
+        .recv_timeout(timeout.saturating_sub(elapsed(&start)))
         .ok()
         .flatten();
     drop(job);

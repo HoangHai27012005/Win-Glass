@@ -12,6 +12,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as SessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
 };
+use windows::Media::MediaPlaybackType;
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
@@ -22,6 +23,8 @@ const COALESCE: Duration = Duration::from_millis(150);
 const POSITION_DRIFT_MS: Ms = 300;
 /// App nhạc cần chừng này để nhảy tới chỗ vừa tua rồi mới báo số mới.
 const SETTLE_MS: Ms = 1_000;
+/// Nhạc vừa tạm dừng vẫn giữ chỗ chừng này trước khi nhường cho video đang phát.
+const PAUSE_HOLD_MS: Ms = 60_000;
 /// Giới hạn dung lượng ảnh bìa tải vào RAM để tránh app gửi luồng quá lớn.
 const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
 
@@ -267,7 +270,7 @@ fn run(
                 }
                 Cmd::Press(k) => {
                     if bound.is_none() {
-                        sync_session(&sub.manager, &mut bound, &mut meta, &tx);
+                        sync_session(&sub.manager, &mut bound, &mut meta, &mut state.paused_since, &tx);
                     }
                     if let Some(b) = &bound {
                         press_session(&b.session, k);
@@ -299,6 +302,8 @@ fn run(
         }
 
         if coal.take_if_due(Instant::now()) {
+            // Nhạc đang dừng có thể vừa hết lượt giữ chỗ.
+            state.refresh_apps |= state.paused_since.is_some();
             flush(
                 &sub.manager,
                 &mut bound,
@@ -315,6 +320,9 @@ fn run(
             Some(0) => state.settle = None,
             Some(left) => coal.at(Instant::now() + Duration::from_millis(left + 20)),
             None => {}
+        }
+        if let Some(left) = state.paused_since.and_then(|since| (since + PAUSE_HOLD_MS).checked_sub(now_tick_ms())) {
+            coal.at(Instant::now() + Duration::from_millis(left + 20));
         }
     }
 }
@@ -345,22 +353,91 @@ fn press_session(session: &Session, key: MediaKey) {
     };
 }
 
+/// Trình duyệt báo mọi video là nhạc, nên chỉ tin phiên của nó khi có tên album.
+/// Firefox và Zen dùng mã 16 chữ số hex thay cho tên.
+fn is_web(app: &str) -> bool {
+    let app = app.to_ascii_lowercase();
+    [
+        "chrome", "msedge", "microsoftedge", "firefox", "brave", "opera", "coccoc", "vivaldi", "zen", "thorium",
+        "librewolf", "waterfox", "arc.", "facebook", "twitter", "tiktok", "instagram",
+    ].iter().any(|name| app.contains(name))
+        || app.len() == 16 && app.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_music(app: &str, video: bool, album: impl FnOnce() -> bool) -> bool {
+    !video && (!is_web(app) || album())
+}
+
+#[derive(Clone, Copy, Default)]
+struct Player {
+    music: bool,
+    playing: bool,
+    /// Phiên Windows đang trỏ tới, thường là phiên vừa phát gần nhất.
+    current: bool,
+    bound: bool,
+}
+
+/// Video vừa mở không chiếm chỗ của nhạc đang phát. Không có nhạc thì theo Windows.
+fn choose(players: &[Player], hold_paused: bool) -> Option<usize> {
+    let find = |f: fn(&Player) -> bool| players.iter().position(f);
+    find(|p| p.current && p.music && p.playing)
+        .or_else(|| find(|p| p.bound && p.music && p.playing))
+        .or_else(|| find(|p| p.music && p.playing))
+        .or_else(|| find(|p| p.bound && p.music).filter(|_| hold_paused))
+        .or_else(|| find(|p| p.current))
+}
+
+/// Phiên nên hiện trên pill. Chỉ hỏi thêm thông tin khi có từ hai phiên trở lên.
+fn pick_session(manager: &SessionManager, bound: Option<&Session>, paused_since: &mut Option<Ms>) -> Option<Session> {
+    let current = manager.GetCurrentSession().ok();
+    let status = |s: &Session| s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus());
+    let list: Vec<_> = app_sessions(manager).into_iter().filter(|(_, s)| status(s) != Ok(PlaybackStatus::Closed)).collect();
+    if list.len() < 2 {
+        *paused_since = None;
+        return list.into_iter().next().map(|(_, s)| s).or(current);
+    }
+    // Windows trả phiên hiện tại bằng một đối tượng khác với danh sách, nên so theo app.
+    let app = current.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|s| s.to_string_lossy());
+    let mut players: Vec<_> = list.iter().map(|(id, s)| {
+        let video = s.GetPlaybackInfo().and_then(|p| p.PlaybackType()).and_then(|t| t.Value()) == Ok(MediaPlaybackType::Video);
+        Player {
+            music: is_music(id, video, || {
+                s.TryGetMediaPropertiesAsync().and_then(|op| op.join()).and_then(|p| p.AlbumTitle()).is_ok_and(|a| !a.is_empty())
+            }),
+            // Giữa hai bài, app nhạc báo đang đổi chứ chưa phải dừng.
+            playing: matches!(status(s), Ok(PlaybackStatus::Playing | PlaybackStatus::Changing)),
+            current: false,
+            bound: bound == Some(s),
+        }
+    }).collect();
+    let same = |i: &usize| app.as_ref() == Some(&list[*i].0);
+    if let Some(i) = (0..list.len()).filter(same).find(|&i| players[i].playing).or_else(|| (0..list.len()).find(same)) {
+        players[i].current = true;
+    }
+    let now = now_tick_ms();
+    let paused = players.iter().any(|p| p.bound && p.music && !p.playing);
+    *paused_since = paused.then(|| paused_since.unwrap_or(now));
+    let hold = paused_since.is_some_and(|since| now < since + PAUSE_HOLD_MS);
+    choose(&players, hold).map(|i| list[i].1.clone()).or(current)
+}
+
 fn sync_session(
     manager: &SessionManager,
     bound: &mut Option<BoundSession>,
     meta: &mut Option<CachedMeta>,
+    paused_since: &mut Option<Ms>,
     tx: &mpsc::Sender<Cmd>,
 ) -> bool {
     let has_any = manager
         .GetSessions()
         .ok()
         .is_none_or(|list| list.Size().unwrap_or(0) > 0);
-    let current = if has_any {
-        manager.GetCurrentSession().ok()
+    let next = if has_any {
+        pick_session(manager, bound.as_ref().map(|b| &b.session), paused_since)
     } else {
         None
     };
-    match (bound.as_ref(), current) {
+    match (bound.as_ref(), next) {
         (Some(old), Some(new)) if old.session == new => false,
         (_, Some(new)) => {
             *bound = Some(BoundSession::bind(new, tx));
@@ -387,12 +464,11 @@ fn flush(
     emit: &Emit,
     decode: fn(&[u8], u32) -> Option<Pic>,
 ) {
-    let check_session = std::mem::replace(&mut dirty.session, false);
+    let mut check_session = std::mem::replace(&mut dirty.session, false);
     let mut need_props = std::mem::replace(&mut dirty.props, false);
 
-
-    if check_session && sync_session(manager, bound, meta, tx) {
-        need_props = true;
+    if (check_session || state.refresh_apps) && sync_session(manager, bound, meta, &mut state.paused_since, tx) {
+        (check_session, need_props) = (true, true);
     }
     if check_session || state.refresh_apps {
         state.refresh_apps = false;
@@ -705,6 +781,8 @@ struct MediaState {
     cover: Option<Pic>,
     /// Vừa bảo app nhạc nhảy chỗ: trước lúc này thì số nó báo có thể còn là chỗ cũ.
     settle: Option<Ms>,
+    /// Lúc bài đang hiện bị tạm dừng trong khi còn nguồn phát khác.
+    paused_since: Option<Ms>,
 }
 
 impl MediaState {
@@ -871,6 +949,30 @@ mod tests {
             can_seek: true,
             has_cover,
         }
+    }
+
+    #[test]
+    fn a_video_does_not_take_the_pill_from_playing_music() {
+        let p = |music, playing, current, bound| Player { music, playing, current, bound };
+        // Mở video khi nhạc đang phát: Windows trỏ sang video, pill vẫn giữ nhạc.
+        assert_eq!(choose(&[p(false, true, true, false), p(true, true, false, true)], false), Some(1));
+        // Pilune vừa mở lên cũng tìm ra nhạc.
+        assert_eq!(choose(&[p(false, true, true, false), p(true, true, false, false)], false), Some(1));
+        // Vừa bấm dừng nhạc thì còn giữ một lúc để bấm phát lại, rồi mới nhường.
+        let paused = [p(false, true, true, false), p(true, false, false, true)];
+        assert_eq!(choose(&paused, true), Some(1));
+        assert_eq!(choose(&paused, false), Some(0));
+        // Mở app nhạc khác thì chuyển theo.
+        assert_eq!(choose(&[p(true, true, true, false), p(true, true, false, true)], false), Some(0));
+        // Chỉ có video thì vẫn hiện video.
+        assert_eq!(choose(&[p(false, true, true, true)], false), Some(0));
+        assert_eq!(choose(&[], true), None);
+
+        assert!(is_music("Spotify.exe", false, || panic!("app nhạc không cần hỏi album")));
+        assert!(!is_music("vlc.exe", true, || true));
+        assert!(!is_music("MSEdge", false, || false));
+        assert!(!is_music("308046B0AF4A39CB", false, || false));
+        assert!(is_music("Chrome", false, || true));
     }
 
     #[test]

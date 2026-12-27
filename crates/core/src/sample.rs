@@ -436,6 +436,11 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
         awake: Awake::Agents,
         ..Control::default()
     };
+    app.widgets.machine.bt_batteries = Some(app.control.devices.iter().filter(|d| d.connected).map(|d| {
+        crate::widget::machine::DeviceBattery {
+            id: d.id.clone(), name: d.name.clone(), kind: d.kind, percent: d.battery, charging: false,
+        }
+    }).collect());
     app
 }
 
@@ -572,7 +577,7 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
             clip(1, ClipKind::Files(3), t!("login.tsx và 2 file khác", "login.tsx and 2 other files"), None, 60),
         ],
         walls: Some(Walls {
-            tab: WallTab::Art,
+            ask: WallTab::Art.into(),
             state: WallsState::Ok,
             list: vec![
                 wall("cole", t!("Núi Schroon sau cơn bão", "View of Schroon Mountain"), "Thomas Cole, 1838"),

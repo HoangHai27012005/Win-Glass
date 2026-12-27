@@ -324,3 +324,39 @@ fn settings_window_fits_high_dpi_and_small_screens() {
         );
     }
 }
+
+#[test]
+fn wallpaper_page_targets_a_display_and_shows_the_gallery() {
+    use pilune_core::data::{MonitorInfo, Rect, WallTab, WallsState};
+    use pilune_core::msg::Action;
+    use pilune_core::settings::Do;
+
+    let ink = Ink::new().unwrap();
+    let mut app = sample::coding(&|name| sample_pic(&ink, name));
+    app.monitors.push(MonitorInfo { rect: Rect { x: 1920, y: 0, w: 1920, h: 1280 }, scale: 1.0, hz: 60 });
+    app.themes.push(app.themes[0].clone());
+    let set = |a: Action| Action::Settings(Do::Wall(Box::new(a)));
+    let list = app.coding.walls.as_ref().unwrap().list.clone();
+    for (name, wall, on, state) in [
+        ("hinh-nen-tranh", WallTab::Art, None, WallsState::Ok),
+        ("hinh-nen-cua-toi", WallTab::Mine, Some(1), WallsState::Ok),
+        ("hinh-nen-mat-mang", WallTab::Nature, None, WallsState::Offline),
+        ("hinh-nen-dang-tai", WallTab::Nature, None, WallsState::Loading),
+    ] {
+        let s = Settings { tab: Tab::Walls, wall, wall_on: on, ..Settings::default() };
+        let walls = app.coding.walls.as_mut().unwrap();
+        (walls.ask, walls.state) = (s.wall_ask(), state);
+        walls.list = if state == WallsState::Loading { vec![] } else { list.clone() };
+        let cx = Cx::new(&app, 0, &ink);
+        let f = pilune::frames::settings(&cx, &s);
+        let node = f.content.fill(f.fill);
+        let laid = look(name, &ink, &node, false);
+        let mut actions = vec![];
+        walk(&node, &laid, &mut |n, _| actions.extend(n.on.iter().map(|g| format!("{g:?}"))));
+        let has = |a: Action| actions.iter().any(|g| g.contains(&format!("{a:?}")));
+        assert!(has(set(Action::WallPick)) && has(set(Action::WallUndo)));
+        assert!(has(Action::Settings(Do::WallOn(Some(0)))) && has(Action::Settings(Do::WallTab(WallTab::Minimal))));
+        assert_eq!(has(set(Action::WallSet("cole".into()))), state == WallsState::Ok, "{name}");
+        assert_eq!(has(Action::Settings(Do::WallOn(None))), on.is_some(), "bấm lại màn hình đang chọn thì về tất cả");
+    }
+}

@@ -86,6 +86,8 @@ pub enum Motion {
     Lyric(u16),
     /// Thanh tiến độ chạy tuyến tính đến cuối, còn bao nhiêu mili giây (0 khi dừng).
     Progress(u32),
+    /// Bìa tĩnh trôi theo nhạc. Giữ nguyên khung khi dừng hoặc video đang phủ lên.
+    Cover { playing: bool },
     /// Lớp cuối của nền chung đứng yên phía dưới nội dung lật trang.
     PageBackdrop,
     /// Chấm nhạc dạo sáng dần sau khoảng chờ, đơn vị mili giây.
@@ -159,7 +161,25 @@ pub enum Shape {
     Edge { width: f32, value: f32, color: Color },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+// Nội dung văn bản và ô nhập có thể là mã ghép đôi hoặc mật khẩu.
+impl<A> std::fmt::Debug for Live<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Live").field("turn", &self.turn).finish_non_exhaustive()
+    }
+}
+
+impl<A> std::fmt::Debug for Kind<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Row(_) => "Row", Self::Col(_) => "Col", Self::Stack(_) => "Stack",
+            Self::Text(..) => "Text", Self::Icon(..) => "Icon", Self::Pic(_) => "Pic",
+            Self::Shape(_) => "Shape", Self::Input { .. } => "Input", Self::Window(_) => "Window",
+            Self::Surface(_) => "Surface", Self::Space => "Space",
+        })
+    }
+}
+
+#[derive(Clone, PartialEq)]
 pub enum Kind<A> {
     Row(Vec<Node<A>>),
     Col(Vec<Node<A>>),
@@ -181,7 +201,7 @@ pub enum Kind<A> {
 }
 
 /// Ô gõ báo từng thay đổi, và nhận nội dung từ bên ngoài.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Live<A> {
     /// Nội dung bên ngoài đang biết. Ô chỉ lấy nó khi `turn` đổi, còn lại chữ trong ô là do người dùng gõ: tay gõ nhanh hơn
     /// vòng cập nhật nên hai bên lệch nhau là chuyện thường.

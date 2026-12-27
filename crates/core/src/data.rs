@@ -938,6 +938,20 @@ pub enum WallTab {
     Mine,
 }
 
+/// Nhóm ảnh đang xem.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WallAsk {
+    pub tab: WallTab,
+    /// Trang trong Cài đặt rộng hơn thẻ nên lấy nhiều ảnh hơn.
+    pub big: bool,
+}
+
+impl From<WallTab> for WallAsk {
+    fn from(tab: WallTab) -> Self {
+        Self { tab, big: false }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wall {
     pub id: String,
@@ -960,9 +974,8 @@ pub enum WallsState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walls {
-    pub tab: WallTab,
+    pub ask: WallAsk,
     pub state: WallsState,
-    /// Sáu ảnh.
     pub list: Vec<Wall>,
     /// Ảnh đang dùng ở từng màn hình, theo `Wall::id`.
     pub current: Vec<Option<String>>,

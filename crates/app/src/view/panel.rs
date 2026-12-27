@@ -208,17 +208,29 @@ fn cover_scrim(pic: &pilune_core::data::Pic) -> [f32; 3] {
     [band(0, 4, 0.26), band(3, 7, 0.40), band(6, 10, 0.58)]
 }
 
-fn blurred_cover(pic: &pilune_core::data::Pic) -> pilune_core::data::Pic {
-    use pilune_core::data::{Bitmap, Pic};
+#[derive(Clone)]
+struct CoverBackdrop {
+    image: pilune_core::data::Pic,
+    deep: Color,
+    scrim: [f32; 3],
+}
+
+fn blurred_cover(pic: &pilune_core::data::Pic) -> CoverBackdrop {
+    use pilune_core::data::Bitmap;
     use std::sync::{Arc, Weak};
     thread_local! {
-        static LAST: std::cell::RefCell<Option<(Weak<Bitmap>, Pic)>> = const { std::cell::RefCell::new(None) };
+        static LAST: std::cell::RefCell<Option<(Weak<Bitmap>, CoverBackdrop)>> = const { std::cell::RefCell::new(None) };
     }
     LAST.with_borrow_mut(|last| {
         if let Some((source, blurred)) = last && source.as_ptr() == Arc::as_ptr(&pic.0) {
             return blurred.clone();
         }
-        let blurred = pilune_ui::surface::album_backdrop(pic);
+        let image = pilune_ui::surface::album_backdrop(pic);
+        let blurred = CoverBackdrop {
+            deep: pilune_core::color::theme(&pic.0, None).deep,
+            scrim: cover_scrim(&image),
+            image,
+        };
         *last = Some((Arc::downgrade(&pic.0), blurred.clone()));
         blurred
     })
@@ -233,21 +245,48 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     let full = full_art(cx);
     let fill = |n: Node<Action>| n.w(Len::Fill(1.0)).h(Len::Fill(1.0));
     if full {
-        let mut layers = Vec::new();
+        // Chỉ nền đặc theo chiều cao bảng. Khung ngoài cắt phần ảnh thừa ở dưới.
+        let backdrop = cover.map(blurred_cover);
+        let deep = backdrop.as_ref().map_or(cx.theme().deep, |b| b.deep);
+        let mut layers = vec![fill(space()).bg(deep).key(Key::of("home-base"), Motion::Jump)];
+        let h = if cx.art.is_some_and(|a| a.portrait) { PANEL_W * 4. / 3. } else { PANEL_W };
         let mut scrim = [0.60, 0.68, 0.84];
-        if let Some(pic) = cover {
-            let bg = blurred_cover(pic);
-            scrim = cover_scrim(&bg);
+        if let Some(bg) = backdrop {
+            scrim = bg.scrim;
+            let bg = bg.image;
             let key = Key::at("home-still", std::sync::Arc::as_ptr(&bg.0) as usize);
-            layers.push(fill(Node::new(Kind::Pic(bg))).key(key, Motion::Slide));
+            // Mép bìa vuông vẫn phải tan vào nền khi video dọc đang mờ dần vào.
+            // Cả hai nút vẽ một lần lên cùng mặt ảnh, không thêm lớp hay mặt nạ GPU.
+            let still = stack([
+                fill(Node::new(Kind::Pic(bg))),
+                fill(space()).fill(Fill::Fade(vec![(0.72, deep.alpha(0.)), (0.98, deep)])),
+            ]);
+            let motion = if cx.app.animated_art_allowed() {
+                Motion::Cover { playing: cx.art.is_none() && cx.app.media.as_ref().is_some_and(|m| m.playing) }
+            } else {
+                Motion::Slide
+            };
+            layers.push(still.size(PANEL_W, PANEL_W).key(key, motion));
         }
         if let Some(art) = cx.art {
-            layers.push(fill(surface(art.clone(), PANEL_W, 1.0)).key(Key::at("home-video", art.id), Motion::Slide));
+            layers.push(surface(art.clone(), PANEL_W, h).key(Key::at("home-video", art.id), Motion::Slide));
             // Bìa động có khung sáng hơn bìa tĩnh.
-            scrim = scrim.map(|a| (a + 0.08).clamp(0.60, 0.84));
+            scrim[0] = scrim[0].max(0.60);
         }
-        layers.push(fill(space()).fill(Fill::Fade(vec![
-            (0.0, BLACK.alpha(scrim[0])), (0.42, BLACK.alpha(scrim[1])), (1.0, BLACK.alpha(scrim[2])),
+        let lyrics = cx.app.lyrics_open();
+        let middle = if lyrics { scrim[1].max(0.62) } else if cx.art.is_some() {
+            0.46
+        } else {
+            (scrim[1] - 0.12).max(0.28)
+        };
+        // Mốc 150 DIP nằm ngay dưới thanh tua. Tan hết trước mép cuối, kể cả khi trôi nhẹ.
+        layers.push(space().size(PANEL_W, h).fill(Fill::Fade(vec![
+            (0., BLACK.alpha(scrim[0])),
+            (150. / h, BLACK.alpha(scrim[0].max(scrim[1]))),
+            (0.44, BLACK.alpha(middle)),
+            (0.62, deep.alpha(if lyrics { 0.95 } else { scrim[2] })),
+            (if lyrics { 0.76 } else { 0.97 }, deep),
+            (1., deep),
         ])).key(Key::of("home-scrim"), Motion::PageBackdrop));
         return Some(fill(stack(layers)));
     }
@@ -267,7 +306,7 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
             glow_h,
         ), Key::at("media-art-bg", art.id))
     } else {
-        (space().fill(Fill::Pic(blurred_cover(cover?))).opacity(0.20), Key::of("media-art-still"))
+        (space().fill(Fill::Pic(blurred_cover(cover?).image)).opacity(0.20), Key::of("media-art-still"))
     };
     let bg = bg.w(Len::Fill(1.0)).h(Len::Px(glow_h)).key(key, Motion::PageBackdrop);
     Some(

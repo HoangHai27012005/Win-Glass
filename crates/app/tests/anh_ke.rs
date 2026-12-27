@@ -245,7 +245,8 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
     app.on(12_500, Msg::Event(Event::Wake));
     let p_long = view::pill(&Cx::new(&app, 0, &ink));
     let l_long = look("pill-loi-dai", &ink, &p_long, 440.0, 100.0);
-    assert!((l_title.rect.w - 288.0).abs() < 0.01);
+    // Đoạn dạo đầu dài chỉ có tên bài, pill ôm vừa tên.
+    assert!((200.0..260.0).contains(&l_title.rect.w), "{}", l_title.rect.w);
     assert!((l_short.rect.w - 288.0).abs() < 0.01);
     assert!((l_long.rect.w - 288.0).abs() < 0.01);
 
@@ -267,7 +268,7 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
     // Đoạn không lời (t=18500, pos=22500): quay về tên bài.
     app.on(18_500, Msg::Event(Event::Wake));
     let roomy = Cx { lyric_room: 416.0, ..Cx::new(&app, 0, &ink) };
-    assert_eq!(layout(&ink, &view::pill(&roomy), 600.0, 100.0).rect.w, 416.0, "đổi câu không đổi bề rộng");
+    assert_eq!(layout(&ink, &view::pill(&roomy), 600.0, 100.0).rect.w, l_title.rect.w, "hết lời thì ôm lại vừa tên bài");
     let p_gap = view::pill(&Cx::new(&app, 0, &ink));
     assert_eq!(collect_text(&p_gap), "Đêm Mưa Thành Phố");
 }

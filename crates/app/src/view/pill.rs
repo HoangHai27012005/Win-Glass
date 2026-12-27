@@ -25,11 +25,13 @@ fn pill_h(cx: &Cx) -> f32 {
     f32::from(cx.app.bar_size(true))
 }
 const MAX_PILL_W: f32 = 440.0;
-/// Bề rộng của pill nhạc. Bài có câu hát dài thì rộng thêm, nhiều nhất tới [`LYRIC_MAX_W`].
+/// Bề rộng của pill nhạc. Bài có câu hát dài thì rộng thêm, nhiều nhất tới [`LYRIC_MAX_W`], dài nữa thì xuống hai dòng.
 pub const LYRIC_W: f32 = 288.0;
-pub const LYRIC_MAX_W: f32 = 600.0;
-/// Pill đứng một mình ở mép kia thì không phải nhường ai, câu dài mấy cũng gần như luôn vừa một dòng.
-pub const LYRIC_ALONE_W: f32 = 760.0;
+pub const LYRIC_MAX_W: f32 = 400.0;
+/// Pill đứng một mình ở mép kia thì không phải nhường ai.
+pub const LYRIC_ALONE_W: f32 = 480.0;
+/// Pill nhạc chỉ có tên bài thì ôm vừa tên, không hẹp hơn mức này.
+const TITLE_MIN_W: f32 = 200.0;
 pub const SHOULDER_SZ: f32 = 9.0;
 pub const NOTCH_RADIUS: f32 = 13.0;
 /// Vạch còn lại ở mép màn hình khi pill đã thu vào.
@@ -77,7 +79,7 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
     let (name, content, fixed_w, edge) = match pill {
         Pill::Date => ("date", pill_date(cx, h), None, None),
         Pill::Media(media) => {
-            let w = lyric_pill_w(cx, show_wait, h);
+            let w = lyric_pill_w(cx, media, show_wait, h);
             max_w = w;
             ("media", pill_media(cx, media, show_wait, w, h), Some(w), None)
         }
@@ -161,12 +163,12 @@ fn around_lyric(show_wait: bool) -> f32 {
     6.0 + 23.0 + 9.0 + 9.0 + 17.5 + if show_wait { 24.0 } else { 14.0 }
 }
 
-/// Đủ rộng cho phần lớn câu hát của bài, và giữ nguyên suốt bài để các cụm hai bên không xê dịch theo từng câu.
-fn lyric_pill_w(cx: &Cx, show_wait: bool, h: f32) -> f32 {
-    let Some(line) = cx.app.lyric_for_width() else { return LYRIC_W };
+/// Đủ rộng cho phần lớn câu hát của bài, và giữ nguyên lúc đang hát để các cụm hai bên không xê dịch theo từng câu.
+fn lyric_pill_w(cx: &Cx, media: &Media, show_wait: bool, h: f32) -> f32 {
+    let need = |s: &str| (layout(cx.ink, &ellipsis(s, 14.5, 600), f32::INFINITY, h).rect.w + around_lyric(show_wait)).ceil();
+    let Some(line) = cx.app.lyric_for_width() else { return need(&media.title).clamp(TITLE_MIN_W, LYRIC_W) };
     let room = if cx.notch() { cx.lyric_room - SHOULDER_SZ * 2.0 } else { cx.lyric_room };
-    let text = layout(cx.ink, &ellipsis(line, 14.5, 600), f32::INFINITY, h).rect.w;
-    (text + around_lyric(show_wait)).ceil().min(room).max(LYRIC_W)
+    need(line).min(room).max(LYRIC_W)
 }
 
 /// Câu hát dài hơn chỗ có thì xuống hai dòng chữ nhỏ, để vẫn đọc được trọn câu.

@@ -637,6 +637,16 @@ unsafe extern "system" fn host_wnd_proc(
             }
             return LRESULT(0);
         }
+        // DBT_DEVNODES_CHANGED cũng tới khi cắm UPS vào máy trước đó không có pin.
+        windows::Win32::UI::WindowsAndMessaging::WM_DEVICECHANGE if wparam.0 == 7 => {
+            let slots = HOST.with(|c| c.borrow().as_ref().map(|h| h.status_slots.clone()).unwrap_or_default());
+            for slot in slots {
+                let ev = slot.borrow_mut().poll_battery();
+                if let Some((emit, bat)) = ev {
+                    emit(Event::Battery(bat));
+                }
+            }
+        }
         WM_POWERBROADCAST => {
             let slots = HOST.with(|c| {
                 c.borrow()
@@ -650,7 +660,7 @@ unsafe extern "system" fn host_wnd_proc(
                     for slot in slots {
                         let (clock_ev, bat_ev) = {
                             let mut st = slot.borrow_mut();
-                            (st.on_clock_forced(), st.poll_battery())
+                            (st.on_clock_forced(), has_battery().then(|| st.poll_battery()).flatten())
                         };
                         if let Some((emit, clock)) = clock_ev {
                             emit(Event::Clock(clock));
@@ -813,6 +823,7 @@ struct StatusUi {
     _com: ComGuard,
     wts_registered: bool,
     power_handles: Vec<HPOWERNOTIFY>,
+    battery_handles: Vec<HPOWERNOTIFY>,
     suspend_handle: Option<HPOWERNOTIFY>,
     last_clock: Option<Clock>,
     last_battery: Option<Option<Battery>>,
@@ -830,6 +841,22 @@ struct AudioBinding {
     endpoint: Option<IAudioEndpointVolume>,
     vol_callback: IAudioEndpointVolumeCallback,
     last_volume: Arc<Mutex<Option<Volume>>>,
+}
+
+fn register_power(h: HWND, guid: windows::core::GUID, handles: &mut Vec<HPOWERNOTIFY>) {
+    let mut reg: *mut c_void = std::ptr::null_mut();
+    // SAFETY: Cửa sổ ẩn còn sống, mỗi đăng ký thành công được gỡ khi dừng.
+    let rc = unsafe {
+        PowerSettingRegisterNotification(&guid, DEVICE_NOTIFY_WINDOW_HANDLE, HANDLE(h.0), &mut reg)
+    };
+    if rc == ERROR_SUCCESS && !reg.is_null() {
+        handles.push(HPOWERNOTIFY(reg as isize));
+    }
+}
+
+fn register_battery(h: HWND, handles: &mut Vec<HPOWERNOTIFY>) {
+    register_power(h, GUID_BATTERY_PERCENTAGE_REMAINING, handles);
+    register_power(h, GUID_ACDC_POWER_SOURCE, handles);
 }
 
 impl StatusUi {
@@ -884,6 +911,14 @@ impl StatusUi {
             return None;
         }
         let bat = read_battery();
+        if has_battery() && self.battery_handles.is_empty() {
+            register_battery(self.hwnd, &mut self.battery_handles);
+        } else if !has_battery() {
+            for h in self.battery_handles.drain(..) {
+                // SAFETY: Chỉ gỡ đăng ký pin của cửa sổ này một lần.
+                unsafe { let _ = PowerSettingUnregisterNotification(h); }
+            }
+        }
         if self.last_battery == Some(bat) {
             return None;
         }
@@ -973,7 +1008,7 @@ impl StatusUi {
                 let _ = WTSUnRegisterSessionNotification(self.hwnd);
             }
         }
-        for h in self.power_handles.drain(..) {
+        for h in self.power_handles.drain(..).chain(self.battery_handles.drain(..)) {
             // SAFETY: Gỡ từng đăng ký PowerSettingRegisterNotification đã cấp.
             unsafe {
                 let _ = PowerSettingUnregisterNotification(h);
@@ -2682,12 +2717,19 @@ fn read_clock() -> (Clock, u8, u16) {
     (clock, st.wSecond as u8, st.wMilliseconds)
 }
 
+static HAS_BATTERY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn has_battery() -> bool {
+    HAS_BATTERY.load(Ordering::Relaxed)
+}
+
 fn read_battery() -> Option<Battery> {
     let mut s = SYSTEM_POWER_STATUS::default();
     // SAFETY: Đọc trạng thái pin và nguồn AC từ nhân Windows.
     if unsafe { GetSystemPowerStatus(&mut s) }.is_err() {
         return None;
     }
+    HAS_BATTERY.store(s.BatteryFlag & 128 == 0, Ordering::Relaxed);
     battery_from_status(s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent)
 }
 
@@ -2785,24 +2827,10 @@ impl Status {
             };
 
             let mut power_handles = Vec::with_capacity(3);
-            for guid in [
-                GUID_BATTERY_PERCENTAGE_REMAINING,
-                GUID_ACDC_POWER_SOURCE,
-                GUID_CONSOLE_DISPLAY_STATE,
-            ] {
-                let mut reg: *mut c_void = std::ptr::null_mut();
-                // SAFETY: Đăng ký nhận thông báo nguồn/pin/tắt màn hình gửi về cửa sổ ẩn.
-                let rc = unsafe {
-                    PowerSettingRegisterNotification(
-                        &guid,
-                        DEVICE_NOTIFY_WINDOW_HANDLE,
-                        HANDLE(h.0),
-                        &mut reg,
-                    )
-                };
-                if rc == ERROR_SUCCESS && !reg.is_null() {
-                    power_handles.push(HPOWERNOTIFY(reg as isize));
-                }
+            register_power(h, GUID_CONSOLE_DISPLAY_STATE, &mut power_handles);
+            let mut battery_handles = Vec::new();
+            if has_battery() {
+                register_battery(h, &mut battery_handles);
             }
 
             // SAFETY: Đăng ký nhận sự kiện thức dậy (kể cả Modern Standby) gửi về cửa sổ ẩn.
@@ -2823,6 +2851,7 @@ impl Status {
                 _com: com,
                 wts_registered,
                 power_handles,
+                battery_handles,
                 suspend_handle,
                 last_clock: Some(clock),
                 last_battery: Some(battery),

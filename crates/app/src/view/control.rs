@@ -35,6 +35,7 @@ pub fn control(cx: &Cx, page: ControlPage) -> Node<Action> {
         ControlPage::Main => main(cx),
         ControlPage::Wifi => wifi(cx),
         ControlPage::Bluetooth => bluetooth(cx),
+        ControlPage::Batteries => batteries_page(cx),
         ControlPage::Sound => sound(cx),
         ControlPage::Display => display(cx),
         ControlPage::Power => power_page(cx),
@@ -220,17 +221,7 @@ fn line(kids: Vec<Node<Action>>) -> Node<Action> {
     row(kids).h(Len::Px(38.0)).gap(12.0).pad(10.0, 0.0, 10.0, 0.0).radius(12.0).hover(HOVER)
 }
 
-fn device_icon(kind: DeviceKind) -> &'static str {
-    match kind {
-        DeviceKind::Speaker => "f-speaker-2",
-        DeviceKind::Headphones => "f-headphones",
-        DeviceKind::Laptop => "f-laptop",
-        DeviceKind::Monitor => "f-desktop",
-        DeviceKind::Mouse => "f-mouse",
-        DeviceKind::Phone => "f-phone",
-        DeviceKind::Keyboard | DeviceKind::Gamepad | DeviceKind::Other => "f-bluetooth",
-    }
-}
+use pilune_core::widget::machine::{DeviceBattery, device_batteries, device_icon};
 
 fn screen_name(monitor: usize) -> String {
     match monitor {
@@ -430,17 +421,49 @@ fn volume(cx: &Cx) -> Node<Action> {
     tile(vec![head(t!("Âm thanh", "Sound"), more(output, ControlPage::Sound)), below(line, 9.0)])
 }
 
+fn batteries(cx: &Cx) -> Vec<DeviceBattery> {
+    let mut list = device_batteries(cx.app);
+    if let Some(b) = cx.app.battery {
+        list.insert(0, DeviceBattery {
+            id: "system".into(), name: t!("Máy tính", "Computer").into(), kind: DeviceKind::Laptop,
+            percent: Some(b.percent), charging: b.charging,
+        });
+    }
+    list
+}
+
+fn battery_status(d: &DeviceBattery) -> String {
+    match d.percent {
+        None => t!("Không báo pin", "No battery data").into(),
+        Some(p) if d.charging => tf!("Đang sạc · {p}%", "Charging · {p}%"),
+        Some(p @ 0..20) => tf!("Sắp hết · {p}%", "Low · {p}%"),
+        Some(p) => format!("{p}%"),
+    }
+}
+
+fn batteries_page(cx: &Cx) -> Vec<Node<Action>> {
+    let mut out = vec![back(t!("Pin", "Batteries"), None)];
+    let list = batteries(cx);
+    if list.is_empty() {
+        out.push(note(t!("Chưa có thiết bị", "No devices")));
+    }
+    for d in list {
+        let color = if !d.charging && d.percent.is_some_and(|p| p < 20) { WARN } else { MUTED };
+        out.push(row([
+            icon(device_icon(d.kind), 20.0),
+            ellipsis(&d.name, 14.0, 600).grow().tip(&d.name),
+            text(battery_status(&d), 13.0, 600).color(color),
+        ]).gap(10.0).h(Len::Px(46.0)).key(Key::at("battery-line", &d.id), Motion::Slide));
+    }
+    out
+}
+
 fn power(cx: &Cx) -> Option<Node<Action>> {
     let c = &cx.app.control;
     let mode = c.power.mode;
-    let mut batteries: Vec<(&'static str, String, u8)> = Vec::new();
-    if let Some(b) = cx.app.battery {
-        batteries.push(("f-laptop", "Laptop".into(), b.percent));
-    }
-    let devices = c.devices.iter().filter(|d| d.connected);
-    batteries.extend(devices.filter_map(|d| Some((device_icon(d.kind), d.name.clone(), d.battery?))));
-    batteries.truncate(3);
-    let w = if mode.is_some() && !batteries.is_empty() { HALF } else { FULL };
+    let batteries = batteries(cx);
+    let known: Vec<_> = batteries.iter().filter_map(|d| Some((d, d.percent?))).collect();
+    let w = if mode.is_some() && !known.is_empty() { HALF } else { FULL };
 
     let mode = mode.map(|now| {
         let all = [
@@ -454,39 +477,58 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
         let body = segments("control-mode", w - 2.0 * INNER, 46.0, picked, options.into());
         tile(vec![head(t!("Nguồn điện", "Power"), right), below(body, 9.0)]).size(w, 99.25)
     });
-    let battery = (!batteries.is_empty()).then(|| {
-        let right = match (cx.app.battery, c.power.left) {
-            (Some(b), _) if b.charging => t!("Đang sạc", "Charging").to_string(),
-            (_, Some(minutes)) => fmt::until(0, i64::from(minutes) * 60),
+    let battery = (!known.is_empty()).then(|| {
+        let title = if cx.app.battery.is_some() { t!("Pin", "Battery") } else { t!("Pin thiết bị", "Devices") };
+        let limit = if w == HALF { 3 } else { 6 };
+        let left = batteries.len().saturating_sub(limit.min(known.len()));
+        let right = match (left, cx.app.battery, c.power.left) {
+            (1.., _, _) => format!("+{left}"),
+            (_, Some(b), _) if b.charging => t!("Đang sạc", "Charging").into(),
+            (_, Some(_), Some(minutes)) => fmt::until(0, i64::from(minutes) * 60),
             _ => String::new(),
         };
-        let rings = batteries.iter().map(|(image, name, v)| battery_ring(cx, image, name, *v)).collect::<Vec<_>>();
-        let align = if rings.len() == 1 { Align::Start } else { Align::Between };
+        let rings = known.iter().take(limit).map(|(d, v)| battery_ring(cx, d, *v)).collect::<Vec<_>>();
+        let align = if rings.len() < 3 { Align::Start } else { Align::Between };
         tile(vec![
-            head(t!("Pin", "Battery"), text(right, 13.0, 600).color(MUTED)),
-            row(rings).justify(align).pad(0.0, 6.0, 0.0, 0.0),
+            head(title, row([text(right, 13.0, 600).color(MUTED), icon("f-chevron-right", 13.0).color(MUTED)])),
+            row(rings).gap(12.0).justify(align).pad(0.0, 6.0, 0.0, 0.0),
         ])
-        .size(w, 99.25)
+        .size(w, 99.25).hover(WHITE.alpha(0.12))
+        .button(t!("Xem tất cả pin", "View all batteries"), go(ControlPage::Batteries))
+    });
+    let missing = (known.is_empty() && !batteries.is_empty()).then(|| {
+        let n = batteries.len();
+        let label = if n == 1 {
+            t!("1 thiết bị không báo pin", "1 device without battery data").to_string()
+        } else {
+            tf!("{n} thiết bị không báo pin", "{n} devices without battery data")
+        };
+        small_button(label, go(ControlPage::Batteries))
     });
     let both: Vec<_> = mode.into_iter().chain(battery).collect();
-    (!both.is_empty()).then(|| row(both).gap(GAP))
+    match (both.is_empty(), missing) {
+        (true, button) => button,
+        (false, Some(button)) => Some(col([row(both).gap(GAP), button]).gap(6.0)),
+        (false, None) => Some(row(both).gap(GAP)),
+    }
 }
 
-fn battery_ring(cx: &Cx, image: &'static str, name: &str, v: u8) -> Node<Action> {
-    let color = if v < 20 { WARN } else { cx.theme().accent };
+fn battery_ring(cx: &Cx, d: &DeviceBattery, v: u8) -> Node<Action> {
+    let image = device_icon(d.kind);
+    let color = if v < 20 && !d.charging { WARN } else { cx.theme().accent };
     let value = f32::from(v.min(100)) / 100.0;
     let ring = shape(
         Shape::Ring { radius: 17.5, width: 3.5, value, color, track: WHITE.alpha(0.16) },
         Len::Px(40.0),
         Len::Px(40.0),
     )
-    .key(Key::at("control-battery", name), Motion::Value);
+    .key(Key::at("control-battery", &d.id), Motion::Value);
     col([
         stack([ring, row([icon(image, 16.0)]).center().size(40.0, 40.0)]).size(40.0, 40.0),
-        row([text(v.to_string(), 12.0, 600)]).justify(Align::Center).pad(0.0, 1.0, 0.0, 0.0),
+        row([text(format!("{v}%"), 12.0, 600)]).justify(Align::Center).pad(0.0, 1.0, 0.0, 0.0),
     ])
     .w(Len::Px(40.0))
-    .tip(name)
+    .tip(format!("{} · {}", d.name, battery_status(d)))
 }
 
 /// Nhiều nút hơn thì xuống hàng.
@@ -753,46 +795,124 @@ fn password(cx: &Cx, j: &Joining) -> Node<Action> {
 
 // ---- Trang Bluetooth ----
 
+use pilune_core::bluetooth::{Do as Bt, Failure, Pending, Prompt, Step};
+
 fn bluetooth(cx: &Cx) -> Vec<Node<Action>> {
     let c = &cx.app.control;
+    let ui = &c.bt;
     let on = c.radios.bluetooth == Some(true);
     let mut out = vec![back("Bluetooth", Some(switch(cx, t!("Bật Bluetooth", "Turn on Bluetooth"), on, Action::Set(Set::Bluetooth(!on)))))];
     if !on {
         out.push(below(note(t!("Bluetooth đang tắt", "Bluetooth is off")), 8.0));
-        return out;
-    }
-    for (connected, name) in [(true, t!("Đang kết nối", "Connected")), (false, t!("Đã ghép đôi", "Paired"))] {
-        let list: Vec<_> = c.devices.iter().filter(|d| d.connected == connected).collect();
-        if list.is_empty() {
-            continue;
+    } else if let Some(pending) = &ui.pending {
+        out.push(below(pairing(pending, ui.serial), 12.0));
+    } else {
+        if let Some(error) = ui.error {
+            let message = match error {
+                Failure::Timeout => t!("Đã hết giờ. Hãy thử ghép lại.", "Timed out. Try pairing again."),
+                Failure::Rejected => t!("Ghép không thành công. Kiểm tra mã và thử lại.", "Pairing failed. Check the code and try again."),
+                Failure::Forget => t!("Chưa quên được thiết bị. Hãy thử lại.", "Could not forget this device. Try again."),
+                Failure::Audio => t!("Không đổi được kết nối. Thử trong Cài đặt.", "Could not change connection. Try Settings."),
+            };
+            out.push(below(text(message, 13.0, 500).color(WARN), 12.0));
         }
-        out.push(heading(name, if out.len() == 1 { 14.0 } else { 15.0 }));
-        out.extend(list.into_iter().map(|d| device(cx, d)));
+        out.push(heading(t!("Của bạn", "Your devices"), 14.0));
+        if c.devices.is_empty() {
+            out.push(note(t!("Chưa ghép đôi thiết bị nào", "No paired devices")));
+        }
+        for d in &c.devices {
+            let audio = matches!(d.kind, DeviceKind::Headphones | DeviceKind::Speaker);
+            let mut buttons = vec![];
+            if audio {
+                let label = if d.connected { t!("Ngắt", "Disconnect") } else { t!("Kết nối", "Connect") };
+                buttons.push(small_button(label, Action::Set(Set::BtConnect(d.id.clone(), !d.connected))));
+            }
+            buttons.push(small_button(t!("Quên", "Forget"), Action::Bt(Bt::Forget(d.id.clone()))));
+            let (status, color) = match (d.connected, d.battery) {
+                (true, Some(p @ 0..20)) => (tf!("Sắp hết · {p}%", "Low · {p}%"), WARN),
+                (true, Some(p)) => (tf!("Đã nối · {p}%", "Connected · {p}%"), MUTED),
+                (true, None) => (t!("Đã nối", "Connected").into(), MUTED),
+                _ if audio => (t!("Chưa nối", "Offline").into(), MUTED),
+                _ if matches!(d.kind, DeviceKind::Mouse | DeviceKind::Keyboard | DeviceKind::Gamepad) =>
+                    (t!("Bật thiết bị để tự nối", "Turn on to reconnect").into(), MUTED),
+                _ => (t!("Nối từ thiết bị hoặc Cài đặt", "Connect via device or Settings").into(), MUTED),
+            };
+            out.push(device(cx, d, text(status, 12.5, 500).color(color), row(buttons).gap(5.0)));
+        }
+        out.push(heading(t!("Thiết bị khác", "Other devices"), 14.0));
+        if ui.scan_failed {
+            out.push(note(t!("Không quét được. Kiểm tra Cài đặt.", "Scan unavailable. Check Settings.")));
+        } else {
+            out.push(note(t!("Đang quét… Bật chế độ ghép đôi trên thiết bị.", "Scanning… Put your device in pairing mode.")));
+        }
+        for d in &ui.nearby {
+            let pair = Action::Bt(Bt::Pair(d.id.clone()));
+            out.push(device(cx, d, text(t!("Có thể ghép đôi", "Available"), 12.5, 500).color(MUTED),
+                small_button(t!("Ghép", "Pair"), pair.clone())).hover(HOVER).radius(10.0).button(&d.name, pair));
+        }
     }
-    if c.devices.is_empty() {
-        out.push(below(note(t!("Chưa ghép đôi thiết bị nào", "No paired devices")), 8.0));
-    }
-    let add = row([text(t!("Thêm thiết bị", "Add device"), 14.0, 600)])
-        .center()
-        .h(Len::Px(36.0))
-        .bg(WHITE.alpha(0.12))
-        .hover(WHITE.alpha(0.18))
-        .radius(12.0)
-        .button(t!("Thêm thiết bị", "Add device"), Action::Sys(Sys::SettingsBluetooth));
-    out.push(below(add, 14.0));
+    out.push(below(small_button(t!("Cài đặt Bluetooth", "Bluetooth settings"), Action::Sys(Sys::SettingsBluetooth)), 12.0));
     out
 }
 
-fn device(cx: &Cx, d: &BtDevice) -> Node<Action> {
-    let (sub, color) = match (d.connected, d.battery) {
-        (false, _) => (t!("Chưa kết nối", "Offline").to_string(), MUTED),
-        (true, Some(v @ 0..20)) => (tf!("Pin {v}%, sắp hết", "Battery low, {v}%"), WARN),
-        (true, Some(v)) => (tf!("Pin {v}%", "Battery {v}%"), MUTED),
-        (true, None) => (t!("Đã kết nối", "Connected").into(), MUTED),
+fn device(cx: &Cx, d: &BtDevice, status: Node<Action>, buttons: Node<Action>) -> Node<Action> {
+    row([
+        round(cx, Key::at("bt-icon", &d.id), device_icon(d.kind), d.connected),
+        col([ellipsis(&d.name, 14.0, 600).tip(&d.name), status]).grow(),
+        buttons,
+    ]).gap(9.0).h(Len::Px(50.0)).key(Key::at("bt-device", &d.id), Motion::Slide)
+}
+
+fn pairing(p: &Pending, serial: u64) -> Node<Action> {
+    let mut kids = vec![row([
+        icon(device_icon(p.device.kind), 20.0),
+        ellipsis(&p.device.name, 15.0, 600).grow().tip(&p.device.name),
+    ]).gap(9.0)];
+    let info = match &p.step {
+        Step::Waiting => t!("Đang ghép đôi…", "Pairing…"),
+        Step::ConfirmForget => t!("Quên thiết bị này? Bạn sẽ cần ghép lại.", "Forget this device? You’ll need to pair again."),
+        Step::Forgetting => t!("Đang quên thiết bị…", "Forgetting device…"),
+        Step::Ask(Prompt::Compare(_)) => t!("Mã trên hai thiết bị có giống nhau?", "Do both devices show this code?"),
+        Step::Ask(Prompt::Confirm) => t!("Ghép đôi với thiết bị này?", "Pair with this device?"),
+        Step::Ask(Prompt::Display(_)) => t!("Bấm Ghép, rồi gõ mã này trên thiết bị.", "Select Pair, then type this code on the device."),
+        Step::TypingOnDevice(_) => t!("Gõ mã trên thiết bị rồi nhấn Enter.", "Type this code on the device and press Enter."),
+        Step::Ask(Prompt::Enter(_)) => t!("Nhập mã PIN của thiết bị (1 tới 16 chữ số).", "Enter the device PIN (1 to 16 digits)."),
     };
-    let label = if d.connected { t!("Ngắt", "Disconnect") } else { t!("Kết nối", "Connect") };
-    let button = small_button(label, Action::Set(Set::BtConnect(d.id.clone(), !d.connected)));
-    entry(cx, device_icon(d.kind), d.connected, &d.name, text(sub, 13.0, 500).color(color), button).h(Len::Px(48.0))
+    kids.push(text(info, 13.0, 500).color(MUTED));
+    match &p.step {
+        Step::Ask(Prompt::Compare(code) | Prompt::Display(code)) | Step::TypingOnDevice(code) => {
+            kids.push(row([text(&code.0, 26.0, 600)]).center().h(Len::Px(46.0)).bg(SHADE).radius(10.0));
+        }
+        Step::Ask(Prompt::Enter(pin)) => {
+            let input = Node::new(Kind::Input {
+                hint: t!("Mã PIN", "PIN").into(), style: TextStyle::new(15.0, 500),
+                make: |s| Action::Bt(Bt::Typed(Secret(s))),
+                live: Some(Live {
+                    value: pin.0.clone(), turn: serial as u32,
+                    typed: |s| Action::Bt(Bt::Typed(Secret(s))),
+                    nav: |n| matches!(n, Nav::Enter { .. }).then_some(Action::Bt(Bt::Accept)),
+                }),
+                secret: true,
+            }).grow().key(Key::at("bt-pin", serial), Motion::Slide);
+            kids.push(row([input]).pad(10.0, 0.0, 10.0, 0.0).h(Len::Px(38.0)).bg(SHADE).radius(10.0));
+        }
+        _ => {}
+    }
+    let mut actions = vec![space()];
+    if p.step != Step::Forgetting {
+        actions.push(small_button(t!("Huỷ", "Cancel"), Action::Bt(Bt::Cancel)));
+    }
+    let label = match &p.step {
+        Step::ConfirmForget => Some(t!("Quên", "Forget")),
+        Step::Ask(Prompt::Enter(value)) if !(1..=16).contains(&value.0.len()) || !value.0.bytes().all(|b| b.is_ascii_digit()) => None,
+        Step::Ask(_) => Some(t!("Ghép", "Pair")),
+        _ => None,
+    };
+    if let Some(label) = label {
+        actions.push(small_button(label, Action::Bt(Bt::Accept)).bg(WHITE.alpha(0.24)));
+    }
+    kids.push(row(actions).gap(8.0));
+    tile(kids).gap(12.0)
 }
 
 // ---- Trang âm thanh ----

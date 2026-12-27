@@ -20,7 +20,18 @@ fn sample_app(ink: &Ink) -> App {
     let mut app = sample::app(&|name| sample_pic(ink, name));
     // Ảnh mẫu tĩnh chụp khi chưa bật chấm cam góc pill.
     app.waiting = false;
+    before_a_line(&mut app);
     app
+}
+
+/// Ảnh mẫu vẽ pill nhạc lúc sắp vào câu hát, rộng đủ 288 px.
+fn before_a_line(app: &mut App) {
+    use pilune_core::lyrics::{media_position, parse_lrc, track_key};
+    let m = app.media.as_ref().unwrap();
+    let at = |ms: u64| format!("[{:02}:{:02}.000]", ms / 60_000, ms / 1_000 % 60);
+    let pos = media_position(m, app.now);
+    let lrc = parse_lrc(&format!("{}\n{} La", at(pos - 2_000), at(pos + 4_000)));
+    app.lyrics.insert(track_key(m).unwrap(), Some(lrc));
 }
 
 fn render_pill(ink: &Ink, app: &App) -> (Laid, Bitmap) {

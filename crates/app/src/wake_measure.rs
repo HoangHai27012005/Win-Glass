@@ -91,6 +91,10 @@ fn minute() {
     // Cùng cửa sổ thời gian cho các cảnh. Mỗi bộ đếm là một nguồn, không cộng
     // các nguồn dùng chung một luồng thành số lần chuyển ngữ cảnh của Windows.
     let worker = Worker::start();
+    let game = Worker::start();
+    let covered = bar_asleep(false, false, false);
+    let away = bar_asleep(true, false, true);
+    game.hide_bar(covered);
     let paused = Worker::start();
     paused.pause(true);
     let poll = |w: &Worker| {
@@ -103,6 +107,7 @@ fn minute() {
     };
     let (normal, _h) = poll(&worker);
     let (off, _p) = poll(&paused);
+    let (playing, _g) = poll(&game);
     let snapshots = Arc::new(AtomicUsize::new(0));
     let n = snapshots.clone();
     let task = TaskMgr::start(
@@ -129,7 +134,7 @@ fn minute() {
     app.open = None;
     app.terminal_alert = Some(1);
     let alert = wave_visible(&app, 0, true);
-    let mut counts = [0; 9];
+    let mut counts = [0; 11];
     let mut timers = HashMap::new();
     for (index, (on, ms)) in [
         (true, 6000),  // Phím, chỉ tái hiện timer, không gắn hook.
@@ -158,10 +163,14 @@ fn minute() {
         }
     }
     // Cùng chu kỳ và dung sai với TIMER_CHECK của khay. Không tạo Shell_TrayWnd.
-    // SAFETY: Chỉ dùng hàng đợi của luồng thử, không cài callback.
-    let tray = unsafe { SetCoalescableTimer(None, 0, 1_000, None, 100) };
-    assert_ne!(tray, 0);
-    timers.insert(tray, 8);
+    for (i, asleep) in [false, covered, away].into_iter().enumerate() {
+        if !asleep {
+            // SAFETY: Chỉ dùng hàng đợi của luồng thử, không cài callback.
+            let tray = unsafe { SetCoalescableTimer(None, 0, 1_000, None, 100) };
+            assert_ne!(tray, 0);
+            timers.insert(tray, 8 + i);
+        }
+    }
     let t = Instant::now();
     let mut msg = MSG::default();
     while t.elapsed() < Duration::from_secs(60) {
@@ -179,9 +188,10 @@ fn minute() {
     }
     task.watch(taskmgr::WatchMode::Off);
     println!(
-        "ms={} timer={counts:?} worker={} nghỉ={} mẫu={}",
+        "ms={} timer={counts:?} worker={} game={} nghỉ={} mẫu={}",
         t.elapsed().as_millis(),
         normal.load(Ordering::Relaxed),
+        playing.load(Ordering::Relaxed),
         off.load(Ordering::Relaxed),
         snapshots.load(Ordering::Relaxed)
     );

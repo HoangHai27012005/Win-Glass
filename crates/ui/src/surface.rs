@@ -45,6 +45,8 @@ pub struct Surface {
     pub id: u64,
     /// Cọ `CompositionSurfaceBrush` do bên ngoài giữ vòng đời. `None` chỉ dùng khi dựng ảnh tĩnh ngoại tuyến.
     pub brush: Option<CompositionSurfaceBrush>,
+    /// Phân biệt bìa dọc 3:4 với bìa vuông của Apple.
+    pub portrait: bool,
     /// Độ mờ Gaussian Blur (DIP) chạy trên GPU bằng Composition. `0.0` là nét nguyên gốc.
     pub blur: f32,
     /// Độ đục của bản thân mặt vẽ (`0.0..=1.0`). Dùng thấp hơn `1.0` trên nền tối để giữ tương phản chữ.
@@ -65,6 +67,7 @@ impl Surface {
         Self {
             id,
             brush,
+            portrait: false,
             blur: 0.0,
             art_opacity: 1.0,
             base_tint: None,
@@ -80,6 +83,7 @@ impl Surface {
         Self {
             id,
             brush,
+            portrait: false,
             blur: 28.0,
             art_opacity: 0.27,
             base_tint: Some(BLACK.alpha(0.60)),
@@ -93,11 +97,17 @@ impl Surface {
         self.preview = pic;
         self
     }
+
+    pub fn with_portrait(mut self, portrait: bool) -> Self {
+        self.portrait = portrait;
+        self
+    }
 }
 
 impl PartialEq for Surface {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
+            && self.portrait == other.portrait
             && self.blur.to_bits() == other.blur.to_bits()
             && self.art_opacity.to_bits() == other.art_opacity.to_bits()
             && self.base_tint == other.base_tint
@@ -112,6 +122,7 @@ impl fmt::Debug for Surface {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Surface")
             .field("id", &self.id)
+            .field("portrait", &self.portrait)
             .field("has_brush", &self.brush.is_some())
             .field("blur", &self.blur)
             .field("art_opacity", &self.art_opacity)

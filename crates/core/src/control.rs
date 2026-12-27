@@ -29,7 +29,8 @@ pub struct Control {
     pub radios: Radios,
     pub wifi: Option<Wifi>,
     pub wifi_ui: crate::wifi::State,
-    /// Thiết bị đã ghép đôi. Trang chính lấy pin từ đây.
+    pub bt: crate::bluetooth::State,
+    /// Thiết bị đã ghép đôi.
     pub devices: Vec<BtDevice>,
     pub sound: Option<Sound>,
     pub displays: Option<Displays>,
@@ -103,12 +104,15 @@ impl App {
         let c = &mut self.control;
         match &set {
             Set::Wifi(on) => c.radios.wifi = c.radios.wifi.and(Some(*on)),
-            Set::Bluetooth(on) => c.radios.bluetooth = c.radios.bluetooth.and(Some(*on)),
+            Set::Bluetooth(on) => {
+                c.radios.bluetooth = c.radios.bluetooth.and(Some(*on));
+                if !on { c.bt.leave(fx); }
+            }
             Set::Airplane(true) => {
                 c.radios.wifi = c.radios.wifi.and(Some(false));
                 c.radios.bluetooth = c.radios.bluetooth.and(Some(false));
             }
-            Set::Airplane(false) | Set::WifiJoin(..) | Set::WifiLeave | Set::BtConnect(..) => {}
+            Set::Airplane(false) | Set::WifiJoin(..) | Set::WifiLeave | Set::BtConnect(..) | Set::Pairing(_) => {}
             Set::Brightness(monitor, v) => {
                 let (monitor, v) = (*monitor, (*v).min(100));
                 self.put(Slider::Brightness(monitor), v);
@@ -296,11 +300,14 @@ impl App {
 
     // ---- Tin từ Windows ----
 
-    pub(crate) fn control_event(&mut self, ev: Event, _fx: &mut Vec<Effect>) {
+    pub(crate) fn control_event(&mut self, ev: Event, fx: &mut Vec<Effect>) {
         let c = &mut self.control;
         let held = &mut c.private.held;
         match ev {
-            Event::Radios(radios) => c.radios = radios,
+            Event::Radios(radios) => {
+                c.radios = radios;
+                if radios.bluetooth != Some(true) { c.bt.leave(fx); }
+            }
             Event::Bluetooth(devices) => c.devices = devices,
             Event::Power(power) => c.power = power,
             Event::PowerPlans(plans) => c.plans = plans,
@@ -337,6 +344,7 @@ impl App {
             if self.control.confirm.is_some() {
                 self.drop_confirm();
             }
+            if page(before) == Some(ControlPage::Bluetooth) { self.control.bt.leave(fx); }
             if page(before) == Some(ControlPage::Wifi) {
                 self.wifi_left();
             }
@@ -355,6 +363,7 @@ impl App {
         if self.control.private.confirm_until.is_some_and(|at| now >= at) {
             self.drop_confirm();
         }
+        self.control.bt.tick(now, fx);
         self.awake_check(fx);
         for i in 0..self.control.private.brightness.len() {
             let (monitor, at, waiting) = self.control.private.brightness[i];
@@ -395,7 +404,7 @@ impl App {
         let seen = page(self.open.as_ref()) == Some(ControlPage::Display) && !self.away;
         let step = |until: Ms| if seen { until - until.saturating_sub(self.now + 1) / 1_000 * 1_000 } else { until };
         let rate = self.control.rate_checks.iter().map(|r| step(r.until));
-        [p.confirm_until, awake].into_iter().flatten().chain(brightness).chain(held).chain(rate).min()
+        [p.confirm_until, awake, self.control.bt.pending.as_ref().map(|p| p.until)].into_iter().flatten().chain(brightness).chain(held).chain(rate).min()
     }
 }
 
@@ -607,6 +616,28 @@ mod tests {
         app.on(3_599_000, Msg::Event(Event::Wake));
         assert_ne!(app.control.awake, Awake::Off);
         assert!(app.on(3_601_000, Msg::Event(Event::Wake)).contains(&Effect::KeepAwake(false)));
+    }
+
+    #[test]
+    fn device_sources_follow_visibility_and_stop_when_locked() {
+        let mut app = app();
+        app.config.thanh.phai.clear();
+        app.config.thanh.trai.clear();
+        let page = |p| Action::Open(Place::Card(Card::Control(p)));
+        let wanted = |app: &App| app.widgets.wanted.0.contains(&"pin_thiet_bi");
+        act(&mut app, 1, page(ControlPage::Batteries));
+        assert!(wanted(&app));
+        app.on(2, Msg::Event(Event::Away(true)));
+        assert!(!wanted(&app));
+        app.on(3, Msg::Event(Event::Away(false)));
+        assert!(wanted(&app));
+        act(&mut app, 4, Action::Back);
+        assert!(wanted(&app));
+        act(&mut app, 5, Action::Dismiss);
+        assert!(!wanted(&app));
+        app.config.thanh.phai.push("pin_thiet_bi".into());
+        app.on(6, Msg::Event(Event::Wake));
+        assert!(wanted(&app));
     }
 
     #[test]

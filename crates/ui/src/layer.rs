@@ -678,6 +678,8 @@ struct OwnedSurface {
     phys_w: i32,
     phys_h: i32,
     sweep: Option<Box<LiveSweep>>,
+    // None nếu không có hoạt ảnh Scale, false nếu giữ nguyên khung.
+    drifting: Option<bool>,
 }
 
 struct LiveSweep {
@@ -696,6 +698,40 @@ impl LiveSweep {
 }
 
 impl OwnedSurface {
+    fn drift(&mut self, comp: &Compositor, playing: Option<bool>) -> windows::core::Result<()> {
+        if self.drifting == playing { return Ok(()) }
+        match playing {
+            None => {
+                self.visual.StopAnimation(h!("Scale"))?;
+                self.visual.SetScale(Vector3 { x: 1., y: 1., z: 1. })?;
+            }
+            Some(true) if self.drifting.is_none() => {
+                // Tâm lệch tạo độ trôi nhỏ với một hoạt ảnh, không dịch mép ảnh vào trong.
+                self.visual.SetCenterPoint(Vector3 {
+                    x: self.phys_w as f32 * 0.32, y: self.phys_h as f32 * 0.58, z: 0.,
+                })?;
+                let ease = comp.CreateCubicBezierEasingFunction(
+                    Vector2 { x: 0.42, y: 0. }, Vector2 { x: 0.58, y: 1. },
+                )?;
+                let anim = comp.CreateVector3KeyFrameAnimation()?;
+                anim.SetDuration(ticks_ms(24_000))?;
+                anim.SetIterationBehavior(windows::UI::Composition::AnimationIterationBehavior::Forever)?;
+                let scale = |s| Vector3 { x: s, y: s, z: 1. };
+                anim.InsertKeyFrame(0., scale(1.))?;
+                anim.InsertKeyFrameWithEasingFunction(0.5, scale(1.045), &ease)?;
+                anim.InsertKeyFrameWithEasingFunction(1., scale(1.), &ease)?;
+                self.visual.StartAnimation(h!("Scale"), &anim)?;
+            }
+            Some(false) if self.drifting.is_none() => return Ok(()),
+            Some(play) => {
+                let controller = self.visual.TryGetAnimationController(h!("Scale"))?;
+                if play { controller.Resume()?; } else { controller.Pause()?; }
+            }
+        }
+        self.drifting = playing;
+        Ok(())
+    }
+
     fn sync_sweep<A>(&mut self, comp: &Compositor, host: &ContainerVisual, n: &Node<A>, width: f32,
         scale: f32, now: Instant) -> windows::core::Result<()> {
         let wanted = n.sweep.as_deref();
@@ -755,6 +791,7 @@ impl OwnedSurface {
 
     fn close(self, parent: &ContainerVisual) {
         if let Some(sweep) = self.sweep { sweep.close(parent); }
+        if self.drifting.is_some() { let _ = self.visual.StopAnimation(h!("Scale")); }
         crate::painter::note_freed(self.phys_w as usize * self.phys_h as usize * 4);
         let _ = self.visual.StopAnimation(h!("Offset"));
         let _ = self.visual.StopAnimation(h!("Offset.X"));
@@ -1243,9 +1280,9 @@ impl LayerSet {
         Ok(true)
     }
 
-    /// Đặt nền trang nguồn theo khung nhìn, bù đúng độ trượt ngang của gốc.
+    /// Đặt nền trang nguồn theo khung nhìn, bù độ trượt ngang hoặc dọc của gốc.
     /// Nền trang kề chỉ hiện sau khi thay gốc, tránh hai mép video gặp nhau.
-    pub(crate) fn page_backdrop(&self, x: f32, height: f32, visible: bool) {
+    pub(crate) fn page_backdrop(&self, (x, y): (f32, f32), height: f32, visible: bool) {
         let Some(last) = self.tree.layers.iter().position(|l| l.motion == Motion::PageBackdrop) else { return };
         for spec in &self.tree.layers[..=last] {
             let Some(live) = self.layers.get(&spec.key) else { continue };
@@ -1253,9 +1290,12 @@ impl LayerSet {
             if visible {
                 let _ = live.holder.SetOffset(Vector3 {
                     x: (spec.rect.x * self.scale).round() - x,
-                    y: (spec.rect.y * self.scale).round(), z: 0.,
+                    y: (spec.rect.y * self.scale).round() - y, z: 0.,
                 });
-                if (spec.rect.h * self.scale - self.height_px).abs() < 2. {
+                // Chỉ kéo nền đặc. Bìa và lớp phủ có thể tình cờ cao đúng bằng bảng.
+                if (spec.rect.h * self.scale - self.height_px).abs() < 2.
+                    && (matches!(live.body, LayerBody::Stretch(_)) || spec.key == self.root_key)
+                {
                     let y = height / spec.rect.h.max(1.);
                     let _ = live.holder.SetScale(Vector3 { x: 1., y, z: 1. });
                 }
@@ -1265,6 +1305,18 @@ impl LayerSet {
 
     pub(crate) fn has_page_backdrop(&self) -> bool {
         self.tree.layers.iter().any(|l| l.motion == Motion::PageBackdrop)
+    }
+
+    /// Windows giữ mặt vẽ một lúc sau khi ẩn. Không để vòng lặp chạy trong thời gian đó.
+    pub(crate) fn cover_visible(&mut self, comp: &Compositor, visible: bool) {
+        for spec in &self.tree.layers {
+            if let Motion::Cover { playing } = spec.motion
+                && let Some(live) = self.layers.get_mut(&spec.key)
+                && let LayerBody::Surface { current: Some(s), .. } = &mut live.body
+            {
+                let _ = s.drift(comp, visible.then_some(playing));
+            }
+        }
     }
 
     pub(crate) fn pixel_bytes(&self) -> usize {
@@ -1588,9 +1640,16 @@ impl LayerSet {
             if let Some(live) = self.layers.get_mut(&spec.key)
                 && let LayerBody::Surface { current: Some(surface), .. } = &mut live.body
                 && let Some(n) = node_refs.get(&spec.key)
-                && (surface.sweep.is_some() || n.node.sweep.is_some())
             {
-                surface.sync_sweep(comp, &live.holder, n.node, spec.rect.w - n.node.pad[0] - n.node.pad[2], scale, now)?;
+                if surface.sweep.is_some() || n.node.sweep.is_some() {
+                    surface.sync_sweep(comp, &live.holder, n.node, spec.rect.w - n.node.pad[0] - n.node.pad[2], scale, now)?;
+                }
+                if let Motion::Cover { playing } = spec.motion {
+                    // Nếu Windows từ chối hoạt ảnh, vẫn hiện bìa đứng yên.
+                    let _ = surface.drift(comp, Some(playing));
+                } else if surface.drifting.is_some() {
+                    let _ = surface.drift(comp, None);
+                }
             }
         }
         Ok(discarded_any)
@@ -2379,6 +2438,7 @@ impl LayerSet {
             phys_w,
             phys_h,
             sweep: None,
+            drifting: None,
         })
     }
 
@@ -2983,6 +3043,67 @@ mod tests {
     use crate::node::*;
     use crate::paint::Ink;
     use pilune_core::color::{OK, WARN, WHITE};
+
+    #[test]
+    fn page_turn_offsets_only_the_backdrop_and_never_stretches_the_cover() {
+        let ui = crate::win::Ui::new().unwrap();
+        let (comp, painter, ink) = (ui.compositor(), ui.painter(), ui.ink());
+        let n = stack::<()>([
+            space().size(110., 110.).bg(WHITE).key(Key(2), Motion::Jump),
+            space().size(110., 110.).bg(WHITE).key(Key(3), Motion::Cover { playing: false }),
+            space().size(110., 110.).bg(WARN).key(Key(4), Motion::PageBackdrop),
+            text("Lời", 12., 500).key(Key(5), Motion::Slide),
+        ]).size(110., 110.);
+        let l = layout(ink, &n, 110., 110.);
+        let set = LayerSet::new(comp, painter, ink, Key(1), &n, &l, 1., &HashMap::new()).unwrap();
+        for (x, y) in [(24., 0.), (0., -30.)] {
+            set.page_backdrop((x, y), 165., true);
+            for key in [Key(2), Key(3), Key(4)] {
+                let v = &set.layers[&key].holder;
+                let offset = v.Offset().unwrap();
+                assert_eq!((offset.x, offset.y), (-x, -y));
+                assert_eq!(v.Scale().unwrap().y, if key == Key(2) { 1.5 } else { 1. });
+            }
+            assert_eq!(set.layers[&Key(5)].holder.Offset().unwrap(), Vector3::zero());
+        }
+        set.close(&comp.CreateContainerVisual().unwrap());
+    }
+
+    #[test]
+    fn cover_pauses_resumes_and_stops_without_repainting() {
+        use crate::painter::PAINTS;
+        let ui = crate::win::Ui::new().unwrap();
+        let (comp, painter, ink) = (ui.compositor(), ui.painter(), ui.ink());
+        let scrolls = HashMap::new();
+        let mut n = Node::<()>::new(Kind::Space).bg(WHITE).size(110., 110.)
+            .key(Key(7), Motion::Cover { playing: true });
+        let l = layout(ink, &n, 110., 110.);
+        let mut layers = LayerSet::new(comp, painter, ink, Key(1), &n, &l, 1., &scrolls).unwrap();
+        let state = |set: &LayerSet| {
+            let LayerBody::Surface { current: Some(s), .. } = &set.layers[&Key(7)].body else { panic!() };
+            (s.drifting, s.visual.TryGetAnimationController(h!("Scale")).ok())
+        };
+        let (running, first) = state(&layers);
+        assert_eq!(running, Some(true));
+        assert!(first.is_some());
+        PAINTS.set(0);
+        for playing in [false, true, false] {
+            n.motion = Motion::Cover { playing };
+            layers.sync(comp, painter, ink, &n, &l, 1., &scrolls, false, false).unwrap();
+            let (running, controller) = state(&layers);
+            assert_eq!(running, Some(playing));
+            assert_eq!(controller, first);
+        }
+        layers.cover_visible(comp, false);
+        assert_eq!(state(&layers).0, None);
+        n.motion = Motion::Cover { playing: true };
+        layers.sync(comp, painter, ink, &n, &l, 1., &scrolls, false, false).unwrap();
+        n.motion = Motion::Slide;
+        layers.sync(comp, painter, ink, &n, &l, 1., &scrolls, false, false).unwrap();
+        assert_eq!(state(&layers).0, None);
+        assert_eq!(PAINTS.get(), 0);
+        layers.close(&comp.CreateContainerVisual().unwrap());
+    }
 
     #[test]
     fn progress_bar_runs_and_pauses_without_bitmaps() {

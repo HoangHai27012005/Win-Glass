@@ -1,6 +1,8 @@
 //! Trả lời thẳng các câu hỏi taskbar lặp lại (`SHAppBarMessage`). Có app hỏi hàng trăm lần mỗi giây,
 //! chuyển từng câu sang Explorer tốn nhiều CPU ở cả hai phía.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -60,6 +62,22 @@ struct Answer {
     out: Option<Data>,
 }
 
+/// `SHQueryUserNotificationState` hỏi Explorer bằng tin này. Bài thử bên dưới giữ mã này đúng.
+pub(super) const ASK_BUSY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_USER + 239;
+
+/// Câu trả lời gần nhất cho [`ASK_BUSY`], chỉ dùng lại khi tham số giống hệt.
+pub(super) struct Busy(Instant, (usize, isize), isize);
+
+impl Busy {
+    pub fn new(ask: (usize, isize), result: isize) -> Self {
+        Self(Instant::now(), ask, result)
+    }
+
+    pub fn get(&self, ask: (usize, isize)) -> Option<isize> {
+        (self.1 == ask && self.0.elapsed() < KEEP).then_some(self.2)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Cache(Vec<Answer>);
 
@@ -108,6 +126,22 @@ pub(super) fn seen(what: Seen) {
     COUNTS[what as usize].fetch_add(1, Ordering::Relaxed);
 }
 
+static KINDS: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn seen_message(m: u32) {
+    if let Ok(mut kinds) = KINDS.lock() {
+        *kinds.entry(m).or_default() += 1;
+    }
+}
+
+/// Bốn mã tin tới cửa sổ khay nhiều nhất cùng số lần.
+pub fn busiest() -> Vec<(u32, u32)> {
+    let mut list: Vec<_> = KINDS.lock().map(|k| k.iter().map(|(m, n)| (*m, *n)).collect()).unwrap_or_default();
+    list.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    list.truncate(4);
+    list
+}
+
 /// Chỉ có số đếm, không có tên app hay nội dung tin.
 pub fn counts() -> [u32; 5] {
     COUNTS.each_ref().map(|c| c.load(Ordering::Relaxed))
@@ -129,7 +163,13 @@ mod tests {
     // Explorer giả: đếm số lần bị hỏi, trả vị trí riêng cho mỗi lần.
     thread_local!(static STATE: RefCell<(Cache, u32)> = RefCell::default());
 
+    static BUSY_ASKS: Mutex<Vec<(usize, isize)>> = Mutex::new(Vec::new());
+
     unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if m == ASK_BUSY {
+            BUSY_ASKS.lock().unwrap().push((w.0, l.0));
+            return LRESULT(QUNS_ACCEPTS_NOTIFICATIONS.0 as isize);
+        }
         if m == WM_COPYDATA {
             // SAFETY: Chỉ dùng cửa sổ và desktop của bài thử, dữ liệu sống tới khi lời gọi trả về.
             let c = unsafe { &*(l.0 as *const COPYDATASTRUCT) };
@@ -193,6 +233,13 @@ mod tests {
             assert_eq!(ask(ABM_GETSTATE, 0).0, 16);
             std::thread::sleep(KEEP);
             assert_eq!(ask(ABM_GETSTATE, 0).0, 17);
+            // Hai lần hỏi phải tới đây với tham số như nhau thì mới nhớ được câu trả lời.
+            let _ = (SHQueryUserNotificationState(), SHQueryUserNotificationState());
+            let asks = BUSY_ASKS.lock().unwrap().clone();
+            assert!(asks.len() == 2 && asks[0] == asks[1], "{asks:x?}");
+            let busy = Busy::new(asks[0], 5);
+            assert_eq!(busy.get(asks[1]), Some(5));
+            assert_eq!(busy.get((asks[0].0 + 1, 0)), None);
             PostMessageW(Some(HWND(h as _)), WM_QUIT, WPARAM(0), LPARAM(0)).unwrap();
         }).join().unwrap();
         assert_eq!(host.join().unwrap(), 7);

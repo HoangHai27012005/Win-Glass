@@ -527,8 +527,11 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
 
 /// Khung Alt+Tab, giữa mép trên màn hình, kể cả khi thanh ở dưới.
 pub fn switch(cx: &Cx, screen_w: f32) -> Frame<Action> {
-    let mut content = view::switch(cx, screen_w - 2.0 * EDGE);
-    let size = layout(cx.ink, &content, screen_w - 2.0 * EDGE, f32::INFINITY).rect;
+    // Chừa chỗ cho bóng để bảng không lấn sang màn hình chạy trên GPU khác.
+    let margin = Shadow::Large.margin();
+    let room = screen_w - (2.0 * EDGE).max(margin[0] + margin[2]);
+    let mut content = view::switch(cx, room);
+    let size = layout(cx.ink, &content, room, f32::INFINITY).rect;
     let (fill, radius) = lift(&mut content);
     decorate(
         cx,

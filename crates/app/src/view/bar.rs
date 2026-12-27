@@ -176,6 +176,8 @@ pub fn apps_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
 }
 
 fn app_space(cx: &Cx, screen_w: f32, pill_w: f32) -> (usize, f32) {
+    // Pill nhạc hẹp lại theo tên bài, nhưng đổi bài không được làm số icon app nhảy theo.
+    let pill_w = if matches!(cx.app.pill, Pill::Media(_)) { pill_w.max(LYRIC_W) } else { pill_w };
     let apps_list = cx.app.slots_on(cx.monitor);
     let total = apps_list.len();
     if total == 0 { return (0, 0.); }

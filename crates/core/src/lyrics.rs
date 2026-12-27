@@ -1,5 +1,6 @@
 //! Đọc lời bài hát định dạng LRC, lưu đệm 30 bài trong RAM và hẹn đúng lúc đổi câu.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use crate::data::{Media, Ms};
@@ -54,13 +55,22 @@ pub fn media_position(media: &Media, now: Ms) -> Ms {
 /// Đọc chuỗi LRC (`syncedLyrics`) thành danh sách câu theo thời gian.
 pub fn parse_lrc(raw: &str) -> Lyrics {
     let mut offset_ms: i64 = 0;
-    let mut lines = Vec::new();
+    let mut lines: Vec<LyricLine> = Vec::new();
     // Một dòng có thể lặp hàng nghìn mốc, không nhân bản vô hạn dữ liệu từ mạng.
     let mut budget = 512 * 1024;
+    let raw = mend(raw);
+    // Dòng vừa đọc, khi nó chỉ có một mốc. Mốc từng chữ có thể nằm ở dòng ngay sau.
+    let mut single: Option<usize> = None;
 
     for line in raw.lines() {
         let mut rest = line.trim();
         if rest.is_empty() {
+            continue;
+        }
+        if let Some(i) = single.take()
+            && let Some(words) = word_block(rest, &lines[i])
+        {
+            lines[i].words = words;
             continue;
         }
         let mut stamps = Vec::new();
@@ -87,7 +97,11 @@ pub fn parse_lrc(raw: &str) -> Lyrics {
         if stamps.is_empty() || handled_meta {
             continue;
         }
-        let (text, words) = split_words(rest.trim());
+        let (mut text, words) = split_words(voice(rest));
+        // Nốt nhạc đứng một mình là đoạn không lời.
+        if text.chars().all(|c| "♪♫♬♩ ".contains(c)) {
+            text.clear();
+        }
         for &ms in &stamps {
             let cost = text.len() + words.len() * 16 + 64;
             if cost > budget || lines.len() >= 4096 {
@@ -96,6 +110,7 @@ pub fn parse_lrc(raw: &str) -> Lyrics {
             budget -= cost;
             let words = words.iter().map(|&(at, i)| (ms.saturating_add(at.saturating_sub(stamps[0])), i)).collect();
             lines.push(LyricLine { at: ms, text: text.clone(), words });
+            single = (stamps.len() == 1).then(|| lines.len() - 1);
         }
     }
     for line in &mut lines {
@@ -130,7 +145,77 @@ pub fn parse_lrc(raw: &str) -> Lyrics {
     Lyrics { lines: deduped, typical, plain: false }
 }
 
+/// Vài bản trên LRCLIB bị đăng hỏng: chỗ xuống dòng thành chữ `\n`, hoặc chỉ còn chữ `n`, nên cả bài dính thành một câu.
+fn mend(raw: &str) -> Cow<'_, str> {
+    if raw.trim().contains('\n') || !(raw.contains("\\n") || raw.contains("n[") || raw.contains("n<")) {
+        return Cow::Borrowed(raw);
+    }
+    let raw = raw.replace("\\r", "").replace("\\n", "\n");
+    if raw.contains('\n') {
+        return Cow::Owned(raw);
+    }
+    let mut out = String::with_capacity(raw.len() + 64);
+    let mut from = 0;
+    for (i, _) in raw.match_indices(['[', '<']) {
+        let tag = &raw[i + 1..];
+        let tag = &tag[..tag.find([']', '>']).unwrap_or(0)];
+        let opens = if raw[i..].starts_with('[') { parse_timestamp(tag).is_some() } else { tag.matches(':').count() >= 2 };
+        if opens && i > from && let Some(before) = raw[from..i].strip_suffix('n') {
+            out.push_str(before);
+            out.push('\n');
+            from = i;
+        }
+    }
+    let last = &raw[from..];
+    out.push_str(last.strip_suffix(">n").map_or(last, |_| &last[..last.len() - 1]));
+    Cow::Owned(out)
+}
+
+/// Bỏ dấu ca sĩ đầu câu: `{agent:v1}`, `{bg}`, `v2:`.
+fn voice(text: &str) -> &str {
+    let mut text = text.trim();
+    while let Some((tag, rest)) = text.strip_prefix('{').and_then(|t| t.split_once('}'))
+        && tag.len() <= 24
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b":_- ".contains(&b))
+    {
+        text = rest.trim_start();
+    }
+    match text.split_once(':') {
+        Some((who, rest)) if who == "bg" || who.strip_prefix('v').is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit()) => rest.trim_start(),
+        _ => text,
+    }
+}
+
+/// Mốc từng chữ dạng `<Baby,:16.987:17.312|come:17.312:17.581>`, tính bằng giây. `None` khi không phải dạng này.
+fn word_block(block: &str, line: &LyricLine) -> Option<Vec<(Ms, usize)>> {
+    let block = block.strip_prefix('<')?.strip_suffix('>')?;
+    let ms = |s: &str| s.parse::<f64>().ok().filter(|v| (0.0..86_400.0).contains(v)).map(|v| (v * 1000.0).round() as Ms);
+    let (mut words, mut from, mut end) = (Vec::new(), 0, 0);
+    for part in block.split('|') {
+        let (rest, stop) = part.rsplit_once(':')?;
+        let (word, start) = rest.rsplit_once(':')?;
+        let start = ms(start)?;
+        end = ms(stop)?;
+        // Chữ không khớp câu hoặc mốc chạy lùi thì bỏ mốc từng chữ, cả câu vẫn sáng như thường.
+        let Some(at) = line.text[from..].find(word) else { return Some(Vec::new()) };
+        if word.is_empty() || words.len() >= 256 || words.last().is_some_and(|&(t, _)| t >= start) {
+            return Some(Vec::new());
+        }
+        words.push((start, line.text[..from + at].chars().count()));
+        from += at + word.len();
+    }
+    if words.last().is_none_or(|&(t, _)| t >= end) {
+        return Some(Vec::new());
+    }
+    words.push((end, line.text.chars().count()));
+    Some(words)
+}
+
 pub fn parse_plain(raw: &str) -> Option<Lyrics> {
+    // Lời thường mà còn mốc thời gian là bản đăng nhầm chỗ, chữ phải được gỡ khỏi mốc.
+    let timed = parse_lrc(raw).lines;
+    let clean = timed.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+    let raw = if clean.trim().is_empty() { raw } else { &clean };
     let lines: Vec<_> = raw
         .lines()
         .map(str::trim)
@@ -223,6 +308,17 @@ impl Lyrics {
         (!text.is_empty()).then_some(text)
     }
 
+    /// Đang ở đoạn dạo dài không có lời. Khoảng lặng ngắn giữa hai câu thì không tính, để pill khỏi co giãn liên tục.
+    pub fn rests_at(&self, pos: Ms) -> bool {
+        if self.plain || self.line_at(pos).is_some() {
+            return self.plain;
+        }
+        let idx = self.lines.partition_point(|l| l.at <= pos);
+        let from = idx.checked_sub(1).map_or(0, |i| self.lines[i].at);
+        let to = self.lines[idx..].iter().find(|l| !l.text.is_empty()).map_or(Ms::MAX, |l| l.at);
+        to - from >= LONG_REST
+    }
+
     /// Mốc vị trí (mili giây trong bài) tiếp theo mà nội dung hiển thị thay đổi.
     pub fn next_change(&self, pos: Ms) -> Option<Ms> {
         let cur = self.line_at(pos);
@@ -313,6 +409,8 @@ impl LyricsState {
     }
 }
 
+const LONG_REST: Ms = 8_000;
+
 /// Trượt sớm một chút để câu tới điểm sáng đúng nhịp.
 pub const LEAD: Ms = 280;
 
@@ -360,6 +458,40 @@ mod tests {
             can_prev: true,
             can_next: true,
             can_seek: true,
+        }
+    }
+
+    #[test]
+    fn broken_lrclib_upload_becomes_normal_lines() {
+        // Dạng thật của một bản ghi hỏng trên LRCLIB, chữ được viết lại.
+        let raw = "[00:08.55]{agent:v1}Yeahn<Yeah:8.555:9.015>n[00:13.06]{agent:v2}Nắng, lênn<Nắng,:13.065:13.594|lên:14.852:15.757>n[00:16.98]Đi về đâun<Đi:16.98:17.3|về:17.3:17.5|đâu:17.5:18>n";
+        for raw in [raw.to_string(), raw.replace("n<", "\\n<").replace(">n", ">\\n"), raw.replace("n<", "\n<").replace(">n", ">\n")] {
+            let l = parse_lrc(&raw);
+            let text: Vec<_> = l.lines.iter().map(|l| (l.at, l.text.as_str())).collect();
+            assert_eq!(text, [(8_550, "Yeah"), (13_060, "Nắng, lên"), (16_980, "Đi về đâu")]);
+            assert_eq!(l.lines[1].words, [(13_065, 0), (14_852, 6), (15_757, 9)]);
+            assert_eq!(l.lines[2].words, [(16_980, 0), (17_300, 3), (17_500, 6), (18_000, 9)]);
+            let plain = parse_plain(&raw).unwrap();
+            assert_eq!(plain.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Yeah", "Nắng, lên", "Đi về đâu"]);
+        }
+    }
+
+    #[test]
+    fn odd_marks_never_reach_the_screen() {
+        let l = parse_lrc("[00:01]v2: Một\n[00:03]♪\n[00:09]{bg}Hai {tim}\n[00:12]bg: Ba\n<lạc:1:0>\n[00:15]Ôn [x] nối\n[00:18]view: 5");
+        let text: Vec<_> = l.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(text, ["Một", "", "Hai {tim}", "Ba", "Ôn [x] nối", "view: 5"]);
+        assert!(l.lines.iter().all(|l| l.words.is_empty()));
+        // Chữ n cuối câu của bản lành không bị đụng tới.
+        assert_eq!(parse_lrc("[00:01]Nắng vàn\n[00:02]Con\n").lines[0].text, "Nắng vàn");
+        assert_eq!(parse_lrc("[00:01]Chỉ một câu n").lines[0].text, "Chỉ một câu n");
+    }
+
+    #[test]
+    fn only_long_breaks_count_as_rest() {
+        let l = parse_lrc("[00:12.00]Một\n[00:20.00]\n[00:24.00]Hai\n[00:30.00]\n[00:50.00]Ba\n[00:55.00]");
+        for (pos, rest) in [(0, true), (12_000, false), (21_000, false), (25_000, false), (31_000, true), (49_000, true), (51_000, false), (56_000, true)] {
+            assert_eq!(l.rests_at(pos), rest, "{pos}");
         }
     }
 

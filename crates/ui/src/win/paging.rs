@@ -82,6 +82,9 @@ pub(super) struct Pages<A> {
     make: fn(usize) -> A,
     press: Option<Press>,
     moving: bool,
+    /// Con lăn dọc đưa trang mới lên từ dưới, còn kéo, phím và nút trang trượt ngang.
+    vertical: bool,
+    /// Quãng đã đi, luôn tính theo bề rộng khung kể cả khi trượt dọc.
     dx: f32,
     requested: Vec<usize>,
     neighbours: Vec<Neighbour<A>>,
@@ -98,6 +101,12 @@ fn finish(dx: f32, width: f32, speed: f32) -> bool {
     dx.abs() > 8.0 && (dx.abs() > width * 0.32 || speed * dx.signum() > 0.55)
 }
 
+/// Độ dời dọc của trang đang xem và trang kề khi đã trượt `t` (dương là sang trang sau).
+/// Hai trang luôn nối mép nhau dù cao khác nhau.
+fn rise(t: f32, current: f32, other: f32) -> (f32, f32) {
+    if t >= 0. { (-t * current, (1. - t) * current) } else { (-t * other, (-t - 1.) * other) }
+}
+
 fn drag_offset(dx: f32, width: f32, edge: bool) -> f32 {
     if edge { dx * 0.25 / (1.0 + dx.abs() / (width * 0.45)) } else { dx.clamp(-width, width) }
 }
@@ -111,12 +120,15 @@ impl<A: PartialEq> Pages<A> {
         self.neighbours.iter().map(|n| n.view.pixel_bytes()).sum()
     }
 
-    pub(super) fn button(&self, clicked: &A) -> Option<usize> {
-        (0..self.count).find(|&i| (self.make)(i) == *clicked)
+    pub(super) fn button(&mut self, clicked: &A) -> Option<usize> {
+        let page = (0..self.count).find(|&i| (self.make)(i) == *clicked)?;
+        self.vertical &= self.busy();
+        Some(page)
     }
 
-    pub(super) fn key(&self, vk: u16, shift: bool) -> Vec<Input<A>> {
+    pub(super) fn key(&mut self, vk: u16, shift: bool) -> Vec<Input<A>> {
         if self.busy() { return vec![]; }
+        self.vertical = false;
         let dest = if vk == VK_TAB.0 {
             (self.index + if shift { self.count - 1 } else { 1 }) % self.count
         } else {
@@ -127,6 +139,7 @@ impl<A: PartialEq> Pages<A> {
 
     pub(super) fn press(&mut self, x: f32, y: f32) {
         let at = Instant::now();
+        self.vertical = false;
         self.press = Some(Press { x, y, at, last: (x, at), speed: 0.0 });
     }
 }
@@ -147,7 +160,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         self.inner.reset_pages(&mut st);
         if count >= 2 && index < count {
             st.pages = Some(Pages {
-                index, count, make, press: None, moving: false, dx: 0.0,
+                index, count, make, press: None, moving: false, vertical: false, dx: 0.0,
                 requested: vec![], neighbours: vec![], glide: None, animate, queued: None,
             });
         }
@@ -205,22 +218,32 @@ fn place<A>(st: &mut WinState<A>) {
     let mut y = r.y;
     let mut height = r.h;
     let mut shared = false;
-    let _ = f.view.root.SetOffset(Vector3 { x: dx * scale, y: 0., z: 0. });
+    let offset = |(x, y): (f32, f32)| Vector3 { x: x * scale, y: y * scale, z: 0. };
+    let mut own = if p.vertical { (0., dx) } else { (dx, 0.) };
     for n in &p.neighbours {
         let sign = if n.index > p.index { 1.0 } else { -1.0 };
-        let _ = n.view.root.SetOffset(Vector3 { x: (dx + sign * r.w) * scale, y: 0., z: 0. });
-        if dx * sign < 0.0 {
+        let toward = dx * sign < 0.0;
+        let other = if p.vertical {
+            let (mine, other) = rise(if toward { -dx / r.w } else { sign * 1e-6 }, r.h, n.frame.rect.h);
+            if toward { own.1 = mine; }
+            (0., other)
+        } else {
+            (dx + sign * r.w, 0.)
+        };
+        let _ = n.view.root.SetOffset(offset(other));
+        if toward {
             shared = f.view.has_page_backdrop() && n.view.has_page_backdrop();
-            if shared { n.view.page_backdrop(0., n.frame.rect.h, false); }
+            if shared { n.view.page_backdrop((0., 0.), n.frame.rect.h, false); }
             let t = dx.abs() / r.w;
             y += (n.frame.rect.y - r.y) * t;
             height += (n.frame.rect.h - r.h) * t;
         }
     }
+    let _ = f.view.root.SetOffset(offset(own));
     if shared {
-        f.view.page_backdrop(dx * scale, height, true);
+        f.view.page_backdrop((own.0 * scale, own.1 * scale), height, true);
     } else {
-        f.view.page_backdrop(0., r.h, true);
+        f.view.page_backdrop((0., 0.), r.h, true);
     }
     let at = Vector3 { x: (r.x * scale).round(), y: (y * scale).round(), z: 0. };
     let size = Vector2 { x: (r.w * scale).round(), y: (height * scale).round() };
@@ -403,7 +426,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
     }
 
-    pub(super) fn page_wheel(&self, delta: i32) -> Vec<Input<A>> {
+    pub(super) fn page_wheel(&self, delta: i32, vertical: bool) -> Vec<Input<A>> {
         let mut st = self.state.borrow_mut();
         if st.pages.is_none() || st.frames.is_empty() || st.grip_drag.is_some() || st.active_press.is_some() {
             return vec![];
@@ -426,6 +449,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         if !p.animate {
             return if goal == from { vec![] } else { vec![Input::Do((p.make)(goal))] };
         }
+        p.vertical = vertical;
         if goal == from {
             p.dx = -18. * steps.signum() as f32;
             self.start_page(&mut st);
@@ -488,5 +512,16 @@ mod tests {
         assert_eq!(drag_offset(-75., 438., false), -75.);
         assert!(drag_offset(-75., 438., true).abs() < 20.);
         assert_eq!(drag_offset(500., 438., false), 438.);
+    }
+
+    #[test]
+    fn a_vertical_turn_keeps_pages_of_different_heights_joined() {
+        // Trang sau (cao 300) lên từ mép dưới trang đang xem (cao 800).
+        assert_eq!(rise(0., 800., 300.), (0., 800.));
+        assert_eq!(rise(0.5, 800., 300.), (-400., 400.));
+        assert_eq!(rise(1., 800., 300.), (-800., 0.));
+        // Trang trước hạ từ trên xuống.
+        assert_eq!(rise(-0.5, 800., 300.), (150., -150.));
+        assert_eq!(rise(-1., 800., 300.), (300., 0.));
     }
 }

@@ -342,7 +342,7 @@ fn lyrics_on_light_and_dark_wallpapers() {
     }
 }
 
-// Dùng cùng nền phủ kín chiều cao nội suy. Chỉ dịch hai phần nội dung như lúc kéo trong Win.
+// Dùng cùng bìa vuông neo trên. Chỉ dịch hai phần nội dung như lúc kéo trong Win.
 fn compare_pages(ink: &Ink, tone: &str, a: Node<Action>, b: Node<Action>) {
     fn shift(l: &mut Laid, dx: f32) {
         l.rect.x += dx;
@@ -363,7 +363,8 @@ fn compare_pages(ink: &Ink, tone: &str, a: Node<Action>, b: Node<Action>) {
             }
             rect
         };
-        assert_eq!(rect("home-video"), l.rect);
+        let video = rect("home-video");
+        assert_eq!((video.x, video.y, video.w, video.h), (0., 0., w, w));
         (l.rect.h, rect("media-art-cover"))
     };
     let (ha, ra) = check(&a);

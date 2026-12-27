@@ -78,7 +78,8 @@ pub struct ArtPlayer {
     side: i32,
     playing: bool,
     seq: u64,
-    pending: Arc<Mutex<Option<(u64, OwnedHandle)>>>,
+    pending: Arc<Mutex<Option<(u64, OwnedHandle, bool)>>>,
+    portrait: bool,
     failed: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
     last_stat: Arc<Mutex<Option<String>>>,
@@ -176,7 +177,7 @@ impl ArtPlayer {
                         break;
                     };
                     let trimmed = line.trim();
-                    if let Some((seq, raw_handle)) = parse_ready_line(trimmed) {
+                    if let Some((seq, raw_handle, portrait)) = parse_ready_line(trimmed) {
                         let mut local = HANDLE::default();
                         // SAFETY: `proc_guard` là handle tiến trình con còn sống; `raw_handle` là
                         // handle DirectComposition swap chain do tiến trình con vừa cấp.
@@ -196,7 +197,7 @@ impl ArtPlayer {
                                 // SAFETY: DuplicateHandle vừa tạo bản sao thuộc tiến trình này.
                                 // Tự đóng cả khi luồng đọc nhận khung muộn sau khi bảng đã bỏ bộ phát.
                                 let owned = unsafe { OwnedHandle::from_raw_handle(local.0) };
-                                *pending_t.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, owned));
+                                *pending_t.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, owned, portrait));
                                 cb();
                             }
                             Ok(()) => {
@@ -237,6 +238,7 @@ impl ArtPlayer {
             playing,
             seq: u64::from(path.is_some()),
             pending,
+            portrait: false,
             failed,
             last_error,
             last_stat,
@@ -267,7 +269,7 @@ impl ArtPlayer {
     /// `ICompositionSurface` và `CompositionSurfaceBrush` rồi trả về `true`.
     pub fn poll_ready(&mut self, comp: &Compositor) -> bool {
         let taken = self.pending.lock().ok().and_then(|mut g| g.take());
-        let Some((seq, raw_h)) = taken else {
+        let Some((seq, raw_h, portrait)) = taken else {
             return false;
         };
         if seq != self.seq {
@@ -288,6 +290,7 @@ impl ArtPlayer {
                 self.close_surface();
                 self.surface = Some(surface);
                 self.brush = Some(brush);
+                self.portrait = portrait;
                 true
             }
             Err(e) => {
@@ -299,6 +302,10 @@ impl ArtPlayer {
                 false
             }
         }
+    }
+
+    pub fn portrait(&self) -> bool {
+        self.portrait
     }
 
     pub fn brush(&self) -> Option<&CompositionSurfaceBrush> {
@@ -439,12 +446,12 @@ fn format_open_cmd(seq: u64, side: i32, playing: bool, path: &Path) -> String {
     format!("open {seq} {side} {play_flag} {clean}\n")
 }
 
-fn parse_ready_line(line: &str) -> Option<(u64, usize)> {
+fn parse_ready_line(line: &str) -> Option<(u64, usize, bool)> {
     let rest = line.strip_prefix("ready ")?;
     let mut parts = rest.split_whitespace();
     let seq: u64 = parts.next()?.parse().ok()?;
     let handle: usize = parts.next()?.parse().ok()?;
-    Some((seq, handle))
+    Some((seq, handle, parts.next() == Some("portrait")))
 }
 
 fn attach_kill_on_close_job(child: &Child) -> Option<OwnedHandle> {
@@ -1061,7 +1068,7 @@ impl MediaEngineSession {
         Ok(())
     }
 
-    fn update_video_stream(&self, side: i32) -> Result<(), String> {
+    fn update_video_stream(&self, side: i32) -> Result<bool, String> {
         let (mut w, mut h) = (0, 0);
         // SAFETY: Máy phát còn sống và hai đầu ra u32 hợp lệ trong lời gọi.
         let hr = unsafe { (self.vtbl().base.get_native_video_size)(self.engine_ex.0, &mut w, &mut h) };
@@ -1078,7 +1085,7 @@ impl MediaEngineSession {
         if hr.is_err() {
             return Err(format!("UpdateVideoStream: 0x{:08X}", hr.0 as u32));
         }
-        Ok(())
+        Ok(height > side)
     }
 
     fn acquire_swapchain_handle(&mut self) -> Result<HANDLE, String> {
@@ -1185,7 +1192,7 @@ pub fn run_worker() -> ExitCode {
     let mut cur_seq = 0u64;
     let mut cur_side = 130i32;
     let mut want_play = false;
-    let mut stream_updated = false;
+    let mut portrait = None;
     let mut sent_ready = false;
 
     // Mở ngay file truyền qua dòng lệnh trước khi dựng luồng đọc stdin để rút ngắn độ trễ khung đầu.
@@ -1241,7 +1248,7 @@ pub fn run_worker() -> ExitCode {
                 cur_seq = seq;
                 cur_side = side;
                 want_play = play;
-                stream_updated = false;
+                portrait = None;
                 sent_ready = false;
                 let uri = path_to_file_uri(Path::new(&path));
                 if let Err(e) = session.set_source(&uri, play) {
@@ -1263,11 +1270,13 @@ pub fn run_worker() -> ExitCode {
                     if cur_seq == 0 {
                         continue;
                     }
-                    if let Err(e) = session.update_video_stream(cur_side) {
-                        emit(&mut out, &format!("err {cur_seq} {e}\n"));
-                        continue;
+                    match session.update_video_stream(cur_side) {
+                        Ok(value) => portrait = Some(value),
+                        Err(e) => {
+                            emit(&mut out, &format!("err {cur_seq} {e}\n"));
+                            continue;
+                        }
                     }
-                    stream_updated = true;
                     if want_play {
                         session.play();
                     }
@@ -1276,12 +1285,14 @@ pub fn run_worker() -> ExitCode {
                     if cur_seq == 0 {
                         continue;
                     }
-                    if !stream_updated {
-                        if let Err(e) = session.update_video_stream(cur_side) {
-                            emit(&mut out, &format!("err {cur_seq} {e}\n"));
-                            continue;
+                    if portrait.is_none() {
+                        match session.update_video_stream(cur_side) {
+                            Ok(value) => portrait = Some(value),
+                            Err(e) => {
+                                emit(&mut out, &format!("err {cur_seq} {e}\n"));
+                                continue;
+                            }
                         }
-                        stream_updated = true;
                     }
                     if want_play && matches!(ev, MF_EVENT_LOADEDDATA | MF_EVENT_CANPLAY) {
                         session.play();
@@ -1294,7 +1305,12 @@ pub fn run_worker() -> ExitCode {
                         match session.acquire_swapchain_handle() {
                             Ok(h) => {
                                 sent_ready = true;
-                                emit(&mut out, &format!("ready {cur_seq} {}\n", h.0 as usize));
+                                let shape = if portrait == Some(true) {
+                                    "portrait"
+                                } else {
+                                    "square"
+                                };
+                                emit(&mut out, &format!("ready {cur_seq} {} {shape}\n", h.0 as usize));
                             }
                             Err(e) => {
                                 emit(&mut out, &format!("err {cur_seq} {e}\n"));
@@ -1337,7 +1353,8 @@ mod tests {
         assert!(matches!(parse_worker_cmd("play\n"), Some(WorkerCmd::Play)));
         assert!(matches!(parse_worker_cmd("pause"), Some(WorkerCmd::Pause)));
         assert!(matches!(parse_worker_cmd("quit"), Some(WorkerCmd::Quit)));
-        assert_eq!(parse_ready_line("ready 3 4096"), Some((3, 4096)));
+        assert_eq!(parse_ready_line("ready 3 4096 square"), Some((3, 4096, false)));
+        assert_eq!(parse_ready_line("ready 3 4096 portrait"), Some((3, 4096, true)));
         assert_eq!(parse_ready_line("err 3 bad"), None);
     }
 

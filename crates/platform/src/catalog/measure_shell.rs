@@ -19,7 +19,7 @@ struct Entry {
     flags: [u32; 2],
 }
 
-fn counts() -> [usize; 4] {
+pub(crate) fn counts() -> [usize; 4] {
     #[repr(C)]
     struct Snapshot {
         len: usize,

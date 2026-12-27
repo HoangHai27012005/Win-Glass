@@ -6,9 +6,9 @@
 use crate::app::{App, Open};
 use crate::color::Color;
 use crate::config::{Edit, Value};
-use crate::data::{MonitorId, Ms, Tool};
+use crate::data::{MonitorId, Ms, Tool, WallAsk, WallTab};
 use crate::look::{self, CATALOG_PREFIX, CUSTOM_PREFIX, CatalogEntry, Corners, CustomTheme, GlassTune, Material, WALLPAPER_ID};
-use crate::msg::{Effect, Menu, Place, Sorted};
+use crate::msg::{Action, Effect, Menu, Place, Sorted};
 use crate::pill::FEEDBACK_MS;
 use crate::widget::{self, Group, Info, WidgetId, find_tile, intern, zones};
 
@@ -18,6 +18,7 @@ pub enum Tab {
     #[default]
     Bar,
     Look,
+    Walls,
     Pill,
     Plugins,
     Apps,
@@ -31,9 +32,10 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 12] = [
+    pub const ALL: [Tab; 13] = [
         Tab::Bar,
         Tab::Look,
+        Tab::Walls,
         Tab::Pill,
         Tab::Plugins,
         Tab::Apps,
@@ -46,10 +48,11 @@ impl Tab {
         Tab::About,
     ];
 
-    pub const ALL_WITH_HELLO: [Tab; 13] = [
+    pub const ALL_WITH_HELLO: [Tab; 14] = [
         Tab::Hello,
         Tab::Bar,
         Tab::Look,
+        Tab::Walls,
         Tab::Pill,
         Tab::Plugins,
         Tab::Apps,
@@ -67,6 +70,7 @@ impl Tab {
             Tab::Hello => crate::t!("Bắt đầu", "Get started"),
             Tab::Bar => crate::t!("Thanh và tiện ích", "Bar and widgets"),
             Tab::Look => crate::t!("Giao diện", "Appearance"),
+            Tab::Walls => crate::t!("Hình nền", "Wallpaper"),
             Tab::Pill => "Pill",
             Tab::Plugins => crate::t!("Plugin", "Plugins"),
             Tab::Apps => crate::t!("Ứng dụng", "Apps"),
@@ -138,6 +142,9 @@ pub struct Settings {
     pub share_note: Option<(String, bool)>,
     /// Chủ đề riêng đang chờ bấm lần hai trong 4 giây để xoá.
     pub delete_theme_confirm: Option<(String, Ms)>,
+    /// Kho ảnh ở trang Hình nền, và màn hình sẽ nhận ảnh (`None` là tất cả).
+    pub wall: WallTab,
+    pub wall_on: Option<MonitorId>,
 }
 
 /// Chỉ giữ bản nháp trong trang hiện tại. Khoá chưa kiểm tra không vào cấu hình.
@@ -171,6 +178,11 @@ impl std::fmt::Debug for PluginCheck {
 }
 
 impl Settings {
+    /// Ảnh mà trang Hình nền đang cần.
+    pub fn wall_ask(&self) -> WallAsk {
+        WallAsk { tab: self.wall, big: true }
+    }
+
     pub fn stage_field(&mut self, key: &str, text: &str) {
         let Some(id) = self.plugin else { return };
         let value = crate::plugin::clean_input(id, key, text);
@@ -398,6 +410,10 @@ pub enum Do {
     ResetThemeColors,
     /// Mở hoặc đóng Kho chủ đề (đóng là thả RAM ngay).
     CatalogOpen(bool),
+    WallTab(WallTab),
+    WallOn(Option<MonitorId>),
+    /// Một việc `Action::Wall*` cho màn hình đang chọn.
+    Wall(Box<Action>),
     /// Tìm theo tên hoặc tác giả trong Kho chủ đề.
     CatalogQuery(String),
     /// Cuộn danh sách ảo Kho chủ đề theo số nấc chuột (dương là lên).
@@ -625,6 +641,16 @@ impl App {
                     None => {}
                 }
                 self.put_bar(fx);
+            }
+            Do::WallTab(tab) => {
+                if let Some(s) = &mut self.settings { s.wall = tab; }
+            }
+            Do::WallOn(on) => {
+                if let Some(s) = &mut self.settings { s.wall_on = on; }
+            }
+            Do::Wall(action) => {
+                let on = self.settings.as_ref().and_then(|s| s.wall_on).filter(|&i| i < self.monitors.len());
+                self.wall_do(on, *action, fx);
             }
             Do::Display(i) => {
                 if let Some(s) = &mut self.settings { s.display = i; }

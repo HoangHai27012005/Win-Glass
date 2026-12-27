@@ -217,7 +217,7 @@ fn scan(mut old: Vec<Dongle>) -> Vec<Dongle> {
             path,
             input: shape.input,
             talk,
-            devices: devices.map(|(kind, name)| DeviceBattery { name, kind, percent: None, charging: false }).collect(),
+            devices: devices.map(|(kind, name)| DeviceBattery { id: String::new(), name, kind, percent: None, charging: false }).collect(),
             read_at: None,
             recent: vec![],
             due: Instant::now(),
@@ -236,7 +236,11 @@ fn merged(dongles: &[Dongle]) -> Vec<DeviceBattery> {
             None => out.push((at, d)),
         }
     }
-    out.into_iter().map(|(_, d)| d.clone()).collect()
+    out.into_iter().map(|(_, d)| {
+        let mut device = d.clone();
+        device.id = format!("hid:{:?}:{}", d.kind, d.name);
+        device
+    }).collect()
 }
 
 impl Dongle {
@@ -387,7 +391,7 @@ fn logitech_device(mut call: impl FnMut(u8, u8, [u8; 3]) -> Option<[u8; 16]>) ->
     }
     let name = hid::model(&name).map_or(t!("Thiết bị Logitech", "Logitech device").into(), |m| format!("Logitech {m}"));
     let (percent, charging) = level.unwrap_or((None, false));
-    Some(DeviceBattery { name, kind, percent, charging })
+    Some(DeviceBattery { id: String::new(), name, kind, percent, charging })
 }
 
 fn logitech_level(feature: u16, r: [u8; 16]) -> Option<(Option<u8>, bool)> {
@@ -496,7 +500,7 @@ mod tests {
     #[test]
     fn logitech_reads_name_kind_and_battery() {
         let d = logitech_device(fake_mouse).unwrap();
-        assert_eq!(d, DeviceBattery { name: "Logitech G304 Lightspeed".into(), kind: DeviceKind::Mouse, percent: Some(64), charging: true });
+        assert_eq!(d, DeviceBattery { id: String::new(), name: "Logitech G304 Lightspeed".into(), kind: DeviceKind::Mouse, percent: Some(64), charging: true });
         assert_eq!(logitech_device(|_, _, _| None), None, "ô trống");
         assert_eq!(logitech_level(0x1000, [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Some((Some(100), true)));
         assert_eq!([4300, 4186, 3835, 3500, 3000].map(li_ion_percent), [100, 100, 55, 0, 0]);
@@ -520,7 +524,7 @@ mod tests {
             path: String::new(),
             input: 17,
             talk: Talk::Compx,
-            devices: vec![DeviceBattery { name: "A9".into(), kind: DeviceKind::Mouse, percent, charging }],
+            devices: vec![DeviceBattery { id: String::new(), name: "A9".into(), kind: DeviceKind::Mouse, percent, charging }],
             read_at,
             recent: vec![],
             due: now,

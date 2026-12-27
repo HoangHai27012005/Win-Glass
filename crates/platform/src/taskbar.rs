@@ -48,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, HWND_BROADCAST,
     IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
     RegisterClassW, RegisterWindowMessageW, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
-    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendNotifyMessageW, SetWindowPos,
+    SWP_HIDEWINDOW, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendNotifyMessageW, SetWindowPos,
     ShowWindow, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
     WM_DISPLAYCHANGE, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -72,7 +72,7 @@ thread_local! {
     static REBUILD_PENDING: Cell<bool> = const { Cell::new(false) };
     static POS_PENDING: Cell<bool> = const { Cell::new(false) };
     static RECHECK: Cell<Option<Instant>> = const { Cell::new(None) };
-    static TRAY_SHOWN: Cell<bool> = const { Cell::new(false) };
+    static TRAY_SHOWN: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
 }
 
 // ---- Lưu trạng thái và giới hạn khởi động lại ----
@@ -797,23 +797,21 @@ unsafe extern "system" fn bar_wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     unsafe { DefWindowProcW(h, msg, w, l) }
 }
 
-fn hide(h: HWND) -> bool {
-    if taskbar(h) {
-        if visible(h) {
-            // SAFETY: Chỉ ẩn cửa sổ taskbar đã xác minh thuộc explorer.exe.
-            unsafe {
-                let _ = ShowWindow(h, SW_HIDE);
-            }
+fn hide_verified(h: HWND) {
+    if !visible(h) { return; }
+    // SAFETY: Bên gọi vừa xác minh chủ cửa sổ. Không kích hoạt cửa sổ kế tiếp khi ẩn.
+    unsafe {
+        let flags = SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+        if SetWindowPos(h, None, 0, 0, 0, 0, flags).is_err() {
+            let _ = ShowWindow(h, SW_HIDE);
         }
-        return true;
     }
-    false
 }
 
 fn hide_all_taskbars() {
     if let Ok(bars) = taskbars() {
         for h in bars {
-            hide(h);
+            if taskbar(h) { hide_verified(h); }
         }
     }
 }
@@ -827,9 +825,37 @@ unsafe extern "system" fn on_window_shown(
     _: u32,
     _: u32,
 ) {
-    if object == 0 && child == 0 && hide(h) {
-        TRAY_SHOWN.set(true);
+    // Ẩn ngay trong callback khiến Explorer vừa hiện xong lại phải xử lý tin ẩn.
+    if object == 0 && child == 0 && taskbar(h) && visible(h) {
+        TRAY_SHOWN.with_borrow_mut(|list| {
+            if !list.contains(&h) { list.push(h); }
+        });
     }
+}
+
+/// Mỗi màn hình ẩn ngay lần đầu. Chỉ khi cùng một thanh vừa bị ẩn lại hiện
+/// thì gộp các tin lặp, tối đa 32 ms tính từ lần ẩn trước. Không hẹn giờ khi rảnh.
+struct TrayHide {
+    hwnd: HWND,
+    next: Instant,
+    pending: bool,
+}
+
+fn hide_shown(recent: &mut Vec<TrayHide>, shown: &[HWND], now: Instant, hide: impl Fn(HWND)) -> Option<Instant> {
+    recent.retain(|bar| bar.pending || bar.next > now);
+    for &hwnd in shown {
+        if let Some(bar) = recent.iter_mut().find(|bar| bar.hwnd == hwnd) {
+            bar.pending = true;
+        } else {
+            recent.push(TrayHide { hwnd, next: now, pending: true });
+        }
+    }
+    for bar in recent.iter_mut().filter(|bar| bar.pending && bar.next <= now) {
+        hide(bar.hwnd);
+        bar.pending = false;
+        bar.next = now + Duration::from_millis(32);
+    }
+    recent.iter().filter(|bar| bar.pending).map(|bar| bar.next).min()
 }
 
 fn pump_messages() -> bool {
@@ -1447,7 +1473,7 @@ fn run_hidden_thread(
 ) {
     REBUILD_PENDING.set(false);
     POS_PENDING.set(false);
-    TRAY_SHOWN.set(false);
+    TRAY_SHOWN.with_borrow_mut(Vec::clear);
 
     let worker_guard = match acquire_mutex(WORKER_NAME, 3000) {
         Ok(Some(g)) => g,
@@ -1570,6 +1596,8 @@ fn run_hidden_thread(
     let expected_taskbars = tb.len().max(1);
     let mut last_rebuilt_pid = Some(hook.pid);
     let mut awaiting_explorer = false;
+    let mut hide_at = None;
+    let mut recent = Vec::new();
     let mut early_attempted = false;
     let mut busy_reported: Option<String> = None;
 
@@ -1602,7 +1630,9 @@ fn run_hidden_thread(
 
         let retrying = wanted.as_ref().is_some_and(|w| w.tries > 0);
         let mut limit = if retrying { RETRY_MS } else { INFINITE };
-        if let Some(at) = RECHECK.get() {
+        // Lúc đăng ký AppBar cũng bơm tin, có thể đã nhận lần hiện cuối trước khi vào vòng chờ.
+        if TRAY_SHOWN.with_borrow(|list| !list.is_empty()) { limit = 0; }
+        for at in [RECHECK.get(), hide_at].into_iter().flatten() {
             limit = limit.min(at.saturating_duration_since(Instant::now()).as_millis().max(1) as u32);
         }
         // SAFETY: Mọi handle trong wait_handles đều đang mở và sống suốt lời gọi chờ.
@@ -1644,8 +1674,19 @@ fn run_hidden_thread(
             break ExitMode::LocalDrop;
         }
 
-        // Nếu đủ các taskbar của Explorer mới đã xuất hiện và bị ẩn, thử giữ chỗ 48 px sớm để rút ngắn độ trễ trước TaskbarCreated.
-        if TRAY_SHOWN.replace(false)
+        let shown = TRAY_SHOWN.take();
+        if awaiting_explorer && !shown.is_empty() {
+            recent.clear();
+            hide_at = None;
+            hide_all_taskbars();
+        } else if !shown.is_empty() || hide_at.is_some() {
+            hide_at = hide_shown(&mut recent, &shown, Instant::now(), |h| {
+                // HWND có thể đã đóng và được tái sử dụng trong lúc chờ.
+                if taskbar(h) { hide_verified(h); }
+            });
+        }
+        // Nếu đủ các taskbar của Explorer mới đã xuất hiện và bị ẩn, thử giữ chỗ sớm trước TaskbarCreated.
+        if !shown.is_empty()
             && awaiting_explorer
             && !early_attempted
             && let Ok(cur_tb) = taskbars()
@@ -1653,7 +1694,6 @@ fn run_hidden_thread(
             && cur_tb.len() >= expected_taskbars
         {
             early_attempted = true;
-            hide_all_taskbars();
             if let Ok(new_hook) = watch_explorer() {
                 let new_pid = new_hook.pid;
                 hook = new_hook;
@@ -1705,6 +1745,8 @@ fn run_hidden_thread(
         // phần chưa đổi là của app khác, nên để nhịp thử lại lo, xong xuôi mới xem.
         let moving = wanted.as_ref().is_some_and(|w| w.tries > 0);
         if !moving
+            && hide_at.is_none()
+            && RECHECK.get().is_none()
             && POS_PENDING.replace(false)
             && hook.process.is_some()
             && let (Ok(cur_ms), Ok(cur_tb)) = (monitors(), taskbars())
@@ -1958,6 +2000,56 @@ pub fn restore() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_show_is_hidden_immediately_per_monitor_and_only_repeats_wait() {
+        use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+        // SAFETY: Không chuyển desktop nhập liệu. Chỉ tạo, ẩn và hiện lại hai cửa sổ của bài thử.
+        unsafe {
+            let desk = CreateDesktopW(w!("PiluneThuAnThanh"), None, None, Default::default(), 0x1ff, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let make = || CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), None, WS_POPUP,
+                0, 0, 160, 32, None, None, None, None,
+            ).unwrap();
+            let pair = [make(), make()];
+            let start = Instant::now();
+            let mut recent = Vec::new();
+            let at = |ms| start + Duration::from_millis(ms);
+            let calls = Cell::new(0);
+            let hide = |h| {
+                calls.set(calls.get() + 1);
+                hide_verified(h);
+            };
+            for (ms, h) in pair.into_iter().enumerate() {
+                let _ = ShowWindow(h, SW_SHOWNA);
+                assert!(visible(h));
+                assert_eq!(hide_shown(&mut recent, &[h], at(ms as u64), hide), None);
+                assert!(!visible(h));
+            }
+            assert_eq!(calls.get(), 2);
+            for ms in [2, 4, 8, 13, 17, 24, 29, 31] {
+                for h in pair { let _ = ShowWindow(h, SW_SHOWNA); }
+                assert_eq!(hide_shown(&mut recent, &pair, at(ms), hide), Some(at(32)));
+            }
+            assert_eq!(calls.get(), 2);
+            assert_eq!(hide_shown(&mut recent, &[], at(32), hide), Some(at(33)));
+            assert_eq!(hide_shown(&mut recent, &[], at(33), hide), None);
+            assert_eq!(calls.get(), 4);
+            for h in pair {
+                assert!(!visible(h));
+                let _ = ShowWindow(h, SW_SHOWNA);
+                assert_eq!(hide_shown(&mut recent, &[h], at(500), hide), None);
+                assert!(!visible(h));
+                let _ = ShowWindow(h, SW_SHOWNA);
+                assert!(visible(h));
+                DestroyWindow(h).unwrap();
+            }
+            assert_eq!(calls.get(), 6);
+            assert_eq!(hide_shown(&mut recent, &[], at(600), hide), None);
+            assert_eq!(calls.get(), 6);
+        }
+    }
 
     const MAIN: RECT = RECT {
         left: 0,

@@ -17,7 +17,18 @@ use pilune_ui::{Diff, Ink, Laid, compare_with, layout, load, paint, sample_pic, 
 fn coding_app(ink: &Ink) -> App {
     let mut app = sample::coding(&|name| sample_pic(ink, name));
     app.waiting = false;
+    before_a_line(&mut app);
     app
+}
+
+/// Ảnh mẫu vẽ pill nhạc lúc sắp vào câu hát, rộng đủ 288 px.
+fn before_a_line(app: &mut App) {
+    use pilune_core::lyrics::{media_position, parse_lrc, track_key};
+    let m = app.media.as_ref().unwrap();
+    let at = |ms: u64| format!("[{:02}:{:02}.000]", ms / 60_000, ms / 1_000 % 60);
+    let pos = media_position(m, app.now);
+    let lrc = parse_lrc(&format!("{}\n{} La", at(pos - 2_000), at(pos + 4_000)));
+    app.lyrics.insert(track_key(m).unwrap(), Some(lrc));
 }
 
 fn draw(ink: &Ink, node: &Node<Action>) -> (Laid, Bitmap) {
@@ -421,7 +432,7 @@ fn walls_tabs_loading_height_busy_undo_monitor_ring_and_sources() {
     // Loading không được đổi chiều cao so với lúc 6 ảnh đã tới.
     let mut loading_app = coding_app(&ink);
     loading_app.coding.walls = Some(Walls {
-        tab: WallTab::Art,
+        ask: WallTab::Art.into(),
         state: WallsState::Loading,
         list: vec![],
         current: vec![],
@@ -479,7 +490,7 @@ fn walls_tabs_loading_height_busy_undo_monitor_ring_and_sources() {
     // Offline và Empty hiện thông báo tương ứng.
     let mut empty_app = coding_app(&ink);
     empty_app.coding.walls = Some(Walls {
-        tab: WallTab::Nature,
+        ask: WallTab::Nature.into(),
         state: WallsState::Offline,
         list: vec![],
         current: vec![],
@@ -488,7 +499,7 @@ fn walls_tabs_loading_height_busy_undo_monitor_ring_and_sources() {
     });
     let off = words(&view::card(&Cx::new(&empty_app, 0, &ink), &Card::Walls(WallTab::Nature))).join("|");
     assert!(off.contains("Không có mạng"), "{off}");
-    empty_app.coding.walls.as_mut().unwrap().tab = WallTab::Mine;
+    empty_app.coding.walls.as_mut().unwrap().ask = WallTab::Mine.into();
     empty_app.coding.walls.as_mut().unwrap().state = WallsState::Empty;
     let emp = words(&view::card(&Cx::new(&empty_app, 0, &ink), &Card::Walls(WallTab::Mine))).join("|");
     assert!(emp.contains("chưa có ảnh"), "{emp}");

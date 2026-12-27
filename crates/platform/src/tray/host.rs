@@ -57,7 +57,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
 
-use super::appbar::{self, Seen, seen};
+use super::appbar::{self, Seen, seen, seen_message};
 use super::click::{
     can_kill_process, focus_pid_window, kill_process_verified, launch_fallback_path,
     process_start_time, send_live_click, should_open_fallback, windows_dir,
@@ -863,6 +863,7 @@ struct HostState {
     check_ticks: u32,
     paused: Arc<AtomicBool>,
     appbar: appbar::Cache,
+    busy: Option<appbar::Busy>,
     targets: Arc<Mutex<HashMap<TrayId, ClickTarget>>>,
     placed: Arc<Mutex<HashMap<TrayId, Rect>>>,
     launch_queue: Arc<Mutex<VecDeque<String>>>,
@@ -1138,6 +1139,7 @@ fn handle_copydata(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
 }
 
 unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    seen_message(m);
     if m == WM_COMMAND || (WM_USER..=0xBFFF).contains(&m) {
         seen(Seen::Forward);
         let target = STATE.with_borrow_mut(|slot| slot.as_mut().and_then(|st| ensure_target(h, st)));
@@ -1151,7 +1153,18 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 return LRESULT(0);
             }
         }
-        return LRESULT(forward_sync(t, m, w, l).unwrap_or(0));
+        // App chơi game và gọi thoại hỏi "có đang bận không" hàng trăm lần mỗi giây, câu trả lời hiếm khi đổi.
+        let ask = (m == appbar::ASK_BUSY).then_some((w.0, l.0));
+        if let Some(ask) = ask
+            && let Some(r) = STATE.with_borrow(|slot| slot.as_ref().and_then(|st| st.busy.as_ref()?.get(ask)))
+        {
+            return LRESULT(r);
+        }
+        let result = forward_sync(t, m, w, l);
+        if let (Some(ask), Some(r)) = (ask, result) {
+            STATE.with_borrow_mut(|slot| if let Some(st) = slot.as_mut() { st.busy = Some(appbar::Busy::new(ask, r)) });
+        }
+        return LRESULT(result.unwrap_or(0));
     }
 
     if m == WM_COPYDATA {
@@ -1722,6 +1735,7 @@ fn run_thread(
                     check_ticks: 0,
                     paused: paused.clone(),
                     appbar: Default::default(),
+                    busy: None,
                     targets,
                     placed,
                     launch_queue,

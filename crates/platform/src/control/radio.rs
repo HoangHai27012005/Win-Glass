@@ -2,7 +2,8 @@
 use crate::{status::wifi_bars, worker::{self, Worker}};
 use pilune_core::{
     data::{BtDevice, DeviceKind, Headset, Radios, Wifi, WifiNet},
-    msg::{ControlPage, Emit, Event, Set, Sys},
+    msg::{ControlPage, Emit, Event, Set},
+    bluetooth::{Command, Failure, Prompt, Update},
     widget::{Data as WidgetData, machine::{DeviceBattery, Data}},
 };
 use std::{
@@ -15,6 +16,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use windows::Gaming::Input::RawGameController as Pad;
 use windows::{
     Devices::{
         Bluetooth::{BluetoothDevice, BluetoothLEDevice},
@@ -55,7 +57,12 @@ impl Drop for Runtime {
     }
 }
 
+mod pairing;
+use pairing::{Pairing, Request};
+
 enum Job {
+    Request(u64, Request),
+    Finished(u64, std::result::Result<(), Failure>),
     Page(Option<ControlPage>),
     Set(Set),
     Changed,
@@ -100,7 +107,7 @@ pub struct Radio {
 }
 impl Radio {
     pub fn start(_worker: &Worker, emit: Emit) -> Self {
-        let headsets = Some(HeadsetWatcher::start(emit.clone()));
+        let headsets = Some(HeadsetWatcher::start(emit.clone(), false));
         Self { emit, tx: Arc::default(), memory: Arc::default(), headsets }
     }
     pub fn watch(&self, page: Option<ControlPage>) {
@@ -112,7 +119,7 @@ impl Radio {
         send_job(&self.emit, &self.tx, &self.memory, Job::Page(page), true);
     }
     pub fn set(&self, set: Set) {
-        if !matches!(set, Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_) | Set::WifiJoin(..) | Set::WifiLeave | Set::BtConnect(..)) {
+        if !matches!(set, Set::Wifi(_) | Set::Bluetooth(_) | Set::Airplane(_) | Set::WifiJoin(..) | Set::WifiLeave | Set::BtConnect(..) | Set::Pairing(_)) {
             return;
         }
         if let Set::WifiJoin(name, key) = set {
@@ -167,14 +174,16 @@ fn deny_radio(slot: &Mutex<Option<Sender<Job>>>, memory: &Arc<Mutex<Memory>>) {
     memory.lock().unwrap().last_radios = None;
     if let Some(tx) = slot.lock().unwrap().as_ref() { let _ = tx.send(Job::Denied); }
 }
-fn open_settings(what: Sys) {
-    worker::aside(move || { let _ = crate::system::run(what); });
-}
-
 #[derive(Default)]
 struct Watch {
     page: Option<ControlPage>,
     subs: Subscriptions,
+    scanning: bool,
+    scan_seq: u64,
+    discovery: Vec<DeviceWatcher>,
+    nearby: Vec<Info>,
+    sent: Option<Vec<BtDevice>>,
+    pair: Option<Pairing>,
     bt_active: bool,
     bt_seq: u64,
     bt_devices: Vec<Info>,
@@ -183,6 +192,20 @@ struct Watch {
     wifi_tick: Option<Instant>,
     wifi_on: Option<bool>,
 }
+impl Watch {
+    fn stop_scan(&mut self) {
+        self.pair = None;
+        self.scanning = false;
+        self.nearby.clear();
+        self.sent = None;
+        for w in self.discovery.drain(..) { let _ = w.Stop(); }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) { self.stop_scan(); }
+}
+
 struct Session {
     emit: Emit,
     memory: Arc<Mutex<Memory>>,
@@ -213,7 +236,27 @@ impl Session {
         self.w.wifi_on = state.wifi;
         if self.w.page.is_none() { return; }
         self.emit_changed(|m| &mut m.last_radios, state, Event::Radios);
+        self.scan(self.w.page == Some(ControlPage::Bluetooth) && state.bluetooth == Some(true));
         self.send_wifi();
+    }
+    fn scan(&mut self, on: bool) {
+        if !on {
+            self.w.stop_scan();
+            return;
+        }
+        if self.w.scanning { return; }
+        let Some(tx) = &self.tx else { return };
+        self.w.scanning = true;
+        self.w.scan_seq = self.w.scan_seq.wrapping_add(1) | (1 << 63);
+        for query in [
+            BluetoothDevice::GetDeviceSelectorFromPairingState(false),
+            BluetoothLEDevice::GetDeviceSelectorFromPairingState(false),
+        ].into_iter().flatten() {
+            if let Ok(w) = watch_devices(query, DeviceInformationKind::AssociationEndpoint, tx, self.w.scan_seq) {
+                self.w.discovery.push(w);
+            }
+        }
+        if self.w.discovery.is_empty() { (self.emit)(Event::Pairing(Update::ScanFailed)); }
     }
     fn refresh(&mut self) {
         if self.w.page.is_none() { return; }
@@ -233,6 +276,7 @@ impl Session {
             return;
         };
         self.w.page = Some(target);
+        if target != ControlPage::Bluetooth { self.w.stop_scan(); }
         let list = radios();
         let state = states(&list);
         self.memory.lock().unwrap().airplane.observe(state);
@@ -279,13 +323,14 @@ impl Session {
     }
     fn run(&mut self, set: Set) {
         match set {
+            Set::Pairing(cmd) => return self.pair_command(cmd),
             Set::WifiLeave => {
                 self.memory.lock().unwrap().last_wifi = None;
                 if let Some(w) = Wlan::open() { w.leave(); }
                 return self.refresh();
             }
             Set::BtConnect(id, on) => {
-                if !audio(&id, on).unwrap_or(false) { open_settings(Sys::SettingsBluetooth); }
+                if !audio(&id, on).unwrap_or(false) { (self.emit)(Event::Pairing(Update::AudioFailed)); }
                 return self.refresh();
             }
             Set::Wifi(on) | Set::Bluetooth(on) => {
@@ -313,6 +358,17 @@ impl Session {
         self.publish(after);
     }
     fn bt_event(&mut self, BtEvent(seq, ev): BtEvent) {
+        if self.w.scanning && seq == self.w.scan_seq {
+            let list = &mut self.w.nearby;
+            match ev {
+                BtChange::Added(info) => list.push(info),
+                BtChange::Updated(ch) => if let Some(i) = list.iter().find(|i| i.Id() == ch.Id()) { let _ = i.Update(&ch); },
+                BtChange::Removed(ch) => list.retain(|i| i.Id() != ch.Id()),
+                BtChange::Enumerated => return,
+            }
+            self.w.bt_batch.changed(Instant::now());
+            return;
+        }
         if self.w.page.is_none() || self.w.page == Some(ControlPage::Wifi) || seq != self.w.bt_seq { return; }
         let now = Instant::now();
         match ev {
@@ -334,7 +390,14 @@ impl Session {
     }
     fn tick(&mut self, now: Instant) {
         if let Some(p) = self.w.page && p != ControlPage::Wifi && self.w.bt_batch.take_flush(now) {
-            self.emit_changed(|m| &mut m.last_bt, build_bluetooth(&self.w.bt_devices, p), Event::Bluetooth);
+            let paired = build_bluetooth(&self.w.bt_devices, p);
+            if self.w.scanning && !self.w.discovery.is_empty() {
+                let mut found = build_bluetooth(&self.w.nearby, p);
+                found.retain(|d| !d.name.trim().is_empty() && !paired.iter().any(|other| other.id == d.id));
+                found.sort_by(|a,b| a.id.cmp(&b.id));
+                emit_if_changed(&mut self.w.sent, found, |v| (self.emit)(Event::Pairing(Update::Nearby(v))));
+            }
+            self.emit_changed(|m| &mut m.last_bt, paired, Event::Bluetooth);
         }
         if self.w.page == Some(ControlPage::Wifi) && self.w.wifi_tick.is_some_and(|at| now >= at) {
             self.send_wifi();
@@ -362,6 +425,8 @@ fn run_thread(rx: Receiver<Job>, mut s: Session) {
                 Job::Set(set) => s.run(set),
                 Job::Changed | Job::Denied => s.refresh(),
                 Job::Bt(ev) => s.bt_event(ev),
+                Job::Request(n, request) => s.request(n, request),
+                Job::Finished(n, result) => s.finish(n, result),
             }
         }
         s.tick(Instant::now());
@@ -608,12 +673,18 @@ const CONTAINER: &str = "System.Devices.Aep.ContainerId";
 const MAJOR: &str = "System.Devices.Aep.Bluetooth.Cod.Major";
 const MINOR: &str = "System.Devices.Aep.Bluetooth.Cod.Minor";
 const APPEARANCE: &str = "System.Devices.Aep.Bluetooth.Le.Appearance";
+const LIFE: &str = "System.Devices.BatteryLife";
+const CHARGING: &str = "System.Devices.ChargingState";
 const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
 /// Các nút PnP của thiết bị Bluetooth. Windows chỉ ghi mức pin của tai nghe vào đây, không ghi vào `AssociationEndpoint`.
 const PNP_NODES: &str = r#"System.Devices.DeviceInstanceId:~<"BTHENUM\" OR System.Devices.DeviceInstanceId:~<"BTHLE""#;
 fn prop(info: &Info, key: &str) -> Option<IPropertyValue> {
     info.Properties().ok()?.Lookup(&HSTRING::from(key)).ok()?.cast().ok()
 }
+fn level(info: &Info) -> Option<u8> {
+    [BATTERY, LIFE].into_iter().find_map(|key| prop(info, key)?.GetUInt8().ok().filter(|p| *p <= 100))
+}
+
 fn device(info: &Info) -> Option<BtDevice> {
     let connected = prop(info, CONNECTED).and_then(|p| p.GetBoolean().ok()).unwrap_or(false);
     let number = |key| prop(info, key).and_then(|p| p.GetUInt16().ok()).unwrap_or_default() as u32;
@@ -633,7 +704,7 @@ fn device(info: &Info) -> Option<BtDevice> {
         Some(g) => format!("{g:?}"),
         None => info.Id().ok()?.to_string_lossy(),
     };
-    let battery = prop(info, BATTERY).and_then(|p| p.GetUInt8().ok()).filter(|v| *v <= 100);
+    let battery = level(info);
     Some(BtDevice { id, name: info.Name().ok()?.to_string_lossy(), connected, kind: ty, battery })
 }
 
@@ -738,7 +809,7 @@ fn build_bluetooth(list: &[Info], which: ControlPage) -> Vec<BtDevice> {
             out.push(dev);
         }
     }
-    out.sort_by(|a, b| (!a.connected).cmp(&!b.connected).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
+    out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
 
@@ -790,7 +861,7 @@ struct HeadsetTracker {
 }
 
 impl HeadsetTracker {
-    fn observe(&mut self, devices: &[BtDevice]) -> Vec<Headset> {
+    fn observe(&mut self, devices: &[BtDevice]) -> Vec<(String, Headset)> {
         let current_ids: HashSet<&str> = devices.iter().map(|d| d.id.as_str()).collect();
         self.connected.retain(|id| current_ids.contains(id.as_str()));
 
@@ -810,7 +881,7 @@ impl HeadsetTracker {
                 if self.connected.insert(d.id.clone())
                     && matches!(d.kind, DeviceKind::Headphones | DeviceKind::Speaker)
                 {
-                    newly.push(Headset { name: d.name.clone(), kind: d.kind, battery: d.battery });
+                    newly.push((d.id.clone(), Headset { name: d.name.clone(), kind: d.kind, battery: d.battery }));
                 }
             } else {
                 self.connected.remove(&d.id);
@@ -821,36 +892,38 @@ impl HeadsetTracker {
 }
 
 enum HeadsetJob {
+    Controller,
     Bt(BtChange),
     Stop,
 }
 
-/// Theo dõi liên tục thiết bị Bluetooth bằng `DeviceWatcher`: báo tai nghe vừa nối cho pill, và danh sách thiết bị đang nối
-/// kèm mức pin cho tiện ích `pin_thiet_bi`. Máy không có Bluetooth thì thoát ngay.
+/// Pill chỉ cần sự kiện kết nối. Nguồn pin riêng sống theo nhu cầu của giao diện.
+pub(crate) fn batteries(ctx: &crate::widgets::Ctx) -> Box<dyn crate::widgets::Source> {
+    Box::new(HeadsetWatcher::start(ctx.emit.clone(), true))
+}
+
+impl crate::widgets::Source for HeadsetWatcher {}
+
 struct HeadsetWatcher {
     tx: Option<Sender<HeadsetJob>>,
-    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl HeadsetWatcher {
-    fn start(emit: Emit) -> Self {
+    fn start(emit: Emit, levels: bool) -> Self {
         let (tx, rx) = mpsc::channel();
         let tx_bg = tx.clone();
-        let thread = std::thread::Builder::new()
+        let _ = std::thread::Builder::new()
             .name("tai-nghe".into())
-            .spawn(move || run_headset_watcher(tx_bg, rx, emit))
-            .ok();
-        Self { tx: Some(tx), thread }
+            .spawn(move || run_headset_watcher(tx_bg, rx, emit, levels));
+        Self { tx: Some(tx) }
     }
 }
 
 impl Drop for HeadsetWatcher {
     fn drop(&mut self) {
+        // Windows có thể chậm khi dừng watcher. Không chặn luồng giao diện.
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(HeadsetJob::Stop);
-        }
-        if let Some(h) = self.thread.take() {
-            let _ = h.join();
         }
     }
 }
@@ -859,11 +932,16 @@ fn watch_headset_devices(
     query: HSTRING,
     kind: DeviceInformationKind,
     tx: &Arc<Sender<HeadsetJob>>,
+    levels: bool,
 ) -> Result<DeviceWatcher> {
     let keys: windows::Foundation::Collections::IIterable<HSTRING> = if kind == DeviceInformationKind::Device {
-        vec!["System.Devices.ContainerId", BATTERY]
+        vec!["System.Devices.ContainerId", BATTERY, LIFE, CHARGING, "System.Devices.ClassGuid"]
+    } else if kind == DeviceInformationKind::DeviceContainer {
+        vec![LIFE, CHARGING, "System.Devices.ContainerId", "System.Devices.ClassGuid"]
+    } else if levels {
+        vec![CONNECTED, CONTAINER, MAJOR, MINOR, APPEARANCE, BATTERY, LIFE, CHARGING]
     } else {
-        vec![CONNECTED, CONTAINER, MAJOR, MINOR, APPEARANCE, BATTERY]
+        vec![CONNECTED, CONTAINER, MAJOR, MINOR, APPEARANCE]
     }
     .into_iter()
     .map(HSTRING::from)
@@ -909,11 +987,78 @@ fn watch_headset_devices(
     Ok(watcher)
 }
 
-fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: Emit) {
+fn controller_batteries() -> Vec<DeviceBattery> {
+    let Ok(pads) = Pad::RawGameControllers() else { return vec![] };
+    pads.into_iter().filter_map(|pad| {
+        let id = pad.NonRoamableId().ok()?.to_string_lossy();
+        let name = pad.DisplayName().unwrap_or_default().to_string_lossy();
+        let report = pad.TryGetBatteryReport().ok();
+        let percent = report.as_ref().and_then(|r| {
+            let full = i64::from(r.FullChargeCapacityInMilliwattHours().ok()?.Value().ok()?);
+            let left = i64::from(r.RemainingCapacityInMilliwattHours().ok()?.Value().ok()?);
+            (full > 0 && (0..=full).contains(&left)).then(|| ((left * 100 + full / 2) / full) as u8)
+        });
+        let charging = report.is_some_and(|r| r.Status() == Ok(windows::System::Power::BatteryStatus::Charging));
+        let name = if name.is_empty() { pilune_core::t!("Tay cầm", "Controller").into() } else { name };
+        Some(DeviceBattery { id: format!("pad:{id}"), name, kind: DeviceKind::Gamepad, percent, charging })
+    }).collect()
+}
+
+/// Mức pin Windows ghi trên nút PnP của thiết bị vừa nối. Chỉ hỏi một lần, để không phải theo dõi nút PnP suốt ngày.
+fn saved_level(container: &str) -> Option<u8> {
+    let keys: Vec<HSTRING> = ["System.Devices.ContainerId", BATTERY, LIFE].map(HSTRING::from).into();
+    let keys: windows::Foundation::Collections::IIterable<HSTRING> = keys.into();
+    let op = Info::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&HSTRING::from(PNP_NODES), &keys, DeviceInformationKind::Device).ok()?;
+    op.join().ok()?.into_iter().find_map(|info| {
+        let id = prop(&info, "System.Devices.ContainerId")?.GetGuid().ok()?;
+        (format!("{id:?}") == container).then(|| level(&info)).flatten()
+    })
+}
+
+fn connected_batteries(devices: &[Info], paired: &[BtDevice]) -> Vec<DeviceBattery> {
+    let mut list: Vec<_> = paired.iter().filter(|d| d.connected).map(|d| DeviceBattery {
+        id: d.id.clone(), name: d.name.clone(), kind: d.kind, percent: d.battery, charging: false,
+    }).collect();
+    for info in devices {
+        let endpoint = info.Kind() == Ok(DeviceInformationKind::AssociationEndpoint);
+        let property = if endpoint { CONTAINER } else { "System.Devices.ContainerId" };
+        let container = prop(info, property).and_then(|v| v.GetGuid().ok()).or_else(|| {
+            if info.Kind() != Ok(DeviceInformationKind::DeviceContainer) { return None; }
+            let id = info.Id().ok()?.to_string_lossy();
+            GUID::try_from(id.trim_matches(['{', '}'])).ok()
+        });
+        let Some(container) = container.filter(|c| *c != GUID::zeroed()) else { continue };
+        let id = format!("{container:?}");
+        let charging = prop(info, CHARGING).is_some_and(|v| v.GetUInt8() == Ok(1) || v.GetBoolean() == Ok(true));
+        if let Some(d) = list.iter_mut().find(|d| d.id == id) {
+            d.charging |= charging;
+            d.percent = d.percent.or_else(|| level(info));
+            continue;
+        }
+        if endpoint || paired.iter().any(|d| d.id == id) { continue; }
+        // Nút PnP Bluetooth có thể còn lưu phần trăm sau khi ngắt. Chỉ thêm
+        // thiết bị ngoài danh sách AEP khi container đang báo kết nối.
+        if info.Kind() != Ok(DeviceInformationKind::DeviceContainer) { continue; }
+        let Some(percent) = level(info) else { continue };
+        let name = info.Name().unwrap_or_default().to_string_lossy();
+        if name.is_empty() { continue; }
+        let kind = match prop(info, "System.Devices.ClassGuid").and_then(|v| v.GetGuid().ok()).map(|g| g.data1) {
+            Some(0x4d36e96b) => DeviceKind::Keyboard,
+            Some(0x4d36e96f) => DeviceKind::Mouse,
+            Some(0x4d36e96c) => DeviceKind::Headphones,
+            _ => DeviceKind::Other,
+        };
+        list.push(DeviceBattery { id, name, kind, percent: Some(percent), charging });
+    }
+    list.extend(controller_batteries());
+    list
+}
+
+fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: Emit, levels: bool) {
     let Some(_rt) = Runtime::init() else { return };
     let report = |list: Vec<DeviceBattery>| emit(Event::Widget(WidgetData::Machine(Data::BtBatteries(list))));
-    if states(&radios()).bluetooth.is_none() {
-        return report(Vec::new());
+    if !levels && states(&radios()).bluetooth.is_none() {
+        return;
     }
     let tx_shared = Arc::new(tx);
     let mut watchers = Vec::new();
@@ -924,16 +1069,31 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
     .into_iter()
     .flatten()
     {
-        if let Ok(w) = watch_headset_devices(query, DeviceInformationKind::AssociationEndpoint, &tx_shared) {
+        if let Ok(w) = watch_headset_devices(query, DeviceInformationKind::AssociationEndpoint, &tx_shared, levels) {
             watchers.push(w);
         }
     }
-    let pnp = HSTRING::from(PNP_NODES);
-    if let Ok(w) = watch_headset_devices(pnp, DeviceInformationKind::Device, &tx_shared) {
-        watchers.push(w);
-    }
-    if watchers.is_empty() {
-        return;
+    let mut added = None;
+    let mut removed = None;
+    if levels {
+        let connected = HSTRING::from("System.Devices.Connected:=System.StructuredQueryType.Boolean#True");
+        if let Ok(w) = watch_headset_devices(connected, DeviceInformationKind::DeviceContainer, &tx_shared, true) {
+            watchers.push(w);
+        }
+        let query = HSTRING::from(PNP_NODES);
+        if let Ok(w) = watch_headset_devices(query, DeviceInformationKind::Device, &tx_shared, true) {
+            watchers.push(w);
+        }
+        let notify = || {
+            let tx = Arc::downgrade(&tx_shared);
+            windows::Foundation::EventHandler::<Pad>::new(move |_, _| {
+                if let Some(tx) = tx.upgrade() { let _ = tx.send(HeadsetJob::Controller); }
+                Ok(())
+            })
+        };
+        added = Pad::RawGameControllerAdded(&notify()).ok();
+        removed = Pad::RawGameControllerRemoved(&notify()).ok();
+        if watchers.is_empty() { report(controller_batteries()); }
     }
 
     let mut devices: Vec<Info> = Vec::new();
@@ -959,6 +1119,10 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
         if let Some(job) = msg {
             match job {
                 HeadsetJob::Stop => break,
+                HeadsetJob::Controller => {
+                    dirty = true;
+                    flush_at = Some(now + HEADSET_BATCH);
+                }
                 HeadsetJob::Bt(ev) => match ev {
                     BtChange::Added(info) => {
                         devices.push(info);
@@ -1002,15 +1166,20 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
             dirty = false;
             flush_at = None;
             let list = build_bluetooth(&devices, ControlPage::Bluetooth);
-            for h in tracker.observe(&list) {
-                emit(Event::Headset(h));
+            if levels {
+                let on = connected_batteries(&devices, &list);
+                emit_if_changed(&mut reported, on, report);
+            } else {
+                for (id, mut h) in tracker.observe(&list) {
+                    h.battery = h.battery.or_else(|| saved_level(&id));
+                    emit(Event::Headset(h));
+                }
             }
-            let on = list.into_iter().filter(|d| d.connected);
-            let on = on.map(|d| DeviceBattery { name: d.name, kind: d.kind, percent: d.battery, charging: false }).collect();
-            emit_if_changed(&mut reported, on, report);
         }
     }
 
+    if let Some(token) = added { let _ = Pad::RemoveRawGameControllerAdded(token); }
+    if let Some(token) = removed { let _ = Pad::RemoveRawGameControllerRemoved(token); }
     for w in watchers {
         let _ = w.Stop();
     }
@@ -1042,11 +1211,23 @@ mod tests {
             if let Event::Widget(WidgetData::Machine(Data::BtBatteries(list))) = e {
                 let _ = tx.send(list);
             }
-        }));
+        }), true);
         let list = rx.recv_timeout(Duration::from_secs(10)).expect("phải báo danh sách, kể cả khi trống");
         println!("đang nối {}, báo pin {}", list.len(), list.iter().filter(|d| d.percent.is_some()).count());
         assert!(list.iter().all(|d| d.percent.is_none_or(|p| p <= 100)));
     }
+    #[test]
+    fn leaving_bluetooth_stops_scan_and_ignores_late_callbacks() {
+        let mut s = Session { emit: Arc::new(|_| panic!("không được phát")), memory: Arc::default(), tx: None, w: Watch::default() };
+        s.w.page = Some(ControlPage::Bluetooth);
+        s.w.scanning = true;
+        s.w.scan_seq = 1 << 63;
+        s.open(None);
+        assert!(!s.w.scanning);
+        s.bt_event(BtEvent(1 << 63, BtChange::Enumerated));
+        assert!(s.next_deadline().is_none());
+    }
+
     #[test]
     fn bars_from_quality() {
         assert_eq!([0, 24, 25, 50, 75, 100].map(wifi_bars), [1, 1, 2, 3, 4, 4]);
@@ -1309,8 +1490,8 @@ mod tests {
         assert_eq!(
             again,
             vec![
-                Headset { name: "AirPods Pro".into(), kind: DeviceKind::Headphones, battery: Some(90) },
-                Headset { name: "Loa JBL".into(), kind: DeviceKind::Speaker, battery: None },
+                ("1".into(), Headset { name: "AirPods Pro".into(), kind: DeviceKind::Headphones, battery: Some(90) }),
+                ("3".into(), Headset { name: "Loa JBL".into(), kind: DeviceKind::Speaker, battery: None }),
             ]
         );
     }

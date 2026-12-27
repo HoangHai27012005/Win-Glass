@@ -167,6 +167,7 @@ enum Item {
     TaskMgrFocusSearch,
     ScreensChanged,
     DisplaySettled,
+    OverlayReady,
     GlassCheck,
     ArtReady,
     ArtLoading(pilune_core::artwork::ArtKey),
@@ -937,7 +938,7 @@ impl Shell {
             self.worker.slow(move || {
                 let bytes = raw.and_then(|rx| rx.recv_timeout(std::time::Duration::from_millis(100)).ok()).unwrap_or(0);
                 log("ram", &crate::ram::line(pics, bytes, layers, text));
-                log("khay", &format!("{:?}", pilune_platform::tray::counts()));
+                log("khay", &format!("{:?} {:x?}", pilune_platform::tray::counts(), pilune_platform::tray::busiest()));
             });
         }
         loop {
@@ -1087,7 +1088,7 @@ impl Shell {
                         }
                     }
                     Item::GlassCheck => {}
-                    Item::ArtReady => {}
+                    Item::OverlayReady | Item::ArtReady => {}
                     Item::ArtLoading(key) => {
                         if self.app.artwork.is_pending(&key) {
                             self.art_loading = Some(key);
@@ -1429,7 +1430,7 @@ impl Shell {
                 (self.emit)(Event::Downloads(vec![]));
             }
         }
-        if c.hinh_nen != old.hinh_nen {
+        if c.hinh_nen.thu_muc != old.hinh_nen.thu_muc {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
             self.src.walls = walls(&self.worker, &self.files, c, &screens, &self.emit);
         }
@@ -1480,6 +1481,8 @@ impl Shell {
             if i == self.monitors.len() {
                 let queue = self.queue.clone();
                 let bar = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
+                // Thanh dưới cùng không cần một HWND cao từ đỉnh đến đáy màn hình.
+                bar.compact_overlay(true);
                 let queue = self.queue.clone();
                 let pill = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
                 bar.drag_hover(true, drag_target);
@@ -1670,6 +1673,7 @@ impl Shell {
         self.set_fs_edge();
         // Trả tiêu điểm trước khi ẩn cửa sổ, lúc Windows vẫn biết bảng nào đang ở trước.
         let typing = self.wants_typing();
+        let entering = self.typing != typing;
         if typing.is_none() && self.typing.is_some() {
             self.move_typing();
         }
@@ -1679,12 +1683,21 @@ impl Shell {
             self.render_pop();
             self.move_typing();
         }
-        // Nhận chữ ngay khi Start hiện, trước khi dựng thanh trên từng màn hình.
-        if let Some(i) = start_first(self.app.open.as_ref(), self.typing).filter(|&i| i < self.monitors.len()) {
+        // Nhận chữ ngay khi Start hiện. Trên game, chờ cả Win+V có nội dung rồi mới lấy tiêu điểm.
+        let first = start_first(self.app.open.as_ref(), self.typing).or_else(|| match typing {
+            Some(Role::Pill(i)) if self.app.fullscreen.get(i) == Some(&true) && self.typing != typing => Some(i),
+            _ => None,
+        });
+        let mut waiting_pill = None;
+        if let Some(i) = first.filter(|&i| i < self.monitors.len()) {
             self.render_pill(i);
             let pill = &self.monitors[i].pill;
-            if !show(pill, true) { raise(pill); }
-            self.move_typing();
+            if self.overlay_ready(pill) {
+                if !show(pill, true) { raise(pill); }
+                self.move_typing();
+            } else {
+                waiting_pill = Some(i);
+            }
         }
         // Giữ bộ phát cũ tới sau `render_pill` để mọi lớp Composition tách khỏi brush trước khi đóng.
         let _retired_art = self.sync_art_player();
@@ -1725,9 +1738,9 @@ impl Shell {
             }
             // Start, Chat và các trang mở bằng phím dùng cửa sổ pill, kể cả khi thanh bị ẩn.
             let pill_on = on || typing == Some(Role::Pill(i));
-            if pill_on {
+            if pill_on && first != Some(i) {
                 self.render_pill(i);
-            } else {
+            } else if !pill_on {
                 let m = &mut self.monitors[i];
                 if !m.pill_frames.is_empty() {
                     m.pill.visible(false);
@@ -1736,12 +1749,14 @@ impl Shell {
                 }
             }
             let m = &self.monitors[i];
+            // Khi rời game, chuẩn bị thanh và pill trong cùng lượt ghép hình.
+            if on && typing != Some(Role::Pill(i)) && !self.overlay_ready(&m.bar) { continue; }
             // Thanh vừa hiện lên đầu nhóm: đưa pill và bảng đang mở trở lại trên thanh, không thì chúng mất chuột.
             if show(&m.bar, on) {
                 if m.pill.is_visible() { raise(&m.pill); }
                 if self.pop.is_visible() { raise(&self.pop); }
             }
-            if !show(&m.pill, pill_on) && raise_pill(i, typing, self.typing) {
+            if waiting_pill != Some(i) && !show(&m.pill, pill_on) && raise_pill(i, typing, self.typing) {
                 raise(&m.pill);
             }
         }
@@ -1749,10 +1764,9 @@ impl Shell {
         self.render_switch();
         self.render_settings();
         self.render_taskmgr();
-        let entering = self.typing != typing;
-        self.move_typing();
+        if waiting_pill.is_none() { self.move_typing(); }
         self.focus_password();
-        self.focus_clips(entering);
+        if waiting_pill.is_none() { self.focus_clips(entering); }
         self.place_tray();
         self.place_landing();
         self.set_wave();
@@ -1786,7 +1800,7 @@ impl Shell {
     }
 
     fn render_pill(&mut self, i: MonitorId) {
-        self.monitors[i].pill.compact_overlay(self.app.fullscreen.get(i) == Some(&true));
+        self.monitors[i].pill.compact_overlay(self.app.config.pill_below() || self.app.fullscreen.get(i) == Some(&true));
         let count = if self.home_open(i) { self.app.config.pill.trang.len() + 1 } else { 0 };
         if self.monitors[i].pill.paging_motion(self.app.page_index(), count, |n| Action::Settings(settings::Do::PillPage(n)), self.app.config.thanh.truot != 0) {
             return;
@@ -1821,7 +1835,7 @@ impl Shell {
         }
         let player = self.art_player.as_ref()?;
         let brush = player.brush()?;
-        Some(pilune_ui::Surface::cover(self.art_surface_id, Some(brush.clone())))
+        Some(pilune_ui::Surface::cover(self.art_surface_id, Some(brush.clone())).with_portrait(player.portrait()))
     }
 
     fn sync_art_player(&mut self) -> Option<ArtPlayer> {
@@ -2011,6 +2025,12 @@ impl Shell {
         show(&self.pop, true);
     }
 
+    fn overlay_ready(&self, win: &Win<Action>) -> bool {
+        if win.is_visible() { return true; }
+        let queue = self.queue.clone();
+        win.first_frame_ready(move || queue.push(Item::OverlayReady))
+    }
+
     fn render_switch(&mut self) {
         let on = self.app.visible_switch().map(|s| s.monitor).filter(|&i| i < self.monitors.len());
         if let Some(since) = self.switch_wait {
@@ -2055,16 +2075,14 @@ impl Shell {
             self.switch_frames.clone_from(&frames);
             self.switch.set(frames);
         }
-        if on.is_none() || self.switch.is_visible() { return; }
+        if on.is_none() || self.switch.is_visible() || !self.overlay_ready(&self.switch) { return; }
         // Phải hỏi trước khi đặt bảng lên trên. Game không viền chỉ cần DWM ghép bảng vào.
         let back = if self.opt.check { None } else { apps::exclusive_foreground() };
-        show(&self.switch, true);
-        if let Some(back) = back {
-            self.switch_back = Some(back);
-            self.switch.takes_keys(true);
-            self.switch.focus();
-            self.claim(self.switch.hwnd());
-        }
+        self.switch_back = back;
+        open_switch(&self.switch, back.is_some(), |win| {
+            win.focus();
+            self.claim(win.hwnd());
+        });
     }
 
     fn render_settings(&mut self) {
@@ -2910,6 +2928,7 @@ impl Shell {
             Effect::WallSet(monitor, id) => self.src.walls.set(monitor, id),
             Effect::WallRandom(monitor, tab) => self.src.walls.random(monitor, tab),
             Effect::WallUndo(monitor) => self.src.walls.undo(monitor),
+            Effect::WallPick(monitor) => self.src.walls.pick(monitor),
             Effect::Hook(tool, on) => self.src.hooks.set(tool, on),
             Effect::GitHubLogin => self.src.github.login(),
             Effect::WatchControl(page) => self.src.control.watch(page),
@@ -3095,9 +3114,9 @@ impl Shell {
             Effect::RevealFile(path) => self.aside("ke-file", move || shelf::reveal(&path)),
             Effect::FetchLyrics(key) => self.src.lyrics.fetch(key),
             Effect::FetchArtwork(key) => {
-                let small = self.app.current_cover().is_none_or(|p| p.0.w.min(p.0.h) < 130);
+                let cover = self.app.current_cover().cloned();
                 let queue = self.queue.clone();
-                self.src.artwork.fetch_with_still(key, small.then_some(pilune_ui::load_cover), move |key| {
+                self.src.artwork.fetch_with_still(key, Some((cover, pilune_ui::load_cover)), move |key| {
                     queue.push(Item::ArtLoading(key));
                 });
             }
@@ -3356,6 +3375,98 @@ fn raise_pill(i: MonitorId, want: Option<Role>, had: Option<Role>) -> bool {
     want == Some(Role::Pill(i)) && want != had
 }
 
+fn open_switch(win: &Win<Action>, exclusive: bool, focus: impl FnOnce(&Win<Action>)) {
+    if show(win, true) && exclusive {
+        win.takes_keys(true);
+        focus(win);
+    }
+}
+
+#[test]
+fn game_focus_on_private_desktop() {
+    use pilune_core::data::{AppEntry, AppWindow};
+    use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+    use windows::Win32::UI::{Input::KeyboardAndMouse::{GetFocus, SetFocus}, WindowsAndMessaging::WM_SETFOCUS};
+    // SAFETY: Chỉ gắn luồng thử vào desktop riêng, không chuyển desktop nhập liệu.
+    unsafe {
+        let desk = CreateDesktopW(w!("PiluneThuChuyenGame"), None, None, Default::default(), 0x1ff, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+    }
+    let ui = Ui::new().unwrap();
+    let count = Rc::new(std::cell::Cell::new(0));
+    let window = |keys| {
+        let win: Win<Action> = Win::new(&ui, keys, |_| {}).unwrap();
+        let counter = count.clone();
+        win.raw_input(move |msg, _, _| {
+            if msg == WM_SETFOCUS { counter.set(counter.get() + 1); }
+            false
+        });
+        win
+    };
+    let (game, dest, panel) = (window(true), window(true), window(false));
+    // Không dùng Win::focus vì bản liên kết ngoài crate UI còn gửi tin chuột.
+    let focus = |win: &Win<Action>| {
+        // SAFETY: Ba cửa sổ nhỏ cùng luồng thử, chỉ đổi tiêu điểm nội bộ.
+        unsafe { let _ = SetFocus(Some(win.hwnd())); }
+    };
+    game.visible(true);
+    dest.visible(true);
+    let run = |old: bool, exclusive: bool, held: bool, end: Hot| {
+        let mut app = App::new(Default::default(), Default::default());
+        let list = [&game, &dest].into_iter().enumerate().map(|(i, w)| AppEntry {
+            id: i.to_string(), name: String::new(), icon: None,
+            windows: vec![AppWindow {
+                id: w.hwnd().0 as isize, title: String::new(), monitor: 0, minimized: false,
+                active: i == 0, attention: false, used: 2 - i as u64,
+            }],
+        }).collect();
+        app.on(0, Msg::Event(Event::Apps(list)));
+        app.on(1, Msg::Event(Event::Fullscreen(0, true)));
+        focus(&game);
+        count.set(0);
+        if end == Hot::Win {
+            app.on(2, Msg::Do(0, Action::Hot(Hot::Win)));
+            assert_eq!(start_first(app.open.as_ref(), None), Some(0));
+            show(&panel, true);
+            focus(&panel);
+            app.on(200, Msg::Do(0, Action::Hot(Hot::Win)));
+            assert!(app.open.is_none());
+            focus(&game);
+        } else {
+            app.on(2, Msg::Do(0, Action::Hot(Hot::Switch { back: false })));
+            if held { app.on(150, Msg::Event(Event::Wake)); }
+            // Mô phỏng bản cũ đặt trễ 0 và lấy tiêu điểm với mọi cửa sổ kín màn hình.
+            if old || app.visible_switch().is_some() {
+                open_switch(&panel, old || exclusive, focus);
+            }
+            assert_eq!(panel.is_visible(), old || held);
+            let fx = app.on(if held { 180 } else { 40 }, Msg::Do(0, Action::Hot(end)));
+            if old { panel.visible(false); }
+            if end == Hot::Commit {
+                assert!(fx.contains(&Effect::Activate(dest.hwnd().0 as isize)));
+                focus(&dest);
+            } else if old || exclusive {
+                focus(&game);
+            }
+        }
+        panel.takes_keys(false);
+        panel.visible(false);
+        // SAFETY: Chỉ đọc tiêu điểm trên luồng thử.
+        assert_eq!(unsafe { GetFocus() }, if end == Hot::Commit { dest.hwnd() } else { game.hwnd() });
+        count.get()
+    };
+    for (held, end, borderless, exclusive) in [
+        (true, Hot::Commit, 1, 2), (false, Hot::Commit, 1, 1),
+        (true, Hot::Cancel, 0, 2), (true, Hot::Win, 2, 2),
+    ] {
+        let before = run(true, false, held, end);
+        let after = [run(false, false, held, end), run(false, true, held, end)];
+        eprintln!("Giữ {held}, {end:?}, cũ {before}, không viền và độc quyền {after:?}");
+        assert!(before >= 2);
+        assert_eq!(after, [borderless, exclusive]);
+    }
+}
+
 fn start_first(open: Option<&Open>, typing: Option<Role>) -> Option<MonitorId> {
     let open = open?;
     (matches!(open.place, Place::Start) && typing != Some(Role::Pill(open.monitor)))
@@ -3367,6 +3478,57 @@ fn admin_raise_only_on_panel_entry() {
     assert!(raise_pill(0, Some(Role::Pill(0)), None));
     assert!(!raise_pill(0, Some(Role::Pill(0)), Some(Role::Pill(0))));
     assert!(!raise_pill(1, Some(Role::Pill(0)), None));
+}
+
+#[test]
+fn start_commit_latency_on_private_desktop() {
+    use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+    // SAFETY: Desktop thử không bao giờ được nối với màn hình nhập liệu.
+    unsafe {
+        let desk = CreateDesktopW(w!("PiluneThuChoStart"), None, None, Default::default(), 0x1ff, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+    }
+    let ui = Ui::new().unwrap();
+    let pill = Win::new(&ui, false, |_| {}).unwrap();
+    pill.compact_overlay(true);
+    let mut app = App::new(Default::default(), Default::default());
+    app.on(1, Msg::Event(Event::Fullscreen(0, true)));
+    app.on(2, Msg::Do(0, Action::Hot(Hot::Win)));
+    let mut times = [Vec::new(), Vec::new()];
+    let mut waits = Vec::new();
+    for i in 0..42 {
+        let wait = i % 2;
+        let start = Instant::now();
+        pill.set(frames::pill(&Cx::new(&app, 0, ui.ink()), 1920.0));
+        let built = Instant::now();
+        if wait == 1 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            if !pill.first_frame_ready(move || { let _ = tx.send(()); }) {
+                while rx.try_recv().is_err() {
+                    assert!(built.elapsed() < Duration::from_secs(2));
+                    // SAFETY: Chỉ bơm tin trên luồng thử. Không gửi phím hay tin chuột.
+                    unsafe {
+                        let mut msg = MSG::default();
+                        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    std::thread::yield_now();
+                }
+                assert!(pill.first_frame_ready(|| {}));
+            }
+            if i > 1 { waits.push(built.elapsed()); }
+        }
+        assert!(show(&pill, true));
+        if i > 1 { times[wait].push(start.elapsed()); }
+        pill.visible(false);
+        pill.set(Vec::new());
+    }
+    for (name, samples) in ["trước", "sau", "chờ"].into_iter().zip(times.iter_mut().chain([&mut waits])) {
+        samples.sort();
+        eprintln!("Start {name}, p50 {:?}, p95 {:?}", samples[9], samples[18]);
+    }
 }
 
 #[test]
@@ -3709,6 +3871,8 @@ fn screens_changed(app: &mut App, new_ids: &[Option<usize>], effects: &mut Vec<E
 struct QuietBatch {
     media: bool,
     waiting: bool,
+    /// Pill đang rộng theo lời. Đổi thì cả thanh phải xếp lại.
+    wide: bool,
     deadlines: [Option<Ms>; 2],
 }
 
@@ -3723,6 +3887,7 @@ impl QuietBatch {
         Self::idle(app).then(|| Self {
             media: matches!(app.pill, Pill::Media(_)),
             waiting: app.waiting,
+            wide: app.lyric_for_width().is_some(),
             deadlines: app.wake_deadlines(app.now),
         })
     }
@@ -3730,6 +3895,7 @@ impl QuietBatch {
     fn lyric_only(self, app: &App, effects: &[Effect]) -> Option<bool> {
         let [lyric, other] = self.deadlines;
         if !Self::idle(app) || self.media != matches!(app.pill, Pill::Media(_)) || self.waiting != app.waiting
+            || self.wide != app.lyric_for_width().is_some()
             || other.is_some_and(|at| at <= app.now) || effects.iter().any(|e| !matches!(e, Effect::Wake(_)))
         {
             return None;

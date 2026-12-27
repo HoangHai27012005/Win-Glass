@@ -104,13 +104,30 @@ impl PowerPlan {
         });
     }
 }
-fn read() -> Power {
+fn remaining(present: bool) -> Option<u32> {
+    if !present { return None; }
     let mut p = SYSTEM_POWER_STATUS::default();
     // SAFETY: Bộ đệm đúng kiểu, chỉ đọc sau khi Windows điền thành công.
     let ok = unsafe { GetSystemPowerStatus(&mut p) }.is_ok();
+    (ok && p.ACLineStatus == 0 && p.BatteryFlag & 0x88 == 0 && p.BatteryLifeTime != u32::MAX)
+        .then_some(p.BatteryLifeTime / 60)
+}
+
+#[test]
+#[ignore = "Đo nhánh máy bàn không pin"]
+fn perf_pc_no_battery() {
+    use windows::Win32::System::{ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX}, Threading::GetCurrentProcess};
+    let before = std::env::var_os("PILUNE_BEFORE").is_some();
+    crate::worker::measure_poll("PC", 6, 100_000, || remaining(std::hint::black_box(before)));
+    let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
+    // SAFETY: Bộ đệm đúng kích thước, chỉ đọc tiến trình kiểm thử.
+    unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut mem).cast(), size_of_val(&mem) as u32).unwrap() };
+    eprintln!("Private bytes: {}", mem.PrivateUsage);
+}
+
+fn read() -> Power {
     Power {
-        left: (ok && p.ACLineStatus == 0 && p.BatteryFlag & 0x88 == 0 && p.BatteryLifeTime != u32::MAX)
-            .then_some(p.BatteryLifeTime / 60),
+        left: remaining(crate::status::has_battery()),
         mode: overlay(None),
         quiet: quiet(),
         night: night(None),

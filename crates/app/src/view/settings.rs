@@ -6,7 +6,7 @@ use pilune_core::config::{
     CoverQuality, Edge, FontWeight, FullscreenBar, Magnify, MotionFeel, MotionSpeed, OpenBy,
     Shape as BarShape, SnapTool, UiSize, Value, WeekStart,
 };
-use pilune_core::data::{GlassBlock, Rect, Tool};
+use pilune_core::data::{GlassBlock, Rect, Tool, WallTab, WallsState};
 use pilune_core::look::{self, CATALOG_FILTERS, CATALOG_PREFIX, CUSTOM_PREFIX, Corners, Material, PRESETS, WALLPAPER_ID};
 use pilune_core::msg::{Action, Sys};
 use pilune_core::settings::{self, Do, LEFT_END, RIGHT_END, Settings, Side, Slot, Tab, ThemeColorSlot};
@@ -17,7 +17,7 @@ use pilune_ui::node::{
 };
 
 use super::cards::{blank, switch, title};
-use super::{Cluster, Cx, ellipsis, small_button, tool_badge, tool_logo};
+use super::{Cluster, Cx, ellipsis, library, small_button, tool_badge, tool_logo};
 
 // Khi dựng chỉ mục, giữ cả tên còn lại mà không đổi ngôn ngữ của luồng khác.
 type Aliases = std::collections::HashMap<&'static str, &'static str>;
@@ -109,6 +109,7 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
                 if s.pill_behavior { "Pill/behavior".into() } else { "Pill/tiles".into() }
             }
             None if s.tab == Tab::Look && s.catalog_open => "Look/catalog".into(),
+            None if s.tab == Tab::Walls => format!("Walls/{:?}", s.wall),
             None => format!("{:?}", s.tab),
         }
     };
@@ -146,7 +147,7 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
         let highlighted = !searching
             && s.highlight.as_deref().is_some_and(|target| apply_highlight(&mut rows, target, theme.accent));
         // Lớp riêng từng nhóm để Composition chỉ vẽ trước một khung nhìn khi cuộn.
-        if !searching && matches!(s.tab, Tab::Bar | Tab::Look) {
+        if !searching && matches!(s.tab, Tab::Bar | Tab::Look | Tab::Walls) {
             let prefix = format!("settings-group/{page}");
             for (i, row) in rows.iter_mut().enumerate() {
                 if row.key.is_none() {
@@ -185,6 +186,7 @@ fn tab_icon(t: Tab) -> &'static str {
         Tab::Hello => "k-w-sunrise",
         Tab::Bar => "k-apps-list",
         Tab::Look => "k-paint-brush",
+        Tab::Walls => "k-image",
         Tab::Pill => "k-clock-alarm",
         Tab::Plugins => "k-puzzle-piece",
         Tab::Apps => "k-apps",
@@ -471,6 +473,7 @@ fn body(cx: &Cx, s: &Settings) -> Vec<N> {
         Tab::Hello => hello(cx, s),
         Tab::Bar => bar(cx, s),
         Tab::Look => look(cx, s),
+        Tab::Walls => walls(cx, s),
         Tab::Pill => pill(cx, s),
         Tab::Plugins => match s.plugin.and_then(|id| cx.app.widgets.plugins.iter().find(|p| p.id == id)) {
             Some(p) => plugin(cx, s, p),
@@ -2214,19 +2217,116 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
                 ),
             ],
         ),
-        group(
-            t!("Hình nền", "Wallpaper"),
-            vec![editable(
-                cx,
-                s,
-                t!("Thư mục ảnh của tôi", "My pictures folder"),
-                &c.hinh_nen.thu_muc,
-                t!("Thư mục Ảnh của Windows", "Windows Pictures"),
-                Slot::Text("hinh_nen".into(), "thu_muc".into()),
-            )],
-        ),
         note(t!("Hiệu ứng động theo cài đặt của Windows: Trợ năng, Hiệu ứng hình ảnh, Hiệu ứng hoạt hình.", "Follows Windows Settings > Accessibility > Visual effects > Animation effects.")),
     ]
+}
+
+/// Trang Hình nền: chọn màn hình nhận ảnh ở trên, kho ảnh ở dưới.
+fn walls(cx: &Cx, s: &Settings) -> Vec<N> {
+    vec![wall_screens(cx, s), wall_store(cx, s)]
+}
+
+/// Các màn hình xếp đúng như ngoài bàn. Bấm vào màn hình nào thì ảnh chọn bên dưới chỉ đặt cho màn hình đó.
+fn wall_screens(cx: &Cx, s: &Settings) -> N {
+    let monitors = &cx.app.monitors;
+    let many = monitors.len() > 1;
+    let on = s.wall_on.filter(|&i| many && i < monitors.len());
+    let left = monitors.iter().map(|m| m.rect.x).min().unwrap_or(0);
+    let top = monitors.iter().map(|m| m.rect.y).min().unwrap_or(0);
+    let width = (monitors.iter().map(|m| m.rect.x + m.rect.w).max().unwrap_or(1) - left).max(1) as f32;
+    let height = (monitors.iter().map(|m| m.rect.y + m.rect.h).max().unwrap_or(1) - top).max(1) as f32;
+    let k = (150.0 / height).min((W - 30.0) / width);
+    let screens: Vec<N> = monitors.iter().enumerate().map(|(i, m)| {
+        let r = m.rect;
+        let (w, h) = ((r.w as f32 * k - 10.0).max(28.0), (r.h as f32 * k - 10.0).max(28.0));
+        let picture = match cx.app.themes.get(i).and_then(|t| t.thumb.as_ref()) {
+            Some(p) => pic(p, w, h).radius(10.0),
+            None => blank(Len::Px(w), h).bg(CHIP).radius(10.0),
+        };
+        let mut layers = vec![picture];
+        if many {
+            let number = row([text((i + 1).to_string(), 13.0, 600).color(WHITE)]).center().size(24.0, 24.0).bg(BLACK.alpha(0.55)).radius(12.0);
+            layers.push(row([number]).pad(6.0, 6.0, 0.0, 0.0));
+        }
+        let ring = if many && on.is_none_or(|o| o == i) { cx.theme().accent } else { WHITE.alpha(0.0) };
+        let mut tile = row([stack(layers).size(w, h).radius(10.0)]).center().size(w + 6.0, h + 6.0).bg(ring).radius(13.0);
+        if many {
+            let next = if on == Some(i) { None } else { Some(i) };
+            tile = tile.button(tf!("Chọn màn hình {}", "Select display {}", i + 1), act(Do::WallOn(next)));
+        }
+        row([tile]).pad((r.x - left) as f32 * k + 2.0, (r.y - top) as f32 * k + 2.0, 0.0, 0.0)
+    }).collect();
+    let name = match on {
+        Some(i) => tf!("Đổi cho màn hình {}", "Changing display {}", i + 1),
+        None if many => t!("Đổi cho mọi màn hình", "Changing all displays").into(),
+        None => t!("Ảnh trên máy", "Your own picture").into(),
+    };
+    let sub = if many {
+        t!("Bấm vào một màn hình để đổi riêng, bấm lại để chọn tất cả", "Click a display to change only it, click again for all")
+    } else {
+        t!("Chọn một ảnh, hoặc lấy từ kho bên dưới", "Choose a file, or pick from the gallery below")
+    };
+    group("", vec![
+        row([stack(screens).size(width * k, height * k)]).center().size(W, height * k + 16.0),
+        setting(&name, sub, row([
+            button(t!("Trả ảnh cũ", "Restore"), wall(Action::WallUndo)),
+            button(t!("Chọn file", "Choose file"), wall(Action::WallPick)),
+        ]).gap(8.0)),
+    ])
+}
+
+fn wall(what: Action) -> Action {
+    act(Do::Wall(Box::new(what)))
+}
+
+/// Kho ảnh, bốn nhóm giống thẻ hình nền trên thanh.
+fn wall_store(cx: &Cx, s: &Settings) -> N {
+    const GAP: f32 = 12.0;
+    const CELL: f32 = (W - 30.0 - 2.0 * GAP) / 3.0;
+    let tab = |name, tab| (name, s.wall == tab, act(Do::WallTab(tab)));
+    let tabs = segments(cx, "wall-tab", &[
+        tab(t!("Tranh", "Art"), WallTab::Art),
+        tab(t!("Phong cảnh", "Nature"), WallTab::Nature),
+        tab(t!("Tối giản", "Minimal"), WallTab::Minimal),
+        tab(t!("Của tôi", "Mine"), WallTab::Mine),
+    ]);
+    let mut kids = vec![];
+    let data = cx.app.coding.walls.as_ref().filter(|w| w.ask == s.wall_ask());
+    let list = data.map_or(&[][..], |w| w.list.as_slice());
+    let message = match data.map_or(WallsState::Loading, |w| w.state) {
+        WallsState::Offline => Some(t!("Không có mạng và chưa có ảnh lưu sẵn", "Offline with no saved images")),
+        WallsState::Empty => Some(t!("Thư mục chưa có ảnh nào", "No images in folder")),
+        _ => None,
+    };
+    if let Some(m) = message {
+        kids.push(row([text(m, 13.0, 500).color(MUTED)]).center().size(W - 30.0, 120.0));
+    } else {
+        // Màn hình đang chọn dùng ảnh nào thì ảnh đó có vòng màu nhấn.
+        let current = data.and_then(|w| w.current.get(s.wall_on.unwrap_or(0))?.as_deref());
+        let busy = data.and_then(|w| w.busy.as_deref());
+        let cells: Vec<N> = if list.is_empty() {
+            (0..6).map(|_| library::wall_placeholder(CELL)).collect()
+        } else {
+            list.iter().map(|w| {
+                let id = Some(w.id.as_str());
+                library::wall_cell(cx, w, current == id, busy == id, CELL, wall(Action::WallSet(w.id.clone())))
+            }).collect()
+        };
+        kids.push(col(cells.chunks(3).map(|r| row(r.to_vec()).gap(GAP).align(Align::Start)).collect::<Vec<_>>()).gap(GAP));
+    }
+    let mut out = vec![row([tabs]).pad(15.0, 9.0, 15.0, 12.0), col(kids).gap(GAP).pad(15.0, 0.0, 15.0, 10.0)];
+    match s.wall {
+        WallTab::Mine => out.push(editable(
+            cx,
+            s,
+            t!("Thư mục ảnh của tôi", "My pictures folder"),
+            &cx.app.config.hinh_nen.thu_muc,
+            t!("Thư mục Ảnh của Windows", "Windows Pictures"),
+            Slot::Text("hinh_nen".into(), "thu_muc".into()),
+        )),
+        tab => out.push(setting(library::wall_source(cx, tab).as_str(), "", button(t!("Đổi ngẫu nhiên", "Shuffle"), wall(Action::WallRandom)))),
+    }
+    group(t!("Kho hình nền", "Gallery"), out)
 }
 
 /// Hai dáng của thanh, mỗi dáng là một màn hình thu nhỏ có thanh nằm đúng mép đang chọn. Bấm vào hình để chọn.
@@ -3564,7 +3664,7 @@ fn privacy(cx: &Cx) -> Vec<N> {
             t!("Dữ liệu lưu trên máy", "Local data"),
             vec![setting(
                 t!("Bộ nhớ đệm bìa động", "Animated art cache"),
-                t!("Lưu tối đa 200 MB tại máy này, nhớ album không có bìa động trong 30 ngày", "Store up to 200 MB locally. Remember missing artwork for 30 days"),
+                t!("Lưu tối đa 200 MB tại máy này, nhớ album không có bìa động trong 7 ngày", "Store up to 200 MB locally. Remember missing artwork for 7 days"),
                 button(t!("Xoá bộ nhớ đệm", "Clear cache"), act(Do::ClearArtworkCache)),
             )],
         ),

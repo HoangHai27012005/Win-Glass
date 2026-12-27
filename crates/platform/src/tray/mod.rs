@@ -10,7 +10,7 @@ mod store;
 use pilune_core::data::{Rect, TrayClick, TrayId};
 use pilune_core::msg::Emit;
 
-pub use appbar::counts;
+pub use appbar::{busiest, counts};
 pub use menu::{MenuWatch, Step, front};
 
 /// Mã dành riêng cho ô mũi tên mở khay ẩn khi gọi [`Tray::place`].

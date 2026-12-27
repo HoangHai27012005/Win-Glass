@@ -415,7 +415,7 @@ fn lyrics_take_only_the_free_space_beside_the_pill() {
             }
             widest = widest.max(room);
         }
-        assert!(widest > 400.0, "màn rộng thì pill phải rộng thêm được: {widest}");
+        assert!(widest >= 400.0, "màn rộng thì pill phải rộng thêm được: {widest}");
     }
 }
 

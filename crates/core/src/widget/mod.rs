@@ -379,7 +379,7 @@ pub static ALL: crate::lang::Table<Info> = crate::lang::table!(label, [
     info("don_may", label("Dọn máy", "Clean up PC"), Group::Machine, "f-broom", label("Quét file rác trên ổ đĩa", "Scan for junk files")).page(Page::Sweep),
     info("o_dia", label("Ổ đĩa", "Drives"), Group::Machine, "f-hard-drive", label("Còn trống bao nhiêu, đang đọc ghi thế nào", "Free space and read/write speeds")),
     info("thung_rac", label("Thùng rác", "Recycle bin"), Group::Machine, "f-delete", label("Mở và dọn thùng rác", "Open or empty the recycle bin")),
-    info("pin", label("Pin", "Battery"), Group::Machine, "f-battery-8", label("Mức pin, công suất và độ chai", "Charge, power and wear")),
+    info("pin", label("Pin", "Battery"), Group::Machine, "f-battery-8", label("Chỉ dùng cho máy có pin", "Requires a system battery")),
     info("pin_thiet_bi", label("Pin thiết bị", "Device batteries"), Group::Machine, "k-headphones", label("Tai nghe, chuột và bàn phím không dây", "Wireless headphones, mice and keyboards")),
     info("may_chay", label("Máy chạy được", "Uptime"), Group::Machine, "k-history", label("Từ lúc bật máy tới giờ", "Time since startup")),
     info("thoi_gian_may", label("Thời gian dùng máy", "Screen time"), Group::Machine, "k-data-line", label("Hôm nay dùng app nào bao lâu", "Time spent in each app today")),
@@ -731,11 +731,27 @@ impl App {
             on.sort_unstable();
             on.dedup();
         }
+        if !self.away && matches!(self.control_page(), Some(crate::msg::ControlPage::Main | crate::msg::ControlPage::Batteries))
+            && !on.contains(&"pin_thiet_bi")
+        {
+            on.push("pin_thiet_bi");
+        }
+        let mut open = open;
+        if self.battery.is_none() {
+            on.retain(|&id| id != "pin");
+            open = open.filter(|&id| id != "pin");
+        }
         if (&on, &open) != (&self.widgets.wanted.0, &self.widgets.wanted.1) {
             let was_sort = self.widgets.wanted.0.contains(&"sap_xep") || self.widgets.wanted.1 == Some("sap_xep");
             let now_sort = on.contains(&"sap_xep") || open == Some("sap_xep");
             if self.widgets.wanted.1 == Some("do_nghe") && open != Some("do_nghe") {
                 tools::closed(self);
+            }
+            if !on.contains(&"pin_thiet_bi") && open != Some("pin_thiet_bi")
+                && (self.widgets.wanted.0.contains(&"pin_thiet_bi") || self.widgets.wanted.1 == Some("pin_thiet_bi"))
+            {
+                self.widgets.machine.bt_batteries = None;
+                self.widgets.machine.receiver_batteries = None;
             }
             self.widgets.wanted = (on.clone(), open);
             fx.push(Effect::Widgets(on, open));

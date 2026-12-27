@@ -643,6 +643,7 @@ impl App {
             }
             Msg::Event(Event::Away(true)) => {
                 self.away = true;
+                self.control.bt.leave(&mut fx);
                 self.code_save(&mut fx);
                 self.watch_detail(&mut fx);
                 self.watch_control(&mut fx);
@@ -925,9 +926,12 @@ impl App {
         self.lyrics.get(&key)?.as_ref()?.line_at(pos)
     }
 
-    /// Câu quyết định bề rộng pill trong suốt bài đang phát, xem [`LyricsState::typical_long_line`].
+    /// Câu quyết định bề rộng pill lúc đang có lời, xem [`LyricsState::typical_long_line`]. Đoạn dạo dài thì `None`.
     pub fn lyric_for_width(&self) -> Option<&str> {
         let m = self.media.as_ref().filter(|_| self.config.nhac.loi)?;
+        if self.lyrics.get(&lyrics::track_key(m)?)?.as_ref()?.rests_at(lyrics::media_position(m, self.now)) {
+            return None;
+        }
         self.lyrics.typical_long_line(m)
     }
 
@@ -1621,6 +1625,7 @@ impl App {
                 crate::widget::machine::on_icons(self, &list);
                 self.start_event(Event::Icons(list), fx);
             }
+            Event::Pairing(update) => self.bt_update(update),
             Event::Wifi(wifi) => self.wifi_event(wifi),
             Event::WifiTried(name, how) => self.wifi_tried(&name, how),
             Event::WifiKey(key) => self.wifi_key(key, fx),
@@ -1874,6 +1879,11 @@ impl App {
                     }
                     (_, Some(new)) => self.state.lowest_battery = new.percent,
                     (_, None) => self.state.charge_id += 1,
+                }
+                if b.is_none() {
+                    self.widgets.machine.battery = Some(Default::default());
+                } else if self.battery.is_none() {
+                    self.widgets.machine.battery = None;
                 }
                 self.battery = b;
             }
@@ -2579,6 +2589,7 @@ impl App {
             | Action::WallSet(_)
             | Action::WallRandom
             | Action::WallUndo
+            | Action::WallPick
             | Action::Hook(..)
             | Action::GitHubLogin => self.coding_action(now, mon, action, fx),
             Action::Sweep(d) => self.sweep_do(d, fx),
@@ -2598,6 +2609,7 @@ impl App {
                 fx.push(Effect::Snap(crate::snap::Ask::Reopen(path)));
             }
             Action::Set(_) | Action::Awake(_) | Action::Sys(_) => self.control_do(mon, action, fx),
+            Action::Bt(what) => self.bt_do(now, what, fx),
             Action::Wifi(what) => self.wifi_do(what, fx),
             Action::StatusClick => {
                 self.on_action(now, mon, Action::Toggle(Place::Card(Card::Control(ControlPage::Main))), fx);

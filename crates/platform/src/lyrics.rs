@@ -205,6 +205,19 @@ mod tests {
         (format!("http://127.0.0.1:{port}"), rx)
     }
 
+    /// Soi một bài thật: đặt `PILUNE_BAI` là `ca sĩ|tên bài|số giây`.
+    #[test]
+    #[ignore = "gọi lrclib.net thật"]
+    fn real_song_reads_cleanly() {
+        let song = std::env::var("PILUNE_BAI").unwrap();
+        let part: Vec<_> = song.split('|').collect();
+        let key = TrackKey { artist: part[0].into(), title: part[1].into(), duration_s: part[2].parse().unwrap() };
+        let l = fetch_from("https://lrclib.net", &key, || false).expect("có lời");
+        let long = l.lines.iter().map(|l| l.text.chars().count()).max().unwrap();
+        println!("{} câu, dài nhất {long}, {} câu có mốc từng chữ, thường {}", l.lines.len(), l.lines.iter().filter(|l| !l.words.is_empty()).count(), l.plain);
+        assert!(l.lines.iter().all(|l| !l.text.contains("{agent") && !l.text.contains("[0")) && long < 200);
+    }
+
     #[test]
     fn percent_encode_escapes_vietnamese_and_reserved_chars() {
         assert_eq!(percent_encode("A & B+C"), "A%20%26%20B%2BC");
