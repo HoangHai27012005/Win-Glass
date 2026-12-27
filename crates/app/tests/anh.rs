@@ -206,7 +206,7 @@ fn smart_bar_settings() {
     let cx = Cx::new(&app, 0, &ink);
     for query in [
         "Chiều cao thanh",
-        "Cỡ icon ứng dụng",
+        "Cỡ biểu tượng ứng dụng",
         "Tự ẩn thanh",
         "Tốc độ trượt",
         "Chờ trước khi hiện",
@@ -230,7 +230,7 @@ fn smart_bar_settings() {
         app.config.thanh.tu_an = mode;
         app.config.thanh.truot = speed;
         app.config.thanh.tre_hien = delay;
-        let s = Settings { tab: Tab::Look, ..Settings::default() };
+        let s = Settings { tab: Tab::Look, advanced: true, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let txt = collect_text(&node);
@@ -238,7 +238,7 @@ fn smart_bar_settings() {
         let pos_size = txt.find("Kích thước và tự ẩn").expect("phải có nhóm Kích thước và tự ẩn");
         let pos_mouse = txt.find("Chuột trên thanh").expect("phải có nhóm Chuột trên thanh");
         let pos_motion = txt.find("Chuyển động").expect("phải có nhóm Chuyển động");
-        assert!(pos_bar < pos_size && pos_size < pos_mouse && pos_mouse < pos_motion, "sai thứ tự nhóm trên trang Giao diện");
+        assert!(pos_size < pos_bar && pos_bar < pos_mouse && pos_mouse < pos_motion, "sai thứ tự nhóm trên trang Giao diện");
         assert!(txt.contains("Tự ẩn thanh") && txt.contains("Bấm đôi vào chỗ trống") && txt.contains("Lăn chuột chỉnh âm lượng"));
         if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
             let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
@@ -552,7 +552,7 @@ fn bar_blank_samples() {
             assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Double, Action::BlankBar(false)))), double != Khong);
             assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Middle, Action::BlankBar(true)))), middle != Khong);
         }
-        let s = Settings { tab: Tab::Look, blank_menu: (name == "desktop").then_some(false), ..Settings::default() };
+        let s = Settings { tab: Tab::Look, advanced: true, blank_menu: (name == "desktop").then_some(false), ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let txt = collect_text(&node);

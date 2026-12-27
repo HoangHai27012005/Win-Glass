@@ -100,6 +100,7 @@ mod tests {
 
     #[test]
     fn reset_only_test_prefix() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let owner = format!("test-reset-{}", std::process::id());
         set(&owner, "one", "demo").unwrap();
         clear_prefix(&format!("Pilune/{owner}/")).unwrap();

@@ -277,6 +277,7 @@ fn trang_cai_dat_giao_dien_va_kho_chu_de_khong_tran_va_du_thanh_phan() {
     let ink = Ink::new().unwrap();
     let mut app = make_rich_sample(&ink);
     app.on(100, Msg::Do(0, Action::Settings(Do::Open(Tab::Look))));
+    app.on(100, Msg::Do(0, Action::Settings(Do::Advanced)));
     app.on(110, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
     // Mở dropdown chất liệu nền để chụp đủ danh sách 4 lựa chọn.
     app.on(120, Msg::Do(0, Action::Settings(Do::ToggleMaterialMenu)));

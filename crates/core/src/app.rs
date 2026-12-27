@@ -2193,6 +2193,11 @@ impl App {
                 }
             }
             Event::Notice(notice) => {
+                if self.reply_id() == Some(notice.id)
+                    && !self.notices.iter().any(|n| n.id == notice.id && n.app_id == notice.app_id && n.toast == notice.toast)
+                {
+                    self.set_open(None, fx);
+                }
                 self.on_notice(now, notice);
             }
             Event::NoticeResult(id, ok) => {
@@ -5393,6 +5398,25 @@ mod tests {
     // ---- Ưu tiên pill ----
 
     #[test]
+    fn replacement_notice_cancels_stale_reply() {
+        let mut app = mk_app();
+        let mut n = mk_notice(7, "Chat", "Lan", "A");
+        let toast = std::sync::Arc::make_mut(&mut n.toast);
+        toast.inputs.push(ToastInput { id: "msg".into(), ..Default::default() });
+        toast.buttons.push(ToastButton {
+            label: "Send".into(), input: Some("msg".into()), style: String::new(),
+            target: Activation::Callback { clsid: 1, args: String::new(), background: false },
+        });
+        app.on(0, Msg::Event(Event::Notice(n)));
+        app.on(1, Msg::Do(0, Action::NoticeButton(7, 0)));
+        assert_eq!(app.reply_id(), Some(7));
+        app.on(2, Msg::Event(Event::Notice(mk_notice(7, "Other", "An", "B"))));
+        let fx = app.on(3, Msg::Do(0, Action::NoticeEdit(0, "abc".into(), true)));
+        assert!(app.reply_id().is_none() && app.reply_values.is_empty());
+        assert!(!fx.iter().any(|e| matches!(e, Effect::InvokeNotice(..))));
+    }
+
+    #[test]
     fn reply_stays_bound_to_original_notice_until_escape_or_removal() {
         let mut app = mk_app();
         let mut n = mk_notice(7,"Chat","Lan","A");
@@ -5414,6 +5438,8 @@ mod tests {
         assert!(matches!(app.pill,Pill::Notice(ref n) if n.id==7));
         let fx=app.on(70001,Msg::Do(0,Action::NoticeEdit(0,"abc".into(),true)));
         assert!(fx.iter().any(|e| matches!(e,Effect::InvokeNotice(n,0,v) if n.id==7 && v==&["abc"])));
+        let second = app.on(70001, Msg::Do(0, Action::NoticeButton(7, 0)));
+        assert!(!second.iter().any(|e| matches!(e, Effect::InvokeNotice(..))));
         app.on(70002,Msg::Do(0,Action::Back));
         assert!(app.open.is_none() && app.reply_values.is_empty());
         app.on(70003,Msg::Event(Event::Notices(vec![])));

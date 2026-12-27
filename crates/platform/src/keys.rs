@@ -976,9 +976,9 @@ impl Keys {
         }
         // Kênh có sẵn chỗ, nên gửi từ hook không phải cấp phát.
         let (tx, rx) = mpsc::sync_channel(64);
-        let dispatch = thread::Builder::new().spawn(move || rx.into_iter().for_each(on))?;
+        let dispatch = thread::Builder::new().name("phim-gui".into()).spawn(move || rx.into_iter().for_each(on))?;
         let (ready, start) = mpsc::sync_channel(1);
-        let hook = thread::Builder::new().spawn(move || {
+        let hook = thread::Builder::new().name("phim".into()).spawn(move || {
             let mut msg = MSG::default();
             // SAFETY: tạo hàng đợi trước khi báo sẵn sàng, msg còn sống trên luồng này.
             let id = unsafe {
@@ -1230,6 +1230,46 @@ mod tests {
             assert_eq!(b.up(vk), Out { mask: Mask::KeyThenWinUp, ..block(Hot::Win) });
             b.idle();
         }
+    }
+
+    /// Phím mở overlay của Steam (`Shift+Tab` mặc định, `Shift+\\` do người dùng đặt), Xbox và Discord phải tới game.
+    #[test]
+    fn overlay_shortcuts_reach_the_game() {
+        let want = Want {
+            prtsc: true,
+            disable_game_win: true,
+            snap: Some(Shortcut { ctrl: false, alt: true, shift: false, win: false, vk: 0x43 }),
+            ..ALL
+        };
+        let backslash = VK_OEM_5;
+        let backquote = VK_OEM_3;
+        let mut b = Board::new(want);
+        b.full = true;
+        let combos = |b: &mut Board, when: &str| {
+            for (held, vk) in [(VK_LSHIFT, VK_TAB), (VK_LSHIFT, backslash), (VK_LSHIFT, backquote), (VK_LWIN, VIRTUAL_KEY(0x47))] {
+                assert!(!b.down(held).block, "{when}");
+                // Giữ phím thì Windows lặp lại tin nhấn.
+                for _ in 0..3 {
+                    let out = b.down(vk);
+                    assert!(!out.block && out.hot.is_none(), "{when}: {vk:?}");
+                }
+                assert_eq!(b.up(vk), PASS, "{when}: nhả {vk:?}");
+                b.up(held);
+            }
+        };
+        combos(&mut b, "vừa vào game");
+        // Rời game rồi quay lại bằng Alt+Tab.
+        b.down(VK_LMENU);
+        b.down(VK_TAB);
+        b.up(VK_TAB);
+        b.up(VK_LMENU);
+        combos(&mut b, "sau Alt+Tab");
+        // Tin nhả Alt mất, ví dụ lúc đổi desktop: bảng chọn đóng ngay ở phím kế tiếp.
+        b.down(VK_LMENU);
+        b.down(VK_TAB);
+        b.mods.alt = false;
+        b.ms += 1_000;
+        combos(&mut b, "mất tin nhả Alt");
     }
 
     #[test]

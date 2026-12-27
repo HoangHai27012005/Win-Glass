@@ -307,7 +307,7 @@ fn dot6_search_mixed_detail_and_pinned_only_render_cleanly() {
     let mut with_hidden = app(&ink);
     with_hidden.config.start.an = vec!["i-app-discord".into(), "i-app-spotify".into()];
     with_hidden.config.start.chi_ghim = true;
-    let s = pilune_core::settings::Settings { tab: pilune_core::settings::Tab::Start, ..Default::default() };
+    let s = pilune_core::settings::Settings { tab: pilune_core::settings::Tab::Start, advanced: true, ..Default::default() };
     let sf = frames::settings(&Cx::new(&with_hidden, 0, &ink), &s);
     let snode = sf.content.fill(sf.fill);
     let slaid = layout(&ink, &snode, view::settings::SIZE.0, view::settings::SIZE.1);

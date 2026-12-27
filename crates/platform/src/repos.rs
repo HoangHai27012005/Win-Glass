@@ -1091,6 +1091,7 @@ fn run_hidden_inner(
     let stdout = child.stdout.take()?;
     let stderr_reader = child.stderr.take().and_then(|err| {
         thread::Builder::new()
+            .name("git-loi".into())
             .spawn(move || {
                 let mut buf = Vec::new();
                 let _ = err.take(MAX_STDERR_BYTES).read_to_end(&mut buf);
@@ -1100,6 +1101,7 @@ fn run_hidden_inner(
     });
     let (tx, rx) = mpsc::sync_channel(1);
     let reader = thread::Builder::new()
+        .name("git-doc".into())
         .spawn(move || {
             let mut buf = Vec::new();
             let res = stdout

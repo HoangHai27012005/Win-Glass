@@ -160,6 +160,7 @@ fn run_for(
     let stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::sync_channel(1);
     let reader = thread::Builder::new()
+        .name("doc-han-muc".into())
         .spawn(move || {
             let result = (|| {
                 if input == CODEX {

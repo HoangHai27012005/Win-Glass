@@ -190,7 +190,7 @@ fn hello_settings_tab_renders_with_all_first_run_items() {
     assert_eq!((ref_laid.rect.w, ref_laid.rect.h), view::settings::SIZE);
 
     // Trang Start và phím có đủ 3 công tắc mới của bảng [phim].
-    let start_s = Settings { tab: Tab::Start, hello: false, ..Settings::default() };
+    let start_s = Settings { tab: Tab::Start, advanced: true, hello: false, ..Settings::default() };
     let start_f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &start_s);
     let start_node = start_f.content.fill(start_f.fill);
     let start_laid = look("cai-dat-start-phim", &ink, &start_node, false);

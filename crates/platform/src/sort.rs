@@ -374,7 +374,7 @@ impl Session {
         let trash = self.trash.clone();
         let prot = self.prot.clone();
         let pace = self.pace;
-        let thread = std::thread::spawn(move || {
+        let thread = std::thread::Builder::new().name("sap-xep".into()).spawn(move || {
             let mut active = None;
             while let Ok(mut next) = rx.recv() {
                 drop(active.take());
@@ -390,7 +390,7 @@ impl Session {
                     lock.clone(), trash.clone(), prot.clone(), pace, emit.clone(), next.stop.clone(),
                 );
             }
-        });
+        }).expect("Không tạo được luồng sap-xep");
         let _ = tx.send(request.clone());
         self.watcher = Some(WatchManager { current: request, tx, thread });
     }

@@ -4,6 +4,8 @@
 //! Đây chính là công tắc "Hiện biểu ngữ thông báo" của từng app trong Cài đặt Windows (`ShowBanner`), có hiệu lực ngay.
 //! Giá trị cũ ghi vào `banner.json` trước khi đổi, để thoát hay gặp sự cố đều trả lại đúng như trước.
 
+use std::fs::File;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -90,6 +92,7 @@ fn empty(root: &str, id: &str) -> bool {
 pub(crate) struct Banners {
     root: String,
     file: PathBuf,
+    session: u64,
     off: Vec<Saved>,
     calls: Vec<String>,
     last_handler: i64,
@@ -108,34 +111,59 @@ fn state_file() -> Option<PathBuf> {
 /// Trả lại banner của Windows từ file đã lưu. Gọi khi thoát hẳn, gỡ cài hay tắt máy.
 pub fn restore() {
     if let Some(file) = state_file() {
-        Banners::load(SETTINGS.into(), file, &[]).restore();
+        drop(Banners::load(SETTINGS.into(), file, &[]));
     }
 }
 
 impl Banners {
     pub(crate) fn start(skip: &[String]) -> Option<Self> {
-        let mut banners = Self::load(SETTINGS.into(), state_file()?, skip);
+        let mut banners = Self::load(SETTINGS.into(), state_file()?, skip)?;
         banners.hide_known();
         Some(banners)
     }
 
-    fn load(root: String, file: PathBuf, skip: &[String]) -> Self {
-        let off = std::fs::read(&file)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+    // Khoá ngắn trong lúc đổi registry và bản lưu. Phiên mở sau tiếp quản cả bản lưu
+    // nếu phiên cũ chưa kịp thoát. Windows tự nhả khoá nếu tiến trình chết.
+    fn lock(file: &Path) -> Option<(File, u64)> {
+        let mut lock = File::options().create(true).truncate(false).read(true).write(true)
+            .open(file.with_extension("lock")).ok()?;
+        lock.lock().ok()?;
+        let mut bytes = [0; 8];
+        if lock.metadata().ok()?.len() >= 8 {
+            lock.read_exact(&mut bytes).ok()?;
+        }
+        Some((lock, u64::from_le_bytes(bytes)))
+    }
+
+    fn owned(&self) -> Option<File> {
+        let (lock, current) = Self::lock(&self.file)?;
+        (self.session == current).then_some(lock)
+    }
+
+    fn load(root: String, file: PathBuf, skip: &[String]) -> Option<Self> {
+        let (mut lock, previous) = Self::lock(&file)?;
+        // Chỉ tệp chưa tồn tại mới là phiên mới. Giữ nguyên bản lưu hỏng để còn khôi phục.
+        let off = match std::fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return None,
+        };
         let calls = std::fs::read(file.with_extension("calls.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        Self {
+        let session = previous.wrapping_add(1);
+        lock.rewind().ok()?;
+        lock.write_all(&session.to_le_bytes()).ok()?;
+        Some(Self {
+            session,
             root,
             file,
             off,
             calls,
             last_handler: 0,
             skip: skip.iter().map(|s| s.to_lowercase()).collect(),
-        }
+        })
     }
 
     // WAL đã đánh thức luồng thông báo. Chỉ đọc các đăng ký mới, kể cả khi chưa có toast.
@@ -163,9 +191,10 @@ impl Banners {
 
     pub(crate) fn keep_calls(&mut self, id: &str) {
         if valid(id) && !self.calls.iter().any(|s| s.eq_ignore_ascii_case(id)) {
+            let Some(_lock) = self.owned() else { return };
             self.calls.push(id.into());
             save(&self.file.with_extension("calls.json"), &self.calls);
-            self.hide(std::iter::once((id, "")));
+            self.hide_locked(std::iter::once((id, "")));
         }
     }
 
@@ -189,6 +218,11 @@ impl Banners {
 
     /// Danh sách bỏ qua ghi bằng tên app nên phải biết cả tên mới lọc đúng. App vào danh sách thì trả lại banner.
     pub(crate) fn hide<'a>(&mut self, apps: impl Iterator<Item = (&'a str, &'a str)>) {
+        let Some(_lock) = self.owned() else { return };
+        self.hide_locked(apps);
+    }
+
+    fn hide_locked<'a>(&mut self, apps: impl Iterator<Item = (&'a str, &'a str)>) {
         let mut fresh = Vec::new();
         for (id, name) in apps {
             if !valid(id) {
@@ -251,6 +285,7 @@ impl Banners {
     }
 
     pub(crate) fn restore(&mut self) {
+        let Some(_lock) = self.owned() else { return };
         for app in std::mem::take(&mut self.off) {
             self.put_back(&app);
         }
@@ -349,7 +384,7 @@ mod tests {
         }
         fn open(&self, skip: &[&str]) -> Banners {
             let skip: Vec<_> = skip.iter().map(|s| s.to_string()).collect();
-            Banners::load(self.0.clone(), self.1.clone(), &skip)
+            Banners::load(self.0.clone(), self.1.clone(), &skip).unwrap()
         }
         fn get(&self, id: &str) -> Option<u32> {
             read(&self.0, id)
@@ -360,7 +395,36 @@ mod tests {
             // SAFETY: Chỉ xoá khoá riêng của bài thử dưới `Software\PiluneTest`.
             let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(self.0.as_str())) };
             let _ = std::fs::remove_file(&self.1);
+            let _ = std::fs::remove_file(self.1.with_extension("lock"));
         }
+    }
+
+    #[test]
+    fn damaged_journal_is_preserved() {
+        let b = Box_::new("damaged");
+        std::fs::write(&b.1, b"[[\"app\",1]").unwrap();
+        assert!(Banners::load(b.0.clone(), b.1.clone(), &[]).is_none());
+        assert_eq!(b.get("new"), None);
+        assert_eq!(std::fs::read(&b.1).unwrap(), b"[[\"app\",1]");
+    }
+
+    #[test]
+    fn newest_session_owns_restore() {
+        let b = Box_::new("overlap");
+        write(&b.0, "app", Some(1));
+        let mut first = b.open(&[]);
+        first.hide_known();
+        let mut next = b.open(&[]);
+        next.hide_known();
+        next.hide([("new", "")].into_iter());
+        first.hide([("stale", "")].into_iter());
+        assert_eq!(b.get("stale"), None);
+        drop(first);
+        assert_eq!(b.get("app"), Some(0));
+        assert!(b.1.exists());
+        drop(next);
+        assert_eq!(b.get("app"), Some(1));
+        assert_eq!(b.get("new"), None);
     }
 
     #[test]

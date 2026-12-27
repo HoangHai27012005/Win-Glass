@@ -209,7 +209,7 @@ fn phim_admin_settings() {
     use pilune_core::settings::{Settings, Tab};
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    let s = Settings { tab: Tab::Start, ..Default::default() };
+    let s = Settings { tab: Tab::Start, advanced: true, ..Default::default() };
     for (on, name) in [(false, "phim-tat"), (true, "phim-chua-chay")] {
         app.config.quyen.quan_tri = on;
         app.admin_keys_failed = on;
@@ -324,7 +324,7 @@ fn long_settings_pages_split_offscreen_groups() {
     let ink = Ink::new().unwrap();
     let app = app(&ink);
     for tab in [Tab::Bar, Tab::Look] {
-        let s = Settings { tab, ..Settings::default() };
+        let s = Settings { tab, advanced: true, ..Settings::default() };
         let n = view::settings::settings(&Cx::new(&app, 0, &ink), &s);
         let laid = layout(&ink, &n, 1200., 3000.);
         let mut far = 0;

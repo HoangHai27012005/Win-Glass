@@ -58,7 +58,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, CURSOR_SHOWING, CURSORINFO,
     CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EnumChildWindows, EnumWindows, FLASHW_STOP,
     FLASHWINFO, FlashWindowEx, GA_ROOT,
     GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetClipCursor, GetCursorInfo,
@@ -66,7 +66,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, HSHELL_HIGHBIT, HSHELL_LANGUAGE, HSHELL_REDRAW,
     HSHELL_WINDOWACTIVATED, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
-    KillTimer, OBJID_WINDOW, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
+    KillTimer, OBJID_CURSOR, OBJID_WINDOW, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
     RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer,
     WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT,
     WM_APP, WM_CLOSE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW,
@@ -82,6 +82,11 @@ use crate::worker::Worker;
 /// Đủ nét khi icon trên thanh phóng to theo chuột.
 const ICON_PX: u32 = 48;
 const TIMER_REFRESH: usize = 1;
+const TIMER_FRAME: usize = 2;
+/// Nhịp xem khung cửa sổ đang dùng trong lúc chuột di chuyển.
+const FRAME_MS: u32 = 150;
+/// Con trỏ đứng yên chừng này nhịp thì nghe sự kiện trở lại.
+const STILL_TICKS: u8 = 7;
 const FAST_DELAY_MS: u32 = 16;
 // 80 ms bảo đảm ngay cả khi Windows đánh thức sớm 1 nhịp 15,6 ms, chuỗi đổi tiêu đề 100 ms vẫn tối đa 2 lần gửi.
 const SLOW_DELAY_MS: u32 = 80;
@@ -175,8 +180,37 @@ struct Inner {
     fg_hwnd: WindowId,
     fg_hook: Option<HWINEVENTHOOK>,
     fg_hook_target: (u32, u32),
+    frame_watch: Option<FrameWatch>,
     static_hooks: Vec<HWINEVENTHOOK>,
     pending_refresh: Option<RefreshKind>,
+}
+
+/// Khung và kiểu của cửa sổ đang dùng. Vào hay ra toàn màn hình, phóng to, kéo đi đều làm nó đổi.
+type Frame = (i32, i32, i32, i32, i32);
+
+/// Thay cho hook vị trí trong lúc chuột di chuyển.
+struct FrameWatch {
+    frame: Frame,
+    cursor: (i32, i32),
+    still: u8,
+}
+
+fn frame_of(id: WindowId) -> Frame {
+    let hwnd = HWND(id as _);
+    let mut r = RECT::default();
+    // SAFETY: Chỉ đọc khung và kiểu, cửa sổ đã đóng thì cho giá trị rỗng.
+    let style = unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+        GetWindowLongW(hwnd, GWL_STYLE)
+    };
+    (r.left, r.top, r.right, r.bottom, style)
+}
+
+fn cursor_at() -> (i32, i32) {
+    let mut p = Default::default();
+    // SAFETY: p là vùng ghi hợp lệ.
+    let _ = unsafe { GetCursorPos(&mut p) };
+    (p.x, p.y)
 }
 
 /// Chạy trên luồng giao diện, nghe WinEvent và ShellHook để phát `Event::Apps` và `Event::Fullscreen`.
@@ -229,6 +263,7 @@ impl Apps {
             fg_hwnd: 0,
             fg_hook: None,
             fg_hook_target: (0, 0),
+            frame_watch: None,
             static_hooks: Vec::new(),
             pending_refresh: None,
         }));
@@ -342,6 +377,7 @@ impl Drop for Apps {
             // SAFETY: helper_hwnd do luồng này tạo và sở hữu.
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_REFRESH);
+                let _ = KillTimer(Some(hwnd), TIMER_FRAME);
                 let _ = DeregisterShellHookWindow(hwnd);
                 if IsWindow(Some(hwnd)).as_bool() {
                     let _ = DestroyWindow(hwnd);
@@ -357,7 +393,6 @@ impl Inner {
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
-            (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
         ];
         for (min_ev, max_ev) in ranges {
@@ -392,6 +427,16 @@ impl Inner {
         if (pid, tid) == self.fg_hook_target {
             return;
         }
+        self.unhook_location();
+        self.stop_frame_watch();
+        self.fg_hook_target = (0, 0);
+        if pid == 0 || tid == 0 {
+            return;
+        }
+        self.hook_location(pid, tid, weak);
+    }
+
+    fn unhook_location(&mut self) {
         if let Some(old) = self.fg_hook.take() {
             unregister_hook(old);
             // SAFETY: Gỡ hook đổi vị trí của cửa sổ trước đó.
@@ -399,10 +444,49 @@ impl Inner {
                 let _ = UnhookWinEvent(old);
             }
         }
-        self.fg_hook_target = (0, 0);
-        if pid == 0 || tid == 0 {
+    }
+
+    fn stop_frame_watch(&mut self) {
+        if self.frame_watch.take().is_some() {
+            // SAFETY: Hẹn giờ do chính luồng này đặt.
+            let _ = unsafe { KillTimer(Some(self.helper_hwnd), TIMER_FRAME) };
+        }
+    }
+
+    /// Windows gửi mỗi bước đi của con trỏ qua cùng mã với đổi vị trí cửa sổ, hơn 200 lần mỗi giây, và không cho lọc.
+    /// Vì vậy lúc chuột đi thì gỡ hook, tự xem khung cửa sổ theo nhịp thưa. Chuột đứng yên thì nghe lại, không còn nhịp nào.
+    fn on_cursor_moved(&mut self) {
+        if self.frame_watch.is_some() || self.helper_hwnd.0.is_null() {
             return;
         }
+        // SAFETY: helper_hwnd thuộc luồng này. Hook được gỡ ở nhịp đầu, không gỡ ngay trong lời gọi của chính nó.
+        if unsafe { SetTimer(Some(self.helper_hwnd), TIMER_FRAME, FRAME_MS, None) } != 0 {
+            self.frame_watch = Some(FrameWatch { frame: frame_of(self.fg_hwnd), cursor: cursor_at(), still: 0 });
+        }
+    }
+
+    fn on_frame_tick(&mut self, weak: &Weak<RefCell<Inner>>) {
+        self.unhook_location();
+        let Some(watch) = &mut self.frame_watch else { return };
+        let cursor = cursor_at();
+        watch.still = if cursor == watch.cursor { watch.still + 1 } else { 0 };
+        watch.cursor = cursor;
+        let done = watch.still >= STILL_TICKS;
+        if done {
+            // Nghe lại trước rồi mới đọc khung, để không lọt thay đổi nào ở giữa.
+            let (pid, tid) = self.fg_hook_target;
+            self.hook_location(pid, tid, weak);
+        }
+        let frame = frame_of(self.fg_hwnd);
+        if self.frame_watch.as_mut().is_some_and(|w| std::mem::replace(&mut w.frame, frame) != frame) {
+            self.schedule_refresh(RefreshKind::Slow);
+        }
+        if done {
+            self.stop_frame_watch();
+        }
+    }
+
+    fn hook_location(&mut self, pid: u32, tid: u32, weak: &Weak<RefCell<Inner>>) {
         // Chỉ nghe EVENT_OBJECT_LOCATIONCHANGE của đúng luồng cửa sổ đang ở trước, không nghe toàn máy.
         // SAFETY: WINEVENT_OUTOFCONTEXT gắn vào đúng pid/tid, tự gỡ khi đổi cửa sổ trước hoặc khi Drop.
         let h = unsafe {
@@ -789,7 +873,12 @@ impl Inner {
         if wid == 0 || self.is_own(wid) {
             return;
         }
-        if code == HSHELL_FLASH {
+        // Đổi tiêu đề. Không nghe `EVENT_OBJECT_NAMECHANGE`: Windows bắn nó cho mọi nút, tab và mỗi lần con trỏ chuột đổi hình.
+        if code == HSHELL_REDRAW as usize {
+            if self.tracked_windows.contains(&wid) {
+                self.schedule_refresh(RefreshKind::Title(wid));
+            }
+        } else if code == HSHELL_FLASH {
             // SAFETY: Kiểm tra cửa sổ đang ở trước để không bật cờ đòi chú ý cho cửa sổ đã active.
             let fg = unsafe { GetForegroundWindow().0 as isize };
             if asked(wid) {
@@ -824,11 +913,6 @@ impl Inner {
                 self.mark_used(wid);
                 self.attention.remove(&wid);
                 self.schedule_refresh(RefreshKind::Fast);
-            }
-            EVENT_OBJECT_NAMECHANGE => {
-                if self.tracked_windows.contains(&wid) {
-                    self.schedule_refresh(RefreshKind::Title(wid));
-                }
             }
             EVENT_OBJECT_DESTROY => {
                 let was_tracked = self.tracked_windows.contains(&wid)
@@ -972,6 +1056,10 @@ unsafe extern "system" fn helper_wnd_proc(
                 st.on_timer();
                 return LRESULT(0);
             }
+            if msg == WM_TIMER && wparam.0 == TIMER_FRAME {
+                st.on_frame_tick(&weak);
+                return LRESULT(0);
+            }
             if msg == WM_META_READY {
                 st.drain_meta_inbox();
                 return LRESULT(0);
@@ -1044,6 +1132,13 @@ unsafe extern "system" fn win_event_proc(
     counts[bucket] += 1;
     EVENT_COUNTS.set(counts);
     if bucket != 3 {
+        if event == EVENT_OBJECT_LOCATIONCHANGE
+            && id_object == OBJID_CURSOR.0
+            && let Some((rc, _)) = lookup_by_hook(hook)
+            && let Ok(mut st) = rc.try_borrow_mut()
+        {
+            st.on_cursor_moved();
+        }
         return;
     }
     // Mỗi 32 callback lấy một mẫu để chi phí đo không lấn át xử lý.
@@ -3345,12 +3440,131 @@ mod tests {
     // Tuần tự hoá các bài test tạo HWND thật để sự kiện SHOW/DESTROY giữa hai test chạy song song không nhiễu nhau.
     static LIVE_HWND_LOCK: Mutex<()> = Mutex::new(());
 
+    fn cursor_event(win: HWND) {
+        // SAFETY: Chỉ phát sự kiện giả, không di chuyển con trỏ. Sự kiện thật không kèm cửa sổ, nhưng Windows không cho giả vậy.
+        unsafe {
+            windows::Win32::UI::Accessibility::NotifyWinEvent(
+                EVENT_OBJECT_LOCATIONCHANGE, win, OBJID_CURSOR.0, 0,
+            )
+        };
+    }
+
+    #[test]
+    fn moving_cursor_stops_waking_us_and_frame_changes_still_arrive() {
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+        let _live = LIVE_HWND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let win = TestWindow::create(WS_EX_TOOLWINDOW, WS_POPUP, "sample", Rect { x: -32000, y: -32000, w: 200, h: 120 }, None);
+        let move_to = |w: i32| {
+            // SAFETY: Cửa sổ thử ngoài màn hình, thuộc luồng này.
+            unsafe { SetWindowPos(win.0, None, -32000, -32000, w, 120, SWP_NOACTIVATE | SWP_NOZORDER).unwrap() };
+        };
+        let worker = Worker::start();
+        let apps = Apps::start(&worker, Arc::new(|_| {}));
+        let weak = Rc::downgrade(&apps.inner);
+        let inner = || apps.inner.borrow_mut();
+        inner().sync_fg_location_hook(win.0, &weak);
+        assert!(inner().fg_hook.is_some());
+
+        // Chuột đi: sự kiện đầu tới qua hook thật, nhịp kế gỡ hook.
+        cursor_event(win.0);
+        pump_for(Duration::from_millis(40));
+        assert!(inner().frame_watch.is_some());
+        inner().on_frame_tick(&weak);
+        assert!(inner().fg_hook.is_none());
+        let before = EVENT_COUNTS.get()[1];
+        for _ in 0..200 {
+            cursor_event(win.0);
+        }
+        pump_for(Duration::from_millis(40));
+        assert!(EVENT_COUNTS.get()[1] - before < 50);
+
+        // Khung đổi trong lúc chuột đi, rồi đổi đúng lúc sắp nghe lại.
+        let tick = |cursor: Option<(i32, i32)>| {
+            let mut st = inner();
+            st.pending_refresh = None;
+            if let Some(at) = cursor {
+                st.frame_watch.as_mut().unwrap().cursor = at;
+            }
+            st.on_frame_tick(&weak);
+            st.pending_refresh
+        };
+        let away = Some((i32::MIN, 0));
+        assert_eq!(tick(away), None);
+        move_to(300);
+        assert_eq!(tick(away), Some(RefreshKind::Slow));
+        assert_eq!(tick(away), None);
+        inner().frame_watch.as_mut().unwrap().still = STILL_TICKS - 1;
+        move_to(400);
+        assert_eq!(tick(Some(cursor_at())), Some(RefreshKind::Slow));
+        assert!(inner().fg_hook.is_some() && inner().frame_watch.is_none());
+
+        // Đứng yên thì lại nghe được cửa sổ thật.
+        inner().pending_refresh = None;
+        move_to(500);
+        pump_for(Duration::from_millis(40));
+        assert_eq!(inner().pending_refresh, Some(RefreshKind::Slow));
+
+        // Đổi cửa sổ giữa lúc chuột đi thì dọn hẹn giờ.
+        cursor_event(win.0);
+        pump_for(Duration::from_millis(40));
+        inner().on_frame_tick(&weak);
+        inner().sync_fg_location_hook(HWND::default(), &weak);
+        assert!(inner().fg_hook.is_none() && inner().frame_watch.is_none());
+    }
+
+    #[test]
+    #[ignore = "đo 1.000 sự kiện con trỏ trong 5 giây, 5 lượt"]
+    fn cpu_cursor() {
+        let _live = LIVE_HWND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let worker = Worker::start();
+        let apps = Apps::start(&worker, Arc::new(|_| {}));
+        let weak = Rc::downgrade(&apps.inner);
+        let host = apps.inner.borrow().helper_hwnd.0 as isize;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, start) = std::sync::mpsc::channel();
+        let sender = std::thread::spawn(move || {
+            let win = TestWindow::create(WS_EX_TOOLWINDOW, WS_POPUP, "sample", Rect { x: -32000, y: -32000, w: 200, h: 120 }, None);
+            tx.send(win.0.0 as isize).unwrap();
+            while start.recv().is_ok() {
+                let t = Instant::now();
+                for i in 1..=1000 {
+                    cursor_event(win.0);
+                    std::thread::sleep(Duration::from_millis(i * 5).saturating_sub(t.elapsed()));
+                }
+                // SAFETY: Cửa sổ trợ giúp còn sống suốt phép đo.
+                unsafe { PostMessageW(Some(HWND(host as _)), WM_APP + 9, WPARAM(0), LPARAM(0)).unwrap() };
+            }
+        });
+        let hwnd = HWND(rx.recv().unwrap() as _);
+        for watch in [false, true, false, true, false, true, false, true, false, true] {
+            apps.inner.borrow_mut().sync_fg_location_hook(HWND::default(), &weak);
+            apps.inner.borrow_mut().sync_fg_location_hook(hwnd, &weak);
+            if !watch {
+                // Đường cũ: coi như đã có người xem khung nên hook không bao giờ bị gỡ.
+                apps.inner.borrow_mut().frame_watch = Some(FrameWatch { frame: (0, 0, 0, 0, 0), cursor: (0, 0), still: 0 });
+            }
+            let (events, cycles) = (EVENT_COUNTS.get()[1], app_cycles());
+            go.send(()).unwrap();
+            let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+            // SAFETY: Chỉ bơm tin của luồng đo.
+            unsafe {
+                while windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    if msg.message == WM_APP + 9 { break; }
+                    windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+                }
+            }
+            eprintln!("moi={watch} chu ky={} su kien={}", app_cycles() - cycles, EVENT_COUNTS.get()[1] - events);
+        }
+        drop(go);
+        sender.join().unwrap();
+    }
+
     #[test]
     #[ignore = "đo chu kỳ trên desktop thử riêng"]
     fn cpu_titles() {
         use windows::Win32::System::{
             StationsAndDesktops::{CreateDesktopW, SetThreadDesktop},
-            Threading::{GetCurrentThread, GetCurrentThreadId},
+            Threading::GetCurrentThread,
             WindowsProgramming::QueryThreadCycleTime,
         };
         fn cycles() -> u64 {
@@ -3373,50 +3587,26 @@ mod tests {
         let apps = Apps::start(&worker, Arc::new(|_| {}));
         pump_for(Duration::from_millis(500));
         let hwnd = wins[0].0;
-        let hook = apps.inner.borrow().static_hooks[0];
+        let weak = Rc::downgrade(&apps.inner);
         assert_eq!(apps.inner.borrow().tracked_windows.len(), wins.len());
         // SAFETY: HWND và hook đều thuộc luồng thử, chỉ phát lại tham số giả.
         unsafe {
             let start = cycles();
             for _ in 0..125 { apps.inner.borrow_mut().scan_and_emit(); }
             eprintln!("scan {}", cycles() - start);
-            EVENT_COUNTS.set([0; 4]);
-            let wall = Instant::now();
-            let start = cycles();
-            for i in 0..1000 {
-                windows::Win32::UI::Accessibility::NotifyWinEvent(
-                    EVENT_OBJECT_NAMECHANGE, hwnd, if i % 2 == 0 { -4 } else { 0 }, i % 3,
-                );
-                if i % 10 == 9 {
-                    pump_now();
-                    std::thread::sleep(Duration::from_millis(i as u64 + 1).saturating_sub(wall.elapsed()));
-                }
-            }
-            pump_for(Duration::from_millis(20));
-            eprintln!("UI tid={} callback {:?} cycles={} elapsed={:?}",
-                GetCurrentThreadId(), EVENT_COUNTS.get(), cycles() - start, wall.elapsed());
-            assert!(EVENT_COUNTS.get()[3] > 0);
-            for (object, child) in [(-4, 0), (0, 1), (0, 0)] {
-                let start = cycles();
-                for _ in 0..10000 {
-                    win_event_proc(hook, EVENT_OBJECT_NAMECHANGE, hwnd, object, child, 0, 0);
-                }
-                eprintln!("callback {object}/{child} {}", (cycles() - start) / 10000);
-            }
             take_app_costs();
             let start = cycles();
             for i in 0..125 {
                 let title = encode_wide_nul(&format!("sample-{i}"));
                 SetWindowTextW(hwnd, PCWSTR(title.as_ptr())).unwrap();
                 for _ in 0..80 {
-                    win_event_proc(hook, EVENT_OBJECT_NAMECHANGE, hwnd, 0, 0, 0, 0);
+                    apps.inner.borrow_mut().on_shell_hook(HSHELL_REDRAW as usize, hwnd.0 as isize, &weak);
                 }
                 apps.inner.borrow_mut().on_timer();
             }
             eprintln!("titles {}", cycles() - start);
-            let (_, [(scans, _), (events, _)]) = take_app_costs();
+            let (_, [(scans, _), _]) = take_app_costs();
             assert_eq!(scans, 0);
-            assert!((312..=313).contains(&events));
         }
         assert!(apps.inner.borrow().last_apps.iter().flatten()
             .flat_map(|a| &a.windows).any(|w| w.title == "sample-124"));
@@ -3477,7 +3667,7 @@ mod tests {
         }
         events.lock().unwrap().clear();
 
-        // Mỗi ms ảo một thông báo thật qua bộ xử lý WinEvent. Không bơm WM_TIMER
+        // Mỗi ms ảo một thông báo qua bộ xử lý SHELLHOOK. Không bơm WM_TIMER
         // giữa chừng để tốc độ máy không quyết định số lần quét. Cho timer nổ sớm 16 ms.
         let weak = Rc::downgrade(&apps.inner);
         let mut due = None;
@@ -3490,7 +3680,7 @@ mod tests {
                 st.on_timer();
                 due = None;
             }
-            st.on_win_event(EVENT_OBJECT_NAMECHANGE, win.0, &weak);
+            st.on_shell_hook(HSHELL_REDRAW as usize, win.0.0 as isize, &weak);
             assert_eq!(st.pending_refresh, Some(RefreshKind::Title(win.0.0 as isize)));
             due.get_or_insert(i + SLOW_DELAY_MS.saturating_sub(16).max(1));
         }
@@ -3585,6 +3775,17 @@ mod tests {
             .expect("phải có app ghim chưa mở");
         assert!(!pinned_entry.name.is_empty());
         assert!(pinned_entry.windows.is_empty());
+
+        // Đổi tiêu đề thật: Windows tự báo qua SHELLHOOK, không gọi thẳng bộ xử lý.
+        let wide = encode_wide_nul("pilune-doi-ten");
+        // SAFETY: cửa sổ thuộc luồng này, chuỗi kết thúc bằng NUL.
+        unsafe { SetWindowTextW(main_win.0, PCWSTR(wide.as_ptr())).unwrap(); }
+        let until = Instant::now() + Duration::from_secs(5);
+        let renamed = |list: &Option<Vec<AppEntry>>| list.iter().flatten().flat_map(|a| &a.windows).any(|w| w.title == "pilune-doi-ten");
+        while !renamed(&apps.inner.borrow().last_apps) {
+            assert!(Instant::now() < until, "tiêu đề mới phải tới qua SHELLHOOK");
+            pump_for(Duration::from_millis(10));
+        }
 
         // Kiểm tra cờ đòi chú ý HSHELL_FLASH bật lên rồi tắt khi cửa sổ đó được đưa lên trước.
         {

@@ -157,6 +157,10 @@ pub fn guess_words(text: &str, at: Ms, end: Ms) -> Vec<(Ms, usize)> {
             continue;
         }
         // Chữ Hán và kana viết liền, mỗi chữ là một nhịp. Hangul tách theo từ, mỗi chữ một âm tiết.
+        // Dakuten và handakuten dạng kết hợp thuộc về chữ kana đứng trước.
+        if matches!(c, '\u{3099}' | '\u{309a}') {
+            continue;
+        }
         let han = matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}');
         if gap || han {
             parts.push((i, 0.));
@@ -505,6 +509,13 @@ mod tests {
             can_seek: true,
             video: false,
         }
+    }
+
+    #[test]
+    fn kana_combining_marks_stay_with_their_base() {
+        let offsets = |s| guess_words(s, 0, 1000).into_iter().map(|m| m.1).collect::<Vec<_>>();
+        assert_eq!(offsets("か\u{3099}は\u{309a}"), [0, 2, 4]);
+        assert_eq!(offsets("a\u{301} b"), [0, 3, 4]);
     }
 
     #[test]

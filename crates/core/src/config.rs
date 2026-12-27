@@ -1,5 +1,7 @@
 //! File cấu hình `%APPDATA%\Pilune\config.toml`. Tên mục và khoá bằng tiếng Việt không dấu, vì người dùng sửa tay.
 
+pub mod page;
+
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -1250,6 +1252,7 @@ impl CleanConfig {
 /// Một thay đổi Pilune tự ghi vào file cấu hình. Phần còn lại của file, kể cả ghi chú, phải giữ nguyên.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
+    Page(crate::settings::Tab, page::PageReset, bool),
     PillPages { first: Vec<String>, pages: Vec<PillPage>, removed: Option<usize> },
     PinnedApps(Vec<String>),
     AppOrder(Vec<String>),
@@ -1704,6 +1707,7 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
     })?;
 
     match e {
+        Edit::Page(tab, backup, undo) => backup.apply(&mut doc, *tab, *undo)?,
         Edit::PillPages { first, pages, removed } => {
             let pill = table_mut(&mut doc, "pill")?;
             // Khi chỉ đổi tên hay thêm trang, giữ cả ghi chú giữa các phần tử của mảng cũ.

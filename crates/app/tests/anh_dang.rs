@@ -182,7 +182,7 @@ fn layout_at_all_four_sizes_and_three_dpis_does_not_overflow_and_hits_match() {
             );
 
             // 4. Cửa sổ Cài đặt (trang Giao diện) không tràn màn hình, mọi nút bấm khớp vùng bấm.
-            let set = Settings { tab: Tab::Look, ..Settings::default() };
+            let set = Settings { tab: Tab::Look, advanced: true, ..Settings::default() };
             let sf = frames::settings(&cx, &set);
             assert!(
                 sf.rect.w <= screen_w + 0.5 && sf.rect.h <= screen_h + 0.5,
@@ -280,7 +280,7 @@ fn render_size_weight_and_look_tab_snapshots() {
     // 3. Trang Giao diện (nghỉ và đang nở viên thuốc xem thử).
     let app = sample::app(&|n| sample_pic(&ink, n));
     let cx = Cx::new(&app, 0, &ink);
-    let look_rest = Settings { tab: Tab::Look, ..Settings::default() };
+    let look_rest = Settings { tab: Tab::Look, advanced: true, ..Settings::default() };
     let f_rest = frames::settings(&cx, &look_rest);
     // Trang dài hơn cửa sổ, nên vẽ riêng cả trang như đã kéo hết xuống.
     let whole = |f: &Frame<Action>| {
@@ -321,7 +321,7 @@ fn render_size_weight_and_look_tab_snapshots() {
     assert_eq!(opens, Some(Action::Sys(Sys::SettingsColors)));
     save_if_ra("trang-giao-dien-kinh", &page);
 
-    let look_pulse = Settings { tab: Tab::Look, motion_pulse_until: Some(500), ..Settings::default() };
+    let look_pulse = Settings { tab: Tab::Look, advanced: true, motion_pulse_until: Some(500), ..Settings::default() };
     let f_pulse = frames::settings(&cx, &look_pulse);
     let bmp_pulse = whole(&f_pulse);
     save_if_ra("trang-giao-dien-no", &bmp_pulse);

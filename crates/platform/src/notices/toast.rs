@@ -228,6 +228,24 @@ mod tests {
     use windows::core::{BOOL, IUnknown, Interface, Ref, Result, implement};
 
     #[test]
+    fn malformed_and_escaped_actions_keep_only_valid_targets() {
+        let xml = format!(r#"<toast><actions>
+            <input type="text"/><input type="text" id="msg"/>
+            <action content="Missing"/>
+            <action arguments="ok" hint-inputId="unknown"/>
+            <action content="Long" arguments="{}"/>
+            <action content="A &amp; B" arguments="say &quot;hi&quot;" hint-inputId="msg"/>
+        </actions></toast>"#, "x".repeat(8193));
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let t = parse(doc.root_element(), || Some(1));
+        assert_eq!((t.inputs.len(), t.buttons.len()), (1, 1));
+        assert_eq!(t.buttons[0].label, "A & B");
+        assert!(matches!(&t.buttons[0].target, Activation::Callback { args, .. } if args == r#"say "hi""#));
+        let unsupported = parse(doc.root_element(), || None);
+        assert!(unsupported.inputs.is_empty() && unsupported.buttons.is_empty());
+    }
+
+    #[test]
     fn filter_targets_and_bound_fields() {
         for bad in [
             "file:///bad",

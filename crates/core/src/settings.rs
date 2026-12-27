@@ -20,6 +20,8 @@ pub enum Tab {
     Look,
     Walls,
     Pill,
+    Music,
+    Alerts,
     Plugins,
     Apps,
     Start,
@@ -32,11 +34,13 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 13] = [
+    pub const ALL: [Tab; 15] = [
         Tab::Bar,
         Tab::Look,
         Tab::Walls,
         Tab::Pill,
+        Tab::Music,
+        Tab::Alerts,
         Tab::Plugins,
         Tab::Apps,
         Tab::Start,
@@ -48,12 +52,14 @@ impl Tab {
         Tab::About,
     ];
 
-    pub const ALL_WITH_HELLO: [Tab; 14] = [
+    pub const ALL_WITH_HELLO: [Tab; 16] = [
         Tab::Hello,
         Tab::Bar,
         Tab::Look,
         Tab::Walls,
         Tab::Pill,
+        Tab::Music,
+        Tab::Alerts,
         Tab::Plugins,
         Tab::Apps,
         Tab::Start,
@@ -68,18 +74,20 @@ impl Tab {
     pub fn name(self) -> &'static str {
         match self {
             Tab::Hello => crate::t!("Bắt đầu", "Get started"),
-            Tab::Bar => crate::t!("Thanh và tiện ích", "Bar and widgets"),
-            Tab::Look => crate::t!("Giao diện", "Appearance"),
+            Tab::Bar => crate::t!("Bố trí thanh", "Bar layout"),
+            Tab::Look => crate::t!("Cỡ và màu sắc", "Size and colors"),
             Tab::Walls => crate::t!("Hình nền", "Wallpaper"),
-            Tab::Pill => "Pill",
+            Tab::Pill => crate::t!("Bảng Pill", "Pill panel"),
+            Tab::Music => crate::t!("Nhạc và lời", "Music and lyrics"),
+            Tab::Alerts => crate::t!("Thông báo", "Notifications"),
             Tab::Plugins => crate::t!("Plugin", "Plugins"),
             Tab::Apps => crate::t!("Ứng dụng", "Apps"),
-            Tab::Start => crate::t!("Start và phím", "Start and keys"),
+            Tab::Start => crate::t!("Phím tắt và Start", "Shortcuts and Start"),
             Tab::Ai => crate::t!("AI và GitHub", "AI and GitHub"),
             Tab::Clock => crate::t!("Lịch và thời tiết", "Date and weather"),
-            Tab::Memory => crate::t!("Dọn dẹp", "Cleanup"),
+            Tab::Memory => crate::t!("Tệp và dọn dẹp", "Files and cleanup"),
             Tab::Sort => crate::t!("Sắp xếp file", "Sort files"),
-            Tab::Privacy => crate::t!("Riêng tư", "Privacy"),
+            Tab::Privacy => crate::t!("Riêng tư và đặt lại", "Privacy and reset"),
             Tab::About => crate::t!("Giới thiệu", "About"),
         }
     }
@@ -87,6 +95,8 @@ impl Tab {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
+    pub page_undo: Option<crate::config::page::PageReset>,
+    pub advanced: bool,
     pub reset: Option<bool>,
     pub display: usize,
     pub monitor: MonitorId,
@@ -314,6 +324,9 @@ pub enum Side {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     Reset(Option<bool>),
+    ResetPage,
+    UndoPage,
+    Advanced,
     ConfirmReset,
     Display(usize),
     /// Mở cửa sổ ở trang này, hoặc chuyển trang khi đã mở.
@@ -540,6 +553,7 @@ impl App {
                 self.settings = Some(Settings {
                     monitor: old.as_ref().map_or(mon, |s| s.monitor),
                     back: old.as_ref().is_some_and(|s| tab < s.tab),
+                    page_undo: old.filter(|s| s.tab == tab).and_then(|s| s.page_undo),
                     tab,
                     hello,
                     turn,
@@ -906,7 +920,13 @@ impl App {
             Do::Jump { tab, row } => {
                 if let Some(s) = &mut self.settings {
                     s.back = tab < s.tab;
+                    if tab != s.tab {
+                        s.page_undo = None;
+                    }
+                    s.catalog_open = false;
+                    s.reset = None;
                     s.tab = tab;
+                    s.advanced = true;
                     s.pill_behavior = tab == Tab::Pill;
                     s.pill_reveal = None;
                     s.find.clear();
@@ -922,6 +942,24 @@ impl App {
                 }
             }
             Do::ExportConfig => fx.push(Effect::Settings(Ask::ExportConfig)),
+            Do::ResetPage | Do::UndoPage => {
+                if let Some(s) = &mut self.settings {
+                    if matches!(what, Do::UndoPage) {
+                        if let Some(backup) = s.page_undo.take() {
+                            fx.push(Effect::EditConfig(Edit::Page(s.tab, backup, true)));
+                        }
+                    } else if !crate::config::page::changed(s.tab, &self.config).is_empty() {
+                        let backup = crate::config::page::PageReset::default();
+                        s.page_undo = Some(backup.clone());
+                        fx.push(Effect::EditConfig(Edit::Page(s.tab, backup, false)));
+                    }
+                }
+            }
+            Do::Advanced => {
+                if let Some(s) = &mut self.settings {
+                    s.advanced = !s.advanced;
+                }
+            }
             Do::Reset(choice) => {
                 if let Some(s)=&mut self.settings && s.tab==Tab::Privacy {s.reset=choice;}
             }
@@ -2048,6 +2086,20 @@ mod tests {
         assert_eq!(step(&mut app, Sorted::Drop).len(), 2);
         assert!(!app.config.thanh.trai.iter().any(|x| x == STATUS_ID));
         assert!(!app.config.thanh.phai.iter().any(|x| x == STATUS_ID));
+    }
+
+    #[test]
+    fn reopening_current_page_keeps_undo_until_leaving() {
+        let mut app = app();
+        run(&mut app, Do::Open(Tab::Music));
+        app.config.nhac.loi = !crate::config::Config::default().nhac.loi;
+        run(&mut app, Do::ResetPage);
+        let backup = app.settings.as_ref().unwrap().page_undo.clone().unwrap();
+        run(&mut app, Do::Advanced);
+        run(&mut app, Do::Open(Tab::Music));
+        assert_eq!(app.settings.as_ref().unwrap().page_undo.as_ref(), Some(&backup));
+        run(&mut app, Do::Open(Tab::Bar));
+        assert!(app.settings.as_ref().unwrap().page_undo.is_none());
     }
 
     #[test]

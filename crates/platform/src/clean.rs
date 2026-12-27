@@ -361,13 +361,13 @@ pub fn clean(zones: &[Zone], skip: &[String], admin: Option<&Handle>, emit: Emit
         freed_after: None,
     };
     emit(if outcome.failed { Event::CleanPartial(report) } else { Event::Cleaned(report) });
-    std::thread::spawn(move || {
+    std::thread::Builder::new().name("do-sau-don".into()).spawn(move || {
         std::thread::sleep(Duration::from_secs(60));
         if GENERATION.load(Ordering::SeqCst) == id {
             report.freed_after = Some(delta());
             emit(Event::Cleaned(report));
         }
-    });
+    }).expect("Không tạo được luồng do-sau-don");
 }
 
 fn trusted(sid: PSID) -> Result<bool> {

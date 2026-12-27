@@ -283,18 +283,18 @@ impl Files {
         let (tx, rx) = mpsc::channel();
         let out = data.clone();
         let initial = saved.clone();
-        let writer = thread::spawn(move || {
+        let writer = thread::Builder::new().name("ghi-trang-thai".into()).spawn(move || {
             write_state(out, state, initial, state_writable, rx)
-        });
+        }).expect("Không tạo được luồng ghi-trang-thai");
         let stop = Arc::new(signal().expect("Không tạo được tín hiệu dừng"));
         let end = stop.clone();
         let input = data.clone();
         let (started, ready) = mpsc::channel();
-        let watcher = thread::spawn(move || {
+        let watcher = thread::Builder::new().name("doi-cau-hinh".into()).spawn(move || {
             if let Err(e) = watch(&input, &roaming, &end, started) {
                 input.log("config", &e.to_string());
             }
-        });
+        }).expect("Không tạo được luồng doi-cau-hinh");
         // Đọc lần đầu sau khi Windows đã bắt đầu theo dõi, kể cả khi vừa mở đã lưu.
         let _ = ready.recv();
         data.reload(false);
@@ -342,10 +342,19 @@ impl Files {
     pub fn edit(&self, e: &Edit) {
         let mut queue = self.edits.lock().unwrap();
         // Mỗi lệnh chỉ sửa một phần cấu hình. Giữ lệnh mới nhất cho từng khoá.
-        queue.pending.retain(|prev| match (prev, e) {
-            (Edit::Put(a, b, _), Edit::Put(c, d, _)) => (a, b) != (c, d),
-            (Edit::AppIcon(a, _), Edit::AppIcon(b, _)) => a != b,
-            _ => std::mem::discriminant(prev) != std::mem::discriminant(e),
+        // Không gộp hai lần sửa nằm hai bên mốc đặt lại hoặc hoàn tác.
+        let boundary = queue.pending.iter().rposition(|item| matches!(item, Edit::Page(..))).map_or(0, |i| i + 1);
+        let mut index = 0;
+        queue.pending.retain(|prev| {
+            index += 1;
+            if index <= boundary {
+                return true;
+            }
+            match (prev, e) {
+                (Edit::Put(a, b, _), Edit::Put(c, d, _)) => (a, b) != (c, d),
+                (Edit::AppIcon(a, _), Edit::AppIcon(b, _)) => a != b,
+                _ => std::mem::discriminant(prev) != std::mem::discriminant(e),
+            }
         });
         queue.pending.push(e.clone());
         if queue.writer.is_some() {
@@ -353,7 +362,7 @@ impl Files {
         }
         let edits = self.edits.clone();
         let output = self.data.clone();
-        queue.writer = Some(thread::spawn(move || {
+        queue.writer = Some(thread::Builder::new().name("ghi-cau-hinh".into()).spawn(move || {
             let mut changed = false;
             loop {
                 let mut queue = edits.lock().unwrap();
@@ -377,7 +386,7 @@ impl Files {
                     }
                 }
             }
-        }));
+        }).expect("Không tạo được luồng ghi-cau-hinh"));
     }
 
     pub(crate) fn editor(&self) -> impl FnOnce(&dyn Fn(&Config) -> Edit) -> bool + Send + 'static {
@@ -1002,6 +1011,9 @@ mod tests {
         let start = Instant::now();
         let stores: Vec<_> = (0..6).map(|_| Temp::new()).collect();
         let files: Vec<_> = stores.iter().map(Temp::open).collect();
+        let named = files.iter().flat_map(|(f, ..)| [&f.writer, &f.watcher])
+            .flatten().filter(|t| t.thread().name().is_some()).count();
+        eprintln!("Luồng có tên: {named}/12");
         eprintln!("Mở sáu kho {:?}", start.elapsed());
         std::hint::black_box(&files);
         thread::sleep(Duration::from_secs(2));

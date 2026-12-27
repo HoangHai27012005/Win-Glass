@@ -420,7 +420,7 @@ pub fn serve(run: impl Fn(Ask) -> bool + Send + 'static) -> io::Result<()> {
     // Việc chạy lần lượt ở luồng riêng, vì dọn RAM có thể mất nhiều giây mà nhịp phím thì không được chờ.
     let (jobs, queue) = mpsc::sync_channel::<Ask>(8);
     let out = file.try_clone()?;
-    thread::spawn(move || {
+    thread::Builder::new().name("viec-quyen".into()).spawn(move || {
         let mut cleaned: Option<(Instant, Vec<u8>)> = None;
         for ask in queue {
             // Vừa dọn xong đúng các vùng đó thì coi như đã dọn, để không ai gọi dồn làm máy khựng.
@@ -432,7 +432,7 @@ pub fn serve(run: impl Fn(Ask) -> bool + Send + 'static) -> io::Result<()> {
             }
             tell(&out, [DONE, ok as u8]);
         }
-    });
+    }).expect("Không tạo được luồng viec-quyen");
     listen(&file, pid, &jobs)
 }
 

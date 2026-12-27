@@ -1397,6 +1397,9 @@ pub fn settings_page(cx: &Cx, _s: &Settings, body_h: f32) -> N {
                 .align(Align::Start)
                 .gap(18.),
         );
+    } else {
+        nodes.push(text(t!("Bấm + để chọn thư mục, sau đó thêm luật sắp xếp.", "Choose a folder with +, then add a sorting rule."), 14., 500)
+            .color(MUTED).pad(0., 18., 0., 0.));
     }
     col(nodes)
         .pad(26., 4., 26., 20.)

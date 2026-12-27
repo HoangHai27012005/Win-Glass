@@ -163,6 +163,7 @@ fn the_pill_page_arranges_tiles_and_the_store_leaves_them_out() {
     assert!(!page("cai-pill-agent", &ink, &app).1.contains(&"Hiện trên thanh".to_string()));
 
     run(&mut app, Do::Open(Tab::Bar));
+    run(&mut app, Do::Advanced);
     let store = |app: &App, name: &str| {
         let (_, names) = page(name, &ink, app);
         ALL.iter().filter(|i| names.contains(&format!("Đặt {} lên thanh", i.name))).map(|i| i.id).collect::<Vec<_>>()
@@ -223,6 +224,7 @@ fn the_store_heading_stays_put_and_bar_placement_lives_in_look() {
     assert!(all.iter().any(|t| t == "Kho tiện ích") && !inside.iter().any(|t| t == "Kho tiện ích"));
 
     run(&mut app, Do::Open(Tab::Look));
+    run(&mut app, Do::Advanced);
     let (_, inside, _) = scrolled(&app, "cai-giao-dien");
     assert!(!inside.iter().any(|t| t == "Hiện trên màn hình phụ"));
     app.monitors = [0, 1920].map(|x| MonitorInfo {
@@ -439,9 +441,10 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     assert!(beh_texts.iter().any(|t| t == "Mở bảng chính khi"));
     assert!(beh_texts.iter().any(|t| t == "Nhớ 30 thứ vừa chép trong RAM, mục ghim lưu mã hoá trên máy này"));
     let hits = view::settings::search_index_hits(&Cx::new(&behavior, 0, &ink), "lời bài hát");
-    assert!(hits.contains(&(Tab::Pill, "Lời bài hát".into())), "{hits:?}");
-    run(&mut behavior, Do::Jump { tab: Tab::Pill, row: "Lời bài hát".into() });
-    assert!(behavior.settings.as_ref().unwrap().pill_behavior);
+    assert!(hits.contains(&(Tab::Music, "Lời bài hát".into())), "{hits:?}");
+    run(&mut behavior, Do::Jump { tab: Tab::Music, row: "Lời bài hát".into() });
+    assert_eq!(behavior.settings.as_ref().unwrap().tab, Tab::Music);
+    assert!(!behavior.settings.as_ref().unwrap().pill_behavior);
 
     // 6. Cửa sổ thấp 500 px: hai cột co theo, không tràn ra ngoài 500 px.
     let mut low = full_16_tiles_app(&ink);

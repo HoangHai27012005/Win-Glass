@@ -2,8 +2,18 @@
 
 ## Unreleased
 
+- Moving the mouse no longer wakes Pilune hundreds of times per second.
+- Japanese combining marks now light up with their base characters in lyrics.
+- Closing an older Pilune instance no longer restores Windows banners while its replacement is running.
+- Wrapped lyrics stay visible when a single timing interval spans multiple lines.
+- Selecting the current Settings page again keeps the option to undo a page reset.
+- A replacement notification with different actions or a different sender now closes the previous reply form.
+- Pilune leaves Windows banners and the recovery file untouched if the saved settings cannot be read.
+- Settings now groups everyday controls into 11 sections. Music and lyrics and Notifications have their own pages. Search understands everyday phrases and opens advanced controls directly.
+- Changed preferences are marked. Reset a page and undo it before leaving, without removing saved accounts or credentials.
+
 - Expand notifications on the pill to reply, choose an option or use supported app actions. Calls, alarms and reminders stay visible. Windows banners remain enabled for alarms and apps with unsupported call controls.
-- Notifications from registered apps appear on the pill. The Windows corner banner is hidden while Pilune runs, with its sound and history kept. Turn it off in Settings, Pill.
+- Notifications from registered apps appear on the pill. The Windows corner banner is hidden while Pilune runs, with its sound and history kept. Turn it off in Settings, Notifications.
 - Lyrics light up word by word with a soft edge and a small lift, also for songs that only have line timing (word timing is estimated). The current line grows slightly.
 - Clicking the pill opens lyrics when the song has them, and the first page for videos and songs without lyrics.
 - Sharp album art now covers the whole lyrics page.

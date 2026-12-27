@@ -232,7 +232,7 @@ fn renders_selection_toolbar_and_all_seven_annotations_on_synthetic_scene() {
     maybe_save("chup-pill-da-chep", &paint(&ink, &pill_node, &pill_laid, 1.0));
 
     // 5. Trang Cài đặt Start và phím chứa nhóm Chụp màn hình.
-    let s = pilune_core::settings::Settings { tab: pilune_core::settings::Tab::Start, ..Default::default() };
+    let s = pilune_core::settings::Settings { tab: pilune_core::settings::Tab::Start, advanced: true, ..Default::default() };
     let sf = pilune::frames::settings(&cx, &s);
     let sn = sf.content.fill(sf.fill);
     let sl = layout(&ink, &sn, 1200.0, 1200.0);

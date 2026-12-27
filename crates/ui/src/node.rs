@@ -250,11 +250,24 @@ impl Sweep {
             let (x, row) = place(at);
             let next = marks.get(i + 1);
             // Có nguồn chỉ ghi mốc bắt đầu từ cuối.
-            let end = next.map_or(start + 400, |n| n.0);
-            let to = next.filter(|n| n.1 < count).map(|n| place(n.1)).filter(|n| n.1 == row).map_or(width, |n| n.0);
-            // Phần đứng trước mốc đầu, như dấu ngoặc, đi cùng chữ đầu.
-            let x = if i == 0 { 0. } else { x };
-            out.push(SweepWord { x, to, top: row as f32 * height, height, start, end: end.max(start + 1) });
+            let end = next.map_or(start + 400, |n| n.0).max(start + 1);
+            let (to, last) = next.filter(|n| n.1 < count).map(|n| place(n.1))
+                .unwrap_or((width, layout.lines.saturating_sub(1)));
+            // Một từ dài hoặc nhóm mốc có thể phủ nhiều hàng. Chia cùng khoảng hát cho các hàng đó.
+            let first = if i == 0 { 0 } else { row };
+            let last = last.max(first);
+            let pieces = u64::from(last - first) + u64::from(to > 0. || last == first);
+            let time = |part: u64| start + (end - start) * part / pieces;
+            for line in first..=last {
+                let part = u64::from(line - first);
+                if part == pieces { break; }
+                let start = time(part);
+                out.push(SweepWord {
+                    x: if i != 0 && line == row { x } else { 0. },
+                    to: if line == last { to } else { width },
+                    top: line as f32 * height, height, start, end: time(part + 1).max(start + 1),
+                });
+            }
         }
         out
     }
@@ -937,6 +950,18 @@ pub const INK: Color = WHITE;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn karaoke_keeps_all_wrapped_rows() {
+        let _ink = crate::Ink::new().unwrap();
+        let s = "Chở mùa qua ô cửa";
+        let style = TextStyle { lines: 12, line: 1.26, ..TextStyle::new(24., 700) };
+        let sweep = Sweep { position: 100, playing: false, marks: vec![(0, 0), (900, s.chars().count())] };
+        let rows = sweep.rows(s, style, 110.);
+        assert!(rows.len() > 1);
+        let words = sweep.words(s, style, 110.);
+        assert!(rows.iter().all(|row| words.iter().any(|w| w.top == row.top)));
+    }
 
     #[test]
     fn karaoke_uses_real_text_positions() {

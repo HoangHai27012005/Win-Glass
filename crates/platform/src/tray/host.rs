@@ -307,11 +307,15 @@ pub(super) fn read_icon(hicon: HICON, slot: u32, fingerprint: &mut Option<u64>) 
     let _color_guard = GdiObj(info.hbmColor.into());
     let _mask_guard = GdiObj(info.hbmMask.into());
 
-    let dc = MemDc(
-        // SAFETY: Tạo memory DC tương thích màn hình; `MemDc` huỷ ngay khi thoát hàm.
-        unsafe { CreateCompatibleDC(None) },
-    );
-    if dc.0.is_invalid() {
+    // GetDIBits không chọn bitmap vào DC. Dùng lại trên chính luồng sở hữu.
+    let dc = ICON_DC.with_borrow_mut(|dc| {
+        if dc.0.is_invalid() {
+            // SAFETY: DC riêng của luồng, MemDc huỷ khi đổi màn hình hoặc thoát luồng.
+            dc.0 = unsafe { CreateCompatibleDC(None) };
+        }
+        dc.0
+    });
+    if dc.is_invalid() {
         return None;
     }
 
@@ -333,7 +337,7 @@ pub(super) fn read_icon(hicon: HICON, slot: u32, fingerprint: &mut Option<u64>) 
         let mut bmi = dib_info(w, h);
         // SAFETY: Bộ đệm `color` có đủ `w * h * 4` byte cho ảnh 32bpp top-down.
         let lines = unsafe {
-            GetDIBits(dc.0, info.hbmColor, 0, h, Some(color.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS)
+            GetDIBits(dc, info.hbmColor, 0, h, Some(color.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS)
         };
         if lines == 0 {
             return None;
@@ -356,7 +360,7 @@ pub(super) fn read_icon(hicon: HICON, slot: u32, fingerprint: &mut Option<u64>) 
             let mut mask_bmi = dib_info(w, h);
             // SAFETY: Bộ đệm `mask` đủ `w * h * 4` byte để đọc mặt nạ 1bpp sang 32bpp.
             let mlines = unsafe {
-                GetDIBits(dc.0, info.hbmMask, 0, h, Some(mask.as_mut_ptr().cast()), &mut mask_bmi, DIB_RGB_COLORS)
+                GetDIBits(dc, info.hbmMask, 0, h, Some(mask.as_mut_ptr().cast()), &mut mask_bmi, DIB_RGB_COLORS)
             };
             if mlines != 0 {
                 for (c, m) in color.as_chunks_mut::<4>().0.iter_mut().zip(mask.as_chunks::<4>().0) {
@@ -399,7 +403,7 @@ pub(super) fn read_icon(hicon: HICON, slot: u32, fingerprint: &mut Option<u64>) 
         let mut bmi = dib_info(w, full_h);
         // SAFETY: Bộ đệm `mask2` đủ cho cả nửa AND lẫn nửa XOR.
         let lines = unsafe {
-            GetDIBits(dc.0, info.hbmMask, 0, full_h, Some(mask2.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS)
+            GetDIBits(dc, info.hbmMask, 0, full_h, Some(mask2.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS)
         };
         if lines == 0 {
             return None;
@@ -870,6 +874,7 @@ struct HostState {
 }
 
 thread_local! {
+    static ICON_DC: RefCell<MemDc> = RefCell::new(MemDc(HDC::default()));
     static STATE: RefCell<Option<HostState>> = const { RefCell::new(None) };
 }
 
@@ -1263,6 +1268,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 
     match m {
         WM_DISPLAYCHANGE => {
+            ICON_DC.set(MemDc(HDC::default()));
             let next_px = max_tray_px();
             STATE.with_borrow_mut(|slot| {
                 if let Some(st) = slot.as_mut() {
@@ -1828,3 +1834,6 @@ mod regression {
         }).join().unwrap();
     }
 }
+
+#[cfg(test)]
+mod replay;

@@ -221,17 +221,16 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     let (l_long, _) = draw("ten-bai-dai", &ink, &n_long, 438.0, 900.0);
     check_panel_invariants("ten-bai-dai", &n_long, &l_long);
 
-    // 7. Cài đặt -> Pill (Cách hoạt động) và Riêng tư (có dòng Apple và nút xoá bộ nhớ đệm).
+    // 7. Cài đặt -> Nhạc và lời và Riêng tư (có dòng Apple và nút xoá bộ nhớ đệm).
     let mut app_set = base_app(&ink, "Out of Time", "The Weeknd", neon);
-    app_set.on(10, Msg::Do(0, Action::Settings(Do::Open(Tab::Pill))));
-    app_set.on(20, Msg::Do(0, Action::Settings(Do::PillMode(true))));
+    app_set.on(10, Msg::Do(0, Action::Settings(Do::Open(Tab::Music))));
     let n_set_pill = view::settings::settings(&Cx::new(&app_set, 0, &ink), app_set.settings.as_ref().unwrap());
     let (l_set_pill, _) = draw("cai-nhac-bia-dong", &ink, &n_set_pill, 1200.0, 2000.0);
     let bad_pill = covered(&n_set_pill, &l_set_pill);
     assert!(bad_pill.is_empty(), "Cài đặt Pill có nút bị che: {bad_pill:?}");
 
     let hits = view::settings::search_index_hits(&Cx::new(&app_set, 0, &ink), "bìa album động");
-    assert!(hits.contains(&(Tab::Pill, "Bìa album động".into())), "{hits:?}");
+    assert!(hits.contains(&(Tab::Music, "Bìa album động".into())), "{hits:?}");
 
     app_set.on(30, Msg::Do(0, Action::Settings(Do::Open(Tab::Privacy))));
     let n_priv = view::settings::settings(&Cx::new(&app_set, 0, &ink), app_set.settings.as_ref().unwrap());

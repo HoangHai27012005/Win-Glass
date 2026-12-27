@@ -93,7 +93,7 @@ impl Session {
         let output_state = screen.clone();
         let notify = wake.clone();
         // Dùng luồng ghi để canh hạn đồng bộ, không tạo luồng theo từng mã 2026.
-        std::thread::Builder::new().spawn(move || {
+        std::thread::Builder::new().name("pty-ghi".into()).spawn(move || {
             loop {
                 let deadline = output_state
                     .lock()
@@ -129,7 +129,7 @@ impl Session {
         })?;
         let t = screen.clone();
         let tx = writer.clone();
-        std::thread::Builder::new().spawn(move || {
+        std::thread::Builder::new().name("pty-doc".into()).spawn(move || {
             let mut buf = [0; 32768];
             let mut timer = None;
             while let Ok(n) = output.read(&mut buf) {

@@ -981,7 +981,7 @@ fn is_existing_file_fast(path: &Path, dead_net_roots: &mut HashSet<String>) -> b
         }
         let owned = path.to_path_buf();
         let (tx, rx) = mpsc::sync_channel(1);
-        let _ = thread::Builder::new().spawn(move || {
+        let _ = thread::Builder::new().name("tim-mang".into()).spawn(move || {
             let ok = fs::metadata(&owned).is_ok_and(|m| m.is_file());
             let _ = tx.send(ok);
         });

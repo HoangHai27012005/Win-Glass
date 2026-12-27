@@ -564,3 +564,119 @@ vòng tin mới trên máy thật để xác định phần CPU còn thiếu khi
 Đo trong cùng bản test debug, SQLite trong RAM, 30 toast văn bản giả, 3 cặp × 500 lượt đọc snapshot. Bản đối chứng dùng hàm đọc từ nhánh gốc với trường toast mặc định để cùng kiểu dữ liệu. Tổng thời gian từng đợt trước 443,47 / 442,80 / 450,22 ms, sau 411,89 / 463,61 / 471,10 ms. Trung vị 0,887 → 0,927 ms/lượt (+0,040 ms). Không có bằng chứng tăng tốc. Đoạn này không tính tra cứu COM, ứng dụng xử lý URI, icon, ghi registry hay vẽ. Tra cứu CLSID dùng chung trong một lần đọc theo ứng dụng, đăng ký mới dùng tín hiệu WAL sẵn có.
 
 Thử COM qua CoRegisterClassObject với GUID ngẫu nhiên, callback nhận đúng app, đối số và cặp khoá/giá trị Unicode giả. Không thử app thật, cuộc gọi thật hoặc thao tác trên taskbar.
+
+## Cài đặt dễ dùng hơn · 28/12/2026
+
+Khảo sát trên dữ liệu mẫu 900 × 640. Trước khi sửa, Giao diện chiếm 6 khung, Start và phím chiếm 5. Nhạc, tải xuống và báo tin cùng nằm sau nút Cách hoạt động của Pill. Quyền quản trị xuất hiện trước các phím hay dùng, nhãn “Vỏ” khó hiểu và trang sắp xếp chưa có thư mục chỉ hiện hai nút. Kho tiện ích lặp nhiều hàng trước khi đến liên kết plugin. Bảng chọn ô Pill rút gọn tên dài bằng dấu ba chấm.
+
+### 12 thao tác
+
+Đếm từ trang Bố trí thanh theo ảnh và hành động gắn với từng nút. Mỗi ô là số lần bấm / số lần cuộn theo khung nhìn, gồm nút lưu hoặc xác nhận, kéo thanh trượt tính một lần. Không tính gõ chữ, hộp chọn tệp của Windows hoặc lấy đường dẫn từ Google. Ghim thực hiện qua menu ứng dụng trên thanh. Tổng cộng giảm từ 32 xuống 28 lần bấm và từ 13 xuống 0 lần cuộn. Đây là kiểm tra đường đi trên mẫu, chưa đo người dùng thật.
+
+| Việc | Trước | Sau | Đường đi mới |
+|---|---:|---:|---|
+| Đổi chiều cao thanh | 2 / 3 | 2 / 0 | Cỡ và màu sắc → Chiều cao thanh |
+| Đổi chủ đề hàng đầu | 2 / 0 | 2 / 0 | Cỡ và màu sắc → Chủ đề |
+| Chọn hình nền trên máy | 2 / 0 | 2 / 0 | Hình nền → Chọn file |
+| Tự ẩn thanh | 2 / 3 | 2 / 0 | Cỡ và màu sắc → Tự ẩn thanh |
+| Tắt lời bài hát | 3 / 0 | 2 / 0 | Nhạc và lời → Lời bài hát |
+| Tắt bìa động | 3 / 0 | 2 / 0 | Nhạc và lời → Bìa album động |
+| Chỉ hiện trên pill | 3 / 1 | 2 / 0 | Thông báo → Chỉ hiện thông báo trên pill |
+| Chặn một ứng dụng | 4 / 1 | 3 / 0 | Thông báo → Chặn ứng dụng → Lưu |
+| Ghim hoặc bỏ ghim | 2 / 0 | 2 / 0 | Bấm phải biểu tượng → Ghim hoặc Bỏ ghim |
+| Đổi phím Terminal | 3 / 3 | 3 / 0 | Phím tắt và Start → Sửa → Lưu |
+| Nối Google Lịch | 3 / 1 | 3 / 0 | Lịch và thời tiết → Nối thêm lịch → Lưu |
+| Đặt lại từ đầu | 3 / 1 | 3 / 0 | Riêng tư và đặt lại → Đặt lại từ đầu → Xác nhận |
+
+### Chi phí dựng trang đầu
+
+Dùng bản test không có thông tin gỡ lỗi. Mỗi phiên bản chạy 7 tiến trình độc lập. Mỗi tiến trình tạo cùng dữ liệu mẫu và bộ vẽ trước khi đo, dựng trang mặc định và tính bố cục 101 lần. Lấy trung vị theo tiến trình rồi lấy trung vị của 7 kết quả. Bộ nhớ tính bằng chênh lệch PrivateUsage trước và sau vòng lặp. Không đo khởi tạo cửa sổ, GPU, thao tác bàn phím thật hay bộ nhớ của Pilune đang chạy.
+
+| Chỉ số | Trước | Sau |
+|---|---:|---:|
+| Dựng cây và bố cục | 2.077 µs | 1.390 µs |
+| Bộ nhớ riêng tăng thêm | 2.724 KiB | 1.256 KiB |
+
+Trang đầu chỉ dựng bốn tiện ích khi chưa lọc. Chọn nhóm, tìm kiếm hoặc bấm Xem tất cả tiện ích để xem phần còn lại. Kết quả có thể thay đổi theo tải máy. Khi mở toàn bộ danh sách, chi phí dựng các ô vẫn còn.
+
+### Kiểm tra giao diện và cấu hình
+
+Đối chiếu 39 ảnh trước và 82 ảnh sau, gồm trang thu gọn và mở rộng. Ba trang Cỡ và màu sắc, Nhạc và lời, Thông báo có thêm ảnh Việt và Anh ở 900 × 400, vẽ 150% trên nền tối và nền xanh sáng hơn. Đây là màu nền mẫu, không kiểm tra giao diện sáng của Windows. Khi đổi chiều cao, lời bài hát và thời gian hiện tin, dấu thay đổi và nút đặt lại xuất hiện. Chỉ các tuỳ chọn trong phạm vi đặt lại của trang được khôi phục. Các kết nối, quyền quản trị và dữ liệu riêng được giữ nguyên.
+
+Bài kiểm tra đối chiếu 101 cặp mục và khoá viết trực tiếp trong mã giao diện cũ. Các khoá sinh động không thuộc danh sách tĩnh này. Kiểm tra riêng trên cây giao diện mẫu cho thao tác đặt lại và hoàn tác, tìm không dấu, vị trí nút và vùng bấm. Chạy lại cả ba crate sau khi cập nhật đường đi trong bài thử, 1.410 bài đạt, 60 bài bỏ qua. Một bài thử kho đăng nhập Windows lỗi ở lượt đầu và đạt ở lượt sau, chưa xác định nguyên nhân.
+
+## Rà lỗi sau khi gộp · 28/12/2026
+
+Đo bằng bài thử Rust với dữ liệu mẫu trên Windows. Mỗi tình huống dưới đây chạy một lượt trước và một lượt sau sửa, không đo CPU hoặc RAM của Pilune thật.
+
+| Tình huống | Trước | Sau |
+| --- | --- | --- |
+| Banner, tệp ghi dở và hai phiên chồng nhau | 6/8 đạt | 8/8 đạt |
+| Đổi thông báo cùng mã khi đang trả lời | Còn trang trả lời cũ | Đóng trang, xóa bản nháp, 0 lệnh gửi |
+| Chọn lại trang vừa đặt lại | Mất bản hoàn tác | Giữ đến khi chuyển trang |
+| Một khoảng hát trải qua nhiều dòng, rộng 110 px bố cục | Thiếu dòng | Đủ mọi dòng do DirectWrite trả về |
+| Hai chữ kana có dấu kết hợp | 4 nhịp | 2 nhịp |
+
+Credential Manager chỉ dùng tiền tố thử. Kiểm tra khóa riêng xác nhận bài xóa tiền tố không giữ khóa chung trước sửa và có giữ sau sửa. Phép thử tạm chạy hai luồng, mỗi luồng 32 lượt cố định, kiểm tra từng lần ghi, thay và xóa. Không thấy lần đọc cũ nào ở cả hai đợt, nên chưa xác nhận nguyên nhân của lần trượt trước đây. Đã bỏ phép đo tạm, giữ cả hai bài thử gốc.
+
+Không chạy quy trình thay phiên thật, tắt máy, gỡ cài đặt, hook hệ thống, phát nhạc hoặc kích hoạt thông báo thật. Kiểm tra banner chỉ dùng HKCU\Software\PiluneTest.
+
+Lượt cuối sau khi bỏ phép đo tạm đạt 44 bài core, 29 bài platform và 5 bài UI. Hai bài có dấu ignore giữ nguyên. Bài TitleBatch ở crate app đạt trong lượt kiểm tra riêng. Clippy toàn workspace với mọi target và -D warnings trả mã 0.
+
+## CPU nền và tin khay, 28/12/2026
+
+Đối chiếu mã từ 85c1da3. Số nền được giao của 5c4c3ff là 148 triệu chu kỳ/phút ở khay. Trong 30 phút có 12.670 tin 0x4EF và 6.982 tin WM_COPYDATA. Chưa biết tỷ lệ từng loại gói bên trong 0x4A.
+
+- Mọi tin qua một khoá đếm mã trong BTreeMap (có thể cấp phát khi gặp mã mới), thêm bộ đếm nguyên tử theo nhóm. Không ghi nhật ký từng tin.
+- 0x4EF hỏi trạng thái nhận thông báo. Kiểm PID đích, phân biệt tin hàng đợi (PostMessageW) và tin đồng bộ. Tin đồng bộ trùng cả hai tham số trong 250 ms lấy kết quả có sẵn. Trượt thì chuyển tiếp với hạn 1 giây. Không đọc icon, mở tiến trình hay phát sự kiện.
+- 0x4A mượn tối đa 4 KiB. Hỏi vị trí icon khoá bản đồ vị trí, trả ngay khi biết. Hỏi appbar tra bộ nhớ đệm 250 ms theo mã và dữ liệu, riêng vị trí còn chép kết quả qua bộ nhớ chung. Tin sửa icon có thể cấp phát UTF-16 và String cho chú thích. Luôn chuyển tiếp tin icon kể cả bong bóng trùng, giữ kết quả đích và ngoại lệ lần thêm đầu. Không thể bỏ qua ảnh chỉ vì HICON trùng vì Windows có thể dùng lại handle.
+- Ảnh màu có alpha so dấu vân tay điểm ảnh, kích thước và ô trước khi thu nhỏ. Ảnh cũ đọc cả mặt nạ. Chỉ tra thông tin tiến trình khi thêm, đổi chủ hoặc cập nhật bản dự phòng. Đổi đích bấm mới đồng bộ bảng đích khi sửa. Thay đổi thấy được đánh dấu bẩn và gộp sự kiện sau 30 ms khi không tạm dừng.
+
+### Việc lúc yên và luồng chính
+
+Đo release bằng QueryThreadCycleTime, trung vị 5 lần chạy riêng từng bài với --ignored --exact. Đơn vị chu kỳ/lượt. Không thay đổi thuật toán ở bảng này.
+
+| Nguồn | Bài đo | Lượt mỗi lần | Trung vị |
+|---|---|---:|---:|
+| Mẫu máy khi đóng thẻ | machine::perf_poll_machine | 360 | 1.589.217 |
+| Chỉ CPU và RAM | cùng bài | 360 | 116.675 |
+| Riêng KMT | cùng bài | 30 | 50.049.129 |
+| Mốc DB và WAL | agents::perf_poll_agents | 2.000 | 361.689 |
+| Truy vấn T3 mở lại | cùng bài | 50 | 27.696.739 |
+| Truy vấn T3 dùng lại | cùng bài | 50 | 6.849.539 |
+
+- Worker chờ Condvar tới việc hoặc hạn gần nhất. Mỗi nhịp 2 giây khi thanh hiện có mẫu máy, mốc T3 nếu bật, WAL thông báo dự phòng, xét nhu cầu token, lưu lượng và hoạt động đĩa nếu dùng. Chi tiết các nguồn còn lại ở bảng nhịp phía trên. Mẫu máy khoảng 47,7 triệu chu kỳ/phút, vẫn dùng cho lịch sử CPU/GPU/RAM và kiểm tra RAM tự động khi đóng thẻ. KMT chỉ chạy khi xem GPU hoặc PerfLib không cho được số. Không bỏ lịch sử hay giãn nhịp.
+- Hai mốc T3 khoảng 10,85 triệu chu kỳ/phút. Khi không đổi đã bỏ kết nối và không truy vấn. Theo dõi thư mục có thể nhận cả thay đổi tệp khác và không bảo đảm thấy từng lần ghi WAL khi tệp còn mở. Chưa có phép đo chứng minh thay bằng sự kiện vừa nhanh hơn vừa giữ độ trễ. Khi kết quả ổn định và T3 vẫn ghi, nhịp đọc giãn đến 6 giây. Token không quét khi danh sách trống. Chưa tìm thấy việc tốn trên ngưỡng có thể bỏ an toàn.
+- Threadpool chờ vô hạn ở registry nền màn hình, radio, mic, camera và giao diện. Chờ tiến trình thoát là một lần. WinRT nhạc đăng ký thuộc tính, phát và dòng thời gian của phiên chính, chỉ theo dõi phát ở phiên khác. Các đăng ký được gỡ khi bỏ đối tượng. Không thấy timer định kỳ thừa trong các đường này. Chưa quy được chu kỳ từng luồng ntdll cho từng callback.
+- main dùng GetMessageW. Bộ đếm re gồm di chuyển, hit-test và con trỏ, hen-gio là WM_TIMER, noi-bo gồm mọi mã từ WM_APP trở lên. Callback chạy trong khi chờ được tính vào lay. Số chung 63 triệu chu kỳ/phút không phân tách ba nhóm. Không có mẫu mới chỉ rõ phần thừa nên giữ nguyên.
+
+### Nhận diện luồng
+
+Đặt tên ở 20 vị trí tạo luồng trong platform, gồm phim, phim-gui, ghi-trang-thai, doi-cau-hinh, ghi-cau-hinh, sap-xep, chi-tiet-may và các luồng phụ trợ lệnh, terminal, mạng, plugin. Không đổi vòng chờ hay ưu tiên. Chưa xác định luồng Rust khoảng 50 triệu chu kỳ/phút trong bản thật là luồng nào.
+
+files::tests::perf_startup_files, --ignored --exact, release, 5 lần mỗi bên, mỗi lần mở 6 kho tạm. Trung vị số luồng ghi trạng thái và theo dõi cấu hình có tên tăng từ 0/12 lên 12/12. Thời gian mở 112,09 → 133,90 ms, khác tải biên dịch nên không suy ra chi phí đặt tên. Mục tiêu là nhận diện, không tính là giảm CPU. Không cài hook để đo tên hai luồng phím.
+
+### Phát lại tin khay
+
+Bài tray::host::replay::cycles, --ignored --exact, release. Hai HWND_MESSAGE ngoài màn hình, cùng một luồng nhận, luồng gửi riêng. Đích giả trả 37 và đếm số lần chuyển tiếp. Dùng QueryThreadCycleTime cho luồng nhận, tính cả GetMessageW và đích giả. Không chạy Shell_TrayWnd, Explorer hay vòng hẹn giờ thật. Tạm dừng phát sự kiện, kiểm cờ thay đổi. Chạy 5 cặp đảo thứ tự trước/sau, mỗi số là trung vị của 5 trung vị, mỗi lần 7 lô × 1.000 tin sau làm nóng. Có tải biên dịch đồng thời trong một phần phép đo.
+
+| Chu kỳ/tin | Trước | Sau |
+|---|---:|---:|
+| 0x4EF trùng | 66.263 | 67.587 |
+| 0x4EF khác tham số | 87.532 | 90.102 |
+| 0x4A hỏi trạng thái appbar trùng | 64.152 | 66.655 |
+| 0x4A sửa chú thích trùng | 98.601 | 104.512 |
+| 0x4A bong bóng lặp | 104.765 | 106.266 |
+| 0x4A ảnh và chú thích trùng | 436.082 | 368.508 |
+
+Dùng lại một DC bộ nhớ riêng trên luồng khay, trả khi đổi màn hình hoặc thoát luồng. Vẫn lấy bitmap mới từ GetIconInfo mỗi lần và so điểm ảnh trước khi thu nhỏ. Ảnh giảm ở cả 5 cặp (406.123 → 311.389, 416.664 → 323.730, 436.082 → 421.446, 485.275 → 374.127, 441.362 → 368.508). Chênh hai trung vị 67.574 chu kỳ/tin, giảm 15,5%. Đạt khoảng 5 triệu chu kỳ/phút nếu có 74 tin ảnh/phút, tương ứng khoảng 32% tổng 0x4A ở mẫu được giao. Chưa biết tỷ lệ thật. Không quy mức giảm này cho toàn khay.
+
+Các hàng không có ảnh không đi qua DC và dao động theo tải. Giữ nguyên đường trả lời sớm 250 ms, không mở rộng thời hạn. Không bỏ kiểm PID, không chặn chuyển tiếp icon hay bong bóng. Chênh lớn nhất của các hàng 0x4A không ảnh là 5.911 chu kỳ, tương ứng khoảng 1,38 triệu/phút nếu toàn bộ 0x4A đều như hàng đó. Chưa có bằng chứng để thêm bộ nhớ đệm cho chú thích hoặc đổi bộ đếm tin.
+
+## Di chuột đánh thức luồng chính, 28/12/2026
+
+Đếm WinEvent thụ động 40 giây trên máy thật khi có di chuột: hook vị trí của cửa sổ đang dùng nhận 8.598 sự kiện con trỏ (hwnd rỗng, OBJID_CURSOR) và chỉ 11 sự kiện cửa sổ. Hook đổi tên toàn máy, đã bỏ trước đó, chỉ có 91 sự kiện con trỏ, nên nó không phải nguồn chính như ghi nhận ban đầu.
+
+Windows không cho lọc theo đối tượng. Lúc chuột đi, Pilune gỡ hook và xem khung cửa sổ đang dùng mỗi 150 ms. Con trỏ đứng yên khoảng 1 giây thì nghe lại, nên lúc yên không có nhịp hẹn giờ nào.
+
+`apps::tests::cpu_cursor`, --ignored --exact, bản debug, 1.000 sự kiện giả trong 5 giây, 5 cặp xen kẽ. Trung vị chu kỳ luồng nhận mỗi 5 giây: 206.060.320 → 18.191.417 (giảm 91%). Số lần bị gọi: 1.000 → 31. Cặp đầu của đường cũ chỉ nhận 431 sự kiện. Chưa đo trên bản chạy thật.

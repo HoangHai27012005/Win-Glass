@@ -1088,6 +1088,10 @@ mod tests {
             .flatten().unwrap();
         assert!(a.cover.is_some());
         assert_eq!(a.cover, b.cover);
+        // Trình phát thường báo tên bài trước, bìa tới sau. Cùng album thì giữ bìa để khỏi nháy.
+        let late = RawMedia { has_cover: false, ..track("C") };
+        let c = state.apply(Some(late), 3, 0, 130, || None, counting_decode).flatten().unwrap();
+        assert_eq!((a.cover, a.backdrop), (c.cover, c.backdrop));
     }
 
     #[test]

@@ -1660,11 +1660,11 @@ fn run_bytes_timed(
     }
     let stdout = child.stdout.take().ok_or_else(|| t!("không đọc được đầu ra lệnh", "Cannot read command output").to_string())?;
     let (tx, rx) = mpsc::sync_channel(1);
-    let reader = thread::spawn(move || {
+    let reader = thread::Builder::new().name("plugin-doc".into()).spawn(move || {
         let mut buf = Vec::new();
         let res = stdout.take(CMD_LIMIT + 1).read_to_end(&mut buf).map(|_| buf);
         let _ = tx.send(res);
-    });
+    }).expect("Không tạo được luồng plugin-doc");
 
     let read_res = rx.recv_timeout(timeout.saturating_sub(elapsed(&start)));
     let bytes = match read_res {

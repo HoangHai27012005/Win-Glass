@@ -315,7 +315,7 @@ fn relay_wait(
     if TOOLS.iter().any(|t| t.1 == tool) {
         let tool = tool.to_owned();
         let (tx, rx) = mpsc::channel();
-        let _ = thread::Builder::new().spawn(move || {
+        let _ = thread::Builder::new().name("gui-hook".into()).spawn(move || {
             if let Ok(name) = name() {
                 pipe::send(&name, &tool, std::io::stdin());
             }
