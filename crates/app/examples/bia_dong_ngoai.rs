@@ -1,5 +1,5 @@
-//! Ví dụ đo hiệu năng bộ phát bìa động ngoài tiến trình (`--bia-dong` + `IMFMediaEngineEx`
-//! windowless swap chain + `ICompositorInterop::CreateCompositionSurfaceForHandle`).
+//! Ví dụ đo hiệu năng bộ phát bìa động ngoài tiến trình (`--bia-dong`: giải mã CPU,
+//! swap chain WARP + `ICompositorInterop::CreateCompositionSurfaceForHandle`).
 //!
 //! Cửa sổ nhỏ, tắt tiếng, tự thoát, kiểm tra RAM tiến trình chính (< 3 MB), RAM/CPU tiến trình phụ,
 //! độ trễ tới khung hình đầu (< 400 ms), kiểm tiến trình video chạy thật và không hiện trong SMTC.
@@ -166,7 +166,7 @@ fn run_bench(mp4: &Path, secs: u64, cycles: usize) -> Result<(), String> {
         let ping = Arc::new((Mutex::new(false), Condvar::new()));
         let ping_cb = ping.clone();
         let t_open = Instant::now();
-        let mut player = ArtPlayer::open(mp4, 130.0, true, move || {
+        let mut player = ArtPlayer::open(mp4, true, move || {
             let (lock, cv) = &*ping_cb;
             if let Ok(mut g) = lock.lock() {
                 *g = true;
@@ -248,7 +248,7 @@ fn run_bench(mp4: &Path, secs: u64, cycles: usize) -> Result<(), String> {
         let mut switch_ms = None;
         if c == cycles {
             let t_sw = Instant::now();
-            if player.switch(mp4, 130.0, true) {
+            if player.switch(mp4, true) {
                 while t_sw.elapsed() < Duration::from_secs(3) {
                     if player.poll_ready(ui.compositor()) {
                         switch_ms = Some(t_sw.elapsed().as_secs_f64() * 1000.0);

@@ -215,6 +215,23 @@ fn cover_scrim(pic: &pilune_core::data::Pic) -> [f32; 3] {
     [band(0, 4, 0.26), band(3, 7, 0.40), band(6, 10, 0.58)]
 }
 
+/// Lớp phủ trang lời: thấy trọn bìa, chỉ tối thêm khi bìa sáng. Câu hát cỡ lớn và đậm nên cần ít tương phản hơn dòng
+/// chữ nhỏ ở đầu trang. Bìa động có khung sáng hơn ảnh tĩnh nên mức tối thiểu cao hơn một chút.
+fn lyric_scrim(cover: [f32; 3], moving: bool, h: f32, deep: Color) -> Vec<(f32, Color)> {
+    let least = if moving { 0.26 } else { 0.18 };
+    let top = cover[0].max(least + 0.10);
+    // `cover` giữ chỗ sáng nhất dưới 92; câu hát cần dưới 115 để chữ trắng đạt 4,5:1.
+    let verse = (1. - (1. - cover[1].max(cover[2])) * 115. / 92.).max(least);
+    let mut stops = vec![(0., BLACK.alpha(top)), (130. / h, BLACK.alpha(top)), (190. / h, BLACK.alpha(verse))];
+    if h > PANEL_W {
+        // Bìa dọc cao hơn trang lời, không có mép dưới cần giấu.
+        stops.push((1., BLACK.alpha(verse)));
+    } else {
+        stops.extend([(0.86, BLACK.alpha(verse)), (0.98, deep), (1., deep)]);
+    }
+    stops
+}
+
 #[derive(Clone)]
 struct CoverBackdrop {
     image: pilune_core::data::Pic,
@@ -266,7 +283,7 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
             // Cả hai nút vẽ một lần lên cùng mặt ảnh, không thêm lớp hay mặt nạ GPU.
             let still = stack([
                 fill(Node::new(Kind::Pic(bg))),
-                fill(space()).fill(Fill::Fade(vec![(0.72, deep.alpha(0.)), (0.98, deep)])),
+                fill(space()).fill(Fill::Fade(vec![(0.82, deep.alpha(0.)), (0.98, deep)])),
             ]);
             let motion = if cx.app.animated_art_allowed() {
                 Motion::Cover { playing: cx.art.is_none() && cx.app.media.as_ref().is_some_and(|m| m.playing) }
@@ -277,24 +294,22 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
         }
         if let Some(art) = cx.art {
             layers.push(surface(art.clone(), PANEL_W, h).key(Key::at("home-video", art.id), Motion::Slide));
-            // Bìa động có khung sáng hơn bìa tĩnh.
-            scrim[0] = scrim[0].max(0.60);
         }
-        let lyrics = cx.app.lyrics_open();
-        let middle = if lyrics { scrim[1].max(0.62) } else if cx.art.is_some() {
-            0.46
+        let stops = if cx.app.lyrics_open() {
+            lyric_scrim(scrim, cx.art.is_some(), h, deep)
         } else {
-            (scrim[1] - 0.12).max(0.28)
+            let middle = if cx.art.is_some() { 0.46 } else { (scrim[1] - 0.12).max(0.28) };
+            // Mốc 150 DIP nằm ngay dưới thanh tua. Tan hết trước mép cuối, kể cả khi trôi nhẹ.
+            vec![
+                (0., BLACK.alpha(scrim[0].max(if cx.art.is_some() { 0.60 } else { 0. }))),
+                (150. / h, BLACK.alpha(scrim[0].max(scrim[1]).max(if cx.art.is_some() { 0.60 } else { 0. }))),
+                (0.44, BLACK.alpha(middle)),
+                (0.62, deep.alpha(scrim[2])),
+                (0.97, deep),
+                (1., deep),
+            ]
         };
-        // Mốc 150 DIP nằm ngay dưới thanh tua. Tan hết trước mép cuối, kể cả khi trôi nhẹ.
-        layers.push(space().size(PANEL_W, h).fill(Fill::Fade(vec![
-            (0., BLACK.alpha(scrim[0])),
-            (150. / h, BLACK.alpha(scrim[0].max(scrim[1]))),
-            (0.44, BLACK.alpha(middle)),
-            (0.62, deep.alpha(if lyrics { 0.95 } else { scrim[2] })),
-            (if lyrics { 0.76 } else { 0.97 }, deep),
-            (1., deep),
-        ])).key(Key::of("home-scrim"), Motion::PageBackdrop));
+        layers.push(space().size(PANEL_W, h).fill(Fill::Fade(stops)).key(Key::of("home-scrim"), Motion::PageBackdrop));
         return Some(fill(stack(layers)));
     }
     // Chỉ bật quầng cố định đầu bảng khi ô Nhạc đứng đầu danh sách ô đang hiện.

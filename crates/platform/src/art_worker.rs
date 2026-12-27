@@ -1,19 +1,19 @@
 //! Bộ phát bìa album động tách sang tiến trình phụ (`pilune.exe --bia-dong`).
 //!
-//! Tiến trình phụ nạp `mfplat.dll` theo yêu cầu, giải mã bằng `IMFMediaEngineEx` ở chế độ
-//! windowless swap chain trên GPU rồi gửi handle swap chain qua `stdout`. Tiến trình chính
+//! Tiến trình phụ nạp Media Foundation theo yêu cầu, giải mã H.264 bằng CPU, đưa hình ra swap chain
+//! của WARP rồi gửi handle swap chain qua `stdout`. Tiến trình chính
 //! dùng `DuplicateHandle` + `ICompositorInterop::CreateCompositionSurfaceForHandle` tạo
 //! `CompositionSurfaceBrush`, không nạp bất kỳ DLL Media Foundation nào vào tiến trình chính.
 
 use std::ffi::c_void;
 use std::io::{self, BufRead, BufReader, Write};
-use std::mem::size_of;
+use std::mem::{ManuallyDrop, size_of};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,23 +23,32 @@ use windows::UI::Composition::{
     ICompositionSurface,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, E_NOINTERFACE, FILETIME, FreeLibrary,
-    HANDLE, HMODULE, RECT, S_OK,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, E_FAIL, FILETIME, HANDLE, HMODULE,
 };
-use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
-    D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
-};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-    D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+    ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::DirectComposition::DCompositionCreateSurfaceHandle;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter, IDXGIFactory6,
+    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactoryMedia, IDXGISwapChain1,
 };
+use windows::Win32::Media::MediaFoundation::{
+    CLSID_MSH264DecoderMFT, CODECAPI_AVDecNumWorkerThreads, CODECAPI_AVDecVideoAcceleration_H264,
+    ICodecAPI, IMFMediaBuffer, IMFSample, IMFSourceReader, IMFTransform, MF_E_BUFFERTOOSMALL,
+    MF_E_END_OF_STREAM, MF_E_INVALIDMEDIATYPE, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MFSTARTUP_LITE,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_OUTPUT_DATA_BUFFER, MFVideoFormat_NV12,
+};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -49,10 +58,9 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WinRT::Composition::ICompositorInterop;
-use windows::core::{BOOL, BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, s, w};
-
-use crate::artwork::path_to_file_uri;
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, s, w};
 
 /// Đối số để `pilune.exe` chạy làm tiến trình phụ giải mã bìa động.
 pub const WORKER_ARG: &str = "--bia-dong";
@@ -75,7 +83,6 @@ pub struct ArtPlayer {
     _job: Option<OwnedHandle>,
     stdin: Option<ChildStdin>,
     path: PathBuf,
-    side: i32,
     playing: bool,
     seq: u64,
     pending: Arc<Mutex<Option<(u64, OwnedHandle, bool)>>>,
@@ -92,29 +99,25 @@ impl ArtPlayer {
     /// gọi `on_state` để luồng giao diện gọi [`Self::poll_ready`].
     pub fn open(
         path: &Path,
-        surface_px: f32,
         playing: bool,
         on_state: impl Fn() + Send + Sync + 'static,
     ) -> windows::core::Result<Self> {
-        Self::spawn(Some(path), surface_px, playing, on_state)
+        Self::spawn(Some(path), playing, on_state)
     }
 
     /// Khởi tạo D3D và Media Foundation trong lúc chờ tải MP4. Chưa mở nguồn nào.
     pub fn prepare(on_state: impl Fn() + Send + Sync + 'static) -> windows::core::Result<Self> {
-        Self::spawn(None, 130.0, false, on_state)
+        Self::spawn(None, false, on_state)
     }
 
     fn spawn(
         path: Option<&Path>,
-        surface_px: f32,
         playing: bool,
         on_state: impl Fn() + Send + Sync + 'static,
     ) -> windows::core::Result<Self> {
         let exe = std::env::current_exe().map_err(|e| {
             windows::core::Error::new(HRESULT(0x8000_4005u32 as i32), format!("current_exe: {e}"))
         })?;
-        let side = clamp_side(surface_px);
-        let trace = std::env::var_os("PILUNE_ART_TRACE").is_some();
         let mut cmd = Command::new(exe);
         #[cfg(test)]
         if path.is_none() {
@@ -126,14 +129,14 @@ impl ArtPlayer {
         #[cfg(not(test))]
         cmd.arg(WORKER_ARG);
         if let Some(path) = path {
-            cmd.arg(side.to_string()).arg(u8::from(playing).to_string()).arg(path);
+            cmd.arg(u8::from(playing).to_string()).arg(path);
         }
         let mut child = cmd
             .env_remove(GUARD_PID_ENV)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(if trace { Stdio::inherit() } else { Stdio::null() })
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|e| {
                 windows::core::Error::new(
@@ -234,7 +237,6 @@ impl ArtPlayer {
             _job: job,
             stdin: Some(stdin),
             path: path.map(Path::to_path_buf).unwrap_or_default(),
-            side,
             playing,
             seq: u64::from(path.is_some()),
             pending,
@@ -247,21 +249,16 @@ impl ArtPlayer {
         })
     }
 
-    pub fn same_size(&self, surface_px: f32) -> bool {
-        self.side == clamp_side(surface_px)
-    }
-
     /// Chuyển sang file khác trên cùng tiến trình phụ đang chạy (tránh mở tiến trình mới).
-    pub fn switch(&mut self, path: &Path, surface_px: f32, playing: bool) -> bool {
+    pub fn switch(&mut self, path: &Path, playing: bool) -> bool {
         if self.failed() {
             return false;
         }
         self.seq = self.seq.saturating_add(1);
         self.path = path.to_path_buf();
-        self.side = clamp_side(surface_px);
         self.playing = playing;
         self.close_surface();
-        let cmd = format_open_cmd(self.seq, self.side, playing, path);
+        let cmd = format_open_cmd(self.seq, playing, path);
         self.send_line(&cmd)
     }
 
@@ -435,15 +432,10 @@ fn set_err(failed: &AtomicBool, slot: &Mutex<Option<String>>, msg: &str) {
     failed.store(true, Ordering::Release);
 }
 
-fn clamp_side(surface_px: f32) -> i32 {
-    let px = (surface_px.clamp(64.0, 512.0).ceil() as i32 + 1) & !1;
-    px.max(64)
-}
-
-fn format_open_cmd(seq: u64, side: i32, playing: bool, path: &Path) -> String {
+fn format_open_cmd(seq: u64, playing: bool, path: &Path) -> String {
     let play_flag = u8::from(playing);
     let clean = path.to_string_lossy().replace(['\r', '\n'], "");
-    format!("open {seq} {side} {play_flag} {clean}\n")
+    format!("open {seq} {play_flag} {clean}\n")
 }
 
 fn parse_ready_line(line: &str) -> Option<(u64, usize, bool)> {
@@ -485,850 +477,447 @@ fn dup_current_handle(src: HANDLE) -> windows::core::Result<OwnedHandle> {
 }
 
 // ============================================================================
-// Tiến trình phụ `--bia-dong`: `IMFMediaEngineEx` windowless swap chain (GPU)
+// Tiến trình phụ `--bia-dong`: giải mã H.264 bằng CPU, đưa hình qua WARP
+//
+// Bộ giải mã GPU và driver đồ hoạ chiếm hơn 60 MB, trong khi clip chỉ khoảng 0,2 triệu điểm ảnh. Bộ giải mã
+// H.264 của Windows chạy một luồng CPU cùng swap chain WARP chỉ cần khoảng 16 MB và không đánh thức GPU.
 // ============================================================================
 
-const MF_VERSION: u32 = 0x0002_0070; // 131184
-const MFSTARTUP_LITE: u32 = 1;
-const MF_MEDIA_ENGINE_FORCEMUTE: u32 = 4;
-const MF_MEDIA_ENGINE_REAL_TIME_MODE: u32 = 8;
-const MF_MEDIA_ENGINE_DISABLE_LOCAL_PLUGINS: u32 = 16;
-
-const MF_EVENT_ERROR: u32 = 5;
-const MF_EVENT_LOADEDMETADATA: u32 = 10;
-const MF_EVENT_LOADEDDATA: u32 = 11;
-const MF_EVENT_PLAYING: u32 = 13;
-const MF_EVENT_CANPLAY: u32 = 14;
-const MF_EVENT_FORMATCHANGE: u32 = 1000;
-const MF_EVENT_FIRSTFRAMEREADY: u32 = 1009;
-
-const CLSID_MF_MEDIA_ENGINE_CLASS_FACTORY: GUID =
-    GUID::from_u128(0xb44392da_499b_446b_a4cb_005fead0e6d5);
-const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
-const IID_IMF_MEDIA_ENGINE_CLASS_FACTORY: GUID =
-    GUID::from_u128(0x4d645ace_26aa_4688_9be1_df3516990b93);
-const IID_IMF_MEDIA_ENGINE_EX: GUID = GUID::from_u128(0x83015ead_b1e6_40d0_a98a_37145ffe1ad1);
-const IID_IMF_MEDIA_ENGINE_NOTIFY: GUID = GUID::from_u128(0xfee7c112_e776_42b5_9bbf_0048524e2bd5);
-
-const MF_MEDIA_ENGINE_CALLBACK: GUID = GUID::from_u128(0xc60381b8_83a4_41f8_a3d0_de05076849a9);
-const MF_MEDIA_ENGINE_DXGI_MANAGER: GUID = GUID::from_u128(0x065702da_1094_486d_8617_ee7cc4ee4648);
-const MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT: GUID =
-    GUID::from_u128(0x5066893c_8cf9_42bc_8b8a_472212e52726);
-
-#[repr(C)]
-struct MfVideoNormalizedRect {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-}
-
-#[repr(C)]
-struct MfArgb {
-    b: u8,
-    g: u8,
-    r: u8,
-    a: u8,
-}
-
-// Bố cục vtable lấy nguyên từ `windows-0.101.0/.../MediaFoundation/mod.rs`.
-#[repr(C)]
-struct AttributesVtbl {
-    base: IUnknown_Vtbl,
-    _get_item: usize,
-    _get_item_type: usize,
-    _compare_item: usize,
-    _compare: usize,
-    _get_uint32: usize,
-    _get_uint64: usize,
-    _get_double: usize,
-    _get_guid: usize,
-    _get_string_length: usize,
-    _get_string: usize,
-    _get_allocated_string: usize,
-    _get_blob_size: usize,
-    _get_blob: usize,
-    _get_allocated_blob: usize,
-    _get_unknown: usize,
-    _set_item: usize,
-    _delete_item: usize,
-    _delete_all_items: usize,
-    set_uint32: unsafe extern "system" fn(*mut c_void, *const GUID, u32) -> HRESULT,
-    _set_uint64: usize,
-    _set_double: usize,
-    _set_guid: usize,
-    _set_string: usize,
-    _set_blob: usize,
-    set_unknown: unsafe extern "system" fn(*mut c_void, *const GUID, *mut c_void) -> HRESULT,
-}
-
-#[repr(C)]
-struct DxgiManagerVtbl {
-    base: IUnknown_Vtbl,
-    _close_device_handle: usize,
-    _get_video_service: usize,
-    _lock_device: usize,
-    _open_device_handle: usize,
-    reset_device: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) -> HRESULT,
-}
-
-#[repr(C)]
-struct FactoryVtbl {
-    base: IUnknown_Vtbl,
-    create_instance:
-        unsafe extern "system" fn(*mut c_void, u32, *mut c_void, *mut *mut c_void) -> HRESULT,
-}
-
-#[repr(C)]
-struct MediaEngineVtbl {
-    base: IUnknown_Vtbl,
-    _get_error: usize,
-    _set_error_code: usize,
-    _set_source_elements: usize,
-    set_source: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT,
-    _get_current_source: usize,
-    _get_network_state: usize,
-    _get_preload: usize,
-    _set_preload: usize,
-    _get_buffered: usize,
-    load: unsafe extern "system" fn(*mut c_void) -> HRESULT,
-    _can_play_type: usize,
-    get_ready_state: unsafe extern "system" fn(*mut c_void) -> u16,
-    _is_seeking: usize,
-    get_current_time: unsafe extern "system" fn(*mut c_void) -> f64,
-    _set_current_time: usize,
-    _get_start_time: usize,
-    _get_duration: usize,
-    is_paused: unsafe extern "system" fn(*mut c_void) -> BOOL,
-    _get_default_playback_rate: usize,
-    _set_default_playback_rate: usize,
-    _get_playback_rate: usize,
-    _set_playback_rate: usize,
-    _get_played: usize,
-    _get_seekable: usize,
-    _is_ended: usize,
-    _get_auto_play: usize,
-    set_auto_play: unsafe extern "system" fn(*mut c_void, BOOL) -> HRESULT,
-    _get_loop: usize,
-    set_loop: unsafe extern "system" fn(*mut c_void, BOOL) -> HRESULT,
-    play: unsafe extern "system" fn(*mut c_void) -> HRESULT,
-    pause: unsafe extern "system" fn(*mut c_void) -> HRESULT,
-    _get_muted: usize,
-    set_muted: unsafe extern "system" fn(*mut c_void, BOOL) -> HRESULT,
-    _get_volume: usize,
-    set_volume: unsafe extern "system" fn(*mut c_void, f64) -> HRESULT,
-    _has_video: usize,
-    _has_audio: usize,
-    get_native_video_size: unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32) -> HRESULT,
-    _get_video_aspect_ratio: usize,
-    shutdown: unsafe extern "system" fn(*mut c_void) -> HRESULT,
-    _transfer_video_frame: usize,
-    _on_video_stream_tick: usize,
-}
-
-#[repr(C)]
-struct MediaEngineExVtbl {
-    base: MediaEngineVtbl,
-    _set_source_from_byte_stream: usize,
-    _get_statistics: usize,
-    update_video_stream: unsafe extern "system" fn(
-        *mut c_void,
-        *const MfVideoNormalizedRect,
-        *const RECT,
-        *const MfArgb,
-    ) -> HRESULT,
-    _get_balance: usize,
-    _set_balance: usize,
-    _is_playback_rate_supported: usize,
-    _frame_step: usize,
-    _get_resource_characteristics: usize,
-    _get_presentation_attribute: usize,
-    _get_number_of_streams: usize,
-    _get_stream_attribute: usize,
-    _get_stream_selection: usize,
-    _set_stream_selection: usize,
-    _apply_stream_selections: usize,
-    _is_protected: usize,
-    _insert_video_effect: usize,
-    _insert_audio_effect: usize,
-    _remove_all_effects: usize,
-    _set_timeline_marker_timer: usize,
-    _get_timeline_marker_timer: usize,
-    _cancel_timeline_marker_timer: usize,
-    _is_stereo_3d: usize,
-    _get_stereo_3d_frame_packing_mode: usize,
-    _set_stereo_3d_frame_packing_mode: usize,
-    _get_stereo_3d_render_mode: usize,
-    _set_stereo_3d_render_mode: usize,
-    enable_windowless_swapchain_mode: unsafe extern "system" fn(*mut c_void, BOOL) -> HRESULT,
-    get_video_swapchain_handle: unsafe extern "system" fn(*mut c_void, *mut HANDLE) -> HRESULT,
-    _enable_horizontal_mirror_mode: usize,
-    _get_audio_stream_category: usize,
-    _set_audio_stream_category: usize,
-    _get_audio_endpoint_role: usize,
-    _set_audio_endpoint_role: usize,
-    _get_real_time_mode: usize,
-    _set_real_time_mode: usize,
-    _set_current_time_ex: usize,
-    enable_time_update_timer: unsafe extern "system" fn(*mut c_void, BOOL) -> HRESULT,
-}
-
-#[repr(C)]
-struct NotifyVtbl {
-    base: IUnknown_Vtbl,
-    event_notify: unsafe extern "system" fn(*mut c_void, u32, usize, u32) -> HRESULT,
-}
-
-#[repr(C)]
-struct NotifyObj {
-    vtbl: *const NotifyVtbl,
-    refs: AtomicU32,
-    tx: mpsc::Sender<WorkerMsg>,
-}
-
-static NOTIFY_VTBL: NotifyVtbl = NotifyVtbl {
-    base: IUnknown_Vtbl {
-        QueryInterface: notify_qi,
-        AddRef: notify_add_ref,
-        Release: notify_release,
-    },
-    event_notify: notify_event,
-};
-
-unsafe extern "system" fn notify_qi(
-    this: *mut c_void,
-    riid: *const GUID,
-    ppv: *mut *mut c_void,
-) -> HRESULT {
-    if ppv.is_null() {
-        return HRESULT(0x8000_4003u32 as i32);
-    }
-    // SAFETY: `riid` và `ppv` do COM truyền vào trong lời gọi `QueryInterface`.
-    unsafe {
-        if !riid.is_null() && (*riid == IID_IUNKNOWN || *riid == IID_IMF_MEDIA_ENGINE_NOTIFY) {
-            *ppv = this;
-            notify_add_ref(this);
-            S_OK
-        } else {
-            *ppv = ptr::null_mut();
-            E_NOINTERFACE
-        }
-    }
-}
-
-unsafe extern "system" fn notify_add_ref(this: *mut c_void) -> u32 {
-    // SAFETY: `this` trỏ tới `NotifyObj` cấp phát bằng `Box::into_raw`.
-    let obj = unsafe { &*(this as *const NotifyObj) };
-    obj.refs.fetch_add(1, Ordering::Relaxed) + 1
-}
-
-unsafe extern "system" fn notify_release(this: *mut c_void) -> u32 {
-    // SAFETY: `this` trỏ tới `NotifyObj` cấp phát bằng `Box::into_raw`; giải phóng đúng khi đếm về 0.
-    let prev = unsafe { &*(this as *const NotifyObj) }.refs.fetch_sub(1, Ordering::Release);
-    if prev == 1 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        // SAFETY: tham chiếu cuối cùng vừa thả, độc quyền giải phóng `Box<NotifyObj>`.
-        unsafe {
-            drop(Box::from_raw(this as *mut NotifyObj));
-        }
-    }
-    prev.saturating_sub(1)
-}
-
-unsafe extern "system" fn notify_event(
-    this: *mut c_void,
-    event: u32,
-    param1: usize,
-    param2: u32,
-) -> HRESULT {
-    // SAFETY: `this` là `NotifyObj` còn sống suốt vòng đời callback của Media Engine.
-    let obj = unsafe { &*(this as *const NotifyObj) };
-    let _ = obj.tx.send(WorkerMsg::MfEvent(event, param1, param2));
-    S_OK
-}
+const MF_VERSION: u32 = 0x0002_0070;
+const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+/// `COMPOSITIONOBJECT_ALL_ACCESS` trong `dcomptypes.h`.
+const SURFACE_ALL_ACCESS: u32 = 3;
+/// Trễ quá mức này (máy vừa ngủ dậy, máy quá tải) thì bỏ qua, không phát dồn để đuổi.
+const LATE: Duration = Duration::from_millis(100);
 
 enum WorkerCmd {
-    Open { seq: u64, side: i32, play: bool, path: String },
+    Open { seq: u64, play: bool, path: String },
     Play,
     Pause,
     Stat,
     Quit,
 }
 
-enum WorkerMsg {
-    Cmd(WorkerCmd),
-    MfEvent(u32, usize, u32),
-}
-
 fn parse_worker_cmd(line: &str) -> Option<WorkerCmd> {
     let trimmed = line.trim();
-    if trimmed == "play" {
-        return Some(WorkerCmd::Play);
+    match trimmed {
+        "play" => return Some(WorkerCmd::Play),
+        "pause" => return Some(WorkerCmd::Pause),
+        "stat" => return Some(WorkerCmd::Stat),
+        "quit" => return Some(WorkerCmd::Quit),
+        _ => {}
     }
-    if trimmed == "pause" {
-        return Some(WorkerCmd::Pause);
-    }
-    if trimmed == "stat" {
-        return Some(WorkerCmd::Stat);
-    }
-    if trimmed == "quit" {
-        return Some(WorkerCmd::Quit);
-    }
-    let rest = trimmed.strip_prefix("open ")?;
-    let (seq_s, rest) = rest.split_once(' ')?;
-    let (side_s, rest) = rest.split_once(' ')?;
-    let (play_s, path_s) = rest.split_once(' ')?;
-    let seq: u64 = seq_s.parse().ok()?;
-    let side: i32 = side_s.parse().ok()?;
-    let play = play_s != "0";
-    if path_s.is_empty() {
+    let (seq, rest) = trimmed.strip_prefix("open ")?.split_once(' ')?;
+    let (play, path) = rest.split_once(' ')?;
+    if path.is_empty() {
         return None;
     }
-    Some(WorkerCmd::Open { seq, side: side.clamp(64, 512), play, path: path_s.to_string() })
+    Some(WorkerCmd::Open { seq: seq.parse().ok()?, play: play != "0", path: path.to_string() })
 }
 
-struct MfPlat {
-    dll: HMODULE,
-    shutdown: unsafe extern "system" fn() -> HRESULT,
-    create_attributes: unsafe extern "system" fn(*mut *mut c_void, u32) -> HRESULT,
-    create_dxgi_manager: unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> HRESULT,
+type CreateMemoryBuffer = unsafe extern "system" fn(u32, *mut *mut c_void) -> HRESULT;
+type CreateSample = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
+type CreateReader = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut *mut c_void) -> HRESULT;
+
+/// Các hàm Media Foundation, tra lúc chạy để `pilune.exe` không nạp sẵn DLL của chúng ở tiến trình chính.
+/// DLL ở lại tới khi tiến trình phụ thoát.
+struct Mf {
+    create_buffer: CreateMemoryBuffer,
+    create_sample: CreateSample,
+    create_reader: CreateReader,
 }
 
-impl MfPlat {
-    fn load() -> Result<Self, String> {
-        type StartupFn = unsafe extern "system" fn(u32, u32) -> HRESULT;
-        type ShutdownFn = unsafe extern "system" fn() -> HRESULT;
-        type CreateAttrFn = unsafe extern "system" fn(*mut *mut c_void, u32) -> HRESULT;
-        type CreateDxgiFn = unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> HRESULT;
-        // SAFETY: nạp `mfplat.dll` của hệ thống và tra cứu các hàm C ABI chuẩn của Media Foundation.
+impl Mf {
+    fn load() -> windows::core::Result<Self> {
+        // SAFETY: nạp DLL hệ thống; các kiểu hàm khớp khai báo C trong `mfapi.h` và `mfreadwrite.h`.
         unsafe {
-            let dll = LoadLibraryW(w!("mfplat.dll")).map_err(|e| format!("LoadLibrary mfplat: {e}"))?;
-            let get = |name| -> Result<*const c_void, String> {
-                GetProcAddress(dll, name)
-                    .map(|f| f as *const c_void)
-                    .ok_or_else(|| "thiếu hàm trong mfplat.dll".to_string())
+            let plat = LoadLibraryW(w!("mfplat.dll"))?;
+            let rw = LoadLibraryW(w!("mfreadwrite.dll"))?;
+            let get = |dll, name| GetProcAddress(dll, name).ok_or_else(windows::core::Error::from_thread);
+            let startup: unsafe extern "system" fn(u32, u32) -> HRESULT =
+                std::mem::transmute(get(plat, s!("MFStartup"))?);
+            startup(MF_VERSION, MFSTARTUP_LITE).ok()?;
+            Ok(Self {
+                create_buffer: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateMemoryBuffer>(get(plat, s!("MFCreateMemoryBuffer"))?),
+                create_sample: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateSample>(get(plat, s!("MFCreateSample"))?),
+                create_reader: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateReader>(get(rw, s!("MFCreateSourceReaderFromURL"))?),
+            })
+        }
+    }
+
+    fn reader(&self, path: &str) -> windows::core::Result<IMFSourceReader> {
+        let url = HSTRING::from(path);
+        let mut raw = ptr::null_mut();
+        // SAFETY: `url` sống suốt lời gọi; `raw` nhận một tham chiếu khi thành công.
+        unsafe {
+            (self.create_reader)(PCWSTR(url.as_ptr()), ptr::null_mut(), &mut raw).ok()?;
+            Ok(IMFSourceReader::from_raw(raw))
+        }
+    }
+
+    /// Mẫu dùng lại cho mọi khung giải mã ra.
+    fn sample(&self, bytes: u32) -> windows::core::Result<(IMFSample, IMFMediaBuffer)> {
+        let (mut sample, mut buffer) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: mỗi con trỏ nhận một tham chiếu khi hàm tương ứng thành công.
+        unsafe {
+            (self.create_sample)(&mut sample).ok()?;
+            let sample = IMFSample::from_raw(sample);
+            (self.create_buffer)(bytes, &mut buffer).ok()?;
+            let buffer = IMFMediaBuffer::from_raw(buffer);
+            sample.AddBuffer(&buffer)?;
+            Ok((sample, buffer))
+        }
+    }
+}
+
+/// Đổi NV12 (BT.709, dải 16–235) sang BGRA. `stride` và `rows` là cỡ thật của mặt phẳng sáng trong `src`.
+fn nv12_to_bgra(src: &[u8], stride: usize, rows: usize, w: usize, out: &mut [u8]) {
+    let (luma, chroma) = src.split_at(stride * rows);
+    for (y, line) in out.chunks_exact_mut(w * 4).enumerate() {
+        let ys = &luma[y * stride..][..w];
+        let uvs = &chroma[y / 2 * stride..][..w];
+        let done = bgra_blocks(ys, uvs, line);
+        bgra_pairs(&ys[done..], &uvs[done..], &mut line[done * 4..]);
+    }
+}
+
+fn bgra_pairs(ys: &[u8], uvs: &[u8], line: &mut [u8]) {
+    let byte = |v: i32| (v >> 8).clamp(0, 255) as u8;
+    for ((px, l), uv) in line.as_chunks_mut::<8>().0.iter_mut().zip(ys.as_chunks::<2>().0).zip(uvs.as_chunks::<2>().0) {
+        let (u, v) = (i32::from(uv[0]) - 128, i32::from(uv[1]) - 128);
+        let (r, g, b) = (459 * v + 128, 128 - 55 * u - 136 * v, 541 * u + 128);
+        for (px, l) in px.as_chunks_mut::<4>().0.iter_mut().zip(l) {
+            let l = 298 * (i32::from(*l) - 16);
+            *px = [byte(l + b), byte(l + g), byte(l + r), 255];
+        }
+    }
+}
+
+/// Như [`bgra_pairs`], mỗi lượt 16 điểm, lệch tối đa 1 mức. Trả về số điểm đã đổi.
+fn bgra_blocks(ys: &[u8], uvs: &[u8], line: &mut [u8]) -> usize {
+    use std::arch::x86_64::*;
+    let blocks = ys.as_chunks::<16>().0.iter().zip(uvs.as_chunks::<16>().0).zip(line.as_chunks_mut::<64>().0);
+    // SAFETY: SSE2 luôn có trên x86-64. Mỗi khối đọc đúng 16 byte ở hai nguồn và ghi đúng 64 byte.
+    unsafe {
+        let k = |v: i16| _mm_set1_epi16(v);
+        for ((l, uv), px) in blocks {
+            let l = _mm_loadu_si128(l.as_ptr().cast());
+            let uv = _mm_loadu_si128(uv.as_ptr().cast());
+            // Nhân 128 trước, để `mulhi` giữ được 5 bit lẻ.
+            let wide = |c, zero| _mm_slli_epi16::<7>(_mm_sub_epi16(c, k(zero)));
+            let u = wide(_mm_and_si128(uv, k(255)), 128);
+            let v = wide(_mm_srli_epi16::<8>(uv), 128);
+            let r = _mm_add_epi16(_mm_mulhi_epi16(v, k(29376)), k(16));
+            let g = _mm_add_epi16(_mm_mulhi_epi16(u, k(3520)), _mm_mulhi_epi16(v, k(8704)));
+            let g = _mm_sub_epi16(k(16), g);
+            let b = _mm_add_epi16(_mm_slli_epi16::<1>(_mm_mulhi_epi16(u, k(17312))), k(16));
+            let zero = _mm_setzero_si128();
+            let left = _mm_mulhi_epi16(wide(_mm_unpacklo_epi8(l, zero), 16), k(19072));
+            let right = _mm_mulhi_epi16(wide(_mm_unpackhi_epi8(l, zero), 16), k(19072));
+            let mix = |c| {
+                _mm_packus_epi16(
+                    _mm_srai_epi16::<5>(_mm_add_epi16(left, _mm_unpacklo_epi16(c, c))),
+                    _mm_srai_epi16::<5>(_mm_add_epi16(right, _mm_unpackhi_epi16(c, c))),
+                )
             };
-            let startup: StartupFn = std::mem::transmute(get(s!("MFStartup"))?);
-            let shutdown: ShutdownFn = std::mem::transmute(get(s!("MFShutdown"))?);
-            let create_attributes: CreateAttrFn = std::mem::transmute(get(s!("MFCreateAttributes"))?);
-            let create_dxgi_manager: CreateDxgiFn =
-                std::mem::transmute(get(s!("MFCreateDXGIDeviceManager"))?);
-            let hr = startup(MF_VERSION, MFSTARTUP_LITE);
-            if hr.is_err() {
-                let _ = FreeLibrary(dll);
-                return Err(format!("MFStartup: 0x{:08X}", hr.0 as u32));
-            }
-            Ok(Self { dll, shutdown, create_attributes, create_dxgi_manager })
+            let (r, g, b, a) = (mix(r), mix(g), mix(b), _mm_set1_epi8(-1));
+            let (bg0, bg1) = (_mm_unpacklo_epi8(b, g), _mm_unpackhi_epi8(b, g));
+            let (ra0, ra1) = (_mm_unpacklo_epi8(r, a), _mm_unpackhi_epi8(r, a));
+            let to: *mut __m128i = px.as_mut_ptr().cast();
+            _mm_storeu_si128(to, _mm_unpacklo_epi16(bg0, ra0));
+            _mm_storeu_si128(to.add(1), _mm_unpackhi_epi16(bg0, ra0));
+            _mm_storeu_si128(to.add(2), _mm_unpacklo_epi16(bg1, ra1));
+            _mm_storeu_si128(to.add(3), _mm_unpackhi_epi16(bg1, ra1));
         }
     }
+    ys.len() / 16 * 16
 }
 
-impl Drop for MfPlat {
-    fn drop(&mut self) {
-        // SAFETY: `MFStartup` đã thành công trên cùng thư viện `self.dll`.
+fn warp_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let (mut device, mut context) = (None, None);
+    // SAFETY: hai biến ra sống suốt lời gọi; WARP không cần adapter hay module phần mềm.
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_WARP,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+    }
+    device.zip(context).ok_or_else(|| windows::core::Error::from(E_FAIL))
+}
+
+/// Một clip đang mở: đọc file, giải mã và đưa từng khung ra swap chain.
+struct Clip {
+    reader: IMFSourceReader,
+    decoder: IMFTransform,
+    sample: IMFSample,
+    buffer: IMFMediaBuffer,
+    context: ID3D11DeviceContext,
+    chain: IDXGISwapChain1,
+    handle: OwnedHandle,
+    size: (usize, usize),
+    /// Bước dòng và số dòng của khung giải mã, luôn tròn 16.
+    coded: (usize, usize),
+    pixels: Vec<u8>,
+    step: Duration,
+    shown: u32,
+}
+
+impl Clip {
+    fn open(mf: &Mf, gpu: &(ID3D11Device, ID3D11DeviceContext), path: &str) -> windows::core::Result<Self> {
+        let reader = mf.reader(path)?;
+        // SAFETY: mọi đối tượng COM đều vừa tạo, dùng trên đúng luồng này.
         unsafe {
-            let _ = (self.shutdown)();
-            let _ = FreeLibrary(self.dll);
-        }
-    }
-}
-
-struct ComPtr(*mut c_void);
-
-impl Drop for ComPtr {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` là con trỏ COM đang giữ 1 tham chiếu.
-            unsafe {
-                let _ = IUnknown::from_raw(self.0);
+            let input = reader.GetNativeMediaType(VIDEO, 0)?;
+            reader.SetCurrentMediaType(VIDEO, None, &input)?;
+            let size = input.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let size = ((size >> 32) as usize & !1, size as u32 as usize & !1);
+            let rate = input.GetUINT64(&MF_MT_FRAME_RATE)?;
+            let (num, den) = ((rate >> 32) as u32, rate as u32);
+            if size.0 == 0 || size.1 == 0 || num == 0 || den == 0 {
+                return Err(MF_E_INVALIDMEDIATYPE.into());
             }
-            self.0 = ptr::null_mut();
-        }
-    }
-}
 
-fn create_d3d11_device(trace: bool) -> Result<ID3D11Device, String> {
-    let levels = [
-        D3D_FEATURE_LEVEL_11_1,
-        D3D_FEATURE_LEVEL_11_0,
-        D3D_FEATURE_LEVEL_10_1,
-        D3D_FEATURE_LEVEL_10_0,
-    ];
-    let try_create = |adapter: Option<&IDXGIAdapter>,
-                      driver: D3D_DRIVER_TYPE,
-                      flags: D3D11_CREATE_DEVICE_FLAG|
-     -> windows::core::Result<ID3D11Device> {
-        let mut dev: Option<ID3D11Device> = None;
-        // SAFETY: gọi `D3D11CreateDevice` với tham số hợp lệ, không giữ con trỏ ngoài vòng gọi.
-        unsafe {
-            D3D11CreateDevice(
-                adapter,
-                driver,
-                HMODULE::default(),
-                flags,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut dev),
-                None,
+            let decoder: IMFTransform = CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?;
+            // Mặc định bộ giải mã mở một luồng mỗi nhân và chờ bằng vòng lặp: tốn CPU gấp bốn lần một luồng.
+            decoder.cast::<ICodecAPI>()?.SetValue(&CODECAPI_AVDecNumWorkerThreads, &VARIANT::from(1i32))?;
+            let attrs = decoder.GetAttributes()?;
+            attrs.SetUINT32(&CODECAPI_AVDecVideoAcceleration_H264, 0)?;
+            attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
+            decoder.SetInputType(0, &input, 0)?;
+            let coded = Self::set_output(&decoder)?;
+            decoder.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+            let (sample, buffer) = mf.sample(decoder.GetOutputStreamInfo(0)?.cbSize)?;
+
+            let handle = DCompositionCreateSurfaceHandle(SURFACE_ALL_ACCESS, None)?;
+            let handle = OwnedHandle::from_raw_handle(handle.0);
+            let factory: IDXGIFactoryMedia = gpu.0.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+            let chain = factory.CreateSwapChainForCompositionSurfaceHandle(
+                &gpu.0,
+                Some(HANDLE(handle.as_raw_handle())),
+                &DXGI_SWAP_CHAIN_DESC1 {
+                    Width: size.0 as u32,
+                    Height: size.1 as u32,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                    BufferCount: 2,
+                    Scaling: DXGI_SCALING_STRETCH,
+                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                    AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                    ..Default::default()
+                },
                 None,
             )?;
+            Ok(Self {
+                reader,
+                decoder,
+                sample,
+                buffer,
+                context: gpu.1.clone(),
+                chain,
+                handle,
+                size,
+                coded,
+                pixels: vec![0; size.0 * size.1 * 4],
+                step: Duration::from_secs_f64(f64::from(den) / f64::from(num)),
+                shown: 0,
+            })
         }
-        let device = dev.ok_or_else(|| windows::core::Error::from(HRESULT(0x8000_4005u32 as i32)))?;
-        if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-            // SAFETY: bật bảo vệ đa luồng cho thiết bị D3D11 dùng chung với `IMFDXGIDeviceManager`.
-            unsafe {
-                let _ = mt.SetMultithreadProtected(true);
-            }
-        }
-        Ok(device)
-    };
+    }
 
-    // Ưu tiên GPU tiết kiệm điện (iGPU đang vẽ màn hình) để tránh đánh thức dGPU (tốn ~600 ms và ~50 MB RAM driver).
-    // SAFETY: gọi `CreateDXGIFactory1` và `EnumAdapterByGpuPreference` theo chuẩn DXGI 1.6.
-    let low_power: Option<IDXGIAdapter> = unsafe {
-        CreateDXGIFactory1::<IDXGIFactory6>()
-            .ok()
-            .and_then(|f| f.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER).ok())
-    };
-    if let Some(ref adapter) = low_power {
-        for (name, flags) in [
-            ("igpu+video", D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT),
-            ("igpu", D3D11_CREATE_DEVICE_BGRA_SUPPORT),
-        ] {
-            if let Ok(device) = try_create(Some(adapter), D3D_DRIVER_TYPE_UNKNOWN, flags) {
-                if trace {
-                    eprintln!("[worker] d3d11={name}");
+    /// Chọn đầu ra NV12, trả về bước dòng và số dòng của khung.
+    fn set_output(decoder: &IMFTransform) -> windows::core::Result<(usize, usize)> {
+        // SAFETY: `decoder` đã có kiểu đầu vào; hết kiểu đầu ra thì `GetOutputAvailableType` báo lỗi.
+        unsafe {
+            let mut i = 0;
+            let kind = loop {
+                let kind = decoder.GetOutputAvailableType(0, i)?;
+                if kind.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_NV12 {
+                    break kind;
                 }
-                return Ok(device);
-            }
+                i += 1;
+            };
+            decoder.SetOutputType(0, &kind, 0)?;
+            let size = kind.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            Ok(((size >> 32) as usize, size as u32 as usize))
         }
     }
 
-    let attempts: [(&str, D3D_DRIVER_TYPE, D3D11_CREATE_DEVICE_FLAG); 3] = [
-        ("hw+video", D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT),
-        ("hw", D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT),
-        ("warp", D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT),
-    ];
-    let mut last_err = String::new();
-    for (name, driver, flags) in attempts {
-        match try_create(None, driver, flags) {
-            Ok(device) => {
-                if trace {
-                    eprintln!("[worker] d3d11={name}");
+    /// Giải mã tới khi có một khung mới trong `buffer`.
+    fn decode(&mut self) -> windows::core::Result<()> {
+        // SAFETY: các đối tượng COM thuộc `self`; `ManuallyDrop` của mẫu ra được thả đúng một lần sau mỗi lượt gọi.
+        unsafe {
+            let mut rewound = false;
+            loop {
+                self.buffer.SetCurrentLength(0)?;
+                let mut out = [MFT_OUTPUT_DATA_BUFFER {
+                    pSample: ManuallyDrop::new(Some(self.sample.clone())),
+                    ..Default::default()
+                }];
+                let mut status = 0;
+                let result = self.decoder.ProcessOutput(0, &mut out, &mut status);
+                ManuallyDrop::drop(&mut out[0].pSample);
+                ManuallyDrop::drop(&mut out[0].pEvents);
+                match result {
+                    Ok(()) => return Ok(()),
+                    Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                        self.coded = Self::set_output(&self.decoder)?;
+                        continue;
+                    }
+                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {}
+                    Err(e) => return Err(e),
                 }
-                return Ok(device);
+                let (mut flags, mut input) = (0, None);
+                self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), None, Some(&mut input))?;
+                if let Some(input) = input {
+                    self.decoder.ProcessInput(0, &input, 0)?;
+                    rewound = false;
+                }
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    // Bộ giải mã còn giữ 16 khung cuối. Nạp tiếp từ đầu mà không xoá để vòng lặp liền hình.
+                    if rewound {
+                        return Err(MF_E_END_OF_STREAM.into());
+                    }
+                    rewound = true;
+                    self.reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(0i64))?;
+                }
             }
-            Err(e) => last_err = format!("{e}"),
         }
     }
-    Err(format!("D3D11CreateDevice: {last_err}"))
-}
 
-struct MediaEngineSession {
-    _d3d: ID3D11Device,
-    _dxgi_mgr: ComPtr,
-    engine_ex: ComPtr,
-    swapchain_handle: Option<HANDLE>,
-}
-
-impl MediaEngineSession {
-    fn new(mf: &MfPlat, tx: mpsc::Sender<WorkerMsg>, trace: bool) -> Result<Self, String> {
-        let t0 = Instant::now();
-        let d3d = create_d3d11_device(trace)?;
-        if trace {
-            eprintln!("[worker] +d3d11={:.1}ms", t0.elapsed().as_secs_f64() * 1000.0);
-        }
-        let mut reset_token = 0u32;
-        let mut mgr_raw = ptr::null_mut();
-        // SAFETY: gọi `MFCreateDXGIDeviceManager` lấy `IMFDXGIDeviceManager` mới.
-        let hr = unsafe { (mf.create_dxgi_manager)(&mut reset_token, &mut mgr_raw) };
-        if hr.is_err() || mgr_raw.is_null() {
-            return Err(format!("MFCreateDXGIDeviceManager: 0x{:08X}", hr.0 as u32));
-        }
-        let dxgi_mgr = ComPtr(mgr_raw);
-        // SAFETY: `dxgi_mgr` là `IMFDXGIDeviceManager`, `d3d` là thiết bị D3D11 hợp lệ.
-        let hr = unsafe {
-            let vtbl = &*(*(dxgi_mgr.0 as *const *const DxgiManagerVtbl));
-            (vtbl.reset_device)(dxgi_mgr.0, d3d.as_raw(), reset_token)
-        };
-        if hr.is_err() {
-            return Err(format!("ResetDevice: 0x{:08X}", hr.0 as u32));
-        }
-
-        let mut attr_raw = ptr::null_mut();
-        // SAFETY: tạo `IMFAttributes` với sức chứa ban đầu 4 phần tử.
-        let hr = unsafe { (mf.create_attributes)(&mut attr_raw, 4) };
-        if hr.is_err() || attr_raw.is_null() {
-            return Err(format!("MFCreateAttributes: 0x{:08X}", hr.0 as u32));
-        }
-        let attrs = ComPtr(attr_raw);
-
-        let notify_raw = Box::into_raw(Box::new(NotifyObj {
-            vtbl: &NOTIFY_VTBL,
-            refs: AtomicU32::new(1),
-            tx,
-        })) as *mut c_void;
-        let notify = ComPtr(notify_raw);
-
-        // SAFETY: `attrs` là `IMFAttributes`; `notify` và `dxgi_mgr` là đối tượng COM hợp lệ.
+    fn show_next(&mut self) -> windows::core::Result<()> {
+        self.decode()?;
+        let (stride, rows) = self.coded;
+        let (w, h) = self.size;
+        // SAFETY: vùng đệm chỉ được đọc giữa `Lock` và `Unlock`, đúng độ dài mà Media Foundation báo.
         unsafe {
-            let vtbl = &*(*(attrs.0 as *const *const AttributesVtbl));
-            let hr = (vtbl.set_unknown)(attrs.0, &MF_MEDIA_ENGINE_CALLBACK, notify.0);
-            if hr.is_err() {
-                return Err(format!("SetUnknown(CALLBACK): 0x{:08X}", hr.0 as u32));
+            let (mut data, mut len) = (ptr::null_mut(), 0);
+            self.buffer.Lock(&mut data, None, Some(&mut len))?;
+            let whole = stride >= w && rows >= h && len as usize >= stride * rows * 3 / 2;
+            if whole {
+                let src = std::slice::from_raw_parts(data, len as usize);
+                nv12_to_bgra(src, stride, rows, w, &mut self.pixels);
             }
-            let hr = (vtbl.set_unknown)(attrs.0, &MF_MEDIA_ENGINE_DXGI_MANAGER, dxgi_mgr.0);
-            if hr.is_err() {
-                return Err(format!("SetUnknown(DXGI_MANAGER): 0x{:08X}", hr.0 as u32));
+            self.buffer.Unlock()?;
+            if !whole {
+                return Err(MF_E_BUFFERTOOSMALL.into());
             }
-            let hr = (vtbl.set_uint32)(
-                attrs.0,
-                &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
-                DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
-            );
-            if hr.is_err() {
-                return Err(format!("SetUINT32(OUTPUT_FORMAT): 0x{:08X}", hr.0 as u32));
-            }
+            let back: ID3D11Texture2D = self.chain.GetBuffer(0)?;
+            self.context.UpdateSubresource(&back, 0, None, self.pixels.as_ptr().cast(), w as u32 * 4, 0);
+            self.chain.Present(0, DXGI_PRESENT(0)).ok()?;
         }
-
-        // SAFETY: khởi tạo `CLSID_MFMediaEngineClassFactory` trên COM MTA đã gọi `CoInitializeEx`.
-        let factory_unk: IUnknown = unsafe {
-            CoCreateInstance(&CLSID_MF_MEDIA_ENGINE_CLASS_FACTORY, None, CLSCTX_INPROC_SERVER)
-                .map_err(|e| format!("CoCreateInstance(MediaEngineFactory): {e}"))?
-        };
-        let mut factory_raw = ptr::null_mut();
-        // SAFETY: hỏi giao diện `IMFMediaEngineClassFactory` từ `factory_unk`.
-        let hr = unsafe {
-            factory_unk.query(&IID_IMF_MEDIA_ENGINE_CLASS_FACTORY, &mut factory_raw)
-        };
-        if hr.is_err() || factory_raw.is_null() {
-            return Err(format!("QI(IMFMediaEngineClassFactory): 0x{:08X}", hr.0 as u32));
-        }
-        let factory = ComPtr(factory_raw);
-
-        let mut engine_raw = ptr::null_mut();
-        // SAFETY: `factory` là `IMFMediaEngineClassFactory`, `attrs` là `IMFAttributes`.
-        let hr = unsafe {
-            let vtbl = &*(*(factory.0 as *const *const FactoryVtbl));
-            let flags = MF_MEDIA_ENGINE_FORCEMUTE
-                | MF_MEDIA_ENGINE_REAL_TIME_MODE
-                | MF_MEDIA_ENGINE_DISABLE_LOCAL_PLUGINS;
-            (vtbl.create_instance)(factory.0, flags, attrs.0, &mut engine_raw)
-        };
-        if hr.is_err() || engine_raw.is_null() {
-            return Err(format!("CreateInstance(MediaEngine): 0x{:08X}", hr.0 as u32));
-        }
-        let engine = ComPtr(engine_raw);
-
-        let mut ex_raw = ptr::null_mut();
-        // SAFETY: hỏi giao diện `IMFMediaEngineEx` từ `engine`.
-        let hr = unsafe {
-            let vtbl = &*(*(engine.0 as *const *const MediaEngineVtbl));
-            (vtbl.base.QueryInterface)(engine.0, &IID_IMF_MEDIA_ENGINE_EX, &mut ex_raw)
-        };
-        if hr.is_err() || ex_raw.is_null() {
-            return Err(format!("QI(IMFMediaEngineEx): 0x{:08X}", hr.0 as u32));
-        }
-        let engine_ex = ComPtr(ex_raw);
-
-        // SAFETY: `engine_ex` là `IMFMediaEngineEx` hợp lệ; bật chế độ windowless swap chain, tắt tiếng, lặp.
-        unsafe {
-            let vtbl = &*(*(engine_ex.0 as *const *const MediaEngineExVtbl));
-            let hr = (vtbl.enable_windowless_swapchain_mode)(engine_ex.0, BOOL(1));
-            if hr.is_err() {
-                return Err(format!("EnableWindowlessSwapchainMode: 0x{:08X}", hr.0 as u32));
-            }
-            let _ = (vtbl.base.set_muted)(engine_ex.0, BOOL(1));
-            let _ = (vtbl.base.set_volume)(engine_ex.0, 0.0);
-            let _ = (vtbl.base.set_loop)(engine_ex.0, BOOL(1));
-            let _ = (vtbl.base.set_auto_play)(engine_ex.0, BOOL(0));
-            let _ = (vtbl.enable_time_update_timer)(engine_ex.0, BOOL(0));
-        }
-
-        Ok(Self { _d3d: d3d, _dxgi_mgr: dxgi_mgr, engine_ex, swapchain_handle: None })
-    }
-
-    fn vtbl(&self) -> &MediaEngineExVtbl {
-        // SAFETY: `self.engine_ex.0` luôn là con trỏ `IMFMediaEngineEx` hợp lệ suốt vòng đời session.
-        unsafe { &*(*(self.engine_ex.0 as *const *const MediaEngineExVtbl)) }
-    }
-
-    fn set_source(&mut self, uri: &str, auto_play: bool) -> Result<(), String> {
-        self.close_swapchain_handle();
-        let bstr = BSTR::from(uri);
-        // SAFETY: `bstr` là chuỗi BSTR hợp lệ còn sống suốt lời gọi `SetSource` (`SetSource` tự kích hoạt nạp).
-        unsafe {
-            let vtbl = self.vtbl();
-            let _ = (vtbl.base.set_auto_play)(self.engine_ex.0, BOOL::from(auto_play));
-            let hr = (vtbl.base.set_source)(self.engine_ex.0, bstr.as_ptr() as *mut c_void);
-            if hr.is_err() {
-                return Err(format!("SetSource: 0x{:08X}", hr.0 as u32));
-            }
-        }
+        self.shown = self.shown.wrapping_add(1);
         Ok(())
-    }
-
-    fn update_video_stream(&self, side: i32) -> Result<bool, String> {
-        let (mut w, mut h) = (0, 0);
-        // SAFETY: Máy phát còn sống và hai đầu ra u32 hợp lệ trong lời gọi.
-        let hr = unsafe { (self.vtbl().base.get_native_video_size)(self.engine_ex.0, &mut w, &mut h) };
-        let height = if hr.is_ok() && w > 0 && h > w {
-            ((side as f64 * h as f64 / w as f64).min(768.0).round() as i32 + 1) & !1
-        } else {
-            side
-        };
-        let dst = RECT { left: 0, top: 0, right: side, bottom: height };
-        // SAFETY: `dst` hợp lệ trong suốt lời gọi `UpdateVideoStream`; nguồn và viền dùng mặc định (null).
-        let hr = unsafe {
-            (self.vtbl().update_video_stream)(self.engine_ex.0, ptr::null(), &dst, ptr::null())
-        };
-        if hr.is_err() {
-            return Err(format!("UpdateVideoStream: 0x{:08X}", hr.0 as u32));
-        }
-        Ok(height > side)
-    }
-
-    fn acquire_swapchain_handle(&mut self) -> Result<HANDLE, String> {
-        let mut h = HANDLE::default();
-        // SAFETY: gọi `GetVideoSwapchainHandle` sau khi đã bật windowless swap chain và `UpdateVideoStream`.
-        let hr = unsafe { (self.vtbl().get_video_swapchain_handle)(self.engine_ex.0, &mut h) };
-        if hr.is_err() || h.is_invalid() || h.0.is_null() {
-            return Err(format!("GetVideoSwapchainHandle: 0x{:08X}", hr.0 as u32));
-        }
-        self.close_swapchain_handle();
-        self.swapchain_handle = Some(h);
-        Ok(h)
-    }
-
-    fn play(&self) {
-        // SAFETY: `self.engine_ex` là `IMFMediaEngineEx` hợp lệ.
-        unsafe {
-            let _ = (self.vtbl().base.play)(self.engine_ex.0);
-        }
-    }
-
-    fn pause(&self) {
-        // SAFETY: `self.engine_ex` là `IMFMediaEngineEx` hợp lệ.
-        unsafe {
-            let _ = (self.vtbl().base.pause)(self.engine_ex.0);
-        }
-    }
-
-    fn stat_line(&self) -> String {
-        // SAFETY: `self.engine_ex` là `IMFMediaEngineEx` hợp lệ.
-        unsafe {
-            let vtbl = self.vtbl();
-            let t = (vtbl.base.get_current_time)(self.engine_ex.0);
-            let rs = (vtbl.base.get_ready_state)(self.engine_ex.0);
-            let paused = (vtbl.base.is_paused)(self.engine_ex.0).as_bool();
-            format!("stat {t:.3} {rs} {}\n", u8::from(paused))
-        }
-    }
-
-    fn close_swapchain_handle(&mut self) {
-        if let Some(h) = self.swapchain_handle.take() {
-            // SAFETY: đóng handle do `GetVideoSwapchainHandle` cấp cho tiến trình phụ này.
-            unsafe {
-                let _ = CloseHandle(h);
-            }
-        }
-    }
-}
-
-impl Drop for MediaEngineSession {
-    fn drop(&mut self) {
-        self.close_swapchain_handle();
-        // SAFETY: gọi `Shutdown` trước khi thả `IMFMediaEngineEx` để dừng luồng giải mã sạch sẽ.
-        unsafe {
-            let _ = (self.vtbl().base.shutdown)(self.engine_ex.0);
-        }
     }
 }
 
 /// Điểm vào của tiến trình phụ `pilune.exe --bia-dong`.
 pub fn run_worker() -> ExitCode {
-    let t_start = Instant::now();
-    let trace = std::env::var_os("PILUNE_ART_TRACE").is_some();
-    let mut out = io::stdout().lock();
-    let emit = |out: &mut io::StdoutLock<'_>, line: &str| {
+    let emit = |line: String| {
+        let mut out = io::stdout().lock();
         let _ = out.write_all(line.as_bytes());
         let _ = out.flush();
     };
-
-    // SAFETY: khởi tạo COM MTA cho tiến trình phụ giải mã Media Foundation.
-    let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
-    let mf = match MfPlat::load() {
-        Ok(m) => m,
+    // SAFETY: khởi tạo COM MTA cho tiến trình phụ. Tiến trình thoát là Windows thu hồi hết, không cần gỡ.
+    let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .and_then(|()| Ok((Mf::load()?, warp_device()?)));
+    let (mf, gpu) = match started {
+        Ok(v) => v,
         Err(e) => {
-            emit(&mut out, &format!("err 0 {e}\n"));
-            if com_ok {
-                // SAFETY: khớp với `CoInitializeEx` vừa thành công trên cùng luồng.
-                unsafe { CoUninitialize() };
-            }
+            emit(format!("err 0 {e}\n"));
             return ExitCode::FAILURE;
         }
     };
-    if trace {
-        eprintln!("[worker] +mf={:.1}ms", t_start.elapsed().as_secs_f64() * 1000.0);
-    }
 
-    let (tx, rx) = mpsc::channel::<WorkerMsg>();
-    let mut session = match MediaEngineSession::new(&mf, tx.clone(), trace) {
-        Ok(s) => s,
-        Err(e) => {
-            emit(&mut out, &format!("err 0 {e}\n"));
-            drop(mf);
-            if com_ok {
-                // SAFETY: khớp với `CoInitializeEx` vừa thành công trên cùng luồng.
-                unsafe { CoUninitialize() };
-            }
-            return ExitCode::FAILURE;
-        }
-    };
-    if trace {
-        eprintln!("[worker] +session={:.1}ms", t_start.elapsed().as_secs_f64() * 1000.0);
-    }
-
-    let mut cur_seq = 0u64;
-    let mut cur_side = 130i32;
-    let mut want_play = false;
-    let mut portrait = None;
-    let mut sent_ready = false;
-
-    // Mở ngay file truyền qua dòng lệnh trước khi dựng luồng đọc stdin để rút ngắn độ trễ khung đầu.
-    let cli_args: Vec<String> = std::env::args().collect();
-    if let Some(pos) = cli_args.iter().position(|a| a == WORKER_ARG)
-        && let (Some(side_s), Some(play_s), Some(path_s)) =
-            (cli_args.get(pos + 1), cli_args.get(pos + 2), cli_args.get(pos + 3))
-        && let Ok(side) = side_s.parse::<i32>()
+    // Luồng đọc lệnh từ stdin của tiến trình cha; ống đóng (cha chết) thì `rx` báo hết.
+    let (tx, rx) = mpsc::channel();
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|a| a == WORKER_ARG)
+        && let (Some(play), Some(path)) = (args.get(at + 1), args.get(at + 2))
     {
-        cur_seq = 1;
-        cur_side = side.clamp(64, 512);
-        want_play = play_s != "0";
-        let uri = path_to_file_uri(Path::new(path_s));
-        if let Err(e) = session.set_source(&uri, want_play) {
-            emit(&mut out, &format!("err {cur_seq} {e}\n"));
-        }
+        let _ = tx.send(WorkerCmd::Open { seq: 1, play: play != "0", path: path.clone() });
     }
-
-    // Luồng đọc lệnh từ stdin của tiến trình cha; ống đóng (cha chết) thì gửi `Quit`.
-    let tx_in = tx;
     let _ = thread::Builder::new().name("bia-dong-stdin".into()).spawn(move || {
-        let stdin = io::stdin();
-        for line in stdin.lock().lines() {
-            let Ok(line) = line else {
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Some(cmd) = parse_worker_cmd(&line)
+                && tx.send(cmd).is_err()
+            {
                 break;
-            };
-            if let Some(cmd) = parse_worker_cmd(&line) {
-                let quit = matches!(cmd, WorkerCmd::Quit);
-                let _ = tx_in.send(WorkerMsg::Cmd(cmd));
-                if quit {
-                    return;
-                }
             }
         }
-        let _ = tx_in.send(WorkerMsg::Cmd(WorkerCmd::Quit));
     });
 
-    while let Ok(msg) = rx.recv() {
-        match msg {
-            WorkerMsg::Cmd(WorkerCmd::Quit) => break,
-            WorkerMsg::Cmd(WorkerCmd::Play) => {
-                want_play = true;
-                session.play();
+    let mut clip: Option<Clip> = None;
+    let (mut seq, mut playing, mut due) = (0, false, Instant::now());
+    loop {
+        // Đang phát thì chỉ ngó qua hàng lệnh; đứng yên thì ngủ hẳn.
+        let cmd = if playing && clip.is_some() {
+            match rx.try_recv() {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => break,
             }
-            WorkerMsg::Cmd(WorkerCmd::Pause) => {
-                want_play = false;
-                session.pause();
+        } else {
+            match rx.recv() {
+                Ok(cmd) => Some(cmd),
+                Err(_) => break,
             }
-            WorkerMsg::Cmd(WorkerCmd::Stat) => {
-                emit(&mut out, &session.stat_line());
+        };
+        let step = match cmd {
+            Some(WorkerCmd::Quit) => break,
+            Some(WorkerCmd::Play) => {
+                (playing, due) = (true, Instant::now());
+                continue;
             }
-            WorkerMsg::Cmd(WorkerCmd::Open { seq, side, play, path }) => {
-                cur_seq = seq;
-                cur_side = side;
-                want_play = play;
-                portrait = None;
-                sent_ready = false;
-                let uri = path_to_file_uri(Path::new(&path));
-                if let Err(e) = session.set_source(&uri, play) {
-                    emit(&mut out, &format!("err {cur_seq} {e}\n"));
-                }
+            Some(WorkerCmd::Pause) => {
+                playing = false;
+                continue;
             }
-            WorkerMsg::MfEvent(ev, p1, p2) => {
-                if trace {
-                    eprintln!(
-                        "[worker] t={:.1}ms ev={ev} p1={p1} p2={p2}",
-                        t_start.elapsed().as_secs_f64() * 1000.0
-                    );
-                }
-                match ev {
-                MF_EVENT_ERROR => {
-                    emit(&mut out, &format!("err {cur_seq} mf_error_{p1}_{p2}\n"));
-                }
-                MF_EVENT_LOADEDMETADATA | MF_EVENT_FORMATCHANGE => {
-                    if cur_seq == 0 {
-                        continue;
-                    }
-                    match session.update_video_stream(cur_side) {
-                        Ok(value) => portrait = Some(value),
-                        Err(e) => {
-                            emit(&mut out, &format!("err {cur_seq} {e}\n"));
-                            continue;
-                        }
-                    }
-                    if want_play {
-                        session.play();
-                    }
-                }
-                MF_EVENT_FIRSTFRAMEREADY | MF_EVENT_LOADEDDATA | MF_EVENT_CANPLAY | MF_EVENT_PLAYING => {
-                    if cur_seq == 0 {
-                        continue;
-                    }
-                    if portrait.is_none() {
-                        match session.update_video_stream(cur_side) {
-                            Ok(value) => portrait = Some(value),
-                            Err(e) => {
-                                emit(&mut out, &format!("err {cur_seq} {e}\n"));
-                                continue;
-                            }
-                        }
-                    }
-                    if want_play && matches!(ev, MF_EVENT_LOADEDDATA | MF_EVENT_CANPLAY) {
-                        session.play();
-                    }
-                    // Chỉ gửi `ready` khi có khung hình đầu (`FIRSTFRAMEREADY`, hoặc `LOADEDDATA` nếu đang tạm dừng)
-                    // để bảo đảm không nháy khung đen trước khi fade-in 300 ms.
-                    let ready_now =
-                        ev == MF_EVENT_FIRSTFRAMEREADY || (!want_play && ev == MF_EVENT_LOADEDDATA);
-                    if ready_now && !sent_ready {
-                        match session.acquire_swapchain_handle() {
-                            Ok(h) => {
-                                sent_ready = true;
-                                let shape = if portrait == Some(true) {
-                                    "portrait"
-                                } else {
-                                    "square"
-                                };
-                                emit(&mut out, &format!("ready {cur_seq} {} {shape}\n", h.0 as usize));
-                            }
-                            Err(e) => {
-                                emit(&mut out, &format!("err {cur_seq} {e}\n"));
-                            }
-                        }
-                    }
-                }
-                _ => {}
+            Some(WorkerCmd::Stat) => {
+                let at = clip.as_ref().map_or(0.0, |c| f64::from(c.shown) * c.step.as_secs_f64());
+                emit(format!("stat {at:.3} {}\n", u8::from(!playing)));
+                continue;
             }
+            // Bỏ clip cũ trước khi mở clip mới, để không giữ hai bộ giải mã cùng lúc.
+            Some(WorkerCmd::Open { seq: next, play, path }) => {
+                clip = None;
+                (seq, playing, due) = (next, play, Instant::now());
+                Clip::open(&mf, &gpu, &path).and_then(|mut new| {
+                    new.show_next()?;
+                    let shape = if new.size.1 > new.size.0 { "portrait" } else { "square" };
+                    emit(format!("ready {seq} {} {shape}\n", new.handle.as_raw_handle() as usize));
+                    let step = new.step;
+                    clip = Some(new);
+                    Ok(step)
+                })
+            }
+            None => match clip.as_mut() {
+                Some(clip) => clip.show_next().map(|()| clip.step),
+                None => continue,
             },
+        };
+        match step {
+            Ok(step) => {
+                let now = Instant::now();
+                due = if now > due + LATE { now } else { due } + step;
+                if playing {
+                    thread::sleep(due.saturating_duration_since(now));
+                }
+            }
+            Err(e) => {
+                clip = None;
+                emit(format!("err {seq} {e}\n"));
+            }
         }
-    }
-
-    drop(session);
-    drop(mf);
-    if com_ok {
-        // SAFETY: khớp với `CoInitializeEx` ở đầu `run_worker`.
-        unsafe { CoUninitialize() };
     }
     ExitCode::SUCCESS
 }
@@ -1340,11 +929,10 @@ mod tests {
     #[test]
     fn parses_ipc_protocol_lines_including_unicode_paths() {
         let p = Path::new(r"C:\Nhạc Việt\Đừng Làm Trái Tim Anh Đau (486).mp4");
-        let line = format_open_cmd(7, 130, true, p);
+        let line = format_open_cmd(7, true, p);
         match parse_worker_cmd(&line) {
-            Some(WorkerCmd::Open { seq, side, play, path }) => {
+            Some(WorkerCmd::Open { seq, play, path }) => {
                 assert_eq!(seq, 7);
-                assert_eq!(side, 130);
                 assert!(play);
                 assert_eq!(path, r"C:\Nhạc Việt\Đừng Làm Trái Tim Anh Đau (486).mp4");
             }
@@ -1381,10 +969,35 @@ mod tests {
     }
 
     #[test]
-    fn clamps_surface_side_to_even_range() {
-        assert_eq!(clamp_side(20.0), 64);
-        assert_eq!(clamp_side(130.0), 130);
-        assert_eq!(clamp_side(131.0), 132);
-        assert_eq!(clamp_side(900.0), 512);
+    fn converts_padded_nv12_to_opaque_bgra() {
+        // Khung 2 × 2 nằm trong mặt phẳng rộng 4, cao 4: phần đệm không được lọt vào ảnh.
+        let frame = |l: u8, u: u8, v: u8| {
+            let mut src = vec![255u8; 4 * 4 * 3 / 2];
+            for y in 0..2 {
+                src[y * 4..][..2].fill(l);
+            }
+            src[16..18].copy_from_slice(&[u, v]);
+            let mut out = [0u8; 16];
+            nv12_to_bgra(&src, 4, 4, 2, &mut out);
+            assert!(out.as_chunks::<4>().0.iter().all(|px| px == &out[..4]));
+            [out[0], out[1], out[2], out[3]]
+        };
+        assert_eq!(frame(16, 128, 128), [0, 0, 0, 255]);
+        assert_eq!(frame(235, 128, 128), [255, 255, 255, 255]);
+        let [b, g, r, _] = frame(63, 102, 240);
+        assert!(r > 250 && g < 5 && b < 5, "đỏ BT.709 ra {r} {g} {b}");
+    }
+
+    #[test]
+    fn fast_colour_blocks_match_the_plain_formula() {
+        // Mọi cặp màu với độ sáng trải đều, gồm cả giá trị ngoài dải 16–235.
+        let uvs: Vec<u8> = (0..=255u8).flat_map(|u| (0..=255u8).flat_map(move |v| [u, v])).collect();
+        for shift in [0usize, 5, 11] {
+            let ys: Vec<u8> = (0..uvs.len()).map(|i| (i * 17 + shift * 23 + i / 512) as u8).collect();
+            let (mut fast, mut plain) = (vec![0; ys.len() * 4], vec![0; ys.len() * 4]);
+            assert_eq!(bgra_blocks(&ys, &uvs, &mut fast), ys.len());
+            bgra_pairs(&ys, &uvs, &mut plain);
+            assert!(fast.iter().zip(&plain).all(|(a, b)| a.abs_diff(*b) <= 1));
+        }
     }
 }

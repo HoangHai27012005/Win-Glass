@@ -1116,6 +1116,23 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Đo lọc tiến độ bằng dữ liệu mẫu, không mở phiên nhạc"]
+    fn perf_poll_timeline() {
+        let mut state = MediaState::default();
+        let mut t = 0;
+        let mut progress = || {
+            let ft = 133_000_000_000_000_000 + t as i64 * 10_000;
+            let mut raw = sample_raw("Mẫu", t, ft, false);
+            raw.length = 120_000_000;
+            let result = state.apply(Some(raw), t, ft, 65, || None, counting_decode);
+            t += 1000;
+            result
+        };
+        assert!(progress().is_some());
+        crate::worker::measure_poll("timeline", 60, 100_000, || assert!(progress().is_none()));
+    }
+
+    #[test]
     fn converts_last_updated_time_and_suppresses_normal_drift() {
         let mut state = MediaState::default();
         let ft0 = 133_000_000_000_000_000_i64;

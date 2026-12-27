@@ -1,4 +1,6 @@
 //! Bộ đếm theo byte, không thu nội dung hay tên đối tượng.
+use std::cell::RefCell;
+
 use pilune_core::{
     app::App,
     data::{ClipBody, Pic},
@@ -6,6 +8,7 @@ use pilune_core::{
 use windows::Win32::System::{
     Memory::{GetProcessHeap, HEAP_SUMMARY, HeapSummary},
     Threading::*,
+    WindowsProgramming::QueryThreadCycleTime,
 };
 
 /// Heap mặc định của tiến trình. Ba số 0 nếu hệ thống không trả được số liệu.
@@ -31,6 +34,47 @@ pub(crate) fn due(now: u64, next: &mut u64) -> bool {
     }
     *next = now + 30 * 60_000;
     true
+}
+
+thread_local! {
+    /// Tên nhóm, số lần, chu kỳ CPU của luồng giao diện. Chỉ vài chục nhóm tên cố định.
+    static COSTS: RefCell<Vec<(&'static str, u32, u64)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn cycles() -> u64 {
+    let mut n = 0;
+    // SAFETY: Đọc bộ đếm của chính luồng này, n là vùng ghi hợp lệ.
+    let _ = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) };
+    n
+}
+
+pub(crate) struct Cost(&'static str, u64);
+
+/// Tính CPU từ đây tới khi thả vào nhóm `name`. Nhóm lồng nhau được tính cả hai.
+pub(crate) fn cost(name: &'static str) -> Cost {
+    Cost(name, cycles())
+}
+
+impl Drop for Cost {
+    fn drop(&mut self) {
+        let used = cycles() - self.1;
+        COSTS.with_borrow_mut(|all| match all.iter_mut().find(|c| c.0 == self.0) {
+            Some(c) => (c.1, c.2) = (c.1 + 1, c.2 + used),
+            None => all.push((self.0, 1, used)),
+        });
+    }
+}
+
+/// Tổng của luồng giao diện từ lúc mở, rồi `nhóm=số lần/triệu chu kỳ` từ lần đọc trước.
+pub(crate) fn take_costs() -> String {
+    use std::fmt::Write;
+    let mut all = COSTS.take();
+    all.sort_by_key(|c| std::cmp::Reverse(c.2));
+    let mut out = format!("tong {}", cycles() / 1_000_000);
+    for (name, count, used) in all {
+        let _ = write!(out, " {name}={count}/{}", used / 1_000_000);
+    }
+    out
 }
 
 pub(crate) fn images(app: &App) -> [usize; 7] {
@@ -121,4 +165,14 @@ fn ram_summary_and_deadline() {
     assert!(due(60_000, &mut next));
     assert!(!due(1_859_999, &mut next));
     assert!(due(1_860_000, &mut next));
+}
+
+#[test]
+fn costs_group_by_name_and_reset_after_reading() {
+    take_costs();
+    for _ in 0..3 {
+        let _cost = cost("thu");
+    }
+    assert!(take_costs().contains(" thu=3/"));
+    assert!(!take_costs().contains("thu"));
 }

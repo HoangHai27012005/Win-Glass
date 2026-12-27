@@ -397,3 +397,112 @@ Mỗi lượt mở một tiến trình thử mới, chờ 2 giây rồi đo 30 g
 - Lấy hai mẫu `Win32_PerfRawData_GPUPerformanceCounters_GPUEngine` cách nhau 24,2–24,5 giây trong mỗi lượt 30 giây. Cộng chênh lệch `RunningTime` theo từng PID rồi chia cho chênh lệch `Timestamp_Sys100NS`. Tiến trình bảng có 17 engine, đều không tăng. Tiến trình giải mã có 14 engine, tổng 7,70–8,24% trước và 7,79–7,94% sau. Khoảng đo giao nhau. Chưa đủ căn cứ kết luận GPU giảm. Bộ đếm này không tính công việc của DWM và cửa sổ ngoài màn hình có thể bị Windows bỏ qua khi ghép hình.
 - RAM lấy ở cuối khoảng đo. Working set thay đổi theo áp lực bộ nhớ. Cột mặt vẽ lấy từ `Win::layer_bytes`, không tính swap chain. Không chụp ảnh trong chính tiến trình đo hiệu năng. Máy còn có tác vụ biên dịch và thử nghiệm khác, nên chênh lệch nhỏ về RAM và GPU có thể do tải máy.
 - Dùng ví dụ `bia_tu_dong` của crate `pilune` ở profile dev. Truyền lần lượt chế độ (`tinh`, `dong`, `video`), thư mục ảnh, thư mục đệm thử. Khi in `READY`, hai số tiếp theo là PID bảng và PID giải mã (0 nếu không có). Chế độ `anh` chụp từng bảng cao 846, 265 và 548 DIP bằng Windows Graphics Capture với hai ảnh mẫu và video. Chế độ `khung` chụp sáu ảnh cách nhau 4 giây. Đối chiếu bố cục trước bằng cùng ví dụ với `panel.rs` trước 4535686. Không mở thanh thật, không đọc phiên nhạc cá nhân.
+
+## Bìa động giải mã bằng CPU, 27/12/2026
+
+Bộ phát `IMFMediaEngine` trên GPU được thay bằng bộ giải mã H.264 của Windows chạy một luồng CPU và swap chain WARP. Đo trên Ryzen có AMD Radeon tích hợp, clip mức Vừa 394 × 526, chỉ tính tiến trình `--bia-dong`.
+
+Bản thử riêng dựng release, bộ nhớ Private sau từng bước:
+
+| Bước | GPU (MB) | CPU + WARP (MB) |
+|---|---:|---:|
+| Thiết bị D3D | 26,8 | 0,9 |
+| Mở file, bộ giải mã | 28,4 | 5,1 |
+| Có khung đầu | 63,9 | 15,6 |
+| Đỉnh khi phát | 64,2 | 16,1 |
+
+Cột GPU đo `IMFSourceReader` có DXVA, chưa đưa hình ra màn hình. Hai cột cộng dồn theo thứ tự khởi tạo khác nhau, nên chỉ so hai dòng cuối. Driver đồ hoạ và bộ giải mã GPU chiếm phần lớn RAM, không phải khung hình.
+
+- Đặt số luồng giải mã bằng 1: CPU 2,96% một nhân. Để mặc định: 14,00%, RAM như nhau. Đây là số lấy mẫu theo nhịp 15,6 ms nên dao động mạnh (1–12% trên cùng một clip). Đo bằng `QueryProcessCycleTime` thì khoảng 11,2 triệu chu kỳ mỗi khung: giải mã 6,6, đổi màu 3,1, đưa ra 1,0, đọc file 0,5. Đổi màu sau đó chuyển sang SSE2, nhanh khoảng 2,2 lần khi đo riêng.
+- Bộ giải mã giữ lại 16 khung. Khi lặp chỉ tua file về đầu, không xoá bộ giải mã. Thử ba vòng trên 24 clip trong bộ đệm: không mất khung nào ở chỗ nối.
+- Mốc thời gian trong clip có vài khung trùng nhau ở ranh giới đoạn, nên nhịp phát theo tốc độ khung khai báo, không theo mốc.
+- Màu so với bộ đổi màu của Windows trên 18 khung của ba clip: 13 khung khớp từng byte. Bốn khung lệch trung bình dưới 0,01, một khung lệch 0,999 trên 255, ở các điểm vượt dải màu.
+- Ví dụ `bia_dong_ngoai`, bản dev: Private của tiến trình phụ 67,83 → 16,26 MB, khung đầu 590 → 201–285 ms.
+
+## RAM sau nhiều lần mở bảng, 27/12/2026
+
+Đo PrivateUsage (KiB) trên Windows 11 bằng ví dụ `do_ram lau 2000`, bản dev có SegmentHeap, không debug info hay incremental. Mỗi tiến trình mới giữ thanh mẫu, đợi một giây rồi lấy mốc trước khi mở bảng lần đầu. Trên desktop riêng, 200 lần cho từng nhóm gồm Cài đặt có cuộn, Alt+Tab, Điều khiển, Start, đổi bài và lời, ảnh kho tạm, thông báo, Trang chủ, Mã và Terminal. Chỉ dùng sự kiện nội bộ và dữ liệu giả. Chờ thêm 31,5 giây để qua hai hạn dọn. Bài thử kiểm tra lớp vẽ về 0, tối đa hai ảnh bìa và kho tạm còn sống, Private tăng tối đa 5 MiB.
+
+| Phương án | Mới mở | Sau nghỉ | Commit trong vùng đặt trước 32 MiB sau nghỉ | Thời gian 2.000 lượt, ms |
+|---|---:|---:|---:|---:|
+| Mặc định A | 10620 | 24612 | 10940 | 65158 |
+| Mặc định B | 9708 | 24576 | 10800 | 67318 |
+| Đệm texture 1 MiB A | 10596 | 15048 | 1596 | 65476 |
+| Đệm texture 1 MiB B | 10612 | 14988 | 1592 | 67716 |
+| Đệm texture 256 KiB | 10640 | 14892 | 1004 | 62708 |
+| Thêm HeapCompact, ClearResources(0), rồi tối ưu heap lần nữa | 10772 | 14440 | 748 | 64618 |
+| Bản cuối 1 MiB, đã bỏ mã đo tạm | 10712 | 14924 | 1592 | 47514 |
+
+Hai lượt 1 MiB giảm khoảng 9,4 MiB sau nghỉ. Giữ mức này để có chỗ tái dùng texture khi vẽ. Hạ tiếp còn 256 KiB chỉ bớt 96–156 KiB Private trong mẫu trên. Thời gian đo có tải khác trên máy, chưa đo độ mượt khi tương tác thật.
+
+- Gắn bộ đếm tạm tại timer của WarpPainter, giữ nguyên ngưỡng note_freed và tuổi chữ. Trong lượt 1 MiB A, một lần dọn đi từ 53.536 xuống 37.380 KiB sau DXGI Trim, rồi 22.056 sau HeapOptimizeResources. Lần cuối từ 18.340 xuống 18.340 rồi 15.048. HeapCompact và ClearResources không giảm thêm ngay tại lần cuối của lượt thử riêng (16.384 trước và sau cả hai). Sau lần ClearResources trước đó, lần Trim kế tiếp mới thu hồi 7.000 KiB. Không thêm bước xoá toàn bộ đệm.
+- Hai lượt A cùng còn 1.288 KiB cấp phát Rust so với 420 ban đầu, gồm bìa 400 KiB và ảnh kho tạm 225 KiB. Heap mặc định dùng/commit sau nghỉ lần lượt 3.468/6.336 và 3.412/6.308 KiB. Chênh lệch Private đi theo vùng 32 MiB của đường vẽ D2D/WARP. Các vùng đặt trước 16 MiB cũng xuất hiện khi chỉ chạy tìm tệp. Rust và COM cùng có thể dùng heap mặc định, không cộng dồn các số này. VirtualQueryEx không chỉ ra chủ của từng khối hay phân biệt chính xác phân mảnh với trang trống để tái dùng.
+- Bản thật chỉ đọc số liệu. Trong 22 mẫu [ram] cuối, Private từ 32.014.336 lên 56.721.408 byte rồi quanh 57 triệu byte nhiều giờ, cuối 67.330.048 byte. Heap mặc định dùng/commit từ 13.307.285/16.904.192 lên 23.357.790/32.194.560 byte. Lúc kiểm tra có 41–44 luồng. Một mẫu có 41 vùng có trang bảo vệ (ước tính ngăn xếp) tổng 1.568 KiB commit. 68 vùng 64 KiB riêng gồm 59 đọc ghi và 9 có nhiều mức bảo vệ. Địa chỉ bắt đầu 24 luồng thuộc Pilune, 11 thuộc ntdll, 6 thuộc thư viện khác. Không gộp các vòng tin và I/O chặn vào luồng nền chung. Chưa chạy lại thanh thật 10,5 giờ hoặc xác định phần tăng của từng thư viện trên máy thật.
+
+### Tìm tệp từ Start
+
+Dùng `do_ram tim <kho thử>` với chỉ mục Git 50.000 đường dẫn dạng `lib/workspace/src/component/item_00000.rs`, cùng một blob rỗng. Tìm hai lần liên tiếp, nghỉ 16,5 giây rồi tìm lại. Có truy vấn Windows Search nên thời gian phụ thuộc hệ thống.
+
+| KiB | Trước | Sau |
+|---|---:|---:|
+| Private trước tìm | 2268 | 2052 |
+| Private sau lần hai | 12224 | 7272 |
+| Rust sau lần hai | 7882 | 2737 |
+| Private khi nghỉ | 12136 | 3444 |
+| Rust khi nghỉ | 7882 | 2 |
+
+Thay ba chuỗi mỗi tệp bằng hai dãy phân cách NUL cho mỗi kho, chỉ giữ tối đa tám kho đang tìm. Luồng tìm tệp được tạo lúc cần và thoát sau 15 giây rảnh, thả OLE DB và danh mục Git, giữ xếp hạng gần đây. Khi nghỉ còn 9 thay vì 10 luồng trong tiến trình thử. Lần tìm nóng mất 128 → 139 ms, lần tìm lại sau nghỉ 115 → 360 ms do cần mở lại và đọc chỉ mục. Thao tác chạy ngoài luồng giao diện. Không quy mức tiết kiệm trên kho giả này cho phiên thật.
+
+## Chu kỳ CPU và số lần chờ, 27/12/2026
+
+Bổ sung cho bảng “Đối chiếu nguồn đánh thức” phía trên. Đóng nghĩa là còn thấy thanh, mở là mở đúng nơi dùng dữ liệu. Chỉ tính nguồn đã bật. Dấu = giữ nhịp cột đóng. Chi phí là chu kỳ CPU mỗi lượt trên luồng gọi, dấu — là chưa đo. Nguồn theo sự kiện không tự đặt giờ lúc rảnh. Nhiều nguồn dùng chung một lần thức của Worker.
+
+| Nguồn | Đóng | Mở | Chu kỳ/lượt |
+|---|---|---|---:|
+| Worker | Condvar tới hạn gần nhất trên lưới 2 s, nhận lệnh ngay | = | — |
+| CPU, RAM và GPU | 2 s | Thêm tiến trình PDH 2 s sau mẫu đầu 300 ms, KMT ở thẻ GPU | 1.844.176 đóng, riêng KMT 51.753.989 |
+| T3 | Mốc DB và WAL mỗi 2 s, đọc sau 2–6 s nếu có đổi | = | 516.117 hai mốc, 4.867.189 đọc ấm |
+| Phiên, token và hook agent | Xét đuôi file 2 s nếu hiện agent, tìm lại 30 s, hook chờ pipe và dọn 30 s | Thêm đọc token theo yêu cầu | — |
+| Thông báo | WinEvent gộp 60 ms, WAL 2 s, tìm lại host 10 s khi mất | = | 249.230 mốc, 2.368.095 với 30 tin giả |
+| Cổng và Docker | Khi có agent và chưa theo dõi cổng, ghi cha con 10 s | 6 s và 16 s theo trang | 3.238.710 danh sách tiến trình, 2.507.823 danh sách cổng |
+| Git và GitHub | Thư mục gộp 2 s, commit 5 phút, GitHub xét 30 s và tải 5–30 phút | Dự án 30 s, GitHub nếu cũ hơn 60 s | — |
+| Hạn mức AI | Hạn 30 phút, mốc đặt lại hoặc sự kiện, hoãn khi vắng hoặc toàn màn hình | Xét tuổi dữ liệu 5 phút, Antigravity hơn 10 phút khi mở thẻ | — |
+| Nhàn rỗi, nhắc nghỉ | 30 s | = | 94 đọc mốc nhập liệu |
+| Mạng, ping, site | Byte 2 s, chọn card 30 s hoặc mất mạng, ping 20 s, site xét 2 s và thử 60 s hoặc sau khi ngắt nhịp | = | 163.363 đếm byte, 7.995.882 chọn card |
+| Ổ đĩa, thùng rác, thông tin máy | 30 s | Thêm hoạt động đĩa 2 s | 1.503.021 danh sách ổ, 16.663.917 thùng rác |
+| Pin, nguồn, cảm biến | Sự kiện nguồn, tiện ích pin 10 s, đầu thu HID theo sự kiện gộp 600 ms, hạn 5 phút, thử lại 15 s | Nguồn 10 s, nhiệt GPU theo thẻ máy | 856.768 pin |
+| Lịch và múi giờ | Lịch xét 2 s, tải 15 phút hoặc theo yêu cầu, múi giờ 15 phút | = | — |
+| Thời tiết, tin, thư, tiền tệ | Xét 30/30/30/60 s, bình thường tải 30 phút / 15 phút / 5 phút / 1 ngày | Theo hạn và yêu cầu | — |
+| Plugin | Condvar tới hạn tiện ích đang dùng, giãn khi lỗi, đổi file gộp 300 ms | Xét lại khi cũ 30 s | — |
+| Tiến trình, Tác vụ | Lịch sử tùy chọn 60 s | Mẫu đầu cách 160 ms, sau 1 s trừ thời gian xử lý, tạm dừng chờ Condvar | — |
+| Đồng hồ, trạng thái | Đầu phút dung sai 500 ms, giây khi bật, hình nền gộp 300 ms, bàn phím theo foreground, WTS và registry theo sự kiện | Wi-Fi 2 s khi cần, Bluetooth gộp 200 ms, tai nghe 400 ms, âm thanh theo callback, WMI độ sáng theo yêu cầu | — |
+| Cửa sổ, icon | ShellHook, WinEvent foreground, thu nhỏ, hiện/ẩn, đổi tên, cloak, vị trí cửa sổ trước, gộp 16/80 ms. Liên kết ghim 10 s, danh mục gộp 2 s, landing thử lại 3 s | Theo dõi biên khi cần, UIA Focus theo yêu cầu hạn 1,5 s | — |
+| Khay | Kiểm HWND 1 s dung sai 100 ms, PID mỗi 5 lượt, icon theo tin, gộp 30 ms, khôi phục 2 s, dự phòng 3 s | Menu 100 ms | — |
+| Phím, toàn màn hình | Luồng phím chờ tin, kiểm hook 6 s, chạm mép 50 ms khi bật và phù hợp | Alt+Tab kiểm 250 ms, chuyển 16 ms tối đa 800 ms | — |
+| Nhạc | GSMTC theo sự kiện gộp 150 ms, giữ dừng 60 s, ổn định tua 1 s, sóng 100 ms khi thấy, lời theo câu kế | Tiến độ 1 s khi ô nhạc hiện, dừng sóng nếu mọi pill bị che, trả bìa sau 10 s | 3.251 lọc tiến độ mẫu |
+| Timer UI | Một hạn gần nhất của wake_deadlines, đổi màn hình 200 ms, chuyển chỗ 620 ms, dọn lớp ẩn 15 s | Popup 150 ms, Tác vụ 1 s, terminal 16/140 ms, prompt 125 ms, chuyển trang 15 ms, thumbnail 30 ms, nhập 10 ms, tooltip 400 ms, cuộn kéo 16 ms | — |
+| Clipboard, file, tải | Listener và I/O, thử ghim lại 2 s khi lỗi, writer thoát sau 2 s | Tải 1 s, Hyper 2 s khi có việc, chờ tốc độ theo kết nối | — |
+| Lệnh tạm thời | Không lặp lúc nghỉ | Git 10/20 ms, plugin 15 ms, quota 10 ms, hỏi đáp 50 ms, OAuth 80/200 ms, mail và HTTP theo hạn, snapshot tối đa 800 ms, điều khiển cửa sổ 8–10 ms | — |
+| Trợ thủ | Canh taskbar chờ handle/tin, AppBar thử lại 250 ms khi chưa ổn định, client quyền chờ sự kiện, khi nối chờ 200 ms, trợ thủ 30 ms | Cài đặt, sắp xếp, dọn và terminal chờ pipe, tiến trình hoặc hạn riêng. Sau dọn đo một lần sau 60 s | — |
+
+### Kiểm tra thời gian chờ
+
+- Ba mẫu chỉ đọc tiến trình thật qua QueryProcessCycleTime và QueryThreadCycleTime, dài 20,22 / 20,39 / 20,39 s, lần lượt 495 / 1.750 / 1.243 triệu chu kỳ tiến trình. Không biết trạng thái phát nhạc, bảng hay thao tác trong mẫu. Không dùng làm đối chứng sau sửa vì không được thay thanh thật.
+- Trên luồng riêng mô phỏng bằng SetTimer trong 60,02 s, có 548 nhịp sóng và 59 nhịp kiểm bộ đo âm thanh. Bỏ timer thứ hai, trả thiết bị ngay khi sóng dừng hoặc đổi đầu ra. Không giảm tốc độ sóng. Kiểm hook 6 s, kiểm che Tác vụ 1 s và trả bìa 10 s dùng SetCoalescableTimer với dung sai 100 ms. Không đo số lần Windows thực sự gộp.
+- Worker ẩn thanh, nguồn thanh 2 s, nguồn nền 10 s. Bài `worker::tests::hidden_bar_waits` đếm số lần vào wait_timeout cho ba lượt nền. Chạy riêng mã Worker bằng rustc --test, trước 11 lần trong 20,053 s, sau hai lượt cùng 2 lần trong 20,014 và 20,012 s. Có thể lệch một lần do luồng đo đọc trước hoặc sau khi Worker ngủ lại. Lượt cuối nhận mẫu sau 155 µs khi hiện thanh. Không cộng số này thành số chuyển ngữ cảnh của máy. Khi vẫn có nguồn hoạt động 2 s thì nhịp chung không giảm. Khóa máy dừng poll, mở khóa xử lý mỗi nguồn quá hạn một lượt, không chạy bù nhiều lượt.
+- Bản test Cargo chạy lại riêng bài trên ghi 3 lần chờ trong 20,006 s, nhận mẫu sau 77 µs. Năm bài Worker thường cũng qua, gồm kiểm tra hiện lại trong khi chờ nguồn nền 60 s.
+
+### Tách chi phí sóng, lời và tiến độ
+
+Chạy `shell::timings::closed_cycles` với feature `measure`, `--ignored --exact --nocapture`. Bốn lượt mỗi bên trên desktop riêng, cửa sổ ngoài màn hình, hai màn hình mẫu. So với `f0c1139` trước thay đổi sóng. Đo QueryThreadCycleTime luồng UI, profile test, cùng kịch bản “Luồng giao diện khi đứng yên” ở trên. Một lượt phát lại một phút sự kiện, không chờ theo thời gian thực. Không tính đọc thiết bị, tiến trình giải mã, luồng khác hay GPU.
+
+| Trung vị, triệu chu kỳ/phút mô phỏng | Trước | Sau |
+|---|---:|---:|
+| Không nhạc | 249,1 | 226,5 |
+| Nhạc và lời | 888,5 | 767,2 |
+| Riêng 600 bước sóng trong hàng trên | 244,0 | 165,2 |
+
+- Dùng lại một ScalarKeyFrameAnimation cho hai mép của mỗi cột, cập nhật đích ở cùng mốc 1,0. Chỉ đổi mép khi pixel đích thay đổi. Giữ 100 ms và phản ứng với đỉnh âm thanh. Bản thử dùng biểu thức động tốn 264 triệu chu kỳ cho sóng nên đã bỏ. Bản cuối giảm khoảng 32% chi phí sóng ở lượt đo chính. Khi chạy thêm bốn lượt lúc Clippy đang chạy, trung vị sóng 189,5 triệu, tổng nhạc 883,1 triệu. Không quy chênh lệch lúc không nhạc cho thay đổi sóng. Chưa chứng minh giảm 50% toàn tiến trình ở cả hai trạng thái.
+- Có nhạc vẫn dựng 20 thanh, 48 pill và vẽ 210 mặt cho hai màn hình. Không nhạc tương ứng 8, 8 và 114. Riêng thay 14 câu sau câu đầu mất trung vị 79,12 triệu chu kỳ, khoảng 5,65 triệu/câu cho hai pill, tính đoạn dựng và cập nhật giao diện. Không tính bơm tin sau đó. Bài kiểm tra 600 lần đổi chiều cao ở 125% DPI không vẽ lại mặt và khớp cây cuối.
+- Khi đóng, không có Wake mỗi giây cho tiến độ. Nếu nguồn gửi vị trí mỗi giây đúng dự đoán, bài `media::tests::perf_poll_timeline` tốn 3.251 chu kỳ/mẫu gồm tạo dữ liệu giả, 100.000 mẫu không gửi thêm Event::Media sau mẫu đầu. Không tính COM của GSMTC. Phát lại riêng sáu lần ép gửi Media/phút để đo đường cập nhật, trung vị 60,83 triệu cho sáu lần, khoảng 10,14 triệu/lần. Không cộng với nhịp tiến độ bình thường.
+- Các số nền dùng `perf_poll_*` của pilune-platform, từng tên đầy đủ với `--ignored --exact`. Máy 360 lượt, riêng CPU và RAM 89.712 chu kỳ, KMT 30 lượt. T3 2.000 lượt mốc và 50 lượt mỗi kiểu đọc, mở lại 42.455.913 chu kỳ so với 4.867.189 khi dùng lại. Mốc WAL thông báo 10.000, tin giả 500, nhàn rỗi 100.000, danh sách tiến trình 60, TCP 100, chọn card 100, byte 5.000, pin 100, ổ đĩa 500, thùng rác 30. Đây là chi phí các hàm đọc riêng lẻ, không cộng thành CPU tiến trình.

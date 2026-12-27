@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use pilune::{frames, view::{Cx, PANEL_W}};
+use pilune::{frames, view::Cx};
 use pilune_core::{artwork::ArtKey, config::CoverQuality, lyrics, msg::{Action, Event, Msg, Page, Place}, sample};
 use pilune_platform::{artwork::{ArtPlayer, ArtworkSource, WORKER_ARG, run_worker}, snap};
 use pilune_ui::{Surface, Ui, Win, sample_pic, save_png};
@@ -49,7 +49,7 @@ fn video(ui: &Ui, cache: &Path) -> ArtPlayer {
         title: "Sacrifice".into(), quality: CoverQuality::Vua,
     }));
     let path = rx.recv_timeout(Duration::from_secs(60)).unwrap().expect("thiếu video mẫu");
-    let mut player = ArtPlayer::open(Path::new(&path), PANEL_W, true, || {}).unwrap();
+    let mut player = ArtPlayer::open(Path::new(&path), true, || {}).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !player.poll_ready(ui.compositor()) {
         assert!(!player.failed() && Instant::now() < deadline, "{:?}", player.last_error());

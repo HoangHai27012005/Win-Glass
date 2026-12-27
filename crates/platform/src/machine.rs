@@ -845,6 +845,8 @@ fn perf_poll_machine() {
         cards: Vec::new(), known: Known::new(),
     };
     crate::worker::measure_poll("machine", 30, 360, || reader.tick());
+    crate::worker::measure_poll("CPU + RAM", 30, 360, || (times(), ram()));
+    crate::worker::measure_poll("KMT", 30, 30, || reader.sample_cards());
 }
 
 #[test]

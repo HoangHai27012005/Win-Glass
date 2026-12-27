@@ -14,7 +14,7 @@ use windows::UI::Composition::{
     CompositionBorderMode, CompositionDrawingSurface, CompositionEllipseGeometry, CompositionObject,
     CompositionGeometricClip, CompositionPropertySet, CompositionRoundedRectangleGeometry,
     CompositionStretch, CompositionStrokeCap, CompositionSurfaceBrush, Compositor, ContainerVisual,
-    ShapeVisual, SpriteVisual, Visual,
+    ScalarKeyFrameAnimation, ShapeVisual, SpriteVisual, Visual,
 };
 use windows::core::{Interface, h};
 
@@ -840,6 +840,7 @@ struct StretchVisual {
     shape_visual: ShapeVisual,
     geom: CompositionRoundedRectangleGeometry,
     props: CompositionPropertySet,
+    wave: Option<ScalarKeyFrameAnimation>,
     l: TrackedSpring,
     t: TrackedSpring,
     r: TrackedSpring,
@@ -849,6 +850,20 @@ struct StretchVisual {
 }
 
 impl StretchVisual {
+    fn wave_edge(&mut self, comp: &Compositor, prop: &windows::core::HSTRING, to: f32) -> windows::core::Result<()> {
+        // StartAnimation lấy bản sao, dùng chung khuôn cho cả hai mép cột.
+        let anim = match &self.wave {
+            Some(anim) => anim,
+            None => {
+                let anim = comp.CreateScalarKeyFrameAnimation()?;
+                anim.SetDuration(ticks_ms(100))?;
+                self.wave.insert(anim)
+            }
+        };
+        anim.InsertKeyFrame(1., to)?;
+        self.props.StartAnimation(prop, anim)
+    }
+
     fn close(self, parent: &ContainerVisual) {
         let _ = self.geom.StopAnimation(h!("Offset"));
         let _ = self.geom.StopAnimation(h!("Size"));
@@ -2186,6 +2201,7 @@ impl LayerSet {
             shape_visual,
             geom,
             props,
+            wave: None,
             l: TrackedSpring::settled(l0),
             t: TrackedSpring::settled(t0),
             r: TrackedSpring::settled(r0),
@@ -2469,8 +2485,7 @@ impl LayerSet {
                 let vertical_wave = !reduced_motion
                     && motion == Motion::Jump
                     && (l1 - prev_l).abs() < 0.5
-                    && (r1 - prev_r).abs() < 0.5
-                    && ((t1 - prev_t).abs() >= 0.5 || (b1 - prev_b).abs() >= 0.5);
+                    && (r1 - prev_r).abs() < 0.5;
 
                 sv.l.snap(l1);
                 sv.t.snap(t1);
@@ -2479,19 +2494,11 @@ impl LayerSet {
 
                 if vertical_wave {
                     // Cột sóng nhạc: chuyển chiều cao mượt bằng hoạt ảnh Composition 100 ms, không vẽ lại mặt vẽ.
-                    sv.shape_visual.SetSize(Vector2 {
-                        x: r1.max(prev_r) + 1.0,
-                        y: b1.max(prev_b) + 1.0,
-                    })?;
-                    // L và R là pixel nguyên, đã bằng đích trong nhánh này.
-                    let anim_t = comp.CreateScalarKeyFrameAnimation()?;
-                    anim_t.SetDuration(ticks_ms(100))?;
-                    anim_t.InsertKeyFrame(1.0, t1)?;
-                    let anim_b = comp.CreateScalarKeyFrameAnimation()?;
-                    anim_b.SetDuration(ticks_ms(100))?;
-                    anim_b.InsertKeyFrame(1.0, b1)?;
-                    sv.props.StartAnimation(h!("T"), &anim_t)?;
-                    sv.props.StartAnimation(h!("B"), &anim_b)?;
+                    if b1 > prev_b {
+                        sv.shape_visual.SetSize(Vector2 { x: r1 + 1.0, y: b1 + 1.0 })?;
+                    }
+                    if t1 != prev_t { sv.wave_edge(comp, h!("T"), t1)?; }
+                    if b1 != prev_b { sv.wave_edge(comp, h!("B"), b1)?; }
                 } else {
                     for (prop, to) in [(h!("L"), l1), (h!("T"), t1), (h!("R"), r1), (h!("B"), b1)] {
                         jump_to(comp, &sv.props, prop, to)?;

@@ -13,7 +13,7 @@ struct Poll {
     job: Weak<Mutex<dyn FnMut() + Send>>,
     bar_only: bool,
     every: u32,
-    left: u32,
+    due: u64,
 }
 
 #[derive(Default)]
@@ -32,6 +32,8 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    #[cfg(test)]
+    waits: std::sync::atomic::AtomicU32,
 }
 
 // Luồng chỉ giữ hàng đợi. Chủ cuối cùng đánh thức nó để thoát sau các việc đã nhận.
@@ -109,7 +111,7 @@ impl Worker {
             job: Arc::downgrade(&h),
             bar_only,
             every: every.max(1),
-            left: 0,
+            due: 0,
         });
         self.0.queue.wake.notify_one();
         PollHandle { _job: h, _worker: self.clone() }
@@ -132,7 +134,8 @@ impl Worker {
 }
 
 fn run(s: &Shared) {
-    let mut next = Instant::now();
+    // Mọi nguồn dùng chung mốc. Chờ thẳng tới nhịp có việc gần nhất.
+    let start = Instant::now();
     loop {
         let mut st = s.state.lock().unwrap();
         loop {
@@ -144,16 +147,21 @@ fn run(s: &Shared) {
             // Việc lặp mới thêm chạy ngay, không chờ hết nhịp.
             if st.refresh_bar {
                 for p in &mut st.polls {
-                    if p.bar_only { p.left = 0; }
+                    if p.bar_only { p.due = 0; }
                 }
                 st.refresh_bar = false;
             }
-            let enabled = |p: &Poll| !p.bar_only || !st.bar_hidden;
-            if !st.paused && st.polls.iter().any(enabled) {
-                let now = Instant::now();
-                if now >= next || st.polls.iter().any(|p| p.left == 0 && enabled(p)) {
+            if !st.paused && let Some(due) = st.polls.iter()
+                .filter(|p| !p.bar_only || !st.bar_hidden)
+                .map(|p| p.due).min()
+            {
+                let next = Duration::from_secs(due * TICK.as_secs());
+                let now = start.elapsed();
+                if now >= next {
                     break;
                 }
+                #[cfg(test)]
+                s.waits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 st = s.wake.wait_timeout(st, next - now).unwrap().0;
             } else {
                 st = s.wake.wait(st).unwrap();
@@ -164,22 +172,16 @@ fn run(s: &Shared) {
             j();
             continue;
         }
-        let ticked = Instant::now() >= next;
-        if ticked {
-            next = Instant::now() + TICK;
-        }
+        let tick = start.elapsed().as_secs() / TICK.as_secs();
         // Lấy ra khỏi khoá để việc lặp gọi lại `Worker` được.
         let bar_hidden = st.bar_hidden;
         let mut polls = std::mem::take(&mut st.polls);
         drop(st);
         for p in &mut polls {
             if bar_hidden && p.bar_only { continue; }
-            if p.left > 0 && ticked {
-                p.left -= 1;
-            }
-            if p.left == 0 && let Some(job) = p.job.upgrade() {
+            if p.due <= tick && let Some(job) = p.job.upgrade() {
                 (job.lock().unwrap())();
-                p.left = p.every;
+                p.due = tick + u64::from(p.every);
             }
         }
         let mut st = s.state.lock().unwrap();
@@ -263,6 +265,29 @@ mod tests {
             assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    #[ignore = "Đo số lần chờ khi toàn bộ thanh bị che trong 20 giây"]
+    fn hidden_bar_waits() {
+        let w = Worker::start();
+        w.hide_bar(true);
+        let (sample, received) = mpsc::channel();
+        let _bar = w.on_bar(1, move || sample.send(()).unwrap());
+        let (tx, rx) = mpsc::channel();
+        let _other = w.every(5, move || tx.send(()).unwrap());
+        let start = Instant::now();
+        for _ in 0..3 {
+            rx.recv_timeout(Duration::from_secs(14)).unwrap();
+        }
+        let waits = w.0.queue.waits.load(Ordering::Relaxed);
+        eprintln!("3 lượt, {:?}, {waits} lần chờ", start.elapsed());
+        assert!((2..=4).contains(&waits));
+        assert!(received.try_recv().is_err());
+        let reveal = Instant::now();
+        w.hide_bar(false);
+        received.recv_timeout(Duration::from_millis(500)).unwrap();
+        eprintln!("Hiện lại sau {:?}", reveal.elapsed());
     }
 
     #[test]

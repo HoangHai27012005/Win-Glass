@@ -1,4 +1,5 @@
 //! Đo trong tiến trình riêng, không hiện cửa sổ và không chạy hiệu ứng hệ thống.
+//! `lau [lượt]` đo nhiều nhóm nối tiếp. `tim <thư mục kho Git thử>` đo bộ đệm tìm file.
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -99,6 +100,9 @@ fn main() {
     let mut pics = Vec::new();
     println!("Nhóm lượt KiB_riêng handle ảnh_sống heap_dùng_KiB heap_commit_KiB heap_dự_trữ_KiB");
     measure("đầu", 0, &mut pics);
+    if std::env::args().nth(1).as_deref() == Some("tim") {
+        return cycles::find();
+    }
     if std::env::args().nth(1).as_deref() == Some("luong") {
         return cycles::workers();
     }
@@ -106,6 +110,11 @@ fn main() {
     let win = Win::new(&ui, false, |_| {}).unwrap();
     let fake = |_: &str| image(48, 48, 255);
     let mut app = sample::app(&fake);
+    if std::env::args().nth(1).as_deref() == Some("lau") {
+        // Giữ các cửa sổ mẫu của Alt+Tab khi nạp danh mục Start.
+        app.start.apps = sample::start(&fake).start.apps;
+        return cycles::long_run(&ui, app, win);
+    }
 
     let media = app.media.clone().unwrap();
     let notice = app.notices[0].clone();

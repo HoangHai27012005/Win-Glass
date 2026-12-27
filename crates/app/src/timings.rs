@@ -44,6 +44,23 @@ fn cpu() -> Duration {
     kernel + user
 }
 
+fn cycles() -> u64 {
+    let mut n = 0;
+    // SAFETY: Chỉ đọc bộ đếm luồng thử, n là vùng ghi hợp lệ.
+    unsafe {
+        windows::Win32::System::WindowsProgramming::QueryThreadCycleTime(GetCurrentThread(), &mut n).unwrap();
+    }
+    n
+}
+
+struct CountCycles<'a>(&'a mut u64, u64);
+
+impl Drop for CountCycles<'_> {
+    fn drop(&mut self) {
+        *self.0 += cycles() - self.1;
+    }
+}
+
 fn cpu_parts() -> (Duration, Duration) {
     let [mut a, mut b, mut k, mut u] = [FILETIME::default(); 4];
     // SAFETY: Bốn vùng ghi còn sống, dùng handle giả của chính luồng đo.
@@ -141,6 +158,8 @@ fn minute(ui: &Rc<Ui>, music: bool) {
     });
     let mut wave = [0.; 4];
     for (i, v) in views.iter_mut().enumerate() {
+        v.bar.win.origin(-16000, -16000, 1.);
+        v.pill.win.origin(-16000, -16000, 1.);
         v.draw(
             Cx {
                 wave,
@@ -162,6 +181,10 @@ fn minute(ui: &Rc<Ui>, music: bool) {
     take();
     let start = Instant::now();
     let before = cpu();
+    let mut costs = [0u64; 6];
+    let mut lyric_cost = 0;
+    let mut lyric_draws = 0;
+    let base = cycles();
     for tick in 1..=600 {
         let t = tick * u64::from(WAVE_MS);
         let mut batch = vec![];
@@ -207,6 +230,13 @@ fn minute(ui: &Rc<Ui>, music: bool) {
             batch.push(Event::Wake);
         }
         for event in batch {
+            let kind = match event {
+                Event::Sample(_) => 0,
+                Event::Wake => 1,
+                Event::Media(_) => 2,
+                _ => 3,
+            };
+            let _count = CountCycles(&mut costs[kind], cycles());
             let _span = span("queue");
             queue.push(Item::Msg(Msg::Event(event)));
             let items = queue.take();
@@ -253,6 +283,8 @@ fn minute(ui: &Rc<Ui>, music: bool) {
                     }))
             {
                 if lyrics {
+                    let _cost = CountCycles(&mut lyric_cost, cycles());
+                    lyric_draws += 1;
                     for (i, v) in views.iter_mut().enumerate() {
                         v.draw(
                             Cx {
@@ -277,6 +309,7 @@ fn minute(ui: &Rc<Ui>, music: bool) {
                 );
             }
         }
+        let wave_start = cycles();
         if music && wave_visible(&app, 0, true) {
             steps += 1;
             let next = wave_levels(steps, (tick % 29) as f32 / 29.);
@@ -298,10 +331,15 @@ fn minute(ui: &Rc<Ui>, music: bool) {
                 }
             }
         }
+        costs[4] += cycles() - wave_start;
         if music || t % 1000 == 0 {
+            let dispatch = cycles();
             pump();
+            costs[5] += cycles() - dispatch;
         }
     }
+    eprintln!("cycles {music} {} {costs:?}", cycles() - base);
+    eprintln!("lyric {lyric_draws} {lyric_cost}");
     let elapsed = start.elapsed();
     let main = cpu() - before;
     eprintln!("nhạc {music} sóng {steps} lời {lines} CPU {main:.2?} tổng {elapsed:.2?}");
@@ -315,6 +353,22 @@ fn minute(ui: &Rc<Ui>, music: bool) {
     }
     if music {
         assert!(steps > 500 && lines >= 14);
+    }
+}
+
+#[test]
+#[ignore = "đo chu kỳ trên desktop riêng, dùng dữ liệu mẫu"]
+fn closed_cycles() {
+    let name = windows::core::HSTRING::from(format!("PiluneCycles{}", std::process::id()));
+    // SAFETY: Chỉ tạo cửa sổ ngoài màn hình trên desktop không nhận nhập liệu.
+    unsafe {
+        let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+    }
+    let ui = Ui::new().unwrap();
+    for _ in 0..4 {
+        minute(&ui, false);
+        minute(&ui, true);
     }
 }
 

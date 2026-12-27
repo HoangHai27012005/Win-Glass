@@ -1007,7 +1007,7 @@ impl Keys {
                 return;
             }
             // SAFETY: hẹn giờ gắn với luồng này, tự mất khi luồng thoát.
-            let check = unsafe { SetTimer(None, 0, CHECK_MS, None) };
+            let check = unsafe { SetCoalescableTimer(None, 0, CHECK_MS, None, 100) };
             let mut choosing = 0;
             // SAFETY: msg là vùng ghi hợp lệ, GetMessageW phân phối hook trong khi chờ.
             while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {

@@ -8,6 +8,7 @@
 - Resize or convert images from the shelf, clipboard preview or screenshot history. Open the output folder from the pill.
 - Added a local teleprompter with optional microphone level detection.
 - Album art keeps its proportions at the top of the panel, fades into a dark tone from the cover and drifts slowly with the music when Apple has no motion artwork.
+- Motion artwork needs about 16 MB of memory instead of 68 MB, starts faster and no longer wakes the GPU decoder.
 - Added local subscription tracking, renewal and trial reminders, calendar logos and totals per currency.
 - Playing music stays in the pill when a video starts in a browser or another app.
 - Scrolling the wheel over the panel raises the next page from below. Dragging, arrow keys and page dots still slide sideways.

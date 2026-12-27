@@ -66,7 +66,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, HWND_TOP, IsIconic, KillTimer, PBT_APMRESUMEAUTOMATIC,
     PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
     RegisterClassExW, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetForegroundWindow, SetTimer, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    SetCoalescableTimer, SetForegroundWindow, SetTimer, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_APP,
     WM_CAPTURECHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
     WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -930,6 +930,24 @@ fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
     }
 }
 
+/// Nhóm việc cho bộ đếm CPU, không mang nội dung.
+fn kind(item: &Item) -> &'static str {
+    match item {
+        Item::Msg(Msg::Event(e)) => match e {
+            Event::Sample(_) => "mau",
+            Event::Wake => "hen",
+            Event::Media(_) => "nhac",
+            Event::Tray(_) => "khay",
+            Event::Apps(_) => "app",
+            _ => "tin",
+        },
+        Item::Msg(Msg::Do(..)) => "bam",
+        Item::Term(_) => "terminal",
+        Item::GlassCheck => "kinh",
+        _ => "khac",
+    }
+}
+
 impl Shell {
     fn pump(&mut self) {
         if crate::ram::due(now(), &mut self.next_ram) {
@@ -940,9 +958,11 @@ impl Shell {
                 .map(Win::layer_bytes).sum();
             let text = pilune_ui::text::cache_bytes();
             let log = self.files.logger();
+            let costs = crate::ram::take_costs();
             self.worker.slow(move || {
                 let bytes = raw.and_then(|rx| rx.recv_timeout(std::time::Duration::from_millis(100)).ok()).unwrap_or(0);
                 log("ram", &crate::ram::line(pics, bytes, layers, text));
+                log("cpu", &costs);
                 log("khay", &format!("{:?} {:x?}", pilune_platform::tray::counts(), pilune_platform::tray::busiest()));
             });
         }
@@ -951,6 +971,7 @@ impl Shell {
             if items.is_empty() {
                 break;
             }
+            let _cost = crate::ram::cost(kind(&items[0]));
             let alert = self.app.terminal_alert;
             let mut glass = GlassBatch::default();
             let only_glass = items.iter().all(|item| matches!(item, Item::GlassCheck));
@@ -1909,19 +1930,8 @@ impl Shell {
         if self.art_failed_path.as_deref() == Some(path) {
             return self.take_art_player();
         }
-        let max_scale = self
-            .monitors
-            .iter()
-            .map(|m| m.screen.info.scale)
-            .fold(1.0_f32, f32::max);
-        let surface_px = if self.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang {
-            (view::PANEL_W * max_scale).min(512.0)
-        } else {
-            (65.0 * max_scale).ceil().max(130.0)
-        };
         if let Some(p) = &mut self.art_player {
-            // Đang dừng thì giữ khung hiện có, khi phát lại mới mở đúng cỡ.
-            if p.path() == path && (!media.playing || p.same_size(surface_px)) {
+            if p.path() == path {
                 // Bảng đóng: chỉ chạy tới FIRSTFRAMEREADY, giữ khung đó tới lúc hết giờ nghỉ.
                 p.set_playing(media.playing && (panel_open || !p.ready()));
                 return None;
@@ -1929,7 +1939,7 @@ impl Shell {
             if !media.playing {
                 return self.take_art_player();
             }
-            if p.switch(path, surface_px, true) {
+            if p.switch(path, true) {
                 self.art_failed_path = None;
                 return None;
             }
@@ -1940,7 +1950,7 @@ impl Shell {
         }
         let retired = self.art_player.take();
         let queue = self.queue.clone();
-        match ArtPlayer::open(path, surface_px, true, move || {
+        match ArtPlayer::open(path, true, move || {
             queue.push(Item::ArtReady);
         }) {
             Ok(player) => {
@@ -2742,11 +2752,15 @@ impl Shell {
         if on != self.wave_on {
             self.wave_on = on;
             self.timer(TIMER_WAVE, on.then_some(WAVE_MS));
+            if !on {
+                status::release_peak();
+            }
         }
     }
 
     /// Bốn cột theo độ lớn của tiếng đang phát. Mỗi cột một tỉ lệ khác nhau, xoay vòng để không lên xuống đều nhau.
     fn wave_tick(&mut self) {
+        let _cost = crate::ram::cost("song");
         self.wave_step = self.wave_step.wrapping_add(1);
         let target = wave_levels(self.wave_step, status::peak());
         if target != self.wave {
@@ -2756,6 +2770,7 @@ impl Shell {
                 if wave_visible(&self.app, i, self.bar_visible(i))
                     && !self.monitors[i].pill.centered_heights(Key::of("pill"), &heights)
                 {
+                    let _cost = crate::ram::cost("song-ve-lai");
                     self.render_pill(i);
                 }
             }
@@ -3378,6 +3393,9 @@ impl Shell {
         // SAFETY: Hẹn giờ thuộc cửa sổ `host` của luồng này. Đặt lại cùng số thì thay cho lần trước.
         unsafe {
             match after {
+                Some(ms) if matches!(id, TIMER_ART_IDLE | TIMER_TASKMGR_VIS) && ms >= 1_000 => {
+                    SetCoalescableTimer(Some(self.host), id, ms, None, 100);
+                }
                 Some(ms) => {
                     SetTimer(Some(self.host), id, ms, None);
                 }
@@ -3395,7 +3413,8 @@ impl Shell {
                 self.queue.push(Item::Msg(Msg::Event(Event::Wake)));
             }
             TIMER_TERM => self.term_tick(),
-            TIMER_WAVE => self.wave_tick(),
+            // KillTimer không rút tin đã xếp hàng. Đừng mở lại bộ đo vừa trả.
+            TIMER_WAVE if self.wave_on => self.wave_tick(),
             // Thẻ đã thu xong thì ẩn cửa sổ, 15 giây sau mặt vẽ của nó được bỏ.
             TIMER_POP if self.pop.settled() => {
                 self.timer(TIMER_POP, None);

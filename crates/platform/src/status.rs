@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, Once};
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pilune_core::data::{Battery, Clock, Net, Privacy, Volume};
 use pilune_core::msg::{Emit, Event};
@@ -116,11 +116,8 @@ const PILUNE_VOLUME_CTX: GUID = GUID::from_u128(0x7c8e_5a3d_91b4_4f20_a83c_51e6_
 const HOST_CLASS: PCWSTR = w!("Pilune.StatusHost");
 const TIMER_CLOCK: usize = 1;
 const TIMER_WALLPAPER: usize = 2;
-const TIMER_PEAK_IDLE: usize = 3;
 const WALLPAPER_DEBOUNCE_MS: u32 = 300;
 const CLOCK_COALESCE_MS: u32 = 500;
-const PEAK_IDLE_MS: u32 = 1_000;
-const PEAK_RELEASE_AFTER: Duration = Duration::from_millis(800);
 const WM_APP_AUDIO_REBIND: u32 = WM_APP + 1;
 const WM_APP_DROP_STATUS: u32 = WM_APP + 2;
 const WM_APP_DROP_WALLPAPER: u32 = WM_APP + 3;
@@ -207,9 +204,8 @@ impl RawHkey {
 // ================================================================================================
 
 struct PeakCache {
-    _com: ComGuard,
     meter: IAudioMeterInformation,
-    last_used: Instant,
+    _com: ComGuard,
 }
 
 struct HostInner {
@@ -243,18 +239,10 @@ fn ensure_host_hwnd() -> Option<HWND> {
     })
 }
 
-fn clear_peak_cache_on_ui_thread() {
-    let kill_hwnd = HOST.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        let inner = borrow.as_mut()?;
-        inner.peak.take().map(|_| inner.hwnd)
-    });
-    if let Some(hwnd) = kill_hwnd {
-        // SAFETY: Thả bộ hẹn kiểm tra rảnh của peak sau khi đã thả IAudioMeterInformation.
-        unsafe {
-            let _ = KillTimer(Some(hwnd), TIMER_PEAK_IDLE);
-        }
-    }
+/// Dừng sóng hoặc đổi thiết bị thì trả bộ đo ngay trên chính luồng đã mở.
+pub fn release_peak() {
+    let meter = HOST.with_borrow_mut(|host| host.as_mut()?.peak.take());
+    drop(meter);
 }
 
 fn create_host_window() -> Option<HWND> {
@@ -598,29 +586,6 @@ unsafe extern "system" fn host_wnd_proc(
                 }
                 return LRESULT(0);
             }
-            if wparam.0 == TIMER_PEAK_IDLE {
-                let expired = HOST.with(|c| {
-                    let mut borrow = c.borrow_mut();
-                    let Some(inner) = borrow.as_mut() else {
-                        return true;
-                    };
-                    let drop_now = inner
-                        .peak
-                        .as_ref()
-                        .is_none_or(|p| p.last_used.elapsed() >= PEAK_RELEASE_AFTER);
-                    if drop_now {
-                        inner.peak = None;
-                    }
-                    drop_now
-                });
-                if expired {
-                    // SAFETY: Không còn ai gọi peak(), huỷ bộ hẹn để máy hoàn toàn ngủ yên.
-                    unsafe {
-                        let _ = KillTimer(Some(hwnd), TIMER_PEAK_IDLE);
-                    }
-                }
-                return LRESULT(0);
-            }
         }
         WM_TIMECHANGE => {
             let slots = HOST.with(|c| {
@@ -774,7 +739,7 @@ unsafe extern "system" fn host_wnd_proc(
             return LRESULT(0);
         }
         WM_APP_AUDIO_REBIND => {
-            clear_peak_cache_on_ui_thread();
+            release_peak();
             let token = wparam.0 as u64;
             let slot = HOST.with(|c| {
                 c.borrow()
@@ -3047,17 +3012,14 @@ fn read_meter_peak(meter: &IAudioMeterInformation) -> Option<f32> {
 
 /// Mức tiếng đang phát (0 tới 1) cho sóng nhạc.
 ///
-/// Trên luồng giao diện có cửa sổ ẩn, chỉ giữ tạm `IAudioMeterInformation` trong lúc đang có người gọi
-/// và tự thả sau 1 giây không gọi để không giữ thiết bị âm thanh ở trạng thái hoạt động.
-/// Trên luồng khác (không có vòng lặp tin), thả ngay trước khi trả về.
+/// Luồng giao diện giữ bộ đo đến khi dừng sóng (gọi [`release_peak`]) hoặc đổi thiết bị.
+/// Luồng không có host trả bộ đo ngay.
 pub fn peak() -> f32 {
-    let host_hwnd = HOST.with(|c| c.borrow().as_ref().map(|h| h.hwnd));
-    if let Some(hwnd) = host_hwnd {
+    if HOST.with_borrow(Option::is_some) {
         let cached = HOST.with(|c| {
             let mut borrow = c.borrow_mut();
             let inner = borrow.as_mut()?;
             let entry = inner.peak.as_mut()?;
-            entry.last_used = Instant::now();
             match read_meter_peak(&entry.meter) {
                 Some(v) => Some(v),
                 None => {
@@ -3077,13 +3039,9 @@ pub fn peak() -> f32 {
         let val = read_meter_peak(&meter).unwrap_or(0.0);
         HOST.with(|c| {
             if let Some(inner) = c.borrow_mut().as_mut() {
-                inner.peak = Some(PeakCache { _com: com, meter, last_used: Instant::now() });
+                inner.peak = Some(PeakCache { _com: com, meter });
             }
         });
-        // SAFETY: Bộ hẹn 1 giây tự thả IAudioMeterInformation ngay khi không ai gọi peak() nữa.
-        unsafe {
-            let _ = SetTimer(Some(hwnd), TIMER_PEAK_IDLE, PEAK_IDLE_MS, None);
-        }
         return val;
     }
 
@@ -3502,43 +3460,22 @@ mod tests {
     }
 
     #[test]
-    fn peak_reads_valid_range_and_releases_after_idle() {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-        };
-
+    fn peak_releases_with_wave() {
         // Không có Status/HOST -> không giữ cache.
         let p = peak();
         assert!((0.0..=1.0).contains(&p));
         assert!(HOST.with(|c| c.borrow().is_none()));
 
-        // Có Status/HOST -> giữ tạm trong lúc đang gọi rồi tự thả sau khi ngừng gọi ~1 giây.
-        let worker = Worker::start();
-        let status = Status::start(&worker, Arc::new(|_| {}));
+        // Có Status/HOST -> giữ tạm trong lúc đang gọi rồi thả ngay khi ngừng sóng.
+        ensure_host_hwnd().unwrap();
         let p1 = peak();
         let p2 = peak();
         assert!((0.0..=1.0).contains(&p1));
         assert!((0.0..=1.0).contains(&p2));
 
-        let deadline = Instant::now() + Duration::from_millis(1_300);
-        let mut msg = MSG::default();
-        while Instant::now() < deadline {
-            // SAFETY: Rút tin hẹn giờ TIMER_PEAK_IDLE của luồng test hiện tại.
-            unsafe {
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    DispatchMessageW(&msg);
-                }
-            }
-            if HOST.with(|c| c.borrow().as_ref().is_none_or(|h| h.peak.is_none())) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            HOST.with(|c| c.borrow().as_ref().is_none_or(|h| h.peak.is_none())),
-            "peak() phải tự thả IAudioMeterInformation khi không còn ai gọi"
-        );
-        drop(status);
+        release_peak();
+        assert!(HOST.with_borrow(|h| h.as_ref().is_none_or(|h| h.peak.is_none())));
+        maybe_destroy_host();
     }
 
     #[test]

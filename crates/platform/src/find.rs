@@ -39,7 +39,8 @@ const REPO_LIMIT: usize = 8;
 const FIND_LIMIT: usize = 6;
 const RECENT_LIMIT: usize = 8;
 const RECENT_SCAN_CAP: usize = 96;
-const REPO_CACHE_CAP: usize = 32;
+// Giữ danh mục khi gõ liên tiếp, cùng thời hạn 15 giây với icon của Start.
+const FIND_IDLE: Duration = Duration::from_secs(15);
 const GIT_LS_TIMEOUT: Duration = crate::repos::git_timeout(3);
 const NET_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
 const FILETIME_UNIX_DIFF_SECS: u64 = 11_644_473_600;
@@ -61,6 +62,9 @@ struct Pending {
     find: Option<FindReq>,
     recent: Option<Vec<Repo>>,
     stop: bool,
+    worker: Option<JoinHandle<()>>,
+    backend: Backend,
+    recent_map: HashMap<String, Unix>,
 }
 
 struct Shared {
@@ -71,7 +75,8 @@ struct Shared {
 
 pub struct Finder {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    emit: Emit,
+    idle: Duration,
 }
 
 #[cfg(test)]
@@ -79,7 +84,9 @@ type MockSearch = Box<
     dyn FnMut(&str, &[Repo], &HashMap<String, Unix>, &dyn Fn() -> bool) -> Vec<FileHit> + Send,
 >;
 
+#[derive(Default)]
 enum Backend {
+    #[default]
     Real,
     #[cfg(test)]
     Mock(MockSearch),
@@ -93,18 +100,24 @@ impl Finder {
     fn start_with(emit: Emit, backend: Backend) -> Self {
         let shared = Arc::new(Shared {
             latest_gen: AtomicU64::new(0),
-            pending: Mutex::new(Pending::default()),
+            pending: Mutex::new(Pending { backend, ..Default::default() }),
             wake: Condvar::new(),
         });
-        let s = shared.clone();
-        let thread = thread::Builder::new()
-            .name("tim-file".into())
-            .spawn(move || worker_loop(&s, &emit, backend))
-            .expect("không tạo được luồng tìm file");
-        Self {
-            shared,
-            thread: Some(thread),
+        Self { shared, emit, idle: FIND_IDLE }
+    }
+
+    fn wake(&self, p: &mut Pending) {
+        if p.worker.is_some() {
+            self.shared.wake.notify_one();
+            return;
         }
+        let shared = self.shared.clone();
+        let emit = self.emit.clone();
+        let idle = self.idle;
+        p.worker = Some(thread::Builder::new()
+            .name("tim-file".into())
+            .spawn(move || worker_loop(&shared, &emit, idle))
+            .expect("không tạo được luồng tìm file"));
     }
 
     /// Tìm ở luồng riêng, gửi `Event::Files` cùng số `seq`. Có lần tìm mới thì bỏ lần đang chạy.
@@ -117,50 +130,59 @@ impl Finder {
             query,
             repos,
         });
-        self.shared.wake.notify_one();
+        self.wake(&mut p);
     }
 
     /// Đọc danh sách mở gần đây của Windows, gửi `Event::Recent`.
     pub fn recent(&self, repos: Vec<Repo>) {
         let mut p = self.shared.pending.lock().unwrap();
         p.recent = Some(repos);
-        self.shared.wake.notify_one();
+        self.wake(&mut p);
     }
 }
 
 impl Drop for Finder {
     fn drop(&mut self) {
         self.shared.latest_gen.fetch_add(1, Ordering::AcqRel);
-        {
+        let worker = {
             let mut p = self.shared.pending.lock().unwrap();
             p.stop = true;
             p.find = None;
             p.recent = None;
-        }
+            p.worker.take()
+        };
         self.shared.wake.notify_one();
-        if let Some(handle) = self.thread.take() {
+        if let Some(handle) = worker {
             let _ = handle.join();
         }
     }
 }
 
-fn worker_loop(shared: &Shared, emit: &Emit, mut backend: Backend) {
+fn worker_loop(shared: &Shared, emit: &Emit, idle: Duration) {
     let _com = ComGuard::init();
     let mut ole_db: Option<OleDbSearch> = None;
     let mut repo_cache: HashMap<String, CachedRepo> = HashMap::new();
-    let mut recent_map: HashMap<String, Unix> = HashMap::new();
+    let (mut backend, mut recent_map) = {
+        let mut p = shared.pending.lock().unwrap();
+        (std::mem::take(&mut p.backend), std::mem::take(&mut p.recent_map))
+    };
 
     loop {
         let (find_req, recent_repos) = {
-            let mut p = shared.pending.lock().unwrap();
-            loop {
-                if p.stop {
-                    return;
-                }
-                if p.find.is_some() || p.recent.is_some() {
-                    break;
-                }
-                p = shared.wake.wait(p).unwrap();
+            let p = shared.pending.lock().unwrap();
+            let (mut p, _) = shared.wake.wait_timeout_while(p, idle, |p| {
+                !p.stop && p.find.is_none() && p.recent.is_none()
+            }).unwrap();
+            if p.stop {
+                return;
+            }
+            if p.find.is_none() && p.recent.is_none() {
+                // Cùng khoá với wake để lệnh tới đúng hạn luôn có người nhận.
+                // Chỉ giữ thứ tự file gần đây. Thả danh mục Git và OLE DB trên luồng này.
+                p.backend = backend;
+                p.recent_map = recent_map;
+                p.worker = None;
+                return;
             }
             // Ưu tiên tìm file hơn đọc gần đây để phản hồi gõ phím nhanh nhất.
             if let Some(req) = p.find.take() {
@@ -598,15 +620,12 @@ struct IndexStamp {
     len: u64,
 }
 
-struct CachedFile {
-    rel: String,
-    name: String,
-    bare_name: String,
-}
-
 struct CachedRepo {
-    stamp: Option<IndexStamp>,
-    files: Vec<CachedFile>,
+    stamp: IndexStamp,
+    // Hai dãy cùng thứ tự, phân cách bằng NUL như git ls-files -z.
+    // Chỉ hai vùng nhớ cho cả kho thay vì ba String cho từng file.
+    paths: String,
+    bare_names: String,
 }
 
 fn index_stamp(repo: &Path) -> Option<IndexStamp> {
@@ -621,8 +640,9 @@ fn index_stamp(repo: &Path) -> Option<IndexStamp> {
 fn list_repo_files(
     git_exe: &Path,
     repo: &Path,
+    stamp: IndexStamp,
     stale: &dyn Fn() -> bool,
-) -> Option<Vec<CachedFile>> {
+) -> Option<CachedRepo> {
     let raw = run_hidden_with_timeout(
         git_exe,
         &["-c", "core.quotepath=false", "ls-files", "-z"],
@@ -631,27 +651,20 @@ fn list_repo_files(
         GIT_LS_TIMEOUT,
         Some(stale),
     )?;
-    let mut files = Vec::new();
-    for part in raw.split(|&b| b == 0) {
-        if part.is_empty() {
-            continue;
-        }
+    let mut paths = String::with_capacity(raw.len());
+    let mut bare_names = String::new();
+    for part in raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
         let rel = String::from_utf8_lossy(part).replace('/', "\\");
-        let Some(name) = Path::new(&rel)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .filter(|n| !n.is_empty())
-        else {
+        let Some(name) = Path::new(&rel).file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let bare_name = bare(&name);
-        files.push(CachedFile {
-            rel,
-            name,
-            bare_name,
-        });
+        paths.push_str(&rel);
+        paths.push('\0');
+        bare_names.push_str(&bare(name));
+        bare_names.push('\0');
     }
-    Some(files)
+    bare_names.shrink_to_fit();
+    Some(CachedRepo { stamp, paths, bare_names })
 }
 
 fn search_repo_files(
@@ -668,6 +681,8 @@ fn search_repo_files(
         return Vec::new();
     }
 
+    let keep: HashSet<_> = repos.iter().take(REPO_LIMIT).map(|r| norm_key(&r.path)).collect();
+    cache.retain(|k, _| keep.contains(k));
     let mut out = Vec::new();
     for repo in repos.iter().take(REPO_LIMIT) {
         if stale() {
@@ -682,45 +697,37 @@ fn search_repo_files(
         let Some(stamp) = index_stamp(repo_path) else {
             continue;
         };
-        let need_reload = cache.get(&key).is_none_or(|c| c.stamp.as_ref() != Some(&stamp));
+        let need_reload = cache.get(&key).is_none_or(|c| c.stamp != stamp);
         if need_reload {
-            let Some(files) = list_repo_files(&git, repo_path, stale) else {
+            let Some(entry) = list_repo_files(&git, repo_path, stamp, stale) else {
                 if stale() {
                     return Vec::new();
                 }
                 continue;
             };
-            if cache.len() >= REPO_CACHE_CAP && !cache.contains_key(&key) {
-                let keep: HashSet<String> = repos.iter().take(REPO_LIMIT).map(|r| norm_key(&r.path)).collect();
-                cache.retain(|k, _| keep.contains(k));
-            }
-            cache.insert(
-                key.clone(),
-                CachedRepo {
-                    stamp: Some(stamp),
-                    files,
-                },
-            );
+            cache.insert(key.clone(), entry);
         }
 
         let Some(entry) = cache.get(&key) else {
             continue;
         };
         // Chỉ lấy tối đa 12 file khớp tốt nhất mỗi repo rồi mới đọc mtime trên đĩa.
-        let mut matched: Vec<(u8, &CachedFile)> = Vec::new();
-        for f in &entry.files {
-            if let Some(score) = match_bare(&f.bare_name, &ways) {
-                matched.push((score, f));
+        let mut matched = Vec::new();
+        let paths = entry.paths.split_terminator('\0');
+        for (rel, folded) in paths.zip(entry.bare_names.split_terminator('\0')) {
+            if let Some(score) = match_bare(folded, &ways) {
+                let name = rel.rsplit('\\').next().unwrap_or(rel);
+                matched.push((score, rel, name));
             }
         }
-        matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.len().cmp(&b.1.name.len())));
+        matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.len().cmp(&b.2.len())));
         // File đã xoá mà git còn theo dõi thì vẫn có trong danh sách, nên phải xem trên đĩa.
-        let on_disk = matched.into_iter().filter_map(|(_, f)| {
-            let full = repo_path.join(&f.rel);
+        let on_disk = matched.into_iter().filter_map(|(_, rel, name)| {
+            let full = repo_path.join(rel);
             let meta = fs::metadata(&full).ok().filter(fs::Metadata::is_file)?;
-            Some((f, full, meta))
+            Some((name, full, meta))
         });
-        for (f, full, meta) in on_disk.take(12) {
+        for (name, full, meta) in on_disk.take(12) {
             if stale() {
                 return Vec::new();
             }
@@ -732,7 +739,7 @@ fn search_repo_files(
             let kind = classify_kind(&full, false);
             out.push(FileHit {
                 path: full.to_string_lossy().into_owned(),
-                name: f.name.clone(),
+                name: name.to_owned(),
                 folder: repo.name.clone(),
                 kind,
                 used,
@@ -1150,6 +1157,37 @@ mod tests {
     }
 
     #[test]
+    fn finder_sleeps_without_a_thread_and_restarts_with_recent_ranking() {
+        let (tx, rx) = mpsc::channel();
+        let mut finder = Finder::start_with(
+            Arc::new(move |e| {
+                if let Event::Files(seq, _) = e {
+                    tx.send(seq).unwrap();
+                }
+            }),
+            Backend::Mock(Box::new(|_, _, recent, _| {
+                assert_eq!(recent.get("mau"), Some(&42));
+                vec![]
+            })),
+        );
+        finder.idle = Duration::from_millis(20);
+        {
+            let mut p = finder.shared.pending.lock().unwrap();
+            assert!(p.worker.is_none());
+            p.recent_map.insert("mau".into(), 42);
+        }
+        for seq in 1..=3 {
+            finder.find(seq, "mau".into(), vec![]);
+            assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), seq);
+            let start = Instant::now();
+            while finder.shared.pending.lock().unwrap().worker.is_some() {
+                assert!(start.elapsed() < Duration::from_secs(3));
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
     fn newer_search_cancels_older() {
         let (tx, rx) = mpsc::channel();
         let emit: Emit = Arc::new(move |ev| {
@@ -1328,6 +1366,9 @@ mod tests {
         assert!(index_stamp(&repo_dir).unwrap() != before);
         let second = search_repo_files(&repos, "bao cao", &mut cache, &|| false);
         assert_eq!(second.len(), 3, "cache phải đọc lại khi .git/index đổi");
+        assert_eq!(cache.len(), 1);
+        search_repo_files(&[], "bao cao", &mut cache, &|| false);
+        assert!(cache.is_empty(), "không giữ kho đã bỏ khỏi Start");
     }
 
     #[test]

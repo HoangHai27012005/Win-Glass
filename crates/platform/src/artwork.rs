@@ -688,21 +688,6 @@ fn fetch_from_apple(
     }
 }
 
-pub(crate) fn path_to_file_uri(path: &Path) -> String {
-    let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = abs.to_string_lossy();
-    let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
-    let mut out = String::from("file:///");
-    for b in clean.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1252,7 +1237,7 @@ mod tests {
                     let path = rx.recv_timeout(timeout).unwrap().unwrap();
                     (player, path, start.elapsed())
                 };
-                assert!(player.switch(Path::new(&path), 130.0, true));
+                assert!(player.switch(Path::new(&path), true));
                 ready_rx.recv_timeout(Duration::from_secs(8)).unwrap();
                 assert!(player.poll_ready(&comp), "{:?}", player.last_error());
                 let total = start.elapsed();

@@ -185,6 +185,10 @@ impl WarpPainter {
         let dxgi_device: IDXGIDevice = d3d_device.cast()?;
         // SAFETY: `dxgi_device` tạo với cờ BGRA_SUPPORT nên hợp lệ để tạo ID2D1Device.
         let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi_device)? };
+        // Sau khi đóng bảng, WARP vẫn giữ khoảng 11 MiB nếu D2D được tự chọn
+        // dung lượng đệm texture. Giới hạn đệm không đổi kích thước mặt vẽ.
+        // SAFETY: Thiết bị vừa tạo trên luồng vẽ, tham số tính theo byte.
+        unsafe { d2d_device.SetMaximumTextureMemory(1 << 20) };
         let interop: ICompositorInterop = compositor.cast()?;
         // SAFETY: Gắn `d2d_device` vào `Compositor` của luồng hiện tại.
         let graphics_device = unsafe { interop.CreateGraphicsDevice(&d2d_device)? };
