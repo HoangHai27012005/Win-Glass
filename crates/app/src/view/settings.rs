@@ -3044,6 +3044,101 @@ fn plugin(cx: &Cx, s: &Settings, p: &Plugin) -> Vec<N> {
 
 // ---- Ứng dụng ----
 
+fn focus_rules(cx: &Cx, s: &Settings) -> N {
+    let f = cx.app.saved.focus.as_deref();
+    let sites = f.map_or(&[][..], |f| f.sites.as_slice());
+    let apps = f.map_or(&[][..], |f| f.apps.as_slice());
+    let mut rows = vec![note(t!(
+        "Chỉ thu nhỏ cửa sổ trong phiên tập trung. Bạn có thể cho dùng lại 5 phút trên pill.",
+        "Windows are only minimized during focus. Allow 5 minutes from the pill."
+    )).pad(11., 5., 11., 2.)];
+    let blocked: Vec<_> = sites
+        .iter()
+        .map(|site| (site.clone(), String::new(), Action::FocusSite(site.clone())))
+        .collect();
+    rows.extend(list(
+        cx,
+        s,
+        &blocked,
+        t!("Thêm trang web", "Add website"),
+        t!("Tên miền, ví dụ facebook.com", "Domain, e.g. facebook.com"),
+        Slot::FocusSite,
+    ));
+    if s.editing == Some(Slot::FocusSite) && !s.text.is_empty() && pilune_core::focus::domain(&s.text).is_none() {
+        rows.push(note(t!(
+            "Chỉ nhập tên miền, không kèm đường dẫn.",
+            "Enter the domain without a path."
+        )));
+    }
+    let suggestions: Vec<_> = ["facebook.com", "youtube.com", "tiktok.com"]
+        .into_iter()
+        .filter(|site| !sites.iter().any(|x| x == site))
+        .map(|site| button(&format!("+ {site}"), Action::FocusSite(site.into())))
+        .collect();
+    if !suggestions.is_empty() {
+        rows.push(line(suggestions));
+    }
+    let app_row = |id: &str, name: &str, label: &str| {
+        let img = cx
+            .app
+            .app_icon(id)
+            .map_or_else(|| blank(Len::Px(20.), 20.), |p| pic(p, 20., 20.));
+        line(vec![
+            img,
+            words(name, ""),
+            button(label, Action::FocusApp(id.into(), name.into())),
+        ])
+        .h(Len::Px(46.))
+    };
+    for (id, name) in apps {
+        rows.push(app_row(id, name, t!("Bỏ", "Remove")));
+    }
+    if s.editing == Some(Slot::FocusApp) {
+        rows.push(typing_with(
+            cx,
+            s,
+            t!("Tìm app đang mở hoặc đã cài", "Find an open or installed app"),
+            false,
+            t!("Xong", "Done"),
+        ));
+        let query = s.text.to_lowercase();
+        let mut seen = std::collections::HashSet::new();
+        let open = cx
+            .app
+            .apps
+            .iter()
+            .filter(|a| !a.windows.is_empty())
+            .map(|a| (&a.id, &a.name));
+        let installed = cx.app.start.apps.iter().map(|a| (&a.id, &a.name));
+        for (id, name) in open
+            .chain(installed)
+            .filter(|(id, name)| {
+                !pilune_core::focus::protected(id)
+                    && name.to_lowercase().contains(&query)
+                    && !apps.iter().any(|a| a.0 == **id)
+                    && seen.insert(*id)
+            })
+            .take(12)
+        {
+            rows.push(app_row(id, name, t!("Thêm", "Add")));
+        }
+    } else {
+        rows.push(setting(
+            t!("App đang mở hoặc đã cài", "Open or installed apps"),
+            "",
+            button(t!("Thêm app", "Add app"), act(Do::Edit(Some(Slot::FocusApp)))),
+        ));
+    }
+    if cx.app.saved.focus.as_deref().is_some_and(|f| !f.history.is_empty()) {
+        rows.push(setting(
+            t!("Lịch sử tập trung", "Focus history"),
+            t!("Lưu 90 ngày, chỉ trên máy này", "Kept for 90 days, only on this PC"),
+            button(t!("Xoá", "Clear"), Action::ForgetFocus),
+        ));
+    }
+    group(t!("Chặn khi tập trung", "Block during focus"), rows)
+}
+
 fn apps(cx: &Cx, s: &Settings) -> Vec<N> {
     let c = &cx.app.config;
     let zoom = |name, v: Magnify, key| (name, c.dock.phong_to == v, choose("dock", "phong_to", key));
@@ -3075,6 +3170,7 @@ fn apps(cx: &Cx, s: &Settings) -> Vec<N> {
             toggle(cx, t!("Xem trước cửa sổ", "Window previews"), t!("Dừng chuột trên app đang mở", "Hover over a running app"), c.dock.xem_truoc, "dock", "xem_truoc"),
         ],
     )];
+    out.push(focus_rules(cx, s));
     if !c.khay.an.is_empty() {
         let rows = c.khay.an.iter().map(|key| {
             setting(cx.app.tray_name(key), "", button(t!("Hiện lại", "Restore"), Action::TrayHide(key.clone(), false)))
@@ -3300,6 +3396,7 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
                     "chup",
                     "phim_prtsc",
                 ),
+                toggle(cx,t!("Tự đặt tên ảnh theo nội dung","Name screenshots automatically"),t!("Đọc chữ trên máy. Tên file có thể chứa thông tin riêng tư.","Local OCR. Names may contain private text."),ch.tu_dat_ten,"chup","tu_dat_ten"),
                 editable(
                     cx,
                     s,
@@ -3491,6 +3588,11 @@ fn clock(cx: &Cx, s: &Settings) -> Vec<N> {
         .collect();
     let week_start = |name, v: WeekStart, key| (name, c.lich.dau_tuan == v, choose("lich", "dau_tuan", key));
     let mut rows = vec![
+        setting(t!("Gói đăng ký", "Subscriptions"), t!("Quản lý kỳ thanh toán và nhắc hạn", "Manage renewals and reminders"),
+            button(t!("Mở", "Open"), Action::Open(pilune_core::widget::place("goi")))),
+        toggle(cx,t!("Chuông nhắc họp","Meeting chime"),"",c.lich.chuong,"lich","chuong"),
+        setting(t!("Nhắc trước (phút)","First reminder (min)"),"",segments(cx,t!("Nhắc sớm","First reminder"),&[(t!("Tắt","Off"),0),("5",5),("10",10),("15",15)].map(|(name,n)|(name,c.lich.nhac_som==n,put("lich","nhac_som",Value::Int(n.into())))))),
+        setting(t!("Nhắc lần hai (phút)","Second reminder (min)"),"",segments(cx,t!("Nhắc lần hai","Second reminder"),&[(t!("Tắt","Off"),0),("1",1),("2",2),("3",3)].map(|(name,n)|(name,c.lich.nhac_sat==n,put("lich","nhac_sat",Value::Int(n.into())))))),
         toggle(cx, t!("Ngày âm lịch", "Lunar date"), "", c.lich.am_lich, "lich", "am_lich"),
         setting(
             t!("Đầu tuần", "Week starts"),
@@ -3688,6 +3790,14 @@ fn privacy(cx: &Cx) -> Vec<N> {
                 ),
             ],
         ),
+        group(t!("Đặt lại từ đầu","Reset settings"),if let Some(keys)=cx.app.settings.as_ref().and_then(|s|s.reset){
+            vec![
+                note(t!("Pilune sẽ sao lưu cấu hình rồi đặt lại giao diện, phím tắt, bố cục và kết nối. Ghi chú, lịch sử, kịch bản và ảnh vẫn còn.","Pilune will back up settings and reset appearance, shortcuts, layout and connections. Notes, history, scripts and images stay.")),
+                setting(t!("Xoá cả khoá đăng nhập Pilune","Delete Pilune credentials too"),t!("Gồm khoá API và địa chỉ lịch. Không thể hoàn tác.","Includes API keys and calendar URLs. This cannot be undone."),onoff(cx,t!("Xoá khoá","Delete credentials"),keys,act(Do::Reset(Some(!keys))))),
+                row([button(t!("Huỷ","Cancel"),act(Do::Reset(None))),button(t!("Xác nhận đặt lại","Confirm reset"),act(Do::ConfirmReset))]).gap(10.)
+            ]
+        }else{vec![button(t!("Đặt lại từ đầu","Reset settings"),act(Do::Reset(Some(false))))]}),
+        note(cx.app.settings.as_ref().and_then(|s|s.io_note.as_ref()).map_or("",|(msg,_)|msg.as_str())),
         note(pilune_core::widget::mail::read_only_note()),
         note(t!("Thông báo, mã đăng nhập, kho tạm, tiêu đề thư và những gì gõ vào Đồ nghề chỉ nằm trong RAM. Khoá API, địa chỉ lịch và mật khẩu ứng dụng thư nằm trong Credential Manager của Windows.", "Notifications, sign-in codes, clipboard, mail subjects and Tools input stay in RAM. Windows Credential Manager stores API keys, calendar URLs and mail app passwords.")),
     ]
@@ -3834,5 +3944,76 @@ fn terminal_pictures() {
         let path = std::path::Path::new(&dir).join(format!("page-{lang}.png"));
         save_png(&paint(&ink, &page, &layout, 1.), &path).unwrap();
         super::term::tests::prompts_and_admin();
+    }
+}
+
+#[test]
+#[ignore = "Xuất ảnh từ dữ liệu mẫu"]
+fn focus_pictures() {
+    use pilune_core::{
+        focus::{Record, day},
+        msg::{Msg, Page},
+    };
+    use pilune_ui::{Ink, layout, paint, sample_pic, save_png};
+    let dir = std::path::PathBuf::from(std::env::var_os("RA").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let ink = Ink::new().unwrap();
+    for en in [false, true] {
+        pilune_core::lang::set_english(en);
+        let mut app = pilune_core::sample::app(&|name| sample_pic(&ink, name));
+        app.saved.timer = None;
+        let today = day(&app.clock);
+        let f = app.saved.focus.get_or_insert_default();
+        f.sites.push("example.org".into());
+        f.breaks = true;
+        for (i, m) in [50, 25, 65, 0, 30, 90, 45].into_iter().enumerate() {
+            f.history.push(Record {
+                start: 0,
+                day: today - 6 + i as i64,
+                seconds: m * 60,
+                task: None,
+                completed: true,
+            });
+        }
+        let draw = |node: N, name: &str| {
+            let l = layout(&ink, &node, 920., 1000.);
+            let lang = t!("vi", "en");
+            save_png(&paint(&ink, &node, &l, 1.), &dir.join(format!("{name}-{lang}.png"))).unwrap();
+        };
+        let cx = Cx::new(&app, 0, &ink);
+        draw(super::panel::panel(&cx, Page::Focus), "focus");
+        draw(super::panel::panel(&cx, Page::Todos), "todos");
+        if !en {
+            for (page, name) in [(Page::Todos, "bang-viec"), (Page::Focus, "bang-tap")] {
+                let node = col([super::panel::panel(&cx, page)]).pad(24., 10., 24., 10.);
+                let l = layout(&ink, &node, 486., 1000.);
+                save_png(&paint(&ink, &node, &l, 1.), &dir.join(format!("{name}-focus.png"))).unwrap();
+            }
+        }
+        draw(
+            focus_rules(&cx, &Settings::default())
+                .pad(20., 16., 20., 16.)
+                .bg(cx.theme().deep)
+                .color(WHITE),
+            "rules",
+        );
+        let id = app.saved.todos[0].id;
+        app.on(app.now, Msg::Do(0, Action::FocusTodo(id)));
+        let cx = Cx::new(&app, 0, &ink);
+        draw(super::panel::panel(&cx, Page::Focus), "running");
+        draw(super::pill::pill_body(&cx), "pill");
+        let session = app.focus.as_ref().unwrap();
+        let probe = pilune_core::focus::Probe {
+            window: 17,
+            request: session.request,
+            session: session.at,
+        };
+        app.on(
+            app.now,
+            Msg::Event(pilune_core::msg::Event::FocusBlocked(probe, "example.org".into())),
+        );
+        draw(super::pill::pill_body(&Cx::new(&app, 0, &ink)), "blocked");
+        app.on(app.now + 1_500_000, Msg::Event(pilune_core::msg::Event::Wake));
+        draw(super::pill::pill_body(&Cx::new(&app, 0, &ink)), "done");
     }
 }

@@ -27,6 +27,7 @@ pub(crate) const DOWNLOAD_BEFORE_MEDIA_MS: Ms = 5_000;
 
 #[derive(Clone, Debug)]
 pub(crate) enum News {
+    Renewal(u32, i32),
     Code { app: String, code: String, ends: Ms },
     TimeUp(TimerKind),
     AgentWaiting(Agent),
@@ -37,6 +38,8 @@ pub(crate) enum News {
     Headset(Headset),
     DownloadDone(DownloadDone),
     /// Đã chép ảnh chụp: bấm vào pill để mở lại phần vẽ từ file lịch sử.
+    Meeting(CalendarPill),
+    Converted(String,String),
     SnapCopied(String),
 }
 
@@ -47,12 +50,12 @@ impl News {
             News::TimeUp(_) => 2,
             News::AgentWaiting(_) => 3,
             News::AgentDone(_) => 4,
-            News::Notice(_)
+            News::Renewal(..) | News::Notice(_)
             | News::Ci(_)
             | News::Site(_)
             | News::Headset(_)
             | News::DownloadDone(_)
-            | News::SnapCopied(_) => 5,
+            | News::Meeting(_) | News::Converted(..) | News::SnapCopied(_) => 5,
         }
     }
 
@@ -62,7 +65,7 @@ impl News {
             News::TimeUp(_) => TIME_UP_MS,
             News::AgentWaiting(_) => AGENT_WAITING_MS,
             News::AgentDone(_) => notice_ms,
-            News::Notice(_) | News::Ci(_) | News::Site(_) | News::DownloadDone(_) | News::SnapCopied(_) => notice_ms,
+            News::Renewal(..) | News::Notice(_) | News::Ci(_) | News::Site(_) | News::DownloadDone(_) | News::Meeting(_) | News::Converted(..) | News::SnapCopied(_) => notice_ms,
             News::Headset(_) => HEADSET_MS,
         }
     }
@@ -75,11 +78,14 @@ impl News {
             News::TimeUp(k) => Pill::TimeUp(*k),
             News::AgentWaiting(a) => Pill::AgentWaiting(a.clone()),
             News::AgentDone(a) => Pill::AgentDone(a.clone()),
+            News::Renewal(id, day) => Pill::Renewal(*id, *day),
             News::Notice(n) => Pill::Notice(n.clone()),
             News::Ci(p) => Pill::Ci(p.clone()),
             News::Site(s) => Pill::Site(s.clone()),
             News::Headset(h) => Pill::Headset(h.clone()),
             News::DownloadDone(d) => Pill::DownloadDone(d.clone()),
+            News::Meeting(ev) => Pill::Calendar(ev.clone()),
+            News::Converted(label,_) => Pill::Converted(label.clone()),
             News::SnapCopied(path) => Pill::SnapCopied(path.clone()),
         }
     }
@@ -123,6 +129,7 @@ impl Default for PillBox {
 }
 
 impl PillBox {
+    pub(crate) fn idle(&self) -> bool { self.active.is_none() && self.overlay.is_none() && self.queue.is_empty() }
     pub(crate) fn set_notice_ms(&mut self, ms: Ms) {
         self.notice_ms = ms;
     }

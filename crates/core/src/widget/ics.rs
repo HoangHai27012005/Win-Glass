@@ -29,6 +29,7 @@ pub struct LocalDateTime {
 pub struct CalendarEvent {
     pub title: String,
     pub source: String,
+    pub meeting: Option<String>,
     pub location: String,
     pub all_day: bool,
     /// Ngày bắt đầu (`day_number` theo giờ địa phương).
@@ -205,6 +206,7 @@ fn duration_days(raw: &str) -> i64 {
 struct RawEvent {
     uid: String,
     summary: String,
+    meeting: Option<String>,
     location: String,
     cancelled: bool,
     dtstart: Option<IcsTime>,
@@ -314,6 +316,7 @@ pub fn parse_and_expand(
                     title: title.clone(),
                     source: source.to_string(),
                     location: ev.location.clone(),
+                    meeting: ev.meeting.clone(),
                     all_day: true,
                     start_day: s_day,
                     end_day: e_day,
@@ -345,6 +348,7 @@ pub fn parse_and_expand(
                     title: title.clone(),
                     source: source.to_string(),
                     location: ev.location.clone(),
+                    meeting: ev.meeting.clone(),
                     all_day: false,
                     start_day: s_day,
                     end_day: e_day,
@@ -616,6 +620,32 @@ fn zone_transitions(text: &str, end: i64) -> HashMap<String, Transitions> {
     zones
 }
 
+fn meeting_url(text:&str)->Option<String>{
+    text.split(|c:char|c.is_whitespace()||"<>\"'()".contains(c)).find_map(|word|{
+        let url=word.trim_end_matches([',',';','.']);
+        let (host,path)=url.strip_prefix("https://")?.split_once('/')?;
+        if path.is_empty() || url.len()>2048 || url.contains('\\') || url.chars().any(char::is_control){return None;}
+        let host=host.to_ascii_lowercase();
+        let valid=host.split('.').all(|part|!part.is_empty() && !part.starts_with('-') && !part.ends_with('-') &&
+            part.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'));
+        let allowed=matches!(host.as_str(),"meet.google.com"|"zoom.us"|"zoom.com"|"teams.microsoft.com"|"teams.live.com"|"teams.cloud.microsoft"|"webex.com"|"meet.jit.si"|"whereby.com")
+            || [".zoom.us",".zoom.com",".webex.com",".whereby.com"].iter().any(|s|host.ends_with(s));
+        (valid&&allowed).then(||url.to_owned())
+    })
+}
+
+#[test]
+fn meeting_hosts(){
+    for key in ["LOCATION","DESCRIPTION","X-GOOGLE-CONFERENCE","CONFERENCE;VALUE=URI"]{
+        let ics=format!("BEGIN:VEVENT\r\n{key}:https://meet.google.com/demo\r\nEND:VEVENT\r\n");
+        assert_eq!(parse_raw_events(&ics)[0].meeting.as_deref(),Some("https://meet.google.com/demo"));
+    }
+    for host in ["meet.google.com","us02.zoom.us","teams.microsoft.com","team.webex.com","meet.jit.si","whereby.com"]{
+        assert!(meeting_url(&format!("Join https://{host}/demo")).is_some());
+    }
+    for url in ["http://meet.google.com/demo","https://meet.google.com.evil.com/a","https://evil@zoom.us/j","https://evilzoom.us/j","https://zoom.us:444/j","https://evil.com\\.zoom.us/a"]{assert!(meeting_url(url).is_none());}
+}
+
 fn parse_raw_events(text: &str) -> Vec<RawEvent> {
     let mut out = Vec::new();
     let mut cur: Option<RawEvent> = None;
@@ -653,7 +683,13 @@ fn parse_raw_events(text: &str) -> Vec<RawEvent> {
                 match name.as_str() {
                     "UID" => ev.uid = val.trim().to_string(),
                     "SUMMARY" => ev.summary = unescape_text(val),
-                    "LOCATION" => ev.location = unescape_text(val),
+                    "LOCATION" => {
+                        ev.location=unescape_text(val);
+                        if ev.meeting.is_none(){ev.meeting=meeting_url(&ev.location);}
+                    }
+                    "DESCRIPTION" | "URL" | "CONFERENCE" | "X-GOOGLE-CONFERENCE" | "HANGOUTLINK" => {
+                        if let Some(url)=meeting_url(&unescape_text(val)){ev.meeting=Some(url);}
+                    }
                     "STATUS" => ev.cancelled = val.trim().eq_ignore_ascii_case("CANCELLED"),
                     "DTSTART" => ev.dtstart = parse_dt(val, tzid, force_date),
                     "DTEND" => ev.dtend = parse_dt(val, tzid, force_date),

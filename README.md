@@ -29,6 +29,16 @@ On the development PC it used **16.5 MB** of private memory and **0.055 %** of t
 
 ## Features
 
+Start a 15, 25, 50 or custom minute focus session from Focus, or click the moon beside a task for 25 minutes. In Settings → Apps, choose apps and domains to minimize during a session. The list starts empty. The pill can allow a distraction for five minutes. Focus shows seven days of activity and optional breaks of five minutes, or fifteen after four completed sessions in a day.
+
+Join supported HTTPS meetings from Calendar. Change reminders in Calendar settings. Privacy can reset settings after a backup and optionally remove Pilune credentials.
+
+Use Name from content in screenshot history. Automatic naming is off by default.
+
+Resize or convert images from the shelf, clipboard preview or screenshot history. Open the output folder from the pill.
+
+Add Teleprompter to the panel or open it from Shortcuts. Save a script, then use Space to pause, Left to restart and Up or Down to change speed.
+
 | | |
 |---|---|
 | <img src="docs/media/music.jpg" alt="Music, with colors from the cover and live lyrics"><br>**Music, with colors from the cover and live lyrics** | <img src="docs/media/agents.jpg" alt="Coding agents, AI limits, ports and Git"><br>**Coding agents, AI limits, ports and Git** |
@@ -38,6 +48,7 @@ On the development PC it used **16.5 MB** of private memory and **0.055 %** of t
 
 - **The pill** shows the clock, music, timers and notifications, and opens into a full panel on hover.
 - **Your own system tray, Start and Control Center**, on every monitor, at the top or bottom edge.
+- **Subscriptions** in Settings → Date and weather. Pick a service or enter a custom bill, a renewal date (DD/MM/YYYY) and an optional price. The pill reminds you at 9 am local time, by default three days ahead and on the due date. Current month and year totals stay separate by currency.
 - **Mail** shows unread senders, subjects and dates. Add a mailbox under Settings → Date and weather → Mail. Gmail, iCloud and Yahoo support app passwords. Other accounts use automatic IMAP discovery. Microsoft and Google browser sign-in require [app registration](docs/dang-ky-dang-nhap.md) (Vietnamese).
 - **29 plugins** for services such as Stripe, Vercel, Sentry, Linear, npm and crates.io. [Write one](docs/plugins.md) with a single TOML file.
 - **English and Vietnamese**, switchable in Settings → Appearance.

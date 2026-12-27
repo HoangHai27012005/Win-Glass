@@ -13,6 +13,7 @@ use crate::settings;
 pub struct DayEvent {
     pub title: String,
     pub source: String,
+    pub meeting: Option<String>,
     pub location: String,
     pub all_day: bool,
     pub start_day: i64,
@@ -46,6 +47,7 @@ pub fn merged_events(app: &App) -> Vec<DayEvent> {
         out.push(DayEvent {
             title: e.title.clone(),
             source: e.source.clone(),
+            meeting: e.meeting.clone(),
             location: e.location.clone(),
             all_day: e.all_day,
             start_day: e.start_day,
@@ -65,6 +67,7 @@ pub fn merged_events(app: &App) -> Vec<DayEvent> {
             out.push(DayEvent {
                 title: e.title.clone(),
                 source: String::new(),
+                meeting: None,
                 location: String::new(),
                 all_day: true,
                 start_day,
@@ -84,6 +87,7 @@ pub fn merged_events(app: &App) -> Vec<DayEvent> {
             out.push(DayEvent {
                 title: e.title.clone(),
                 source: String::new(),
+                meeting: None,
                 location: String::new(),
                 all_day: false,
                 start_day,
@@ -132,7 +136,26 @@ pub fn home_week_picked(app: &App) -> (i64, (i32, u8, u8)) {
     (week_start_dn, picked)
 }
 
-/// Sự kiện bắt đầu trong vòng 30 phút tới để hiện trên pill (chạy cả khi chưa nối lịch và không đặt cụm Lịch).
+/// Tra lại liên kết từ sự kiện hiện tại khi dựng pill.
+pub fn join_url<'a>(app:&'a App,ev:&crate::pill::CalendarPill)->Option<&'a str>{
+    app.widgets.time.events.iter().find(|e| e.start_unix==ev.starts_at && e.title==ev.title)?.meeting.as_deref()
+}
+
+pub(crate) fn reminder(app:&mut App,now:crate::data::Ms,fx:&mut Vec<crate::msg::Effect>){
+    let cfg=&app.config.lich;
+    let time=&mut app.widgets.time;
+    let unix=app.clock.unix;
+    if unix<=0 || time.events.is_empty() || time.meeting_minute==Some(unix/60){return}
+    let Some(event)=time.events.iter().find(|e|{
+        let left=e.start_unix.saturating_sub(unix);
+        !e.all_day && e.meeting.is_some() && left>0 && [cfg.nhac_som,cfg.nhac_sat].into_iter().any(|m|m>0&&(left-1)/60==i64::from(m)-1)
+    }) else{return};
+    time.meeting_minute=Some(unix/60);
+    let ev=crate::pill::CalendarPill{title:event.title.clone(),starts_at:event.start_unix};
+    app.state.pill.push(now,crate::pill::News::Meeting(ev),false);
+    if cfg.chuong{fx.push(crate::msg::Effect::Chime);}
+}
+
 pub(crate) fn pill_event(app: &App) -> Option<crate::pill::CalendarPill> {
     let now_u = app.unix();
     if now_u <= 0 {
@@ -268,6 +291,9 @@ fn calendar(app: &App) -> Face {
         };
         if !sub.is_empty() {
             line = line.under(sub);
+        }
+        if let Some(url)=&ev.meeting{
+            line=line.end(End::Button(crate::t!("Tham gia","Join"),Action::Url(url.clone())));
         }
         if let Some(id) = ev.own_id {
             line = line.end(End::Remove(Action::Widget(Do::Time(time::Do::EventRemove(id)))));
@@ -520,6 +546,7 @@ mod tests {
         let ev = crate::widget::ics::CalendarEvent {
             title: "Họp nhóm".into(),
             source: "Công việc".into(),
+            meeting: None,
             location: "Phòng 3A".into(),
             all_day: false,
             start_day: day_number(2026, 12, 25),
@@ -555,6 +582,24 @@ mod tests {
     }
 
     #[test]
+    fn meeting_reminders_fire_once_per_minute(){
+        let mut app=test_app();
+        let u=app.clock.unix;
+        let d=day_number(2026,12,25);
+        app.widgets.time.events.push(crate::widget::ics::CalendarEvent{
+            title:"Demo".into(),source:String::new(),location:String::new(),meeting:Some("https://meet.jit.si/test".into()),
+            all_day:false,start_day:d,end_day:d,start_unix:u+300,end_unix:u+600,start_hm:(14,10),end_hm:(14,15),
+        });
+        let mut fx=vec![];
+        reminder(&mut app,0,&mut fx);
+        reminder(&mut app,1,&mut fx);
+        assert_eq!(fx,[crate::msg::Effect::Chime]);
+        app.clock.unix+=240;
+        reminder(&mut app,240000,&mut fx);
+        assert_eq!(fx.len(),2);
+    }
+
+    #[test]
     fn pill_shows_upcoming_event_within_30m_ahead_of_media_and_opens_calendar_on_click() {
         use crate::app::{CalendarPill, Pill};
         use crate::data::{Media, TimerKind};
@@ -580,6 +625,7 @@ mod tests {
         let ev = crate::widget::ics::CalendarEvent {
             title: "Họp nhóm".into(),
             source: "Công việc".into(),
+            meeting: None,
             location: String::new(),
             all_day: false,
             start_day: day_number(2026, 12, 25),
@@ -639,6 +685,7 @@ mod tests {
         let ics_ev = crate::widget::ics::CalendarEvent {
             title: "Họp nhóm".into(),
             source: "Công việc".into(),
+            meeting: None,
             location: String::new(),
             all_day: false,
             start_day: day_number(2026, 12, 25),

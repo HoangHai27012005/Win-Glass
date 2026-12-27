@@ -179,9 +179,26 @@ fn mockup_timer_and_focus_pages_match() {
     });
     check_panel(&ink, &app_dem, Page::Timer, "bang-dem");
 
-    // bang-tap: đặt phiên tập trung (25, 45, 60 phút).
-    let app_tap = sample_app(&ink);
-    check_panel(&ink, &app_tap, Page::Focus, "bang-tap");
+    // Bảng mới có biểu đồ và tuỳ chọn nghỉ nên cao hơn ảnh mẫu cũ.
+    let mut app_tap = sample_app(&ink);
+    let today = pilune_core::focus::day(&app_tap.clock);
+    let f = app_tap.saved.focus.get_or_insert_default();
+    f.breaks = true;
+    for (i, m) in [50, 25, 65, 0, 30, 90, 45].into_iter().enumerate() {
+        f.history.push(pilune_core::focus::Record {
+            start: 0, day: today - 6 + i as i64, seconds: m * 60, task: None, completed: true,
+        });
+    }
+    let (node, _, bitmap) = render_panel(&ink, &app_tap, Page::Focus);
+    assert_eq!(bitmap.w, 438);
+    check_panel(&ink, &app_tap, Page::Focus, "bang-tap-focus");
+    let actions = collect_actions(&node);
+    for mins in [15, 25, 50] {
+        assert!(actions.contains(&Action::StartTimer(TimerKind::Focus, mins)));
+    }
+    assert!(actions.contains(&Action::FocusBreaks));
+    assert!(collect_text(&node).contains("7 ngày"));
+    assert_all_hit_targets_at_least_28(&ink, &node, "Page::Focus");
 }
 
 #[test]
@@ -216,11 +233,7 @@ fn mockup_todos_page_matches() {
     assert_eq!(del_xs, vec![384.0, 384.0, 384.0]);
     assert_eq!(input_y, Some(206.0));
 
-    // shortcut: ảnh mẫu bang-viec.png cố định lớp hover `.re` trên dòng 1 (nền 402x44 tăng mean ~3,3/255)
-    // và ẩn nút xoá `×` ở dòng 2, 3; `crates/ui::Node` chưa hỗ trợ ẩn/hiện con theo hover của cha nên cả 3 dòng đều hiện nút xoá.
-    let diff = compare_with("bang-viec", &bmp, Diff { mean: 7.0, edge: 1.5 })
-        .unwrap_or_else(|e| panic!("ảnh bang-viec lệch mockup: {e}"));
-    eprintln!("PANEL {:14}: mean={:.2}, edge={:.2}, size={}x{}", "bang-viec", diff.mean, diff.edge, bmp.w, bmp.h);
+    check_panel(&ink, &app, Page::Todos, "bang-viec-focus");
 }
 
 #[test]
@@ -520,6 +533,7 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
 
     let todos_node = panel(&Cx::new(&app, 0, &ink), Page::Todos);
     let todo_acts = collect_actions(&todos_node);
+    assert!(todo_acts.contains(&Action::FocusTodo(1)));
     assert!(todo_acts.contains(&Action::TodoToggle(1)));
     assert!(todo_acts.contains(&Action::TodoRemove(1)));
     assert!(todo_acts.contains(&Action::TodoToggle(3)));
@@ -658,6 +672,7 @@ fn attach_sample_events(app: &mut App) {
                 CalendarEvent {
                     title: "Standup sáng".into(),
                     source: "Công việc".into(),
+                    meeting: None,
                     location: String::new(),
                     all_day: false,
                     start_day: today,
@@ -670,6 +685,7 @@ fn attach_sample_events(app: &mut App) {
                 CalendarEvent {
                     title: "Review cuối tuần".into(),
                     source: "Công việc".into(),
+                    meeting: None,
                     location: String::new(),
                     all_day: false,
                     start_day: today + 1,

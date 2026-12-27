@@ -20,6 +20,7 @@ pub mod data;
 pub mod lang;
 pub mod dock;
 pub mod fmt;
+pub mod focus;
 pub mod layout;
 pub mod look;
 pub mod lyrics;

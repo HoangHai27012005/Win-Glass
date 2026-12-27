@@ -180,6 +180,8 @@ pub mod zones {
 
 #[derive(Default)]
 pub struct State {
+    pub billing: Option<Box<super::billing::State>>,
+    pub(crate) meeting_minute: Option<Unix>,
     /// Tháng đang xem trong thẻ Lịch (`None` là tháng hiện tại).
     pub(crate) cal_view: Option<(i32, u8)>,
     /// Ngày đang chọn trong thẻ Lịch (`None` là hôm nay).
@@ -251,6 +253,8 @@ fn default_break_every() -> u16 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<super::billing::Plan>,
     pub stopwatch: StopwatchKept,
     pub countdowns: Vec<Countdown>,
     /// Chu kỳ nghỉ mắt (25, 50, 90 phút; 0 là tắt).
@@ -265,6 +269,7 @@ impl Default for Kept {
     fn default() -> Self {
         Self {
             stopwatch: StopwatchKept::default(),
+            plans: vec![],
             countdowns: Vec::new(),
             break_every: default_break_every(),
             events: Vec::new(),
@@ -275,6 +280,7 @@ impl Default for Kept {
 /// Số liệu từ `platform`.
 #[derive(Clone, Debug)]
 pub enum Data {
+    Quiet(bool),
     /// Độ lệch phút so với UTC của máy và từng thành phố (đã tính giờ mùa hè từ Windows).
     ZoneOffsets { local: i16, cities: Vec<(String, i16)> },
     /// Thời gian người dùng không đụng chuột phím (ms) hoặc vừa hết khoá/ngủ dài.
@@ -286,6 +292,7 @@ pub enum Data {
 /// Việc người dùng làm trong thẻ.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
+    Billing(super::billing::Do),
     MonthMove(i8),
     PickDay(i32, u8, u8),
     HomePickDay(i32, u8, u8),
@@ -305,6 +312,7 @@ pub enum Do {
 /// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
+    Quiet,
     /// Đọc độ lệch giờ hiện tại của mọi thành phố, để hiện giờ ngay trong danh sách chọn.
     Zones,
 }
@@ -312,6 +320,7 @@ pub enum Ask {
 /// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
+        "goi" => Some(super::billing::face(app)),
         "tien_do" => Some(progress(&app.clock)),
         "bam_gio" => Some(stopwatch(app)),
         "dem_nguoc" => Some(countdown(app)),
@@ -323,6 +332,7 @@ pub fn face(app: &App, id: &str) -> Option<Face> {
 
 pub(crate) fn event(app: &mut App, now: Ms, data: Data, _fx: &mut Vec<Effect>) {
     match data {
+        Data::Quiet(on) => super::billing::checked(app, now, on, _fx),
         Data::ZoneOffsets { local, cities } => {
             app.widgets.time.local_offset = Some(local);
             app.widgets.time.city_offsets = cities.into_iter().collect();
@@ -341,6 +351,7 @@ pub(crate) fn event(app: &mut App, now: Ms, data: Data, _fx: &mut Vec<Effect>) {
 
 pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
     match what {
+        Do::Billing(a) => super::billing::act(app, a, fx),
         Do::MonthMove(delta) => {
             let (y, m) = app.widgets.time.cal_view.unwrap_or((app.clock.year, app.clock.month));
             if y == 0 || m == 0 {

@@ -54,6 +54,9 @@ pub enum Do {
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
         "doi_don_vi" => Some(units::face(app)),
+        "nhac_loi" => Some(Face { chip: vec![], card: vec![Block::Buttons(vec![
+            super::Button::new(crate::t!("Mở nhắc lời", "Open teleprompter"), Action::Prompt),
+        ])] }),
         "ghi_chu" => Some(notes_face(app)),
         "mau_sac" => Some(color::face(app)),
         "do_nghe" => Some(dev::face(app)),

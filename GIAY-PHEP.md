@@ -304,3 +304,5 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Logo Gói đăng ký — Simple Icons 15.0.0 (CC0-1.0, https://github.com/simple-icons/simple-icons/tree/15.0.0), LobeHub Icons (MIT, https://github.com/lobehub/lobe-icons, đối chiếu Simple Icons 16.41.0, dùng lại nét GitHub Copilot và Cursor của Pilune). Tên và logo thuộc về các hãng, chỉ dùng để nhận biết, không có nghĩa là được bảo trợ.

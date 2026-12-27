@@ -54,7 +54,7 @@ thread_local! {
 }
 
 /// Ghi nhận một mặt vẽ vừa bỏ. WARP giữ lại bộ nhớ của nó tới khi được bảo dọn.
-pub(crate) fn note_freed(bytes: usize) {
+pub fn note_freed(bytes: usize) {
     FREED.with(|f| f.set(f.get() + bytes));
 }
 

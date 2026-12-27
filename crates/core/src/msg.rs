@@ -19,6 +19,8 @@ pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    FocusMatch(crate::focus::Probe, String),
+    FocusBlocked(crate::focus::Probe, String),
     /// Mốc hẹn bằng [`Effect::Wake`] đã tới.
     Wake,
     /// Gửi khi phút đổi.
@@ -171,6 +173,7 @@ pub enum Place {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    Image,
     Home,
     Lyrics,
     Agents,
@@ -433,6 +436,10 @@ pub enum Set {
 /// Việc người dùng làm trên giao diện. Màn hình nằm trong [`Msg::Do`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    NameShot(String),
+    UndoShot,
+    Image(snap::Source),
+    Resize(snap::Preset),
     Term(crate::term::Cmd),
     PillEnter,
     PillLeave,
@@ -614,7 +621,15 @@ pub enum Action {
     NoticeClose(u32),
     NoticesRead,
     NoticesClear,
+    FocusTodo(u32),
+    FocusAnswer(bool),
+    FocusBreaks,
+    ForgetFocus,
+    FocusSite(String),
+    FocusApp(String, String),
+    FocusResume(bool),
     StartTimer(TimerKind, u32),
+    Prompt,
     StopTimer,
     TodoAdd(String),
     TodoToggle(u32),
@@ -650,6 +665,9 @@ pub enum Why {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    FocusRead(crate::focus::Probe, Vec<String>),
+    FocusMinimize(crate::focus::Probe, String),
+    Resize(snap::Source,snap::Preset),
     /// Hẹn gửi lại [`Event::Wake`] vào mốc này. Thay cho lần hẹn trước, `None` là huỷ.
     Wake(Option<Ms>),
     Activate(WindowId),
@@ -721,6 +739,7 @@ pub enum Effect {
     ShelfRefresh,
     Layout(crate::layout::Ask),
     Chat(Option<crate::ask::Request>),
+    Prompt,
     Snap(snap::Ask),
     /// Mở thư mục chứa file và chọn sẵn file đó.
     RevealFile(String),

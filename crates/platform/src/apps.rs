@@ -2620,7 +2620,7 @@ fn monitor_index_for(hwnd: HWND, screens: &[Screen]) -> MonitorId {
     0
 }
 
-fn read_window_title(hwnd: HWND) -> String {
+pub(crate) fn read_window_title(hwnd: HWND) -> String {
     // GetWindowTextW đọc trực tiếp từ bộ nhớ nhân với cửa sổ tiến trình khác nên không bao giờ bị treo.
     // SAFETY: hwnd là cửa sổ hợp lệ; cấp phát bộ đệm đủ len + 1 ký tự UTF-16.
     unsafe {

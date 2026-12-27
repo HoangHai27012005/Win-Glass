@@ -556,7 +556,7 @@ impl Ui {
         &self.compositor
     }
 
-    pub(crate) fn painter(&self) -> &WarpPainter {
+    pub fn painter(&self) -> &WarpPainter {
         &self.painter
     }
 
@@ -3440,10 +3440,11 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         self.inner.state.borrow().visible
     }
 
-    /// Chốt lúc còn ẩn để lớp phủ game chỉ chiếm phần có nội dung và bóng.
+    /// Chốt lúc còn ẩn để lớp phủ game chỉ chiếm phần có nội dung và bóng. Bỏ thu gọn thì làm ngay cả khi đang hiện,
+    /// không thì game đóng lúc Start còn mở là pill kẹt thu gọn, lần nở nào cũng phải dời góc cửa sổ.
     pub fn compact_overlay(&self, compact: bool) {
         let mut st = self.inner.state.borrow_mut();
-        if !st.visible && !self.inner.framed && st.compact != compact {
+        if (!st.visible || !compact) && !self.inner.framed && st.compact != compact {
             st.compact = compact;
             let area = st.area;
             self.inner.apply_area(&mut st, area);
@@ -8114,6 +8115,15 @@ mod tests {
         win.visible(true);
         assert_eq!(win.inner.state.borrow().frames.len(), 1);
         assert_eq!(win.inner.state.borrow().hwnd_rect, area);
+        // Game đóng khi lớp phủ còn hiện: về lại góc màn hình ngay, nội dung giữ nguyên chỗ.
+        win.compact_overlay(false);
+        let st = win.inner.state.borrow();
+        assert!(!st.compact && st.visible);
+        assert_eq!((st.hwnd_rect.left, st.hwnd_rect.top), (-1920, 0));
+        assert_eq!(st.area, area);
+        drop(st);
+        win.compact_overlay(true);
+        assert!(!win.inner.state.borrow().compact, "chỉ thu gọn lúc đang ẩn");
         win.visible(false);
     }
 

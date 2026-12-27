@@ -17,6 +17,8 @@ pilune-platform.workspace = true
 pilune-ui.workspace = true
 windows.workspace = true
 
-[dev-dependencies]
+serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
 pilune-ui = { workspace = true, features = ["mau"] }

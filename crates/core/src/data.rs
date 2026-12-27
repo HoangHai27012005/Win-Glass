@@ -1059,6 +1059,12 @@ pub struct CodeDay {
 pub struct Saved {
     #[serde(skip)]
     pub recovered: bool,
+    #[serde(
+        default,
+        deserialize_with = "crate::focus::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub focus: Option<Box<crate::focus::Focus>>,
     pub timer: Option<Timer>,
     pub todos: Vec<Todo>,
     pub quotas: Vec<Quota>,
@@ -1079,6 +1085,7 @@ impl Saved {
     /// Áp thay đổi từ khi mở kho lỗi lên bản vừa đọc lại. Giữ ID đang dùng trên giao diện.
     pub fn recover(&mut self, mut old: Self) {
         if self.recovered { return; }
+        if self.focus.is_none() { self.focus=old.focus.take(); }
         // ID cấp từ kho rỗng có thể trùng với ID cũ.
         macro_rules! merge_ids {
             ($new:expr, $old:expr) => {{
@@ -1100,6 +1107,7 @@ impl Saved {
         merge_ids!(self.todos, old.todos);
         merge_ids!(self.layouts, old.layouts);
         merge_ids!(self.widgets.time.events, old.widgets.time.events);
+        merge_ids!(self.widgets.time.plans, old.widgets.time.plans);
         merge_ids!(self.widgets.time.countdowns, old.widgets.time.countdowns);
         for u in old.uses {
             if let Some(v) = self.uses.iter_mut().find(|v| v.id == u.id) {

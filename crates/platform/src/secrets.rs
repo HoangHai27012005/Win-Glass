@@ -3,7 +3,8 @@
 
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Security::Credentials::{
-    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
+    CredWriteW,
 };
 use windows::core::{HSTRING, PWSTR};
 
@@ -53,12 +54,57 @@ pub fn get(owner: &str, key: &str) -> Option<String> {
 }
 
 /// Nhiều luồng cùng ghi và xoá thì Credential Manager có lúc trả về thiếu mục, nên test nào chạm vào nó phải giữ khoá này.
+/// Chỉ các khoá generic của Pilune, không đọc nội dung.
+pub fn clear_pilune() -> windows::core::Result<()> {
+    clear_prefix("Pilune/")
+}
+
+fn clear_prefix(prefix: &str) -> windows::core::Result<()> {
+    use windows::Win32::Security::Credentials::CredEnumerateW;
+    let filter = HSTRING::from(format!("{prefix}*"));
+    let mut count = 0;
+    let mut list = std::ptr::null_mut();
+    // SAFETY: Windows cấp mảng count phần tử và chuỗi tên đến khi CredFree.
+    unsafe {
+        if let Err(e) = CredEnumerateW(&filter, None, &mut count, &mut list) {
+            return if e.code() == ERROR_NOT_FOUND.to_hresult() {
+                Ok(())
+            } else {
+                Err(e)
+            };
+        }
+        let mut result = Ok(());
+        for i in 0..count {
+            let item = &**list.add(i as usize);
+            if item.Type == CRED_TYPE_GENERIC
+                && item
+                    .TargetName
+                    .to_string()
+                    .is_ok_and(|s| s.starts_with(prefix))
+                && let Err(e) = CredDeleteW(item.TargetName, CRED_TYPE_GENERIC, None)
+            {
+                result = Err(e);
+            }
+        }
+        CredFree(list.cast());
+        result
+    }
+}
+
 #[cfg(test)]
 pub(crate) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_only_test_prefix() {
+        let owner = format!("test-reset-{}", std::process::id());
+        set(&owner, "one", "demo").unwrap();
+        clear_prefix(&format!("Pilune/{owner}/")).unwrap();
+        assert!(get(&owner, "one").is_none());
+    }
 
     #[test]
     fn keeps_replaces_and_removes() {

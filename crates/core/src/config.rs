@@ -548,6 +548,9 @@ pub enum DateStyle { #[default] So, Chu, Nam }
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CalendarConfig {
+    pub nhac_som: u8,
+    pub nhac_sat: u8,
+    pub chuong: bool,
     /// Hiện ngày âm lịch.
     pub am_lich: bool,
     /// Ngày đầu tuần: `"thu_hai"` hoặc `"chu_nhat"`.
@@ -558,7 +561,7 @@ pub struct CalendarConfig {
 
 impl Default for CalendarConfig {
     fn default() -> Self {
-        Self { am_lich: true, dau_tuan: WeekStart::ThuHai, nguon: vec![] }
+        Self { nhac_som:5, nhac_sat:1, chuong:true, am_lich: true, dau_tuan: WeekStart::ThuHai, nguon: vec![] }
     }
 }
 
@@ -1174,6 +1177,7 @@ pub enum SnapTool {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SnapConfig {
+    pub tu_dat_ten: bool,
     /// `"pilune"` dùng chụp của Pilune, `"windows"` mở công cụ của Windows như trước.
     pub dung: SnapTool,
     /// Bật thì phím Print Screen mở chụp của Pilune qua hook đang có.

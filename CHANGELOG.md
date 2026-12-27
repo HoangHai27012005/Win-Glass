@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+- Focus sessions now support tasks, optional breaks, local history and a seven-day chart. An opt-in block list minimizes distracting apps and browser windows during focus.
+- Added meeting links and reminders, backed-up settings reset and optional credential removal.
+- Name screenshots with local OCR and undo a history rename.
+- Resize or convert images from the shelf, clipboard preview or screenshot history. Open the output folder from the pill.
+- Added a local teleprompter with optional microphone level detection.
 - Album art keeps its proportions at the top of the panel, fades into a dark tone from the cover and drifts slowly with the music when Apple has no motion artwork.
+- Added local subscription tracking, renewal and trial reminders, calendar logos and totals per currency.
 - Playing music stays in the pill when a video starts in a browser or another app.
 - Scrolling the wheel over the panel raises the next page from below. Dragging, arrow keys and page dots still slide sideways.
 - Settings has a Wallpaper page with a preview of every display, the picture gallery and a file picker.

@@ -30,6 +30,7 @@ impl OcrError {
 /// Kết quả nhận chữ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrOut {
+    pub prominent: Option<usize>,
     pub text: String,
     pub words: usize,
     pub language: String,
@@ -132,6 +133,8 @@ fn run_engine(engine: &OcrEngine, sb: &SoftwareBitmap) -> Result<OcrOut, OcrErro
     let op = engine.RecognizeAsync(sb).map_err(|e| OcrError::Failed(e.to_string()))?;
     let res = op.join().map_err(|e| OcrError::Failed(e.to_string()))?;
     let mut lines_out = Vec::new();
+    let mut prominent=None;
+    let mut tallest=0.0;
     if let Ok(lines) = res.Lines() {
         let n = lines.Size().unwrap_or(0);
         for i in 0..n {
@@ -141,6 +144,14 @@ fn run_engine(engine: &OcrEngine, sb: &SoftwareBitmap) -> Result<OcrOut, OcrErro
                 let s = t.to_string_lossy();
                 let trimmed = s.trim();
                 if !trimmed.is_empty() {
+                    if trimmed.chars().filter(|c|c.is_alphanumeric()).count()>=3
+                        && let Ok(words)=line.Words()
+                        && let Ok(first)=words.GetAt(0)
+                        && let Ok(rect)=first.BoundingRect()
+                        && rect.Height>tallest {
+                        tallest=rect.Height;
+                        prominent=Some(lines_out.len());
+                    }
                     lines_out.push(trimmed.to_string());
                 }
             }
@@ -157,7 +168,7 @@ fn run_engine(engine: &OcrEngine, sb: &SoftwareBitmap) -> Result<OcrOut, OcrErro
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
     let words = count_words(&text);
-    Ok(OcrOut { text, words, language })
+    Ok(OcrOut { text, words, language, prominent })
 }
 
 /// Nhận chữ từ ảnh BGRA bằng `Windows.Media.Ocr`.

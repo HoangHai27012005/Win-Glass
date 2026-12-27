@@ -87,6 +87,7 @@ impl Tab {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
+    pub reset: Option<bool>,
     pub display: usize,
     pub monitor: MonitorId,
     pub tab: Tab,
@@ -247,6 +248,8 @@ impl Settings {
 /// Một ô gõ được.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
+    FocusSite,
+    FocusApp,
     PageName,
     Engine(Option<usize>),
     /// Mục và khoá trong file cấu hình.
@@ -310,6 +313,8 @@ pub enum Side {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
+    Reset(Option<bool>),
+    ConfirmReset,
     Display(usize),
     /// Mở cửa sổ ở trang này, hoặc chuyển trang khi đã mở.
     Open(Tab),
@@ -442,6 +447,7 @@ pub enum Account {
 /// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
+    Reset(bool),
     Mail(u64, thu::Job),
     CancelMail(u64),
     /// Cất vào Credential Manager. Trống là xoá.
@@ -519,6 +525,7 @@ impl App {
     pub(crate) fn settings_do(&mut self, mon: MonitorId, what: Do, fx: &mut Vec<Effect>) {
         if matches!(what, Do::Open(_) | Do::Close | Do::Jump { .. } | Do::Find(_))
             && let Some(s) = &mut self.settings {
+            s.reset=None;
             s.cancel_mail(fx);
             s.mail = thu::Wizard::default();
         }
@@ -915,6 +922,14 @@ impl App {
                 }
             }
             Do::ExportConfig => fx.push(Effect::Settings(Ask::ExportConfig)),
+            Do::Reset(choice) => {
+                if let Some(s)=&mut self.settings && s.tab==Tab::Privacy {s.reset=choice;}
+            }
+            Do::ConfirmReset => {
+                if let Some(s)=&mut self.settings && s.tab==Tab::Privacy && let Some(keys)=s.reset.take(){
+                    fx.push(Effect::Settings(Ask::Reset(keys)));
+                }
+            }
             Do::ImportConfig => fx.push(Effect::Settings(Ask::ImportConfig)),
             Do::ClearArtworkCache => {
                 self.artwork.clear();
@@ -1426,6 +1441,14 @@ impl App {
                 } else { list.push(text.into()); }
                 put(fx, "start", "cong_cu", Value::List(list));
             }
+            Slot::FocusApp => {}
+            Slot::FocusSite => {
+                if let Some(site) = crate::focus::domain(text)
+                    && !self.saved.focus.as_ref().is_some_and(|f| f.sites.contains(&site))
+                {
+                    self.on_action(self.now, 0, crate::msg::Action::FocusSite(site), fx);
+                }
+            }
             Slot::Site => {
                 let (name, url) = pair().unwrap_or_else(|| (host(text).to_string(), text.into()));
                 if !is_web(&url) || self.config.theo_doi.server.iter().any(|s| s.url == url) {
@@ -1628,6 +1651,18 @@ mod tests {
 
     fn app() -> App {
         App::new(Config::default(), Saved::default())
+    }
+
+    #[test]
+    fn reset_requires_separate_confirmation(){
+        let mut a=app();
+        run(&mut a,Do::Open(Tab::Privacy));
+        assert!(run(&mut a,Do::ConfirmReset).is_empty());
+        for keys in [false,true]{
+            run(&mut a,Do::Reset(Some(keys)));
+            assert_eq!(run(&mut a,Do::ConfirmReset),[Effect::Settings(Ask::Reset(keys))]);
+            assert!(run(&mut a,Do::ConfirmReset).is_empty());
+        }
     }
 
     #[test]

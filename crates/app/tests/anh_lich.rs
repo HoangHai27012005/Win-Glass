@@ -44,6 +44,7 @@ fn populated_app(ink: &Ink) -> App {
         CalendarEvent {
             title: "Standup sáng".into(),
             source: "Công việc".into(),
+            meeting: None,
             location: "Zoom".into(),
             all_day: false,
             start_day: today,
@@ -56,6 +57,7 @@ fn populated_app(ink: &Ink) -> App {
         CalendarEvent {
             title: "Họp nhóm".into(),
             source: "Công việc".into(),
+            meeting: Some("https://meet.google.com/demo".into()),
             location: "Phòng 3A".into(),
             all_day: false,
             start_day: today,
@@ -68,6 +70,7 @@ fn populated_app(ink: &Ink) -> App {
         CalendarEvent {
             title: "Review thiết kế".into(),
             source: "Công việc".into(),
+            meeting: None,
             location: "Google Meet".into(),
             all_day: false,
             start_day: today,
@@ -80,6 +83,7 @@ fn populated_app(ink: &Ink) -> App {
         CalendarEvent {
             title: "Đi khám răng".into(),
             source: "Cá nhân".into(),
+            meeting: None,
             location: String::new(),
             all_day: false,
             start_day: today + 2,
@@ -163,6 +167,33 @@ fn look(name: &str, ink: &Ink, n: &Node<Action>) -> Laid {
 }
 
 #[test]
+fn privacy_and_history(){
+    let ink=Ink::new().unwrap();
+    let mut app=base_app(&ink);
+    app.snap_history.push(pilune_core::snap::HistoryItem{path:"demo.png".into(),name:"Bài thuyết trình.png".into(),w:1920,h:1080,at:NOW-60,thumb:None});
+    let cx=Cx::new(&app,0,&ink);
+    look("history",&ink,&view::card(&cx,&Card::Widget(intern("chup"))));
+    use pilune_core::settings::{Do,Tab};
+    app.on(1,Msg::Do(0,Action::Settings(Do::Open(Tab::Privacy))));
+    app.on(2,Msg::Do(0,Action::Settings(Do::Reset(Some(false)))));
+    let cx=Cx::new(&app,0,&ink);
+    let mut settings=view::settings::settings(&cx,app.settings.as_ref().unwrap());
+    fn show_bottom(node:&mut Node<Action>){
+        if let Kind::Col(kids)|Kind::Row(kids)|Kind::Stack(kids)=&mut node.kind{
+            if node.scroll && kids.len()>3 {
+                let start=kids.len().saturating_sub(4);
+                kids.drain(..start);
+            }else{for child in kids{show_bottom(child);}}
+        }
+    }
+    show_bottom(&mut settings);
+    let laid=layout(&ink,&settings,1200.,1000.);
+    if let Ok(dir)=std::env::var("RA"){
+        save_png(&paint(&ink,&settings,&laid,1.),&std::path::Path::new(&dir).join("privacy.png")).unwrap();
+    }
+}
+
+#[test]
 fn time_and_calendar_widgets_draw_cleanly() {
     let ink = Ink::new().unwrap();
 
@@ -176,6 +207,7 @@ fn time_and_calendar_widgets_draw_cleanly() {
     // Đủ dữ liệu mẫu cho cả 6 tiện ích + pill nhắc lịch.
     let mut app = populated_app(&ink);
     let cx = Cx::new(&app, 0, &ink);
+    look("resize",&ink,&view::panel(&cx,pilune_core::msg::Page::Image));
     for id in ["lich", "gio_the_gioi", "bam_gio", "dem_nguoc", "nghi", "mat_trang"] {
         let card = view::card(&cx, &Card::Widget(intern(id)));
         let laid = look(&format!("the-{id}"), &ink, &card);

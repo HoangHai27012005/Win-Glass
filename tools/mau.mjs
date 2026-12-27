@@ -88,6 +88,13 @@ const icon = async () => {
     if (net1.slice(1).some(x => x[0] == 'm')) { khac.push(n); continue; }
     dac.push([n[0] == 'f' ? n : 'm' + n.slice(1), vb, d, /fill-rule=['"]evenodd/.test(s)]);
   }
+  // npm install --no-save simple-icons@15.0.0
+  const services = readFileSync(join(goc, 'crates/core/src/widget/services.rs'), 'utf8');
+  for (const [, key, slug] of services.matchAll(/"(m-sub-([a-z0-9]+))"/g)) {
+    const src = `simple-icons/icons/${slug}.svg`;
+    const raw = readFileSync(join(goc, 'node_modules', src), 'utf8');
+    dac.push([key, 24, raw.match(/<path d="([^"]+)"/)[1], raw.includes('fill-rule="evenodd"')]);
+  }
   const { g, js } = await moTrang(1300, 900);
   await g('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
   // Icon của app khác chỉ dùng cho ảnh so sánh, nên nằm trong gói riêng, không vào file chạy.

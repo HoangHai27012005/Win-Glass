@@ -87,6 +87,27 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
         Pill::AgentDone(agent) => ("done", pill_agent_done(agent, h), None, None),
         Pill::TimeUp(kind) => ("time-up", pill_time_up(cx, *kind, h), None, None),
         Pill::Volume(vol) => ("volume", pill_volume(*vol, h), Some(226.0), None),
+        Pill::Said(msg)
+            if cx
+                .app
+                .focus
+                .as_ref()
+                .and_then(|s| s.blocked.as_ref())
+                .is_some_and(|b| b.2 == *msg) =>
+        {
+            let back = t!("Quay lại việc", "Back to work");
+            let allow = t!("Cho dùng 5 phút", "Allow 5 min");
+            let content = row([
+                ellipsis(msg, 13., 600).grow().color(WHITE),
+                action_chip(cx, back).button(back, Action::FocusResume(false)),
+                action_chip(cx, allow).button(allow, Action::FocusResume(true)),
+            ])
+            .gap(5.)
+            .size(max_w, h)
+            .pad(12., 0., if show_wait { 20. } else { 5. }, 0.)
+            .align(Align::Center);
+            ("focus-block", content, Some(max_w), None)
+        }
         Pill::Said(msg) => ("said", pill_said(msg, h), None, None),
         Pill::Notice(notice) => ("notice", pill_notice(notice, h), None, None),
         Pill::Ci(pull) => ("ci", pill_ci(pull, h), None, None),
@@ -96,10 +117,12 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
             let (node, left) = pill_timer(cx, timer, h);
             ("timer", node, Some(288.0), Some(left))
         }
+        Pill::Renewal(id, due) => ("renewal", super::billing::pill(cx, *id, *due, h), None, None),
         Pill::Calendar(ev) => ("calendar", pill_calendar(cx, ev, show_wait, h), None, None),
         Pill::Headset(headset) => ("headset", pill_headset(cx, headset, h), None, None),
         Pill::Download(list) => ("download", pill_download(cx, list, show_wait, max_w, h), None, None),
         Pill::DownloadDone(done) => ("download-done", pill_download_done(cx, done, show_wait, max_w, h), None, None),
+        Pill::Converted(label) => ("converted",row([text(label.clone(),14.,600),icon("f-folder-open",16.),text(t!("Mở thư mục","Open folder"),13.,500)]).gap(8.).h(Len::Px(h)).pad(14.,0.,20.,0.),None,None),
         Pill::SnapCopied(_) => ("snap-copied", pill_snap_copied(show_wait, h), None, None),
         Pill::DropFile => ("drop-file", pill_drop(cx, h), Some(DROP_PILL_W), None),
     };
@@ -259,6 +282,23 @@ fn pill_agent_done(agent: &Agent, h: f32) -> Node<Action> {
 }
 
 fn pill_time_up(cx: &Cx, kind: TimerKind, h: f32) -> Node<Action> {
+    if kind == TimerKind::Focus
+        && let Some(task) = &cx.app.focus_question
+    {
+        let yes = t!("Xong rồi", "Done");
+        let no = t!("Chưa", "Not yet");
+        return row([
+            ellipsis(tf!("Xong “{}” chưa?", "Finished “{}”?", task.1), 14., 600)
+                .color(WHITE)
+                .grow(),
+            action_chip(cx, no).button(no, Action::FocusAnswer(false)),
+            action_chip(cx, yes).button(yes, Action::FocusAnswer(true)),
+        ])
+        .size(if cx.notch() { MAX_PILL_W - SHOULDER_SZ * 2. } else { MAX_PILL_W }, h)
+        .pad(14., 0., if cx.app.waiting { 20. } else { 5. }, 0.)
+        .align(Align::Center)
+        .gap(6.);
+    }
     let (ic, label) = match kind {
         TimerKind::Timer => ("f-timer", t!("Hết giờ hẹn", "Time’s up")),
         TimerKind::Focus => ("f-weather-moon", t!("Hết phiên tập trung", "Focus session over")),
@@ -519,6 +559,12 @@ fn pill_timer(cx: &Cx, timer: &Timer, h: f32) -> (Node<Action>, f32) {
         TimerKind::Timer => ("f-timer", t!("Hẹn giờ", "Timer")),
         TimerKind::Focus => ("f-weather-moon", t!("Tập trung", "Focus")),
     };
+    let label = cx
+        .app
+        .focus
+        .as_ref()
+        .and_then(|s| s.task.as_ref())
+        .map_or(label, |task| task.1.as_str());
     let mmss = format!("{}:{:02}", left / 60, left % 60);
     let content = row([
         icon(ic, 16.0).color(WARN),
@@ -526,21 +572,27 @@ fn pill_timer(cx: &Cx, timer: &Timer, h: f32) -> (Node<Action>, f32) {
         digits("timer-d", &mmss, 14.5, 600, WARN),
     ])
     .size(288.0, h)
-    .pad(14.0, 0.0, 14.0, 0.0)
+    .pad(14.0, 0.0, if cx.app.waiting { 22.0 } else { 14.0 }, 0.0)
     .gap(9.0);
     (content, frac)
 }
 
 fn pill_calendar(cx: &Cx, ev: &CalendarPill, show_wait: bool, h: f32) -> Node<Action> {
+    let link=pilune_core::widget::days::join_url(cx.app,ev);
     let diff = ev.starts_at.saturating_sub(cx.app.unix());
     let mins = ((diff + 59) / 60).clamp(1, 30);
     let right_pad = if show_wait { 22.0 } else { 14.0 };
     let label = row([
-        ellipsis(format!("{},", ev.title), 14.5, 600).color(WHITE).max_w(250.0),
+        ellipsis(format!("{},", ev.title), 14.5, 600).color(WHITE).max_w(if link.is_some(){160.}else{250.}),
         text(tf!("{mins} phút nữa", "in {mins} min"), 14.5, 500).color(MUTED),
     ])
     .gap(4.0);
-    row([icon("f-calendar-ltr", 16.0).color(cx.theme().accent_light), label])
+    let mut kids=vec![icon("f-calendar-ltr", 16.0).color(cx.theme().accent_light), label];
+    if let Some(url)=link{
+        let join=t!("Tham gia","Join");
+        kids.push(action_chip(cx,join).h(Len::Px(28.)).button(join,Action::Url(url.into())));
+    }
+    row(kids)
         .h(Len::Px(h))
         .pad(14.0, 0.0, right_pad, 0.0)
         .gap(9.0)

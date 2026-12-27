@@ -56,7 +56,11 @@ pub(super) fn cluster(cx: &Cx, id: WidgetId) -> Option<Node<Action>> {
     let name = cx.app.cluster_name(id).to_string();
     let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == id);
     let mut kids = Vec::with_capacity(face.chip.len() + 1);
-    if !matches!(face.chip.first(), Some(Bit::Glyph(_))) {
+    if id == "goi"
+        && let Some(mark) = super::billing::next_logo(cx, 18.0)
+    {
+        kids.push(mark);
+    } else if !matches!(face.chip.first(), Some(Bit::Glyph(_))) {
         match (find(id), plugin.and_then(|p| p.icon.as_ref())) {
             (Some(i), _) => kids.push(glyph(cx, &Glyph::Icon(i.icon), 17.0)),
             (_, Some(g)) => kids.push(glyph(cx, g, 17.0)),
@@ -85,6 +89,11 @@ pub(super) fn cluster(cx: &Cx, id: WidgetId) -> Option<Node<Action>> {
 
 /// Icon của một tiện ích, một ô của pill hay một plugin.
 pub(super) fn badge(cx: &Cx, id: &str, size: f32) -> Node<Action> {
+    if id == "goi"
+        && let Some(mark) = super::billing::next_logo(cx, size)
+    {
+        return mark;
+    }
     if let Some(i) = find_tile(id) {
         return glyph(cx, &Glyph::Icon(i.icon), size);
     }
@@ -155,6 +164,7 @@ fn bar(color: Color, w: f32, h: f32, v: f32) -> Node<Action> {
 
 pub(super) fn card(cx: &Cx, id: WidgetId) -> Vec<Node<Action>> {
     let name = cx.app.cluster_name(id).to_string();
+    if id == "goi" { return vec![super::billing::card(cx)]; }
     let mut out = vec![title(&name).pad(0.0, 0.0, 0.0, 12.0)];
     if id == "tai_xuong" {
         out.extend(downloads_card(cx));
@@ -216,6 +226,13 @@ fn blocks(cx: &Cx, id: WidgetId, face: &Face) -> Vec<Node<Action>> {
                 out.push(gap(top));
             }
             out.push(block(cx, id, from + i, b));
+            if matches!(b, Block::Section(_))
+                && let Some(Block::Month(m)) = before
+                && let Some(d) = m.days.iter().find(|d| d.picked)
+                && let Some(dn) = day_number(d)
+            {
+                out.extend(super::billing::details(cx, dn));
+            }
         }
         out
     };
@@ -407,6 +424,7 @@ fn line(cx: &Cx, at: &str, l: &Line) -> Node<Action> {
                 .center()
                 .button(tf!("Bỏ {}", "Remove {}", l.title), action.clone()),
         ),
+        End::Button(label,action) => kids.push(row([text(*label,12.,550)]).h(Len::Px(28.)).pad(8.,5.,8.,5.).radius(8.).bg(CHIP).button(*label,action.clone())),
         End::None | End::Check(..) => {}
     }
     let tall = !l.sub.is_empty();
@@ -501,6 +519,14 @@ fn strip(cx: &Cx, cells: &[Cell]) -> Node<Action> {
     row(all.collect::<Vec<_>>()).align(Align::Start).w(Len::Px(W))
 }
 
+fn day_number(d: &Day) -> Option<i64> {
+    use pilune_core::widget::time;
+    match d.action {
+        Action::Widget(WidgetDo::Time(time::Do::PickDay(y, m, d))) => Some(time::day_number(y, m, d)),
+        _ => None,
+    }
+}
+
 fn month(cx: &Cx, at: &str, m: &Month) -> Node<Action> {
     let names = cx.app.config.lich.dau_tuan.names();
     let accent = cx.theme().accent;
@@ -514,7 +540,7 @@ fn month(cx: &Cx, at: &str, m: &Month) -> Node<Action> {
     ])
     .w(Len::Px(W));
     let names = row(names.map(|n| row([text(n, 12.0, 500)]).justify(Align::Center).grow())).color(MUTED).pad(0.0, 8.0, 0.0, 4.0);
-    let cell = |d: &Day| {
+    let cell = |d: &Day, height: f32| {
         let (fg, sub) = match (d.today, d.dim) {
             (true, _) => (BLACK, BLACK.alpha(0.7)),
             (_, true) => (WHITE.alpha(0.35), WHITE.alpha(0.25)),
@@ -524,7 +550,10 @@ fn month(cx: &Cx, at: &str, m: &Month) -> Node<Action> {
         if !d.sub.is_empty() {
             kids.push(text(&d.sub, 10.0, 500).color(sub));
         }
-        let mut n = col(kids).align(Align::Center).justify(Align::Center).size(42.0, 38.0).radius(12.0);
+        if let Some(marks) = day_number(d).and_then(|day| super::billing::marks(cx, day, fg)) {
+            kids.push(marks);
+        }
+        let mut n = col(kids).align(Align::Center).justify(Align::Center).size(42.0, height).radius(12.0);
         if d.today {
             n = n.bg(accent);
         } else if d.picked {
@@ -534,10 +563,15 @@ fn month(cx: &Cx, at: &str, m: &Month) -> Node<Action> {
             let c = if d.today { BLACK } else { accent };
             row([blank(Len::Px(4.0), 4.0).bg(c).radius(2.0)]).pad(33.0, 5.0, 0.0, 0.0)
         });
-        let n = stack([n].into_iter().chain(dot).collect::<Vec<_>>()).size(42.0, 38.0).radius(12.0);
+        let n = stack([n].into_iter().chain(dot).collect::<Vec<_>>()).size(42.0, height).radius(12.0);
         row([n.hover(HOVER).button(d.day.to_string(), d.action.clone())]).justify(Align::Center).grow()
     };
-    let weeks = m.days.chunks(7).map(|w| row(w.iter().map(cell).collect::<Vec<_>>()));
+    let weeks = m.days.chunks(7).map(|w| {
+        let plans = pilune_core::widget::billing::plans(cx.app);
+        let marks = !plans.is_empty() && w.iter().filter_map(day_number).any(|dn| plans.iter().any(|p| p.on(dn)));
+        let h = if marks && !w[0].sub.is_empty() { 50.0 } else { 38.0 };
+        row(w.iter().map(|d| cell(d, h)).collect::<Vec<_>>())
+    });
     let motion = if cx.app.back { Motion::PageBack } else { Motion::PageForward };
     let grid = col(weeks.collect::<Vec<_>>()).gap(2.0).key(Key::at("month", format!("{at}/{}", m.title)), motion);
     col([head, names, grid]).w(Len::Px(W))

@@ -93,6 +93,20 @@ fn run(path: &Path, args: &[&str], input: &'static str, cwd: &Path) -> Option<St
     run_for(path, args, input, cwd, TIMEOUT, Instant::elapsed)
 }
 
+/// Đóng job thì Windows dừng cây tiến trình ngay sau đó chứ không trong lúc gọi. Tiến trình con của bài thử sống
+/// ít nhất 30 giây, nên tệp nhả ra trong 2 giây nghĩa là nó đã bị dừng.
+#[cfg(test)]
+pub(crate) fn released(file: &Path) -> bool {
+    let end = Instant::now() + Duration::from_secs(2);
+    while fs::remove_file(file).is_err() {
+        if Instant::now() > end {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 // Chỉ tính hạn thử từ lúc cmd con đang giữ tệp. Thời gian Windows xếp lịch
 // để chạy cha và con không thuộc thời gian chờ đầu ra cần kiểm tra.
 #[cfg(test)]

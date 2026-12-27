@@ -93,7 +93,7 @@ fn kills_descendants() {
     let clock = child_clock(&alive, &mut ready);
     assert!(run_for(&path, &["hang"], "", &dir, Duration::from_secs(3), clock).is_none());
     assert!((3..8).contains(&ready.unwrap().elapsed().as_secs()));
-    fs::remove_file(alive).unwrap();
+    assert!(released(&alive), "tiến trình con phải đã bị dừng");
     fs::remove_dir(dir).unwrap();
 }
 

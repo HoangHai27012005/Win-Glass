@@ -87,6 +87,7 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = App::new(
         Config::default(),
         Saved {
+            focus: None,
             recovered: false,
             timer: None,
             todos: vec![

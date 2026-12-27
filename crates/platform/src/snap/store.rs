@@ -116,8 +116,8 @@ pub fn decode_png(bytes: &[u8]) -> io::Result<Bitmap> {
         let frame = decoder.GetFrame(0).map_err(io::Error::other)?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h).map_err(io::Error::other)?;
-        if w == 0 || h == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, t!("ảnh kích thước 0", "Zero-size image")));
+        if w == 0 || h == 0 || u64::from(w)*u64::from(h)>64_000_000 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, t!("kích thước ảnh không hợp lệ", "Invalid image size")));
         }
         let conv = factory.CreateFormatConverter().map_err(io::Error::other)?;
         conv.Initialize(
@@ -301,6 +301,8 @@ fn png_entries_newest_first(dir: &Path) -> Vec<(String, PathBuf, Unix)> {
                 return None;
             }
             let name = p.file_name()?.to_string_lossy().into_owned();
+            // Bản thu nhỏ không thuộc 20 ảnh chụp tạm.
+            if name.rsplit_once("-pilune-").is_some_and(|(_,tail)|tail.trim_end_matches(".png").parse::<u32>().is_ok()){return None;}
             let unix = parse_history_unix(&name).unwrap_or_else(|| {
                 e.metadata()
                     .and_then(|m| m.modified())
@@ -311,12 +313,14 @@ fn png_entries_newest_first(dir: &Path) -> Vec<(String, PathBuf, Unix)> {
             Some((name, p, unix))
         })
         .collect();
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
     entries
 }
 
 fn parse_history_unix(name: &str) -> Option<Unix> {
-    let ms: u64 = name.split('-').next()?.parse().ok()?;
+    let prefix=name.split('-').next()?;
+    if prefix.len()!=16 {return None;}
+    let ms: u64 = prefix.parse().ok()?;
     Some((ms / 1_000) as Unix)
 }
 

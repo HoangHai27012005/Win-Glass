@@ -29,6 +29,12 @@ const SCREEN_MARGIN_H: f32 = 56.0;
 pub fn panel(cx: &Cx, page: Page) -> Node<Action> {
     let max_h = max_panel_h(cx);
     let content = match page {
+        Page::Image => {
+            use pilune_core::snap::Preset::*;
+            let rows=[(Send,t!("Nhẹ để gửi · JPEG 1280","Share · JPEG 1280")),(Large,t!("Rộng 1920","Width 1920")),(Small,t!("Rộng 1280","Width 1280")),(Jpeg,t!("Đổi sang JPEG","Convert to JPEG")),(Png,t!("Đổi sang PNG","Convert to PNG"))]
+                .into_iter().map(|(p,label)|row([icon("f-image",17.),text(label,14.,500)]).gap(10.).h(Len::Px(40.)).pad(10.,0.,10.,0.).radius(10.).hover(WHITE.alpha(0.1)).button(label,Action::Resize(p))).collect();
+            sub_page("resize",sub_header(t!("Thu nhỏ ảnh","Resize image"),None),rows,4.,max_h)
+        }
         Page::Lyrics => super::lyrics(cx, PANEL_W, max_h),
         Page::Home => page_home(cx, max_h),
         Page::Agents => page_agents(cx, max_h),
@@ -68,6 +74,7 @@ fn max_panel_h(cx: &Cx) -> f32 {
 
 fn page_slug(page: Page) -> &'static str {
     match page {
+        Page::Image => "resize",
         Page::Lyrics => "loi",
         Page::Home => "home",
         Page::Agents => "agents",
@@ -551,7 +558,7 @@ fn home_today(cx: &Cx) -> Node<Action> {
             };
 
             day_cols.push(
-                col([wd, circle, dots])
+                col([wd, circle].into_iter().chain(super::billing::marks(cx, dn, WHITE)).chain([dots]).collect::<Vec<_>>())
                     .align(Align::Center)
                     .gap(4.0)
                     .pad(0.0, 4.0, 0.0, 4.0)
@@ -564,11 +571,14 @@ fn home_today(cx: &Cx) -> Node<Action> {
                     ),
             );
         }
-        kids.push(row(day_cols).gap(2.0));
+        kids.push(row(day_cols).gap(2.0).align(Align::Start));
 
         let picked_dn = time::day_number(picked.0, picked.1, picked.2);
         let list = days::events_on_day(&events, picked_dn);
-        if list.is_empty() {
+        let renewals = super::billing::details(cx, picked_dn);
+        let empty = renewals.is_empty();
+        kids.extend(renewals);
+        if list.is_empty() && empty {
             kids.push(row([text(t!("Không có sự kiện", "No events"), 13.0, 500).color(MUTED)]).pad(4.0, 0.0, 4.0, 0.0));
         } else {
             let mut rows_ev = Vec::with_capacity(list.len().min(3));
@@ -582,6 +592,10 @@ fn home_today(cx: &Cx) -> Node<Action> {
                     ellipsis(time_str, 13.0, 500).color(MUTED).w(Len::Px(54.0)),
                     ellipsis(&ev.title, 14.0, 600).color(WHITE).grow(),
                 ];
+                if let Some(url)=&ev.meeting {
+                    let label=t!("Tham gia","Join");
+                    ev_kids.push(text(label,13.,600).color(cx.theme().accent_light).h(Len::Px(28.)).button(label,Action::Url(url.clone())));
+                }
                 if let Some(id) = ev.own_id {
                     ev_kids.push(
                         row([icon("f-dismiss", 12.0).color(MUTED)])
@@ -843,7 +857,7 @@ pub(super) fn tile_span(cx: &Cx, id: WidgetId) -> Option<bool> {
         "nhac" => full(app.media.is_some()),
         "thoi_tiet" => full(!app.config.thoi_tiet.noi.trim().is_empty()),
         "agent" => full(app.agents.is_some() || !app.coding.hooks.is_empty()),
-        "lich" => Some(true),
+        "lich" | "goi" => Some(true),
         "du_an" => half(app.coding.project.is_some()),
         // Chưa có gì khác về viết code thì hạn mức đứng riêng một hàng, đủ chỗ cho giờ làm mới.
         "han_muc" => (!app.quotas.is_empty()).then(|| !has_coding(cx)),
@@ -912,6 +926,7 @@ pub(super) fn tile_body(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
         ("du_an", _) => app.coding.project.as_ref().map_or_else(space, coding::tile_project),
         ("han_muc", _) => tile_quota(cx, full),
         ("hen_gio" | "tap_trung", Some(t)) if full && tile_span(cx, id) == Some(true) => tile_running_timer(cx, t),
+        ("nhac_loi", _) => tile_frame("f-document",t!("Nhắc lời","Teleprompter"),None,row([ellipsis(t!("Mở kịch bản","Open scripts"),15.,500)]),t!("Nhắc lời","Teleprompter"),Action::Prompt),
         ("hen_gio", _) => tile_timer_idle(),
         ("tap_trung", _) => tile_focus_idle(),
         ("viec", _) => tile_todos(cx),
@@ -1484,11 +1499,12 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
             "focus",
             t!("Tập trung", "Focus"),
             "f-weather-moon",
-            [25u32, 45, 60],
-            Some(t!("Trong phiên, pill chỉ báo mã đăng nhập, hết giờ và agent chờ duyệt", "During focus, the pill only shows sign-in codes, timer alerts and agent requests")),
+            [15u32, 25, 50],
+            Some(t!("Chọn app và trang web cần chặn trong Cài đặt → Ứng dụng.", "Choose apps and websites to block in Settings → Apps.")),
         ),
     };
 
+    let task = cx.app.focus.as_ref().and_then(|s| s.task.as_ref());
     let header = sub_header(title, None);
 
     if let Some(timer) = cx.app.saved.timer.as_ref().filter(|t| t.kind == kind) {
@@ -1538,10 +1554,17 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
             .center()
             .button(t!("Dừng", "Stop"), Action::StopTimer);
 
+        let mut items = vec![dial, Node::new(Kind::Space).size(1.0, 16.0), stop];
+        if kind == TimerKind::Focus {
+            if let Some((_, name)) = task {
+                items.insert(0, ellipsis(name, 15., 600).color(WHITE));
+            }
+            focus_stats(cx, &mut items);
+        }
         return sub_page(
             slug,
             header,
-            vec![dial, Node::new(Kind::Space).size(1.0, 16.0), stop],
+            items,
             6.0,
             max_h,
         );
@@ -1574,12 +1597,62 @@ fn page_timer(cx: &Cx, kind: TimerKind, max_h: f32) -> Node<Action> {
     if let Some(note) = footer {
         let mut st = TextStyle::new(13.0, 500);
         st.lines = 2;
-        // Chừa 12,75 px (khớp làm tròn `offsetHeight = 234` của `bang-tap` thay vì 234,25 -> 235).
+        focus_stats(cx, &mut items);
         items.push(Node::new(Kind::Space).size(1.0, 12.75));
         items.push(Node::new(Kind::Text(note.into(), st)).color(MUTED));
     }
 
     sub_page(slug, header, items, 2.0, max_h)
+}
+
+fn focus_stats(cx: &Cx, items: &mut Vec<Node<Action>>) {
+    let f = cx.app.saved.focus.as_deref();
+    if let Some(task) = &cx.app.focus_question {
+        items.push(ellipsis(tf!("Đã xong “{}” chưa?", "Finished “{}”?", task.1), 14., 600).color(WHITE));
+        items.push(
+            row([
+                super::small_button(t!("Xong rồi", "Done"), Action::FocusAnswer(true)),
+                super::small_button(t!("Chưa", "Not yet"), Action::FocusAnswer(false)),
+            ])
+            .gap(8.),
+        );
+    }
+    let on = f.is_some_and(|f| f.breaks);
+    items.push(
+        row([
+            ellipsis(
+                t!(
+                    "Nghỉ 5 phút, sau 4 phiên nghỉ 15 phút",
+                    "5 min break, 15 after 4 sessions"
+                ),
+                13.,
+                500,
+            )
+            .grow()
+            .color(WHITE),
+            super::cards::switch(cx, "focus-break", on),
+        ])
+        .h(Len::Px(44.))
+        .gap(8.)
+        .button(t!("Tự nghỉ sau phiên", "Automatic breaks"), Action::FocusBreaks),
+    );
+    let clock = &cx.app.clock;
+    let totals = f.map(|f| f.week(pilune_core::focus::day(clock))).unwrap_or_default();
+    let week = std::array::from_fn(|i| {
+        (
+            (clock.weekday + i as u8 + 1) % 7,
+            totals[i].min(u64::from(u32::MAX)) as u32,
+        )
+    });
+    let today = coding::fmt_hm(week[6].1);
+    let sum = coding::fmt_hm(totals.iter().sum::<u64>().min(u64::from(u32::MAX)) as u32);
+    items.push(row([
+        text(tf!("Hôm nay · {today}", "Today · {today}"), 14., 600)
+            .color(WHITE)
+            .grow(),
+        text(tf!("7 ngày · {sum}", "7 days · {sum}"), 13., 500).color(MUTED),
+    ]));
+    items.push(coding::week_chart(cx, &week));
 }
 
 // ---- Trang Việc cần làm ----
@@ -1649,7 +1722,13 @@ fn todo_row(cx: &Cx, todo: &Todo) -> Node<Action> {
         .center()
         .button(t!("Xoá việc", "Delete task"), Action::TodoRemove(todo.id));
 
-    row([toggle, del])
+    let focus = row([icon("f-weather-moon", 16.).color(cx.theme().accent_light)])
+        .size(30., 30.)
+        .center()
+        .radius(8.)
+        .hover(WHITE.alpha(0.14))
+        .button(t!("Tập trung 25 phút", "Focus for 25 min"), Action::FocusTodo(todo.id));
+    row([Some(toggle), (!todo.done).then_some(focus), Some(del)].into_iter().flatten().collect::<Vec<_>>())
         .h(Len::Px(44.0))
         .pad(12.0, 0.0, 8.0, 0.0)
         .gap(4.0)
@@ -1893,6 +1972,9 @@ fn page_shelf(cx: &Cx, max_h: f32) -> Node<Action> {
         entry("f-open",t!("Mở", "Open"),Action::ShelfOpen(path.clone())),
         entry("f-folder-open",t!("Mở vị trí file", "Open file location"),Action::ShelfReveal(path.clone())),
     ];
+    if file.size.is_some() && path.rsplit_once('.').is_some_and(|(_,ext)|matches!(ext.to_ascii_lowercase().as_str(),"jpg"|"jpeg"|"png"|"bmp"|"webp"|"tif"|"tiff"|"heic")){
+        actions.push(entry("f-image",t!("Thu nhỏ ảnh","Resize image"),Action::Image(pilune_core::snap::Source::File(path.clone()))));
+    }
     if file.size.is_some() {
         actions.push(entry("f-layer",t!("Xếp theo luật", "Sort by rule"),Action::Sort(pilune_core::sort::Do::SortShelfFile(path.clone()))));
     }

@@ -70,6 +70,7 @@ pub enum Pill {
     Timer(Timer),
     /// 6. Sự kiện lịch sắp bắt đầu trong vòng 30 phút (đứng trước nhạc).
     Calendar(CalendarPill),
+    Renewal(u32, i32),
     /// 7. Nhạc đang phát.
     Media(Media),
     /// 8. Thứ, ngày.
@@ -79,6 +80,7 @@ pub enum Pill {
     /// 5. File vừa tải xong. Bấm để mở thư mục và chọn sẵn file.
     DownloadDone(DownloadDone),
     /// 5. Đã chép ảnh chụp màn hình. Bấm để mở lại phần vẽ từ bản lịch sử.
+    Converted(String),
     SnapCopied(String),
     /// Đang tải file từ trình duyệt. Đứng sau tin quan trọng hơn, trước nhạc trong 5 giây đầu rồi nhường nhạc.
     Download(Vec<ActiveDownload>),
@@ -95,11 +97,13 @@ impl Pill {
                 | Pill::TimeUp(_)
                 | Pill::AgentWaiting(_)
                 | Pill::AgentDone(_)
+                | Pill::Renewal(..)
                 | Pill::Notice(_)
                 | Pill::Ci(_)
                 | Pill::Site(_)
                 | Pill::Headset(_)
                 | Pill::DownloadDone(_)
+                | Pill::Converted(_)
                 | Pill::SnapCopied(_)
         )
     }
@@ -264,6 +268,8 @@ pub struct App {
     pub clock_at: Ms,
     pub config: Config,
     pub saved: Saved,
+    pub focus: Option<Box<crate::focus::Session>>,
+    pub focus_question: Option<Box<(u32, String)>>,
     pub monitors: Vec<MonitorInfo>,
     pub monitor_keys: Vec<String>,
     pub themes: Vec<Theme>,
@@ -348,6 +354,8 @@ pub struct App {
     /// Các file đang được trình duyệt tải về.
     pub downloads: Vec<ActiveDownload>,
     /// 20 ảnh chụp màn hình gần nhất (chỉ đọc từ ổ đĩa khi mở thẻ Ảnh chụp).
+    pub image: Option<Box<crate::snap::Source>>,
+    pub undo_shot: Option<Box<(String,String)>>,
     pub snap_history: Vec<crate::snap::HistoryItem>,
     /// Việc vừa thêm trong lần mở bảng này, để danh sách cuộn tới nó.
     pub new_todo: Option<u32>,
@@ -477,6 +485,8 @@ impl App {
             clock_at: 0,
             config,
             saved,
+            focus: None,
+            focus_question: None,
             monitors: Vec::new(),
             monitor_keys: Vec::new(),
             themes: Vec::new(),
@@ -537,6 +547,8 @@ impl App {
             shelf_drag: false,
             shelf_menu: None,
             downloads: Vec::new(),
+            image: None,
+            undo_shot: None,
             snap_history: Vec::new(),
             new_todo: None,
             layout: Default::default(),
@@ -643,6 +655,7 @@ impl App {
             }
             Msg::Event(Event::Away(true)) => {
                 self.away = true;
+                self.focus_front(&mut fx);
                 self.control.bt.leave(&mut fx);
                 self.code_save(&mut fx);
                 self.watch_detail(&mut fx);
@@ -653,6 +666,7 @@ impl App {
                 // Xử lý mọi mốc quá hạn lúc còn vắng mặt trước, tránh hỏi hạn mức hay kêu chuông bù.
                 self.advance_timers(now, &mut fx);
                 self.away = false;
+                self.focus_front(&mut fx);
                 self.watch_detail(&mut fx);
                 self.watch_control(&mut fx);
                 if self.state.idle_quota_at <= now {
@@ -1119,13 +1133,32 @@ impl App {
             self.tint();
         }
         // 1. Hẹn giờ hết hạn trước để nếu TimeUp vừa hiện thì không bị hover mở bảng đè lên.
-        if let Some(t) = self.saved.timer.clone()
+        if let Some(s) = &self.focus
+            && let Some(t) = &self.saved.timer
+        {
+            let end = s.at.saturating_add(u64::from(t.total) * 1000);
+            if now >= end {
+                self.finish_timer(now, t.clone(), now - end > TIMER_OVERDUE_DROP_SECS as u64 * 1000, fx);
+            }
+        } else if let Some(t) = self.saved.timer.clone()
             && (!self.state.timer_restored || self.state.has_clock)
         {
             let now_unix = self.unix();
             if now_unix >= t.ends_at {
                 let drop_silent = now_unix > t.ends_at + TIMER_OVERDUE_DROP_SECS;
                 self.finish_timer(now, t, drop_silent, fx);
+            }
+        }
+
+        if let Some(s) = &mut self.focus
+            && !s.allowed.is_empty()
+        {
+            s.allowed.retain(|(_, end)| *end > now);
+            if let Some((probe, key)) = &s.allowed_front
+                && !s.exempt(key, now)
+            {
+                fx.push(Effect::FocusMinimize(*probe, key.clone()));
+                s.allowed_front = None;
             }
         }
 
@@ -1292,6 +1325,14 @@ impl App {
             earliest = Some(earliest.map_or(t, |e| e.min(t)));
         };
 
+        if let Some(s) = &self.focus {
+            if let Some(t) = &self.saved.timer {
+                consider(s.at.saturating_add(u64::from(t.total) * 1000));
+            }
+            for (_, end) in &s.allowed {
+                consider(*end);
+            }
+        }
         if let Some(s) = &self.switch && s.show_at > now { consider(s.show_at); }
         if self.config.dong_ho.giay && self.config.thanh.shows("gio") && !self.away && self.monitors.iter().enumerate().any(|(i, _)| {
             self.has_bar(i) && !self.bar_tucked(i)
@@ -1364,7 +1405,13 @@ impl App {
             && (!self.state.timer_restored || self.state.has_clock)
             && t.ends_at > now_unix
         {
-            let end_ms = self.clock_at.saturating_add(((t.ends_at - self.clock.unix) as u64).saturating_mul(1_000));
+            let end_ms = self.focus.as_ref().map_or_else(
+                || {
+                    self.clock_at
+                        .saturating_add(((t.ends_at - self.clock.unix) as u64).saturating_mul(1_000))
+                },
+                |s| s.at.saturating_add(u64::from(t.total) * 1000),
+            );
             let countdown_visible = !self.away
                 && (matches!(self.pill, Pill::Timer(_))
                     || matches!(
@@ -1422,12 +1469,29 @@ impl App {
         [self.lyric_wake(now), earliest]
     }
 
+    fn edit_plan(&mut self, mon: MonitorId, id: u32, fx: &mut Vec<Effect>) {
+        self.set_open(Some(Open { monitor: mon, place: crate::widget::place("goi"), held: true }), fx);
+        crate::widget::billing::act(self, crate::widget::billing::Do::Edit(Some(id)), fx);
+    }
+
     fn on_clock(&mut self, now: Ms, c: Clock, fx: &mut Vec<Effect>) {
         let prev_has_clock = self.state.has_clock;
         let expected_unix = if prev_has_clock { Some(self.unix()) } else { None };
+        if let (Some(session), Some(timer)) = (&self.focus, &mut self.saved.timer) {
+            let left = (u64::from(timer.total) * 1000).saturating_sub(now.saturating_sub(session.at));
+            timer.ends_at = c.unix.saturating_add(left.div_ceil(1000) as i64);
+        }
+        if (!prev_has_clock || (c.year, c.month, c.day) != (self.clock.year, self.clock.month, self.clock.day))
+            && let Some(f) = &mut self.saved.focus
+            && f.prune(crate::focus::day(&c))
+        {
+            fx.push(Effect::Save(Box::new(self.saved.clone())));
+        }
         self.clock = c;
         self.clock_at = now;
         self.state.has_clock = true;
+        if !self.away {crate::widget::days::reminder(self,now,fx);}
+        crate::widget::billing::clock(self, fx);
         self.coding_clock(fx);
         crate::widget::time::prune_events(self, fx);
 
@@ -1436,7 +1500,7 @@ impl App {
         }
 
         if let Some(t) = self.saved.timer.clone() {
-            if c.unix >= t.ends_at {
+            if self.focus.is_none() && c.unix >= t.ends_at {
                 let overdue_restored = self.state.timer_restored && c.unix > t.ends_at + TIMER_OVERDUE_DROP_SECS;
                 let overdue_monotonic = expected_unix.is_some_and(|eu| eu > t.ends_at + TIMER_OVERDUE_DROP_SECS);
                 self.finish_timer(now, t, overdue_restored || overdue_monotonic, fx);
@@ -1448,8 +1512,51 @@ impl App {
         self.prune_old_agents();
     }
 
+    fn record_focus(&mut self, now: Ms, completed: bool) {
+        let Some(session) = self.focus.take() else { return };
+        let Some(timer) = &self.saved.timer else { return };
+        if session.blocked.is_some() {
+            self.state.pill.clear_said();
+        }
+        let seconds = if completed {
+            timer.total
+        } else {
+            (now.saturating_sub(session.at) / 1000).min(u64::from(timer.total)) as u32
+        };
+        if seconds > 0 {
+            self.saved
+                .focus
+                .get_or_insert_default()
+                .history
+                .push(crate::focus::Record {
+                    start: session.start,
+                    day: session.day,
+                    seconds,
+                    task: session.task.as_ref().map(|t| t.1.clone()),
+                    completed,
+                });
+        }
+        if completed {
+            self.focus_question = session.task.map(Box::new);
+        }
+    }
+
     fn finish_timer(&mut self, now: Ms, timer: Timer, drop_silent: bool, fx: &mut Vec<Effect>) {
-        self.saved.timer = None;
+        self.record_focus(now, true);
+        if timer.kind == TimerKind::Focus
+            && !drop_silent
+            && let Some(f) = &self.saved.focus
+            && f.breaks
+        {
+            let total = f.rest(crate::focus::day(&self.clock)) * 60;
+            self.saved.timer = Some(Timer {
+                kind: TimerKind::Timer,
+                ends_at: self.unix() + i64::from(total),
+                total,
+            });
+        } else {
+            self.saved.timer = None;
+        }
         self.state.timer_restored = false;
         fx.push(Effect::Save(Box::new(self.saved.clone())));
         if drop_silent {
@@ -1600,8 +1707,98 @@ impl App {
         }
     }
 
+    pub fn focus_current(&self, probe: crate::focus::Probe, now: Ms) -> bool {
+        self.focus.as_ref().is_some_and(|s| {
+            s.at == probe.session
+                && s.request == probe.request
+                && self
+                    .saved
+                    .timer
+                    .as_ref()
+                    .is_some_and(|t| now.saturating_sub(s.at) < u64::from(t.total) * 1000)
+        }) && !self.away
+    }
+
+    pub fn focus_title(&self, probe: crate::focus::Probe, now: Ms, key: &str) -> Option<(&str, bool)> {
+        if !self.focus_current(probe, now) {
+            return None;
+        }
+        let (app, w) = front(&self.state.raw_apps)?;
+        let f = self.saved.focus.as_ref()?;
+        let web = app.id != key;
+        if probe.window != w.id
+            || self.focus.as_ref()?.exempt(key, now)
+            || !(if web {
+                f.sites.iter().any(|x| x == key)
+            } else {
+                f.apps.iter().any(|a| a.0 == key)
+            })
+        {
+            return None;
+        }
+        Some((&w.title, web))
+    }
+
+    fn focus_front(&mut self, fx: &mut Vec<Effect>) {
+        let (Some(s), Some(f)) = (&mut self.focus, &self.saved.focus) else {
+            return;
+        };
+        s.request = s.request.wrapping_add(1);
+        s.allowed_front = None;
+        if self.away || f.apps.is_empty() && f.sites.is_empty() {
+            return;
+        }
+        let Some((app, w)) = front(&self.state.raw_apps) else {
+            return;
+        };
+        if crate::focus::protected(&app.id) {
+            return;
+        }
+        let probe = crate::focus::Probe {
+            window: w.id,
+            session: s.at,
+            request: s.request,
+        };
+        if f.apps.iter().any(|a| a.0 == app.id) {
+            if s.exempt(&app.id, self.now) {
+                s.allowed_front = Some((probe, app.id.clone()));
+            } else {
+                fx.push(Effect::FocusMinimize(probe, app.id.clone()));
+            }
+        } else if !f.sites.is_empty() {
+            fx.push(Effect::FocusRead(probe, f.sites.clone()));
+        }
+    }
+
     fn on_event(&mut self, now: Ms, ev: Event, fx: &mut Vec<Effect>) {
         match ev {
+            Event::FocusMatch(probe, key) => {
+                if self.focus_current(probe, now)
+                    && self.saved.focus.as_ref().is_some_and(|f| f.sites.contains(&key))
+                    && let Some(s) = &mut self.focus
+                {
+                    if s.exempt(&key, now) {
+                        s.allowed_front = Some((probe, key));
+                    } else {
+                        fx.push(Effect::FocusMinimize(probe, key));
+                    }
+                }
+            }
+            Event::FocusBlocked(probe, key) => {
+                if self.focus_current(probe, now)
+                    && let Some(s) = &mut self.focus
+                {
+                    let name = self
+                        .saved
+                        .focus
+                        .as_ref()
+                        .and_then(|f| f.apps.iter().find(|a| a.0 == key))
+                        .map_or(&key, |a| &a.1);
+                    let text = crate::tf!("{name} đang bị chặn", "{name} is blocked");
+                    self.state.pill.show_said(now, text.clone(), 8_000);
+                    s.blocked = Some((key, probe.window, text));
+                }
+            }
             Event::Wake
             | Event::Clock(_)
             | Event::Away(_)
@@ -1741,6 +1938,8 @@ impl App {
             }
             Event::Saved(saved) => {
                 self.saved = *saved;
+                self.focus = None;
+                crate::widget::billing::refresh(self);
                 if self.state.has_clock {
                     crate::widget::time::prune_events(self, fx);
                 }
@@ -1791,7 +1990,11 @@ impl App {
             }
             Event::Apps(list) => {
                 let before: Vec<_> = self.apps.iter().flat_map(|a| &a.windows).map(|w| w.id).collect();
+                let changed = self.focus.is_some() && front_key(&list) != front_key(&self.state.raw_apps);
                 self.on_apps(list, fx);
+                if changed {
+                    self.focus_front(fx);
+                }
                 self.layout_apps(now, &before, fx);
             }
             Event::AppMenuStatus { app_id, hung, can_kill } => {
@@ -2127,6 +2330,9 @@ impl App {
                             News::AgentWaiting(a) | News::AgentDone(a) => {
                                 fx.push(Effect::OpenAgent(a.id));
                             }
+                            News::Renewal(id, _) => {
+                                self.edit_plan(mon, id, fx);
+                            }
                             News::Notice(n) => {
                                 self.notices.retain(|item| item.id != n.id);
                                 fx.push(Effect::OpenNotice(n.id));
@@ -2143,6 +2349,10 @@ impl App {
                             News::DownloadDone(done) => {
                                 fx.push(Effect::RevealFile(done.path));
                             }
+                            News::Meeting(_) => {
+                                self.set_open(Some(Open{monitor:mon,place:Place::Card(Card::Widget("lich")),held:true}),fx);
+                            }
+                            News::Converted(_,path) => fx.push(Effect::RevealFile(path)),
                             News::SnapCopied(path) => {
                                 fx.push(Effect::Snap(crate::snap::Ask::Reopen(path)));
                             }
@@ -2594,6 +2804,7 @@ impl App {
             | Action::GitHubLogin => self.coding_action(now, mon, action, fx),
             Action::Sweep(d) => self.sweep_do(d, fx),
             Action::Sort(d) => self.sort_do(mon, d, fx),
+            Action::Widget(crate::widget::Do::Time(crate::widget::time::Do::Billing(crate::widget::billing::Do::Edit(Some(id))))) => self.edit_plan(mon, id, fx),
             Action::Widget(what) => self.widget_do(now, what, fx),
             Action::Settings(what) => self.settings_do(mon, what, fx),
             Action::ShelfDrag(_)
@@ -2713,20 +2924,126 @@ impl App {
                 self.notices.clear();
                 fx.push(Effect::CloseNotice(None));
             }
+            Action::FocusTodo(id) => {
+                let Some(todo) = self.saved.todos.iter().find(|t| t.id == id) else {
+                    return;
+                };
+                let task = (id, todo.text.clone());
+                self.on_action(now, mon, Action::StartTimer(TimerKind::Focus, 25), fx);
+                if let Some(session) = &mut self.focus {
+                    session.task = Some(task);
+                }
+                self.on_action(now, mon, Action::Open(Place::Panel(Page::Focus)), fx);
+            }
+            Action::FocusAnswer(done) => {
+                if let Some(task) = self.focus_question.take()
+                    && done
+                    && let Some(todo) = self.saved.todos.iter_mut().find(|t| t.id == task.0 && t.text == task.1)
+                {
+                    todo.done = true;
+                    fx.push(Effect::Save(Box::new(self.saved.clone())));
+                }
+                if matches!(self.pill, Pill::TimeUp(TimerKind::Focus)) {
+                    self.state.pill.take_active();
+                }
+            }
+            Action::FocusBreaks => {
+                let f = self.saved.focus.get_or_insert_default();
+                f.breaks = !f.breaks;
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Action::ForgetFocus => {
+                if let Some(f) = &mut self.saved.focus {
+                    f.history.clear();
+                }
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Action::FocusSite(input) => {
+                let Some(site) = crate::focus::domain(&input) else {
+                    return;
+                };
+                let sites = &mut self.saved.focus.get_or_insert_default().sites;
+                if sites.contains(&site) {
+                    sites.retain(|s| s != &site);
+                } else {
+                    sites.push(site);
+                }
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Action::FocusApp(id, name) => {
+                let apps = &mut self.saved.focus.get_or_insert_default().apps;
+                if apps.iter().any(|a| a.0 == id) {
+                    apps.retain(|a| a.0 != id);
+                } else if !crate::focus::protected(&id) {
+                    apps.push((id, name));
+                }
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Action::FocusResume(allow) => {
+                if let Some(s) = &mut self.focus
+                    && let Some((key, w, _)) = s.blocked.take()
+                {
+                    self.state.pill.clear_said();
+                    if allow {
+                        s.allow(key, now);
+                        fx.push(Effect::Activate(w));
+                    }
+                }
+            }
             Action::StartTimer(kind, minutes) => {
                 if minutes == 0 {
                     return;
                 }
+                self.record_focus(now, false);
+                self.focus_question = None;
+                if kind == TimerKind::Focus {
+                    self.focus = Some(Box::new(crate::focus::Session {
+                        at: now,
+                        start: self.unix(),
+                        day: crate::focus::day(&self.clock),
+                        ..Default::default()
+                    }));
+                }
                 let total = minutes.saturating_mul(60);
-                let ends_at = self.unix() + total as Unix;
+                let ends_at = self.unix()
+                    + total as Unix
+                    + i64::from(
+                        kind == TimerKind::Focus && !now.saturating_sub(self.clock_at).is_multiple_of(1000),
+                    );
                 self.saved.timer = Some(Timer { kind, ends_at, total });
                 self.state.timer_restored = false;
                 if kind == TimerKind::Focus {
                     self.state.pill.drop_focus_filtered();
+                    self.focus_front(fx);
                 }
                 fx.push(Effect::Save(Box::new(self.saved.clone())));
             }
+            Action::NameShot(path) => {
+                if self.snap_history.iter().any(|item|item.path==path){
+                    fx.push(Effect::Snap(crate::snap::Ask::Rename(path,None)));
+                }
+            }
+            Action::UndoShot => {
+                if let Some(pair)=&self.undo_shot{
+                    fx.push(Effect::Snap(crate::snap::Ask::Rename(pair.0.clone(),Some(pair.1.clone()))));
+                }
+            }
+            Action::Image(src) => {
+                self.image=Some(Box::new(src));
+                self.set_open(Some(Open{monitor:mon,place:Place::Panel(Page::Image),held:true}),fx);
+            }
+            Action::Resize(preset) => {
+                if let Some(src)=self.image.take(){
+                    self.set_open(None,fx);
+                    fx.push(Effect::Resize(*src,preset));
+                }
+            }
+            Action::Prompt => {
+                self.set_open(None,fx);
+                fx.push(Effect::Prompt);
+            }
             Action::StopTimer => {
+                self.record_focus(now, false);
                 if self.saved.timer.take().is_some() {
                     self.state.timer_restored = false;
                     fx.push(Effect::Save(Box::new(self.saved.clone())));
@@ -2828,6 +3145,7 @@ impl App {
     }
 
     pub(crate) fn set_open(&mut self, next: Option<Open>, fx: &mut Vec<Effect>) {
+        if !matches!(next,Some(Open{place:Place::Panel(Page::Image),..})){ self.image=None; }
         self.new_todo = None;
         self.direct = None;
         let old_tab = machine_tab(&self.open);
@@ -4102,6 +4420,14 @@ pub fn is_protected_app_id(id: &str) -> bool {
         || lower.starts_with(r"%systemroot%\")
 }
 
+fn front(apps: &[AppEntry]) -> Option<(&AppEntry, &AppWindow)> {
+    apps.iter()
+        .find_map(|app| app.windows.iter().find(|w| w.active && !w.minimized).map(|w| (app, w)))
+}
+fn front_key(apps: &[AppEntry]) -> Option<(&str, WindowId, &str)> {
+    front(apps).map(|(a, w)| (a.id.as_str(), w.id, w.title.as_str()))
+}
+
 /// Thứ tự trái sang phải của trang con, để biết trang mới vào từ bên nào.
 fn page_rank(open: &Option<Open>) -> u8 {
     match open {
@@ -4175,6 +4501,119 @@ mod tests {
 
     fn mk_clock(unix: Unix) -> Clock {
         Clock { unix, year: 2026, month: 12, day: 24, weekday: 3, hour: 14, minute: 5 }
+    }
+
+    #[test]
+    #[ignore = "Đo riêng CPU và bộ nhớ trên dữ liệu giả"]
+    fn focus_cost() {
+        let mut app = mk_app();
+        if std::env::var_os("PILUNE_FOCUS_BENCH").is_some() {
+            let rules: Vec<_> = (0..10).map(|n| format!("app{n}.exe")).collect();
+            app.saved.focus.get_or_insert_default().apps = rules.into_iter().map(|id| (id.clone(), id)).collect();
+            app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 25)));
+        }
+        for i in 1..=100_000 {
+            let msg = if i % 10 == 0 {
+                Msg::Event(Event::Apps(vec![mk_entry("editor.exe", vec![mk_win(1, true)])]))
+            } else {
+                Msg::Event(Event::Wake)
+            };
+            std::hint::black_box(app.on(i, msg));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+
+    #[test]
+    fn focus_clock_sleep_break_and_task() {
+        let mut app = mk_app();
+        app.on(0, Msg::Do(0, Action::TodoAdd("Viết bài".into())));
+        app.on(0, Msg::Do(0, Action::FocusBreaks));
+        app.on(0, Msg::Do(0, Action::FocusTodo(1)));
+        app.on(30_000, Msg::Event(Event::Clock(mk_clock(100_000))));
+        assert!(app.is_focus());
+        app.on(60_000, Msg::Event(Event::Clock(mk_clock(5_000))));
+        app.on(1_500_000, Msg::Event(Event::Wake));
+        assert!(!app.is_focus());
+        assert_eq!(app.saved.timer.as_ref().unwrap().total, 300);
+        app.on(1_500_000, Msg::Do(0, Action::FocusAnswer(true)));
+        assert!(app.saved.todos[0].done);
+        for i in 0..3 {
+            let at = 1_600_000 + i * 70_000;
+            app.on(at, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 1)));
+            app.on(at + 60_000, Msg::Event(Event::Wake));
+        }
+        assert_eq!(app.saved.timer.as_ref().unwrap().total, 900);
+        app.on(2_000_000, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 25)));
+        app.on(2_042_500, Msg::Do(0, Action::StopTimer));
+        let f = app.saved.focus.as_ref().unwrap();
+        assert_eq!(f.history[0].task.as_deref(), Some("Viết bài"));
+        assert_eq!(f.history.last().unwrap().seconds, 42);
+        assert_eq!(f.week(crate::focus::day(&app.clock))[6], 1722);
+        app.on(2_050_000, Msg::Do(0, Action::ForgetFocus));
+        assert!(app.saved.focus.unwrap().history.is_empty());
+    }
+
+    #[test]
+    fn focus_allow_expires_even_when_app_stays_in_front() {
+        let mut app = mk_app();
+        app.on(0, Msg::Do(0, Action::FocusApp("fun.exe".into(), "Fun".into())));
+        let front = || Msg::Event(Event::Apps(vec![mk_entry("fun.exe", vec![mk_win(8, true)])]));
+        app.on(0, front());
+        let fx = app.on(20, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 25)));
+        let p = fx
+            .iter()
+            .find_map(|e| {
+                if let Effect::FocusMinimize(p, _) = e {
+                    Some(*p)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        app.on(25, Msg::Event(Event::FocusBlocked(p, "fun.exe".into())));
+        app.on(35, Msg::Event(Event::Apps(vec![])));
+        let fx = app.on(40, Msg::Do(0, Action::FocusResume(true)));
+        assert!(fx.contains(&Effect::Activate(8)));
+        assert!(
+            !app.on(50, front())
+                .iter()
+                .any(|e| matches!(e, Effect::FocusMinimize(..)))
+        );
+        assert!(
+            app.on(300_040, Msg::Event(Event::Wake))
+                .iter()
+                .any(|e| matches!(e, Effect::FocusMinimize(..)))
+        );
+    }
+
+    #[test]
+    fn focus_only_checks_changes_and_discards_stale_reads() {
+        let mut app = mk_app();
+        let tabs = |title: &str| {
+            let mut w = mk_win(17, true);
+            w.title = title.into();
+            Msg::Event(Event::Apps(vec![mk_entry("chrome.exe", vec![w])]))
+        };
+        app.on(0, Msg::Do(0, Action::FocusSite("example.org".into())));
+        assert!(!app.on(1, tabs("A")).iter().any(|e| matches!(e, Effect::FocusRead(..))));
+        let fx = app.on(2, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 25)));
+        let probe = fx
+            .iter()
+            .find_map(|e| {
+                if let Effect::FocusRead(p, _) = e {
+                    Some(*p)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert!(!app.on(3, tabs("A")).iter().any(|e| matches!(e, Effect::FocusRead(..))));
+        assert!(app.on(4, tabs("B")).iter().any(|e| matches!(e, Effect::FocusRead(..))));
+        assert!(!app.focus_current(probe, 4));
+        let late = Msg::Event(Event::FocusMatch(probe, "example.org".into()));
+        assert!(!app.on(5, late).iter().any(|e| matches!(e, Effect::FocusMinimize(..))));
+        app.on(6, Msg::Do(0, Action::StopTimer));
+        assert!(app.focus.is_none());
     }
 
     fn mk_app() -> App {

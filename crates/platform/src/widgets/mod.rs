@@ -156,6 +156,14 @@ impl Widgets {
                     weather::search_city(&self.ctx.emit, query);
                 }
             },
+            Ask::Time(pilune_core::widget::time::Ask::Quiet) => {
+                use pilune_core::{msg::Event, widget::{Data, time}};
+                let emit = self.ctx.emit.clone();
+                self.ctx.worker.run(move || {
+                    let quiet = crate::control::power::quiet().unwrap_or(false);
+                    emit(Event::Widget(Data::Time(time::Data::Quiet(quiet))));
+                });
+            }
             Ask::Time(pilune_core::widget::time::Ask::Zones) => calendar::read_zones(&self.ctx),
             // Cần một lớp phủ của giao diện nên `app` tự làm.
             Ask::PickColor => {}

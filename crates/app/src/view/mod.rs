@@ -2,6 +2,7 @@
 
 pub mod ask;
 pub mod bar;
+pub mod billing;
 pub mod cards;
 mod coding;
 pub mod control;

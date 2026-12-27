@@ -119,6 +119,7 @@ pub enum Do {
 /// Việc `platform` / `app` cần làm cho tính năng chụp.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
+    Rename(String,Option<String>),
     /// Bắt đầu chụp màn hình (đóng băng mọi màn hình rồi mở khung chọn vùng).
     Start,
     /// Mở lại ảnh từ đường dẫn lịch sử để vẽ.
@@ -924,9 +925,16 @@ pub struct HistoryItem {
     pub thumb: Option<Pic>,
 }
 
+#[derive(Clone,Debug,PartialEq)]
+pub enum Source {File(String),Clip(Pic)}
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub enum Preset {Send,Large,Small,Jpeg,Png}
+
 /// Tin từ tầng chụp báo về `App`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SnapEvent {
+    Renamed(Option<(String,String)>),
+    Converted(String,String),
     /// Đã chép ảnh vào clipboard và lưu bản lịch sử tại đường dẫn này.
     Copied(String),
     /// Đã lưu ảnh ra thư mục người dùng, kèm đường dẫn bản lịch sử (nếu có).
@@ -1186,6 +1194,9 @@ pub fn face(app: &App) -> Face {
     let mut card = vec![Block::Buttons(vec![
         Button::new(crate::t!("Chụp màn hình", "Screenshot"), Action::Sys(Sys::Screenshot)).main(),
     ])];
+    if app.undo_shot.is_some(){
+        card.push(Block::Buttons(vec![Button::new(crate::t!("Hoàn tác đổi tên","Undo rename"),Action::UndoShot)]));
+    }
     if app.snap_history.is_empty() {
         card.push(Block::Note(
             crate::t!("Chưa có ảnh chụp nào. 20 ảnh gần nhất sẽ hiện ở đây để mở lại phần vẽ.", "No screenshots yet. Your last 20 will appear here for editing.").into(),
@@ -1197,22 +1208,23 @@ pub fn face(app: &App) -> Face {
             .snap_history
             .iter()
             .take(20)
-            .map(|item| {
+            .flat_map(|item| {
                 let sub = if item.at > 0 && now > 0 {
                     fmt::ago(item.at, now)
                 } else {
                     item.name.clone()
                 };
                 let size = format!("{} × {}", item.w, item.h);
-                let mut line = Line::new(size, "")
-                    .under(sub)
+                let mut line = Line::new(&item.name, "")
+                    .under(format!("{size} · {sub}"))
+                    .end(crate::widget::End::Button(crate::t!("Thu nhỏ ảnh","Resize"),Action::Image(Source::File(item.path.clone()))))
                     .action(Action::Snap(Do::Reopen(item.path.clone())));
                 if let Some(thumb) = &item.thumb {
                     line = line.mark(Glyph::Pic(thumb.clone()));
                 } else {
                     line = line.mark(Glyph::Icon("f-image"));
                 }
-                line
+                [line,Line::new(crate::t!("Đặt tên theo nội dung","Name from content"),"").action(Action::NameShot(item.path.clone()))]
             })
             .collect();
         card.push(Block::Lines(lines));
@@ -1221,8 +1233,14 @@ pub fn face(app: &App) -> Face {
 }
 
 impl App {
-    pub(crate) fn on_snap_event(&mut self, now: Ms, ev: SnapEvent, _fx: &mut Vec<Effect>) {
+    pub(crate) fn on_snap_event(&mut self, now: Ms, ev: SnapEvent, fx: &mut Vec<Effect>) {
         match ev {
+            SnapEvent::Renamed(pair) => {
+                self.undo_shot=pair.map(Box::new);
+                fx.push(Effect::Snap(Ask::LoadHistory));
+                self.state.pill.show_said(now,crate::t!("Đã đổi tên ảnh","Screenshot renamed").into(),FEEDBACK_MS);
+            }
+            SnapEvent::Converted(label,path) => self.state.pill.push(now, News::Converted(label,path), false),
             SnapEvent::Copied(path) => {
                 // Người dùng vừa chủ động chụp nên luôn hiện phản hồi trên pill, kể cả đang tập trung.
                 self.state.pill.push(now, News::SnapCopied(path), false);

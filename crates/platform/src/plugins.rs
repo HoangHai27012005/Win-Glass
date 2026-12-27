@@ -405,6 +405,7 @@ impl Plugins {
             | Ask::ClearArtworkCache
             | Ask::SaveThemes(_)
             | Ask::PickColor(_)
+            | Ask::Reset(_)
             | Ask::PasteThemeCode => {}
         }
     }
@@ -2086,7 +2087,7 @@ manh = [{{so = "{{r.value}}"}}]
         assert_eq!(err, "lệnh chạy quá giờ");
         assert!((timeout..Duration::from_secs(4)).contains(&elapsed));
         // Nếu tiến trình con vẫn sống, Windows sẽ chặn xoá file `alive`.
-        fs::remove_file(alive).expect("tiến trình con phải đã bị dừng");
+        assert!(crate::quota::released(&alive), "tiến trình con phải đã bị dừng");
 
         // Quá 1 MB stdout bị chặn.
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake.cmd");

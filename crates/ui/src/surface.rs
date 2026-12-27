@@ -55,6 +55,7 @@ pub struct Surface {
     pub base_tint: Option<Color>,
     /// Tan mờ dần về trong suốt ở bốn mép (dùng cho nền ô Nhạc).
     pub edge_fade: bool,
+    pub vertical_fade: bool,
     /// Thời gian mờ dần vào khi lớp mới hiện (mili giây, ví dụ `300`). `0` là theo mặc định của `LayerSet`.
     pub fade_ms: u32,
     /// Ảnh tĩnh mẫu tuỳ chọn, chỉ dùng bởi `paint()` khi dựng ảnh ngoại tuyến cho kiểm thử.
@@ -72,6 +73,7 @@ impl Surface {
             art_opacity: 1.0,
             base_tint: None,
             edge_fade: false,
+            vertical_fade: false,
             fade_ms: 300,
             preview: None,
         }
@@ -88,6 +90,7 @@ impl Surface {
             art_opacity: 0.27,
             base_tint: Some(BLACK.alpha(0.60)),
             edge_fade: true,
+            vertical_fade: false,
             fade_ms: 300,
             preview: None,
         }
@@ -111,6 +114,7 @@ impl PartialEq for Surface {
             && self.blur.to_bits() == other.blur.to_bits()
             && self.art_opacity.to_bits() == other.art_opacity.to_bits()
             && self.base_tint == other.base_tint
+            && self.vertical_fade == other.vertical_fade
             && self.edge_fade == other.edge_fade
             && self.fade_ms == other.fade_ms
             && self.brush.is_some() == other.brush.is_some()
@@ -214,7 +218,8 @@ impl IGraphicsEffectD2D1Interop_Impl for SurfaceBlurEffect_Impl {
 /// Mặt nạ quầng toả elip ở toạ độ chuẩn hoá `(u, v) ∈ [0, 1] × [0, 1]`.
 /// Đậm nhất quanh tâm bìa vuông `(0.12, 0.48)`, ôm tràn sát mép trái bảng rồi tan êm về đúng `0.0`
 /// ở mép phải, mép trên và mép dưới (đạo hàm bậc 1 và 2 bằng 0 tại biên để không bao giờ thấy gờ).
-fn edge_mask_alpha(u: f32, v: f32) -> f32 {
+fn edge_mask_alpha(u: f32, v: f32, vertical:bool) -> f32 {
+    if vertical {return (v.min(1.-v)*5.).clamp(0.,1.);}
     const CX: f32 = 0.12;
     const CY: f32 = 0.48;
     let dx = if u < CX {
@@ -235,6 +240,7 @@ fn edge_mask_alpha(u: f32, v: f32) -> f32 {
 }
 
 fn create_edge_mask_surface(
+    vertical:bool,
     comp: &Compositor,
     painter: &WarpPainter,
 ) -> windows::core::Result<(CompositionDrawingSurface, CompositionSurfaceBrush)> {
@@ -245,7 +251,7 @@ fn create_edge_mask_surface(
         let v = (y as f32 + 0.5) / H as f32;
         for x in 0..W {
             let u = (x as f32 + 0.5) / W as f32;
-            let a = (edge_mask_alpha(u, v) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let a = (edge_mask_alpha(u, v, vertical) * 255.0).round().clamp(0.0, 255.0) as u8;
             let i = ((y * W + x) * 4) as usize;
             // Tiền nhân alpha với màu trắng: mặt nạ Composition chỉ lấy kênh alpha.
             px[i] = a;
@@ -317,7 +323,7 @@ impl ExternalVisual {
 
         let mut owned_brushes: Vec<CompositionBrush> = Vec::new();
         let (mask_surface, mask_brush) = if surf.edge_fade {
-            let (ms, mb) = create_edge_mask_surface(comp, painter)?;
+            let (ms, mb) = create_edge_mask_surface(surf.vertical_fade, comp, painter)?;
             owned_brushes.push(mb.cast()?);
             (Some(ms), Some(mb))
         } else {
@@ -554,7 +560,7 @@ pub(crate) fn paint_preview(
         let v = (y as f32 + 0.5) / h as f32;
         for x in 0..w {
             let u = (x as f32 + 0.5) / w as f32;
-            let m = if surf.edge_fade { edge_mask_alpha(u, v) } else { 1.0 };
+            let m = if surf.edge_fade { edge_mask_alpha(u, v, surf.vertical_fade) } else { 1.0 };
             let i = (y * w + x) * 4;
             let (sb, sg, sr) = (f32::from(out[i]), f32::from(out[i + 1]), f32::from(out[i + 2]));
 

@@ -159,6 +159,14 @@ pub fn set_weight_shift(delta: i32) {
     WEIGHT_SHIFT.with(|w| w.set(delta));
 }
 
+/// Bỏ bố cục của văn bản riêng tư khi đóng trình soạn.
+pub fn forget_text(text:&str) {
+    TEXT_CACHE.with(|c|{
+        let mut cache=c.borrow_mut();
+        if let Some(entries)=cache.shapes.remove(text){cache.total_shapes-=entries.len();}
+    });
+}
+
 /// Dung lượng phía Rust, không kể bộ nhớ nội bộ của DirectWrite.
 pub fn cache_bytes() -> usize {
     TEXT_CACHE.with_borrow(|c| {

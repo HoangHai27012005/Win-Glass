@@ -745,7 +745,7 @@ fn decide_paste(target_valid: bool, target_elevated: bool, self_elevated: bool) 
     }
 }
 
-fn is_token_elevated(token: HANDLE) -> Option<bool> {
+pub(crate) fn is_token_elevated(token: HANDLE) -> Option<bool> {
     let mut elev = TOKEN_ELEVATION::default();
     let mut len = 0u32;
     // SAFETY: `token` là handle mở với `TOKEN_QUERY`; `elev` đúng cỡ `TOKEN_ELEVATION`.

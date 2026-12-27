@@ -651,6 +651,7 @@ fn clip_preview_page(cx: &Cx, preview: &ClipPreview, max_h: f32) -> Node<Action>
             ])
             .gap(6.0);
             items.push(zoom_bar);
+            items.push(clip_secondary_btn(t!("Thu nhỏ ảnh","Resize image"), Action::Image(pilune_core::snap::Source::Clip(p.clone()))));
 
             const VIEW_W: f32 = 378.0;
             let aspect = (p.0.h as f32 / p.0.w.max(1) as f32).clamp(0.25, 2.5);
@@ -816,27 +817,7 @@ pub(super) fn code(cx: &Cx, max_h: f32) -> Node<Action> {
     let big = Node::new(Kind::Text(fmt_hm(today_secs), big_style)).color(WHITE);
     let sub = ellipsis(compare_yesterday(today_secs, yest_secs), 13.0, 500).color(MUTED);
 
-    let max_day = week.iter().map(|(_, s)| *s).max().unwrap_or(0);
-    let cols: Vec<Node<Action>> = week
-        .iter()
-        .enumerate()
-        .map(|(i, &(wd, secs))| {
-            let today = i == 6;
-            let bar_h = if max_day > 0 && secs > 0 {
-                ((secs as f32 / max_day as f32) * 74.0).round().clamp(3.0, 74.0)
-            } else {
-                3.0
-            };
-            let bar = Node::new(Kind::Space)
-                .w(Len::Fill(1.0))
-                .h(Len::Px(bar_h))
-                .bg(if today { cx.theme().accent } else { WHITE.alpha(0.16) })
-                .radius(6.0);
-            let lbl = text(short_weekday(wd), 12.0, 500).color(if today { WHITE } else { MUTED });
-            col([bar, lbl]).grow().h(Len::Px(104.0)).gap(6.0).justify(Align::End).align(Align::Center)
-        })
-        .collect();
-    let mut items = vec![big, sub, vgap(14.0), row(cols).h(Len::Px(104.0)).gap(8.0)];
+    let mut items = vec![big, sub, vgap(14.0), week_chart(cx, &week)];
 
     let apps = cx.app.code_today();
     if !apps.is_empty() {
@@ -873,6 +854,35 @@ pub(super) fn code(cx: &Cx, max_h: f32) -> Node<Action> {
     }
 
     sub_page("code", header, items, 2.0, max_h)
+}
+
+pub(super) fn week_chart(cx: &Cx, week: &[(u8, u32); 7]) -> Node<Action> {
+    let max_day = week.iter().map(|(_, s)| *s).max().unwrap_or(0);
+    let cols: Vec<Node<Action>> = week
+        .iter()
+        .enumerate()
+        .map(|(i, &(wd, secs))| {
+            let today = i == 6;
+            let bar_h = if max_day > 0 && secs > 0 {
+                ((secs as f32 / max_day as f32) * 74.0).round().clamp(3.0, 74.0)
+            } else {
+                3.0
+            };
+            let bar = Node::new(Kind::Space)
+                .w(Len::Fill(1.0))
+                .h(Len::Px(bar_h))
+                .bg(if today { cx.theme().accent } else { WHITE.alpha(0.16) })
+                .radius(6.0);
+            let lbl = text(short_weekday(wd), 12.0, 500).color(if today { WHITE } else { MUTED });
+            col([bar, lbl])
+                .grow()
+                .h(Len::Px(104.0))
+                .gap(6.0)
+                .justify(Align::End)
+                .align(Align::Center)
+        })
+        .collect();
+    row(cols).h(Len::Px(104.0)).gap(8.0)
 }
 
 fn compare_yesterday(today_secs: u32, yest_secs: u32) -> String {
@@ -957,7 +967,7 @@ fn footer(msg: &'static str) -> Node<Action> {
     Node::new(Kind::Text(msg.into(), st)).color(MUTED)
 }
 
-fn fmt_hm(secs: u32) -> String {
+pub(super) fn fmt_hm(secs: u32) -> String {
     if secs == 0 {
         return t!("0 phút", "0 min").into();
     }

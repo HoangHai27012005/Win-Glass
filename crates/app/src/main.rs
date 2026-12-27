@@ -13,6 +13,13 @@ fn main() -> ExitCode {
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("main");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == pilune_platform::focus::ARG) {
+        return if pilune_platform::focus::helper(&args).is_some() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().is_some_and(|arg| arg == apps::SHORTCUT_ARG) {
         return if args.len() == 2 && apps::open_shortcut(args[1].as_ref()).is_ok() {
             ExitCode::SUCCESS

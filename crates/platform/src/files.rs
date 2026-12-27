@@ -410,6 +410,11 @@ impl Files {
     }
 
     /// Trả bộ thực thi nhập cấu hình dùng được trên luồng nền (không khoá giao diện).
+    pub fn resetter(&self) -> impl FnOnce() -> Result<Config,String> + Send + 'static {
+        let data=self.data.clone();
+        move || data.apply_text(config::DEFAULT.to_owned(),None)
+    }
+
     pub fn importer(&self) -> impl FnOnce(&Path) -> Result<Config, String> + Send + 'static {
         let data = self.data.clone();
         move |src| data.import_from(src)
@@ -560,6 +565,10 @@ impl Shared {
         if text.trim().is_empty() {
             return Err(t!("File cấu hình trống.", "Empty settings file").into());
         }
+        self.apply_text(text,Some(src))
+    }
+
+    fn apply_text(&self,text:String,source:Option<&Path>)->Result<Config,String>{
         let cfg = parse(&text)?;
         let mut current = self.current.lock().unwrap();
         let _lock = lock_store(&self.path)
@@ -569,7 +578,7 @@ impl Shared {
                 .map_err(|e| tf!("Không đọc được bản cấu hình cũ để sao lưu: {e}", "Could not read settings for backup: {e}"))?;
             let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
             let default_backup = dir.join("config.truoc-khi-nhap.toml");
-            let try_default = !same_file_id(src, &default_backup);
+            let try_default = source.is_none_or(|src|!same_file_id(src, &default_backup));
             let (backup_path, mut backup_file) =
                 create_unique_backup(dir, "config.truoc-khi-nhap", "toml", try_default)
                     .map_err(|e| tf!("Không tạo được file sao lưu bản cũ: {e}", "Could not create backup: {e}"))?;
@@ -1175,6 +1184,16 @@ mod tests {
         drop(first);
         let (second, _, _, _) = dir.open();
         assert!(!second.config_created(), "lần mở sau không còn là lần đầu");
+    }
+
+    #[test]
+    fn reset_preserves_previous_config(){
+        let dir=Temp::new();
+        let (f,_,_,_rx)=dir.open();
+        let old="[lich]\nam_lich=false\n";
+        fs::write(f.config_path(),old).unwrap();
+        assert!(f.resetter()().unwrap().lich.am_lich);
+        assert_eq!(fs::read_to_string(f.config_path().with_file_name("config.truoc-khi-nhap.toml")).unwrap(),old);
     }
 
     #[test]

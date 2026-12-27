@@ -1,8 +1,20 @@
 # Privacy
 
+Focus keeps the block list and up to 90 days of start times, elapsed seconds and optional task names in local state.json. Clear it in Settings → Apps. During a session with site rules, a local helper checks the foreground browser address bar on activation or title changes. It skips unreadable addresses. No addresses or window titles are logged or sent over the network.
+
 Pilune has no telemetry and no account of its own. Settings stay in `%APPDATA%\Pilune`, logs and caches in `%LOCALAPPDATA%\Pilune`, and passwords and API keys in Windows Credential Manager.
 
+Subscriptions, prices, notes and reminder dates stay in local `state.json`. They are excluded from configuration exports. Logos are bundled. Never enter card numbers or passwords.
+
 ## What leaves the PC
+
+Meeting links open only on request. Reset keeps personal files and previous settings backups. Credential deletion is separate and irreversible.
+
+Local OCR can put private text into filenames. Review names before sharing.
+
+Windows processes images locally. New files omit GPS metadata and stay beside the original or in Downloads for clipboard images.
+
+Scripts stay in local scripts.json. Capture exclusion is requested by default and depends on Windows and the recording tool. Optional pause detection reads only the default microphone peak level during playback. No audio is saved or transcribed.
 
 Network activity depends on the features and accounts in use. Servers can see your IP address. Requests can include the following data.
 
@@ -15,6 +27,18 @@ Network activity depends on the features and accounts in use. Servers can see yo
 - Plugins send configured fields, API credentials and queries to their endpoints. Sign-in can contact OAuth providers, including Google. Bundled integrations include Stripe, Polar, Lemon Squeezy, Gumroad, Paddle, Dodo Payments, Shopify, Linear, Vercel, Sentry, Supabase, Resend, Plausible, DataFast, Dub, Instagram, X, Google Analytics, Search Console, YouTube, npm, crates.io, PyPI/PyPI Stats, LeetCode, DeepSeek, OpenRouter, CoinGecko and Twelve Data. Status checks query GitHub, Claude, OpenAI, Cloudflare, npm, Vercel and Supabase. Review [plugin definitions](crates/platform/plugin) before enabling them. Custom plugins can run commands or call MCP servers.
 
 ## Tiếng Việt
+
+Tập trung lưu danh sách chặn và tối đa 90 ngày lịch sử trong state.json trên máy, gồm lúc bắt đầu, số giây thực tế và tên việc nếu có. Xoá lịch sử trong Cài đặt → Ứng dụng. Khi có quy tắc chặn trang trong phiên, tiến trình phụ chỉ kiểm tra thanh địa chỉ khi trình duyệt ra trước hoặc đổi tiêu đề. Không đọc được thì bỏ qua. Địa chỉ và tiêu đề cửa sổ không được ghi nhật ký hay gửi qua mạng.
+
+Gói đăng ký, số tiền, ghi chú và mốc đã nhắc lưu trong `state.json` trên máy, không đi kèm cấu hình xuất. Logo có sẵn trong ứng dụng. Không nhập số thẻ hoặc mật khẩu.
+
+Liên kết họp chỉ mở khi bấm. Đặt lại vẫn giữ file cá nhân và bản sao cấu hình. Xoá khoá là lựa chọn riêng, không thể hoàn tác.
+
+OCR trên máy có thể đưa chữ riêng tư vào tên ảnh. Kiểm tra tên trước khi chia sẻ.
+
+Windows xử lý ảnh trên máy. Bản mới bỏ dữ liệu GPS, lưu cạnh bản gốc hoặc trong Tải xuống với ảnh clipboard.
+
+Kịch bản lưu trên máy trong scripts.json. Mặc định Pilune yêu cầu Windows ẩn khung khi chia sẻ, hiệu quả tùy phần mềm ghi hình. Nếu bật tự dừng, Pilune chỉ đọc mức âm lượng micro mặc định khi phát, không lưu âm thanh hay nhận diện lời nói.
 
 Pilune không gửi dữ liệu đo đạc và không có tài khoản riêng. Cài đặt nằm trong `%APPDATA%\Pilune`, nhật ký và bộ nhớ đệm trong `%LOCALAPPDATA%\Pilune`, mật khẩu và khoá API trong Windows Credential Manager.
 

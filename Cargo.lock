@@ -281,6 +281,7 @@ dependencies = [
  "pilune-core",
  "pilune-platform",
  "pilune-ui",
+ "serde",
  "serde_json",
  "windows",
 ]

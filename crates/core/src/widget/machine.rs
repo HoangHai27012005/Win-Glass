@@ -1126,6 +1126,7 @@ fn quick_actions_face(app: &App) -> Face {
         chip: Vec::new(),
         card: vec![Block::Buttons(vec![
             Button::new(crate::t!("Chụp màn hình", "Screenshot"), Action::Sys(Sys::Screenshot)),
+            Button::new(crate::t!("Nhắc lời", "Teleprompter"), Action::Prompt),
             Button::new(crate::t!("Hiện desktop", "Show desktop"), Action::Widget(super::Do::Machine(Do::ShowDesktop))),
             Button::new(crate::t!("Bàn phím ảo", "On-screen keyboard"), Action::Widget(super::Do::Machine(Do::TouchKeyboard))),
             Button::new(crate::t!("Khoá máy", "Lock PC"), Action::Sys(Sys::Lock)),
@@ -1798,7 +1799,8 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(btns.len(), 8);
+        assert_eq!(btns.len(), 9);
+        assert!(btns.iter().any(|b| b.action == Action::Prompt));
         assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::Screenshot)));
         assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::Lock)));
         assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::TaskManager)));

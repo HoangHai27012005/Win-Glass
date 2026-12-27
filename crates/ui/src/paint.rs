@@ -525,7 +525,7 @@ pub(crate) fn draw_rrect_mask(
     }
 }
 
-pub(crate) fn draw_text_in(
+pub fn draw_text_in(
     rt: &ID2D1RenderTarget,
     s: &str,
     style: TextStyle,

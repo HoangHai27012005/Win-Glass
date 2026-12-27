@@ -29,6 +29,16 @@ Trên máy phát triển, Pilune dùng **16,5 MB** RAM riêng và **0,055 %** CP
 
 ## Tính năng
 
+Trong ô Tập trung, chọn 15, 25, 50 phút hoặc tự nhập. Bấm hình trăng bên cạnh một việc để bắt đầu 25 phút. Vào Cài đặt → Ứng dụng để chọn app và tên miền cần thu nhỏ trong phiên. Danh sách ban đầu trống. Bạn có thể cho dùng lại 5 phút từ pill, xem biểu đồ 7 ngày và bật nghỉ 5 phút, hoặc 15 phút sau mỗi 4 phiên hoàn tất trong ngày.
+
+Bấm Tham gia trong lịch để mở cuộc họp HTTPS. Đổi giờ nhắc trong cài đặt lịch. Mục Riêng tư cho phép sao lưu rồi đặt lại cấu hình và chọn xoá khoá Pilune.
+
+Chọn Đặt tên theo nội dung trong lịch sử ảnh. Tự đặt tên mặc định tắt.
+
+Thu nhỏ hoặc đổi định dạng ảnh từ Kệ, bản xem trước clipboard hay lịch sử ảnh chụp. Bấm pill để mở thư mục.
+
+Thêm ô Nhắc lời vào bảng hoặc mở từ Nút nhanh. Lưu kịch bản, bấm phím cách để tạm dừng, mũi tên trái để đọc lại, lên hoặc xuống để đổi tốc độ.
+
 | | |
 |---|---|
 | <img src="docs/media/music.jpg" alt="Nhạc, màu theo bìa và lời chạy theo bài"><br>**Nhạc, màu theo bìa và lời chạy theo bài** | <img src="docs/media/agents.jpg" alt="Agent, hạn mức AI, cổng và Git"><br>**Agent, hạn mức AI, cổng và Git** |
@@ -39,6 +49,7 @@ Trên máy phát triển, Pilune dùng **16,5 MB** RAM riêng và **0,055 %** CP
 - **Pill** hiện giờ, nhạc, hẹn giờ và thông báo, rê chuột là bung thành bảng đầy đủ.
 - **Khay hệ thống, Start và Control Center riêng**, trên mọi màn hình, ở mép trên hoặc dưới.
 - **Thư** hiện người gửi, tiêu đề và ngày của thư chưa đọc. Vào Cài đặt → Lịch và thời tiết → Thư để thêm hòm thư. Gmail, iCloud và Yahoo dùng được mật khẩu ứng dụng. Với hòm thư khác, Pilune tự tìm máy chủ IMAP. Đăng nhập Microsoft và Google qua trình duyệt cần [đăng ký ứng dụng](docs/dang-ky-dang-nhap.md).
+- **Gói đăng ký** trong Cài đặt → Lịch và thời tiết. Chọn dịch vụ hoặc nhập tên, ngày gia hạn (ngày/tháng/năm) và số tiền nếu muốn. Pill nhắc lúc 9 giờ địa phương, mặc định trước 3 ngày và đúng hạn. Tổng tháng và năm hiện tại tách riêng từng loại tiền.
 - **29 plugin** cho Stripe, Vercel, Sentry, Linear, npm, crates.io và nhiều dịch vụ khác. [Tự viết](docs/plugin.md) chỉ cần một file TOML.
 - **Tiếng Anh và tiếng Việt**, đổi trong Cài đặt → Giao diện.
 

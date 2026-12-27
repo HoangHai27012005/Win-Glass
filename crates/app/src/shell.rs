@@ -157,6 +157,7 @@ enum Item {
     ConfigIo { text: String, error: bool },
     Msg(Msg),
     Pick(Pick),
+    Prompt(prompt::Cmd),
     Snap(SnapOut),
     SnapReopen(pilune_core::data::Bitmap),
     Pin(PinEvent),
@@ -291,6 +292,7 @@ struct Shell {
     files: Files,
     worker: Worker,
     emit: Emit,
+    focus_read: Option<(pilune_core::focus::Probe, pilune_platform::focus::Reading)>,
     arrange: Arc<Arrange>,
     queue: Arc<Queue>,
     host: HWND,
@@ -329,6 +331,7 @@ struct Shell {
     /// Lớp phủ chụp màn hình đang mở; thả ra là trả ngay bộ nhớ ảnh các màn hình.
     snapping: Option<SnapOverlay>,
     /// Các ảnh đã ghim nổi lên màn hình.
+    prompt: Option<Box<prompt::Prompt>>,
     pinned_snaps: Vec<PinnedSnap>,
     /// Cửa sổ đang giữ quyền gõ, và cửa sổ của app khác để trả lại khi đóng.
     typing: Option<Role>,
@@ -611,6 +614,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("App");
     let mut shell = Shell {
+        focus_read: None,
         next_ram: now() + 60_000,
         bar_asleep: false,
         term: Default::default(),
@@ -646,6 +650,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         picking_for: None,
         chat: None,
         snapping: None,
+        prompt: None,
         pinned_snaps: Vec::new(),
         typing: None,
         asking: None,
@@ -1007,6 +1012,11 @@ impl Shell {
                             self.feed(Msg::Event(Event::Widget(widget::Data::Color(color))), &mut effects);
                         }
                     }
+                    Item::Prompt(cmd) => {
+                        if let Some(p) = &mut self.prompt && !p.handle(cmd) {
+                            self.prompt = None;
+                        }
+                    }
                     Item::Snap(out) => {
                         self.snapping = None;
                         self.on_snap_out(out);
@@ -1256,6 +1266,13 @@ impl Shell {
             self.app.apps.iter().flat_map(|a| &a.windows).filter(|w| !w.minimized).map(|w| w.id).collect()
         });
         effects.extend(self.app.on(now(), msg));
+        if self
+            .focus_read
+            .as_ref()
+            .is_some_and(|(p, _)| !self.app.focus_current(*p, now()))
+        {
+            self.focus_read = None;
+        }
         if let Some(shown) = shown {
             self.catch_windows(&shown);
         }
@@ -2035,17 +2052,12 @@ impl Shell {
         let on = self.app.visible_switch().map(|s| s.monitor).filter(|&i| i < self.monitors.len());
         if let Some(since) = self.switch_wait {
             // SW_HIDE khi bảng còn ở trước có thể làm Windows tự kích hoạt lại game.
-            // Không giữ bảng mãi nếu đích đã đóng hoặc từ chối nhận tiêu điểm.
             // SAFETY: Chỉ đọc cửa sổ ở trước.
-            if on.is_none() && unsafe { GetForegroundWindow() } == self.switch.hwnd()
-                && since.elapsed() < Duration::from_millis(800)
-            {
-                return;
-            }
+            let held = unsafe { GetForegroundWindow() } == self.switch.hwnd();
+            let Some(keep) = switch_settled(on.is_some(), held, since.elapsed()) else { return };
             self.timer(TIMER_SWITCH, None);
             self.switch_wait = None;
-            // Bấm Alt+Tab lại trong lúc chờ thì bảng vẫn giữ tiêu điểm thay game, huỷ còn phải trả về.
-            if on.is_none() {
+            if !keep {
                 self.switch_back = None;
                 self.switch.takes_keys(false);
             }
@@ -2359,11 +2371,18 @@ impl Shell {
                         let hist_dir = self.files.local().join("chup");
                         let emit = self.emit.clone();
                         let log = self.files.logger();
+                        let auto=self.app.config.chup.tu_dat_ten;
                         let png = clip.png;
                         worker::aside(move || match pilune_platform::snap::save_history(&hist_dir, &png) {
-                            Ok(path) => emit(Event::Snap(core_snap::SnapEvent::Copied(
-                                path.to_string_lossy().into_owned(),
-                            ))),
+                            Ok(path) => {
+                                let mut current=path.to_string_lossy().into_owned();
+                                if auto {
+                                    let event=pilune_platform::snap::naming::history(&hist_dir,current.clone(),None);
+                                    if let core_snap::SnapEvent::Renamed(Some((new,_)))=&event{current=new.clone();}
+                                    emit(Event::Snap(event));
+                                }
+                                emit(Event::Snap(core_snap::SnapEvent::Copied(current)));
+                            },
                             Err(e) => {
                                 log("chup-lich-su", &e.to_string());
                                 emit(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Đã chép ảnh", "Image copied").into())));
@@ -2377,6 +2396,7 @@ impl Shell {
                 }
             }
             SnapOut::Save(bmp) => {
+                let auto=self.app.config.chup.tu_dat_ten;
                 let save_dir = pilune_platform::snap::resolve_save_dir(&self.app.config.chup.thu_muc);
                 let hist_dir = self.files.local().join("chup");
                 let emit = self.emit.clone();
@@ -2393,16 +2413,17 @@ impl Shell {
                     let stamp = pilune_platform::snap::local_stamp_now();
                     match pilune_platform::snap::save_unique_png(&save_dir, &stamp, &png) {
                         Ok(saved) => {
-                            let history = pilune_platform::snap::save_history(&hist_dir, &png)
-                                .ok()
-                                .map(|p| p.to_string_lossy().into_owned());
+                            let history = pilune_platform::snap::save_history(&hist_dir, &png).ok();
+                            // Ảnh không có chữ thì giữ tên theo giờ, vẫn báo đã lưu như thường.
+                            let named = auto.then(|| pilune_platform::snap::naming::name_saved(&saved, history.as_deref()).ok()).flatten();
+                            let (saved, history) = named.unwrap_or((saved, history));
                             emit(Event::Snap(core_snap::SnapEvent::Saved {
                                 path: saved.to_string_lossy().into_owned(),
-                                history,
+                                history:history.map(|p|p.to_string_lossy().into_owned()),
                             }));
                         }
                         Err(e) => {
-                            log("chup-luu", &e.to_string());
+                            log("chup-luu", &e.kind().to_string());
                             emit(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không lưu được ảnh", "Could not save the image").into())));
                         }
                     }
@@ -2749,6 +2770,8 @@ impl Shell {
             && matches!(
                 effect,
                 Effect::Clean(_)
+                    | Effect::FocusRead(..)
+                    | Effect::FocusMinimize(..)
                     | Effect::Save(_)
                     | Effect::EditConfig(_)
                     | Effect::ShelfAdd(_)
@@ -2772,6 +2795,19 @@ impl Shell {
             return;
         }
         match effect {
+            Effect::FocusRead(probe, sites) => {
+                if self.app.focus_current(probe, now()) {
+                    self.focus_read =
+                        pilune_platform::focus::read(probe, sites, self.emit.clone()).map(|r| (probe, r));
+                }
+            }
+            Effect::FocusMinimize(probe, key) => {
+                if let Some((title, web)) = self.app.focus_title(probe, now(), &key)
+                    && pilune_platform::focus::minimize(probe, title, web)
+                {
+                    (self.emit)(Event::FocusBlocked(probe, key));
+                }
+            }
             Effect::Wake(at) => {
                 self.timer(TIMER_WAKE, at.map(|at| at.saturating_sub(now()).clamp(10, 86_400_000) as u32));
             }
@@ -3007,6 +3043,18 @@ impl Shell {
                     Ok(())
                 });
             }
+            Effect::Settings(settings::Ask::Reset(keys)) => {
+                let reset=self.files.resetter();
+                let queue=self.queue.clone();
+                self.worker.run(move||{
+                    let (text,error)=match reset(){
+                        Err(_)=>(pilune_core::t!("Không sao lưu hoặc đặt lại được cấu hình","Could not back up or reset settings"),true),
+                        Ok(_) if keys && secrets::clear_pilune().is_err()=>(pilune_core::t!("Đã đặt lại nhưng chưa xoá hết khoá","Settings reset, some credentials remain"),true),
+                        Ok(_)=>(pilune_core::t!("Đã đặt lại và sao lưu cấu hình cũ","Settings reset and backed up"),false)
+                    };
+                    queue.push(Item::ConfigIo{text:text.into(),error});
+                });
+            }
             Effect::Settings(settings::Ask::ImportConfig) => {
                 let importer = self.files.importer();
                 let queue = self.queue.clone();
@@ -3086,6 +3134,20 @@ impl Shell {
                     ));
                 }
             }
+            Effect::Resize(src,preset) => {
+                let emit=self.emit.clone();
+                self.worker.slow(move || emit(Event::Snap(pilune_platform::snap::image::run(src,preset))));
+            }
+            Effect::Prompt => {
+                if let Some(p) = &self.prompt {
+                    p.win.bring();
+                } else if let Some(m) = self.monitors.get(self.cursor_monitor()) {
+                    match prompt::Prompt::open(&self.ui, &m.screen.info, &self.queue) {
+                        Ok(p) => self.prompt = Some(Box::new(p)),
+                        Err(_) => (self.emit)(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không mở được kịch bản", "Cannot open scripts").into()))),
+                    }
+                }
+            }
             Effect::Snap(what) => match what {
                 core_snap::Ask::Start => self.start_snap(),
                 core_snap::Ask::Reopen(path) => {
@@ -3095,12 +3157,17 @@ impl Shell {
                     worker::aside(move || match pilune_platform::snap::load_png_file(std::path::Path::new(&path)) {
                         Ok(bmp) => queue.push(Item::SnapReopen(bmp)),
                         Err(e) => {
-                            log("chup-mo-lai", &e.to_string());
+                            log("chup-mo-lai", &e.kind().to_string());
                             emit(Event::Snap(core_snap::SnapEvent::Notice(
                                 pilune_core::t!("Không mở lại được ảnh chụp", "Could not reopen the screenshot").into(),
                             )));
                         }
                     });
+                }
+                core_snap::Ask::Rename(path,undo) => {
+                    let dir=self.files.local().join("chup");
+                    let emit=self.emit.clone();
+                    self.worker.slow(move|| emit(Event::Snap(pilune_platform::snap::naming::history(&dir,path,undo))));
                 }
                 core_snap::Ask::LoadHistory => {
                     let dir = self.files.local().join("chup");
@@ -3369,6 +3436,24 @@ impl Shell {
         }
         self.timer(TIMER_CHECK, Some(wait));
     }
+}
+
+/// Sau lệnh chuyển từ bảng Alt+Tab phủ game: `None` là còn chờ đích nhận tiêu điểm, `Some(true)` là vẫn giữ đường
+/// trả về game. Đích đã đóng hay từ chối thì hết giờ trả về game, không để bảng ẩn đi mà không ai giữ phím.
+fn switch_settled(reopened: bool, held: bool, waited: Duration) -> Option<bool> {
+    if !reopened && held && waited < Duration::from_millis(800) {
+        return None;
+    }
+    Some(reopened || held)
+}
+
+#[test]
+fn switch_falls_back_to_game_when_target_refuses_focus() {
+    let ms = Duration::from_millis;
+    assert_eq!(switch_settled(false, true, ms(16)), None);
+    assert_eq!(switch_settled(false, false, ms(16)), Some(false), "đích đã lên trước");
+    assert_eq!(switch_settled(false, true, ms(800)), Some(true), "đích không nhận, trả về game");
+    assert_eq!(switch_settled(true, true, ms(16)), Some(true), "bảng mở lại vẫn giữ đường về");
 }
 
 fn raise_pill(i: MonitorId, want: Option<Role>, had: Option<Role>) -> bool {
@@ -4224,3 +4309,5 @@ mod chat_tests {
         assert!(keys_want(&c, false).chat.is_none());
     }
 }
+
+mod prompt;

@@ -17,6 +17,7 @@ pub mod dev;
 pub mod dl;
 pub mod downloads;
 pub mod files;
+pub mod focus;
 pub mod find;
 pub mod github;
 pub mod google;
