@@ -2170,13 +2170,6 @@ impl TaskWatcher {
         // Số liệu hệ thống cho 5 ô đầu trang và trang Hiệu năng.
         let (cpu_pct, cores) = self.core_sampler.sample();
         let mem = ram().unwrap_or_default();
-        let pi = read_perf_info();
-        let page_size = pi.map_or(4096u64, |p| p.PageSize as u64);
-        let standby = pi
-            .map(|p| (p.SystemCache as u64).saturating_mul(page_size))
-            .unwrap_or(0)
-            .min(mem.free);
-        let free = mem.free.saturating_sub(standby);
         let disks = self.disk_sampler.sample(now);
         let nets = self.net_sampler.sample(now);
 
@@ -2194,6 +2187,13 @@ impl TaskWatcher {
 
         // Chỉ truy vấn KMT chi tiết cho từng GPU khi đang ở trang Hiệu năng để trang Tiến trình nhẹ < 8 ms.
         let (gpu_summary, perf) = if perf_page {
+            let pi = read_perf_info();
+            let page_size = pi.map_or(4096u64, |p| p.PageSize as u64);
+            let standby = pi
+                .map(|p| (p.SystemCache as u64).saturating_mul(page_size))
+                .unwrap_or(0)
+                .min(mem.free);
+            let free = mem.free.saturating_sub(standby);
             if self.gpu_adapters.is_empty() {
                 self.gpu_adapters = Adapter::enumerate();
                 let t = (self.start_instant.elapsed().as_nanos() / 100) as u64;
@@ -2460,6 +2460,28 @@ mod tests {
     fn child_start(pid: u32) -> u64 {
         let h = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, pid).unwrap();
         handle_start_time(HANDLE(h.as_raw_handle())).unwrap()
+    }
+
+    #[test]
+    #[ignore = "đo chi phí đọc riêng thông tin trang Hiệu năng"]
+    fn measure_perf_info() {
+        use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
+        fn cycles() -> u64 {
+            let mut n = 0;
+            // SAFETY: Chỉ đọc bộ đếm luồng thử.
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n).unwrap() };
+            n
+        }
+        for _ in 0..5 {
+            for perf_page in [true, false] {
+                let start = cycles();
+                for _ in 0..100 {
+                    let info = std::hint::black_box(perf_page).then(read_perf_info).flatten();
+                    assert_eq!(info.is_some(), perf_page);
+                }
+                eprintln!("perf_page={perf_page} cycles={}", cycles() - start);
+            }
+        }
     }
 
     #[test]

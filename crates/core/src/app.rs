@@ -289,6 +289,7 @@ pub struct App {
     /// Có thời gian dùng app chưa ghi ra file, xem `App::code_save`.
     pub(crate) unsaved: bool,
     pub autostart: bool,
+    pub update: crate::update::Update,
     /// Taskbar của Windows đang hiện. `app` đặt, vì chỉ nơi ẩn taskbar mới biết.
     pub taskbar_shown: bool,
     /// Tên hiển thị của tài khoản Windows, để chào. Rỗng là không biết. `app` đặt một lần lúc khởi động.
@@ -502,6 +503,7 @@ impl App {
             idle: false,
             unsaved: false,
             autostart: false,
+            update: Default::default(),
             taskbar_shown: false,
             name: String::new(),
             home_dir: String::new(),
@@ -2224,16 +2226,18 @@ impl App {
             Event::Autostart(on) => {
                 self.autostart = on;
             }
+            Event::Update(state) => {
+                if let crate::update::Update::Ready(version) = &state && self.update != state {
+                    self.state.pill.show_said(now, crate::update::ready_notice(version), ERROR_MS);
+                }
+                self.update = state;
+            }
         }
     }
 
     /// Đang kéo thanh tua, chưa gửi chỗ mới cho app nhạc.
     pub fn seeking(&self) -> bool {
         self.state.seek_send.is_some()
-    }
-
-    pub fn can_control(&self, id: &str) -> bool {
-        self.media_status(id).is_some()
     }
 
     pub fn media_status(&self, id: &str) -> Option<bool> {
@@ -3203,6 +3207,8 @@ impl App {
             }
             Action::TaskMgr(what) => self.taskmgr_do(now, mon, what, fx),
             Action::OpenLicenses => fx.push(Effect::OpenLicenses),
+            Action::CheckUpdate => fx.push(Effect::CheckUpdate),
+            Action::InstallUpdate => fx.push(Effect::InstallUpdate),
             Action::OpenConfig => {
                 self.set_open(None, fx);
                 fx.push(Effect::OpenConfig);
@@ -5055,6 +5061,21 @@ mod tests {
             assert_eq!(app.lyrics_open(), wants, "{name}");
             assert!(app.open.is_some() && (wants || app.page_index() == 0), "{name}");
         }
+    }
+
+    #[test]
+    fn a_ready_update_is_announced_once() {
+        use crate::update::{Update, ready_notice};
+        let mut app = mk_app();
+        let ready = || Msg::Event(Event::Update(Update::Ready("0.2.0".into())));
+        app.on(0, Msg::Event(Event::Update(Update::Getting { version: "0.2.0".into(), percent: 40 })));
+        assert!(!matches!(app.pill, Pill::Said(_)), "đang tải thì im lặng");
+        app.on(10, ready());
+        assert_eq!(app.pill, Pill::Said(ready_notice("0.2.0")));
+        app.on(60_000, Msg::Event(Event::Wake));
+        app.on(60_010, ready());
+        assert!(!matches!(app.pill, Pill::Said(_)), "hỏi lại hôm sau thì không báo nữa");
+        assert!(app.on(60_020, Msg::Do(0, Action::InstallUpdate)).contains(&Effect::InstallUpdate));
     }
 
     #[test]

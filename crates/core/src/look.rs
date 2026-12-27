@@ -19,7 +19,7 @@ pub const SHARE_PREFIX: &str = "pilune-1:";
 pub const MAX_SHARE_LEN: usize = 128;
 
 /// Dữ liệu nhị phân gọn của Kho chủ đề (1.326 chủ đề tối từ `themes.json` của rustyfiles, MIT).
-static CATALOG_BIN: &[u8] = include_bytes!("chu-de-kho.bin");
+static CATALOG_BIN: &[u8] = include_bytes!("theme-catalog.bin");
 
 /// Chất liệu nền (độc lập với chủ đề).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -473,24 +473,6 @@ pub struct ShareLook {
 /// Tìm bộ chủ đề có sẵn theo mã.
 pub fn preset(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
-}
-
-/// Tên hiển thị của chủ đề đang dùng (có sẵn, trong kho, hoặc chủ đề riêng).
-pub fn active_name<'a>(id: &'a str, custom: &'a [CustomTheme]) -> String {
-    if let Some(p) = preset(id) {
-        return p.name.into();
-    }
-    if let Some(rest) = id.strip_prefix(CATALOG_PREFIX)
-        && let Some(e) = find_catalog(rest)
-    {
-        return e.name;
-    }
-    if let Some(rest) = id.strip_prefix(CUSTOM_PREFIX)
-        && let Some(c) = custom.iter().find(|c| c.id == rest)
-    {
-        return c.name.clone();
-    }
-    crate::t!("Theo hình nền", "Wallpaper").into()
 }
 
 /// Số mục trong Kho chủ đề nhúng sẵn (đọc 2 byte đầu, không cấp phát RAM).

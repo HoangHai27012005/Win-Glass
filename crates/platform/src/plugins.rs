@@ -258,7 +258,7 @@ impl Plugins {
         read_secret: fn(&str, &str) -> Option<String>,
         include_bundled: bool,
     ) -> Self {
-        let history_dir = folder.join("_plugin-nho");
+        let history_dir = folder.join("_plugin-small");
         Self::start_with_history(folder, history_dir, config, emit, log, read_secret, include_bundled)
     }
 
@@ -1019,7 +1019,7 @@ fn default_history_dir() -> PathBuf {
     }
     .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
     .unwrap_or_else(std::env::temp_dir);
-    local.join("Pilune").join("plugin-nho")
+    local.join("Pilune").join("plugin-small")
 }
 
 fn history_file(dir: &Path, id: &str) -> Option<PathBuf> {
@@ -2121,7 +2121,7 @@ manh = [{{so = "{{r.value}}"}}]
         let no_sec: SecretReader = Arc::new(no_secrets);
         let entries = load_all(
             &target,
-            &dir.0.join("plugin-nho"),
+            &dir.0.join("plugin-small"),
             &Config::default(),
             &no_sec,
             false,
@@ -2368,7 +2368,7 @@ manh = [{{ chu = "{{chinh.ok}}" }}]
     fn daily_history_persists_to_disk_and_resets_on_account_change() {
         let dir = Temp::new();
         let plug_dir = dir.0.join("social-demo");
-        let hist_dir = dir.0.join("plugin-nho");
+        let hist_dir = dir.0.join("plugin-small");
         fs::create_dir_all(&plug_dir).unwrap();
 
         let listener = TcpListener::bind("localhost:0").unwrap();

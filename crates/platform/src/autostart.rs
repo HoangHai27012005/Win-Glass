@@ -1,4 +1,8 @@
-//! Bật và tắt khởi động cùng Windows qua khoá Run của người dùng hiện tại.
+//! Bật và tắt khởi động cùng Windows cho người dùng hiện tại.
+//!
+//! Dùng tác vụ chạy lúc đăng nhập. Windows 11 giữ các mục trong khoá Run tới khi máy rảnh, đo được 105 giây sau khi
+//! Explorer lên, còn tác vụ thì chạy ngay. Tác vụ của chính mình không cần quyền quản trị. Máy nào không cho tạo tác vụ
+//! thì vẫn dùng khoá Run.
 
 use std::env;
 use std::io;
@@ -6,12 +10,18 @@ use std::path::Path;
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::Win32::Foundation::{E_INVALIDARG, VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::System::TaskScheduler::{
+    IExecAction, ILogonTrigger, TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_TRIGGER_LOGON,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::core::{BSTR, HSTRING, Interface, PCWSTR, w};
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const APPROVED_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
 const VALUE_NAME: PCWSTR = w!("Pilune");
 
 struct RegKey(HKEY);
@@ -40,8 +50,104 @@ fn encode_wide_nul(s: &str) -> Vec<u8> {
         .collect()
 }
 
+/// Tên tác vụ, mỗi tài khoản một cái. Không đọc được tài khoản thì trả về rỗng, tức là chỉ dùng khoá Run.
+pub(crate) fn task_name() -> String {
+    crate::hooks::pipe::user().map(|sid| format!("Pilune Startup {sid}")).unwrap_or_default()
+}
+
 pub fn enabled() -> bool {
-    enabled_at(RUN_KEY)
+    enabled_in(RUN_KEY, &task_name())
+}
+
+pub(crate) fn enabled_in(run_key: &str, task: &str) -> bool {
+    task_on(task) || enabled_at(run_key)
+}
+
+fn task_on(name: &str) -> bool {
+    !name.is_empty()
+        && crate::clean::com(|| {
+            // SAFETY: Chỉ tra tác vụ theo tên trong apartment hiện tại.
+            unsafe { crate::clean::scheduler()?.1.GetTask(&BSTR::from(name))?.Enabled() }
+        })
+        .is_ok_and(|on| on.as_bool())
+}
+
+fn add_task(name: &str, exe: &Path) -> windows::core::Result<()> {
+    let sid = crate::hooks::pipe::user()?;
+    let path = exe.to_str().ok_or(E_INVALIDARG)?;
+    crate::clean::com(|| {
+        // SAFETY: Các giao diện COM sống trong apartment hiện tại, chuỗi sống suốt từng lời gọi.
+        unsafe {
+            let (service, folder) = crate::clean::scheduler()?;
+            let task = service.NewTask(0)?;
+            let user = BSTR::from(sid.as_str());
+            task.Principal()?.SetUserId(&user)?;
+            task.Principal()?.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN)?;
+            let trigger: ILogonTrigger = task.Triggers()?.Create(TASK_TRIGGER_LOGON)?.cast()?;
+            trigger.SetUserId(&user)?;
+            let settings = task.Settings()?;
+            settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE)?;
+            settings.SetStopIfGoingOnBatteries(VARIANT_FALSE)?;
+            settings.SetExecutionTimeLimit(&BSTR::from("PT0S"))?;
+            settings.SetAllowHardTerminate(VARIANT_TRUE)?;
+            // Mặc định là 7, Windows hạ cả CPU lẫn ổ đĩa của tiến trình.
+            settings.SetPriority(4)?;
+            let action: IExecAction = task.Actions()?.Create(TASK_ACTION_EXEC)?.cast()?;
+            action.SetPath(&BSTR::from(format!("\"{path}\"")))?;
+            action.SetArguments(&BSTR::from("--guard"))?;
+            if let Some(dir) = exe.parent().and_then(Path::to_str) {
+                action.SetWorkingDirectory(&BSTR::from(dir))?;
+            }
+            let v = VARIANT::default();
+            folder.RegisterTaskDefinition(&BSTR::from(name), &task, TASK_CREATE_OR_UPDATE.0, &VARIANT::from(sid.as_str()), &v, TASK_LOGON_INTERACTIVE_TOKEN, &v)?;
+            Ok(())
+        }
+    })
+}
+
+fn remove_task(name: &str) -> io::Result<()> {
+    if name.is_empty() {
+        return Ok(());
+    }
+    let done = crate::clean::com(|| {
+        // SAFETY: Chỉ xoá tác vụ có đúng tên này.
+        unsafe { crate::clean::scheduler()?.1.DeleteTask(&BSTR::from(name), 0) }
+    });
+    match done {
+        Err(e) if e.code() != ERROR_FILE_NOT_FOUND.to_hresult() => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Đặt hoặc bỏ cả hai chỗ, để không bao giờ chạy hai lần.
+pub(crate) fn set_in(run_key: &str, task: &str, exe: &Path, on: bool) -> io::Result<()> {
+    if on && !task.is_empty() && add_task(task, exe).is_ok() {
+        return set_at(run_key, exe, false);
+    }
+    if !on {
+        remove_task(task)?;
+    }
+    set_at(run_key, exe, on)
+}
+
+/// Bản cũ đăng ký trong khoá Run thì chuyển sang tác vụ. Mục mà người dùng đã tắt trong Windows thì để yên.
+pub fn upgrade() -> io::Result<()> {
+    let task = task_name();
+    if !enabled_at(RUN_KEY) || task.is_empty() || task_on(&task) || blocked_by_windows() {
+        return Ok(());
+    }
+    set(true)
+}
+
+/// Người dùng tắt mục này trong Task Manager hoặc Cài đặt Windows: byte đầu là số lẻ.
+fn blocked_by_windows() -> bool {
+    let mut data = [0u8; 12];
+    let mut size = data.len() as u32;
+    // SAFETY: Bộ đệm và độ dài khớp nhau, Windows không ghi quá.
+    let err = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, APPROVED_KEY, VALUE_NAME, RRF_RT_REG_BINARY, None, Some(data.as_mut_ptr().cast()), Some(&mut size))
+    };
+    err == ERROR_SUCCESS && data[0] & 1 == 1
 }
 
 pub(crate) fn enabled_at(subkey: &str) -> bool {
@@ -87,9 +193,9 @@ pub(crate) fn enabled_at(subkey: &str) -> bool {
 pub fn set(on: bool) -> io::Result<()> {
     if on {
         let exe = env::current_exe()?;
-        set_at(RUN_KEY, &exe, true)
+        set_in(RUN_KEY, &task_name(), &exe, true)
     } else {
-        set_at(RUN_KEY, Path::new(""), false)
+        set_in(RUN_KEY, &task_name(), Path::new(""), false)
     }
 }
 
@@ -158,6 +264,32 @@ mod tests {
 
         let plain = Path::new(r"C:\Pilune\pilune.exe");
         assert_eq!(command_for(plain), r#""C:\Pilune\pilune.exe" --guard"#);
+    }
+
+    /// Tác vụ thử có tên riêng và trỏ vào file không tồn tại, bài thử xoá ngay khi xong.
+    #[test]
+    fn signs_in_through_a_task_and_leaves_nothing_behind() {
+        let id = std::process::id();
+        let (task, run) = (format!("Pilune thu {id}"), format!("Software\\Pilune-thu-tu-chay-{id}"));
+        let exe = Path::new(r"C:\khong co\pilune.exe");
+        set_at(&run, exe, true).unwrap();
+        set_in(&run, &task, exe, true).unwrap();
+        // Đọc lại đúng những gì quyết định việc chạy ngay: không chờ, không hạ ưu tiên, không dừng khi chạy pin.
+        let xml = crate::clean::com(|| {
+            // SAFETY: Chỉ đọc tác vụ vừa tạo.
+            unsafe { crate::clean::scheduler()?.1.GetTask(&BSTR::from(task.as_str()))?.Xml() }
+        });
+        let (on, still_in_run) = (task_on(&task), enabled_at(&run));
+        set_in(&run, &task, exe, false).unwrap();
+        let after = enabled_in(&run, &task);
+        // SAFETY: Khoá thử của riêng bài này.
+        unsafe { let _ = windows::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(run)); }
+        assert!(on && !still_in_run && !after);
+        let xml = String::from_utf16_lossy(&xml.unwrap());
+        for want in ["<LogonTrigger>", "<Priority>4</Priority>", "<ExecutionTimeLimit>PT0S<", "<Arguments>--guard<", "<StopIfGoingOnBatteries>false<"] {
+            assert!(xml.contains(want), "{want}");
+        }
+        assert!(!xml.contains("<Delay>") && !xml.contains("HighestAvailable"));
     }
 
     #[test]

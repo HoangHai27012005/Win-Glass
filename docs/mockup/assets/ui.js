@@ -44,7 +44,7 @@ const CARD={
   repo:()=>`<h3>Git</h3><div class="li" style="padding-top:0"><span class="lg xl dk">${k('branch')}</span><div><b style="font-size:16px">du-an-web</b><p>main, 3 file chưa commit, 2 commit chưa đẩy</p></div></div>
     ${[['src/pages/login.tsx','+64','−8'],['src/api/session.ts','+21','−13'],['package.json','+1','−0']].map(a=>`<div class="row"><span class="el">${a[0]}</span><span class="r ok">${a[1]}</span><span class="bad" style="width:26px;text-align:right">${a[2]}</span></div>`).join('')}
     <h4>Dự án khác</h4>${li('','api-server','feat/login, sạch','2 giờ')}${li('','pilune','main, sạch','hôm qua')}<div class="act"><button class="go1">Mở bằng VS Code</button><button>Mở Terminal</button></div>`,
-  walls:()=>`<h3>Hình nền</h3><div class="ws">${WALLS.map(w=>`<button data-wall="${w.k}"><i style="background-image:url(${B(w.k+'-nho')})"></i><b class="el">${w.t}</b><p class="el">${w.a}, ${w.y}</p></button>`).join('')}</div><p class="ft">Tranh CC0 của Bảo tàng Nghệ thuật Cleveland</p>`,
+  walls:()=>`<h3>Hình nền</h3><div class="ws">${WALLS.map(w=>`<button data-wall="${w.k}"><i style="background-image:url(${B(w.k+'-small')})"></i><b class="el">${w.t}</b><p class="el">${w.a}, ${w.y}</p></button>`).join('')}</div><p class="ft">Tranh CC0 của Bảo tàng Nghệ thuật Cleveland</p>`,
   quick:v=>CC[v||'main'](),
 };
 
@@ -218,7 +218,7 @@ Trang đăng nhập đã có hai bước: nhập email rồi nhập mã. Phần 
 <em>14:01:22</em> [vite] hmr update /src/pages/login.tsx
 <em>14:01:40</em> [vite] hmr update /src/pages/login.tsx
 <em>14:03:05</em> [vite] hmr update /src/api/session.ts</pre>`,'Terminal'],
-  ['app-edge','Cleveland Museum of Art',`<div style="position:absolute;inset:0;background:url(${B('pourville-nho')}) center/cover"></div>`,'Microsoft Edge'],
+  ['app-edge','Cleveland Museum of Art',`<div style="position:absolute;inset:0;background:url(${B('pourville-small')}) center/cover"></div>`,'Microsoft Edge'],
   ['app-ytm','Jeux de vagues',`<div class="ctr">${logo('app-ytm')}</div>`,'ytm-rs, thu nhỏ']];
 
 /* ---- dựng trang ---- */
@@ -227,7 +227,7 @@ $('#tools').innerHTML=`<div>${Object.entries({float:'Nổi',notch:'Notch'}).map(
 let shown;
 const wait=on=>{pill.toggleAttribute('data-wait',!!on);desk.querySelector('[data-app=app-t3]').classList.toggle('att',!!on)};
 const all=()=>{paint($('#stage'),st.wall);if(shown!=st.wall){const e=document.createElement('div');e.className='bg';e.style.backgroundImage=`url(${B(st.wall)})`;const o=[...desk.querySelectorAll('.bg')];desk.prepend(e);if(o.length){o.forEach(x=>x.before(e));o.at(-1).after(e);e.classList.add('fade');later(()=>o.forEach(x=>x.remove()),650)}shown=st.wall}
-  desk.querySelector('.wt').style.backgroundImage=`url(${B(st.wall+'-nho')})`;desk.dataset.shape=st.shape;
+  desk.querySelector('.wt').style.backgroundImage=`url(${B(st.wall+'-small')})`;desk.dataset.shape=st.shape;
   document.querySelectorAll('[data-shape-to]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.shapeTo==st.shape));document.querySelectorAll('[data-to]').forEach(b=>b.setAttribute('aria-pressed',st.sw?b.dataset.to=='sw':b.dataset.to==st.state));document.querySelectorAll('[data-open]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.open==st.card))};
 let bgT;const NEWS=/agent|code|ci|vol|done/;
 const go=o=>{const s0=st.state,h0=st.shape;Object.assign(st,o);if(/^(clock|music|timer)$/.test(st.state))st.bg=st.state;if(st.state=='timer'&&!run)start('Nghỉ mắt',48,60);
@@ -302,7 +302,7 @@ document.addEventListener('keydown',e=>{if(startKey(e))return;const foc=document
 paint($('#strip'),'cole');$('#strip').style.backgroundImage=`url(${B('cole')})`;
 $('#strip').innerHTML=['clock','music','agent','code','timer','ci','event','msg','drop'].map(s=>`<div class="pill" data-pv="${s}" style="--rad:${RAD[s]}px"><div style="position:relative">${V[s]()}</div></div>`).join('');
 $('#wall').innerHTML=[['quick','pourville'],['tray','bierstadt'],['quick','agapanthus','sound'],['quick','cole','wifi'],['quick','bierstadt','screen'],['pc','gogh','cpu'],['pc','pissarro','gpu'],['pc','cole','ram'],['pc','pourville','clean'],['agents','cole'],['ai','pourville'],['github','pissarro'],['repo','bierstadt'],['ports','agapanthus'],['walls','cole']].map(([n,w,v],i)=>`<div class="board pl" data-n="${i}" data-bg="${w}">${isl(n).replace('data-card','data-x')}<div class="sf" style="--rad:${RC(n)}px">${card(n,v)}</div></div>`).join('');
-document.querySelectorAll('[data-bg]').forEach(b=>{paint(b,b.dataset.bg);b.style.backgroundImage=`url(${B(b.dataset.bg)})`;b.style.zoom='var(--bz)';const t=b.querySelector('.wt');if(t)t.style.backgroundImage=`url(${B(b.dataset.bg+'-nho')})`});
+document.querySelectorAll('[data-bg]').forEach(b=>{paint(b,b.dataset.bg);b.style.backgroundImage=`url(${B(b.dataset.bg)})`;b.style.zoom='var(--bz)';const t=b.querySelector('.wt');if(t)t.style.backgroundImage=`url(${B(b.dataset.bg+'-small')})`});
 paint($('#logos'),'bierstadt');$('#logos').style.backgroundImage=`url(${B('bierstadt')})`;
 $('#logos').innerHTML=[['openai','ChatGPT',1],['codex','Codex'],['claude','Claude'],['claudecode','Claude Code'],['gemini','Gemini'],['antigravity','Antigravity'],['copilot','Copilot',1],['cursor','Cursor',1],['opencode','OpenCode',1],['grok','Grok',1],['deepseek','DeepSeek'],['ollama','Ollama',1],['kiro','Kiro'],['github','GitHub',1],['git','Git'],['docker','Docker'],['postgres','Postgres'],['redis','Redis'],['vite','Vite'],['node','Node.js'],['python','Python'],['rust','Rust',1],['fastapi','FastAPI'],['powershell','PowerShell'],['app-t3','T3 Code'],['app-vscode','VS Code'],['app-edge','Edge'],['app-terminal','Terminal'],['app-ytm','ytm-rs'],['app-spotify','Spotify'],['app-discord','Discord']].map(a=>`<span class="isl">${logo(a[0],a[2])}${a[1]}</span>`).join('');
 fit();go(window.START||(location.hash?JSON.parse(decodeURIComponent(location.hash.slice(1))):{state:"home"}));document.fonts?.ready.then(()=>{size(pill.querySelector('.v:not(.out)'));last=0;fit();arm(document)});new ResizeObserver(fit).observe($('#stage'));

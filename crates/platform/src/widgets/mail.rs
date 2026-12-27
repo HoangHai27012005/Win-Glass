@@ -8,7 +8,7 @@ mod web;
 
 use crate::oauth;
 use pilune_core::config::MailConfig;
-use pilune_core::settings::thu::{Job, Failure};
+use pilune_core::settings::mail::{Job, Failure};
 use pilune_core::t;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};

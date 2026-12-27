@@ -38,6 +38,7 @@ pub mod start;
 pub mod switch;
 pub mod taskmgr;
 pub mod tiles;
+pub mod update;
 pub mod when;
 pub mod widget;
 pub mod wifi;

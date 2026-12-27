@@ -10,6 +10,7 @@ use pilune_core::data::{GlassBlock, Rect, Tool, WallTab, WallsState};
 use pilune_core::look::{self, CATALOG_FILTERS, CATALOG_PREFIX, CUSTOM_PREFIX, Corners, Material, PRESETS, WALLPAPER_ID};
 use pilune_core::msg::{Action, Sys};
 use pilune_core::settings::{self, Do, LEFT_END, RIGHT_END, Settings, Side, Slot, Tab, ThemeColorSlot};
+use pilune_core::update::Update;
 use pilune_core::widget::time::city_now;
 use pilune_core::widget::{ALL, Group, Plugin, PluginState, WidgetId, find, zones};
 use pilune_ui::node::{
@@ -37,8 +38,8 @@ macro_rules! t {
     }};
 }
 
-mod thu;
-use pilune_core::settings::thu::Step as MailStep;
+mod mail;
+use pilune_core::settings::mail::Step as MailStep;
 
 /// Cỡ cửa sổ mặc định, chưa nhân tỉ lệ hiển thị.
 pub const SIZE: (f32, f32) = (900.0, 640.0);
@@ -3748,7 +3749,7 @@ fn clock_options(cx: &Cx) -> N {
 
 fn clock(cx: &Cx, s: &Settings) -> Vec<N> {
     if s.mail.step != MailStep::List {
-        return thu::wizard(cx, s);
+        return mail::wizard(cx, s);
     }
     let c = &cx.app.config;
     let calendars: Vec<_> = c
@@ -3779,8 +3780,8 @@ fn clock(cx: &Cx, s: &Settings) -> Vec<N> {
         note(t!("Google Lịch: Cài đặt, chọn lịch, chép Địa chỉ bí mật ở định dạng iCal. Outlook: Cài đặt, Lịch dùng chung, Phát hành lịch, chép liên kết ICS.", "Google Calendar settings > calendar > copy secret iCal address. Outlook settings > Shared calendars > Publish > copy ICS link.")),
         blank(Len::Px(1.0), 20.0),
         clock_options(cx),
-        thu::accounts(cx, s),
-        note(thu::privacy_note()),
+        mail::accounts(cx, s),
+        note(mail::privacy_note()),
         blank(Len::Px(1.0), 20.0),
         group(t!("Thời tiết", "Weather"), weather_rows(cx, s)),
     ];
@@ -3931,6 +3932,11 @@ fn privacy(cx: &Cx) -> Vec<N> {
         t!("Thư", "Mail"),
         &tf!("{}, 5 phút một lần", "{} every 5 min", mail_hosts.join(", ")),
     );
+    add(
+        c.cap_nhat.tu_dong && cx.app.update != Update::NotInstalled,
+        t!("Tự cập nhật", "Automatic updates"),
+        t!("github.com, mỗi ngày một lần, không gửi gì về bạn", "github.com once a day, nothing about you is sent"),
+    );
     for id in cx.app.on_bar() {
         if let Some(i) = find(id).filter(|i| !i.net.is_empty()) {
             let off = i.id == "github" && !c.github.bat || i.id == "lich" || i.id == "server" || i.id == "thu";
@@ -3989,6 +3995,16 @@ fn privacy(cx: &Cx) -> Vec<N> {
 
 // ---- Giới thiệu ----
 
+fn update_row(app: &pilune_core::app::App) -> N {
+    let right = match &app.update {
+        Update::Ready(_) => button(t!("Cập nhật ngay", "Update now"), Action::InstallUpdate),
+        Update::NotInstalled => blank(Len::Px(1.0), 1.0),
+        state if state.busy() => blank(Len::Px(1.0), 1.0),
+        _ => button(t!("Tìm bản mới", "Check for updates"), Action::CheckUpdate),
+    };
+    setting(t!("Bản mới", "Updates"), &app.update.text(), right)
+}
+
 fn about(cx: &Cx, s: &Settings) -> Vec<N> {
     let app = cx.app;
     let mut transfer = vec![
@@ -4016,7 +4032,9 @@ fn about(cx: &Cx, s: &Settings) -> Vec<N> {
             "",
             vec![
                 line(vec![words("Pilune", &tf!("Bản {}", "Version {}", env!("CARGO_PKG_VERSION"))), button(t!("Mã nguồn mở đã dùng", "Open source credits"), Action::OpenLicenses)]).h(Len::Px(58.0)),
-                setting(t!("Chạy cùng Windows", "Start with Windows"), "", onoff(cx, t!("Chạy cùng Windows", "Start with Windows"), app.autostart, Action::Autostart(!app.autostart))),
+                update_row(app),
+                toggle(cx, t!("Tự cập nhật", "Update automatically"), t!("Mỗi ngày hỏi GitHub một lần", "Asks GitHub once a day"), app.config.cap_nhat.tu_dong, "cap_nhat", "tu_dong"),
+                setting(t!("Chạy cùng Windows", "Start with Windows"), t!("Mở ngay khi bạn đăng nhập", "Opens as soon as you sign in"), onoff(cx, t!("Chạy cùng Windows", "Start with Windows"), app.autostart, Action::Autostart(!app.autostart))),
                 setting(
                     t!("Taskbar của Windows", "Windows taskbar"),
                     if app.taskbar_shown { t!("Đang hiện", "Visible") } else { t!("Đang ẩn, thoát Pilune thì tự hiện lại", "Hidden until Pilune exits") },
@@ -4092,7 +4110,7 @@ fn style_slider_and_search_at_both_edges() {
 #[test]
 fn terminal_pictures() {
     use pilune_ui::{Ink, layout, paint, save_png, sample_pic};
-    let Some(dir) = std::env::var_os("RA") else { return };
+    let Some(dir) = std::env::var_os("PILUNE_OUT") else { return };
     // Đổi ngôn ngữ trong tiến trình thử riêng để không ảnh hưởng bài khác.
     if std::env::var_os("PILUNE_TERM_PICTURES").is_none() {
         assert!(std::process::Command::new(std::env::current_exe().unwrap())
@@ -4139,7 +4157,7 @@ fn focus_pictures() {
         msg::{Msg, Page},
     };
     use pilune_ui::{Ink, layout, paint, sample_pic, save_png};
-    let dir = std::path::PathBuf::from(std::env::var_os("RA").unwrap());
+    let dir = std::path::PathBuf::from(std::env::var_os("PILUNE_OUT").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     let ink = Ink::new().unwrap();
     for en in [false, true] {

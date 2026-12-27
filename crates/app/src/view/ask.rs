@@ -283,7 +283,7 @@ mod tests {
             let n = panel(&cx);
             let l = layout(&ink, &n, 1024., 1200.);
             assert_eq!(l.rect.w, width(&cx));
-            if let Ok(dir) = std::env::var("RA") {
+            if let Ok(dir) = std::env::var("PILUNE_OUT") {
                 save_png(
                     &paint(&ink, &n, &l, 1.),
                     &std::path::Path::new(&dir).join(format!("{name}.png")),

@@ -21,7 +21,7 @@ use windows::Globalization::GeographicRegion;
 use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
-pub use crate::art_worker::{ArtPlayer, WORKER_ARG, WorkerStats, run_worker};
+pub use crate::art_worker::{ArtPlayer, WORKER_ARG, run_worker};
 
 use crate::http::{self, percent_encode};
 use crate::worker;

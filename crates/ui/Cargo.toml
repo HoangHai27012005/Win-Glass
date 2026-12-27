@@ -8,20 +8,10 @@ license.workspace = true
 [features]
 measure = []
 # Dữ liệu và icon mẫu để dựng ảnh so với mockup.
-mau = []
+sample = []
 
 [lints]
 workspace = true
-
-[[example]]
-name = "ve"
-required-features = ["mau"]
-
-[[example]]
-name = "dong"
-
-[[example]]
-name = "bia_dong"
 
 [dependencies]
 pilune-core.workspace = true

@@ -3,7 +3,7 @@
 //! Tiện ích hỏi dịch vụ công khai (thời tiết, tỷ giá, tin, npm, crates.io, PyPI, tiền số, tình trạng
 //! dịch vụ) lấy số thật qua mạng. Phần có thể là chuyện riêng của người dùng thì dùng dữ liệu mẫu.
 //!
-//! `CANH=<thư mục> cargo test -p pilune --test canh -- --ignored readme`, rồi `node tools/anh-readme.mjs <thư mục>`.
+//! `PILUNE_SCENES=<thư mục> cargo test -p pilune --test scenes -- --ignored readme`, rồi `node tools/readme-stills.mjs <thư mục>`.
 use super::*;
 
 mod film;
@@ -214,7 +214,7 @@ fn rich(pic: &dyn Fn(&str) -> Pic) -> App {
     ];
     let shelf = |name: &str, folder: &str, size, icon: &str| ShelfItem { path: format!(r"C:\Users\demo\{folder}\{name}"), name: name.into(), folder: folder.into(), size, exists: true, icon: Some(pic(icon)) };
     app.shelf = vec![shelf("wireframe.png", "Pictures", Some(2_480_000), "k-image"), shelf("Project report.pdf", "Documents", Some(842_000), "k-document-text"), shelf("assets", "Projects", None, "f-folder")];
-    app.snap_history = ["bierstadt-nho", "gogh-nho", "pourville-nho"].iter().enumerate().map(|(i, p)| pilune_core::snap::HistoryItem {
+    app.snap_history = ["bierstadt-small", "gogh-small", "pourville-small"].iter().enumerate().map(|(i, p)| pilune_core::snap::HistoryItem {
         path: format!(r"C:\tmp\{i}.png"), name: ["Mount Starr King.png", "The Large Plane Trees.png", "Low Tide at Pourville.png"][i].into(), w: 1920, h: 1080, at: sample::NOW - 45 - 600 * i as i64, thumb: Some(pic(p)),
     }).collect();
 
@@ -411,7 +411,7 @@ fn moving(s: &Scene, pic: &dyn Fn(&str) -> Pic) {
     let mut covers: Vec<_> = std::fs::read_dir(dir.join("bia")).into_iter().flatten().map(|f| f.unwrap().path()).collect();
     covers.sort();
     if covers.is_empty() {
-        return eprintln!("Chạy node tools/anh-readme.mjs <thư mục> --bia rồi chạy lại bài này");
+        return eprintln!("Chạy node tools/readme-stills.mjs <thư mục> --bia rồi chạy lại bài này");
     }
     let lyrics = real_lyrics();
     let (from, change, to) = (lyrics.lines[LINE].at, lyrics.lines[LINE + 1].at, lyrics.lines[LINE + 2].at);
@@ -611,7 +611,7 @@ type Draw = fn(&Scene, &dyn Fn(&str) -> Pic);
 fn draw(f: Draw) {
     let ink = Ink::new().unwrap();
     lang::set_english(true);
-    let dir = PathBuf::from(std::env::var_os("CANH").expect("đặt CANH là thư mục ra"));
+    let dir = PathBuf::from(std::env::var_os("PILUNE_SCENES").expect("đặt CANH là thư mục ra"));
     std::fs::create_dir_all(&dir).unwrap();
     f(&Scene { ink: &ink, art: Default::default(), dir: Some(dir) }, &|s| sample_pic(&ink, s));
 }

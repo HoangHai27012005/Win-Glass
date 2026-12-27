@@ -65,7 +65,6 @@ jobs:
             'measures_windows_search_timing_without_printing_paths'
             'system_index_accepts_escaped_query'
             # Audio endpoints, wireless radios, USB, power and battery
-            'peak_reads_valid_range_and_releases_after_idle'
             'reads_sound_and_power_without_changes'
             'windows_accepts_the_device_query'
             'reads_radios_without_hanging'

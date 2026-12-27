@@ -25,7 +25,7 @@ const FETCH_AT_ONCE: usize = 6;
 const WH_LIMIT_PER_MIN: usize = 45;
 
 /// 24 tranh CC0 chọn sẵn của Cleveland Museum: mã, số hiệu (thư mục ảnh trên máy chủ), tên tiếng Việt, tác giả và năm.
-/// Biết trước hết nên mở thẻ là có tên ngay, chỉ phải tải ảnh nhỏ. 6 bức đầu là ảnh mẫu trong GIAY-PHEP.md.
+/// Biết trước hết nên mở thẻ là có tên ngay, chỉ phải tải ảnh nhỏ. 6 bức đầu là ảnh mẫu trong THIRD-PARTY-NOTICES.md.
 const CURATED_ART: [(u32, &str, (&str, &str), &str); 24] = [
     (93014, "1917.1335", ("Núi Schroon sau cơn bão", "Schroon Mountain after a storm"), "Thomas Cole, 1838"),
     (125234, "1947.196", ("Thủy triều xuống ở Pourville", "Low tide at Pourville"), "Claude Monet, 1882"),

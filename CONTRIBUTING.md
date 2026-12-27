@@ -7,7 +7,7 @@ Thank you for helping. English and Vietnamese are both fine for issues, comments
 - **Try it on your PC** and [report what breaks](https://github.com/JunnDung/pilune/issues/new/choose). Unusual monitors, scaling, laptops and Windows builds are the least tested.
 - **Pick a [good first issue](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).** Leave a comment so nobody does the same work twice.
 - **[Write a plugin](docs/plugins.md).** One TOML file, no Rust needed.
-- **Translate.** The interface is bilingual, but much of the documentation is still Vietnamese only.
+- **[Translate](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3Atranslation).** Bring Pilune and its README to your language.
 
 For a large change, open an issue before writing the code. That saves you from building something that will not be merged.
 
@@ -35,12 +35,12 @@ Running `pilune.exe` hides the Windows taskbar. `pilune.exe --restore` brings it
 A test draws every panel, and a script arranges the frames into `docs/media`. The script needs Node.js 22 and Chrome or Edge. The test needs a network connection for the public data. Add names such as `start` or `widgets-pc` to either script to redo only those.
 
 ```powershell
-$env:CANH = "$env:TEMP\pilune-images"
-cargo test -p pilune --test canh -- --ignored readme
-node tools/anh-readme.mjs $env:CANH --bia      # split the animated cover into frames
-cargo test -p pilune --test canh -- --ignored readme::pictures::motion
-node tools/anh-readme.mjs $env:CANH            # stills and lyrics
-node tools/phim-readme.mjs $env:CANH           # animations, scripted in tools/phim-readme-canh.mjs
+$env:PILUNE_SCENES = "$env:TEMP\pilune-images"
+cargo test -p pilune --test scenes -- --ignored readme
+node tools/readme-stills.mjs $env:PILUNE_SCENES --bia      # split the animated cover into frames
+cargo test -p pilune --test scenes -- --ignored readme::pictures::motion
+node tools/readme-stills.mjs $env:PILUNE_SCENES            # stills and lyrics
+node tools/readme-film.mjs $env:PILUNE_SCENES           # animations, scripted in tools/readme-film-scenes.mjs
 ```
 
 ## Conventions
@@ -49,7 +49,8 @@ node tools/phim-readme.mjs $env:CANH           # animations, scripted in tools/p
 - Add a test that fails without your change when behavior changes.
 - `App::on` changes state and returns effects. Slow work belongs in a worker.
 - Put a `// SAFETY:` comment directly above every `unsafe` block.
-- Write both languages where text is used:
+- Use English for file names, names in code and commit messages.
+- Write both languages where text is shown to the user:
 
   ```rust
   use pilune_core::{t, tf};
@@ -60,6 +61,7 @@ node tools/phim-readme.mjs $env:CANH           # animations, scripted in tools/p
   If you do not speak Vietnamese, write the English text twice and say so in the pull request.
 - Use invented data in tests and screenshots. Never include real logs, names, tokens or notification text. The README images may show public service data such as weather or package downloads.
 - When a feature is added, renamed or removed, update [README.md](README.md) and [README.vi.md](README.vi.md).
+- For a release, raise `version` in `Cargo.toml`, tag it `vX.Y.Z` and attach `Pilune-Setup.exe` from `tools/package.ps1` under that exact name. Installed copies look for it.
 - Add licence information for new assets. Logos are used only when their owner clearly allows it.
 
 Contributions are licensed under [GPL-3.0-or-later](LICENSE). By taking part you agree to the [code of conduct](CODE_OF_CONDUCT.md).

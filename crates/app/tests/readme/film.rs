@@ -1,5 +1,5 @@
 //! Các bước của từng đoạn phim ngắn trong README. Mỗi bước là một trạng thái thật của app,
-//! `tools/phim-readme.mjs` nối chúng lại bằng con trỏ, phím bấm và chuyển động lò xo.
+//! `tools/readme-film.mjs` nối chúng lại bằng con trỏ, phím bấm và chuyển động lò xo.
 use super::*;
 use pilune::view::snap::{
     ToolbarCmd, alpha_blit, compose_editing, compose_selection, render_export,

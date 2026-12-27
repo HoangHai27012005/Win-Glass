@@ -117,4 +117,4 @@ Requests may only use HTTPS or localhost, and only domains written in the file. 
 
 Bundled plugins are written in Vietnamese and translated by [`plugin-en.tsv`](../crates/core/src/plugin-en.tsv). Your own plugin can use any language.
 
-The [full reference](plugin.md) covers every key and filter. It is in Vietnamese, and an English translation is a welcome contribution. The [29 bundled plugins](../crates/platform/plugin) are working examples.
+The [full reference](plugin-reference.md) covers every key and filter. The [29 bundled plugins](../crates/platform/plugin) are working examples.

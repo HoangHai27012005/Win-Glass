@@ -1,5 +1,6 @@
 use super::*;
 use std::os::windows::io::AsRawHandle;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_MESSAGE, IDI_APPLICATION, LoadIconW, SendMessageW, WM_QUIT,
@@ -64,7 +65,6 @@ fn serve(tx: mpsc::Sender<usize>) {
         let h = create(w!("Pilune.Test.Replay"), Some(receiver));
         STATE.set(Some(HostState {
             emit: Arc::new(|_| {}),
-            fake_explorer: None,
             target: Some((target, pid_of(target))),
             win_dir: String::new(),
             created_msg: 0,

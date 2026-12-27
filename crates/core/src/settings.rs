@@ -121,7 +121,7 @@ pub struct Settings {
     pub editing: Option<Slot>,
     pub text: String,
     pub turn: u32,
-    pub mail: thu::Wizard,
+    pub mail: mail::Wizard,
     /// Thời điểm viên thuốc xem thử chuyển động co lại về cỡ nghỉ.
     pub motion_pulse_until: Option<Ms>,
     pub wheel_preview: Option<u8>,
@@ -246,7 +246,7 @@ pub fn key_matches(hint: &str, text: &str) -> bool {
         && text.starts_with(prefix) && (16..=2560).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
-pub mod thu;
+pub mod mail;
 
 impl Settings {
     /// Danh sách trang hiện ở cột trái.
@@ -339,7 +339,7 @@ pub enum Do {
     Remove(String, String, String),
     RemoveSite(String),
     RemoveCalendar(String),
-    Mail(thu::Do),
+    Mail(mail::Do),
     /// Đặt lên thanh, hoặc bỏ xuống khi `None`.
     Place(WidgetId, Option<Side>),
     /// Hiện hoặc ẩn một phần của cụm trên thanh. Phần cuối cùng còn lại thì không ẩn được.
@@ -461,7 +461,7 @@ pub enum Account {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     Reset(bool),
-    Mail(u64, thu::Job),
+    Mail(u64, mail::Job),
     CancelMail(u64),
     /// Cất vào Credential Manager. Trống là xoá.
     Secret(String, String, String),
@@ -540,7 +540,7 @@ impl App {
             && let Some(s) = &mut self.settings {
             s.reset=None;
             s.cancel_mail(fx);
-            s.mail = thu::Wizard::default();
+            s.mail = mail::Wizard::default();
         }
         match what {
             Do::Open(tab) => {
@@ -637,8 +637,8 @@ impl App {
                 put(fx, "lich", "nguon", Value::List(list));
             }
             Do::Mail(action) => {
-                if action == thu::Do::Accounts
-                    || (action == thu::Do::Add && (self.open.is_some() || self.settings.as_ref().is_none_or(|s| s.tab != Tab::Clock))) {
+                if action == mail::Do::Accounts
+                    || (action == mail::Do::Add && (self.open.is_some() || self.settings.as_ref().is_none_or(|s| s.tab != Tab::Clock))) {
                     self.settings_do(mon, Do::Open(Tab::Clock), fx);
                 }
                 if let Some(s) = &mut self.settings {
@@ -806,7 +806,7 @@ impl App {
                     return;
                 }
                 match &mut self.settings {
-                    Some(s) if s.mail.step != thu::Step::List => s.mail_back(&self.config.thu, fx),
+                    Some(s) if s.mail.step != mail::Step::List => s.mail_back(&self.config.thu, fx),
                     Some(s) if s.delete_page => s.delete_page = false,
                     Some(s) if s.editing.is_some() => {
                         s.editing = None;
@@ -2000,7 +2000,7 @@ mod tests {
 
     #[test]
     fn mail_preserves_input_and_ignores_cancelled_results() {
-        use thu::{Do as M, Job, Provider, Step};
+        use super::mail::{Do as M, Job, Provider, Step};
         let mut app = app();
         app.config.thu.google_client_id = Some(String::new());
         let mut send = |action| run(&mut app, Do::Mail(action));
@@ -2011,7 +2011,7 @@ mod tests {
         let fx = send(M::Submit);
         let [Effect::Settings(Ask::Mail(id, Job::Imap { password, .. }))] = &fx[..] else { panic!() };
         assert_eq!(password.0, "abcdefghijklmnop");
-        send(M::Done(*id, Err(thu::Failure::Message("lỗi"))));
+        send(M::Done(*id, Err(mail::Failure::Message("lỗi"))));
         let m = &app.settings.as_ref().unwrap().mail;
         assert_eq!(m.password.0, "abcd efgh ijkl mnop");
         assert_eq!(m.error, Some("lỗi"));

@@ -39,7 +39,7 @@ flowchart LR
 
 ## Vietnamese names
 
-Comments, test names and configuration keys are mostly Vietnamese. New code can use either language. These appear most often:
+Many comments and all configuration and plugin keys are Vietnamese. New files, names and commit messages use English. These words appear most often:
 
 | Word | Meaning | Word | Meaning |
 |---|---|---|---|

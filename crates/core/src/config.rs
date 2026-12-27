@@ -48,6 +48,7 @@ pub struct Config {
     pub hinh_nen: WallsConfig,
     pub tai_xuong: DownloadsConfig,
     pub tac_vu: TaskMgrConfig,
+    pub cap_nhat: UpdateConfig,
     /// Ô người dùng điền cho từng plugin, theo tên thư mục của nó. Khoá bí mật không nằm ở đây.
     pub plugin: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -1225,6 +1226,19 @@ pub struct TaskMgrConfig {
     pub lich_su: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdateConfig {
+    /// Mỗi ngày hỏi GitHub một lần, có bản mới thì tải ở nền và cài khi mở Pilune lần sau.
+    pub tu_dong: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self { tu_dong: true }
+    }
+}
+
 impl Default for TaskMgrConfig {
     fn default() -> Self {
         Self { lich_su: true }
@@ -1647,6 +1661,10 @@ qua_hyperdownload = false
 [tac_vu]
 # Ghi lịch sử CPU, RAM, ổ đĩa, GPU mỗi phút trong tối đa 30 ngày. Chỉ lưu tên app và số liệu trên máy này.
 lich_su = true
+
+[cap_nhat]
+# Mỗi ngày hỏi GitHub một lần. Có bản mới thì tải ở nền và cài khi mở Pilune lần sau.
+tu_dong = true
 ";
 
 /// Đọc cấu hình từ chuỗi TOML. Mọi lỗi đều kèm số dòng để báo trên pill.

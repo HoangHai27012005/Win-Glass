@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Pilune appears as soon as you sign in. It starts from a logon task, because Windows 11 can hold back normal startup apps for more than a minute.
+- Installed copies update themselves from GitHub Releases. The download is checked against its SHA-256 and installed the next time Pilune opens, or right away from Settings, About.
+- The installer has a new look, shows each step and the version you are moving from, and reopens the existing copy if something goes wrong.
+- Task Manager uses less CPU when the pointer moves between process rows.
 - The README shows every feature group with a short animation, in English and Vietnamese.
 - Sorting rules by type now create folders with English names when the interface is in English.
 - Moving the mouse no longer wakes Pilune hundreds of times per second.

@@ -1,4 +1,4 @@
-//! Tạo bằng `node tools/mau.mjs --icon`. Đừng sửa tay.
+//! Tạo bằng `node tools/mockup-capture.mjs --icon`. Đừng sửa tay.
 
 pub type Sheet = &'static [(&'static str, [u32; 12])];
 
@@ -352,10 +352,10 @@ pub static COLOR: Sheet = &[
 ];
 
 /// BGRA nhân sẵn alpha.
-pub static PIXELS: &[u8] = include_bytes!("../assets/icon-mau.bin");
+pub static PIXELS: &[u8] = include_bytes!("../assets/icon-color.bin");
 
 /// Icon của app khác, chỉ để dựng ảnh so với mockup. Khi chạy thật thì lấy icon từ chính app.
-#[cfg(any(test, feature = "mau"))]
+#[cfg(any(test, feature = "sample"))]
 pub mod sample {
     use super::Sheet;
     #[rustfmt::skip]

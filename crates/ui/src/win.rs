@@ -2979,6 +2979,8 @@ struct WinState<A> {
     scale: f32,
     visible: bool,
     compact: bool,
+    /// Chỗ trống giữ sẵn phía trên nội dung của lớp phủ thu gọn. 0 là ôm khít.
+    drag_room: f32,
     first_commit: Option<Arc<FirstFrame>>,
     discarded_while_hidden: bool,
     saved_frames: Vec<Frame<A>>,
@@ -3201,6 +3203,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 scale: 1.0,
                 visible: false,
                 compact: false,
+                drag_room: 0.0,
                 first_commit: None,
                 discarded_while_hidden: false,
                 saved_frames: Vec::new(),
@@ -3451,6 +3454,12 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             let area = st.area;
             self.inner.apply_area(&mut st, area);
         }
+    }
+
+    /// Lớp phủ thu gọn chứa món kéo được: giữ sẵn `room` phía trên và ghim mép trái vào mép màn hình,
+    /// để kéo một món không phải dời góc cửa sổ từng pixel. Phần trống nằm ngoài vùng cửa sổ nên không chặn chuột.
+    pub fn drag_room(&self, room: f32) {
+        self.inner.state.borrow_mut().drag_room = room;
     }
 
     /// Chờ Composition nhận lớp phủ đầu tiên nhưng vẫn cho luồng giao diện nhận phím thả Alt.
@@ -4051,6 +4060,10 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         st.area = area;
         let (left, top) = if !st.compact {
             st.origin
+        } else if st.drag_room > 0.0 {
+            let room = (st.drag_room * st.scale).round() as i32;
+            let top = if st.visible { area.top.min(st.hwnd_rect.top) } else { area.top - room };
+            (st.origin.0, top.max(st.origin.1))
         } else if st.visible {
             (area.left.min(st.hwnd_rect.left), area.top.min(st.hwnd_rect.top))
         } else {
@@ -5140,15 +5153,21 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return Some(out);
         }
 
+        // Kéo quá chỗ giữ sẵn thì món dừng ở đó, cửa sổ không dời theo. Nới vùng hết chỗ đó ngay lần đầu,
+        // vì đổi vùng từng pixel cũng làm khựng.
+        let room_top = (st.drag_room > 0.0 && st.compact).then(|| (st.hwnd_rect.top - st.origin.1) as f32 / scale);
+        let keep = |y: f32| room_top.map_or(y, |top| y.max(top - lifted_rect(RectF::default()).y));
+        let full = |r: RectF| room_top.map_or(r, |top| RectF { y: top, h: r.y + r.h - top, ..r });
         if let Some(g) = &st.ghost {
-            g.move_to((lx, ly), scale);
-            let r = g.rect_at((lx, ly));
+            let at = (lx, keep(ly - g.grab_offset.1) + g.grab_offset.1);
+            g.move_to(at, scale);
+            let r = full(g.rect_at(at));
             self.expand_hwnd_to_include(st, r);
         }
         let held = std::mem::take(&mut st.active_press.as_mut()?.sort.as_mut()?.held);
         for (key, from) in &held {
-            let at = RectF { x: from.x + lx - down.0, y: from.y + ly - down.1, ..*from };
-            self.expand_hwnd_to_include(st, lifted_rect(at));
+            let at = RectF { x: from.x + lx - down.0, y: keep(from.y + ly - down.1), ..*from };
+            self.expand_hwnd_to_include(st, full(lifted_rect(at)));
             if let Some(f) = st.frames.iter_mut().find(|f| f.id == *key) {
                 f.hold_at(at.x, at.y, scale);
             }
@@ -7302,6 +7321,35 @@ mod tests {
     }
 
     #[test]
+    fn dragging_on_a_compact_bar_never_moves_the_window() {
+        let ui = Ui::new().unwrap();
+        let win: Win<Row> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(-1920, 0, 1.25);
+        win.compact_overlay(true);
+        win.drag_room(320.0);
+        let chip = |id: u64, x: f32| {
+            let content = Node::new(Kind::Space).size(60.0, 30.0).bg(OK).sort(id, Some(Row::Sort));
+            Frame { id: Key::at("chip", id), rect: RectF { x, y: 826.0, w: 60.0, h: 30.0 }, ..at_origin(content, 60.0, 30.0) }
+        };
+        win.set(vec![chip(1, 8.0), chip(2, 80.0)]);
+        win.visible(true);
+        let start = win.inner.state.borrow().hwnd_rect;
+        let client = |x: i32, y: i32| (x * 5 / 4 - 1920 - start.left, y * 5 / 4 - start.top);
+        let (x, y) = client(30, 840);
+        win.inner.handle_lbutton_down(x, y);
+        for i in 1..=80 {
+            let (x, y) = client(30 - i, 840 - i * 9);
+            win.inner.handle_mouse_move(x, y);
+            let st = win.inner.state.borrow();
+            assert_eq!((st.hwnd_rect.left, st.hwnd_rect.top), (start.left, start.top));
+            let held = st.frames.iter().find_map(|f| f.held).unwrap();
+            assert!((lifted_rect(held).y * 1.25) as i32 >= start.top, "món đang kéo không bị cắt");
+        }
+        win.inner.handle_lbutton_up(0, 0);
+        assert_eq!(win.inner.state.borrow().hwnd_rect.top, start.top);
+    }
+
+    #[test]
     fn sort_groups_isolate_app_icons_from_clusters() {
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum Ev {
@@ -8410,6 +8458,29 @@ mod tests {
     }
 
     #[test]
+    fn row_hover_moves_immediately_without_another_frame() {
+        let ui = Ui::new().unwrap();
+        let win: Win<()> = Win::new(&ui, true, |_| {}).unwrap();
+        win.origin(-32000, -32000, 1.0);
+        let button = || Node::new(Kind::Space).size(200.0, 32.0).hover(WHITE).button("row", ());
+        let rows = crate::node::col([button(), button()]);
+        win.inner.apply_frames(vec![at_origin(rows, 200.0, 64.0)], false);
+        let (x, y) = {
+            let mut st = win.inner.state.borrow_mut();
+            // Chỉ gọi hàm xử lý toạ độ giả, không đăng ký theo dõi chuột thật.
+            st.tracking_mouse = true;
+            (st.origin.0 + 10 - st.hwnd_rect.left, st.origin.1 + 10 - st.hwnd_rect.top)
+        };
+        for offset in [0, 32, 0] {
+            let _ = win.inner.handle_mouse_move(x, y + offset);
+            let st = win.inner.state.borrow();
+            let overlay = st.hover_overlay.as_ref().unwrap();
+            assert!(overlay.visible);
+            assert_eq!(overlay.drawn.unwrap().0.y, offset as f32);
+        }
+    }
+
+    #[test]
     fn the_hover_glow_follows_the_button_that_changes_under_a_still_pointer() {
         let ui = Ui::new().unwrap();
         let win: Win<()> = Win::new(&ui, true, |_| {}).unwrap();
@@ -9086,10 +9157,10 @@ mod tests {
             let _ = ReleaseDC(None, screen);
             px
         };
-        if let Ok(dir) = std::env::var("RA") {
+        if let Ok(dir) = std::env::var("PILUNE_OUT") {
             let out = std::path::Path::new(&dir);
             let _ = std::fs::create_dir_all(out);
-            crate::mau::save_png(
+            crate::sample::save_png(
                 &pilune_core::data::Bitmap { w: 480, h: 260, px: px.clone() },
                 &out.join("kinh-in-tree-blur.png"),
             )

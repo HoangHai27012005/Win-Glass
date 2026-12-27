@@ -83,6 +83,7 @@ pub enum Event {
     /// Không ẩn được taskbar, kèm lý do để hiện.
     TaskbarBusy(String),
     Autostart(bool),
+    Update(crate::update::Update),
     /// Mọi app trên máy, xếp theo tên. Gửi lại khi có app cài thêm hoặc gỡ đi.
     Installed(Vec<Installed>),
     /// Icon đã hỏi bằng [`Effect::LoadIcons`]. App không có icon thì không có trong danh sách.
@@ -650,6 +651,8 @@ pub enum Action {
     OpenLicenses,
     ShowTaskbar,
     Autostart(bool),
+    CheckUpdate,
+    InstallUpdate,
     Quit,
 }
 
@@ -794,5 +797,7 @@ pub enum Effect {
     OpenLicenses,
     ShowTaskbar,
     SetAutostart(bool),
+    CheckUpdate,
+    InstallUpdate,
     Quit,
 }

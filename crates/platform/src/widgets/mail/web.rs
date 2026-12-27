@@ -2,7 +2,7 @@
 use super::*;
 use crate::{http, oauth};
 use pilune_core::config::MailConfig;
-use pilune_core::settings::thu::Provider;
+use pilune_core::settings::mail::Provider;
 use pilune_core::widget::mail::{GOOGLE, MAX_PREVIEW, MICROSOFT, MailItem};
 use serde_json::Value;
 

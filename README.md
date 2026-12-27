@@ -25,7 +25,7 @@
 
 The Windows taskbar shows which apps are open. Pilune also shows what you are doing: the song and its lyrics, the timer, the next meeting, the message you can answer without leaving your work. If you code, it also follows your agents, AI limits, Git and dev servers. Turn off whatever you do not need. It is native Rust drawing through Direct2D and Windows.UI.Composition. There is no Electron and no web view.
 
-During everyday use on the development PC, the bar held **35 MB** of private memory shortly after starting and **45 to 47 MB** after an hour. One sampled minute took about **0.1 %** of a 16-thread CPU, and the average since startup was 0.27 %. See [how it is measured](docs/do-hieu-nang.md) (Vietnamese).
+During everyday use on the development PC, the bar held **35 MB** of private memory shortly after starting and **45 to 47 MB** after an hour. One sampled minute took about **0.1 %** of a 16-thread CPU, and the average since startup was 0.27 %.
 
 ## Features
 
@@ -176,7 +176,7 @@ Every animation below is Pilune drawing its own interface. Almost everything can
 <img src="docs/media/planning.webp" width="100%" alt="Calendar, mail, subscriptions, to-do and notes">
 
 - **Calendar** from Google, Outlook or any ICS link, with lunar dates. Two reminders and a Join button for online meetings.
-- **Mail:** unread count, senders and subjects from several accounts. App passwords and automatic IMAP discovery. Google and Microsoft browser sign-in needs an [app registration](docs/dang-ky-dang-nhap.md) (Vietnamese).
+- **Mail:** unread count, senders and subjects from several accounts. App passwords and automatic IMAP discovery. Google and Microsoft browser sign-in needs an [app registration](docs/mail-sign-in.md).
 - **Subscriptions:** renewals and trials with reminders, and totals per month and year for each currency.
 
 ### Looking after the PC
@@ -221,6 +221,7 @@ Every animation below is Pilune drawing its own interface. Almost everything can
 - Eleven sections in everyday words, and a search that understands phrases such as “hide bar”.
 - Changed settings are marked. Reset one page and undo it, or reset everything with a backup.
 - Export and import a `.pilune` file, without addresses, private paths or secrets.
+- New versions download in the background and install the next time Pilune opens. Turn this off in Settings → About.
 - English and Vietnamese.
 
 ### Extra tools if you code
@@ -317,7 +318,7 @@ Services that support it offer browser sign-in or reuse the official command-lin
 | Print Screen | Screenshot |
 | Volume keys | Volume on the pill |
 
-Each one can be given back to Windows in Settings → Shortcuts and Start. The Windows key alone can be blocked in fullscreen games. If a game flickers when you switch away, see [these tips](docs/choi-game.md) (Vietnamese).
+Each one can be given back to Windows in Settings → Shortcuts and Start. The Windows key alone can be blocked in fullscreen games.
 
 #### Privacy and recovery
 
@@ -335,7 +336,7 @@ The songs are real: *Blinding Lights* by The Weeknd and *Kill Bill* by SZA, with
 
 ## Install
 
-Pilune needs Windows 11 (x64). Get `Pilune-Setup.exe` from [Releases](https://github.com/JunnDung/pilune/releases), or [build it](#build-from-source). It installs for the current user without administrator rights. The installer is not code-signed yet, so SmartScreen may warn about an unknown publisher. Compare the SHA-256 on the release page first.
+Pilune needs Windows 11 (x64). Get `Pilune-Setup.exe` from [Releases](https://github.com/JunnDung/pilune/releases), or [build it](#build-from-source). It installs for the current user without administrator rights, starts with Windows as soon as you sign in, and keeps itself up to date from GitHub Releases. The installer is not code-signed yet, so SmartScreen may warn about an unknown publisher. Compare the SHA-256 on the release page first.
 
 **To get the Windows taskbar back**, run this in PowerShell, or uninstall Pilune in Windows Settings → Apps:
 
@@ -357,7 +358,7 @@ cargo build --locked --release -p pilune -p pilune-clean
 .\target\release\pilune.exe --restore  # stop and bring the taskbar back
 ```
 
-`.\tools\dong-goi.ps1` builds the installer.
+`.\tools\package.ps1` builds the installer.
 
 ## Contributing
 
@@ -374,4 +375,4 @@ Open work is in the [issues](https://github.com/JunnDung/pilune/issues). What ha
 
 ## License and credits
 
-Pilune is [GPL-3.0-or-later](LICENSE). See [third-party notices](GIAY-PHEP.md) and [artwork credits](docs/mockup/assets/GIAY-PHEP.md). The painting is Thomas Cole's *View of Schroon Mountain* (1838), Cleveland Museum of Art, CC0. Product names and logos belong to their owners. They identify integrations and imply no affiliation or endorsement.
+Pilune is [GPL-3.0-or-later](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) and [artwork credits](docs/mockup/assets/LICENSES.md). The painting is Thomas Cole's *View of Schroon Mountain* (1838), Cleveland Museum of Art, CC0. Product names and logos belong to their owners. They identify integrations and imply no affiliation or endorsement.

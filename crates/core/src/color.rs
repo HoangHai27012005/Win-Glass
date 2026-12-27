@@ -292,11 +292,6 @@ impl Theme {
         }
     }
 
-    /// Giữ nền theo hình nền, chỉ thay màu nhấn.
-    pub fn with_accent(&self, accent: Color) -> Theme {
-        Theme { accent, accent_light: mix_white(accent, 0.58), ..self.clone() }
-    }
-
     /// Đè chủ đề và chất liệu nền lên bộ màu gốc của màn hình này.
     /// Chủ đề `Theo hình nền` mặc định trả về đúng bản gốc (sai lệch 0 điểm ảnh).
     pub fn with(&self, look: &Look) -> Theme {

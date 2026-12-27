@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 use std::ffi::c_void;
-use pilune_platform::quyen::Ask;
+use pilune_platform::elevation::Ask;
 use std::process::ExitCode;
 use windows::{
     Win32::{
@@ -499,7 +499,7 @@ fn main() -> ExitCode {
         };
     }
     if strs.as_slice() == ["--quyen"] {
-        return match pilune_platform::quyen::serve(|ask| match ask {
+        return match pilune_platform::elevation::serve(|ask| match ask {
             Ask::Close(hwnd, pid) => close_window(hwnd as usize, pid).is_ok(),
             Ask::Zones(zones) => zones.into_iter().all(|z| run(z).is_ok()),
         }) {

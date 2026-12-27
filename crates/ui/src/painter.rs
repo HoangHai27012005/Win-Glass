@@ -159,7 +159,7 @@ pub struct WarpPainter {
     graphics_device: CompositionGraphicsDevice,
 }
 
-#[cfg(any(test, feature = "mau"))]
+#[cfg(any(test, feature = "sample"))]
 thread_local! {
     pub(crate) static PAINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -264,7 +264,7 @@ impl WarpPainter {
         };
         #[cfg(feature = "measure")]
         let _span = crate::measure::span("paint");
-        #[cfg(any(test, feature = "mau"))]
+        #[cfg(any(test, feature = "sample"))]
         PAINTS.set(PAINTS.get() + 1);
         let dpi = 96.0 * s;
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;

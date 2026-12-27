@@ -54,6 +54,7 @@ pub mod taskbar;
 pub mod taskmgr;
 pub mod tokens;
 pub mod tray;
+pub mod update;
 pub mod wallpaper;
 pub mod walls;
 pub mod widgets;
@@ -64,4 +65,4 @@ pub mod worktrees;
 pub mod sweep;
 pub mod sort;
 
-pub mod quyen;
+pub mod elevation;

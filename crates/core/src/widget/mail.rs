@@ -1323,7 +1323,7 @@ fn mail_face(app: &App) -> Face {
             card: vec![
                 Block::Note(crate::t!("Chưa có hòm thư nào. Thêm hòm thư trong Cài đặt.", "Add a mailbox in Settings.").into()),
                 Block::Buttons(vec![
-                    Button::new(crate::t!("Thêm hòm thư", "Add account"), Action::Settings(settings::Do::Mail(settings::thu::Do::Add))).main(),
+                    Button::new(crate::t!("Thêm hòm thư", "Add account"), Action::Settings(settings::Do::Mail(settings::mail::Do::Add))).main(),
                 ]),
                 Block::Note(read_only_note().into()),
             ],
@@ -1346,7 +1346,7 @@ fn mail_face(app: &App) -> Face {
                 card: vec![
                     Block::Lines(lines),
                     Block::Buttons(vec![
-                        Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Mail(settings::thu::Do::Accounts))).main(),
+                        Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Mail(settings::mail::Do::Accounts))).main(),
                     ]),
                     Block::Note(read_only_note().into()),
                 ],
@@ -1445,7 +1445,7 @@ fn mail_face(app: &App) -> Face {
     let mut btns = webmail_buttons(boxes, !any_auth);
     if any_auth || ok_boxes.is_empty() {
         btns.push(
-            Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Mail(settings::thu::Do::Accounts))).main(),
+            Button::new(crate::t!("Mở Cài đặt", "Open settings"), Action::Settings(settings::Do::Mail(settings::mail::Do::Accounts))).main(),
         );
     }
     if !btns.is_empty() {

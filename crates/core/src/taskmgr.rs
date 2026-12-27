@@ -439,9 +439,6 @@ impl ConnProto {
         matches!(self, ConnProto::Tcp6 | ConnProto::Udp6)
     }
 
-    pub fn is_udp(self) -> bool {
-        matches!(self, ConnProto::Udp4 | ConnProto::Udp6)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

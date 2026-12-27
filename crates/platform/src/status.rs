@@ -91,7 +91,7 @@ use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificL
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyboardLayoutList, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
-    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A, VK_LWIN,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_LWIN,
 };
 use windows::Win32::UI::Shell::SHLoadIndirectString;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -2756,7 +2756,7 @@ fn read_keyboard(tid_hint: Option<u32>) -> Option<String> {
 }
 
 // ================================================================================================
-// Giao diện công khai: Status, set_volume, peak, open_quick_settings, open_start, chime
+// Giao diện công khai: Status, set_volume, peak, open_start, chime
 // ================================================================================================
 
 /// Nguồn trạng thái máy cho cụm góc phải. Bỏ đi (`Drop`) thì ngừng mọi bộ nghe.
@@ -3093,20 +3093,6 @@ pub fn next_keyboard() {
     }
 }
 
-/// Mở bảng Cài đặt nhanh của Windows bằng `Win+A` (chạy được cả khi taskbar bị ẩn).
-pub fn open_quick_settings() {
-    let batch = [
-        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
-        key_input(VK_A, KEYBD_EVENT_FLAGS(0)),
-        key_input(VK_A, KEYEVENTF_KEYUP),
-        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
-    ];
-    // SAFETY: Mảng 4 phần tử INPUT hợp lệ suốt lời gọi đồng bộ SendInput.
-    unsafe {
-        let _ = SendInput(&batch, size_of::<INPUT>() as i32);
-    }
-}
-
 /// Mở Start gốc của Windows bằng phím `Win` (chạy được cả khi taskbar bị ẩn).
 pub fn open_start() {
     let batch = [
@@ -3231,12 +3217,6 @@ pub(crate) fn fallback_name_from_exe(path: &str) -> String {
         })
         .unwrap_or(file);
     stem.trim().to_string()
-}
-
-#[cfg(test)]
-pub(crate) fn fallback_name_from_package(pfn: &str) -> String {
-    let base = pfn.rsplit_once('_').map_or(pfn, |(head, _)| head);
-    base.rsplit('.').next().unwrap_or(base).trim().to_string()
 }
 
 pub(crate) fn lang_code_from_locale(locale: &str) -> Option<String> {
@@ -3372,8 +3352,6 @@ mod tests {
         );
         assert_eq!(fallback_name_from_exe(r"C:\Program Files\Discord\Discord.exe"), "Discord");
         assert_eq!(fallback_name_from_exe(r"C:\Tools\obs64.EXE"), "obs64");
-        assert_eq!(fallback_name_from_package("Microsoft.Windows.VoiceRecorder_8wekyb3d8bbwe"), "VoiceRecorder");
-        assert_eq!(fallback_name_from_package("MSTeams_8wekyb3d8bbwe"), "MSTeams");
     }
 
     #[test]

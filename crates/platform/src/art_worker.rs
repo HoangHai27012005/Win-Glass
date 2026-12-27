@@ -23,7 +23,7 @@ use windows::UI::Composition::{
     ICompositionSurface,
 };
 use windows::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, E_FAIL, FILETIME, HANDLE, HMODULE,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, E_FAIL, HANDLE, HMODULE,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
@@ -56,8 +56,7 @@ use windows::Win32::System::JobObjects::{
     SetInformationJobObject,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WinRT::Composition::ICompositorInterop;
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, s, w};
@@ -67,15 +66,6 @@ pub const WORKER_ARG: &str = "--bia-dong";
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const GUARD_PID_ENV: &str = "PILUNE_GUARD_PID";
-
-/// Số liệu RAM và CPU của tiến trình phụ (dùng cho ví dụ đo hiệu năng).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct WorkerStats {
-    pub pid: u32,
-    pub private_bytes: usize,
-    pub working_set_bytes: usize,
-    pub cpu_ms: f64,
-}
 
 /// Bộ phát bìa động chạy ngoài tiến trình chính qua `pilune.exe --bia-dong`.
 pub struct ArtPlayer {
@@ -336,50 +326,13 @@ impl ArtPlayer {
         &self.path
     }
 
-    /// Hỏi tiến trình phụ báo thời điểm phát hiện tại (dùng trong ví dụ kiểm tra).
+    /// Hỏi tiến trình phụ báo thời điểm phát hiện tại (dùng trong bài kiểm tra).
     pub fn request_stat(&mut self) {
         let _ = self.send_line("stat\n");
     }
 
     pub fn last_stat(&self) -> Option<String> {
         self.last_stat.lock().ok().and_then(|g| g.clone())
-    }
-
-    /// Đọc RAM và thời gian CPU hiện tại của tiến trình phụ (dùng cho ví dụ đo).
-    pub fn worker_stats(&self) -> Option<WorkerStats> {
-        let h = HANDLE(self.child.as_raw_handle());
-        let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
-            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: `h` là handle tiến trình con do chính tiến trình này tạo, `pmc` đúng cỡ struct.
-        let mem_ok = unsafe {
-            GetProcessMemoryInfo(
-                h,
-                &mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX as *mut _,
-                pmc.cb,
-            )
-            .is_ok()
-        };
-        if !mem_ok {
-            return None;
-        }
-        let (mut c, mut e, mut k, mut u) = (
-            FILETIME::default(),
-            FILETIME::default(),
-            FILETIME::default(),
-            FILETIME::default(),
-        );
-        // SAFETY: `h` là handle tiến trình con hợp lệ.
-        let _ = unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) };
-        let to_u64 = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
-        let cpu_ms = (to_u64(k) + to_u64(u)) as f64 / 10_000.0;
-        Some(WorkerStats {
-            pid: self.child.id(),
-            private_bytes: pmc.PrivateUsage,
-            working_set_bytes: pmc.WorkingSetSize,
-            cpu_ms,
-        })
     }
 
     fn send_line(&mut self, line: &str) -> bool {

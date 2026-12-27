@@ -28,8 +28,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
@@ -120,6 +120,8 @@ pub struct Target {
     pub start_menu_dir: PathBuf,
     pub uninstall_key: String,
     pub run_key: String,
+    /// Tác vụ chạy lúc đăng nhập. Rỗng thì chỉ dùng khoá Run.
+    pub startup_task: String,
     pub hook_configs: Vec<(String, PathBuf)>,
     pub roaming_dir: PathBuf,
     pub local_dir: PathBuf,
@@ -142,6 +144,7 @@ impl Target {
             start_menu_dir,
             uninstall_key: UNINSTALL_KEY.into(),
             run_key: RUN_KEY.into(),
+            startup_task: crate::autostart::task_name(),
             hook_configs: crate::hooks::configured_files(),
             roaming_dir: roaming_root.join("Pilune"),
             local_dir: local_root.join("Pilune"),
@@ -187,6 +190,11 @@ pub fn is_installed(target: &Target) -> bool {
     target.exe_path().is_file() || reg_key_exists(&target.uninstall_key)
 }
 
+/// Bản đang nằm trên máy, để bộ cài nói rõ cập nhật từ đâu.
+pub fn installed_version(target: &Target) -> Option<String> {
+    read_reg_sz(&target.uninstall_key, "DisplayVersion")
+}
+
 /// Dừng bản Pilune đang chạy bằng đúng cơ chế của `--restore` (sự kiện dừng + chờ khoá canh chừng).
 pub fn stop_running(target: &Target, timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
@@ -211,22 +219,53 @@ pub fn stop_running(target: &Target, timeout: Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// Thực hiện đủ bảy bước cài đặt Pilune vào `target`.
-pub fn install(target: &Target, bins: Binaries<'_>, opts: InstallOptions) -> Result<Vec<String>, String> {
+/// Các chặng người dùng thấy trên cửa sổ cài đặt, theo đúng thứ tự.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Stop,
+    Copy,
+    Register,
+    Open,
+}
+
+/// Cài Pilune vào `target`, báo từng chặng qua `step`. Lỗi giữa chừng thì mở lại bản đang có, để người dùng không
+/// bị bỏ lại không thanh nào.
+pub fn install(target: &Target, bins: Binaries<'_>, opts: InstallOptions, step: &dyn Fn(Step)) -> Result<Vec<String>, String> {
+    let done = install_steps(target, bins, opts, step);
+    if done.is_err() && target.launch_after && target.exe_path().is_file() {
+        let _ = open_pilune(target);
+    }
+    done
+}
+
+fn open_pilune(target: &Target) -> io::Result<()> {
+    Command::new(target.exe_path())
+        .current_dir(&target.install_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+}
+
+fn install_steps(target: &Target, bins: Binaries<'_>, opts: InstallOptions, step: &dyn Fn(Step)) -> Result<Vec<String>, String> {
     if bins.pilune.is_empty() || bins.clean.is_empty() {
         return Err(t!("Bản dựng này chưa nhúng file chạy Pilune.", "This build has no embedded Pilune binaries").into());
     }
     let updating = is_installed(target);
 
     // 1. Dừng Pilune đang chạy ở bất kỳ đâu, chờ tối đa stop_timeout (10 giây).
+    step(Step::Stop);
     stop_running(target, opts.stop_timeout)?;
 
     // 2. Chép hai file chạy vào nơi cài bằng file tạm cạnh đó rồi đổi tên, thử lại khi còn bị giữ.
+    step(Step::Copy);
     let exe = target.exe_path();
     replace_pair(target, bins, opts.copy_timeout)
         .map_err(|e| tf!("Không cập nhật được file chương trình: {e}", "Could not update program files: {e}"))?;
 
     // 3. Tạo lối tắt Start.
+    step(Step::Register);
     create_shortcut(&target.shortcut_path(), &exe, &target.install_dir)
         .map_err(|e| tf!("Không tạo được lối tắt Start: {e}", "Could not create Start shortcut: {e}"))?;
 
@@ -240,14 +279,14 @@ pub fn install(target: &Target, bins: Binaries<'_>, opts: InstallOptions) -> Res
         Autostart::Set(on) => Some(on),
         Autostart::KeepOnUpdate(default_on) => {
             if updating {
-                crate::autostart::enabled_at(&target.run_key).then_some(true)
+                crate::autostart::enabled_in(&target.run_key, &target.startup_task).then_some(true)
             } else {
                 Some(default_on)
             }
         }
     };
     if let Some(on) = want_autostart {
-        crate::autostart::set_at(&target.run_key, &exe, on)
+        crate::autostart::set_in(&target.run_key, &target.startup_task, &exe, on)
             .map_err(|e| tf!("Không đặt được mục Chạy cùng Windows: {e}", "Could not set launch at startup: {e}"))?;
     }
 
@@ -256,12 +295,8 @@ pub fn install(target: &Target, bins: Binaries<'_>, opts: InstallOptions) -> Res
 
     // 7. Mở Pilune sau khi cài.
     if target.launch_after {
-        Command::new(&exe)
-            .current_dir(&target.install_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        step(Step::Open);
+        open_pilune(target)
             .map_err(|e| tf!("Đã cài xong nhưng không mở được Pilune: {e}", "Installed, but could not open Pilune: {e}"))?;
     }
 
@@ -310,7 +345,7 @@ pub fn uninstall(target: &Target, opts: UninstallOptions) -> Result<Vec<String>,
     // Gỡ hook của các công cụ AI đã nối (lỗi ở file công cụ ngoài không chặn việc gỡ).
     let warnings = update_hooks(target, None);
 
-    crate::autostart::set_at(&target.run_key, Path::new(""), false)
+    crate::autostart::set_in(&target.run_key, &target.startup_task, Path::new(""), false)
         .map_err(|e| tf!("Không gỡ được mục Chạy cùng Windows: {e}", "Could not remove startup entry: {e}"))?;
 
     if opts.remove_data {
@@ -902,6 +937,39 @@ fn set_reg_sz(key: HKEY, name: &str, value: &str) -> io::Result<()> {
     if err == ERROR_SUCCESS { Ok(()) } else { Err(win32_err(err)) }
 }
 
+fn read_reg_sz(subkey: &str, name: &str) -> Option<String> {
+    let sub = HSTRING::from(subkey);
+    let val = HSTRING::from(name);
+    let mut size = 0u32;
+    // SAFETY: Truy vấn độ dài chuỗi REG_SZ, chuỗi tên sống suốt lời gọi.
+    let err = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &sub, &val, RRF_RT_REG_SZ, None, None, Some(&mut size))
+    };
+    if err != ERROR_SUCCESS || size < 2 {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: Bộ đệm có đủ dung lượng `bytes`.
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &sub,
+            &val,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if err != ERROR_SUCCESS {
+        return None;
+    }
+    let n = (bytes as usize / 2).min(buf.len());
+    let end = buf[..n].iter().position(|&c| c == 0).unwrap_or(n);
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
 fn set_reg_dword(key: HKEY, name: &str, value: u32) -> io::Result<()> {
     let name = HSTRING::from(name);
     let data = value.to_le_bytes();
@@ -1016,12 +1084,20 @@ mod tests {
         CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CredReadW, CredWriteW,
     };
     use windows::Win32::System::Com::STGM_READ;
-    use windows::Win32::System::Registry::{
-        RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyW, RegGetValueW,
-    };
+    use windows::Win32::System::Registry::{RRF_RT_REG_DWORD, RegDeleteKeyW};
     use windows::Win32::System::Threading::CreateEventW;
     use windows::Win32::UI::Shell::SLGP_RAWPATH;
     use windows::core::PWSTR;
+
+    fn install(target: &Target, bins: Binaries<'_>, opts: InstallOptions) -> Result<Vec<String>, String> {
+        let steps = std::cell::RefCell::new(vec![]);
+        let done = super::install(target, bins, opts, &|s| steps.borrow_mut().push(s));
+        if done.is_ok() {
+            assert_eq!(*steps.borrow(), [Step::Stop, Step::Copy, Step::Register]);
+            assert_eq!(installed_version(target).as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        }
+        done
+    }
 
     struct Sandbox {
         root: PathBuf,
@@ -1044,6 +1120,7 @@ mod tests {
                 start_menu_dir: root.join("StartMenu"),
                 uninstall_key: format!("{reg_root}\\Uninstall\\Pilune"),
                 run_key: format!("{reg_root}\\Run"),
+                startup_task: String::new(),
                 hook_configs: vec![
                     ("claude".into(), root.join("claude").join("settings.json")),
                     ("codex".into(), root.join("codex").join("hooks.json")),
@@ -1073,39 +1150,6 @@ mod tests {
             }
             let _ = fs::remove_dir_all(&self.root);
         }
-    }
-
-    fn read_reg_sz(subkey: &str, name: &str) -> Option<String> {
-        let sub = HSTRING::from(subkey);
-        let val = HSTRING::from(name);
-        let mut size = 0u32;
-        // SAFETY: Truy vấn độ dài chuỗi REG_SZ trong khoá tạm của test.
-        let err = unsafe {
-            RegGetValueW(HKEY_CURRENT_USER, &sub, &val, RRF_RT_REG_SZ, None, None, Some(&mut size))
-        };
-        if err != ERROR_SUCCESS || size < 2 {
-            return None;
-        }
-        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
-        let mut bytes = (buf.len() * 2) as u32;
-        // SAFETY: Bộ đệm có đủ dung lượng `bytes`.
-        let err = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                &sub,
-                &val,
-                RRF_RT_REG_SZ,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            )
-        };
-        if err != ERROR_SUCCESS {
-            return None;
-        }
-        let n = (bytes as usize / 2).min(buf.len());
-        let end = buf[..n].iter().position(|&c| c == 0).unwrap_or(n);
-        Some(String::from_utf16_lossy(&buf[..end]))
     }
 
     fn read_reg_dword(subkey: &str, name: &str) -> Option<u32> {

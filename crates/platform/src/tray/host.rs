@@ -11,7 +11,7 @@ use pilune_core::data::{Bitmap, Pic, Rect, TrayClick, TrayId};
 use pilune_core::msg::{Emit, Event};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_CLASS_ALREADY_EXISTS, ERROR_INVALID_WINDOW_HANDLE, ERROR_NO_MORE_ITEMS,
-    ERROR_NOT_FOUND, ERROR_SUCCESS, FILETIME, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT,
+    ERROR_NOT_FOUND, ERROR_SUCCESS, FILETIME, GetLastError, HWND, LPARAM, LRESULT, RECT,
     STILL_ACTIVE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -32,11 +32,8 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
     RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
-use windows::Win32::System::StationsAndDesktops::{
-    GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
-};
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
+    GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::HiDpi::{
@@ -848,7 +845,6 @@ fn load_running_fallbacks(store: &Store, slot_px: u32, win_dir: &str) -> Vec<Fal
 
 struct HostState {
     emit: Emit,
-    fake_explorer: Option<u32>,
     /// Cửa sổ taskbar gốc và pid của Explorer lúc tìm ra nó.
     target: Option<(HWND, u32)>,
     win_dir: String,
@@ -878,27 +874,8 @@ thread_local! {
     static STATE: RefCell<Option<HostState>> = const { RefCell::new(None) };
 }
 
-fn is_isolated_test_desktop() -> bool {
-    let mut buf = [0u16; 128];
-    // SAFETY: Đọc tên desktop của chính luồng hiện tại vào bộ đệm cố định.
-    unsafe {
-        let Ok(d) = GetThreadDesktop(GetCurrentThreadId()) else {
-            return false;
-        };
-        GetUserObjectInformationW(HANDLE(d.0), UOI_NAME, Some(buf.as_mut_ptr().cast()), 256, None).is_ok()
-            && buf
-                .iter()
-                .position(|&v| v == 0)
-                .is_some_and(|end| String::from_utf16_lossy(&buf[..end]).starts_with("PiluneCheck"))
-    }
-}
-
-fn is_explorer(h: HWND, fake_explorer: Option<u32>) -> bool {
-    let id = pid_of(h);
-    if let Some(expected) = fake_explorer {
-        return expected == id;
-    }
-    query_process_full_path(id).is_some_and(|p| exe_basename(&p) == "explorer.exe")
+fn is_explorer(h: HWND) -> bool {
+    query_process_full_path(pid_of(h)).is_some_and(|p| exe_basename(&p) == "explorer.exe")
 }
 
 #[test]
@@ -933,12 +910,12 @@ fn first_tray() -> Option<HWND> {
     unsafe { FindWindowW(CLASS, None).ok() }
 }
 
-fn find_explorer(fake_explorer: Option<u32>) -> Option<HWND> {
+fn find_explorer() -> Option<HWND> {
     let mut prev = None;
     loop {
         // SAFETY: Duyệt tuần tự các cửa sổ lớp `Shell_TrayWnd` trên desktop của luồng hiện tại.
         let h = unsafe { FindWindowExW(None, prev, CLASS, None).ok()? };
-        if is_explorer(h, fake_explorer) {
+        if is_explorer(h) {
             return Some(h);
         }
         prev = Some(h);
@@ -1007,7 +984,7 @@ fn ensure_target(h: HWND, st: &mut HostState) -> Option<HWND> {
 
 /// Tìm lại taskbar gốc, ví dụ sau khi Explorer khởi động lại.
 fn retarget(h: HWND, st: &mut HostState) -> Option<HWND> {
-    let t = find_explorer(st.fake_explorer);
+    let t = find_explorer();
     st.target = t.map(|t| (t, pid_of(t)));
     st.appbar.clear();
     let _ = refresh_taskband(h, t);
@@ -1310,9 +1287,6 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                     let Some(st) = slot.as_mut() else {
                         return;
                     };
-                    if st.fake_explorer.is_some() {
-                        return;
-                    }
                     let entries = load_running_fallbacks(&st.store, st.slot_px, &st.win_dir);
                     if st.store.apply_fallback(entries) {
                         sync_targets(st);
@@ -1327,9 +1301,9 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 let on_top = first_tray() == Some(h);
                 // SAFETY: Kiểm tra thuộc tính `TaskbandHWND` gắn trên chính cửa sổ của luồng này.
                 let taskband_ok = unsafe { IsWindow(Some(HWND(GetPropW(h, TASKBAND).0))).as_bool() };
-                let (fix, created_msg, is_real) = STATE.with_borrow_mut(|slot| {
+                let (fix, created_msg) = STATE.with_borrow_mut(|slot| {
                     let Some(st) = slot.as_mut() else {
-                        return (ResumeFix::default(), 0, false);
+                        return (ResumeFix::default(), 0);
                     };
                     let saved_target = st
                         .resume_baseline_target
@@ -1337,7 +1311,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                         .or_else(|| st.target.map(|(t, pid)| (t.0 as isize, pid)));
                     let slipped = std::mem::take(&mut st.resume_slipped);
                     st.resume_pending = false;
-                    let current_hwnd = find_explorer(st.fake_explorer);
+                    let current_hwnd = find_explorer();
                     let current_target = current_hwnd.map(|t| (t.0 as isize, pid_of(t)));
                     let has_dead_icons = st.store.has_dead(
                         |v| {
@@ -1371,12 +1345,12 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                             schedule_emit(h, st);
                         }
                     }
-                    (fix, st.created_msg, st.fake_explorer.is_none())
+                    (fix, st.created_msg)
                 });
                 if fix.bring_front {
                     let _ = bring_front(h);
                 }
-                if fix.ask_readd && is_real && created_msg != 0 {
+                if fix.ask_readd && created_msg != 0 {
                     // SAFETY: Yêu cầu các app đăng ký lại icon bị lỡ, và nạp fallback một lần cho app quyền quản trị.
                     unsafe {
                         let _ = notify_created(created_msg);
@@ -1453,10 +1427,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn start(emit: Emit, fake_explorer: Option<u32>) -> Result<Self, String> {
-        if fake_explorer.is_some() && !is_isolated_test_desktop() {
-            return Err("Chế độ thử chỉ được chạy trên desktop cô lập PiluneCheck".into());
-        }
+    pub fn start(emit: Emit) -> Result<Self, String> {
         let targets = Arc::new(Mutex::new(HashMap::new()));
         let placed = Arc::new(Mutex::new(HashMap::new()));
         let launch_queue = Arc::new(Mutex::new(VecDeque::new()));
@@ -1474,24 +1445,22 @@ impl Host {
 
         let thread = thread::Builder::new()
             .name("khay".into())
-            .spawn(move || run_thread(emit, fake_explorer, t_win_dir, t_targets, t_placed, t_launch, (tx, endpoint, pause_flag)))
+            .spawn(move || run_thread(emit, t_win_dir, t_targets, t_placed, t_launch, (tx, endpoint, pause_flag)))
             .map_err(|e| format!("Không tạo được luồng khay: {e}"))?;
 
         let (launch_msg, resume_msg, recheck_msg) = rx
             .recv()
             .map_err(|_| "Luồng khay dừng trước khi khởi tạo xong".to_string())??;
 
-        let resume = fake_explorer.is_none().then(|| {
-            let target = hwnd.clone();
-            crate::status::register_resume_hook(move || {
-                let hwnd = target.load(Ordering::Acquire);
-                if hwnd == 0 || hwnd == -1 { return; }
-                // SAFETY: Chỉ gửi tin số nguyên tới cửa sổ của luồng khay.
-                unsafe {
-                    let _ = PostMessageW(Some(HWND(hwnd as _)), resume_msg, WPARAM(0), LPARAM(0));
-                }
-            })
-        }).flatten();
+        let target = hwnd.clone();
+        let resume = crate::status::register_resume_hook(move || {
+            let hwnd = target.load(Ordering::Acquire);
+            if hwnd == 0 || hwnd == -1 { return; }
+            // SAFETY: Chỉ gửi tin số nguyên tới cửa sổ của luồng khay.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as _)), resume_msg, WPARAM(0), LPARAM(0));
+            }
+        });
 
         Ok(Self {
             hwnd,
@@ -1629,7 +1598,6 @@ fn wait_explorer(endpoint: &AtomicIsize, find: impl Fn() -> Option<HWND>) -> Opt
 
 fn run_thread(
     emit: Emit,
-    fake_explorer: Option<u32>,
     win_dir: String,
     targets: Arc<Mutex<HashMap<TrayId, ClickTarget>>>,
     placed: Arc<Mutex<HashMap<TrayId, Rect>>>,
@@ -1663,11 +1631,10 @@ fn run_thread(
                 return Err(format!("RegisterWindowMessageW Recheck lỗi: {}", GetLastError().0));
             }
             let messages = (launch_msg, resume_msg, recheck_msg);
-            let shell = find_explorer(fake_explorer).or_else(|| {
-                if fake_explorer.is_some() { return None; }
+            let shell = find_explorer().or_else(|| {
                 // Cho giao diện chạy tiếp trong khi luồng khay đợi Explorer lúc đăng nhập.
                 ready.take()?.send(Ok(messages)).ok()?;
-                wait_explorer(&endpoint, || find_explorer(None))
+                wait_explorer(&endpoint, find_explorer)
             }).ok_or_else(|| format!("Không tìm thấy Shell_TrayWnd của Explorer (mã {})", ERROR_NOT_FOUND.0))?;
             let instance = windows::Win32::Foundation::HINSTANCE(
                 GetModuleHandleW(None)
@@ -1710,7 +1677,7 @@ fn run_thread(
                 if SetCoalescableTimer(Some(h), TIMER_CHECK, 1_000, None, 100) == 0 {
                     return Err(format!("SetCoalescableTimer lỗi: {}", GetLastError().0));
                 }
-                if fake_explorer.is_none() && SetTimer(Some(h), TIMER_FALLBACK, FALLBACK_DELAY_MS, None) == 0 {
+                if SetTimer(Some(h), TIMER_FALLBACK, FALLBACK_DELAY_MS, None) == 0 {
                     return Err(format!("SetTimer fallback lỗi: {}", GetLastError().0));
                 }
                 Ok(())
@@ -1724,7 +1691,6 @@ fn run_thread(
             STATE.with_borrow_mut(|slot| {
                 *slot = Some(HostState {
                     emit,
-                    fake_explorer,
                     target: Some((shell, pid_of(shell))),
                     win_dir,
                     created_msg: created,
@@ -1748,7 +1714,7 @@ fn run_thread(
                 });
             });
 
-            if endpoint.load(Ordering::Acquire) == 0 && fake_explorer.is_none()
+            if endpoint.load(Ordering::Acquire) == 0
                 && let Err(e) = notify_created(created)
             {
                 STATE.with_borrow_mut(|slot| *slot = None);

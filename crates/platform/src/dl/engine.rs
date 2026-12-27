@@ -93,7 +93,6 @@ struct Shared {
     abort_workers: AtomicBool,
     done_bytes: AtomicU64,
     active_conns: AtomicU8,
-    peak_conns: AtomicU8,
     state: Mutex<Inner>,
     on_update: Arc<dyn Fn(Snapshot) + Send + Sync>,
 }
@@ -227,7 +226,6 @@ impl Job {
             abort_workers: AtomicBool::new(false),
             done_bytes: AtomicU64::new(0),
             active_conns: AtomicU8::new(0),
-            peak_conns: AtomicU8::new(0),
             state: Mutex::new(Inner {
                 final_url: url,
                 name: initial_name,
@@ -293,7 +291,6 @@ impl Job {
             abort_workers: AtomicBool::new(false),
             done_bytes: AtomicU64::new(done),
             active_conns: AtomicU8::new(0),
-            peak_conns: AtomicU8::new(0),
             state: Mutex::new(Inner {
                 final_url: saved.final_url.clone(),
                 name: saved.file_name.clone(),
@@ -346,10 +343,6 @@ impl Job {
             finish_cancel(&self.shared);
         }
         self.shared.snapshot()
-    }
-
-    pub fn peak_connections(&self) -> u8 {
-        self.shared.peak_conns.load(Ordering::Relaxed)
     }
 }
 
@@ -812,8 +805,7 @@ fn run_ranged(shared: &Arc<Shared>, part_file: &Arc<File>) -> RunOutcome {
 fn spawn_worker(shared: &Arc<Shared>, part_file: &Arc<File>) -> JoinHandle<()> {
     let s = shared.clone();
     let f = part_file.clone();
-    let now_active = s.active_conns.fetch_add(1, Ordering::AcqRel) + 1;
-    s.peak_conns.fetch_max(now_active, Ordering::Relaxed);
+    s.active_conns.fetch_add(1, Ordering::AcqRel);
     thread::Builder::new()
         .name("pilune-tai-luong".into())
         .spawn(move || {
@@ -1022,7 +1014,6 @@ fn write_all_at(file: &File, mut data: &[u8], mut offset: u64) -> io::Result<()>
 
 fn run_single(shared: &Arc<Shared>, part_file: &Arc<File>, existing: Option<net::StreamResp>) -> RunOutcome {
     shared.active_conns.store(1, Ordering::Release);
-    shared.peak_conns.fetch_max(1, Ordering::Relaxed);
     let result = run_single_inner(shared, part_file, existing);
     shared.active_conns.store(0, Ordering::Release);
     result

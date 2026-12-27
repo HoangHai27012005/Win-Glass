@@ -1,4 +1,4 @@
-//! Dữ liệu mẫu giống hệt mockup, để dựng ảnh so với `docs/mockup/mau/`. Không dùng khi chạy thật.
+//! Dữ liệu mẫu giống hệt mockup, để dựng ảnh so với `docs/mockup/reference/`. Không dùng khi chạy thật.
 
 use crate::app::{App, CleanState, Open, Pill};
 use crate::coding::Coding;
@@ -262,7 +262,7 @@ pub fn detail_clean() -> Detail {
     }
 }
 
-/// Start đang mở trên màn chính, giống `docs/mockup/mau/start-nha.png`. Các ảnh khác đổi thêm `view`, `query`, `found`.
+/// Start đang mở trên màn chính, giống `docs/mockup/reference/start-home.png`. Các ảnh khác đổi thêm `view`, `query`, `found`.
 pub fn start(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = app(pic);
     app.config.t3code.enabled = true;
@@ -344,7 +344,7 @@ pub fn start(pic: &dyn Fn(&str) -> Pic) -> App {
     app
 }
 
-/// Control Center đang mở, giống `docs/mockup/mau/cc-*.png`.
+/// Control Center đang mở, giống `docs/mockup/reference/cc-*.png`.
 pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
     let mut app = app(pic);
     app.open = Some(Open { monitor: 0, place: Place::Card(Card::Control(page)), held: true });
@@ -448,7 +448,7 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
     app
 }
 
-/// Alt+Tab với năm cửa sổ, đang chọn cái thứ hai, giống `docs/mockup/mau/chuyen-ban.png`.
+/// Alt+Tab với năm cửa sổ, đang chọn cái thứ hai.
 pub fn switch(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = app(pic);
     app.pill = Pill::Date;
@@ -470,10 +470,10 @@ const DAYS: [u32; 179] = [
     9, 12, 9, 0, 14, 0, 0, 13, 12, 0, 13,
 ];
 
-/// Phần của Đợt 3, giống `docs/mockup/mau/{bang3,the3,pill3,thanh3}-*.png`.
+/// Phần của Đợt 3, giống `docs/mockup/reference/{bang3,the3,pill3,thanh3}-*.png`.
 pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = app(pic);
-    app.themes[0].thumb = Some(pic("cole-nho"));
+    app.themes[0].thumb = Some(pic("cole-small"));
     let repo = |name: &str, branch: &str, dirty, ahead, hours: i64| Repo {
         path: format!("D:\\code\\{name}"),
         name: name.into(),
@@ -525,7 +525,7 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
         id: id.into(),
         title: title.into(),
         by: by.into(),
-        thumb: Some(pic(&format!("{id}-nho"))),
+        thumb: Some(pic(&format!("{id}-small"))),
     };
 
     app.start.repos = vec![repo(t!("du-an-web", "web-app"), "main", 3, 2, 0), repo("api-server", "feat/login", 0, 0, 2), repo("pilune", "main", 0, 0, 24)];
@@ -576,7 +576,7 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
             clip(6, ClipKind::Command, "npm run dev", None, 0),
             clip(5, ClipKind::Link, "github.com/tokio-rs/tokio/pull/7012", None, 4),
             clip(4, ClipKind::Color(Color::rgb(0xdd9f7e)), "#dd9f7e", None, 11),
-            clip(3, ClipKind::Image(1920, 1080), t!("Ảnh 1920 × 1080", "Image 1920 × 1080"), Some(pic("bierstadt-nho")), 16),
+            clip(3, ClipKind::Image(1920, 1080), t!("Ảnh 1920 × 1080", "Image 1920 × 1080"), Some(pic("bierstadt-small")), 16),
             clip(2, ClipKind::Text, t!("Cảm ơn bạn, mình đã nhận được bản sửa và sẽ xem trong hôm nay", "Thanks, I got the patch and will review it today"), None, 32),
             clip(1, ClipKind::Files(3), t!("login.tsx và 2 file khác", "login.tsx and 2 other files"), None, 60),
         ],

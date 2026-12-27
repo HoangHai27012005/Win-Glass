@@ -10,9 +10,8 @@ use std::path::{Component, Path, PathBuf};
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HANDLE, WIN32_ERROR};
 use windows::Win32::Storage::FileSystem::{
-    FILE_RENAME_INFO, FileRenameInfoEx, MOVE_FILE_FLAGS, MoveFileExW, SetFileInformationByHandle,
+    FILE_RENAME_INFO, FileRenameInfoEx, SetFileInformationByHandle,
 };
-use windows::core::PCWSTR;
 
 const DEFAULT_NAME: &str = "tai-xuong";
 /// Giới hạn theo đơn vị UTF-16 để còn chỗ cho hậu tố đánh số ` (9999)` và đuôi `.pilune-tai.json` (< 255 của NTFS).
@@ -286,33 +285,6 @@ pub(crate) fn safe_child_path_with_budget(dir: &Path, safe_name: &str, max_utf16
     Ok(path)
 }
 
-fn wide_path(p: &Path) -> Vec<u16> {
-    p.as_os_str().encode_wide().chain([0]).collect()
-}
-
-/// Đổi tên file tạm sang tên đích trong `dir`; trùng tên thì thêm ` (1)`, ` (2)`... mà không ghi đè file có sẵn.
-pub fn rename_unique(temp_path: &Path, dir: &Path, safe_name: &str) -> io::Result<PathBuf> {
-    let src_w = wide_path(temp_path);
-
-    for n in 0..10_000u32 {
-        let candidate = numbered_name(safe_name, n, "");
-        let dst = safe_child_path(dir, &candidate)?;
-        let dst_w = wide_path(&dst);
-        // SAFETY: `src_w` và `dst_w` kết thúc NUL; cờ `0` không ghi đè nếu đích đã tồn tại.
-        match unsafe { MoveFileExW(PCWSTR(src_w.as_ptr()), PCWSTR(dst_w.as_ptr()), MOVE_FILE_FLAGS(0)) } {
-            Ok(()) => return Ok(dst),
-            Err(e)
-                if e.code() == ERROR_ALREADY_EXISTS.to_hresult()
-                    || e.code() == ERROR_FILE_EXISTS.to_hresult() =>
-            {
-                continue;
-            }
-            Err(e) => return Err(io::Error::other(e.to_string())),
-        }
-    }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, t!("không tìm được tên file trống", "No free filename")))
-}
-
 /// Đổi tên trực tiếp qua handle đang giữ bằng `FileRenameInfoEx` (cờ 0, không ghi đè, không TOCTOU theo đường dẫn).
 pub(crate) fn rename_handle_unique(file: &File, dir: &Path, safe_name: &str) -> io::Result<PathBuf> {
     for n in 0..10_000u32 {
@@ -391,7 +363,9 @@ fn strip_url_userinfo(url: &str) -> String {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows::Win32::Storage::FileSystem::DELETE;
 
     struct TempDir(PathBuf);
     impl TempDir {
@@ -509,6 +483,10 @@ mod tests {
             choose(Some(r#"attachment; filename*=UTF-8''..%2F..%2Fhack.bat"#), "https://x.test/a"),
             "hack.bat"
         );
+    }
+
+    fn rename_unique(tmp: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+        rename_handle_unique(&fs::OpenOptions::new().access_mode(DELETE.0).open(tmp)?, dir, name)
     }
 
     #[test]

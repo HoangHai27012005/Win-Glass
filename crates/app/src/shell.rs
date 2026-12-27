@@ -13,6 +13,7 @@ use pilune_core::app::{App, EdgePeek, Open, Pill};
 use pilune_core::config::{Config, Edit, FullscreenBar, MotionFeel, SnapTool};
 use pilune_core::data::{MonitorId, Ms, Rect, TrayClick, TrayId, WindowId};
 use pilune_core::msg::{Action, Card, Effect, Emit, Event, Hot, Menu, Msg, Place, Why};
+use pilune_core::update::{Update, ready_notice};
 use pilune_core::{layout, procs, settings, snap as core_snap, taskmgr, widget};
 use pilune_platform::agents::T3;
 use pilune_platform::apps::{self, Apps};
@@ -50,6 +51,7 @@ use pilune_platform::wallpaper::Wallpaper;
 use pilune_platform::walls::WallLibrary;
 use pilune_platform::widgets::{Ctx, Widgets};
 use pilune_platform::worker::{self, PollHandle, Worker};
+use pilune_platform::update::Updater;
 use pilune_platform::{autostart, clean, desktop, icons, idle, secrets, system};
 use pilune_ui::node::{Key, Kick};
 use pilune_ui::win::FileDrop;
@@ -223,8 +225,9 @@ struct Monitor {
 
 /// Các nguồn dữ liệu. Thứ tự khai báo là thứ tự dừng: trả phím và khay trước, taskbar sau cùng.
 struct Sources {
+    update: Updater,
     keys: Option<Keys>,
-    admin: Option<pilune_platform::quyen::Client>,
+    admin: Option<pilune_platform::elevation::Client>,
     admin_busy: bool,
     admin_game: Option<MonitorId>,
     admin_notified: bool,
@@ -455,7 +458,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("màn hình");
     let (files, mut config, saved) = Files::open(emit.clone());
-    let license = files.local().join("giay-phep.txt");
+    let license = files.local().join("licenses.txt");
     worker.run(move || {
         if license.is_file() {
             let _ = sync_license(&license);
@@ -551,6 +554,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         _idle: idle::watch(&worker, emit.clone()),
         quiet: (!opt.check && config.don_ram.windows_nam_im && hidden.is_some())
             .then(|| QuietWindows::start(platform_procs::quiet_state_path(files.local()))),
+        update: Updater::start(&worker, config.cap_nhat.tu_dong && !opt.check, emit.clone(), files.logger()),
         hidden,
     };
     src.apps.watch_bounds(config.thanh.tu_an.smart());
@@ -566,6 +570,16 @@ fn start(opt: Options) -> windows::core::Result<()> {
     }
     src.quotas.refresh(Why::Idle);
 
+    // Hỏi Task Scheduler mất vài chục mili giây, không bắt thanh chờ.
+    {
+        let (emit, log, upgrade) = (emit.clone(), files.logger(), opt.take_over && !opt.check);
+        worker.run(move || {
+            if upgrade && let Err(e) = autostart::upgrade() {
+                log("tu-chay", &e.to_string());
+            }
+            emit(Event::Autostart(autostart::enabled()));
+        });
+    }
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("nguồn dữ liệu");
     let pop = {
@@ -599,7 +613,6 @@ fn start(opt: Options) -> windows::core::Result<()> {
     app.name = name;
     app.home_dir = std::env::var("USERPROFILE").unwrap_or_default();
     app.taskbar_shown = src.hidden.is_none();
-    app.autostart = autostart::enabled();
     app.set_glass_block(ui.glass_block());
     app.power_saver = pilune_platform::artwork::is_power_saver();
     if first_open && !opt.check {
@@ -692,7 +705,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
 }
 
 fn sync_license(path: &std::path::Path) -> std::io::Result<()> {
-    let text = include_bytes!("../../../GIAY-PHEP.md");
+    let text = include_bytes!("../../../THIRD-PARTY-NOTICES.md");
     if std::fs::read(path).as_deref().ok() != Some(text.as_slice()) {
         pilune_platform::files::write_atomic_file(path, text)?;
     }
@@ -703,10 +716,10 @@ fn sync_license(path: &std::path::Path) -> std::io::Result<()> {
 fn v37_license_refresh() {
     let dir = std::env::temp_dir().join(format!("pilune-license-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let path = dir.join("giay-phep.txt");
+    let path = dir.join("licenses.txt");
     std::fs::write(&path, b"old").unwrap();
     sync_license(&path).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), include_bytes!("../../../GIAY-PHEP.md").as_slice());
+    assert_eq!(std::fs::read(&path).unwrap(), include_bytes!("../../../THIRD-PARTY-NOTICES.md").as_slice());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -855,9 +868,9 @@ fn held_admin_key_does_not_toggle_twice() {
     assert!(!repeats(&mut last, Hot::Switch { back: false }, ms(30)));
 }
 
-fn admin_keys(queue: &Arc<Queue>, c: &Config, hidden: bool, health: &UiHealth) -> Option<pilune_platform::quyen::Client> {
+fn admin_keys(queue: &Arc<Queue>, c: &Config, hidden: bool, health: &UiHealth) -> Option<pilune_platform::elevation::Client> {
     let (keys, status) = (queue.clone(), queue.clone());
-    pilune_platform::quyen::Client::start(
+    pilune_platform::elevation::Client::start(
         keys_want(c, hidden),
         health.clone(),
         move |key| {
@@ -967,11 +980,12 @@ impl Shell {
             });
         }
         loop {
-            let items = self.queue.take();
+            let mut items = self.queue.take();
             if items.is_empty() {
                 break;
             }
             let _cost = crate::ram::cost(kind(&items[0]));
+            let only_table_hover = coalesce_table_hover(&mut items);
             let alert = self.app.terminal_alert;
             let mut glass = GlassBatch::default();
             let only_glass = items.iter().all(|item| matches!(item, Item::GlassCheck));
@@ -1143,6 +1157,11 @@ impl Shell {
                     && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
                 {
                     old.dirty(&self.app, &effects)
+                } else if only_table_hover
+                    && effects.is_empty()
+                    && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
+                {
+                    false
                 } else if only_samples
                     && effects.is_empty()
                     && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
@@ -1224,7 +1243,7 @@ impl Shell {
         if !self.src.admin_notified && !self.app.config.quyen.quan_tri
             && let Msg::Event(Event::Fullscreen(i, full)) = &msg
         {
-            if *full && pilune_platform::quyen::foreground_high() {
+            if *full && pilune_platform::elevation::foreground_high() {
                 self.src.admin_game = Some(*i);
             } else if !full && self.src.admin_game == Some(*i) {
                 self.src.admin_notified = true;
@@ -1234,6 +1253,8 @@ impl Shell {
         let msg = match msg {
             Msg::Do(m, Action::PillClick) if matches!(&self.app.pill, Pill::Said(s) if s == admin_hint() || s == admin_update()) =>
                 Msg::Do(m, Action::Settings(settings::Do::Open(settings::Tab::Start))),
+            Msg::Do(m, Action::PillClick) if matches!((&self.app.pill, &self.app.update), (Pill::Said(s), Update::Ready(v)) if *s == ready_notice(v)) =>
+                Msg::Do(m, Action::Settings(settings::Do::Open(settings::Tab::About))),
             msg => msg,
         };
         let msg = match msg {
@@ -1481,6 +1502,7 @@ impl Shell {
         if c.tac_vu.lich_su != old.tac_vu.lich_su {
             self.src.taskmgr.set_history_enabled(c.tac_vu.lich_su);
         }
+        self.src.update.auto(c.cap_nhat.tu_dong);
         let kept = |c: &Config| (c.thanh.vi_tri, c.thanh.man_phu, c.thanh.tu_an, c.thanh.chieu_cao, c.pill.dang, c.pill.mep, c.pill.chua_cho);
         if (kept(c) != kept(old) || c.thanh.an_man != old.thanh.an_man || c.thanh.cach_mep != old.thanh.cach_mep)
             && let Some(hidden) = &mut self.src.hidden
@@ -1531,6 +1553,7 @@ impl Shell {
                 let bar = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
                 // Thanh dưới cùng không cần một HWND cao từ đỉnh đến đáy màn hình.
                 bar.compact_overlay(true);
+                bar.drag_room(320.0);
                 let queue = self.queue.clone();
                 let pill = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
                 bar.drag_hover(true, drag_target);
@@ -3034,7 +3057,7 @@ impl Shell {
             Effect::Settings(settings::Ask::Mail(id, job)) => {
                 let queue = self.queue.clone();
                 self.src.widgets.save_mail(&self.files, id, job, move |result| {
-                    let done = settings::thu::Do::Done(id, result);
+                    let done = settings::mail::Do::Done(id, result);
                     queue.push(Item::Msg(Msg::Do(0, Action::Settings(settings::Do::Mail(done)))));
                 });
             }
@@ -3310,8 +3333,8 @@ impl Shell {
             }
             Effect::OpenConfig => self.perform(Effect::OpenFile(self.files.config_path().to_string_lossy().into())),
             Effect::OpenLicenses => {
-                let path = self.files.local().join("giay-phep.txt");
-                self.aside("giay-phep", move || {
+                let path = self.files.local().join("licenses.txt");
+                self.aside("licenses", move || {
                     sync_license(&path)?;
                     desktop::open_file(&path);
                     Ok::<_, std::io::Error>(())
@@ -3319,11 +3342,19 @@ impl Shell {
             }
             Effect::ShowTaskbar => self.toggle_taskbar(),
             Effect::SetAutostart(on) => {
-                if let Err(e) = autostart::set(on) {
-                    self.files.log("tu-chay", &e.to_string());
-                }
-                (self.emit)(Event::Autostart(autostart::enabled()));
+                let (emit, log) = (self.emit.clone(), self.files.logger());
+                self.worker.run(move || {
+                    if let Err(e) = autostart::set(on) {
+                        log("tu-chay", &e.to_string());
+                    }
+                    emit(Event::Autostart(autostart::enabled()));
+                });
             }
+            Effect::CheckUpdate => self.src.update.check(),
+            // Bộ cài tự dừng Pilune, nên hỏi về lệnh đang chạy trước.
+            Effect::InstallUpdate => if self.terminal_quit() {
+                self.src.update.install();
+            },
             // SAFETY: Kết thúc vòng lặp của chính luồng này.
             Effect::Quit => if self.terminal_quit() {
                 // SAFETY: Dừng vòng lặp trên luồng của shell.
@@ -4069,6 +4100,29 @@ fn title_batch_keeps_icon_and_attention_changes() {
         renders += usize::from(old.dirty(&app, &[]));
     }
     assert_eq!(renders, 2);
+}
+
+// Win đã cập nhật lớp phủ ngay khi nhận WM_MOUSEMOVE. Core chỉ cần biết có giữ
+// thứ tự dòng ở lần lấy mẫu sau hay không. Giữ nguyên thứ tự khi có tin khác xen vào.
+fn coalesce_table_hover(items: &mut Vec<Item>) -> bool {
+    if !items.iter().all(|item| matches!(item, Item::Msg(Msg::Do(_, Action::TaskMgr(taskmgr::Do::HoverTable(_)))))) {
+        return false;
+    }
+    if items.len() > 1 {
+        items.drain(..items.len() - 1);
+    }
+    !items.is_empty()
+}
+
+#[test]
+fn table_hover_keeps_last_state_and_preserves_mixed_batches() {
+    let hover = |on| Item::Msg(Msg::Do(0, Action::TaskMgr(taskmgr::Do::HoverTable(on))));
+    let mut items = vec![hover(true), hover(true), hover(false)];
+    assert!(coalesce_table_hover(&mut items));
+    assert!(matches!(items.as_slice(), [Item::Msg(Msg::Do(_, Action::TaskMgr(taskmgr::Do::HoverTable(false))))]));
+    let mut mixed = vec![hover(true), Item::Msg(Msg::Event(Event::Wake)), hover(false)];
+    assert!(!coalesce_table_hover(&mut mixed));
+    assert_eq!(mixed.len(), 3);
 }
 
 fn sample_dirty(app: &App, old: pilune_core::data::Sample, visible: bool) -> bool {

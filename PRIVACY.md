@@ -22,6 +22,7 @@ Scripts stay in local scripts.json. Capture exclusion is requested by default an
 
 Network activity depends on the features and accounts in use. Servers can see your IP address. Requests can include the following data.
 
+- An installed copy asks GitHub for the latest release once a day and downloads the installer when there is a new one. The request holds nothing about you. Turn it off in Settings → About.
 - Weather and air quality send city queries or coordinates to Open-Meteo. Public IP lookup uses ipwho.is, latency checks ping 1.1.1.1, and exchange rates use the currency API on jsDelivr.
 - Music lookup sends track, artist, album or duration to Apple Music/iTunes and LRCLIB. Wallpaper requests go to the Cleveland Museum of Art and Wallhaven, including their image hosts.
 - News and calendars fetch configured RSS/Atom and ICS URLs. Site checks, web searches and downloads contact the selected destinations. Search terms go to the selected engine. Hyperdownload can receive download links and torrents locally.
@@ -48,6 +49,7 @@ Pilune không gửi dữ liệu đo đạc và không có tài khoản riêng. C
 
 Kết nối phụ thuộc vào tính năng và tài khoản đang dùng. Máy chủ có thể thấy địa chỉ IP của bạn.
 
+- Bản đã cài hỏi GitHub về bản phát hành mới nhất mỗi ngày một lần và tải bộ cài khi có bản mới. Yêu cầu không chứa gì về bạn. Tắt trong Cài đặt → Giới thiệu.
 - Thời tiết và chất lượng không khí gửi tên nơi tìm kiếm hoặc toạ độ đến Open-Meteo. Tra IP ngoài dùng ipwho.is, đo độ trễ gửi ping đến 1.1.1.1, tỷ giá lấy từ API tiền tệ trên jsDelivr.
 - Tra nhạc gửi tên bài, nghệ sĩ, album hoặc thời lượng đến Apple Music/iTunes và LRCLIB. Hình nền lấy từ Bảo tàng Nghệ thuật Cleveland, Wallhaven và máy chủ ảnh của họ.
 - Tin và lịch truy cập URL RSS/Atom và ICS đã chọn. Theo dõi trang web, tìm kiếm và tải file kết nối tới đích bạn chọn. Công cụ tìm kiếm nhận từ khoá. Hyperdownload trên máy có thể nhận liên kết và torrent.

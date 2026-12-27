@@ -27,7 +27,7 @@ use windows::core::{Interface, PCWSTR, w};
 use crate::node::{Font, TextStyle};
 
 static HANKEN_LATIN_TTF: &[u8] = include_bytes!("../assets/hanken-grotesk-latin.ttf");
-static HANKEN_VIET_TTF: &[u8] = include_bytes!("../assets/hanken-grotesk-vietnamese.ttf");
+static HANKEN_VIETNAMESE_TTF: &[u8] = include_bytes!("../assets/hanken-grotesk-vietnamese.ttf");
 
 const HANKEN_FAMILY: PCWSTR = w!("Hanken Grotesk");
 const SEGOE_VAR_FAMILY: PCWSTR = w!("Segoe UI Variable Text");
@@ -205,7 +205,7 @@ pub(crate) fn forget_unused(age: Duration) -> usize {
 }
 
 /// Dải Unicode khớp `@font-face` tiếng Việt trong `docs/mockup/index.html`.
-const VIET_RANGES: &[DWRITE_UNICODE_RANGE] = &[
+const VIETNAMESE_RANGES: &[DWRITE_UNICODE_RANGE] = &[
     DWRITE_UNICODE_RANGE { first: 0x0102, last: 0x0103 },
     DWRITE_UNICODE_RANGE { first: 0x0110, last: 0x0111 },
     DWRITE_UNICODE_RANGE { first: 0x0128, last: 0x0129 },
@@ -293,17 +293,17 @@ fn init_engine() -> windows::core::Result<TextEngine> {
 
     let latin_collection: IDWriteFontCollection =
         build_font_collection(&factory, &loader, HANKEN_LATIN_TTF)?.cast()?;
-    let viet_collection: IDWriteFontCollection =
-        build_font_collection(&factory, &loader, HANKEN_VIET_TTF)?.cast()?;
+    let vietnamese_collection: IDWriteFontCollection =
+        build_font_collection(&factory, &loader, HANKEN_VIETNAMESE_TTF)?.cast()?;
 
     // SAFETY: Chuỗi dự phòng: Hanken Việt -> Hanken Latin -> Segoe UI Variable / Segoe UI -> hệ thống (emoji, CJK, Ả Rập).
     let fallback = unsafe {
         let fb = factory.CreateFontFallbackBuilder()?;
         let hanken = [HANKEN_FAMILY.as_ptr()];
         fb.AddMapping(
-            VIET_RANGES,
+            VIETNAMESE_RANGES,
             &hanken,
-            &viet_collection,
+            &vietnamese_collection,
             LOCALE_VI,
             PCWSTR::null(),
             1.0,
@@ -876,16 +876,6 @@ fn shape_uncached(
         trimmed,
         lines: line_count,
     })
-}
-
-/// Dựng nhanh một dòng chữ với giãn chữ tuỳ chọn (tương thích với Đợt 0).
-pub fn layout_text(
-    s: &str,
-    size: f32,
-    weight: u32,
-    max_width: f32,
-) -> windows::core::Result<IDWriteTextLayout> {
-    Ok(shape(s, TextStyle::new(size, weight), max_width)?.layout)
 }
 
 #[cfg(test)]

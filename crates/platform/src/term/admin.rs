@@ -1,6 +1,6 @@
 //! Một lần runas cho từng tab. Không dùng đường lệnh của trợ thủ thường trực.
 use super::{Connection, Input, Session, Size, pty::Pty};
-use crate::{clean, quyen};
+use crate::{clean, elevation};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
@@ -188,7 +188,7 @@ impl Session {
         cancelled: impl Fn() -> bool,
     ) -> Result<Self> {
         // SAFETY: Handle giả của tiến trình hiện tại không cần đóng.
-        match quyen::higher(unsafe { GetCurrentProcess() }) {
+        match elevation::higher(unsafe { GetCurrentProcess() }) {
             Some(false) => {}
             // Máy tắt hẳn UAC thì Pilune vốn đã có quyền quản trị, mở thẳng.
             Some(true) => return Self::open(&super::shell(shell).ok_or(E_FAIL)?, dir, size, wake),
@@ -306,8 +306,8 @@ pub fn serve_admin(id: &str, pid: &str) -> Result<()> {
     let mut len = buf.len() as u32;
     // SAFETY: Handle tiến trình còn sống và bộ đệm chứa đủ len mã UTF-16.
     unsafe {
-        if quyen::higher(GetCurrentProcess()) != Some(true)
-            || quyen::higher(handle(&parent)) != Some(false)
+        if elevation::higher(GetCurrentProcess()) != Some(true)
+            || elevation::higher(handle(&parent)) != Some(false)
         {
             return Err(E_ACCESSDENIED.into());
         }

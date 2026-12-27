@@ -366,22 +366,6 @@ impl Lyrics {
         let to = self.lines[idx..].iter().find(|l| !l.text.is_empty()).map_or(Ms::MAX, |l| l.at);
         to - from >= LONG_REST
     }
-
-    /// Mốc vị trí (mili giây trong bài) tiếp theo mà nội dung hiển thị thay đổi.
-    pub fn next_change(&self, pos: Ms) -> Option<Ms> {
-        let cur = self.line_at(pos);
-        if self.plain {
-            return None;
-        }
-        let idx = self.lines.partition_point(|l| l.at <= pos);
-        for line in &self.lines[idx..] {
-            let next = (!line.text.is_empty()).then_some(line.text.as_str());
-            if next != cur {
-                return Some(line.at);
-            }
-        }
-        None
-    }
 }
 
 /// Bộ nhớ đệm lời của 30 bài gần nhất và yêu cầu đang chờ.
@@ -586,12 +570,6 @@ mod tests {
         assert_eq!(lyr.line_at(19_500), None);
         assert_eq!(lyr.line_at(24_500), Some("Câu sau đoạn nhạc"));
         assert_eq!(lyr.line_at(29_750), Some("Điệp khúc"));
-
-        assert_eq!(lyr.next_change(0), Some(10_000));
-        assert_eq!(lyr.next_change(10_000), Some(15_000));
-        assert_eq!(lyr.next_change(15_000), Some(19_500));
-        assert_eq!(lyr.next_change(19_500), Some(24_500));
-        assert_eq!(lyr.next_change(29_750), None);
     }
 
     #[test]

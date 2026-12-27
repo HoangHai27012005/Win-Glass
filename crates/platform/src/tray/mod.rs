@@ -21,12 +21,7 @@ pub struct Tray(host::Host);
 
 impl Tray {
     pub fn start(emit: Emit) -> Result<Self, String> {
-        host::Host::start(emit, None).map(Self)
-    }
-
-    #[doc(hidden)]
-    pub fn start_for_test(emit: Emit, fake_explorer_pid: u32) -> Result<Self, String> {
-        host::Host::start(emit, Some(fake_explorer_pid)).map(Self)
+        host::Host::start(emit).map(Self)
     }
 
     /// Vẫn chuyển tin cho Explorer và giữ hình mới nhất trong lúc ẩn.

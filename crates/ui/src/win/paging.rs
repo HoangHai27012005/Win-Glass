@@ -463,7 +463,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 }
 
-#[cfg(feature = "mau")]
+#[cfg(feature = "sample")]
 impl<A: Clone + PartialEq + 'static> Win<A> {
     /// Bơm toạ độ logic vào đúng đường kéo của cửa sổ ẩn, không phát sự kiện chuột Windows.
     pub fn measure_swipe(&self, steps: usize, mut build: impl FnMut(usize) -> Frame<A>) -> (usize, usize, usize) {

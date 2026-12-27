@@ -1,0 +1,404 @@
+//! Dựng ảnh các tiện ích Đợt 5 Việc 3: Thư, Tin nhắn, Mỗi ngày một câu, và nhóm Thư trong Cài đặt.
+//!
+//! Đặt biến môi trường `PILUNE_OUT` là một thư mục thì ảnh PNG được ghi vào đó để soi bằng mắt.
+
+use pilune::view::{self, Cluster, Cx};
+use pilune_core::app::App;
+use pilune_core::data::{Clock, Notice};
+use pilune_core::msg::{Action, Card, Event, Msg};
+use pilune_core::sample;
+use pilune_core::settings::{Do as SettingsDo, Settings, Tab};
+use pilune_core::widget::mail::{self, BoxReport, BoxStatus, MailItem, MailReport};
+use pilune_core::widget::quote;
+use pilune_core::widget::{Data, Do, intern};
+use pilune_ui::node::{Kind, Node};
+use pilune_ui::{Ink, Laid, layout, paint, sample_pic, save_png};
+
+/// 14:05, thứ 6, 25/12/2026 (giờ Việt Nam).
+const NOW: i64 = 1_798_182_300;
+
+fn base_app(ink: &Ink) -> App {
+    let mut app = sample::app(&|name| sample_pic(ink, name));
+    app.on(
+        0,
+        Msg::Event(Event::Clock(Clock {
+            unix: NOW,
+            year: 2026,
+            month: 12,
+            day: 25,
+            weekday: 4,
+            hour: 14,
+            minute: 5,
+        })),
+    );
+    app
+}
+
+fn walk(n: &Node<Action>, l: &Laid, f: &mut impl FnMut(&Node<Action>, &Laid)) {
+    f(n, l);
+    if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+        k.iter().zip(&l.kids).for_each(|(c, l)| walk(c, l, f));
+    }
+}
+
+fn look(name: &str, ink: &Ink, n: &Node<Action>) -> Laid {
+    let laid = layout(ink, n, 1200.0, 3000.0);
+    if let Ok(dir) = std::env::var("PILUNE_OUT") {
+        let dir = std::path::Path::new(&dir);
+        let _ = std::fs::create_dir_all(dir);
+        save_png(&paint(ink, n, &laid, 1.0), &dir.join(format!("{name}.png"))).unwrap();
+    }
+    walk(n, &laid, &mut |n, l| {
+        assert!(l.rect.x + l.rect.w <= laid.rect.w + 0.5, "{name}: {:?} thò ra ngoài {:?}", n.label, l.rect);
+        if !n.on.is_empty() && n.label.is_some() {
+            assert!(l.rect.w >= 28.0 && l.rect.h >= 28.0, "{name}: vùng bấm {:?} nhỏ {:?}", n.label, l.rect);
+        }
+    });
+    laid
+}
+
+#[test]
+fn invalid_legacy_mailbox_never_promises_retry_or_locks_a_bad_address() {
+    use pilune_core::settings::mail::Do as Mail;
+    let ink = Ink::new().unwrap();
+    let mut app = base_app(&ink);
+    for (entry, retry) in [("invalid", false), ("a@example.org", true)] {
+        app.config.thu.hop = vec![entry.into()];
+        app.widgets.mail.report = Some(MailReport { boxes: vec![BoxReport {
+            key: mail::entry_key(entry), email: entry.into(), provider: String::new(), webmail: None,
+            unread: 0, total: 0, messages: vec![], status: BoxStatus::Error("test".into()), read_at: 0,
+        }] });
+        let s = Settings { tab: Tab::Clock, ..Default::default() };
+        let frame = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
+        let n = frame.content;
+        let l = layout(&ink, &n, 1200., 3000.);
+        let mut has_retry = false;
+        let mut retrying = false;
+        walk(&n, &l, &mut |n, _| {
+            retrying |= matches!(&n.kind, Kind::Text(s, _) if s == "Đang thử lại" || s == "Retrying");
+            has_retry |= n.on.iter().any(|(_, a)| matches!(a, Action::Settings(SettingsDo::Mail(Mail::Retry(_)))));
+        });
+        assert_eq!((retrying, has_retry), (false, retry));
+    }
+}
+
+#[test]
+fn mail_widget_states_and_settings_draw_cleanly() {
+    let ink = Ink::new().unwrap();
+
+    // 1. Thư chưa cài.
+    let app_empty = base_app(&ink);
+    let cx0 = Cx::new(&app_empty, 0, &ink);
+    let laid = look("the-thu-chua-cai", &ink, &view::card(&cx0, &Card::Widget(intern("thu"))));
+    assert_eq!(laid.rect.w, 380.0);
+    let chip = look("cum-thu-chua-cai", &ink, &view::cluster(&cx0, Cluster::Widget(intern("thu"))));
+    assert!(chip.rect.w > 40.0);
+
+    // 2. Thư hết thư mới.
+    let mut app_zero = base_app(&ink);
+    app_zero.config.thu.hop = vec!["an@gmail.com".into()];
+    app_zero.on(
+        10,
+        Msg::Event(Event::Widget(Data::Mail(mail::Data::Report(Some(MailReport {
+            boxes: vec![BoxReport {
+                key: mail::entry_key("an@gmail.com"),
+                email: "an@gmail.com".into(),
+                provider: "Gmail".into(),
+                webmail: Some("https://mail.google.com/".into()),
+                unread: 0,
+                total: 1_284,
+                messages: vec![],
+                status: BoxStatus::Ok,
+                read_at: NOW,
+            }],
+        }))))),
+    );
+    let cx1 = Cx::new(&app_zero, 0, &ink);
+    let laid = look("the-thu-het-thu", &ink, &view::card(&cx1, &Card::Widget(intern("thu"))));
+    assert_eq!(laid.rect.w, 380.0);
+    let chip = look("cum-thu-het-thu", &ink, &view::cluster(&cx1, Cluster::Widget(intern("thu"))));
+    assert!(chip.rect.w > 40.0);
+
+    // 3. Thư có nhiều hòm và có thư chưa đọc.
+    let mut app_unread = base_app(&ink);
+    app_unread.config.thu.hop = vec!["an@gmail.com".into(), "an@congty.vn imap.congty.vn".into()];
+    app_unread.on(
+        20,
+        Msg::Event(Event::Widget(Data::Mail(mail::Data::Report(Some(MailReport {
+            boxes: vec![
+                BoxReport {
+                    key: mail::entry_key("an@gmail.com"),
+                    email: "an@gmail.com".into(),
+                    provider: "Gmail".into(),
+                    webmail: Some("https://mail.google.com/".into()),
+                    unread: 5,
+                    total: 1_284,
+                    messages: vec![
+                        MailItem {
+                            uid: 501,
+                            box_email: "an@gmail.com".into(),
+                            from: "Nguyễn Minh Anh".into(),
+                            subject: "Báo cáo tiến độ quý 4 và lịch họp tuần tới".into(),
+                            date: NOW - 15 * 60,
+                        },
+                        MailItem {
+                            uid: 500,
+                            box_email: "an@gmail.com".into(),
+                            from: "GitHub".into(),
+                            subject: "[pilune] Review requested on PR #18".into(),
+                            date: NOW - 52 * 60,
+                        },
+                        MailItem {
+                            uid: 499,
+                            box_email: "an@gmail.com".into(),
+                            from: "Stripe".into(),
+                            subject: "Biên lai thanh toán tháng 12".into(),
+                            date: NOW - 3 * 3_600,
+                        },
+                    ],
+                    status: BoxStatus::Ok,
+                    read_at: NOW,
+                },
+                BoxReport {
+                    key: mail::entry_key("an@congty.vn imap.congty.vn"),
+                    email: "an@congty.vn".into(),
+                    provider: "congty.vn".into(),
+                    webmail: Some("https://congty.vn".into()),
+                    unread: 2,
+                    total: 312,
+                    messages: vec![
+                        MailItem {
+                            uid: 210,
+                            box_email: "an@congty.vn".into(),
+                            from: "Trần Hải".into(),
+                            subject: "Xác nhận bản dựng phát hành".into(),
+                            date: NOW - 30 * 60,
+                        },
+                        MailItem {
+                            uid: 209,
+                            box_email: "an@congty.vn".into(),
+                            from: "Phòng Hành chính".into(),
+                            subject: "Lịch nghỉ Tết Dương lịch".into(),
+                            date: NOW - 5 * 3_600,
+                        },
+                    ],
+                    status: BoxStatus::Ok,
+                    read_at: NOW,
+                },
+            ],
+        }))))),
+    );
+    let cx2 = Cx::new(&app_unread, 0, &ink);
+    let laid = look("the-thu-co-thu", &ink, &view::card(&cx2, &Card::Widget(intern("thu"))));
+    assert_eq!(laid.rect.w, 380.0);
+    let chip = look("cum-thu-co-thu", &ink, &view::cluster(&cx2, Cluster::Widget(intern("thu"))));
+    assert!(chip.rect.w > 40.0);
+
+    // 4. Nhóm Thư trong Cài đặt (trang Lịch và thời tiết) + bước thêm + lỗi Outlook + trang Riêng tư.
+    app_unread.config.thanh.phai.push("thu".into());
+    let s_clock = Settings { tab: Tab::Clock, ..Settings::default() };
+    let f = pilune::frames::settings(&Cx::new(&app_unread, 0, &ink), &s_clock);
+    let laid = look("cai-dat-thu", &ink, &f.content.fill(f.fill));
+    assert_eq!((laid.rect.w, laid.rect.h), view::settings::SIZE);
+
+    mail_steps(&ink, &mut app_unread);
+
+    let s_priv = Settings { tab: Tab::Privacy, ..Settings::default() };
+    let f_priv = pilune::frames::settings(&Cx::new(&app_unread, 0, &ink), &s_priv);
+    let laid_priv = look("cai-dat-rieng-tu-thu", &ink, &f_priv.content.fill(f_priv.fill));
+    assert_eq!((laid_priv.rect.w, laid_priv.rect.h), view::settings::SIZE);
+}
+
+fn mail_steps(ink: &Ink, app: &mut App) {
+    use pilune_core::settings::mail::{Do as M, Provider::*, Step, Wizard};
+    use pilune_ui::hit::{at, build, next_tab, rect_contains};
+    use pilune_ui::node::{Gesture, Key};
+    let mut lang = "vi";
+    if std::env::var_os("THU_EN").is_some() {
+        pilune_core::lang::set_english(true);
+        lang = "en";
+    }
+    app.config.thu.google_client_id = Some("test".into());
+    app.config.thu.google_client_secret = Some("desktop".into());
+    app.widgets.mail.report.as_mut().unwrap().boxes[1].status = BoxStatus::AuthFailed;
+    for (name, step, fields) in [
+        ("danh-sach", Step::List, 0),
+        ("chon", Step::Choose, 0),
+        ("google", Step::Web(Gmail), 0),
+        ("microsoft-tat", Step::Web(Outlook), 0),
+        ("microsoft", Step::Web(Outlook), 0),
+        ("gmail", Step::Form(Gmail), 2),
+        ("icloud", Step::Form(ICloud), 2),
+        ("yahoo", Step::Form(Yahoo), 2),
+        ("khac", Step::Form(Other), 2),
+        ("may-chu", Step::Form(Other), 3),
+        ("loi", Step::Form(Gmail), 2),
+        ("cho", Step::Web(Outlook), 0),
+        ("kiem-tra", Step::Form(Gmail), 0),
+        ("dang-nhap-lai", Step::Form(Gmail), 1),
+    ] {
+        let mut mail = Wizard { step, ..Default::default() };
+        app.config.thu.microsoft_client_id = Some(if name == "microsoft-tat" { "" } else { "test" }.into());
+        if name == "may-chu" { mail.host = Some("imap.example.com".into()); }
+        if matches!(name, "cho" | "kiem-tra") { mail.pending = Some(1); }
+        if matches!(name, "loi" | "dang-nhap-lai" | "may-chu") {
+            mail.email = "an@example.com".into();
+            mail.password.0 = "abcd efgh ijkl mnop".into();
+            if name == "dang-nhap-lai" { mail.original = Some(mail.email.clone()); }
+            else if name == "loi" {
+                mail.error = Some(pilune_core::t!("Sai địa chỉ hoặc mật khẩu. Hãy dùng mật khẩu ứng dụng.", "Check your email and use an app password, not the usual password."));
+            }
+        }
+        let s = Settings { tab: Tab::Clock, mail, ..Settings::default() };
+        let frame = pilune::frames::settings(&Cx::new(app, 0, ink), &s);
+        let mut node = frame.content.fill(frame.fill);
+        if step == Step::List {
+            fn accounts(n: &Node<Action>) -> Option<Node<Action>> {
+                if n.key == Some(Key::of("mail-accounts")) { return Some(n.clone()); }
+                match &n.kind {
+                    Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) => k.iter().find_map(accounts),
+                    _ => None,
+                }
+            }
+            node = accounts(&node).unwrap().bg(pilune_core::color::BLACK);
+        }
+        let laid = look(&format!("thu-{lang}-{name}"), ink, &node);
+        let tree = build(&node, &laid, (0., 0.), &Default::default());
+        let mut buttons = 0;
+        let mut inputs = vec![];
+        for target in &tree.targets {
+            if target.is_input { inputs.push(target.id); }
+            let click = target.gesture(Gesture::Click);
+            let mail_button = matches!(click, Some(Action::Settings(SettingsDo::Mail(_) | SettingsDo::Escape) | Action::Url(_)));
+            if !mail_button && !target.is_input { continue; }
+            let r = target.rect;
+            let (x, y) = (r.x + r.w / 2., r.y + r.h / 2.);
+            assert!(rect_contains(laid.rect, x, y), "{name}: {:?}", target.label);
+            assert_eq!(at(&tree, x, y).map(|t| t.id), Some(target.id), "{name}: {:?}", target.label);
+            if mail_button { buttons += 1; }
+            if name == "microsoft-tat" { assert!(!matches!(click, Some(Action::Settings(SettingsDo::Mail(M::Submit))))); }
+        }
+        assert!(buttons > 0);
+        assert_eq!(inputs.len(), fields, "{name}");
+        for adjacent in inputs.windows(2) {
+            assert_eq!(next_tab(&tree, Some(adjacent[0]), false), Some(adjacent[1]));
+        }
+    }
+    pilune_core::lang::set_english(false);
+}
+
+#[test]
+fn chat_widget_draws_empty_and_grouped_messages() {
+    let ink = Ink::new().unwrap();
+
+    // Trống: ghi "Chưa có tin nào".
+    let mut app_empty = base_app(&ink);
+    app_empty.notices.clear();
+    let cx0 = Cx::new(&app_empty, 0, &ink);
+    let laid = look("the-tin-nhan-trong", &ink, &view::card(&cx0, &Card::Widget(intern("tin_nhan"))));
+    assert_eq!(laid.rect.w, 380.0);
+    look("cum-tin-nhan-trong", &ink, &view::cluster(&cx0, Cluster::Widget(intern("tin_nhan"))));
+
+    // Có tin từ nhiều app chat (kèm icon thật mẫu từ bộ ảnh mẫu của test).
+    let mut app = base_app(&ink);
+    let discord_pic = sample_pic(&ink, "i-app-discord");
+    let edge_pic = sample_pic(&ink, "i-app-edge");
+    app.notices = vec![
+        Notice {
+            toast: Default::default(),
+            id: 10,
+            app_id: "com.squirrel.Discord.Discord".into(),
+            app: "Discord".into(),
+            icon: Some(discord_pic.clone()),
+            title: "Minh Quân".into(),
+            body: "Nhớ xem giúp mình PR mới đẩy nhé".into(),
+            at: NOW - 4 * 60,
+        },
+        Notice {
+            toast: Default::default(),
+            id: 11,
+            app_id: "com.squirrel.Discord.Discord".into(),
+            app: "Discord".into(),
+            icon: Some(discord_pic),
+            title: "#chung · Pilune".into(),
+            body: "Bản dựng tối nay chạy mượt lắm".into(),
+            at: NOW - 19 * 60,
+        },
+        Notice {
+            toast: Default::default(),
+            id: 12,
+            app_id: "VNG.Zalo".into(),
+            app: "Zalo".into(),
+            icon: None,
+            title: "Lan Anh".into(),
+            body: "Chiều nay 5 giờ cà phê ở góc cũ không?".into(),
+            at: NOW - 35 * 60,
+        },
+        Notice {
+            toast: Default::default(),
+            id: 13,
+            app_id: "MSEdge".into(),
+            app: "Microsoft Edge".into(),
+            icon: Some(edge_pic),
+            title: "chat.zalo.me".into(),
+            body: "Nhóm gia đình: Cuối tuần về quê nhé".into(),
+            at: NOW - 70 * 60,
+        },
+        // Không phải app nhắn tin -> phải bị lọc bỏ.
+        Notice {
+            toast: Default::default(),
+            id: 14,
+            app_id: "Valve.Steam".into(),
+            app: "Steam".into(),
+            icon: None,
+            title: "Ưu đãi".into(),
+            body: "Trò chơi yêu thích đang giảm giá".into(),
+            at: NOW - 2 * 60,
+        },
+    ];
+    let cx = Cx::new(&app, 0, &ink);
+    let laid = look("the-tin-nhan", &ink, &view::card(&cx, &Card::Widget(intern("tin_nhan"))));
+    assert_eq!(laid.rect.w, 380.0);
+    let chip = look("cum-tin-nhan", &ink, &view::cluster(&cx, Cluster::Widget(intern("tin_nhan"))));
+    assert!(chip.rect.w > 40.0, "cụm tin_nhan quá hẹp: {}", chip.rect.w);
+}
+
+#[test]
+fn quote_widget_draws_folk_and_author_cards_and_chips() {
+    let ink = Ink::new().unwrap();
+    let mut app = base_app(&ink);
+
+    // Câu của ngày hôm nay.
+    let cx0 = Cx::new(&app, 0, &ink);
+    let laid0 = look("the-cau-noi-hom-nay", &ink, &view::card(&cx0, &Card::Widget(intern("cau_noi"))));
+    assert_eq!(laid0.rect.w, 380.0);
+    let chip0 = look("cum-cau-noi-hom-nay", &ink, &view::cluster(&cx0, Cluster::Widget(intern("cau_noi"))));
+    assert!(chip0.rect.w > 40.0);
+
+    // Chuyển qua các câu cho tới khi có cả mẫu ca dao và mẫu danh ngôn có tên tác giả để soi bằng mắt.
+    let mut saw_folk = false;
+    let mut saw_author = false;
+    for step in 0..quote::all().len() {
+        let face = app.face("cau_noi").unwrap();
+        let is_folk = face.chip.iter().any(|b| matches!(b, pilune_core::widget::Bit::Text(s, _) if s == "Ca dao" || s == "Tục ngữ"));
+        if is_folk && !saw_folk {
+            let cx = Cx::new(&app, 0, &ink);
+            let l = look("the-cau-noi-ca-dao", &ink, &view::card(&cx, &Card::Widget(intern("cau_noi"))));
+            assert_eq!(l.rect.w, 380.0);
+            look("cum-cau-noi-ca-dao", &ink, &view::cluster(&cx, Cluster::Widget(intern("cau_noi"))));
+            saw_folk = true;
+        }
+        if !is_folk && !saw_author {
+            let cx = Cx::new(&app, 0, &ink);
+            let l = look("the-cau-noi-danh-ngon", &ink, &view::card(&cx, &Card::Widget(intern("cau_noi"))));
+            assert_eq!(l.rect.w, 380.0);
+            look("cum-cau-noi-danh-ngon", &ink, &view::cluster(&cx, Cluster::Widget(intern("cau_noi"))));
+            saw_author = true;
+        }
+        if saw_folk && saw_author {
+            break;
+        }
+        app.on(step as u64 + 1, Msg::Do(0, Action::Widget(Do::Quote(quote::Do::Next))));
+    }
+    assert!(saw_folk && saw_author, "phải duyệt được cả ca dao lẫn danh ngôn");
+}

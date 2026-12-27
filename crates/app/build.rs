@@ -12,13 +12,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
-    // Icon và tên hiện trong Alt+Tab, Task Manager. Tạo bằng `node tools/mau.mjs --logo`.
+    // Icon và tên hiện trong Alt+Tab, Task Manager. Tạo bằng `node tools/mockup-capture.mjs --logo`.
     println!("cargo:rustc-link-arg-bins={}/pilune.res", env!("CARGO_MANIFEST_DIR"));
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}/pilune.manifest", env!("CARGO_MANIFEST_DIR"));
-    // Phép đo RAM phải dùng cùng SegmentHeap với thanh.
-    println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");
-    println!("cargo:rustc-link-arg-examples=/MANIFESTINPUT:{}/pilune.manifest", env!("CARGO_MANIFEST_DIR"));
     println!("cargo:rustc-link-lib=delayimp");
     for dll in LAZY {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");

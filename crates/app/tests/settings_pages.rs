@@ -29,6 +29,7 @@ fn common_queries_land_on_the_right_control() {
 #[test]
 fn original_literal_config_keys_remain_in_the_settings_view() {
     let before = "
+        cap_nhat tu_dong
         chup dung phim phim_prtsc thu_muc tu_dat_ten
         cong_dev them
         dock giua_dong hien_ten phong_to tach_cua_so xem_truoc

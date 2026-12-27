@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use pilune_core::data::Pic;
-use pilune_platform::install::{self, Autostart, Binaries, InstallOptions, Target};
+use pilune_platform::install::{self, Autostart, Binaries, InstallOptions, Step, Target};
 use pilune_platform::{autostart, screens};
 use pilune_ui::{Input, Ui, Win};
 use view::{Action, Model, Phase};
@@ -36,10 +36,11 @@ const PILUNE_CLEAN_EXE: &[u8] = &[];
 
 const WM_QUEUE: u32 = WM_APP + 1;
 const TIMER_CLOSE: usize = 1;
-const CLOSE_DELAY_MS: u32 = 1200;
+const CLOSE_DELAY_MS: u32 = 2500;
 
 enum Msg {
     Ui(Input<Action>),
+    Step(Step),
     Finished(Result<Vec<String>, String>),
 }
 
@@ -89,11 +90,12 @@ fn embedded() -> Binaries<'static> {
 }
 
 fn main() -> ExitCode {
-    let silent = std::env::args().skip(1).any(|a| a == "--im-lang");
-    if silent {
+    let has = |flag: &str| std::env::args().skip(1).any(|a| a == flag);
+    if has("--im-lang") {
         return run_silent();
     }
-    match run_gui() {
+    // Người dùng đã bấm cập nhật trong Pilune thì không hỏi lại.
+    match run_gui(has("--cap-nhat")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Không mở được bộ cài Pilune: {e}");
@@ -107,7 +109,7 @@ fn run_silent() -> ExitCode {
         return ExitCode::FAILURE;
     };
     target.apply_language();
-    match install::install(&target, embedded(), InstallOptions::default()) {
+    match install::install(&target, embedded(), InstallOptions::default(), &|_| {}) {
         Ok(warnings) => {
             if !warnings.is_empty() {
                 eprintln!("{}", install::hook_warning(&warnings));
@@ -121,14 +123,14 @@ fn run_silent() -> ExitCode {
     }
 }
 
-fn run_gui() -> Result<(), String> {
+fn run_gui(at_once: bool) -> Result<(), String> {
     let target = Target::real()?;
     target.apply_language();
-    let updating = install::is_installed(&target);
-    let autostart = if updating { autostart::enabled() } else { true };
+    let old = install::is_installed(&target).then(|| install::installed_version(&target).unwrap_or_default());
+    let autostart = old.is_none() || autostart::enabled();
     let model = Model {
         phase: Phase::Ready,
-        updating,
+        old,
         autostart,
         install_dir: target.install_dir.display().to_string(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -156,7 +158,7 @@ fn run_gui() -> Result<(), String> {
     win.visible(true);
     win.bring();
 
-    STATE.set(Some(AppState {
+    let mut state = AppState {
         target,
         model,
         autostart_touched: false,
@@ -164,7 +166,11 @@ fn run_gui() -> Result<(), String> {
         win,
         host,
         queue: queue.clone(),
-    }));
+    };
+    if at_once {
+        state.begin_install();
+    }
+    STATE.set(Some(state));
     queue.host.store(host.0 as isize, Ordering::Release);
     queue.post();
 
@@ -195,29 +201,27 @@ impl AppState {
                     }
                 }
                 Msg::Ui(Input::Do(Action::Close) | Input::Close | Input::Escape) => {
-                    if !matches!(self.model.phase, Phase::Installing) {
+                    if !matches!(self.model.phase, Phase::Installing(_)) {
                         // SAFETY: Kết thúc vòng tin nhắn của chính luồng giao diện này.
                         unsafe { PostQuitMessage(0) };
                     }
                 }
                 Msg::Ui(_) => {}
-                Msg::Finished(Ok(warnings)) if !warnings.is_empty() => {
-                    self.model.phase = Phase::Done;
+                Msg::Step(step) => {
+                    self.model.phase = Phase::Installing(step as usize);
                     self.render();
-                    let message = windows::core::HSTRING::from(install::hook_warning(&warnings));
-                    // SAFETY: Chuỗi sống suốt lời gọi, cửa sổ thuộc luồng giao diện này.
-                    unsafe {
-                        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK, MB_TOPMOST, MB_SETFOREGROUND};
-                        let _ = MessageBoxW(Some(self.host), &message, t!(w!("Đã cài Pilune"), w!("Pilune installed")), MB_OK | MB_TOPMOST | MB_SETFOREGROUND);
-                    }
                 }
-                Msg::Finished(Ok(_)) => {
-                    self.model.phase = Phase::Done;
-                    self.render();
-                    // SAFETY: Hẹn đóng cửa sổ sau khi Pilune đã được mở.
-                    unsafe {
-                        SetTimer(Some(self.host), TIMER_CLOSE, CLOSE_DELAY_MS, None);
+                Msg::Finished(Ok(warnings)) => {
+                    // Có lời nhắc thì chờ người dùng đọc và tự đóng.
+                    let note = (!warnings.is_empty()).then(|| install::hook_warning(&warnings));
+                    if note.is_none() {
+                        // SAFETY: Hẹn đóng cửa sổ sau khi Pilune đã được mở.
+                        unsafe {
+                            SetTimer(Some(self.host), TIMER_CLOSE, CLOSE_DELAY_MS, None);
+                        }
                     }
+                    self.model.phase = Phase::Done(note);
+                    self.render();
                 }
                 Msg::Finished(Err(err)) => {
                     self.model.phase = Phase::Error(err);
@@ -228,7 +232,7 @@ impl AppState {
     }
 
     fn begin_install(&mut self) {
-        self.model.phase = Phase::Installing;
+        self.model.phase = Phase::Installing(0);
         self.render();
         let target = self.target.clone();
         let queue = self.queue.clone();
@@ -239,7 +243,7 @@ impl AppState {
         };
         let opts = InstallOptions { autostart, ..Default::default() };
         thread::spawn(move || {
-            let res = install::install(&target, embedded(), opts);
+            let res = install::install(&target, embedded(), opts, &|step| queue.push(Msg::Step(step)));
             queue.push(Msg::Finished(res));
         });
     }
@@ -327,7 +331,7 @@ mod tests {
         assert!(logo.0.px.iter().any(|&b| b != 0));
         let model = Model {
             phase: Phase::Ready,
-            updating: false,
+            old: None,
             autostart: true,
             install_dir: r"C:\Users\ban\AppData\Local\Programs\Pilune".into(),
             version: env!("CARGO_PKG_VERSION").into(),

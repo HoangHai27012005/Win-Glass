@@ -240,7 +240,7 @@ mod tests {
         let b = tree("hai");
         assert_eq!(layer::diff(&a, &b).len(), 1);
         assert!(layer::diff(&a, &a).is_empty());
-        if let Ok(dir) = std::env::var("RA") {
+        if let Ok(dir) = std::env::var("PILUNE_OUT") {
             let n = sample("Pilune").bg(Color::rgb(0x151619));
             let l = layout(&ink, &n, 520., 200.);
             save_png(

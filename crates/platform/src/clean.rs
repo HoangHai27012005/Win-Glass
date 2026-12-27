@@ -1,5 +1,5 @@
 //! Dọn phần thuộc người dùng trước khi xin quyền cho các vùng hệ thống.
-use crate::quyen::{Ask, Handle};
+use crate::elevation::{Ask, Handle};
 use pilune_core::{
     data::{Cleaned, Zone},
     msg::{Emit, Event},
@@ -56,15 +56,6 @@ pub(crate) fn processes() -> Result<Vec<(u32, String)>> {
         Ok(list)
     }
 }
-fn allow_auto<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
-    !names
-        .into_iter()
-        .any(|name| name.eq_ignore_ascii_case("memreduct.exe"))
-}
-/// Phần nối gọi trước khi chuyển Sample vượt ngưỡng vào core; không chặn nút dọn tay.
-pub fn auto_clean_allowed() -> bool {
-    processes().is_ok_and(|p| allow_auto(p.iter().map(|(_, s)| s.as_str())))
-}
 fn skip_process(pid: u32, name: &str, protected: &HashSet<u32>, skip: &[String]) -> bool {
     protected.contains(&pid)
         || pid == std::process::id()
@@ -72,7 +63,7 @@ fn skip_process(pid: u32, name: &str, protected: &HashSet<u32>, skip: &[String])
         || name.eq_ignore_ascii_case("pilune-clean.exe")
         || skip.iter().any(|s| s.to_lowercase() == name.to_lowercase())
 }
-fn com<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn com<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     // SAFETY: Cân bằng số lần khởi tạo thành công trên cùng luồng; không giải phóng COM của bên gọi.
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -269,7 +260,7 @@ fn elevate(path: &Path, args: &str) -> Result<()> {
     }
 }
 
-fn scheduler() -> Result<(ITaskService, ITaskFolder)> {
+pub(crate) fn scheduler() -> Result<(ITaskService, ITaskFolder)> {
     // SAFETY: COM đã khởi tạo; các VARIANT rỗng chọn máy và tài khoản hiện tại.
     unsafe {
         let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
@@ -689,8 +680,6 @@ mod tests {
         assert!(skip_process(4, "PILUNE.exe", &protected, &[]));
         assert!(skip_process(4, "A.exe", &protected, &["a.EXE".into()]));
         assert!(!skip_process(4, "b.exe", &protected, &[]));
-        assert!(!allow_auto(["MemReduct.exe"]));
-        assert!(allow_auto(["other.exe"]));
         assert!(close_window(0, 100).is_err());
         assert!(close_window(10, 4).is_err());
         assert!(close_window(10, std::process::id()).is_err());

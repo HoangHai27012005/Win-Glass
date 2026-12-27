@@ -449,7 +449,7 @@ pub(super) mod tests {
                 check(Cmd::Answer(id,true));
                 check(Cmd::Answer(id,false));
             }
-            if let Ok(dir) = std::env::var("RA") {
+            if let Ok(dir) = std::env::var("PILUNE_OUT") {
                 let lang = t!("vi","en");
                 save_png(&paint(&ink,&n,&l,1.),&std::path::Path::new(&dir).join(format!("{name}-{lang}.png"))).unwrap();
             }
@@ -488,7 +488,7 @@ pub(super) mod tests {
             let n = f.content.fill(f.fill).radius(16.);
             let l = layout(&ink, &n, r.w, r.h);
             let b = paint(&ink, &n, &l, 1.);
-            if let Ok(dir) = std::env::var("RA") {
+            if let Ok(dir) = std::env::var("PILUNE_OUT") {
                 save_png(&b, &std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
             }
         }

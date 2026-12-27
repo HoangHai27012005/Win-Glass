@@ -127,8 +127,8 @@ impl Widgets {
     }
 
     pub fn save_mail(
-        &mut self, files: &crate::files::Files, id: u64, job: pilune_core::settings::thu::Job,
-        done: impl FnOnce(Result<(), pilune_core::settings::thu::Failure>) + Send + 'static,
+        &mut self, files: &crate::files::Files, id: u64, job: pilune_core::settings::mail::Job,
+        done: impl FnOnce(Result<(), pilune_core::settings::mail::Failure>) + Send + 'static,
     ) {
         self.mail.save(&self.ctx, files, id, job, done);
     }

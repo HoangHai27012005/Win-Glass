@@ -12,7 +12,7 @@
 ![Rust](https://img.shields.io/badge/Rust-stable-b7410e)
 [![Good first issues](https://img.shields.io/github/issues/JunnDung/pilune/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
-[Cài đặt](#cài-đặt) · [Tính năng](#tính-năng) · [Đóng góp](CONTRIBUTING.md) · [Plugin](docs/plugin.md) · [English](README.md)
+[Cài đặt](#cài-đặt) · [Tính năng](#tính-năng) · [Đóng góp](CONTRIBUTING.md) · [Plugin](docs/plugins.md) · [English](README.md)
 
 </div>
 
@@ -25,7 +25,7 @@
 
 Taskbar Windows cho biết app nào đang mở. Pilune cho biết thêm bạn đang làm gì: bài hát và lời, hẹn giờ, cuộc họp sắp tới, tin nhắn trả lời được mà không phải rời việc đang làm. Nếu viết code, bạn còn theo dõi được agent, hạn mức AI, Git và server. Phần nào không cần thì tắt đi. App viết hoàn toàn bằng Rust, vẽ qua Direct2D và Windows.UI.Composition, không dùng Electron hay web view.
 
-Khi dùng hằng ngày trên máy phát triển, thanh giữ **35 MB** bộ nhớ riêng lúc mới mở và **45 tới 47 MB** sau một giờ. Đo thử một phút, Pilune dùng chừng **0,1 %** CPU 16 luồng, còn trung bình từ lúc mở là 0,27 %. Xem [cách đo](docs/do-hieu-nang.md).
+Khi dùng hằng ngày trên máy phát triển, thanh giữ **35 MB** bộ nhớ riêng lúc mới mở và **45 tới 47 MB** sau một giờ. Đo thử một phút, Pilune dùng chừng **0,1 %** CPU 16 luồng, còn trung bình từ lúc mở là 0,27 %.
 
 ## Tính năng
 
@@ -176,7 +176,7 @@ Mọi đoạn động dưới đây là giao diện do chính Pilune vẽ ra. G�
 <img src="docs/media/planning.webp" width="100%" alt="Lịch, thư, gói đăng ký, việc cần làm và ghi chú">
 
 - **Lịch** từ Google, Outlook hoặc bất kỳ liên kết ICS nào, có âm lịch. Hai lần nhắc và nút Tham gia cho cuộc họp trực tuyến.
-- **Thư:** số thư chưa đọc, người gửi và tiêu đề của nhiều tài khoản. Dùng được mật khẩu ứng dụng và tự tìm máy chủ IMAP. Đăng nhập Google và Microsoft qua trình duyệt cần [đăng ký ứng dụng](docs/dang-ky-dang-nhap.md).
+- **Thư:** số thư chưa đọc, người gửi và tiêu đề của nhiều tài khoản. Dùng được mật khẩu ứng dụng và tự tìm máy chủ IMAP. Đăng nhập Google và Microsoft qua trình duyệt cần [đăng ký ứng dụng](docs/mail-sign-in.md).
 - **Gói đăng ký:** nhắc gia hạn và hết hạn dùng thử, tổng tháng và năm theo từng loại tiền.
 
 ### Chăm sóc máy
@@ -221,6 +221,7 @@ Mọi đoạn động dưới đây là giao diện do chính Pilune vẽ ra. G�
 - Mười một mục đặt tên theo lời thường ngày, ô tìm hiểu cả những câu như “ẩn thanh”.
 - Mục đã đổi có dấu riêng. Đặt lại một trang rồi hoàn tác được, hoặc đặt lại tất cả sau khi sao lưu.
 - Xuất và nhập file `.pilune`, không kèm địa chỉ thư, đường dẫn riêng hay khoá.
+- Có bản mới thì tải ở nền và cài khi Pilune mở lần sau. Tắt được trong Cài đặt → Giới thiệu.
 - Tiếng Anh và tiếng Việt.
 
 ### Đồ nghề thêm cho người viết code
@@ -294,7 +295,7 @@ Tiện ích đặt được trên thanh, trong pill hoặc cả hai. Bốn mục
 | Người theo dõi | YouTube, X, Instagram |
 | Thị trường và luyện tập | Chứng khoán, Tiền số, LeetCode |
 
-Dịch vụ nào hỗ trợ thì có đăng nhập qua trình duyệt, hoặc dùng luôn công cụ dòng lệnh chính thức mà bạn đã đăng nhập. Dịch vụ còn lại dùng khoá, được kiểm tra trước khi lưu. Xem [cách thiết lập từng plugin](docs/plugins.md) (tiếng Anh) và [cách tự viết](docs/plugin.md) bằng một file TOML.
+Dịch vụ nào hỗ trợ thì có đăng nhập qua trình duyệt, hoặc dùng luôn công cụ dòng lệnh chính thức mà bạn đã đăng nhập. Dịch vụ còn lại dùng khoá, được kiểm tra trước khi lưu. Xem [cách thiết lập từng plugin và cách tự viết](docs/plugins.md) bằng một file TOML.
 
 ### Phím tắt, riêng tư và khôi phục
 
@@ -317,7 +318,7 @@ Dịch vụ nào hỗ trợ thì có đăng nhập qua trình duyệt, hoặc d�
 | Print Screen | Chụp màn hình |
 | Phím âm lượng | Âm lượng trên pill |
 
-Phím nào cũng trả lại cho Windows được trong Cài đặt → Phím tắt và Start. Có thể chặn riêng phím Windows trong game toàn màn hình. Nếu game nháy khi chuyển cửa sổ, xem [các cách thử](docs/choi-game.md).
+Phím nào cũng trả lại cho Windows được trong Cài đặt → Phím tắt và Start. Có thể chặn riêng phím Windows trong game toàn màn hình.
 
 #### Riêng tư và khôi phục
 
@@ -335,7 +336,7 @@ Bài hát là thật: *Blinding Lights* của The Weeknd và *Kill Bill* của S
 
 ## Cài đặt
 
-Pilune cần Windows 11 (x64). Tải `Pilune-Setup.exe` ở [Releases](https://github.com/JunnDung/pilune/releases) hoặc [tự dựng](#dựng-từ-mã-nguồn). Bộ cài chỉ cài cho người dùng hiện tại, không cần quyền quản trị. Bộ cài chưa có chữ ký số nên SmartScreen có thể cảnh báo. Hãy so mã SHA-256 trên trang phát hành trước khi chạy.
+Pilune cần Windows 11 (x64). Tải `Pilune-Setup.exe` ở [Releases](https://github.com/JunnDung/pilune/releases) hoặc [tự dựng](#dựng-từ-mã-nguồn). Bộ cài chỉ cài cho người dùng hiện tại, không cần quyền quản trị, hiện ngay khi bạn đăng nhập Windows và tự cập nhật từ GitHub Releases. Bộ cài chưa có chữ ký số nên SmartScreen có thể cảnh báo. Hãy so mã SHA-256 trên trang phát hành trước khi chạy.
 
 **Muốn lấy lại taskbar Windows**, chạy lệnh này trong PowerShell, hoặc gỡ Pilune trong Cài đặt Windows → Ứng dụng:
 
@@ -357,7 +358,7 @@ cargo build --locked --release -p pilune -p pilune-clean
 .\target\release\pilune.exe --restore  # tắt và trả lại taskbar
 ```
 
-`.\tools\dong-goi.ps1` dựng bộ cài.
+`.\tools\package.ps1` dựng bộ cài.
 
 ## Đóng góp
 
@@ -374,4 +375,4 @@ Việc đang mở nằm trong [issues](https://github.com/JunnDung/pilune/issues
 
 ## Giấy phép và ghi công
 
-Pilune dùng giấy phép [GPL-3.0-or-later](LICENSE). Xem [giấy phép bên thứ ba](GIAY-PHEP.md) và [nguồn hình](docs/mockup/assets/GIAY-PHEP.md). Tranh nền là *View of Schroon Mountain* của Thomas Cole (1838), Bảo tàng Nghệ thuật Cleveland, CC0. Tên và logo sản phẩm thuộc về chủ sở hữu, chỉ dùng để nhận biết, không hàm ý hợp tác hay chứng thực.
+Pilune dùng giấy phép [GPL-3.0-or-later](LICENSE). Xem [giấy phép bên thứ ba](THIRD-PARTY-NOTICES.md) và [nguồn hình](docs/mockup/assets/LICENSES.md). Tranh nền là *View of Schroon Mountain* của Thomas Cole (1838), Bảo tàng Nghệ thuật Cleveland, CC0. Tên và logo sản phẩm thuộc về chủ sở hữu, chỉ dùng để nhận biết, không hàm ý hợp tác hay chứng thực.

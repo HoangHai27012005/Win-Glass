@@ -206,26 +206,20 @@ pub fn to_solar(lunar: LunarDate) -> Option<(i32, u8, u8)> {
     Some(date_of(month_start + i64::from(lunar.day) - 1 - JDN_EPOCH))
 }
 
-fn can_chi(can: i64, chi: i64) -> String {
+fn sexagenary(can: i64, chi: i64) -> String {
     format!("{} {}", CAN[can.rem_euclid(10) as usize], CHI[chi.rem_euclid(12) as usize])
 }
 
 /// Can chi của năm âm lịch, ví dụ `"Giáp Thìn"`.
-pub fn year_can_chi(lunar_year: i32) -> String {
+pub fn year_sexagenary(lunar_year: i32) -> String {
     let y = i64::from(lunar_year);
-    can_chi(y + 6, y + 8)
-}
-
-/// Can chi của tháng âm lịch, ví dụ `"Bính Dần"`.
-pub fn month_can_chi(lunar_year: i32, lunar_month: u8) -> String {
-    let (y, m) = (i64::from(lunar_year), i64::from(lunar_month));
-    can_chi(y * 12 + m + 3, m + 1)
+    sexagenary(y + 6, y + 8)
 }
 
 /// Can chi của một ngày dương lịch, ví dụ `"Giáp Thìn"`.
-pub fn day_can_chi(year: i32, month: u8, day: u8) -> String {
+pub fn day_sexagenary(year: i32, month: u8, day: u8) -> String {
     let j = jdn(year, month, day);
-    can_chi(j + 9, j + 1)
+    sexagenary(j + 9, j + 1)
 }
 
 /// Tên ngày âm đầy đủ gồm ngày, tháng, năm can chi, ngày can chi.
@@ -239,8 +233,8 @@ pub fn full_description(year: i32, month: u8, day: u8, lunar: LunarDate) -> Stri
     let day_prefix = if lunar.day <= 10 { crate::tf!("Mùng {}", "Day {}", lunar.day) } else { crate::tf!("Ngày {}", "Day {}", lunar.day) };
     crate::tf!(
         "{day_prefix} {month_name}, năm {} · ngày {}", "{day_prefix}, {month_name}, year {} · day {}",
-        year_can_chi(lunar.year),
-        day_can_chi(year, month, day),
+        year_sexagenary(lunar.year),
+        day_sexagenary(year, month, day),
     )
 }
 
@@ -381,13 +375,12 @@ mod tests {
     }
 
     #[test]
-    fn can_chi_and_vietnam_holidays() {
-        assert_eq!(year_can_chi(2024), "Giáp Thìn");
-        assert_eq!(year_can_chi(2025), "Ất Tỵ");
-        assert_eq!(year_can_chi(2026), "Bính Ngọ");
-        assert_eq!(month_can_chi(2024, 1), "Bính Dần");
-        assert_eq!(day_can_chi(2024, 2, 10), "Giáp Thìn");
-        assert_eq!(day_can_chi(2025, 1, 29), "Mậu Tuất");
+    fn sexagenary_and_vietnam_holidays() {
+        assert_eq!(year_sexagenary(2024), "Giáp Thìn");
+        assert_eq!(year_sexagenary(2025), "Ất Tỵ");
+        assert_eq!(year_sexagenary(2026), "Bính Ngọ");
+        assert_eq!(day_sexagenary(2024, 2, 10), "Giáp Thìn");
+        assert_eq!(day_sexagenary(2025, 1, 29), "Mậu Tuất");
 
         let tet = from_solar(2026, 2, 17);
         assert!(holidays(2026, 2, 17, tet).contains(&"Tết Nguyên Đán"));

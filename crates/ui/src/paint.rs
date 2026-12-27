@@ -53,7 +53,7 @@ pub struct Ink {
     pub(crate) wic: IWICImagingFactory,
     pub(crate) round_stroke: ID2D1StrokeStyle,
     pub(crate) mono_cache: RefCell<HashMap<&'static str, (f32, ID2D1PathGeometry)>>,
-    #[cfg(any(test, feature = "mau"))]
+    #[cfg(any(test, feature = "sample"))]
     pub(crate) sample_cache: RefCell<HashMap<String, Pic>>,
 }
 
@@ -83,7 +83,7 @@ impl Ink {
             wic,
             round_stroke,
             mono_cache: RefCell::new(HashMap::new()),
-            #[cfg(any(test, feature = "mau"))]
+            #[cfg(any(test, feature = "sample"))]
             sample_cache: RefCell::new(HashMap::new()),
         }))
     }
@@ -727,7 +727,7 @@ pub(crate) fn find_color_icon(name: &str, need_px: u32) -> Option<(u32, &'static
         let off = icons::COLOR[i].1[idx] as usize;
         return Some((sz, &icons::PIXELS[off..off + len]));
     }
-    #[cfg(any(test, feature = "mau"))]
+    #[cfg(any(test, feature = "sample"))]
     if let Ok(i) = icons::sample::COLOR.binary_search_by_key(&name, |e| e.0) {
         let off = icons::sample::COLOR[i].1[idx] as usize;
         return Some((sz, &icons::sample::PIXELS[off..off + len]));
@@ -1330,7 +1330,7 @@ pub fn backdrop(src: &Pic) -> Pic {
 mod tests {
     use super::*;
     use crate::layout::layout;
-    use crate::mau::{Diff, compare_with, repo_root, sample_pic};
+    use crate::sample::{Diff, compare_with, repo_root, sample_pic};
     use crate::node::*;
     use pilune_core::app::Pill;
     use pilune_core::color::{BLACK, OK, WARN, WHITE};
