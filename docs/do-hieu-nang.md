@@ -9,6 +9,7 @@ Máy đo: hai màn hình 1920×1080, 16 luồng, 16 GB RAM, Windows 11 26300.
 | 24/12/2026 | 35d6406 | 15,2 MB | 23,2 MB | 0,33% | không dùng được | Đang phát nhạc, có người dùng máy. Sóng nhạc còn phải tô lại từng cột |
 | 24/12/2026 | 1464628 | 10,4 MB | 27,7 MB | 0,04% | chưa đo | Đủ mọi phần của Đợt 1, 2, 3. Bản chạy thật có ẩn taskbar, không ai chạm máy, đo 30 giây từ giờ CPU của từng luồng |
 | 25/12/2026 | 02c9860 | 16,5 MB | 23,8 MB | 0,055% | chưa đo | Đủ Đợt 4: 39 tiện ích, 25 plugin. Bản chạy thật có ẩn taskbar, đang phát nhạc, đo 30 giây |
+| 28/12/2026 | 85c1da3 | 35 → 45–47 MB | chưa đo | 0,1% | chưa đo | Bản chạy thật có ẩn taskbar, trong lúc máy được dùng, không kiểm soát người dùng làm gì. RAM lúc 6 phút và lúc 70 phút sau khi mở. CPU đo trong 60 giây (0,92 giây CPU, 16 luồng). Tính cả 71 phút là 0,27% |
 
 Số đo khác, bản chạy thật có ẩn taskbar:
 

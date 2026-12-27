@@ -996,20 +996,20 @@ pub struct State {
 
 pub fn preset_by_kind() -> Vec<Rule> {
     [
-        (Kind::Document, "Tài liệu"),
-        (Kind::Image, "Ảnh"),
-        (Kind::Video, "Video"),
-        (Kind::Music, "Nhạc"),
-        (Kind::Archive, "File nén"),
-        (Kind::Installer, "Bộ cài"),
+        Kind::Document,
+        Kind::Image,
+        Kind::Video,
+        Kind::Music,
+        Kind::Archive,
+        Kind::Installer,
     ]
     .into_iter()
-    .map(|(kind, label)| Rule {
+    .map(|kind| Rule {
         name: kind.label().into(),
         on: true,
         any: false,
         when: vec![Cond::Kind(vec![kind])],
-        to: To::Folder(label.into()),
+        to: To::Folder(kind.label().into()),
     })
     .collect()
 }

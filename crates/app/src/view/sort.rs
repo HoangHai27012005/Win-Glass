@@ -497,12 +497,17 @@ fn recent_head_node(row_w: f32) -> N {
     .pad(4.0, 6.0, 4.0, 0.0)
 }
 
+/// Chữ đứng sau số file.
+fn files(n: usize) -> &'static str {
+    if n == 1 { "file" } else { t!("file", "files") }
+}
+
 fn recent_run_row(cx: &Cx, run: &HistoryEntry, row_w: f32) -> N {
     let fname = folder_label(&run.folder);
     let count = run.moves.len();
     let ago = short_ago(run.at, cx.app.unix());
     let all_undone = run.moves.iter().all(|m| m.undone);
-    let title = format!("{fname} · {count} file");
+    let title = format!("{fname} · {count} {}", files(count));
     let sub = if ago.is_empty() { String::new() } else { ago };
 
     let right = if all_undone {
@@ -590,7 +595,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                         500,
                         MUTED,
                     ),
-                    text("file", 12.5, 500).color(MUTED),
+                    text(files(g.total), 12.5, 500).color(MUTED),
                     row([chev]).size(24.0, 28.0).center(),
                 ])
                 .gap(7.0)
@@ -688,7 +693,7 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
                         icon("f-document-multiple", 16.0).color(MUTED),
                         ellipsis(t!("Chưa có luật", "No rules"), 13.5, 600).color(MUTED).grow(),
                         digits("sort-unmatched-c", &count.to_string(), 12.5, 500, MUTED),
-                        text("file", 12.5, 500).color(MUTED),
+                        text(files(*count), 12.5, 500).color(MUTED),
                         row([chev]).size(24.0, 28.0).center(),
                     ])
                     .gap(7.0)

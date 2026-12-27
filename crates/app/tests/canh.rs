@@ -4,7 +4,7 @@
 use pilune::frames;
 use pilune::view::Cx;
 use pilune_core::app::{App, Open, Pill};
-use pilune_core::msg::{Action, Card, ControlPage, Event, Msg, Page, Place, Set};
+use pilune_core::msg::{Action, Card, ControlPage, Event, Menu, Msg, Page, Place, Set};
 use pilune_core::settings::{Settings, Tab};
 use pilune_core::data::{DeviceKind, DownloadDone, Headset, Media, MonitorInfo, Rect, Volume};
 use pilune_core::lyrics::{parse_lrc, track_key};
@@ -12,12 +12,14 @@ use pilune_core::plugin::{Now, Spec};
 use pilune_core::widget::{Glyph, Plugin, PluginState, intern};
 use pilune_core::look::{Look, WALLPAPER_ID};
 use pilune_core::{lang, sample};
-use pilune_ui::node::{Gesture, Kind, Node};
+use pilune_ui::node::{Fill, Gesture, Kind, Node};
 use pilune_ui::{Frame, Ink, Laid, RectF, layout, paint, sample_pic, save_png};
 use pilune_ui::surface::Surface;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+
+mod readme;
 
 const W: f32 = 1440.0;
 
@@ -46,6 +48,47 @@ fn frames_of(ink: &Ink, app: &App, art: Option<&Surface>) -> Vec<Frame<Action>> 
                     }
                 });
             }
+        }
+        all.extend(frames::pop(&cx, place, W, from));
+    }
+    if let Some(Open {
+        place: place @ Place::Menu(menu),
+        ..
+    }) = &app.open
+    {
+        // Menu bấm phải mở ngay dưới nút của nó.
+        let want = match menu {
+            Menu::App(id) => app
+                .apps
+                .iter()
+                .find(|a| a.id == *id)
+                .map(|a| a.name.clone())
+                .unwrap_or_default(),
+            Menu::Windows => "Start".into(),
+            _ => String::new(),
+        };
+        let mut from = RectF {
+            x: W / 2.0,
+            y: 8.0,
+            w: 40.0,
+            h: 34.0,
+        };
+        for f in &all {
+            each(
+                &f.content,
+                &layout(ink, &f.content, f.rect.w, f.rect.h),
+                &mut |n, l| {
+                    if !want.is_empty() && n.label.as_deref().is_some_and(|x| x.starts_with(&want))
+                    {
+                        from = RectF {
+                            x: f.rect.x + l.rect.x,
+                            y: f.rect.y + l.rect.y,
+                            w: l.rect.w,
+                            h: l.rect.h,
+                        };
+                    }
+                },
+            );
         }
         all.extend(frames::pop(&cx, place, W, from));
     }
@@ -81,6 +124,17 @@ fn name_of(n: &Node<Action>) -> String {
     })
 }
 
+/// Nội dung kèm nền và góc bo của khung. Notch chỉ bo hai góc: để vuông, trang ghép ảnh tự bo theo `radii`.
+fn solid(mut node: Node<Action>, fill: Fill, radius: [f32; 4]) -> Node<Action> {
+    if node.fill.is_none() && !frames::is_clear(&fill) {
+        node.fill = Some(fill);
+    }
+    if node.radius == 0.0 && radius.iter().all(|r| *r == radius[0]) {
+        node.radius = radius[0];
+    }
+    node
+}
+
 impl Scene<'_> {
     fn shot(&self, name: &str, app: &App) {
         self.save(name, frames_of(self.ink, app, self.art.borrow().as_ref()));
@@ -90,13 +144,7 @@ impl Scene<'_> {
         let Some(dir) = &self.dir else { return };
         let mut json = String::from("[");
         for (i, f) in frames.into_iter().enumerate() {
-            let mut node = f.content;
-            if node.fill.is_none() && !frames::is_clear(&f.fill) {
-                node.fill = Some(f.fill);
-            }
-            if node.radius == 0.0 {
-                node.radius = f.radius[0].max(f.radius[2]);
-            }
+            let node = solid(f.content, f.fill, f.radius);
             let laid = layout(self.ink, &node, f.rect.w, f.rect.h);
             let file = format!("{name}-{i}.png");
             save_png(&paint(self.ink, &node, &laid, 2.5), &dir.join(&file)).unwrap();
@@ -112,8 +160,8 @@ impl Scene<'_> {
             let r = f.rect;
             let _ = write!(
                 json,
-                "{}{{\"id\":\"{:x}\",\"file\":\"{file}\",\"rect\":[{},{},{},{}],\"radius\":{},\"from\":{from},\"hits\":[{hits}]}}",
-                if i == 0 { "" } else { "," }, f.id.0, r.x, r.y, r.w, r.h, node.radius
+                "{}{{\"id\":\"{:x}\",\"file\":\"{file}\",\"rect\":[{},{},{},{}],\"radius\":{},\"radii\":{:?},\"from\":{from},\"hits\":[{hits}]}}",
+                if i == 0 { "" } else { "," }, f.id.0, r.x, r.y, r.w, r.h, node.radius.max(f.radius[0]).max(f.radius[2]), f.radius
             );
         }
         std::fs::write(dir.join(format!("{name}.json")), json + "]").unwrap();
@@ -157,6 +205,29 @@ fn plugin(id: &str) -> Plugin {
         ("Viết thanh taskbar bằng Rust, phần 4", "Building a taskbar in Rust, part 4"),
         ("Vì sao cửa sổ bị giật khi vẽ lại", "Why windows flicker on redraw"),
         ("DirectComposition trong 10 phút", "DirectComposition in 10 minutes"),
+        ("Bộ icon Pro", "Icon set Pro"),
+        ("Xác nhận đăng ký", "Confirm your sign-up"),
+        ("Hoá đơn tháng 12", "December invoice"),
+        ("Đặt lại mật khẩu", "Reset your password"),
+        ("Sách mẫu thiết kế", "Design handbook"),
+        ("Gói Team", "Team plan"),
+        ("Gói cá nhân", "Personal plan"),
+        ("Khoá học Rust", "Rust course"),
+        ("Gói Pro", "Pro plan"),
+        ("Lê Hoà", "Sam Lee"),
+        ("Đọc dự báo một lần cho mọi tiện ích", "Read the forecast once for every widget"),
+        ("Giữ bảng mở khi đang cuộn danh sách", "Keep the panel open while scrolling"),
+        ("Bộ cài nhỏ hơn", "Smaller installer"),
+        ("Báo khi pin sắp hết", "Warn when the battery is low"),
+        ("Bo góc các ô số", "Round the number tiles"),
+        ("/tai-ve", "/download"),
+        ("tentaikhoan", "username"),
+        ("cua-hang-mau", "sample-store"),
+        ("\"VND\"", "\"USD\""),
+        ("\"180000\"", "\"18.00\""),
+        ("\"250000\"", "\"25.00\""),
+        ("\"390000\"", "\"39.00\""),
+        ("\"520000\"", "\"52.00\""),
     ] {
         raw = raw.replace(vi, en);
     }
@@ -188,6 +259,8 @@ fn every_scene_is_reached_by_real_clicks() {
     let ink = Ink::new().unwrap();
     let pic = |s: &str| sample_pic(&ink, s);
     lang::set_english(true);
+    // Bộ luật có sẵn tạo thư mục theo đúng ngôn ngữ đang dùng.
+    assert_eq!(pilune_core::sort::preset_by_kind()[0].to, pilune_core::sort::To::Folder("Documents".into()));
     let s = Scene { ink: &ink, art: Default::default(), dir: std::env::var_os("CANH").map(PathBuf::from) };
     let at = |place| Some(Open { monitor: 0, place, held: true });
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The README shows every feature group with a short animation, in English and Vietnamese.
+- Sorting rules by type now create folders with English names when the interface is in English.
 - Moving the mouse no longer wakes Pilune hundreds of times per second.
 - Japanese combining marks now light up with their base characters in lyrics.
 - Closing an older Pilune instance no longer restores Windows banners while its replacement is running.
