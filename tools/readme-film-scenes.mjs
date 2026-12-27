@@ -4,11 +4,6 @@ const day = (t, buoc, ten) => ten.map((n, i) => [+(t + i * buoc).toFixed(3), n])
 const so = (pre, a, b, k = 1, dai = 2) => Array.from({ length: Math.floor((b - a) / k) + 1 }, (_, i) => pre + String(a + i * k).padStart(dai, '0'));
 const GIUA = [320, 0, 800], cua = (n, r = 'f-rest') => `${r}+${n}@230,96,1`, caiDat = (n, r = 'f-rest') => `${r}+${n}@270,100,1`;
 export default {
-  tour: {
-    dai: 13.4, canh: [[0, 'f-rest'], [1, 'f-home'], [3, 'f-rest'], [3.5, 'f-start'], ...day(4.3, .1, so('f-find-', 0, 3)), [5.7, 'f-rest'], [6.6, 'f-control'], ...day(7.5, .05, so('f-vol-', 50, 80, 3)), [8.9, 'f-rest'], [9.5, 'f-notice'], [10.4, 'f-reply'], [12.4, 'f-rest']],
-    tro: [[.1, [980, 420]], [.95, 'f-rest:Pill'], [2.2, [640, 330]], [2.9, [1150, 560]], [6.55, 'f-rest:Status', 'bam'], [7.45, 'f-control:Volume:.5', 'giu'], [8.05, 'f-control:Volume:.8', 'keo'], [8.8, [900, 640], 'bam'], [10.3, 'f-notice:Pill'], [12.3, [1000, 560], '', .6]],
-    phim: [[3.3, 4.3, ['⊞ Win']]],
-  },
   bar: {
     dai: 11.4, nhin: [560, 0, 880], canh: [[0, 'f-rest'], [.9, 'f-preview'], [3, 'f-rest'], [3.6, 'f-appmenu'], [5.6, 'f-rest'], [6.3, 'f-tray'], [8.1, 'f-rest'], [8.7, 'f-quick'], [10.6, 'f-rest']],
     tro: [[.1, [1050, 330]], [.85, 'f-rest:Visual Studio Code'], [1.9, 'f-preview:login'], [2.9, [1000, 420]], [3.5, 'f-rest:Visual Studio Code', 'bam'], [4.6, 'f-appmenu:New window'], [5.5, [1100, 430], 'bam'], [6.2, 'f-rest:Hidden icons', 'bam'], [8, [1050, 420], 'bam'], [8.6, 'f-rest:Start', 'bam'], [9.6, [885, 190]], [10.5, [1050, 420], 'bam', .5]],
