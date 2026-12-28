@@ -769,6 +769,30 @@ fn usable_rect(screen: &Screen) -> Rect {
     if screen.work.w > 0 && screen.work.h > 0 { screen.work } else { screen.info.rect }
 }
 
+/// Khoá phiên RDP hoặc rút màn cuối có lúc báo danh sách rỗng. Giữ thanh cũ tới khi có màn thật.
+fn displays_changed<T: PartialEq>(old: &[T], new: &[T]) -> bool {
+    !new.is_empty() && old != new
+}
+
+/// Màn để đặt cửa sổ, `None` khi máy chưa báo màn nào.
+fn window_monitor(requested: usize, count: usize) -> Option<usize> {
+    Some(requested.min(count.checked_sub(1)?))
+}
+
+#[test]
+fn other_pc_first_run_waits_for_a_screen_before_placing_settings() {
+    assert_eq!(window_monitor(0, 0), None);
+    assert_eq!(window_monitor(3, 1), Some(0));
+}
+
+#[test]
+fn other_pc_empty_display_snapshot_cannot_replace_the_last_screen() {
+    assert!(!displays_changed(&[1], &[]));
+    assert!(displays_changed(&[], &[1]));
+    assert!(displays_changed(&[1, 2], &[2]));
+    assert!(!displays_changed(&[1], &[1]));
+}
+
 /// Những màn hình có thanh.
 fn with_bar(screens: &[Screen], c: &Config) -> Vec<Screen> {
     let mut shown: Vec<_> = screens.iter().enumerate()
@@ -1136,7 +1160,7 @@ impl Shell {
                         for m in &mut self.monitors { m.wait_for_display = false; }
                         if std::mem::take(&mut self.screens_pending)
                             && let Ok(raw) = screens::screens().inspect_err(diagnostics::record)
-                            && raw != self.raw_screens
+                            && displays_changed(&self.raw_screens, &raw)
                         {
                             self.sync_glass();
                             self.raw_screens = raw;
@@ -2187,7 +2211,7 @@ impl Shell {
             }
         }
         let Some(win) = &self.settings else { return };
-        let i = s.monitor.min(self.monitors.len().saturating_sub(1));
+        let Some(i) = window_monitor(s.monitor, self.monitors.len()) else { return };
         let opening = !win.is_visible();
         let mon = if opening { i } else { self.monitor_of_hwnd(win.hwnd()).unwrap_or(i) };
         let frames = vec![frames::settings(&self.cx(mon), s)];
@@ -2229,7 +2253,8 @@ impl Shell {
             }
             return;
         }
-        let mon_idx = self.app.taskmgr.as_ref().map_or(0, |tm| tm.monitor).min(self.monitors.len().saturating_sub(1));
+        let asked = self.app.taskmgr.as_ref().map_or(0, |tm| tm.monitor);
+        let Some(mon_idx) = window_monitor(asked, self.monitors.len()) else { return };
         if self.taskmgr.is_none() {
             let queue = self.queue.clone();
             match Win::window(&self.ui, pilune_core::t!("Trình quản lý tác vụ", "Task manager"), move |x| queue.push(item(x, Role::TaskMgr, 0))) {
@@ -2523,7 +2548,7 @@ impl Shell {
             let r = m.screen.info.rect;
             (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y)
         });
-        let info = &self.monitors[i.unwrap_or(0)].screen.info;
+        let Some(info) = self.monitors.get(i.unwrap_or(0)).map(|m| &m.screen.info) else { return };
         let place = |at: i32, start: i32, room: i32, size: f32| {
             const AWAY: f32 = 22.0;
             let (size, away) = ((size * info.scale) as i32, (AWAY * info.scale) as i32);
