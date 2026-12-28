@@ -8,6 +8,8 @@ Everything that ships inside `pilune.exe` and `pilune-clean.exe`. Mockup artwork
 
 ## Device protocols
 
+- Bluetooth battery reads use the Windows GATT UUID constants for [Bluetooth SIG Battery Service 1.1](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/BAS_v1.1/out/en/index-en.html), section 3.1.
+
 - HyperX Cloud II Wireless device IDs and battery query formats were checked against [HeadsetControl, hyperx_cloud_2_wireless.hpp](https://github.com/Sapd/HeadsetControl/blob/9e52de8b3864ab6f0f662a83d5fc4256bd2b2065/lib/devices/hyperx_cloud_2_wireless.hpp) by the HeadsetControl contributors ([GPL-3.0](https://github.com/Sapd/HeadsetControl/blob/9e52de8b3864ab6f0f662a83d5fc4256bd2b2065/license)).
 
 - Standard HID usage identifiers follow the [USB-IF HID Usage Tables 1.5](https://www.usb.org/sites/default/files/hut1_5.pdf), Generic Device Controls and Battery System pages. Windows HID parser bindings come from the windows crate listed below.

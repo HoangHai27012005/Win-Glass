@@ -973,6 +973,8 @@ impl HeadsetTracker {
     }
 }
 
+mod gatt_battery;
+
 enum HeadsetJob {
     Controller,
     Bt(BtChange),
@@ -1180,6 +1182,7 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
 
     let mut devices: Vec<Info> = Vec::new();
     let mut tracker = HeadsetTracker::default();
+    let mut gatt = gatt_battery::Fallback::default();
     let mut reported = None;
     let mut pending = watchers.len();
     let mut dirty = false;
@@ -1249,7 +1252,8 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
             flush_at = None;
             let list = build_bluetooth(&devices, ControlPage::Bluetooth);
             if levels {
-                let on = connected_batteries(&devices, &list);
+                let mut on = connected_batteries(&devices, &list);
+                gatt.fill(&mut on);
                 emit_if_changed(&mut reported, on, report);
             } else {
                 for (id, mut h) in tracker.observe(&list) {
