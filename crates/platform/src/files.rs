@@ -264,8 +264,7 @@ impl Files {
         let path = roaming.join("config.toml");
         let _ = fs::create_dir_all(&roaming);
         let config_created = if let Ok(mut file) = File::create_new(&path) {
-            let _ = file.write_all(config::DEFAULT.as_bytes());
-            true
+            file.write_all(config::DEFAULT.as_bytes()).is_ok()
         } else {
             false
         };
@@ -634,14 +633,27 @@ impl Shared {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
+                drop(current);
+                if !notify || e.kind() != io::ErrorKind::NotFound {
                     self.log("config", &e.to_string());
+                }
+                if !notify {
+                    let event = if e.kind() == io::ErrorKind::InvalidData {
+                        Event::ConfigError(t!("cần mã hoá UTF-8", "UTF-8 required").into())
+                    } else {
+                        Event::Say(tf!("Không đọc được cấu hình: {e}", "Could not read settings: {e}"))
+                    };
+                    (self.emit)(event);
                 }
                 return;
             }
         };
         // Trình soạn thảo có thể vừa cắt file về 0 byte và chưa ghi nội dung mới.
         if text.trim().is_empty() {
+            drop(current);
+            if !notify {
+                (self.emit)(Event::ConfigError(t!("file trống", "empty file").into()));
+            }
             return;
         }
         let event = match parse(&text) {
@@ -1031,6 +1043,56 @@ mod tests {
             assert_eq!(fs::read(dir.0.join("state.broken.json")).unwrap(), bytes);
             assert!(matches!(rx.try_recv(), Ok(Event::Say(msg)) if msg.contains("state.broken.json")));
         }
+    }
+
+    #[test]
+    fn startup_reports_unavailable_settings_directory() {
+        let dir = Temp::new();
+        let roam = dir.0.join("roam");
+        fs::write(&roam, b"existing file").unwrap();
+        let (files, config, _, rx) = dir.open();
+        assert!(!files.config_created());
+        assert_eq!(config, Config::default());
+        assert_eq!(fs::read(roam).unwrap(), b"existing file");
+        assert!(matches!(rx.try_recv(), Ok(Event::Say(msg)) if !msg.is_empty()));
+    }
+
+    #[test]
+    fn startup_reports_locked_settings_without_replacing_them() {
+        let dir = Temp::new();
+        let roam = dir.0.join("roam");
+        fs::create_dir(&roam).unwrap();
+        let path = roam.join("config.toml");
+        let original = "[t3code]\nenabled=true";
+        fs::write(&path, original).unwrap();
+        let lock = OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let (_files, config, _, rx) = dir.open();
+        drop(lock);
+        assert_eq!(config, Config::default());
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        assert!(matches!(rx.try_recv(), Ok(Event::Say(msg)) if !msg.is_empty()));
+    }
+
+    #[test]
+    fn startup_reports_empty_settings_without_replacing_them() {
+        check_startup_error(b"");
+    }
+
+    #[test]
+    fn startup_reports_invalid_encoding_without_replacing_settings() {
+        check_startup_error(b"\xff\xfe[\x00");
+    }
+
+    fn check_startup_error(bytes: &[u8]) {
+        let dir = Temp::new();
+        let roam = dir.0.join("roam");
+        fs::create_dir(&roam).unwrap();
+        let path = roam.join("config.toml");
+        fs::write(&path, bytes).unwrap();
+        let (_files, config, _, rx) = dir.open();
+        assert_eq!(config, Config::default());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert!(matches!(rx.try_recv(), Ok(Event::ConfigError(msg)) if !msg.is_empty()));
     }
 
     #[test]
