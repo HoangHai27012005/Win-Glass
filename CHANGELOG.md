@@ -5,6 +5,8 @@
 - Settings has a Pill and notch page with the shape, position and hiding options first. Open it from the side list, by right-clicking the pill, by clicking the pill in the bar layout, or by searching for "notch".
 - Bar position and language are no longer hidden under Advanced.
 - Start shows the login name for accounts without a display name, and right-clicking the Windows button opens Pilune settings.
+- The bar survives a moment without any display, such as locking a remote session.
+- Startup apps on blocked or unreachable paths are no longer called missing, and missing air quality is no longer shown as good.
 - Wi-Fi now explains blocked location access and links to Windows settings.
 - Settings > About can copy system details and recent error codes for a bug report without sending anything.
 - Game controllers show their battery: Xbox (four levels, or a percentage over Bluetooth), DualSense, DualShock 4, Switch Pro and Joy-Con.

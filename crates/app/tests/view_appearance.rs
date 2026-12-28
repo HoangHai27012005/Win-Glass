@@ -1155,15 +1155,15 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
         assert!(places.iter().all(|p| p.1.x >= -0.5 && p.1.x + p.1.w <= w + 0.5), "{w}: tràn {places:?}");
     }
 
-    // Trang Giao diện vẽ đúng chỗ của pill và cho chọn mép.
+    // Trang Pill vẽ đúng chỗ của pill và cho chọn mép.
     app.monitors[0].rect.w = 1920;
     let cx = Cx::new(&app, 0, &ink);
-    let look = frames::settings(&cx, &Settings { tab: Tab::Look, ..Settings::default() });
+    let look = frames::settings(&cx, &Settings { tab: Tab::Pill, ..Settings::default() });
     save_if_ra("split-settings", &compose_frames(&ink, &[look], 900.0, 640.0, 1.0, BLACK));
 
-    // Bật tự ẩn thanh: trang Giao diện có thêm phần của pill, tắt hết thì không có gì để chỉnh.
+    // Bật tự ẩn thanh: trang Pill có thêm phần của pill, tắt hết thì không có gì để chỉnh.
     let says = |app: &pilune_core::app::App, name: &str| {
-        let look = frames::settings(&Cx::new(app, 0, &ink), &Settings { tab: Tab::Look, ..Settings::default() });
+        let look = frames::settings(&Cx::new(app, 0, &ink), &Settings { tab: Tab::Pill, ..Settings::default() });
         let mut found = false;
         walk(&look.content, &layout(&ink, &look.content, 900.0, 640.0), &mut |n, _| found |= n.label.as_deref() == Some(name));
         found
@@ -1175,7 +1175,7 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
     app.config.bar.auto_hide = pilune_core::config::AutoHide::Always;
     assert!(says(&app, "Luôn hiện khi đang phát nhạc"));
     let cx = Cx::new(&app, 0, &ink);
-    let look = frames::settings(&cx, &Settings { tab: Tab::Look, ..Settings::default() });
+    let look = frames::settings(&cx, &Settings { tab: Tab::Pill, ..Settings::default() });
     save_if_ra("auto-hide-settings", &compose_frames(&ink, &[look], 900.0, 640.0, 1.0, BLACK));
     let mut all = frames::bar(&cx, 1920.0).0;
     all.extend(frames::pill(&cx, 1920.0));

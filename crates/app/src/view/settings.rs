@@ -2860,10 +2860,7 @@ fn pill(cx: &Cx) -> Vec<N> {
                 ),
             ],
         ),
-        title(t!("Chỉnh thêm", "More options")),
-        link(Tab::Look),
-        link(Tab::Music),
-        link(Tab::Alerts),
+        group(t!("Chỉnh thêm", "More options"), [Tab::Look, Tab::Music, Tab::Alerts].map(|tab| link(tab).bg(WHITE.alpha(0.))).into()),
     ]
 }
 
