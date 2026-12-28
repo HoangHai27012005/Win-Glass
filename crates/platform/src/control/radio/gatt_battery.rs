@@ -1,4 +1,4 @@
-//! Battery Service fallback on the existing Bluetooth watcher thread.
+//! Battery Service fallback with one off-thread read batch at a time.
 use super::{
     DeviceBattery, DeviceInformationKind, DeviceKind, Duration, HSTRING, Info, Instant, prop,
 };
@@ -13,13 +13,40 @@ use windows::{
 
 const CONTAINER: &str = "System.Devices.ContainerId";
 
+use super::{HeadsetJob, Runtime, Sender};
+
+pub(super) type Readings = HashMap<String, Option<u8>>;
+
 #[derive(Default)]
-pub(super) struct Fallback(HashMap<String, (Instant, Option<u8>)>);
+pub(super) struct Fallback {
+    cache: HashMap<String, (Instant, Option<u8>)>,
+    busy: bool,
+}
 
 impl Fallback {
-    pub(super) fn fill(&mut self, connected: &mut [DeviceBattery]) {
+    pub(super) fn complete(&mut self, readings: Readings) {
+        self.busy = false;
+        for (id, value) in readings {
+            // Disconnected devices and devices now reporting through PnP lost their entry.
+            if let Some(entry) = self.cache.get_mut(&id) {
+                *entry = (Instant::now(), value);
+            }
+        }
+    }
+
+    pub(super) fn fill(&mut self, connected: &mut [DeviceBattery], tx: &Sender<HeadsetJob>) {
+        self.schedule(connected, tx, read_batch);
+    }
+
+    fn schedule(
+        &mut self,
+        connected: &mut [DeviceBattery],
+        tx: &Sender<HeadsetJob>,
+        read: impl FnOnce(&mut Readings) + Send + 'static,
+    ) {
         let missing = |d: &DeviceBattery| {
             d.percent.is_none()
+                && d.level.is_none()
                 && matches!(
                     d.kind,
                     DeviceKind::Mouse
@@ -28,39 +55,44 @@ impl Fallback {
                         | DeviceKind::Other
                 )
         };
-        self.0.retain(|id, (at, _)| {
+        self.cache.retain(|id, (at, _)| {
             at.elapsed() < Duration::from_secs(300)
                 && connected.iter().any(|d| d.id == *id && missing(d))
         });
-        let mut pending = Vec::new();
+        let mut pending = Readings::new();
         for d in connected.iter_mut().filter(|d| missing(d)) {
-            if let Some((_, level)) = self.0.get(&d.id) {
+            if let Some((_, level)) = self.cache.get(&d.id) {
                 d.percent = *level;
-            } else {
-                pending.push(d);
+            } else if !self.busy {
+                pending.insert(d.id.clone(), None);
+                self.cache.insert(d.id.clone(), (Instant::now(), None));
             }
         }
         if pending.is_empty() {
             return;
         }
+        let tx = tx.clone();
+        self.busy = std::thread::Builder::new()
+            .name("battery-gatt".into())
+            .spawn(move || {
+                read(&mut pending);
+                let _ = tx.send(HeadsetJob::Gatt(pending));
+            })
+            .is_ok();
+    }
+}
 
-        // Query only registered Battery Service interfaces. No scan, pairing, or subscription.
-        if let Ok(services) = services() {
-            for info in services {
-                let Some(id) = prop(&info, CONTAINER).and_then(|v| v.GetGuid().ok()) else {
-                    continue;
-                };
-                let id = format!("{id:?}");
-                if let Some(d) = pending
-                    .iter_mut()
-                    .find(|d| d.id == id && d.percent.is_none())
-                {
-                    d.percent = read(&info);
-                }
-            }
-        }
-        for d in pending {
-            self.0.insert(d.id.clone(), (Instant::now(), d.percent));
+fn read_batch(pending: &mut Readings) {
+    let Some(_rt) = Runtime::init() else { return };
+    let Ok(services) = services() else { return };
+    for info in services {
+        let Some(id) = prop(&info, CONTAINER).and_then(|v| v.GetGuid().ok()) else {
+            continue;
+        };
+        if let Some(value) = pending.get_mut(&format!("{id:?}"))
+            && value.is_none()
+        {
+            *value = read(&info);
         }
     }
 }
@@ -132,9 +164,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cached_levels_never_override_windows_or_imply_charging() {
+    fn blocked_read_does_not_delay_disconnect_or_restore_a_stale_level() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
         let mut fallback = Fallback::default();
-        fallback.0.insert("a".into(), (Instant::now(), Some(72)));
         let mut list = [DeviceBattery {
             id: "a".into(),
             name: "Mouse".into(),
@@ -143,11 +176,43 @@ mod tests {
             charging: false,
             kind: DeviceKind::Mouse,
         }];
-        fallback.fill(&mut list);
+        fallback.schedule(&mut list, &tx, move |pending| {
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            pending.insert("a".into(), Some(42));
+        });
+        assert!(fallback.busy);
+        fallback.fill(&mut [], &tx);
+        assert!(fallback.cache.is_empty());
+        fallback.fill(&mut list, &tx);
+        assert!(fallback.cache.is_empty());
+        release.send(()).unwrap();
+        let HeadsetJob::Gatt(readings) = rx.recv_timeout(Duration::from_secs(3)).unwrap() else {
+            panic!()
+        };
+        fallback.complete(readings);
+        assert!(fallback.cache.is_empty() && !fallback.busy);
+    }
+
+    #[test]
+    fn cached_levels_never_override_windows_or_imply_charging() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut fallback = Fallback::default();
+        fallback
+            .cache
+            .insert("a".into(), (Instant::now(), Some(72)));
+        let mut list = [DeviceBattery {
+            id: "a".into(),
+            name: "Mouse".into(),
+            percent: None,
+            level: None,
+            charging: false,
+            kind: DeviceKind::Mouse,
+        }];
+        fallback.fill(&mut list, &tx);
         assert_eq!((list[0].percent, list[0].charging), (Some(72), false));
         list[0].percent = Some(60);
-        fallback.fill(&mut list);
+        fallback.fill(&mut list, &tx);
         assert_eq!(list[0].percent, Some(60));
-        assert!(fallback.0.is_empty());
+        assert!(fallback.cache.is_empty());
     }
 }
