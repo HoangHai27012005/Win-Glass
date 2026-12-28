@@ -879,9 +879,9 @@ fn settings_find_searches_accentless_telex_jumps_and_renders_snapshot() {
         "luật Telex 'stảt' phải tìm ra các dòng trang Start: {hits_start:?}"
     );
 
-    // 3. Tìm "pill" ra dòng trên cả trang Giao diện, Start và trang Pill.
+    // 3. Tìm "pill" ra dòng trên trang Pill và Start.
     let hits_pill = view::settings::search_index_hits(&cx, "pill");
-    assert!(hits_pill.contains(&(Tab::Look, "Dáng của pill".into())), "{hits_pill:?}");
+    assert!(hits_pill.contains(&(Tab::Pill, "Dáng của pill".into())), "{hits_pill:?}");
     assert!(hits_pill.contains(&(Tab::Start, "Phím âm lượng hiện trên pill".into())), "{hits_pill:?}");
     assert!(hits_pill.iter().any(|(t, _)| *t == Tab::Pill), "{hits_pill:?}");
 
@@ -900,7 +900,7 @@ fn settings_find_searches_accentless_telex_jumps_and_renders_snapshot() {
         t.on.iter().any(|(_, a)| {
             matches!(
                 a,
-                Action::Settings(pilune_core::settings::Do::Jump { tab: Tab::Look, row }) if row == "Dáng của pill"
+                Action::Settings(pilune_core::settings::Do::Jump { tab: Tab::Pill, row }) if row == "Dáng của pill"
             )
         })
     });

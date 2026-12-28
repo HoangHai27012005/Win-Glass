@@ -13,6 +13,9 @@ fn common_queries_land_on_the_right_control() {
         ("dat lai tu dau", Tab::Privacy, "Đặt lại từ đầu"),
         ("to chu", Tab::Look, "Cỡ giao diện"),
         ("ẩn thanh", Tab::Look, "Tự ẩn thanh"),
+        ("notch", Tab::Pill, "Dáng của pill"),
+        ("chỉnh notch", Tab::Pill, "Dáng của pill"),
+        ("tai thỏ", Tab::Pill, "Dáng của pill"),
         ("tat nhac", Tab::Music, "Lời bài hát"),
         ("thong bao", Tab::Alerts, "Chỉ hiện thông báo trên pill"),
     ] {

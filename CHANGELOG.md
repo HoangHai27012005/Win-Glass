@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Settings has a Pill and notch page with the shape, position and hiding options first. Open it from the side list, by right-clicking the pill, by clicking the pill in the bar layout, or by searching for "notch".
+- Bar position and language are no longer hidden under Advanced.
+- Start shows the login name for accounts without a display name, and right-clicking the Windows button opens Pilune settings.
 - Wi-Fi now explains blocked location access and links to Windows settings.
 - Settings > About can copy system details and recent error codes for a bug report without sending anything.
 - Device batteries can read standard HID reports and more Logitech peripherals, distinguish full from charging, and copy HID details for troubleshooting.

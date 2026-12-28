@@ -147,7 +147,7 @@ fn the_panel_shows_exactly_the_tiles_the_user_chose_in_that_order() {
 fn the_pill_page_arranges_tiles_and_the_store_leaves_them_out() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    run(&mut app, Do::Open(Tab::Pill));
+    run(&mut app, Do::Tiles(None));
     let (shown, names) = page("settings-pill", &ink, &app);
     assert_eq!(shown.iter().map(|t| t.0).collect::<Vec<_>>(), app.tiles().iter().map(|id| code(id)).collect::<Vec<_>>());
     for id in app.spare_tiles() {
@@ -346,7 +346,7 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     let real_home = view::panel(&Cx::new(&full, 0, &ink), Page::Home);
     let _ = draw("main-panel-reference", &ink, &real_home);
 
-    // 1. Trang Pill mặc định ("Sắp xếp ô") với 16 ô, trộn cả ô đang có nội dung và ô mờ chưa có nội dung.
+    // 1. Trang Pill, phần "Sắp xếp ô" với 16 ô, trộn cả ô đang có nội dung và ô mờ chưa có nội dung.
     let mut mixed = full_16_tiles_app(&ink);
     mixed.config.weather.place.clear();
     mixed.coding.ports.clear();
@@ -354,7 +354,7 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     mixed.coding.clips.clear();
     mixed.shelf.clear();
     mixed.coding.sites.clear();
-    run(&mut mixed, Do::Open(Tab::Pill));
+    run(&mut mixed, Do::Tiles(None));
     let n_mixed = view::settings::settings(&Cx::new(&mixed, 0, &ink), mixed.settings.as_ref().unwrap());
     let l_mixed = draw("settings-pill-16-tiles", &ink, &n_mixed);
     check_settings_invariants("settings-pill-16-tiles", &n_mixed, &l_mixed);
@@ -364,7 +364,7 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     assert!(!spare_srcs.is_empty(), "mục ở cột kho phải có cờ nguồn để kéo được");
     let texts_mixed = collect_texts(&n_mixed, &l_mixed);
     assert!(texts_mixed.iter().any(|t| t == "Sắp xếp ô"));
-    assert!(texts_mixed.iter().any(|t| t == "Cách hoạt động"));
+    assert!(texts_mixed.iter().any(|t| t == "Kiểu dáng"));
     assert!(texts_mixed.iter().any(|t| t == "Chưa có trong pill"));
     assert!(texts_mixed.iter().any(|t| t == "Kéo ô lên số trang để chuyển, kéo ra ngoài để bỏ."));
     assert!(texts_mixed.iter().any(|t| t.contains("tự hiện khi")), "ô mờ phải ghi khi nào tự hiện");
@@ -385,14 +385,14 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     assert!(bad_actions.is_empty(), "nút trong pill giả lập phát hành động thật: {bad_actions:?}");
 
     // 1b. Bản đủ nội dung cả 16 ô (giống hệt bang-chinh-tham-khao.png).
-    run(&mut full, Do::Open(Tab::Pill));
+    run(&mut full, Do::Tiles(None));
     let n_full = view::settings::settings(&Cx::new(&full, 0, &ink), full.settings.as_ref().unwrap());
     let l_full = draw("settings-pill-full-16-tiles", &ink, &n_full);
     check_settings_invariants("settings-pill-full-16-tiles", &n_full, &l_full);
 
     // 2. Đang kéo một mục từ kho ("mang") vào giữa pill (trước "viec").
     let mut dragging = full_16_tiles_app(&ink);
-    run(&mut dragging, Do::Open(Tab::Pill));
+    run(&mut dragging, Do::Tiles(None));
     run(&mut dragging, Do::TileSort { id: code("network"), step: Sorted::Start });
     run(&mut dragging, Do::TileSort { id: code("network"), step: Sorted::Near(code("todos"), false) });
     let n_drag = view::settings::settings(&Cx::new(&dragging, 0, &ink), dragging.settings.as_ref().unwrap());
@@ -405,7 +405,7 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
 
     // 3. Đang chọn một ô ("viec").
     let mut picked = full_16_tiles_app(&ink);
-    run(&mut picked, Do::Open(Tab::Pill));
+    run(&mut picked, Do::Tiles(None));
     run(&mut picked, Do::Pick(Some(intern("todos"))));
     let n_pick = view::settings::settings(&Cx::new(&picked, 0, &ink), picked.settings.as_ref().unwrap());
     let l_pick = draw("settings-pill-selecting", &ink, &n_pick);
@@ -417,7 +417,7 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     // 4. Pill trống: hiện ô "Kéo một mục vào đây" làm mốc nhận thả (id 0, không phải nguồn).
     let mut empty = full_16_tiles_app(&ink);
     empty.config.pill.tiles.clear();
-    run(&mut empty, Do::Open(Tab::Pill));
+    run(&mut empty, Do::Tiles(None));
     let n_empty = view::settings::settings(&Cx::new(&empty, 0, &ink), empty.settings.as_ref().unwrap());
     let l_empty = draw("settings-pill-empty", &ink, &n_empty);
     check_settings_invariants("settings-pill-empty", &n_empty, &l_empty);
@@ -430,26 +430,28 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     });
     assert!(has_drop_slot, "pill trống phải có ô mốc nhận thả");
 
-    // 5. Phần "Cách hoạt động" và tìm kiếm nhảy tới dòng đó.
+    // 5. Phần "Kiểu dáng" và tìm kiếm nhảy tới dòng đó.
     let mut behavior = full_16_tiles_app(&ink);
     run(&mut behavior, Do::Open(Tab::Pill));
-    run(&mut behavior, Do::PillMode(true));
     let n_beh = view::settings::settings(&Cx::new(&behavior, 0, &ink), behavior.settings.as_ref().unwrap());
-    let l_beh = draw("settings-pill-how-it-works", &ink, &n_beh);
-    check_settings_invariants("settings-pill-how-it-works", &n_beh, &l_beh);
+    let l_beh = draw("settings-pill-style", &ink, &n_beh);
+    check_settings_invariants("settings-pill-style", &n_beh, &l_beh);
     let beh_texts = collect_texts(&n_beh, &l_beh);
     assert!(beh_texts.iter().any(|t| t == "Mở bảng chính khi"));
+    for want in ["Dáng của pill", "Notch", "Vị trí pill"] {
+        assert!(beh_texts.iter().any(|t| t == want), "{want}");
+    }
     assert!(beh_texts.iter().any(|t| t == "Nhớ 30 thứ vừa chép trong RAM, mục ghim lưu mã hoá trên máy này"));
     let hits = view::settings::search_index_hits(&Cx::new(&behavior, 0, &ink), "lời bài hát");
     assert!(hits.contains(&(Tab::Music, "Lời bài hát".into())), "{hits:?}");
     run(&mut behavior, Do::Jump { tab: Tab::Music, row: "Lời bài hát".into() });
     assert_eq!(behavior.settings.as_ref().unwrap().tab, Tab::Music);
-    assert!(!behavior.settings.as_ref().unwrap().pill_behavior);
+    assert!(!behavior.settings.as_ref().unwrap().pill_tiles);
 
     // 6. Cửa sổ thấp 500 px: hai cột co theo, không tràn ra ngoài 500 px.
     let mut low = full_16_tiles_app(&ink);
     low.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 556 }, scale: 1.0, hz: 60 }];
-    run(&mut low, Do::Open(Tab::Pill));
+    run(&mut low, Do::Tiles(None));
     let n_low = view::settings::settings(&Cx::new(&low, 0, &ink), low.settings.as_ref().unwrap());
     let l_low = draw("settings-pill-short-500", &ink, &n_low);
     check_settings_invariants("settings-pill-short-500", &n_low, &l_low);
@@ -467,7 +469,7 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     let mut notch_bot = full_16_tiles_app(&ink);
     notch_bot.config.bar.position = Edge::Bottom;
     notch_bot.config.pill.shape = Shape::Notch;
-    run(&mut notch_bot, Do::Open(Tab::Pill));
+    run(&mut notch_bot, Do::Tiles(None));
     let n_nb = view::settings::settings(&Cx::new(&notch_bot, 0, &ink), notch_bot.settings.as_ref().unwrap());
     let l_nb = draw("settings-pill-notch-bottom", &ink, &n_nb);
     check_settings_invariants("settings-pill-notch-bottom", &n_nb, &l_nb);
@@ -475,7 +477,7 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     let mut no_bg = full_16_tiles_app(&ink);
     no_bg.config.pill.shape = Shape::Notch;
     no_bg.themes[0].backdrop = None;
-    run(&mut no_bg, Do::Open(Tab::Pill));
+    run(&mut no_bg, Do::Tiles(None));
     let n_nobg = view::settings::settings(&Cx::new(&no_bg, 0, &ink), no_bg.settings.as_ref().unwrap());
     let l_nobg = draw("settings-pill-notch-no-background", &ink, &n_nobg);
     check_settings_invariants("settings-pill-notch-no-background", &n_nobg, &l_nobg);
@@ -488,7 +490,7 @@ fn simulated_pill_matches_real_panel_order_and_row_packing() {
     let mut app = full_16_tiles_app(&ink);
     // Bỏ một ô nửa hàng ở giữa để kiểm tra cả trường hợp ô lẻ đôi giãn ra trọn hàng.
     app.config.pill.tiles.retain(|x| x != "layouts");
-    run(&mut app, Do::Open(Tab::Pill));
+    run(&mut app, Do::Tiles(None));
 
     let real_n = view::panel(&Cx::new(&app, 0, &ink), Page::Home);
     let real_l = layout(&ink, &real_n, 438.0, 4000.0);
@@ -524,7 +526,7 @@ fn simulated_pill_matches_real_panel_order_and_row_packing() {
 fn live_clock_and_media_ticks_only_repaint_changed_layer_in_pill_page() {
     let ink = Ink::new().unwrap();
     let mut app = full_16_tiles_app(&ink);
-    run(&mut app, Do::Open(Tab::Pill));
+    run(&mut app, Do::Tiles(None));
     let build = |a: &App| view::settings::settings(&Cx::new(a, 0, &ink), a.settings.as_ref().unwrap());
     let (w, h) = view::settings::SIZE;
 

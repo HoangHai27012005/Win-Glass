@@ -234,7 +234,7 @@ fn smart_bar_settings() {
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let txt = collect_text(&node);
-        let pos_bar = txt.find("Thanh và pill").expect("phải có nhóm Thanh và pill");
+        let pos_bar = txt.find("Góc phải hiện desktop").expect("phải có nhóm Thanh");
         let pos_size = txt.find("Kích thước và tự ẩn").expect("phải có nhóm Kích thước và tự ẩn");
         let pos_mouse = txt.find("Chuột trên thanh").expect("phải có nhóm Chuột trên thanh");
         let pos_motion = txt.find("Chuyển động").expect("phải có nhóm Chuyển động");

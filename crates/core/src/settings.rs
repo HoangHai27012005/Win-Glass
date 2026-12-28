@@ -17,9 +17,9 @@ pub enum Tab {
     Hello,
     #[default]
     Bar,
+    Pill,
     Look,
     Walls,
-    Pill,
     Music,
     Alerts,
     Plugins,
@@ -36,9 +36,9 @@ pub enum Tab {
 impl Tab {
     pub const ALL: [Tab; 15] = [
         Tab::Bar,
+        Tab::Pill,
         Tab::Look,
         Tab::Walls,
-        Tab::Pill,
         Tab::Music,
         Tab::Alerts,
         Tab::Plugins,
@@ -55,9 +55,9 @@ impl Tab {
     pub const ALL_WITH_HELLO: [Tab; 16] = [
         Tab::Hello,
         Tab::Bar,
+        Tab::Pill,
         Tab::Look,
         Tab::Walls,
-        Tab::Pill,
         Tab::Music,
         Tab::Alerts,
         Tab::Plugins,
@@ -77,7 +77,7 @@ impl Tab {
             Tab::Bar => crate::t!("Bố trí thanh", "Bar layout"),
             Tab::Look => crate::t!("Cỡ và màu sắc", "Size and colors"),
             Tab::Walls => crate::t!("Hình nền", "Wallpaper"),
-            Tab::Pill => crate::t!("Bảng Pill", "Pill panel"),
+            Tab::Pill => crate::t!("Pill và Notch", "Pill and notch"),
             Tab::Music => crate::t!("Nhạc và lời", "Music and lyrics"),
             Tab::Alerts => crate::t!("Thông báo", "Notifications"),
             Tab::Plugins => crate::t!("Plugin", "Plugins"),
@@ -135,8 +135,8 @@ pub struct Settings {
     /// Kết quả xuất hoặc nhập file cấu hình `.pilune` (`true` khi lỗi).
     pub io_note: Option<(String, bool)>,
     pub diagnostics_note: Option<&'static str>,
-    /// Đang xem phần "Cách hoạt động" của trang Pill (`false` là "Sắp xếp ô").
-    pub pill_behavior: bool,
+    /// Đang xem phần "Sắp xếp ô" của trang Pill (`false` là "Kiểu dáng").
+    pub pill_tiles: bool,
     pub delete_page: bool,
     /// Ô vừa được thêm hoặc chọn từ pill thật, để pill giả lập cuộn tới đúng ô đó.
     pub pill_reveal: Option<(WidgetId, u32)>,
@@ -356,8 +356,8 @@ pub enum Do {
     TileSort { id: u64, step: Sorted },
     /// Mở trang Pill và chọn sẵn ô này.
     Tiles(Option<WidgetId>),
-    /// Chuyển giữa phần "Sắp xếp ô" (`false`) và "Cách hoạt động" (`true`) trong trang Pill.
-    PillMode(bool),
+    /// Chuyển giữa phần "Kiểu dáng" (`false`) và "Sắp xếp ô" (`true`) trong trang Pill.
+    PillTiles(bool),
     /// Chữ trong ô tìm tiện ích.
     Query(String),
     /// Chọn một cụm trong mô hình của thanh, hoặc một ô ở trang Pill.
@@ -724,7 +724,7 @@ impl App {
                 }
                 self.settings_do(mon, Do::Open(Tab::Pill), fx);
                 if let Some(s) = &mut self.settings {
-                    s.pill_behavior = false;
+                    s.pill_tiles = true;
                     s.picked = id;
                     if let Some(id) = id {
                         let turn = s.pill_reveal.map_or(1, |(_, t)| t.wrapping_add(1));
@@ -732,10 +732,10 @@ impl App {
                     }
                 }
             }
-            Do::PillMode(behavior) => {
+            Do::PillTiles(tiles) => {
                 if let Some(s) = &mut self.settings {
-                    s.back = !behavior && s.pill_behavior;
-                    s.pill_behavior = behavior;
+                    s.back = !tiles && s.pill_tiles;
+                    s.pill_tiles = tiles;
                     s.pill_reveal = None;
                     s.editing = None;
                 }
@@ -930,7 +930,7 @@ impl App {
                     s.reset = None;
                     s.tab = tab;
                     s.advanced = true;
-                    s.pill_behavior = tab == Tab::Pill;
+                    s.pill_tiles = false;
                     s.pill_reveal = None;
                     s.find.clear();
                     s.plugin = None;
@@ -2145,32 +2145,32 @@ mod tests {
     }
 
     #[test]
-    fn pill_mode_switches_sections_and_jump_opens_behavior_while_tiles_opens_arrange() {
+    fn pill_page_opens_on_style_and_tiles_opens_arrange() {
         let mut app = app();
         run(&mut app, Do::Open(Tab::Pill));
-        assert!(!app.settings.as_ref().unwrap().pill_behavior);
+        assert!(!app.settings.as_ref().unwrap().pill_tiles);
 
-        run(&mut app, Do::PillMode(true));
-        assert!(app.settings.as_ref().unwrap().pill_behavior);
+        run(&mut app, Do::PillTiles(true));
+        assert!(app.settings.as_ref().unwrap().pill_tiles);
         assert!(!app.settings.as_ref().unwrap().back);
 
-        run(&mut app, Do::PillMode(false));
-        assert!(!app.settings.as_ref().unwrap().pill_behavior);
+        run(&mut app, Do::PillTiles(false));
+        assert!(!app.settings.as_ref().unwrap().pill_tiles);
         assert!(app.settings.as_ref().unwrap().back);
 
-        // Nhảy từ ô tìm tới một dòng của trang Pill -> mở phần "Cách hoạt động" và làm sáng dòng đó.
+        // Nhảy từ ô tìm tới một dòng của trang Pill -> mở phần "Kiểu dáng" và làm sáng dòng đó.
         run(&mut app, Do::Open(Tab::Bar));
         run(&mut app, Do::Jump { tab: Tab::Pill, row: "Lời bài hát".into() });
         let s = app.settings.as_ref().unwrap();
         assert_eq!(s.tab, Tab::Pill);
-        assert!(s.pill_behavior);
+        assert!(!s.pill_tiles);
         assert_eq!(s.highlight.as_deref(), Some("Lời bài hát"));
 
         // Do::Tiles mở "Sắp xếp ô", chọn ô và đánh dấu cuộn tới nó.
         run(&mut app, Do::Tiles(Some("todos")));
         let s = app.settings.as_ref().unwrap();
         assert_eq!(s.tab, Tab::Pill);
-        assert!(!s.pill_behavior);
+        assert!(s.pill_tiles);
         assert_eq!(s.picked, Some("todos"));
         assert_eq!(s.pill_reveal.map(|(id, _)| id), Some("todos"));
     }
