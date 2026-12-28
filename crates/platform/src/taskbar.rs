@@ -1007,11 +1007,20 @@ fn hidden_window(r: RECT) -> Result<HWND, BarErr> {
 /// Đối số để `pilune.exe` chạy làm tiến trình giữ chỗ.
 pub const KEEP_ARG: &str = "--hold-space";
 
+// Hai đầu ống dùng chung, để không bao giờ gửi một đằng hiểu một nẻo.
+const SET: &str = "set";
+const AGAIN: &str = "again";
+const CLEAR: &str = "clear";
+
+fn clear_line(id: u32) -> String {
+    format!("{CLEAR} {id}")
+}
+
 /// Tiến trình phụ giữ chỗ: mỗi dòng ở stdin là một việc, trả một dòng ở stdout. Đầu kia đóng ống thì bỏ hết chỗ và thoát.
 ///
-/// - `dat <mã> <trái> <trên> <phải> <dưới> <cao>`: thanh này nằm ở đây, chưa có thì tạo.
-/// - `lai <…>`: như `dat`, nhưng đăng ký lại vì Explorer vừa mở lại.
-/// - `bo <mã>`: bỏ thanh.
+/// - [`SET`] `<mã> <trái> <trên> <phải> <dưới> <cao>`: thanh này nằm ở đây, chưa có thì tạo.
+/// - [`AGAIN`] `<…>`: như [`SET`], nhưng đăng ký lại vì Explorer vừa mở lại.
+/// - [`CLEAR`] `<mã>`: bỏ thanh.
 pub fn keep_places() {
     screens::ensure_dpi_aware();
     if ensure_bar_class().is_err() {
@@ -1072,15 +1081,15 @@ fn keep(line: &str, held: &mut Vec<(u32, Held)>) -> Result<HWND, BarErr> {
     let n: Vec<i32> = words.map_while(|w| w.parse().ok()).collect();
     let at = |id: i32, held: &[(u32, Held)]| held.iter().position(|h| h.0 == id as u32);
     match (what, n.as_slice()) {
-        ("clear", &[id]) => {
+        (CLEAR, &[id]) => {
             held.retain(|h| h.0 != id as u32);
             Ok(HWND::default())
         }
-        ("set" | "again", &[id, left, top, right, bottom, height]) => {
+        (SET | AGAIN, &[id, left, top, right, bottom, height]) => {
             let monitor = RECT { left, top, right, bottom };
             let i = match at(id, held) {
                 Some(i) => {
-                    if what == "again" {
+                    if what == AGAIN {
                         held[i].1.register_again()?;
                     }
                     held[i].1.place(monitor, height)?;
@@ -1191,7 +1200,7 @@ struct Bar {
 
 impl Drop for Bar {
     fn drop(&mut self) {
-        let _ = self.keeper.borrow_mut().ask(&format!("bo {}", self.id));
+        let _ = self.keeper.borrow_mut().ask(&clear_line(self.id));
     }
 }
 
@@ -1235,7 +1244,7 @@ impl Bar {
     }
 
     fn ensure_registered(&mut self) -> Result<(), BarErr> {
-        self.tell("again")
+        self.tell(AGAIN)
     }
 
     fn resize(&mut self, height: i32) -> Result<(), BarErr> {
@@ -1244,7 +1253,7 @@ impl Bar {
     }
 
     fn position(&mut self) -> Result<(), BarErr> {
-        self.tell("set")
+        self.tell(SET)
     }
 }
 
@@ -2051,6 +2060,14 @@ pub fn restore() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bỏ thanh mà tiến trình giữ chỗ không hiểu thì phần màn hình đó trống mãi.
+    #[test]
+    fn dropping_a_bar_sends_a_command_the_keeper_understands() {
+        let keep_line = |line: &str| keep(line, &mut vec![]).is_ok();
+        assert!(!keep_line("unknown 7"));
+        assert!(keep_line(&clear_line(7)));
+    }
 
     #[test]
     fn starting_before_explorer_waits_for_it() {
