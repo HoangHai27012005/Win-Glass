@@ -63,6 +63,7 @@ fn batteries_and_bluetooth_in_both_languages() {
                 name: keyboard.into(),
                 kind: DeviceKind::Keyboard,
                 percent: Some(67),
+                level: None,
                 charging: true,
             },
             DeviceBattery {
@@ -70,6 +71,7 @@ fn batteries_and_bluetooth_in_both_languages() {
                 name: t!("Tay cầm", "Controller").into(),
                 kind: DeviceKind::Gamepad,
                 percent: None,
+                level: None,
                 charging: false,
             },
         ]);

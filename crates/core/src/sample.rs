@@ -444,7 +444,7 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
     };
     app.widgets.machine.bt_batteries = Some(app.control.devices.iter().filter(|d| d.connected).map(|d| {
         crate::widget::machine::DeviceBattery {
-            id: d.id.clone(), name: d.name.clone(), kind: d.kind, percent: d.battery, charging: false,
+            id: d.id.clone(), name: d.name.clone(), kind: d.kind, percent: d.battery, level: None, charging: false,
         }
     }).collect());
     app

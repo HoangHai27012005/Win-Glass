@@ -1082,7 +1082,7 @@ fn controller_batteries() -> Vec<DeviceBattery> {
         });
         let charging = report.is_some_and(|r| r.Status() == Ok(windows::System::Power::BatteryStatus::Charging));
         let name = if name.is_empty() { pilune_core::t!("Tay cầm", "Controller").into() } else { name };
-        Some(DeviceBattery { id: format!("pad:{id}"), name, kind: DeviceKind::Gamepad, percent, charging })
+        Some(DeviceBattery { id: format!("pad:{id}"), name, kind: DeviceKind::Gamepad, percent, level: None, charging })
     }).collect()
 }
 
@@ -1099,7 +1099,7 @@ fn saved_level(container: &str) -> Option<u8> {
 
 fn connected_batteries(devices: &[Info], paired: &[BtDevice]) -> Vec<DeviceBattery> {
     let mut list: Vec<_> = paired.iter().filter(|d| d.connected).map(|d| DeviceBattery {
-        id: d.id.clone(), name: d.name.clone(), kind: d.kind, percent: d.battery, charging: false,
+        id: d.id.clone(), name: d.name.clone(), kind: d.kind, percent: d.battery, level: None, charging: false,
     }).collect();
     for info in devices {
         let endpoint = info.Kind() == Ok(DeviceInformationKind::AssociationEndpoint);
@@ -1130,7 +1130,7 @@ fn connected_batteries(devices: &[Info], paired: &[BtDevice]) -> Vec<DeviceBatte
             Some(0x4d36e96c) => DeviceKind::Headphones,
             _ => DeviceKind::Other,
         };
-        list.push(DeviceBattery { id, name, kind, percent: Some(percent), charging });
+        list.push(DeviceBattery { id, name, kind, percent: Some(percent), level: None, charging });
     }
     list.extend(controller_batteries());
     list

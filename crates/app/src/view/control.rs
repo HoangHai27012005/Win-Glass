@@ -429,18 +429,20 @@ fn batteries(cx: &Cx) -> Vec<DeviceBattery> {
     if let Some(b) = cx.app.battery {
         list.insert(0, DeviceBattery {
             id: "system".into(), name: t!("Máy tính", "Computer").into(), kind: DeviceKind::Laptop,
-            percent: Some(b.percent), charging: b.charging,
+            percent: Some(b.percent), level: None, charging: b.charging,
         });
     }
     list
 }
 
 fn battery_status(d: &DeviceBattery) -> String {
-    match d.percent {
-        None => t!("Không báo pin", "No battery data").into(),
-        Some(p) if d.charging => tf!("Đang sạc · {p}%", "Charging · {p}%"),
-        Some(p @ 0..20) => tf!("Sắp hết · {p}%", "Low · {p}%"),
-        Some(p) => format!("{p}%"),
+    match (d.percent, d.level) {
+        (Some(p), _) if d.charging => tf!("Đang sạc · {p}%", "Charging · {p}%"),
+        (Some(p @ 0..20), _) => tf!("Sắp hết · {p}%", "Low · {p}%"),
+        (Some(p), _) => format!("{p}%"),
+        (None, Some(lvl)) if d.charging => tf!("Đang sạc · {}", "Charging · {}", lvl.label()),
+        (None, Some(lvl)) => lvl.label().into(),
+        (None, None) => t!("Không báo pin", "No battery data").into(),
     }
 }
 
@@ -451,7 +453,7 @@ fn batteries_page(cx: &Cx) -> Vec<Node<Action>> {
         out.push(note(t!("Chưa có thiết bị", "No devices")));
     }
     for d in list {
-        let color = if !d.charging && d.percent.is_some_and(|p| p < 20) { WARN } else { MUTED };
+        let color = if !d.charging && d.is_low() { WARN } else { MUTED };
         out.push(row([
             icon(device_icon(d.kind), 20.0),
             ellipsis(&d.name, 14.0, 600).grow().tip(&d.name),
@@ -465,7 +467,7 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
     let c = &cx.app.control;
     let mode = c.power.mode;
     let batteries = batteries(cx);
-    let known: Vec<_> = batteries.iter().filter_map(|d| Some((d, d.percent?))).collect();
+    let known: Vec<_> = batteries.iter().filter(|d| d.has_reading()).collect();
     let w = if mode.is_some() && !known.is_empty() { HALF } else { FULL };
 
     let mode = mode.map(|now| {
@@ -490,7 +492,7 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
             (_, Some(_), Some(minutes)) => fmt::until(0, i64::from(minutes) * 60),
             _ => String::new(),
         };
-        let rings = known.iter().take(limit).map(|(d, v)| battery_ring(cx, d, *v)).collect::<Vec<_>>();
+        let rings = known.iter().take(limit).map(|d| battery_ring(cx, d)).collect::<Vec<_>>();
         let align = if rings.len() < 3 { Align::Start } else { Align::Between };
         tile(vec![
             head(title, row([text(right, 13.0, 600).color(MUTED), icon("f-chevron-right", 13.0).color(MUTED)])),
@@ -516,10 +518,14 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
     }
 }
 
-fn battery_ring(cx: &Cx, d: &DeviceBattery, v: u8) -> Node<Action> {
+fn battery_ring(cx: &Cx, d: &DeviceBattery) -> Node<Action> {
     let image = device_icon(d.kind);
-    let color = if v < 20 && !d.charging { WARN } else { cx.theme().accent };
-    let value = f32::from(v.min(100)) / 100.0;
+    let color = if d.is_low() && !d.charging { WARN } else { cx.theme().accent };
+    let (value, label) = match (d.percent, d.level) {
+        (Some(v), _) => (f32::from(v.min(100)) / 100.0, format!("{v}%")),
+        (None, Some(lvl)) => (lvl.fill(), lvl.short_label().into()),
+        (None, None) => (0.0, String::new()),
+    };
     let ring = shape(
         Shape::Ring { radius: 17.5, width: 3.5, value, color, track: WHITE.alpha(0.16) },
         Len::Px(40.0),
@@ -528,7 +534,7 @@ fn battery_ring(cx: &Cx, d: &DeviceBattery, v: u8) -> Node<Action> {
     .key(Key::at("control-battery", &d.id), Motion::Value);
     col([
         stack([ring, row([icon(image, 16.0)]).center().size(40.0, 40.0)]).size(40.0, 40.0),
-        row(d.charging.then(|| icon("f-flash", 11.0).color(OK)).into_iter().chain([text(format!("{v}%"), 12.0, 600)]).collect::<Vec<_>>())
+        row(d.charging.then(|| icon("f-flash", 11.0).color(OK)).into_iter().chain([text(label, 12.0, 600)]).collect::<Vec<_>>())
             .gap(1.0)
             .justify(Align::Center)
             .pad(0.0, 1.0, 0.0, 0.0),
