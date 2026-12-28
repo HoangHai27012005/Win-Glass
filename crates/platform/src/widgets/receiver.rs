@@ -132,6 +132,7 @@ enum Talk {
     LogitechDirect,
     UnifyingShort,
     Standard,
+    CloudII,
 }
 
 fn direct_logitech(pid: u16) -> bool {
@@ -218,6 +219,7 @@ fn scan(mut old: Vec<Dongle>) -> Vec<Dongle> {
         }
         let Some((shape, battery)) = hid::inspect(&path) else { continue };
         let talk = match (vid, pid, shape) {
+            (0x03F0, 0x0696 | 0x018B, Shape { page: 0xFF90, usage: 0x0303, input: 20, output: 52 }) => Talk::CloudII,
             (0x046D, 0xC52B, Shape { page: 0xFF00, usage: 1, input: 7, output: 7 }) => Talk::UnifyingShort,
             _ => match known(vid, pid).then(|| talk(vid, shape)).flatten() {
                 Some(Talk::Logitech) if direct_logitech(pid) => Talk::LogitechDirect,
@@ -226,12 +228,13 @@ fn scan(mut old: Vec<Dongle>) -> Vec<Dongle> {
                 None => continue,
             },
         };
-        let guess = match talk {
-            Talk::Compx => Some(DeviceKind::Mouse),
-            Talk::Sonix => Some(DeviceKind::Keyboard),
-            Talk::Logitech | Talk::LogitechDirect | Talk::UnifyingShort | Talk::Standard => None,
+        let devices = match talk {
+            Talk::Compx => Some(hid::identity(vid, pid, DeviceKind::Mouse)),
+            Talk::Sonix => Some(hid::identity(vid, pid, DeviceKind::Keyboard)),
+            Talk::CloudII => Some((DeviceKind::Headphones, "HyperX Cloud II Wireless".into())),
+            Talk::Standard => battery,
+            Talk::Logitech | Talk::LogitechDirect | Talk::UnifyingShort => None,
         };
-        let devices = if talk == Talk::Standard { battery } else { guess.map(|guess| hid::identity(vid, pid, guess)) };
         out.push(Dongle {
             path,
             input: shape.input,
@@ -284,6 +287,11 @@ impl Dongle {
     fn read(&mut self, port: &Port) -> bool {
         let level = match self.talk {
             Talk::Standard => unreachable!(),
+            Talk::CloudII => cloud_level(|request| {
+                port.ask(&request, Duration::from_secs(1), |frame| {
+                    (frame.len() == 20 && frame[..4] == request[..4]).then(|| [frame[4], frame[7]])
+                })
+            }),
             Talk::Compx => port.ask(&compx_request(), ANSWER, compx_level),
             Talk::Sonix => port.ask(&sonix_request(), ANSWER, |f| sonix_level(f).map(|p| (p, false))),
             Talk::UnifyingShort => {
@@ -323,6 +331,15 @@ impl Dongle {
         (d.percent, d.charging) = (Some(percent), charging);
         true
     }
+}
+
+// HyperX Cloud II Wireless: level and charger are separate read-only commands.
+fn cloud_level(mut ask: impl FnMut([u8; 52]) -> Option<[u8; 2]>) -> Option<(u8, bool)> {
+    let mut request = [0; 52];
+    request[..4].copy_from_slice(&[6, 0xFF, 0xBB, 2]);
+    let [_, percent @ 0..=100] = ask(request)? else { return None };
+    request[3] = 3;
+    Some((percent, ask(request).is_some_and(|[status, _]| status == 1)))
 }
 
 // ---- Compx ----
@@ -506,6 +523,23 @@ mod tests {
         f[16] -= 1;
         assert_eq!(compx_level(&f), Some((55, true)));
         assert_eq!(compx_level(&MOUSE[..16]), None);
+    }
+
+    #[test]
+    fn cloud_reads_only_level_and_charge_state() {
+        for status in [0, 1, 2, 255] {
+            let level = cloud_level(|q| {
+                assert_eq!(q[..3], [6, 255, 187]);
+                assert_eq!(q[4..], [0; 48]);
+                match q[3] {
+                    2 => Some([0, 77]),
+                    3 => Some([status, 0]),
+                    _ => panic!(),
+                }
+            });
+            assert_eq!(level, Some((77, status == 1)));
+        }
+        assert_eq!(cloud_level(|_| Some([1, 255])), None);
     }
 
     #[test]
