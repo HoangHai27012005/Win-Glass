@@ -1281,33 +1281,22 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     assert_all_hit_targets_at_least_28(&ink, &ib, 100.0, 40.0, "icon_button");
 }
 
-/// Bộ gõ nói rõ đang bật hay tắt thì thanh hiện VI hoặc EN thay cho icon, bấm trái vẫn là bấm vào icon của bộ gõ.
+/// Bộ gõ tự đổi icon theo chế độ gõ, nên thanh giữ nguyên icon và lời nhắc gốc.
 #[test]
-fn typing_mode_shows_as_vi_or_en() {
+fn typing_app_keeps_its_own_icon_and_tip() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
-    let cases = [
-        ("UniKey 4.6: Click to turn off Vietnamese mode", Some("VI")),
-        ("Click to turn on Vietnamese mode", Some("EN")),
-        ("Bấm để tắt gõ tiếng Việt", Some("VI")),
-        ("UniKey", None),
-        ("Click to turn on the lights", None),
-    ];
-    for (tip, code) in cases {
+    for tip in ["UniKey 4.6: Click to turn off Vietnamese mode", "Click to turn on Vietnamese mode", "EVKey"] {
         app.tray_pinned[0].tip = tip.into();
-        assert_eq!(app.tray_pinned[0].vietnamese().map(|on| if on { "VI" } else { "EN" }), code, "{tip}");
-        let id = app.tray_pinned[0].id;
-        let mut found = false;
-        let mut clicks = false;
+        let t = app.tray_pinned[0].clone();
+        let (mut icon, mut badge, mut label, mut clicks) = (false, false, false, false);
         walk_nodes(&view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status), &mut |n| {
-            found |= matches!(&n.kind, Kind::Text(t, _) if t == "VI" || t == "EN");
-            clicks |= n.on.iter().any(|(_, a)| matches!(a, Action::TrayClick(i, pilune_core::data::TrayClick::Left, _) if *i == id));
+            icon |= matches!(&n.kind, Kind::Pic(p, ..) if Some(p) == t.icon.as_ref());
+            badge |= matches!(&n.kind, Kind::Text(s, _) if s == "VI" || s == "EN");
+            label |= n.label.as_deref() == Some(tip);
+            clicks |= n.on.iter().any(|(_, a)| matches!(a, Action::TrayClick(i, pilune_core::data::TrayClick::Left, _) if *i == t.id));
         });
-        assert_eq!((found, clicks), (code.is_some(), true), "{tip}");
-        if let (Some(code), Ok(dir)) = (code, std::env::var("PILUNE_OUT")) {
-            let bmp = render_bar(&ink, &app, 1920.0);
-            save_png(&bmp, &std::path::Path::new(&dir).join(format!("go-{code}.png"))).unwrap();
-        }
+        assert_eq!((icon, badge, label, clicks), (true, false, true, true), "{tip}");
     }
     // Máy có nhiều bàn phím của Windows: bấm mã ngôn ngữ là đổi.
     app.keyboard = Some("VI".into());

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Vietnamese typing apps keep their own tray icon, and a newly installed one appears on the bar by itself.
+
 ## 0.1.0 (2026-12-28)
 
 First version.

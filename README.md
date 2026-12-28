@@ -56,7 +56,7 @@ Every animation below is Pilune drawing its own interface. Almost everything can
 - App menu: new window, run as administrator, open file location, pin, hide, uninstall, close all windows, force quit.
 - Its own system tray, with icons you can hide, keep visible or walk through with the arrow keys.
 - Shows which app is using the microphone or camera.
-- Status icons for Wi-Fi, sound, battery and keyboard. Shows whether you are typing Vietnamese or English, and switches when clicked.
+- Status icons for Wi-Fi, sound, battery and keyboard. Vietnamese typing apps such as UniKey, EVKey and OpenKey stay on the bar with their own icon.
 - Auto-hide never, always, when a window is maximized or when one overlaps the bar. It can stay visible while music plays.
 - In fullscreen apps the bar hides completely, or appears after touching the edge for 0.3 s without taking input from a game.
 - Scroll over a playing app to change its volume, with Ctrl for brightness and Shift for 1 % steps.

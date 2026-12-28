@@ -4143,6 +4143,14 @@ impl App {
             }
         }
 
+        // Bộ gõ đang dùng luôn nằm trên thanh, trừ khi người dùng đã tự kéo nó vào phần ẩn.
+        for icon in &self.state.raw_tray {
+            if icon.is_vietnamese_ime() && !order.contains(&icon.key) && !used_ids.contains(&icon.id) {
+                used_ids.push(icon.id);
+                pinned.push(icon.clone());
+            }
+        }
+
         let mut hidden = Vec::new();
         for key in order {
             for icon in &self.state.raw_tray {
@@ -4260,6 +4268,11 @@ impl App {
 
         let mut pins = self.config.tray.pinned.clone().unwrap_or_default();
         let mut order = self.config.tray.order.clone();
+        for icon in &self.tray_pinned {
+            if !pins.contains(&icon.key) {
+                pins.push(icon.key.clone());
+            }
+        }
         for icon in &self.tray_hidden {
             if !pins.contains(&icon.key) && !order.contains(&icon.key) {
                 order.push(icon.key.clone());
@@ -6623,6 +6636,21 @@ mod tests {
             pinned: vec!["steam".into(), "unikey".into()],
             order: vec!["docker".into(), "ollama".into()],
         })));
+    }
+
+    #[test]
+    fn any_vietnamese_ime_starts_on_the_bar_and_stays_where_it_is_dropped() {
+        let mut app = mk_app();
+        app.config.tray.pinned = Some(vec!["steam".into()]);
+        let mut by_guid = mk_tray(3, "11223344-5566-7788-99aa-bbccddeeff00");
+        by_guid.app = "OpenKey".into();
+        app.on(0, Msg::Event(Event::Tray(vec![mk_tray(1, "evkey64.exe:2"), mk_tray(2, "steam"), by_guid, mk_tray(4, "docker")])));
+        let ids = |list: &[TrayIcon]| list.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!((ids(&app.tray_pinned), ids(&app.tray_hidden)), (vec![2, 1, 3], vec![4]));
+        app.on(1, Msg::Do(0, Action::TrayDrop { id: 2, pinned: true, before: Some(3) }));
+        assert_eq!(ids(&app.tray_pinned), [1, 2, 3]);
+        app.on(2, Msg::Do(0, Action::TrayDrop { id: 1, pinned: false, before: None }));
+        assert_eq!((ids(&app.tray_pinned), ids(&app.tray_hidden)), (vec![2, 3], vec![4, 1]));
     }
 
     // ---- Nơi mở ----
