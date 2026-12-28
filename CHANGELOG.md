@@ -7,6 +7,7 @@
 - Start shows the login name for accounts without a display name, and right-clicking the Windows button opens Pilune settings.
 - Wi-Fi now explains blocked location access and links to Windows settings.
 - Settings > About can copy system details and recent error codes for a bug report without sending anything.
+- Game controllers show their battery: Xbox (four levels, or a percentage over Bluetooth), DualSense, DualShock 4, Switch Pro and Joy-Con.
 - Device batteries can read standard HID reports and more Logitech peripherals, distinguish full from charging, and copy HID details for troubleshooting.
 - The space of a bar or pill moved to the other edge is released again.
 - The Sleep button works on PCs with Modern Standby, and the power buttons stay in place while asking to confirm.
