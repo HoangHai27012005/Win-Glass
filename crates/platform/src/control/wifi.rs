@@ -138,8 +138,8 @@ fn write_profile(client: &Wlan, id: &GUID, xml: &str, existing: Option<u32>) -> 
     let xml = HSTRING::from(xml);
     // Hồ sơ dùng chung cho cả máy, như khi nối bằng Windows. Máy công ty có thể cấm, khi đó lưu riêng cho người dùng này.
     save_scope(existing, |scope| {
-        // SAFETY: Chuỗi có NUL và biến đầu ra còn sống trong lời gọi.
         let mut reason = 0;
+        // SAFETY: The XML is NUL-terminated and both the GUID and reason outlive the call.
         let rc = unsafe { WlanSetProfile(client.0, id, scope, &xml, None, existing.is_some(), None, &mut reason) };
         wlan_ok("WlanSetProfile", rc);
         wlan_ok("WlanSetProfile(reason)", reason);
