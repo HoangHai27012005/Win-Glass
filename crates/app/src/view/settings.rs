@@ -4040,6 +4040,11 @@ fn about(cx: &Cx, s: &Settings) -> Vec<N> {
             "",
             vec![
                 line(vec![words("Pilune", &tf!("Bản {}", "Version {}", env!("CARGO_PKG_VERSION"))), button(t!("Mã nguồn mở đã dùng", "Open source credits"), Action::OpenLicenses)]).h(Len::Px(58.0)),
+                setting(
+                    t!("Báo lỗi", "Bug report"),
+                    s.diagnostics_note.unwrap_or(t!("Thông tin máy và mã lỗi. Không tự gửi.", "System details and error codes. Nothing is sent.")),
+                    button(t!("Chép thông tin báo lỗi", "Copy bug report details"), act(Do::CopyDiagnostics)),
+                ),
                 update_row(app),
                 toggle(cx, t!("Tự cập nhật", "Update automatically"), t!("Mỗi ngày hỏi GitHub một lần", "Asks GitHub once a day"), app.config.updates.auto, "updates", "auto"),
                 setting(t!("Chạy cùng Windows", "Start with Windows"), t!("Mở ngay khi bạn đăng nhập", "Opens as soon as you sign in"), onoff(cx, t!("Chạy cùng Windows", "Start with Windows"), app.autostart, Action::Autostart(!app.autostart))),
@@ -4059,6 +4064,32 @@ fn about(cx: &Cx, s: &Settings) -> Vec<N> {
             ],
         ),
     ]
+}
+
+#[test]
+fn diagnostics_button_requests_a_report_only_on_click() {
+    use pilune_core::msg::{Effect, Msg};
+    use pilune_ui::{Ink, layout, paint, save_png, sample_pic};
+    fn count(node: &N) -> usize {
+        let buttons = node.on.iter().filter(|(_, a)| *a == act(Do::CopyDiagnostics)).count();
+        buttons + match &node.kind {
+            Kind::Row(v) | Kind::Col(v) | Kind::Stack(v) => v.iter().map(count).sum(),
+            _ => 0,
+        }
+    }
+    let ink = Ink::new().unwrap();
+    let mut app = pilune_core::sample::app(&|name| sample_pic(&ink, name));
+    let requested = |e: &Effect| matches!(e, Effect::Settings(pilune_core::settings::Ask::CopyDiagnostics));
+    assert!(!app.on(1, Msg::Do(0, act(Do::Open(Tab::About)))).iter().any(requested));
+    let cx = Cx::new(&app, 0, &ink);
+    let page = settings(&cx, app.settings.as_ref().unwrap());
+    assert_eq!(count(&page), 1);
+    if let Some(path) = std::env::var_os("PILUNE_DIAGNOSTICS_PNG") {
+        let (w, h) = window_size(&cx);
+        let laid = layout(&ink, &page, w, h);
+        save_png(&paint(&ink, &page, &laid, 1.), std::path::Path::new(&path)).unwrap();
+    }
+    assert!(app.on(2, Msg::Do(0, act(Do::CopyDiagnostics))).iter().any(requested));
 }
 
 #[test]

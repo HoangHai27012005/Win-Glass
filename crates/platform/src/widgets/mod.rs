@@ -2,6 +2,7 @@
 //! không tốn RAM hay CPU.
 
 mod about;
+pub use about::windows_build;
 mod battery;
 pub use battery::charge_minutes;
 pub(crate) mod bin;

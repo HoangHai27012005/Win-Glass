@@ -401,6 +401,7 @@ impl Plugins {
             | Ask::KeyPage
             | Ask::UseKey
             | Ask::ExportConfig
+            | Ask::CopyDiagnostics
             | Ask::ImportConfig
             | Ask::ClearArtworkCache
             | Ask::SaveThemes(_)

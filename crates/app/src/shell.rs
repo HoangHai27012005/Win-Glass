@@ -141,6 +141,7 @@ struct TaskMgrUi {
 
 #[path = "term.rs"]
 mod term;
+mod diagnostics;
 
 fn admin_update() -> &'static str {
     pilune_core::t!("Trợ thủ quyền quản trị cần cập nhật", "The administrator helper needs an update")
@@ -157,6 +158,7 @@ enum Item {
     Term(term::Event),
     Shells(Vec<String>),
     ConfigIo { text: String, error: bool },
+    Diagnostics(u32, String),
     Msg(Msg),
     Pick(Pick),
     Prompt(prompt::Cmd),
@@ -1027,6 +1029,19 @@ impl Shell {
                     }
                     Item::Shells(list) => self.app.terminal_shells = Some(list),
                     Item::Term(e) => self.term_event(e),
+                    Item::Diagnostics(sequence, report) => {
+                        // SAFETY: Read only the change counter, never clipboard content.
+                        let unchanged = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() } == sequence;
+                        if let Some(s) = &mut self.app.settings && s.tab == settings::Tab::About {
+                            let copied = unchanged && desktop::copy_secret(self.host, &report).is_ok();
+                            let text = if copied {
+                                pilune_core::t!("Đã chép thông tin báo lỗi.", "Bug report details copied.")
+                            } else {
+                                pilune_core::t!("Không chép được. Hãy thử lại.", "Could not copy. Please try again.")
+                            };
+                            s.diagnostics_note = Some(text);
+                        }
+                    }
                     Item::ConfigIo { text, error } => {
                         if let Some(s) = &mut self.app.settings {
                             s.io_note = Some((text, error));
@@ -1120,13 +1135,14 @@ impl Shell {
                         }
                         for m in &mut self.monitors { m.wait_for_display = false; }
                         if std::mem::take(&mut self.screens_pending)
-                            && let Ok(raw) = screens::screens()
+                            && let Ok(raw) = screens::screens().inspect_err(diagnostics::record)
                             && raw != self.raw_screens
                         {
                             self.sync_glass();
                             self.raw_screens = raw;
                             let screens = scale_screens(&self.raw_screens, &self.app.config);
                             if let Err(e) = self.set_screens(screens, &mut effects) {
+                                diagnostics::record(&e);
                                 self.files.log("screens", &e.to_string());
                             }
                         }
@@ -2164,7 +2180,10 @@ impl Shell {
             let queue = self.queue.clone();
             match Win::window(&self.ui, pilune_core::t!("Cài đặt Pilune", "Pilune settings"), move |x| queue.push(item(x, Role::Settings, 0))) {
                 Ok(win) => self.settings = Some(win),
-                Err(e) => return self.files.log("settings", &e.to_string()),
+                Err(e) => {
+                    diagnostics::record(&e);
+                    return self.files.log("settings", &e.to_string());
+                }
             }
         }
         let Some(win) = &self.settings else { return };
@@ -2221,7 +2240,10 @@ impl Shell {
                     win.raw_input(move |msg, wp, lp| taskmgr_raw_input(&q_raw, &ui_st, msg, wp, lp));
                     self.taskmgr = Some(win);
                 }
-                Err(e) => return self.files.log("tasks", &e.to_string()),
+                Err(e) => {
+                    diagnostics::record(&e);
+                    return self.files.log("tasks", &e.to_string());
+                }
             }
         }
         let Some(hwnd) = self.taskmgr.as_ref().map(Win::hwnd) else { return };
@@ -3076,6 +3098,13 @@ impl Shell {
                 self.clipboard_key(true);
                 self.render_settings();
             }
+            Effect::Settings(settings::Ask::CopyDiagnostics) => {
+                let queue = self.queue.clone();
+                let screens = self.raw_screens.clone();
+                // SAFETY: Only read the counter to avoid replacing a newer copy.
+                let sequence = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+                worker::aside(move || queue.push(Item::Diagnostics(sequence, diagnostics::collect(&screens))));
+            }
             Effect::Settings(settings::Ask::ExportConfig) => {
                 let exporter = self.files.exporter();
                 let queue = self.queue.clone();
@@ -3239,7 +3268,7 @@ impl Shell {
             Effect::Sys(what) => {
                 let emit = self.emit.clone();
                 self.aside("system", move || {
-                    let result = system::run(what);
+                    let result = system::run(what).inspect_err(diagnostics::record);
                     if result.is_err() && what == pilune_core::msg::Sys::Sleep {
                         emit(Event::SleepFailed);
                     }

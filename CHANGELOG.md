@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Wi-Fi now explains blocked location access and links to Windows settings.
+- Settings > About can copy system details and recent error codes for a bug report without sending anything.
 - The space of a bar or pill moved to the other edge is released again.
 - The Sleep button works on PCs with Modern Standby, and the power buttons stay in place while asking to confirm.
 - A bolt marks mice, keyboards and headphones that are charging.

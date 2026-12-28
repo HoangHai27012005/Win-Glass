@@ -134,6 +134,7 @@ pub struct Settings {
     pub highlight_until: Option<Ms>,
     /// Kết quả xuất hoặc nhập file cấu hình `.pilune` (`true` khi lỗi).
     pub io_note: Option<(String, bool)>,
+    pub diagnostics_note: Option<&'static str>,
     /// Đang xem phần "Cách hoạt động" của trang Pill (`false` là "Sắp xếp ô").
     pub pill_behavior: bool,
     pub delete_page: bool,
@@ -394,6 +395,7 @@ pub enum Do {
     Find(String),
     /// Bấm một dòng trong kết quả tìm: nhảy tới đúng trang và làm sáng dòng đó một nhịp.
     Jump { tab: Tab, row: String },
+    CopyDiagnostics,
     /// Xuất cấu hình sang file `.pilune`.
     ExportConfig,
     /// Nhập cấu hình từ file `.pilune`.
@@ -472,6 +474,7 @@ pub enum Ask {
     Folder,
     Reload,
     Minimize,
+    CopyDiagnostics,
     ExportConfig,
     ImportConfig,
     ClearArtworkCache,
@@ -942,6 +945,12 @@ impl App {
                 }
             }
             Do::ExportConfig => fx.push(Effect::Settings(Ask::ExportConfig)),
+            Do::CopyDiagnostics => {
+                if let Some(s) = &mut self.settings && s.tab == Tab::About {
+                    s.diagnostics_note = Some(crate::t!("Đang đọc thông tin máy…", "Reading system details…"));
+                    fx.push(Effect::Settings(Ask::CopyDiagnostics));
+                }
+            }
             Do::ResetPage | Do::UndoPage => {
                 if let Some(s) = &mut self.settings {
                     if matches!(what, Do::UndoPage) {
