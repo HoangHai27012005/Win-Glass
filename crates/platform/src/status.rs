@@ -1423,17 +1423,20 @@ impl NetWatcher {
         let mut wlan_h = HANDLE::default();
         // SAFETY: Mở handle WLAN để nghe sự kiện kết nối và vạch sóng; Drop gỡ và đóng trước khi thả ctx.
         let wlan_handle = unsafe {
-            if WlanOpenHandle(2, None, &mut negotiated, &mut wlan_h) == ERROR_SUCCESS.0 {
-                let rc = WlanRegisterNotification(
+            if wlan_ok("WlanOpenHandle", WlanOpenHandle(2, None, &mut negotiated, &mut wlan_h)) {
+                let register = |source| WlanRegisterNotification(
                     wlan_h,
-                    WLAN_NOTIFICATION_SOURCE_ACM | WLAN_NOTIFICATION_SOURCE_MSM,
+                    source,
                     true,
                     Some(wlan_notif_cb),
                     Some(raw_ctx),
                     None,
                     None,
                 );
-                if rc == ERROR_SUCCESS.0 {
+                let rc = register(WLAN_NOTIFICATION_SOURCE_ACM | WLAN_NOTIFICATION_SOURCE_MSM);
+                if wlan_ok("WlanRegisterNotification", rc)
+                    || (rc == 5 && wlan_ok("WlanRegisterNotification", register(WLAN_NOTIFICATION_SOURCE_ACM)))
+                {
                     RawHandle::from_handle(wlan_h)
                 } else {
                     let _ = WlanCloseHandle(wlan_h, None);
@@ -1499,6 +1502,32 @@ impl Drop for NetWatcher {
     }
 }
 
+type WlanLog = Box<dyn Fn(&str, &str) + Send>;
+static WLAN_LOG: Mutex<Option<WlanLog>> = Mutex::new(None);
+
+pub fn set_wlan_logger(log: impl Fn(&str, &str) + Send + 'static) {
+    *WLAN_LOG.lock().unwrap() = Some(Box::new(log));
+}
+
+pub(crate) fn wlan_ok(api: &'static str, code: u32) -> bool {
+    if code == 0 { return true; }
+    static SEEN: std::sync::LazyLock<Mutex<HashSet<(&str, u32)>>> = std::sync::LazyLock::new(Default::default);
+    if SEEN.lock().unwrap().insert((api, code))
+        && let Some(log) = WLAN_LOG.lock().unwrap().as_ref()
+    {
+        log(api, &code.to_string());
+    }
+    false
+}
+
+pub(crate) fn wifi_profile(id: &windows::core::GUID) -> Option<windows::Networking::Connectivity::ConnectionProfile> {
+    use windows::Networking::Connectivity::NetworkInformation;
+    NetworkInformation::GetConnectionProfiles().ok()?.into_iter().find(|p| {
+        p.IsWlanConnectionProfile() == Ok(true)
+            && p.NetworkAdapter().and_then(|a| a.NetworkAdapterId()) == Ok(*id)
+    })
+}
+
 fn query_net() -> Net {
     let (has_ethernet, has_wifi_iface) = scan_ip_adapters();
     if has_ethernet {
@@ -1508,7 +1537,7 @@ fn query_net() -> Net {
         return Net::Wifi(wifi_bars(quality));
     }
     if has_wifi_iface {
-        return Net::Wifi(4);
+        return Net::Wifi(0);
     }
     if read_airplane_mode() {
         return Net::Airplane;
@@ -1580,14 +1609,14 @@ fn query_wlan_signal() -> Option<u32> {
     let mut negotiated = 0u32;
     let mut client = HANDLE::default();
     // SAFETY: Mở handle ngắn hạn trên luồng worker để truy vấn vạch sóng WLAN hiện tại.
-    if unsafe { WlanOpenHandle(2, None, &mut negotiated, &mut client) } != ERROR_SUCCESS.0 {
+    if !wlan_ok("WlanOpenHandle", unsafe { WlanOpenHandle(2, None, &mut negotiated, &mut client) }) {
         return None;
     }
     let mut best: Option<u32> = None;
     let mut list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
     // SAFETY: Liệt kê các card WLAN và giải phóng bộ nhớ bằng WlanFreeMemory.
     unsafe {
-        if WlanEnumInterfaces(client, None, &mut list_ptr) == ERROR_SUCCESS.0 && !list_ptr.is_null()
+        if wlan_ok("WlanEnumInterfaces", WlanEnumInterfaces(client, None, &mut list_ptr)) && !list_ptr.is_null()
         {
             let count = (*list_ptr).dwNumberOfItems as usize;
             let items = std::slice::from_raw_parts((*list_ptr).InterfaceInfo.as_ptr(), count);
@@ -1606,7 +1635,13 @@ fn query_wlan_signal() -> Option<u32> {
                     &mut data_ptr,
                     None,
                 );
-                if rc == ERROR_SUCCESS.0 && !data_ptr.is_null() {
+                if rc == 5 && let Some(bars) = wifi_profile(&info.InterfaceGuid)
+                    .and_then(|p| p.GetSignalBars().ok()?.Value().ok())
+                {
+                    let q = u32::from(bars.saturating_sub(1).min(3)) * 25;
+                    best = Some(best.map_or(q, |b| b.max(q)));
+                }
+                if wlan_ok("WlanQueryInterface(current)", rc) && !data_ptr.is_null() {
                     if (data_size as usize) >= size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
                         let attrs = &*(data_ptr as *const WLAN_CONNECTION_ATTRIBUTES);
                         let q = attrs.wlanAssociationAttributes.wlanSignalQuality;

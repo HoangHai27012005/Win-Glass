@@ -458,6 +458,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("màn hình");
     let (files, mut config, saved) = Files::open(emit.clone());
+    pilune_platform::status::set_wlan_logger(files.logger());
     let license = files.local().join("licenses.txt");
     worker.run(move || {
         if license.is_file() {
@@ -3277,7 +3278,10 @@ impl Shell {
             }
             Effect::WifiKey => {
                 let emit = self.emit.clone();
-                worker::aside(move || emit(Event::WifiKey(control::wifi::key())));
+                let wifi = self.app.control.wifi.as_ref();
+                let adapter = wifi.and_then(|w| w.adapter);
+                let name = wifi.and_then(|w| w.name.clone());
+                worker::aside(move || emit(Event::WifiKey(control::wifi::key(adapter, name.as_deref()))));
             }
             Effect::Copy(text) => self.try_to("clipboard", desktop::copy(self.host, &text)),
             Effect::OpenAgent(thread) => {

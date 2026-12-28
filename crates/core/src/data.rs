@@ -625,8 +625,18 @@ pub struct Radios {
     pub bluetooth: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiIssue {
+    Location,
+    Service,
+    NoAdapter,
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wifi {
+    pub issue: Option<WifiIssue>,
+    pub adapter: Option<u128>,
     /// Mạng đang nối. Windows không cho đọc tên khi quyền vị trí bị tắt, lúc đó là `None`.
     pub name: Option<String>,
     /// `false` khi Wi-Fi đang bật mà chưa nối mạng nào. Lúc đó chỉ có `others`.

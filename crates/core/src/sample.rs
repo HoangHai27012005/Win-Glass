@@ -376,6 +376,8 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
     app.control = Control {
         radios: Radios { wifi: Some(true), bluetooth: Some(true) },
         wifi: Some(Wifi {
+            issue: None,
+            adapter: None,
             name: Some(t!("Nhà 5G", "Home 5G").into()),
             connected: true,
             locked: Some(true),

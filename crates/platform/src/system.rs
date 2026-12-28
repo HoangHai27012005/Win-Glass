@@ -57,6 +57,8 @@ pub fn run(what: Sys) -> Result<()> {
         Sys::Screenshot => "ms-screenclip:",
         Sys::Clipboard => return clipboard(),
         Sys::Settings => "ms-settings:",
+        Sys::SettingsLocation => "ms-settings:privacy-location",
+        Sys::SettingsKnownNetworks => "ms-settings:network-wifisettings",
         Sys::SettingsWifi => "ms-settings:network-wifi",
         Sys::SettingsBluetooth => "ms-settings:bluetooth",
         Sys::SettingsQuiet => "ms-settings:notifications",

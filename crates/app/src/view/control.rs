@@ -3,7 +3,7 @@
 use pilune_core::{t, tf};
 use pilune_core::color::{BLACK, Color, MUTED, OK, TILE, WARN, WHITE};
 use pilune_core::control::Awake;
-use pilune_core::data::{BtDevice, DeviceKind, Display, Layout, Net, PowerMode, Secret, Wifi, WifiAbout, WifiNet};
+use pilune_core::data::{BtDevice, DeviceKind, Display, Layout, Net, PowerMode, Secret, Wifi, WifiAbout, WifiIssue, WifiNet};
 use pilune_core::fmt;
 use pilune_core::msg::{Action, Card, ControlPage, Nav, Place, Set, Sys};
 use pilune_core::wifi::{Do, Joining, KeyView, band};
@@ -264,7 +264,9 @@ fn radio(cx: &Cx, name: &str, sub: &str, image: &'static str, on: bool, set: Act
 fn top(cx: &Cx) -> Node<Action> {
     let c = &cx.app.control;
     let mut nets = Vec::new();
-    if let Some(on) = c.radios.wifi {
+    if c.radios.wifi.is_none() && c.wifi.as_ref().is_some_and(|w| w.issue != Some(WifiIssue::NoAdapter)) {
+        nets.push(radio(cx, "Wi-Fi", t!("Xem trạng thái", "View status"), "f-wifi-1", false, go(ControlPage::Wifi), Some(ControlPage::Wifi)));
+    } else if let Some(on) = c.radios.wifi {
         let sub = match &c.wifi {
             _ if !on => t!("Đang tắt", "Off").to_string(),
             Some(w) if w.connected => w.name.clone().unwrap_or_else(|| t!("Đã kết nối", "Connected").into()),
@@ -286,6 +288,7 @@ fn top(cx: &Cx) -> Node<Action> {
     if nets.is_empty() {
         let (name, sub) = match cx.app.net {
             Net::Offline | Net::Airplane => (t!("Mạng", "Network"), t!("Mất kết nối", "Disconnected")),
+            Net::Wifi(_) => ("Wi-Fi", t!("Đã kết nối", "Connected")),
             _ => (t!("Mạng dây", "Ethernet"), t!("Đã kết nối", "Connected")),
         };
         let image = wifi_icon(cx.app.net);
@@ -614,14 +617,38 @@ fn rate(bytes: u64) -> String {
 fn wifi(cx: &Cx) -> Vec<Node<Action>> {
     let c = &cx.app.control;
     let on = c.radios.wifi == Some(true);
-    let mut out = vec![back("Wi-Fi", Some(switch(cx, t!("Bật Wi-Fi", "Turn on Wi-Fi"), on, Action::Set(Set::Wifi(!on)))))];
-    if !on {
+    let issue = c.wifi.as_ref().and_then(|w| w.issue);
+    let toggle = c.radios.wifi.filter(|_| !matches!(issue, Some(WifiIssue::Service | WifiIssue::NoAdapter)))
+        .map(|_| switch(cx, t!("Bật Wi-Fi", "Turn on Wi-Fi"), on, Action::Set(Set::Wifi(!on))));
+    let tools = toggle.map(|switch| row([
+        super::icon_button("f-add", 16., t!("Kết nối mạng ẩn trong Windows", "Join a hidden network in Windows"), Action::Sys(Sys::SettingsWifi)),
+        super::icon_button("f-list", 16., t!("Quản lý và quên mạng đã lưu", "Manage and forget known networks"), Action::Sys(Sys::SettingsKnownNetworks)),
+        switch,
+    ]).gap(8.));
+    let mut out = vec![back("Wi-Fi", tools)];
+    if c.radios.wifi == Some(false) && issue.is_none() {
         out.push(below(note(t!("Wi-Fi đang tắt", "Wi-Fi is off")), 8.0));
         return out;
     }
     let joined = c.wifi.as_ref().filter(|w| w.connected);
     if let Some(w) = joined {
         out.push(below(tile(connected(cx, w)), 14.0));
+    }
+    if let Some(issue) = issue {
+        let (reason, label, target) = match issue {
+            WifiIssue::Location => (
+                t!("Cần quyền Vị trí để xem các mạng Wi-Fi gần đây.", "Allow location access to see nearby Wi-Fi networks."),
+                t!("Mở cài đặt Vị trí", "Open location settings"), Sys::SettingsLocation),
+            WifiIssue::Service => (t!("Dịch vụ WLAN AutoConfig chưa chạy.", "WLAN AutoConfig is not running."),
+                t!("Cài đặt Wi-Fi", "Wi-Fi settings"), Sys::SettingsWifi),
+            WifiIssue::NoAdapter => (t!("Không tìm thấy bộ điều hợp Wi-Fi.", "No Wi-Fi adapter found."),
+                t!("Cài đặt Wi-Fi", "Wi-Fi settings"), Sys::SettingsWifi),
+            WifiIssue::Unavailable => (t!("Windows không thể đọc trạng thái Wi-Fi.", "Windows could not read Wi-Fi status."),
+                t!("Cài đặt Wi-Fi", "Wi-Fi settings"), Sys::SettingsWifi),
+        };
+        out.push(below(note(reason), 10.0));
+        out.push(row([small_button(label, Action::Sys(target))]).pad(4., 4., 4., 4.));
+        if c.wifi.as_ref().is_none_or(|w| w.others.is_empty()) { return out; }
     }
     let others = c.wifi.as_ref().map_or(&[][..], |w| &w.others);
     out.push(heading(if joined.is_some() { t!("Mạng khác", "Other networks") } else { t!("Mạng quanh đây", "Nearby networks") }, if joined.is_some() { 15.0 } else { 14.0 }));
@@ -684,7 +711,7 @@ fn connected(cx: &Cx, w: &Wifi) -> Vec<Node<Action>> {
 }
 
 fn details(a: &WifiAbout) -> Vec<Node<Action>> {
-    let mut signal = format!("{}%", a.quality);
+    let mut signal = if a.bssid.is_empty() { String::new() } else { format!("{}%", a.quality) };
     if let Some(dbm) = a.dbm {
         signal += &format!(", {dbm} dBm");
     }
@@ -1112,4 +1139,38 @@ fn awake(cx: &Cx) -> Vec<Node<Action>> {
         below(choices(cx, "control-awake", rows), 14.0),
         note(t!("Máy và màn hình không tự ngủ. Bấm nút Ngủ thì vẫn ngủ.", "Stops auto-sleep. You can still choose Sleep.")),
     ]
+}
+
+#[test]
+fn wifi_location_pictures() {
+    use pilune_ui::{Ink, hit, paint, sample_pic, save_png};
+    if std::env::var_os("PILUNE_OUT").is_some() {
+        if let Ok(lang) = std::env::var("PILUNE_WIFI_LANG") {
+            pilune_core::lang::set_english(lang == "en");
+        } else {
+            for lang in ["vi", "en"] {
+                assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "view::control::wifi_location_pictures"])
+                    .env("PILUNE_WIFI_LANG", lang).status().unwrap().success());
+            }
+            return;
+        }
+    }
+    let ink = Ink::new().unwrap();
+    let mut app = pilune_core::sample::control(&|name| sample_pic(&ink, name), ControlPage::Wifi);
+    let wifi = app.control.wifi.as_mut().unwrap();
+    wifi.issue = Some(WifiIssue::Location);
+    wifi.others.clear();
+    wifi.name = None;
+    wifi.locked = None;
+    wifi.about = Some(Box::default());
+    let cx = Cx::new(&app, 0, &ink);
+    let node = control(&cx, ControlPage::Wifi).color(WHITE);
+    let laid = layout(&ink, &node, W, f32::INFINITY);
+    let targets = hit::build(&node, &laid, (0., 0.), &Default::default());
+    assert!(targets.targets.iter().any(|t| t.on.iter().any(|(_, cmd)| *cmd == Action::Sys(Sys::SettingsLocation))));
+    if let Some(dir) = std::env::var_os("PILUNE_OUT") {
+        let lang = if pilune_core::lang::english() { "en" } else { "vi" };
+        save_png(&paint(&ink, &node, &laid, 2.), &std::path::Path::new(&dir).join(format!("wifi-location-{lang}.png"))).unwrap();
+    }
 }

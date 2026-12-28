@@ -390,6 +390,8 @@ pub enum Sys {
     Clipboard,
     Settings,
     SettingsWifi,
+    SettingsLocation,
+    SettingsKnownNetworks,
     SettingsBluetooth,
     SettingsQuiet,
     SettingsNight,
