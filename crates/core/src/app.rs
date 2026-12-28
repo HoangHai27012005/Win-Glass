@@ -1670,8 +1670,8 @@ impl App {
     fn on_monitors(&mut self, list: Vec<MonitorInfo>, fx: &mut Vec<Effect>) {
         let count = list.len();
         if count != self.monitors.len() {
-            // Số thứ tự màn hình đã đổi. Tần số chưa giữ thì chưa ghi vào Windows, nên cắm lại là về mức cũ.
-            self.control.rate_checks.clear();
+            // The shell already remapped surviving devices to their new indices.
+            self.control.rate_checks.retain(|r| r.monitor < count);
             // Đang kéo file trên màn hình vừa rút thì không còn tin nào báo là đã thả.
             self.shelf_drag = false;
         }

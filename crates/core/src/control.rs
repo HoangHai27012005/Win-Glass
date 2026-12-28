@@ -466,6 +466,19 @@ mod tests {
     }
 
     #[test]
+    fn rate_rollback_survives_another_display_being_connected_or_removed() {
+        for count in [1, 3] {
+            let mut app = app();
+            let old = app.control.displays.as_ref().unwrap().list[0].hz;
+            set(&mut app, 0, Set::Rate(0, 75));
+            let mut monitors = app.monitors.clone();
+            monitors.resize(count, monitors[0].clone());
+            app.on(1_000, Msg::Event(Event::Monitors(monitors)));
+            assert!(app.on(15_000, Msg::Event(Event::Wake)).contains(&Effect::Set(Set::Rate(0, old))));
+        }
+    }
+
+    #[test]
     fn a_black_screen_always_comes_back() {
         // Đổi cả hai màn, rồi một bản đọc cũ hoặc danh sách trống chen vào: màn nào cũng phải được trả lại.
         for blank in [false, true] {
