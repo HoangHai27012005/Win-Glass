@@ -39,7 +39,7 @@ fn every_service_draws_from_its_documented_reply() {
         let Ok(sample) = std::fs::read(root.join("tests/plugin").join(format!("{id}.json"))) else { continue };
         let sample: Value = serde_json::from_slice(&sample).unwrap();
         let mut fields: BTreeMap<String, String> = spec.fields.iter().map(|f| (f.key.clone(), f.default.clone())).collect();
-        fields.extend(sample["o"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().into())));
+        fields.extend(sample["field"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().into())));
         let face = spec.render(sample["data"].as_object().unwrap(), &fields, NOW);
         assert!(!face.chip.is_empty() && face.card.len() > 1, "{id}: mặt trống");
         app.widgets.plugins.push(Plugin {
@@ -77,14 +77,14 @@ fn every_service_draws_from_its_documented_reply() {
         let n = f.content.fill(f.fill);
         let laid = layout(&ink, &n, 1200.0, 3000.0);
         if let Ok(dir) = std::env::var("PILUNE_OUT") {
-            let name = format!("cai-dat-plugin-{}.png", plugin.unwrap_or("tat-ca"));
+            let name = format!("settings-plugin-{}.png", plugin.unwrap_or("all"));
             save_png(&paint(&ink, &n, &laid, 1.0), &Path::new(&dir).join(name)).unwrap();
         }
     }
     for id in &ids {
         for (name, n) in [
-            (format!("dv-{id}"), view::card(&cx, &Card::Widget(intern(id)))),
-            (format!("cum-dv-{id}"), view::cluster(&cx, Cluster::Widget(intern(id)))),
+            (format!("service-{id}"), view::card(&cx, &Card::Widget(intern(id)))),
+            (format!("chip-service-{id}"), view::cluster(&cx, Cluster::Widget(intern(id)))),
         ] {
             let laid = layout(&ink, &n, 1200.0, 3000.0);
             if let Ok(dir) = std::env::var("PILUNE_OUT") {

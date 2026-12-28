@@ -47,7 +47,7 @@ fn render_bar(ink: &Ink, app: &App, screen_w: f32) -> Bitmap {
     let pill_node = view::pill(&cx);
     let pill_laid = layout(ink, &pill_node, 440.0, 100.0);
     let placements = view::bar(&cx, screen_w, pill_laid.rect.w);
-    let is_notch = app.config.pill.dang == Shape::Notch;
+    let is_notch = app.config.pill.shape == Shape::Notch;
     let bar_top = if is_notch { 0.0 } else { 10.0 };
 
     let mut layers = Vec::new();
@@ -176,7 +176,7 @@ fn wheel_on_bar() {
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let laid = layout(&ink, &node, 1200., 900.);
-        save_png(&paint(&ink, &node, &laid, 1.), &dir.join("01-cai-dat.png")).unwrap();
+        save_png(&paint(&ink, &node, &laid, 1.), &dir.join("01-settings.png")).unwrap();
     }
 }
 
@@ -223,13 +223,13 @@ fn smart_bar_settings() {
     }
 
     for (name, mode, speed, delay) in [
-        ("min", AutoHide::Cham, 0, 0),
-        ("default", AutoHide::Khong, 100, 200),
-        ("max", AutoHide::PhongTo, 150, 500),
+        ("min", AutoHide::Touching, 0, 0),
+        ("default", AutoHide::Never, 100, 200),
+        ("max", AutoHide::Maximized, 150, 500),
     ] {
-        app.config.thanh.tu_an = mode;
-        app.config.thanh.truot = speed;
-        app.config.thanh.tre_hien = delay;
+        app.config.bar.auto_hide = mode;
+        app.config.bar.slide = speed;
+        app.config.bar.reveal_delay = delay;
         let s = Settings { tab: Tab::Look, advanced: true, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
@@ -253,12 +253,12 @@ fn bar_size_matrix() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
     for (name, height, icon) in [("min", 30, 16), ("default", 34, 22), ("max", 50, 32)] {
-        app.config.thanh.chieu_cao = height;
-        app.config.thanh.co_icon = icon;
-        for shape in [Shape::Noi, Shape::Notch] {
-            app.config.pill.dang = shape;
-            for edge in [Edge::Tren, Edge::Duoi] {
-                app.config.thanh.vi_tri = edge;
+        app.config.bar.height = height;
+        app.config.bar.icon_size = icon;
+        for shape in [Shape::Floating, Shape::Notch] {
+            app.config.pill.shape = shape;
+            for edge in [Edge::Top, Edge::Bottom] {
+                app.config.bar.position = edge;
                 for scale in [1., 1.25, 1.5, 2.] {
                     app.monitors.clear();
                     for mon in 0..2 {
@@ -277,15 +277,15 @@ fn bar_size_matrix() {
                 }
             }
         }
-        app.config.thanh.vi_tri = Edge::Tren;
-        app.config.pill.dang = Shape::Noi;
+        app.config.bar.position = Edge::Top;
+        app.config.pill.shape = Shape::Floating;
         if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
             use pilune_core::settings::{Settings, Tab};
             let dir = std::path::PathBuf::from(dir);
             save_png(&render_bar(&ink, &app, 1280.), &dir.join(format!("03-{name}.png"))).unwrap();
             let s = Settings { tab: Tab::Look, ..Settings::default() };
             let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
-            save_png(&paint_settings_from(&ink, f, "Kích thước và tự ẩn"), &dir.join(format!("03-{name}-trang.png"))).unwrap();
+            save_png(&paint_settings_from(&ink, f, "Kích thước và tự ẩn"), &dir.join(format!("03-{name}-page.png"))).unwrap();
         }
     }
 }
@@ -295,7 +295,7 @@ fn bar_size_matrix() {
 fn clock_cost() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
-    app.config.dong_ho.giay = true;
+    app.config.clock.seconds = true;
     for i in 0..1000 {
         app.now += 1000;
         let node = view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status);
@@ -310,12 +310,12 @@ fn bar_clock_samples() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
     for (name, short, full) in [("min", true, false), ("default", false, false), ("max", false, true)] {
-        let clock = &mut app.config.dong_ho;
-        clock.thu = !short;
-        clock.hai_dong = full;
-        clock.muoi_hai = full;
-        clock.giay = full;
-        if full { clock.mau = "%a %d thg %m %Y".into(); }
+        let clock = &mut app.config.clock;
+        clock.weekday = !short;
+        clock.two_lines = full;
+        clock.twelve_hour = full;
+        clock.seconds = full;
+        if full { clock.pattern = "%a %d thg %m %Y".into(); }
         let cx = Cx::new(&app, 0, &ink);
         let cluster = view::cluster(&cx, Cluster::Status);
         assert!(collect_text(&cluster).contains(&app.bar_time()));
@@ -327,7 +327,7 @@ fn bar_clock_samples() {
             let f = pilune::frames::settings(&cx, &s);
             let node = f.content.fill(f.fill);
             let laid = layout(&ink, &node, 1200., 900.);
-            save_png(&paint(&ink, &node, &laid, 1.), &dir.join(format!("04-{name}-trang.png"))).unwrap();
+            save_png(&paint(&ink, &node, &laid, 1.), &dir.join(format!("04-{name}-page.png"))).unwrap();
         }
     }
 }
@@ -339,7 +339,7 @@ fn bar_status_visibility() {
     let mut app = sample_app(&ink);
     app.privacy = Default::default();
     for (name, hidden) in [("min", 8), ("default", 0), ("partial", 4)] {
-        app.config.thanh.an_trang_thai = STATUS_ICONS.iter().take(hidden).map(|i| i.0.to_string()).collect();
+        app.config.bar.hidden_status = STATUS_ICONS.iter().take(hidden).map(|i| i.0.to_string()).collect();
         let cx = Cx::new(&app, 0, &ink);
         let node = view::cluster(&cx, Cluster::Status);
         let mut opens = false;
@@ -360,7 +360,7 @@ fn bar_middle_settings() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
     for (name, close) in [("default", false), ("close", true)] {
-        app.config.dock.giua_dong = close;
+        app.config.dock.middle_click_closes = close;
         let s = Settings { tab: Tab::Apps, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
@@ -386,8 +386,8 @@ fn bar_labels_samples() {
         ("min", 1040, true, true), ("default", 1920, false, false), ("max", 2560, true, true)
     ] {
         app.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: width, h: 1080 }, scale: 1., hz: 60 }];
-        app.config.dock.hien_ten = label;
-        app.config.dock.tach_cua_so = separate;
+        app.config.dock.labels = label;
+        app.config.dock.split_windows = separate;
         let cx = Cx::new(&app, 0, &ink);
         let node = view::cluster(&cx, Cluster::Apps);
         if width == 2560 { assert_eq!(collect_text(&node).matches("Trình soạn thảo").count(), 2); }
@@ -407,12 +407,12 @@ fn bar_switch_stays_at_top() {
         state.windows.truncate(count);
         state.picked = 0;
         app.switch = Some(state);
-        for edge in [Edge::Tren, Edge::Duoi] {
-            app.config.thanh.vi_tri = edge;
+        for edge in [Edge::Top, Edge::Bottom] {
+            app.config.bar.position = edge;
             let f = pilune::frames::switch(&Cx::new(&app, 0, &ink), 1920.);
             assert_eq!(f.rect.y, 10.);
             assert!((f.rect.x + f.rect.w / 2. - 960.).abs() <= 1.);
-            if edge == Edge::Duoi && let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
+            if edge == Edge::Bottom && let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
                 let node = f.content.fill(f.fill);
                 let laid = layout(&ink, &node, 1920., 1080.);
                 save_png(&paint(&ink, &node, &laid, 1.), &std::path::PathBuf::from(dir).join(format!("08-{name}.png"))).unwrap();
@@ -491,12 +491,12 @@ fn bar_charge_samples() {
             continue;
         }
         let (height, icon) = match percent { 10 => (30, 16), 100 => (50, 32), _ => (34, 22) };
-        app.config.thanh.chieu_cao = height;
-        app.config.thanh.co_icon = icon;
-        for shape in [Shape::Noi, Shape::Notch] {
-            app.config.pill.dang = shape;
-            for edge in [Edge::Tren, Edge::Duoi] {
-                app.config.thanh.vi_tri = edge;
+        app.config.bar.height = height;
+        app.config.bar.icon_size = icon;
+        for shape in [Shape::Floating, Shape::Notch] {
+            app.config.pill.shape = shape;
+            for edge in [Edge::Top, Edge::Bottom] {
+                app.config.bar.position = edge;
                 let cx = Cx::new(&app, 0, &ink);
                 let (mut frames, _) = pilune::frames::bar(&cx, 1920.);
                 frames.extend(pilune::frames::pill(&cx, 1920.));
@@ -541,16 +541,16 @@ fn bar_blank_samples() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
     for (name, double, middle) in [
-        ("default", Khong, Khong), ("desktop", Desktop, TacVu), ("hide", Chup, AnThanh),
+        ("default", None, None), ("desktop", Desktop, TaskManager), ("hide", Screenshot, HideBar),
     ] {
-        app.config.thanh.bam_doi = double;
-        app.config.thanh.bam_giua = middle;
-        for shape in [Shape::Noi, Shape::Notch] {
-            app.config.pill.dang = shape;
+        app.config.bar.double_click = double;
+        app.config.bar.middle_click = middle;
+        for shape in [Shape::Floating, Shape::Notch] {
+            app.config.pill.shape = shape;
             let cx = Cx::new(&app, 0, &ink);
             let (frames, _) = pilune::frames::bar(&cx, 1920.);
-            assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Double, Action::BlankBar(false)))), double != Khong);
-            assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Middle, Action::BlankBar(true)))), middle != Khong);
+            assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Double, Action::BlankBar(false)))), double != None);
+            assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Middle, Action::BlankBar(true)))), middle != None);
             let menu = (Gesture::Right, Action::Open(Place::Menu(Menu::Windows)));
             let blank = &frames[0];
             assert!(blank.content.on.contains(&menu), "right-click works on empty bar space");
@@ -609,13 +609,13 @@ fn pill_follows_bar_height_across_states_and_shapes() {
 
     for height in [30u8, 34, 50] {
         let want_h = f32::from(height);
-        for shape in [Shape::Noi, Shape::Notch] {
-            for edge in [Edge::Tren, Edge::Duoi] {
+        for shape in [Shape::Floating, Shape::Notch] {
+            for edge in [Edge::Top, Edge::Bottom] {
                 for state in ["date", "media", "lyric", "said", "notice", "timer"] {
                     let mut app = sample_app(&ink);
-                    app.config.thanh.chieu_cao = height;
-                    app.config.pill.dang = shape;
-                    app.config.thanh.vi_tri = edge;
+                    app.config.bar.height = height;
+                    app.config.pill.shape = shape;
+                    app.config.bar.position = edge;
                     match state {
                         "date" => app.pill = Pill::Date,
                         "media" => app.pill = Pill::Media(base_media.clone()),
@@ -652,7 +652,7 @@ fn pill_follows_bar_height_across_states_and_shapes() {
                         pf.rect.h, want_h,
                         "frames::pill sai chiều cao: h={height} {shape:?} {edge:?} {state}"
                     );
-                    if shape == Shape::Noi {
+                    if shape == Shape::Floating {
                         for (c, r) in &places {
                             assert_eq!(
                                 (pf.rect.y, pf.rect.h),
@@ -660,7 +660,7 @@ fn pill_follows_bar_height_across_states_and_shapes() {
                                 "dáng Nổi pill lệch hàng với cụm {c:?}: h={height} {edge:?} {state}"
                             );
                         }
-                    } else if edge == Edge::Tren {
+                    } else if edge == Edge::Top {
                         assert_eq!(pf.rect.y, 0.0);
                     } else {
                         assert_eq!(pf.rect.y + pf.rect.h, 1080.0);
@@ -683,12 +683,12 @@ fn pill_follows_bar_height_across_states_and_shapes() {
     if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
         let dir = std::path::PathBuf::from(dir);
         for height in [30u8, 50] {
-            for shape in [Shape::Noi, Shape::Notch] {
+            for shape in [Shape::Floating, Shape::Notch] {
                 let mut rows = Vec::new();
                 for state in ["date", "media", "lyric", "said", "timer"] {
                     let mut app = sample_app(&ink);
-                    app.config.thanh.chieu_cao = height;
-                    app.config.pill.dang = shape;
+                    app.config.bar.height = height;
+                    app.config.pill.shape = shape;
                     match state {
                         "date" => app.pill = Pill::Date,
                         "media" => app.pill = Pill::Media(base_media.clone()),
@@ -738,14 +738,14 @@ fn mockup_bars_match() {
     let d2 = check_bar(&ink, &app_music, "bar-music");
 
     let mut app_clock_notch = sample_app(&ink);
-    app_clock_notch.config.pill.dang = Shape::Notch;
+    app_clock_notch.config.pill.shape = Shape::Notch;
     // Ảnh mẫu vẽ trên một hình nền khác, nên so với dải tối dùng khi chưa có hình nền.
     app_clock_notch.themes[0].strip = None;
     app_clock_notch.pill = Pill::Date;
     let d3 = check_bar(&ink, &app_clock_notch, "bar-clock-notch");
 
     let mut app_music_notch = sample_app(&ink);
-    app_music_notch.config.pill.dang = Shape::Notch;
+    app_music_notch.config.pill.shape = Shape::Notch;
     app_music_notch.themes[0].strip = None;
     let d4 = check_bar(&ink, &app_music_notch, "bar-music-notch");
 
@@ -1059,9 +1059,9 @@ fn long_title_clamps_to_440_and_all_targets_at_least_28() {
     assert!(pl.rect.w > 100.0 && pl.rect.w <= 440.0, "pill nhạc vượt 440 px: {}", pl.rect.w);
 
     // Tin nhắn 300 ký tự có xuống dòng: bỏ xuống dòng và không quá 440 px ở cả hai dáng.
-    for dang in [Shape::Noi, Shape::Notch] {
+    for shape in [Shape::Floating, Shape::Notch] {
         let mut app_msg = sample_app(&ink);
-        app_msg.config.pill.dang = dang;
+        app_msg.config.pill.shape = shape;
         let mut notice = app_msg.notices[0].clone();
         notice.body = format!("Dòng một\nDòng hai\r\n{}", "Nội dung rất dài ".repeat(25));
         app_msg.pill = Pill::Notice(notice);
@@ -1074,14 +1074,14 @@ fn long_title_clamps_to_440_and_all_targets_at_least_28() {
     }
 
     // Kiểm tra mọi vùng bấm >= 28 px trên cả hai dáng Nổi và Notch.
-    for dang in [Shape::Noi, Shape::Notch] {
+    for shape in [Shape::Floating, Shape::Notch] {
         let mut a = sample_app(&ink);
-        a.config.pill.dang = dang;
+        a.config.pill.shape = shape;
         let cx = Cx::new(&a, 0, &ink);
         assert_all_hit_targets_at_least_28(&ink, &view::pill(&cx), 440.0, 100.0, "pill-music");
         for c in [Cluster::Machine, Cluster::Quota, Cluster::Apps, Cluster::Status] {
             let cn = view::cluster(&cx, c);
-            assert_all_hit_targets_at_least_28(&ink, &cn, 1920.0, 40.0, &format!("{c:?}/{dang:?}"));
+            assert_all_hit_targets_at_least_28(&ink, &cn, 1920.0, 40.0, &format!("{c:?}/{shape:?}"));
         }
 
         a.pill = Pill::TimeUp(TimerKind::Timer);
@@ -1108,7 +1108,7 @@ fn forty_open_apps_trim_unpinned_and_show_more_button() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
     let icon_pic = sample_pic(&ink, "i-app-edge");
-    app.config.ung_dung.ghim = Some(vec!["pin-0".into(), "pin-1".into(), "pin-2".into()]);
+    app.config.apps.pinned = Some(vec!["pin-0".into(), "pin-1".into(), "pin-2".into()]);
     app.apps = (0..40)
         .map(|i| {
             let id = if i < 3 { format!("pin-{i}") } else { format!("open-{i}") };
@@ -1253,7 +1253,7 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     };
     let (icons, narrow) = machine(&app);
     assert_eq!(icons, [true, false, false]);
-    app.config.may_tinh.hien = vec!["ram".into(), "gpu".into()];
+    app.config.machine.show = vec!["ram".into(), "gpu".into()];
     let (icons, wide) = machine(&app);
     assert_eq!(icons, [false, true, true]);
     assert!(narrow < 90.0 && wide > narrow, "{narrow} {wide}");
@@ -1329,7 +1329,7 @@ fn app_slots_adapt_to_bar_width_across_1366_1920_2560_and_5_15_40_apps() {
             sample_app(&ink)
         };
         app.waiting = false;
-        app.config.ung_dung.ghim = Some(vec!["pin-0".into(), "pin-1".into(), "pin-2".into()]);
+        app.config.apps.pinned = Some(vec!["pin-0".into(), "pin-1".into(), "pin-2".into()]);
         app.apps = (0..count)
             .map(|i| {
                 let id = if i < 3 { format!("pin-{i}") } else { format!("open-{i}") };
@@ -1466,8 +1466,8 @@ fn attention_uses_amber_tile_and_long_amber_bar_without_corner_dot() {
 fn tray_arrow_points_at_the_panel_and_menus_have_no_blank_icons() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
-    for (edge, want, other) in [(Edge::Tren, "f-chevron-down", "f-chevron-up"), (Edge::Duoi, "f-chevron-up", "f-chevron-down")] {
-        app.config.thanh.vi_tri = edge;
+    for (edge, want, other) in [(Edge::Top, "f-chevron-down", "f-chevron-up"), (Edge::Bottom, "f-chevron-up", "f-chevron-down")] {
+        app.config.bar.position = edge;
         let bar = view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status);
         assert!(has_icon(&bar, want) && !has_icon(&bar, other), "{edge:?}");
     }
@@ -1493,11 +1493,11 @@ fn notch_at_the_bottom_edge() {
         let laid = layout(&ink, node, w, h);
         save_png(&paint(&ink, node, &laid, 1.0), &std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
     };
-    for (place, h, name) in [(None, 90.0, "notch-duoi"), (Some(Page::Home), 620.0, "notch-duoi-bang")] {
-        for dang in [Shape::Noi, Shape::Notch] {
+    for (place, h, name) in [(None, 90.0, "notch-bottom"), (Some(Page::Home), 620.0, "notch-bottom-panel")] {
+        for shape in [Shape::Floating, Shape::Notch] {
             let mut app = sample_app(&ink);
-            app.config.pill.dang = dang;
-            app.config.thanh.vi_tri = Edge::Duoi;
+            app.config.pill.shape = shape;
+            app.config.bar.position = Edge::Bottom;
             app.open = place.map(|p| Open { monitor: 0, place: Place::Panel(p), held: true });
             let cx = Cx::new(&app, 0, &ink);
             let top = 1080.0 - h;
@@ -1511,15 +1511,15 @@ fn notch_at_the_bottom_edge() {
                 None => view::pill(&cx),
             };
             let size = layout(&ink, &node, 440.0, f32::INFINITY).rect;
-            let gap = if dang == Shape::Notch { 0.0 } else { 10.0 };
+            let gap = if shape == Shape::Notch { 0.0 } else { 10.0 };
             put(node, (1920.0 - size.w) * 0.5, 1080.0 - gap - size.h);
-            save(&format!("{name}-{dang:?}"), &stack(layers).size(1920.0, h), 1920.0, h);
+            save(&format!("{name}-{shape:?}"), &stack(layers).size(1920.0, h), 1920.0, h);
         }
     }
-    for (vi_tri, name) in [(Edge::Tren, "chon-dang-tren"), (Edge::Duoi, "chon-dang-duoi")] {
+    for (place_of, name) in [(Edge::Top, "pick-style-top"), (Edge::Bottom, "pick-style-bottom")] {
         let mut app = sample_app(&ink);
-        app.config.pill.dang = Shape::Notch;
-        app.config.thanh.vi_tri = vi_tri;
+        app.config.pill.shape = Shape::Notch;
+        app.config.bar.position = place_of;
         let s = Settings { tab: Tab::Look, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         save(name, &f.content.fill(f.fill), view::settings::SIZE.0, view::settings::SIZE.1);
@@ -1585,8 +1585,8 @@ fn disabled_menu_items_show_dimmed_icon_and_text() {
 
     // 2. Menu::Cluster("may_tinh") khi chỉ bật CPU, tắt RAM và GPU.
     let mut app_pc = sample_app(&ink);
-    app_pc.config.may_tinh.hien = vec!["cpu".into()];
-    let pc_menu = view::menu(&Cx::new(&app_pc, 0, &ink), &Menu::Cluster(intern("may_tinh")));
+    app_pc.config.machine.show = vec!["cpu".into()];
+    let pc_menu = view::menu(&Cx::new(&app_pc, 0, &ink), &Menu::Cluster(intern("machine")));
     assert_eq!(
         count(&pc_menu, &|x| matches!(x.kind, Kind::Icon(..))),
         count(&pc_menu, &|x| !x.on.is_empty()),
@@ -1610,9 +1610,9 @@ fn disabled_menu_items_show_dimmed_icon_and_text() {
         for scale in [1.0_f32, 1.5, 2.0] {
             let pct = (scale * 100.0).round() as u32;
             for (name, node) in [
-                (format!("menu-pill-tat-{pct}"), &pill_off),
-                (format!("menu-pill-bat-{pct}"), &pill_on),
-                (format!("menu-may-tinh-tat-{pct}"), &pc_menu),
+                (format!("menu-pill-off-{pct}"), &pill_off),
+                (format!("menu-pill-on-{pct}"), &pill_on),
+                (format!("menu-machine-off-{pct}"), &pc_menu),
             ] {
                 let laid = layout(&ink, node, 440.0, 1000.0);
                 save_png(&paint(&ink, node, &laid, scale), &out_dir.join(format!("{name}.png"))).unwrap();

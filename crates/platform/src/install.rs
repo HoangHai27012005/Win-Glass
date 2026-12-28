@@ -163,10 +163,10 @@ impl Target {
         let language = fs::read_to_string(self.roaming_dir.join("config.toml"))
             .ok()
             .and_then(|s| config::parse(&s).ok())
-            .map(|cfg| cfg.giao_dien.ngon_ngu)
+            .map(|cfg| cfg.appearance.language)
             .unwrap_or_default();
         pilune_core::lang::set_english(match language {
-            Language::TuDong => !crate::system::speaks_vietnamese(),
+            Language::Auto => !crate::system::speaks_vietnamese(),
             Language::Vi => false,
             Language::En => true,
         });
@@ -411,7 +411,7 @@ fn remove_installed_files(target: &Target) -> io::Result<()> {
     Ok(())
 }
 
-/// Điểm vào cho `pilune.exe --go-cai [--im-lang]`.
+/// Điểm vào cho `pilune.exe --uninstall [--silent]`.
 pub fn uninstall_cli(silent: bool) -> ExitCode {
     crate::screens::ensure_dpi_aware();
     let target = match Target::real() {
@@ -656,7 +656,7 @@ fn move_aside(path: &Path) -> io::Result<PathBuf> {
     let pid = std::process::id();
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dest = path.with_file_name(format!(".pilune-xoa-{pid}-{n}.exe"));
+        let dest = path.with_file_name(format!(".pilune-delete-{pid}-{n}.exe"));
         match move_new(path, &dest) {
             Ok(()) => return Ok(dest),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -731,7 +731,7 @@ fn replace_pair(target: &Target, bins: Binaries<'_>, timeout: Duration) -> io::R
         }
     };
     let result = (|| {
-        let backup = exe.with_file_name(format!(".pilune-cu-{}.tmp", std::process::id()));
+        let backup = exe.with_file_name(format!(".pilune-old-{}.tmp", std::process::id()));
         let updating = exe.try_exists()?;
         if updating {
             fs::hard_link(&exe, &backup)?;
@@ -1013,8 +1013,8 @@ fn write_uninstall_key(
     set_reg_sz(key.0, "Publisher", "Pilune")?;
     set_reg_sz(key.0, "DisplayIcon", &format!("{exe_str},0"))?;
     set_reg_sz(key.0, "InstallLocation", &dir_str)?;
-    set_reg_sz(key.0, "UninstallString", &format!("\"{exe_str}\" --go-cai"))?;
-    set_reg_sz(key.0, "QuietUninstallString", &format!("\"{exe_str}\" --go-cai --im-lang"))?;
+    set_reg_sz(key.0, "UninstallString", &format!("\"{exe_str}\" --uninstall"))?;
+    set_reg_sz(key.0, "QuietUninstallString", &format!("\"{exe_str}\" --uninstall --silent"))?;
     set_reg_dword(key.0, "EstimatedSize", kb)?;
     set_reg_dword(key.0, "NoModify", 1)?;
     set_reg_dword(key.0, "NoRepair", 1)?;
@@ -1110,7 +1110,7 @@ mod tests {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let pid = std::process::id();
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("pilune-cai-thu-{pid}-{id}-{tag}"));
+            let root = std::env::temp_dir().join(format!("pilune-install-test-{pid}-{id}-{tag}"));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).unwrap();
 
@@ -1269,11 +1269,11 @@ mod tests {
         );
         assert_eq!(
             read_reg_sz(&sb.target.uninstall_key, "UninstallString").as_deref(),
-            Some(format!("\"{}\" --go-cai", exe.display()).as_str())
+            Some(format!("\"{}\" --uninstall", exe.display()).as_str())
         );
         assert_eq!(
             read_reg_sz(&sb.target.uninstall_key, "QuietUninstallString").as_deref(),
-            Some(format!("\"{}\" --go-cai --im-lang", exe.display()).as_str())
+            Some(format!("\"{}\" --uninstall --silent", exe.display()).as_str())
         );
         assert!(read_reg_dword(&sb.target.uninstall_key, "EstimatedSize").unwrap() >= 1);
         assert_eq!(read_reg_dword(&sb.target.uninstall_key, "NoModify"), Some(1));
@@ -1303,10 +1303,10 @@ mod tests {
         assert_eq!(read_reg_sz(&sb.target.run_key, "Pilune"), None);
 
         // Cập nhật với KeepOnUpdate(true): phải giữ nguyên trạng thái tắt.
-        let v2 = Binaries { pilune: b"v2-moi", clean: b"c2-moi" };
+        let v2 = Binaries { pilune: b"v2-new", clean: b"c2-new" };
         install(&sb.target, v2, InstallOptions::default()).unwrap();
-        assert_eq!(fs::read(sb.target.install_dir.join("pilune.exe")).unwrap(), b"v2-moi");
-        assert_eq!(fs::read(sb.target.install_dir.join("pilune-clean.exe")).unwrap(), b"c2-moi");
+        assert_eq!(fs::read(sb.target.install_dir.join("pilune.exe")).unwrap(), b"v2-new");
+        assert_eq!(fs::read(sb.target.install_dir.join("pilune-clean.exe")).unwrap(), b"c2-new");
         assert_eq!(read_reg_sz(&sb.target.run_key, "Pilune"), None);
 
         // Nếu trước đó đang bật và trỏ sang chỗ cũ, cập nhật phải sửa về nơi cài.
@@ -1403,9 +1403,9 @@ mod tests {
         fs::write(sb.target.roaming_dir.join("config.toml"), "# giu").unwrap();
         fs::create_dir_all(&sb.target.local_dir).unwrap();
         fs::write(sb.target.local_dir.join("state.json"), "{}").unwrap();
-        let foreign = sb.target.install_dir.join("file-la.txt");
+        let foreign = sb.target.install_dir.join("unknown-file.txt");
         fs::write(&foreign, b"khong duoc xoa").unwrap();
-        let cred = format!("{}lich/viec", sb.target.cred_prefix);
+        let cred = format!("{}calendar/work", sb.target.cred_prefix);
         write_cred(&cred, "secret");
 
         uninstall(&sb.target, UninstallOptions { remove_data: false, ..Default::default() }).unwrap();
@@ -1436,7 +1436,7 @@ mod tests {
         fs::write(sb.target.local_dir.join("state.json"), "{}").unwrap();
 
         let cred1 = format!("{}stripe/key", sb.target.cred_prefix);
-        let cred2 = format!("{}lich/rieng", sb.target.cred_prefix);
+        let cred2 = format!("{}calendar/home", sb.target.cred_prefix);
         let other = format!("Khac-thu-{}/keep", std::process::id());
         write_cred(&cred1, "a");
         write_cred(&cred2, "b");
@@ -1461,7 +1461,7 @@ mod tests {
         fs::create_dir_all(&special).unwrap();
         fs::write(special.join("pilune.exe"), b"p").unwrap();
         fs::write(special.join("pilune-clean.exe"), b"c").unwrap();
-        let keep = special.join("giu-lai.txt");
+        let keep = special.join("keep.txt");
         fs::write(&keep, b"ok").unwrap();
 
         schedule_self_delete(&special.join(PILUNE_EXE_NAME), false).unwrap();
@@ -1543,7 +1543,7 @@ mod tests {
     #[test]
     fn helper_rejects_a_directory_at_the_private_name() {
         let sb = Sandbox::new("private");
-        let path = sb.root.join(".pilune-xoa-1-1.exe");
+        let path = sb.root.join(".pilune-delete-1-1.exe");
         fs::create_dir(&path).unwrap();
         fs::write(path.join("keep"), b"ok").unwrap();
         delete_later(&path, false).unwrap();

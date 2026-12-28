@@ -233,7 +233,7 @@ fn plugin(id: &str) -> Plugin {
     }
     let sample: serde_json::Value = serde_json::from_str(&raw).unwrap();
     let mut fields: BTreeMap<String, String> = spec.fields.iter().map(|f| (f.key.clone(), f.default.clone())).collect();
-    fields.extend(sample["o"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().into())));
+    fields.extend(sample["field"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().into())));
     let now = Now { unix: 1_798_167_600, tz: 7 * 3_600 };
     Plugin {
         id: intern(id),
@@ -373,30 +373,30 @@ fn every_scene_is_reached_by_real_clicks() {
 
     // Plugin: năm cụm trên thanh, bấm vào cụm thì thẻ mở ra.
     let mut plug = music;
-    let ids = ["stripe", "vercel", "sentry", "youtube", "plausible", "linear", "trang-thai"];
+    let ids = ["stripe", "vercel", "sentry", "youtube", "plausible", "linear", "service-status"];
     plug.widgets.plugins = ids.map(plugin).into();
-    plug.config.thanh.trai = ids[..3].iter().map(|s| s.to_string()).collect();
+    plug.config.bar.left = ids[..3].iter().map(|s| s.to_string()).collect();
     s.shot("plug-rest", &plug);
     for id in &ids[..5] {
         if ["youtube", "plausible"].contains(id) {
-            plug.config.thanh.trai = ["youtube", "plausible"].map(String::from).into();
+            plug.config.bar.left = ["youtube", "plausible"].map(String::from).into();
         }
         plug.on(500_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget(intern(id))))));
         s.shot(&format!("plug-{id}"), &plug);
         plug.open = None;
     }
-    for id in ["linear", "trang-thai"] {
+    for id in ["linear", "service-status"] {
         let card = pilune::view::card(&Cx::new(&plug, 0, &ink), &Card::Widget(intern(id)));
         let size = layout(&ink, &card, 440.0, f32::INFINITY).rect;
         s.save(&format!("plug-{id}"), vec![frames::loupe(size, card)]);
     }
     s.save("plug-all", vec![frames::settings(&Cx::new(&plug, 0, &ink), &Settings { tab: Tab::Plugins, ..Settings::default() })]);
-    plug.config.thanh.trai = pilune_core::config::Config::default().thanh.trai;
+    plug.config.bar.left = pilune_core::config::Config::default().bar.left;
 
     let mut look = plug;
     let base = look.themes.clone();
     for name in [WALLPAPER_ID, "deep-tide", "vampire", "glacier", "sage", "obsidian"] {
-        look.config.giao_dien.chu_de = name.into();
+        look.config.appearance.theme = name.into();
         look.themes = base.iter().map(|t| t.with(&Look::resolve(&look.config, &[]))).collect();
         s.shot(&format!("theme-{name}"), &look);
         s.save(&format!("look-{name}"), vec![frames::settings(&Cx::new(&look, 0, &ink), &Settings { tab: Tab::Look, ..Settings::default() })]);

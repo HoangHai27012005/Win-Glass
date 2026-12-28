@@ -2008,7 +2008,7 @@ mod tests {
         assert_eq!(loaded, apps);
 
         // File hỏng không được làm panic.
-        fs::write(&path, b"{hong").unwrap();
+        fs::write(&path, b"{broken").unwrap();
         assert!(load_apps(&path).is_none());
     }
 

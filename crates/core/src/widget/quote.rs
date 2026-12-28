@@ -65,7 +65,7 @@ fn today_key(app: &App) -> i64 {
 }
 
 pub fn face(app: &App, id: &str) -> Option<Face> {
-    if id != "cau_noi" {
+    if id != "quote" {
         return None;
     }
     let list = all();
@@ -148,12 +148,12 @@ mod tests {
     #[test]
     fn quote_changes_by_day_supports_next_and_copy_and_chip_has_author_or_genre() {
         let mut app = mk_app(25);
-        let f1 = app.face("cau_noi").unwrap();
-        let f1_again = app.face("cau_noi").unwrap();
+        let f1 = app.face("quote").unwrap();
+        let f1_again = app.face("quote").unwrap();
         assert_eq!(f1, f1_again, "cùng một ngày phải cho cùng một câu");
 
         let app_next_day = mk_app(26);
-        let f_tomorrow = app_next_day.face("cau_noi").unwrap();
+        let f_tomorrow = app_next_day.face("quote").unwrap();
         assert_ne!(f1.card, f_tomorrow.card, "sang ngày khác phải đổi câu");
 
         // Trên thanh chỉ có tên tác giả hoặc thể loại (không hiện nguyên câu).
@@ -180,7 +180,7 @@ mod tests {
         assert!(fx.iter().any(|e| matches!(e, Effect::Copy(s) if !s.is_empty())));
 
         app.on(20, Msg::Do(0, next_btn.action.clone()));
-        let f2 = app.face("cau_noi").unwrap();
+        let f2 = app.face("quote").unwrap();
         assert_ne!(f1.card, f2.card, "bấm Câu khác phải đổi sang câu khác");
     }
 
@@ -188,7 +188,7 @@ mod tests {
     fn chip_matches_every_author() {
         let mut app = mk_app(25);
         for _ in all() {
-            let f = app.face("cau_noi").unwrap();
+            let f = app.face("quote").unwrap();
             let Block::Note(text) = &f.card[0] else { panic!() };
             let q = all().iter().find(|q| q.text == *text).unwrap();
             assert!(matches!(&f.chip[..], [Bit::Text(label, _)] if *label == q.author));

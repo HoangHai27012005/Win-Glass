@@ -54,16 +54,16 @@ pub enum Cluster {
 }
 
 impl Cluster {
-    /// Tên trong mục `[thanh]` của file cấu hình.
+    /// Tên trong mục `[bar]` của file cấu hình.
     pub fn id(self) -> &'static str {
         match self {
-            Cluster::Machine => "may_tinh",
-            Cluster::Quota => "han_muc",
-            Cluster::Apps => "ung_dung",
-            Cluster::Status => "trang_thai",
-            Cluster::Project => "du_an",
+            Cluster::Machine => "machine",
+            Cluster::Quota => "quota",
+            Cluster::Apps => "apps",
+            Cluster::Status => "status",
+            Cluster::Project => "project",
             Cluster::GitHub => "github",
-            Cluster::Walls => "hinh_nen",
+            Cluster::Walls => "wallpaper",
             Cluster::Widget(id) => id,
         }
     }
@@ -214,10 +214,10 @@ fn app_space(cx: &Cx, screen_w: f32, pill_w: f32) -> (usize, f32) {
     let side = |list: &[String]| -> Vec<Cluster> {
         list.iter().map(|id| Cluster::of(intern(id))).filter(|c| c.shows(&still)).collect()
     };
-    let (trai, phai) = (side(&cx.app.config.thanh.trai), side(&cx.app.config.thanh.phai));
-    let status_in_corner = !trai.contains(&Cluster::Status) && !phai.contains(&Cluster::Status);
+    let (left_side, right_side) = (side(&cx.app.config.bar.left), side(&cx.app.config.bar.right));
+    let status_in_corner = !left_side.contains(&Cluster::Status) && !right_side.contains(&Cluster::Status);
 
-    let (rem, after): (f32, Vec<Cluster>) = if let Some(pos) = phai.iter().position(|&c| c == Cluster::Apps) {
+    let (rem, after): (f32, Vec<Cluster>) = if let Some(pos) = right_side.iter().position(|&c| c == Cluster::Apps) {
         let side_room = if status_in_corner {
             let sw = measure_still(&still, Cluster::Status, screen_w, bar_h);
             let sx = (screen_w - edge - sw).max(pill_right + pill_gap);
@@ -225,15 +225,15 @@ fn app_space(cx: &Cx, screen_w: f32, pill_w: f32) -> (usize, f32) {
         } else {
             ((screen_w - edge) - (pill_right + pill_gap)).max(0.0)
         };
-        let before: f32 = phai[..pos]
+        let before: f32 = right_side[..pos]
             .iter()
             .map(|&c| measure_still(&still, c, screen_w, bar_h) + CLUSTER_GAP)
             .sum();
-        ((side_room - before).max(0.0), phai[pos + 1..].to_vec())
-    } else if trai.contains(&Cluster::Apps) {
+        ((side_room - before).max(0.0), right_side[pos + 1..].to_vec())
+    } else if left_side.contains(&Cluster::Apps) {
         let side_room = ((pill_left - pill_gap) - edge).max(0.0);
-        let has_walls = trai.contains(&Cluster::Walls);
-        let inner: Vec<Cluster> = trai.into_iter().rev().filter(|&c| c != Cluster::Walls).collect();
+        let has_walls = left_side.contains(&Cluster::Walls);
+        let inner: Vec<Cluster> = left_side.into_iter().rev().filter(|&c| c != Cluster::Walls).collect();
         let pos = inner.iter().position(|&c| c == Cluster::Apps).unwrap_or(0);
         let before: f32 = inner[..pos]
             .iter()
@@ -264,7 +264,7 @@ fn app_space(cx: &Cx, screen_w: f32, pill_w: f32) -> (usize, f32) {
 
 /// Số ô không bao giờ phải nhường chỗ cho cụm khác: mọi app ghim và nhóm, ít nhất [`MIN_APP_SLOTS`].
 fn apps_kept(cx: &Cx, items: &[BarItem<'_>]) -> usize {
-    let pins = cx.app.config.ung_dung.ghim.as_deref().unwrap_or(&[]);
+    let pins = cx.app.config.apps.pinned.as_deref().unwrap_or(&[]);
     let pinned = items.iter().filter(|i| i.is_pinned(pins)).count();
     pinned.max(MIN_APP_SLOTS).min(items.len())
 }
@@ -275,13 +275,13 @@ fn sides(cx: &Cx) -> (Vec<Cluster>, Vec<Cluster>) {
         let all = list.iter().map(|id| Cluster::of(intern(id)));
         all.filter(|c| *c != Cluster::Walls && c.shows(cx)).collect()
     };
-    (side(&cx.app.config.thanh.trai), side(&cx.app.config.thanh.phai))
+    (side(&cx.app.config.bar.left), side(&cx.app.config.bar.right))
 }
 
 /// Khoảng trống giữa hình nền ở góc trái và cụm trạng thái ở góc phải, khi thanh không có pill.
 fn span(cx: &Cx, screen_w: f32, left: &[Cluster], right: &[Cluster]) -> (f32, f32) {
     let edge = if cx.notch() { 8.0 } else { 14.0 };
-    let walls = cx.app.config.thanh.trai.iter().any(|id| id == Cluster::Walls.id()) && Cluster::Walls.shows(cx);
+    let walls = cx.app.config.bar.left.iter().any(|id| id == Cluster::Walls.id()) && Cluster::Walls.shows(cx);
     let corner = !left.contains(&Cluster::Status) && !right.contains(&Cluster::Status);
     let taken = |c, yes: bool| if yes { measure_still(cx, c, screen_w, bar_h(cx)) + CLUSTER_GAP } else { 0.0 };
     (edge + taken(Cluster::Walls, walls), screen_w - edge - taken(Cluster::Status, corner))
@@ -415,13 +415,13 @@ fn still(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
     let side = |list: &[String]| -> Vec<Cluster> {
         list.iter().map(|id| Cluster::of(intern(id))).filter(|c| c.shows(cx)).collect()
     };
-    let (trai, phai) = (side(&cx.app.config.thanh.trai), side(&cx.app.config.thanh.phai));
-    let status_in_corner = !trai.contains(&Cluster::Status) && !phai.contains(&Cluster::Status);
+    let (left_side, right_side) = (side(&cx.app.config.bar.left), side(&cx.app.config.bar.right));
+    let status_in_corner = !left_side.contains(&Cluster::Status) && !right_side.contains(&Cluster::Status);
 
     // Từ sát pill ra ngoài. Cụm nào không đủ chỗ thì nó và các cụm phía ngoài đều ẩn.
     let mut left = pill_left - pill_gap;
-    let mut out = Vec::with_capacity(trai.len() + phai.len() + 1);
-    for &c in trai.iter().rev().filter(|&&c| c != Cluster::Walls) {
+    let mut out = Vec::with_capacity(left_side.len() + right_side.len() + 1);
+    for &c in left_side.iter().rev().filter(|&&c| c != Cluster::Walls) {
         let w = measure(c);
         let x = left - w;
         if x < edge - 0.01 {
@@ -432,7 +432,7 @@ fn still(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
         left = x - CLUSTER_GAP;
     }
     // Hình nền luôn nằm ở góc, hết chỗ thì ẩn trước.
-    if trai.contains(&Cluster::Walls) {
+    if left_side.contains(&Cluster::Walls) {
         let w = measure(Cluster::Walls);
         if edge + w <= left + 0.01 {
             out.push((Cluster::Walls, RectF { x: edge, y: bar_y, w, h: bar_h }));
@@ -446,7 +446,7 @@ fn still(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
     let status_w = sw.min((screen_w - sx).max(0.0));
     let right_limit = if status_in_corner { sx } else { screen_w - edge };
     let mut right = pill_right + pill_gap;
-    for c in phai {
+    for c in right_side {
         let w = measure(c);
         let pad_gap = if status_in_corner { CLUSTER_GAP } else { 0.0 };
         if right + w + pad_gap > right_limit + 0.01 {
@@ -521,7 +521,7 @@ pub fn dock_pointer(cx: &Cx, screen_w: f32, pill_w: f32) -> Option<(f32, f32)> {
     }
     let dock = cx.app.dock.filter(|d| d.monitor == cx.monitor)?;
     let x = dock.x? as f32;
-    if cx.app.config.dock.phong_to == Magnify::Tat || cx.app.config.dock.hien_ten {
+    if cx.app.config.dock.magnify == Magnify::Off || cx.app.config.dock.labels {
         return None;
     }
     let places = bar(&Cx { pointer: None, ..*cx }, screen_w, pill_w);
@@ -533,7 +533,7 @@ pub fn dock_pointer(cx: &Cx, screen_w: f32, pill_w: f32) -> Option<(f32, f32)> {
 
 /// Icon ngay dưới chuột to gấp bấy nhiêu lần.
 fn zoom_most(cx: &Cx) -> f32 {
-    let want = if cx.app.config.dock.phong_to == Magnify::Vua { 1.0 + (ZOOM - 1.0) * 0.55 } else { ZOOM };
+    let want = if cx.app.config.dock.magnify == Magnify::Medium { 1.0 + (ZOOM - 1.0) * 0.55 } else { ZOOM };
     want.min(cx.zoom)
 }
 
@@ -589,7 +589,7 @@ fn bar_h(cx: &Cx) -> f32 {
 
 fn cluster_machine(cx: &Cx) -> Node<Action> {
     let s = cx.app.sample;
-    let shown = cx.app.bar_parts("may_tinh").into_iter().filter(|p| p.1);
+    let shown = cx.app.bar_parts("machine").into_iter().filter(|p| p.1);
     let items = shown.map(|(part, _)| {
         let (tab, name, image, value) = match part {
             Part::Machine(Tab::Gpu) => (Tab::Gpu, "GPU", "k-gpu", s.gpu.unwrap_or(0)),
@@ -614,7 +614,7 @@ fn percent(cx: &Cx, prefix: &str, value: u8) -> Node<Action> {
 }
 
 fn visible_quotas<'a>(cx: &Cx<'a>) -> Vec<&'a Quota> {
-    let shown: Vec<Part> = cx.app.bar_parts("han_muc").into_iter().filter(|p| p.1).map(|p| p.0).collect();
+    let shown: Vec<Part> = cx.app.bar_parts("quota").into_iter().filter(|p| p.1).map(|p| p.0).collect();
     cx.app.quotas.iter().filter(|q| shown.contains(&Part::Quota(q.tool))).collect()
 }
 
@@ -656,7 +656,7 @@ fn split_items<'a>(cx: &Cx<'a>) -> (Vec<BarItem<'a>>, Vec<BarItem<'a>>) {
     if all.len() <= cap {
         return (all, vec![]);
     }
-    let pins = cx.app.config.ung_dung.ghim.as_deref().unwrap_or(&[]);
+    let pins = cx.app.config.apps.pinned.as_deref().unwrap_or(&[]);
     let pinned = |i: &BarItem<'_>| i.is_pinned(pins);
     let pinned_count = all.iter().filter(|i| pinned(i)).count();
     if pinned_count <= cap {
@@ -736,7 +736,7 @@ fn cluster_apps(cx: &Cx) -> Node<Action> {
     let h = bar_h(cx);
     let (visible, trimmed) = split_items(cx);
     let named = visible.iter().filter(|a| a.running() && !matches!(a, BarItem::Group { .. })).count();
-    let label = if cx.app.config.dock.hien_ten && named > 0 && trimmed.is_empty() {
+    let label = if cx.app.config.dock.labels && named > 0 && trimmed.is_empty() {
         let free = app_space(cx, cx.screen_w(), bar_pill_w(cx)).1;
         let room = cx.preview_width.map_or(free, |width| {
             (width - apps_width(cx, apps_pad(cx), visible.len(), visible.len())).max(0.)
@@ -898,7 +898,7 @@ fn app_slot(cx: &Cx, entry: &AppEntry, window: Option<&pilune_core::data::AppWin
     } else { slot };
     let click = window.map_or_else(|| Action::AppClick(entry.id.clone()), |w| Action::WindowClick(w.id));
     let middle = match window {
-        Some(w) if cx.app.config.dock.giua_dong => Action::WindowClose(w.id),
+        Some(w) if cx.app.config.dock.middle_click_closes => Action::WindowClose(w.id),
         _ => Action::AppMiddle(entry.id.clone()),
     };
     let slot = slot
@@ -974,19 +974,19 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
     let notch = cx.notch();
     let has_pins = !cx.app.tray_pinned.is_empty();
     // Ghim hết icon vẫn còn mũi tên: thẻ của nó là nơi kéo icon về để ẩn lại.
-    let bar = &cx.app.config.thanh;
-    let has_arrow = bar.shows("khay") && (has_pins || !cx.app.tray_hidden.is_empty());
+    let bar = &cx.app.config.bar;
+    let has_arrow = bar.shows("tray") && (has_pins || !cx.app.tray_hidden.is_empty());
     let part = |node: Node<Action>, id| {
         // Mở rộng vùng bấm vào khoảng trống hai bên, giữ nguyên vị trí nét vẽ.
         let inset = match id {
-            "wifi" | "loa" => 5.5,
-            "go" => 2.,
-            "so_pin" => ((28. - layout(cx.ink, &node, 100., h).rect.w) / 2.).clamp(0., 6.),
+            "wifi" | "sound" => 5.5,
+            "input" => 2.,
+            "battery_percent" => ((28. - layout(cx.ink, &node, 100., h).rect.w) / 2.).clamp(0., 6.),
             _ => 0.,
         };
         let node = match id {
-            "wifi" | "loa" | "so_pin" | "pin" => stack([row([]).size(28., 28.), node]).center(),
-            "gio" | "ngay" if !cx.app.config.dong_ho.hai_dong => row([node]).h(Len::Px(28.)).center(),
+            "wifi" | "sound" | "battery_percent" | "battery" => stack([row([]).size(28., 28.), node]).center(),
+            "time" | "date" if !cx.app.config.clock.two_lines => row([node]).h(Len::Px(28.)).center(),
             _ => node,
         };
         let node = if node.on.iter().any(|(g, _)| *g == Gesture::Click) {
@@ -1004,7 +1004,7 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
     // Khi cả hai cùng hiện, `pins` chồng 2 px mép phải `trb` để khớp `margin-right:-7 + gap:8 + margin-left:-3`.
     match (has_arrow, has_pins) {
         (true, true) => {
-            let arrow = part(tray_arrow(cx, h), "khay");
+            let arrow = part(tray_arrow(cx, h), "tray");
             let pins = row(cx.app.tray_pinned.iter().map(tray_pin_cell).collect::<Vec<_>>())
                 .gap(2.0)
                 .pad(26.0, 0.0, 0.0, 0.0);
@@ -1016,7 +1016,7 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
             );
         }
         (true, false) => {
-            outer_kids.push(part(tray_arrow(cx, h), "khay"));
+            outer_kids.push(part(tray_arrow(cx, h), "tray"));
         }
         (false, true) => {
             let pins = row(cx.app.tray_pinned.iter().map(tray_pin_cell).collect::<Vec<_>>()).gap(2.0);
@@ -1037,26 +1037,26 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
         info_kids.push(icon("k-camera", 16.0).tip(tip));
     }
 
-    if bar.shows("go") && let Some(kb) = &cx.app.keyboard {
+    if bar.shows("input") && let Some(kb) = &cx.app.keyboard {
         let badge = row([typing_badge(kb, kb == "VI")]).size(28., 28.).center()
             .button(t!("Đổi bàn phím", "Switch keyboard"), Action::NextKeyboard).tip(t!("Đổi bàn phím", "Switch keyboard"));
-        info_kids.push(part(badge, "go"));
+        info_kids.push(part(badge, "input"));
     }
     if bar.shows("wifi") { info_kids.push(part(icon(wifi_icon(cx.app.net), 17.).color(WHITE), "wifi")); }
-    if bar.shows("loa") { info_kids.push(part(icon(speaker_icon(cx.app.volume), 17.).color(WHITE), "loa")); }
+    if bar.shows("sound") { info_kids.push(part(icon(speaker_icon(cx.app.volume), 17.).color(WHITE), "sound")); }
     if let Some(bat) = cx.app.battery {
-        if bar.shows("so_pin") {
-            info_kids.push(part(digits("bar-bat", &bat.percent.min(100).to_string(), 14.5, 600, WHITE), "so_pin"));
+        if bar.shows("battery_percent") {
+            info_kids.push(part(digits("bar-bat", &bat.percent.min(100).to_string(), 14.5, 600, WHITE), "battery_percent"));
         }
-        if bar.shows("pin") { info_kids.push(part(battery_widget(bat), "pin")); }
+        if bar.shows("battery") { info_kids.push(part(battery_widget(bat), "battery")); }
     }
 
     // Pill đang hiện ngày thì cụm trạng thái bỏ phần ngày để không lặp. Bảng chính đang mở cũng vậy,
     // nhờ thế còn chỗ cho các cụm dạt sang.
     let panel = cx.app.open.as_ref().is_some_and(|o| o.monitor == cx.monitor && matches!(o.place, Place::Panel(_)));
-    let cfg = &cx.app.config.dong_ho;
-    let show_date = bar.shows("ngay") && (cfg.hai_dong || !cfg.mau.is_empty()
-        || !bar.shows("gio") || (!panel && !matches!(cx.app.pill, Pill::Date)));
+    let cfg = &cx.app.config.clock;
+    let show_date = bar.shows("date") && (cfg.two_lines || !cfg.pattern.is_empty()
+        || !bar.shows("time") || (!panel && !matches!(cx.app.pill, Pill::Date)));
     let color = if notch { WHITE.alpha(0.82) } else { MUTED };
     let date = |size| super::ellipsis(cx.app.bar_date(), size, 500).color(color).max_w(160.);
     let time = |size| {
@@ -1067,11 +1067,11 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
             digits("bar-time", &label, size, 600, WHITE)
         }
     };
-    if cfg.hai_dong && show_date && bar.shows("gio") {
-        info_kids.push(col([part(time(12.5), "gio"), part(date(11.), "ngay")]).center());
+    if cfg.two_lines && show_date && bar.shows("time") {
+        info_kids.push(col([part(time(12.5), "time"), part(date(11.), "date")]).center());
     } else {
-        if show_date { info_kids.push(part(date(14.5), "ngay")); }
-        if bar.shows("gio") { info_kids.push(part(time(14.5), "gio")); }
+        if show_date { info_kids.push(part(date(14.5), "date")); }
+        if bar.shows("time") { info_kids.push(part(time(14.5), "time")); }
     }
     if info_kids.is_empty() { info_kids.push(row([icon("f-settings", 17.)]).size(28., 28.).center()); }
 

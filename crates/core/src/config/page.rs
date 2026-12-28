@@ -18,44 +18,44 @@ pub fn changed(tab: Tab, cfg: &Config) -> Vec<Field> {
         }};
     }
     match tab {
-        Tab::Bar => check! { thanh { trai, phai, an_cum } may_tinh { hien } han_muc { hien } },
+        Tab::Bar => check! { bar { left, right, hidden_clusters } machine { show } quota { show } },
         Tab::Look => check! {
-            thanh { vi_tri, man_phu, goc_desktop, cach_mep, bong, an_man, app_theo_man, tin_tren,
-                toan_man_hinh, tu_an, tre_hien, truot, lan_chuot, bam_doi, bam_giua, chieu_cao, co_icon, an_trang_thai }
-            pill { dang, mep, chua_cho, an_sau, giu_nhac }
-            giao_dien { ngon_ngu, co, chu, chuyen_dong, toc_do, kinh, chu_de, chat_lieu, nen_tren,
-                nen_duoi, bo_goc, vien_manh, kinh_mo, kinh_phu, kinh_dam }
-            mau { theo_ung_dung, nhan }
+            bar { position, other_screens, desktop_corner, gap, shadow, hidden_screens, apps_per_screen, notices_on,
+                fullscreen, auto_hide, reveal_delay, slide, wheel, double_click, middle_click, height, icon_size, hidden_status }
+            pill { shape, edge, reserve_space, hide_after, stay_for_music }
+            appearance { language, size, font_weight, motion, motion_speed, glass, theme, material, background_top,
+                background_bottom, corners, thin_border, glass_blur, glass_tint, glass_saturation }
+            color { follow_app, accent }
         },
-        Tab::Walls => check! { hinh_nen { thu_muc } },
-        Tab::Pill => check! { pill { mo_bang, o, trang, bo_trang_loi } kho_tam { bat } },
-        Tab::Music => check! { nhac { loi, bia_dong, nen_nhac, do_net } },
+        Tab::Walls => check! { wallpaper { folder } },
+        Tab::Pill => check! { pill { open_by, tiles, pages, lyrics_page_removed } clipboard { enabled } },
+        Tab::Music => check! { music { lyrics, motion_cover, album_background, cover_quality } },
         Tab::Alerts => {
-            check! { pill { giay_tin, an_banner, bo_qua_app, tai_file } tai_xuong { thu_muc, qua_hyperdownload } }
+            check! { pill { notice_seconds, hide_banners, ignored_apps, download_notices } downloads { folder, use_hyperdownload } }
         }
         Tab::Apps => check! {
-            dock { phong_to, giua_dong, hien_ten, tach_cua_so, xem_truoc }
-            khay { an } ung_dung { an, icon } thoi_gian_code { bat, app } thoi_gian_may { bat } cong_dev { them }
+            dock { magnify, middle_click_closes, labels, split_windows, previews }
+            tray { hidden } apps { hidden, icons } coding_time { enabled, apps } screen_time { enabled } dev_ports { extra }
         },
         Tab::Start => check! {
-            start { terminal, an, chi_ghim, du_an, phim_win, alt_tab, alt_man_chuot, alt_tre, web, cong_cu }
-            phim { tat_win_khi_choi_game, win_a, win_b, win_v, win_n, win_s, win_x, ctrl_shift_esc, am_luong }
-            terminal { bat, phim, vo, cao, chu, co_chu }
-            chup { tu_dat_ten, dung, phim_prtsc, phim, thu_muc }
+            start { terminal, hidden, pinned_only, project_folders, win_key, alt_tab, alt_tab_this_screen, alt_tab_delay, web_search, search_engines }
+            keys { block_win_in_games, win_a, win_b, win_v, win_n, win_s, win_x, ctrl_shift_esc, volume }
+            terminal { enabled, shortcut, shell, height, font, font_size }
+            screenshot { auto_name, tool, print_screen, shortcut, folder }
         },
         Tab::Ai => {
-            check! { github { bat } t3code { enabled } tro_chuyen { bat, phim, nguon, api, dia_chi, model }
-            nut_nhanh { lenh } theo_doi { server } }
+            check! { github { enabled } t3code { enabled } chat { enabled, shortcut, provider, api, address, model }
+            quick_commands { commands } sites { server } }
         }
         Tab::Clock => check! {
-            lich { nhac_som, nhac_sat, chuong, am_lich, dau_tuan }
-            dong_ho { muoi_hai, giay, thu, hai_dong, ngay, mau }
-            thoi_tiet { noi, vi_do, kinh_do } gio_the_gioi { noi } tin { nguon }
+            calendar { early_reminder, final_reminder, chime, lunar, week_start }
+            clock { twelve_hour, seconds, weekday, two_lines, date, pattern }
+            weather { place, latitude, longitude } world_clock { places } news { sources }
         },
         Tab::Memory => {
-            check! { don_ram { vung, loai_tru, tu_don, windows_nam_im } don_may { ngay_du_an, bo_qua } }
+            check! { ram { zones, excluded, auto, quiet_windows } cleanup { project_days, ignored } }
         }
-        Tab::Privacy => check! { tac_vu { lich_su } },
+        Tab::Privacy => check! { task_manager { history } },
         Tab::Hello | Tab::About | Tab::Plugins | Tab::Sort => {}
     }
     fields
@@ -110,14 +110,14 @@ impl PageReset {
 #[test]
 fn reset_and_undo_preserve_other_pages_and_newer_edits() {
     use super::{Edit, edit, parse};
-    let src = "[nhac]\nloi = false # test\nbia_dong = false\n[pill]\ngiay_tin = 12\n";
+    let src = "[music]\nlyrics = false # test\nmotion_cover = false\n[pill]\nnotice_seconds = 12\n";
     let backup = PageReset::default();
     let reset = edit(src, &Edit::Page(Tab::Music, backup.clone(), false)).unwrap();
-    assert_eq!(parse(&reset).unwrap().nhac, Config::default().nhac);
-    assert_eq!(parse(&reset).unwrap().pill.giay_tin, 12);
-    let edited = reset.replace("[nhac]", "[nhac]\nbia_dong = true");
+    assert_eq!(parse(&reset).unwrap().music, Config::default().music);
+    assert_eq!(parse(&reset).unwrap().pill.notice_seconds, 12);
+    let edited = reset.replace("[music]", "[music]\nmotion_cover = true");
     let restored = edit(&edited, &Edit::Page(Tab::Music, backup, true)).unwrap();
     assert!(restored.contains("# test"));
-    assert!(!parse(&restored).unwrap().nhac.loi);
-    assert!(parse(&restored).unwrap().nhac.bia_dong);
+    assert!(!parse(&restored).unwrap().music.lyrics);
+    assert!(parse(&restored).unwrap().music.motion_cover);
 }

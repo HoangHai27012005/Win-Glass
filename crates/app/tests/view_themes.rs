@@ -147,7 +147,7 @@ fn render_parts(ink: &Ink, app: &mut App) -> (Bitmap, Bitmap, Bitmap, Bitmap, Bi
     (sheet, bar_canvas, panel_bmp, card_bmp, menu_bmp, start_bmp, cc_bmp)
 }
 
-fn save_ra(name: &str, bmp: &Bitmap) {
+fn save_out(name: &str, bmp: &Bitmap) {
     if let Ok(dir) = std::env::var("PILUNE_OUT") {
         let out = Path::new(&dir);
         std::fs::create_dir_all(out).unwrap();
@@ -192,12 +192,12 @@ fn wallpaper_theme_matches_reference_pixels() {
     let mut app = make_rich_sample(&ink);
     let (sheet, bar, panel, card, menu, start, cc) = render_parts(&ink, &mut app);
     assert_eq!((sheet.w, sheet.h), (1920, 920));
-    save_ra("chu-de-hinh_nen", &sheet);
+    save_out("theme-wallpaper", &sheet);
 
     if let Ok(dir) = std::env::var("MOC") {
         let moc_dir = Path::new(&dir);
         for (name, got) in [
-            ("theo-hinh-nen", &sheet),
+            ("from-wallpaper", &sheet),
             ("bar", &bar),
             ("panel", &panel),
             ("card", &card),
@@ -245,7 +245,7 @@ fn all_16_themes_and_materials_render_and_differ() {
             p.id
         );
         let _ = menu;
-        save_ra(&format!("chu-de-{}", p.id), &sheet);
+        save_out(&format!("theme-{}", p.id), &sheet);
     }
 
     // Chủ đề từ Kho chủ đề (Catppuccin) + chất liệu Màu đơn, Kính mờ, Hình nền đậm, Bo góc & Viền mảnh.
@@ -253,23 +253,23 @@ fn all_16_themes_and_materials_render_and_differ() {
         let mut app = make_rich_sample(&ink);
         app.on(100, Msg::Do(0, Action::Settings(Do::PickTheme(format!("{CATALOG_PREFIX}{}", cat.id)))));
         let (sheet, ..) = render_parts(&ink, &mut app);
-        save_ra("theme-catalog-catppuccin", &sheet);
+        save_out("theme-catalog-catppuccin", &sheet);
     }
 
     // Chất liệu: Theo hình nền đậm màu + Kính mờ + Bo góc vuông vắn + Viền mảnh.
     let mut app_alt = make_rich_sample(&ink);
     app_alt.on(100, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
-    app_alt.on(110, Msg::Do(0, Action::Settings(Do::SetCorners(Corners::VuongVan))));
+    app_alt.on(110, Msg::Do(0, Action::Settings(Do::SetCorners(Corners::Square))));
     app_alt.on(120, Msg::Do(0, Action::Settings(Do::SetThinBorder(true))));
     let (sheet_sq, ..) = render_parts(&ink, &mut app_alt);
-    save_ra("bien-the-vuong-vien", &sheet_sq);
+    save_out("variant-square-border", &sheet_sq);
 
     let mut app_glass = make_rich_sample(&ink);
     app_glass.on(100, Msg::Do(0, Action::Settings(Do::PickTheme("vampire".into()))));
-    app_glass.on(110, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::KinhMo))));
-    app_glass.on(120, Msg::Do(0, Action::Settings(Do::SetCorners(Corners::Tron))));
+    app_glass.on(110, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::FrostedGlass))));
+    app_glass.on(120, Msg::Do(0, Action::Settings(Do::SetCorners(Corners::Round))));
     let (sheet_gl, ..) = render_parts(&ink, &mut app_glass);
-    save_ra("bien-the-kinh-tron", &sheet_gl);
+    save_out("variant-clear-glass", &sheet_gl);
 }
 
 #[test]
@@ -284,8 +284,8 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
 
     let s1 = app.settings.clone().unwrap();
     let f1 = frames::settings(&Cx::new(&app, 0, &ink), &s1);
-    check_layout(&ink, &f1, "cai-dat-chu-de");
-    save_ra("cai-dat-chu-de", &paint_frame(&ink, &f1, 1.0));
+    check_layout(&ink, &f1, "settings-theme");
+    save_out("settings-theme", &paint_frame(&ink, &f1, 1.0));
 
     // Chụp riêng trang Giao diện đang mở dropdown Chất liệu nền (4 mục, chưa hiện Kính lỏng).
     let mut drop_page = None;
@@ -297,20 +297,20 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
     });
     let dp = drop_page.expect("trang Giao diện dropdown").fill(f1.fill.clone());
     let ldp = layout(&ink, &dp, 684.0, 1200.0);
-    save_ra("cai-dat-chat-lieu-dropdown", &paint(&ink, &dp, &ldp, 1.0));
+    save_out("settings-material-dropdown", &paint(&ink, &dp, &ldp, 1.0));
 
     // Chụp toàn bộ trang Giao diện ở chiều cao đủ dài để thấy Chỉnh thêm (có cảnh báo làm tối),
     // Kính mờ (3 thanh kéo), Chủ đề của tôi (2 chủ đề + xác nhận xoá 2 lần) và Chia sẻ (dán mã sai).
-    app.on(130, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::KinhMo))));
-    app.on(140, Msg::Do(0, Action::Settings(Do::Put("giao_dien".into(), "nen_tren".into(), pilune_core::config::Value::Text("#f0f0f0".into())))));
+    app.on(130, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::FrostedGlass))));
+    app.on(140, Msg::Do(0, Action::Settings(Do::Put("appearance".into(), "background_top".into(), pilune_core::config::Value::Text("#f0f0f0".into())))));
     app.custom_themes = vec![
         CustomTheme {
-            id: "dem-xanh".into(),
+            id: "blue-night".into(),
             name: "Đêm xanh của tôi".into(),
             top: Some(Color::rgb(0x152633)),
             deep: Some(Color::rgb(0x0e1a24)),
             accent: Some(Color::rgb(0x3dd6c6)),
-            corners: Corners::Vua,
+            corners: Corners::Medium,
             thin_border: true,
         },
         CustomTheme {
@@ -319,7 +319,7 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
             top: Some(Color::rgb(0x2b2521)),
             deep: Some(Color::rgb(0x211c19)),
             accent: Some(Color::rgb(0xe08a5a)),
-            corners: Corners::Tron,
+            corners: Corners::Round,
             thin_border: false,
         },
     ];
@@ -327,7 +327,7 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
     app.on(160, Msg::Do(0, Action::Settings(Do::ApplyShareCode("pilune-2:badcode".into()))));
     let s2 = app.settings.clone().unwrap();
     let f2 = frames::settings(&Cx::new(&app, 0, &ink), &s2);
-    check_layout(&ink, &f2, "cai-dat-chinh-them");
+    check_layout(&ink, &f2, "settings-adjustments");
 
     // Vẽ toàn bộ ruột trang Giao diện để soi Chỉnh thêm, Kính mờ, Chủ đề của tôi và Dán mã sai.
     let mut full_page = None;
@@ -339,7 +339,7 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
     });
     let page = full_page.expect("trang Giao diện").fill(f2.fill.clone());
     let lp = layout(&ink, &page, 684.0, 1950.0);
-    save_ra("cai-dat-day-du", &paint(&ink, &page, &lp, 1.0));
+    save_out("settings-full", &paint(&ink, &page, &lp, 1.0));
 
     // Kiểm tra Kho chủ đề: mở nạp RAM, lọc nhanh, cuộn ảo, đóng trả RAM.
     app.on(170, Msg::Do(0, Action::Settings(Do::CatalogOpen(true))));
@@ -347,8 +347,8 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
     app.on(180, Msg::Do(0, Action::Settings(Do::CatalogQuery("Catppuccin".into()))));
     let s_cat = app.settings.clone().unwrap();
     let f_cat = frames::settings(&Cx::new(&app, 0, &ink), &s_cat);
-    check_layout(&ink, &f_cat, "cai-dat-kho-chu-de");
-    save_ra("cai-dat-kho-chu-de", &paint_frame(&ink, &f_cat, 1.0));
+    check_layout(&ink, &f_cat, "settings-store-theme");
+    save_out("settings-store-theme", &paint_frame(&ink, &f_cat, 1.0));
 
     // Đóng kho -> trả RAM.
     app.on(190, Msg::Do(0, Action::Settings(Do::CatalogOpen(false))));
@@ -363,7 +363,7 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
     ];
     assert_ne!(dual.themes[0].top, dual.themes[1].top);
     dual.on(200, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
-    dual.on(210, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::MauDon))));
+    dual.on(210, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::Solid))));
     assert_eq!(dual.themes[0].top, dual.themes[1].top);
     let _ = (BLACK, Slot::ThemeSaveName, view::PANEL_W);
 }

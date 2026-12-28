@@ -830,7 +830,7 @@ impl EcoStore {
 // ---- Kết thúc tiến trình có kiểm tra PID + giờ khởi động ----
 
 /// Kết thúc tiến trình `pid` khi và chỉ khi giờ khởi động khớp `expected_start` và không vi phạm luật bảo vệ.
-/// Nếu bị từ chối quyền thì chuyển sang `pilune-clean --tat`.
+/// Nếu bị từ chối quyền thì chuyển sang `pilune-clean --kill`.
 pub fn kill_process(pid: u32, expected_start: u64) -> bool {
     let self_pid = std::process::id();
     if pid <= 4 || pid == self_pid || expected_start == 0 {
@@ -948,7 +948,7 @@ fn query_with_slot(path: &str, timeout: Duration, slot: QuerySlot<'static>) -> F
         return FileLockResult::NotFound;
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let spawned = thread::Builder::new().name("khoa-file".into()).spawn(move || {
+    let spawned = thread::Builder::new().name("file-lock".into()).spawn(move || {
         let _com = ComGuard::init();
         // Hết hạn chờ ở luồng ngoài vẫn phải giữ chỗ cho tới khi tra xong.
         let _slot = slot;
@@ -1157,7 +1157,7 @@ impl Procs {
             let emit = self.emit.clone();
             let eco = self.eco.clone();
             st.thread = thread::Builder::new()
-                .name("tien-trinh".into())
+                .name("processes".into())
                 .spawn(move || run_watch(ctrl, emit, eco))
                 .ok();
         } else {
@@ -1202,7 +1202,7 @@ impl Procs {
             emit(Event::Procs(Data::FileLock { seq, self_pid: std::process::id(), result: busy_query() }));
             return;
         };
-        let _ = thread::Builder::new().name("khoa-file-ui".into()).spawn(move || {
+        let _ = thread::Builder::new().name("file-lock-ui".into()).spawn(move || {
             let timeout = if is_network_path(&path) { NETWORK_LOCK_TIMEOUT } else { LOCAL_LOCK_TIMEOUT };
             let result = query_with_slot(&path, timeout, slot);
             emit(Event::Procs(Data::FileLock {
@@ -1775,7 +1775,7 @@ impl QuietWindows {
         };
         let worker = stop.clone();
         let handle = thread::Builder::new()
-            .name("nam-im".into())
+            .name("quiet".into())
             .spawn(move || {
                 let mut applied = HashMap::new();
                 let mut seen_pids = HashSet::new();
@@ -1851,10 +1851,10 @@ impl Drop for QuietWindows {
 }
 
 pub fn quiet_state_path(local_dir: &Path) -> PathBuf {
-    local_dir.join("nam-im.json")
+    local_dir.join("asleep.json")
 }
 
-/// Gọi từ `--restore`: trả lại mọi tiến trình đã lưu trong `nam-im.json` và dọn EcoQoS còn sót ở 4 tiến trình đích.
+/// Gọi từ `--restore`: trả lại mọi tiến trình đã lưu trong `asleep.json` và dọn EcoQoS còn sót ở 4 tiến trình đích.
 pub fn restore_quiet_windows() {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let path = quiet_state_path(&PathBuf::from(local).join("Pilune"));
@@ -1989,7 +1989,7 @@ mod tests {
         assert!(is_network_path(r"\\?\UNC\server\share\doc.txt"));
         assert!(!is_network_path(r"C:\Windows\notepad.exe"));
 
-        let missing = std::env::temp_dir().join(format!("pilune-khong-co-{}.tmp", std::process::id()));
+        let missing = std::env::temp_dir().join(format!("pilune-missing-{}.tmp", std::process::id()));
         assert_eq!(file_lockers(&missing.to_string_lossy(), Duration::from_secs(3)), FileLockResult::NotFound);
 
         let path = std::env::temp_dir().join(format!("pilune-rm-lock-{}.tmp", std::process::id()));
@@ -2059,7 +2059,7 @@ mod tests {
             assert!(handle_is_eco(raw_h));
         }
 
-        let state_file = std::env::temp_dir().join(format!("pilune-nam-im-test-{}.json", std::process::id()));
+        let state_file = std::env::temp_dir().join(format!("pilune-asleep-test-{}.json", std::process::id()));
         let recs: Vec<QuietRecord> = applied
             .iter()
             .map(|(&(p, s), &prio)| QuietRecord { pid: p, start: s, priority: prio })

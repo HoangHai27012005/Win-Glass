@@ -215,17 +215,17 @@ pub enum ThemeColorSlot {
 /// Bản chụp chủ đề trước khi đổi để "Hoàn tác" trong 10 giây.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeSnapshot {
-    pub chu_de: String,
-    pub chat_lieu: Material,
-    pub kinh: bool,
-    pub nen_tren: String,
-    pub nen_duoi: String,
-    pub bo_goc: Corners,
-    pub vien_manh: bool,
-    pub kinh_mo: u8,
-    pub kinh_phu: u8,
-    pub kinh_dam: u8,
-    pub mau_nhan: String,
+    pub theme: String,
+    pub material: Material,
+    pub glass: bool,
+    pub background_top: String,
+    pub background_bottom: String,
+    pub corners: Corners,
+    pub thin_border: bool,
+    pub glass_opacity: u8,
+    pub glass_tint: u8,
+    pub glass_strength: u8,
+    pub accent: String,
 }
 
 /// Trạng thái nút Hoàn tác chủ đề (tự biến mất sau 10 giây).
@@ -400,7 +400,7 @@ pub enum Do {
     ImportConfig,
     /// Xoá toàn bộ bộ nhớ đệm bìa album động.
     ClearArtworkCache,
-    /// Chọn một chủ đề có sẵn, trong kho (`kho:<id>`) hoặc riêng (`rieng:<id>`).
+    /// Chọn một chủ đề có sẵn, trong kho (`store:<id>`) hoặc riêng (`custom:<id>`).
     PickTheme(String),
     /// Hoàn tác về chủ đề trước đó trong vòng 10 giây.
     UndoTheme,
@@ -475,7 +475,7 @@ pub enum Ask {
     ExportConfig,
     ImportConfig,
     ClearArtworkCache,
-    /// Ghi `%APPDATA%\Pilune\chu-de.toml` ở luồng nền.
+    /// Ghi `%APPDATA%\Pilune\themes.toml` ở luồng nền.
     SaveThemes(String),
     /// Mở công cụ lấy màu màn hình sẵn có cho ô màu của chủ đề.
     PickColor(ThemeColorSlot),
@@ -486,12 +486,12 @@ pub enum Ask {
 /// Mốc ở cuối bên trái (sát pill) và cuối bên phải, cho lúc bên đó không còn cụm nào.
 pub const LEFT_END: u64 = 0;
 pub const RIGHT_END: u64 = 1;
-/// Tên của cụm trạng thái trong `[thanh]`. Không nằm trong `trai` hay `phai` thì nằm góc phải mặc định.
-pub const STATUS_ID: WidgetId = "trang_thai";
+/// Tên của cụm trạng thái trong `[bar]`. Không nằm trong `left` hay `right` thì nằm góc phải mặc định.
+pub const STATUS_ID: WidgetId = "status";
 
 pub const STATUS_ICONS: crate::lang::Table<(&'static str, &'static str)> = crate::lang::table!(label, [
-    ("go", label("Bộ gõ", "Input")), ("wifi", "Wi-Fi"), ("loa", label("Loa", "Sound")), ("pin", label("Pin", "Battery")),
-    ("so_pin", label("Phần trăm pin", "Battery percent")), ("ngay", label("Ngày", "Date")), ("gio", label("Giờ", "Time")), ("khay", label("Mũi tên khay", "Tray arrow")),
+    ("input", label("Bộ gõ", "Input")), ("wifi", "Wi-Fi"), ("sound", label("Loa", "Sound")), ("battery", label("Pin", "Battery")),
+    ("battery_percent", label("Phần trăm pin", "Battery percent")), ("date", label("Ngày", "Date")), ("time", label("Giờ", "Time")), ("tray", label("Mũi tên khay", "Tray arrow")),
 ]);
 
 /// Mã số của một cụm, dùng khi kéo đổi chỗ.
@@ -500,35 +500,35 @@ pub fn code(id: &str) -> u64 {
 }
 
 /// Tên mục chứa khoá bí mật của các lịch, dùng làm tên plugin khi cất.
-pub const CALENDARS: &str = "lich";
+pub const CALENDARS: &str = "calendar";
 /// Tên chủ trong Credential Manager cho mật khẩu ứng dụng của các hòm thư.
-pub const MAIL: &str = "thu";
+pub const MAIL: &str = "mail";
 
 impl App {
     /// Cụm này đang nằm bên nào của pill.
     pub fn side_of(&self, id: &str) -> Option<Side> {
-        let c = &self.config.thanh;
-        if c.trai.iter().any(|x| x == id) {
+        let c = &self.config.bar;
+        if c.left.iter().any(|x| x == id) {
             return Some(Side::Left);
         }
-        c.phai.iter().any(|x| x == id).then_some(Side::Right)
+        c.right.iter().any(|x| x == id).then_some(Side::Right)
     }
 
     pub fn bar_style(&self, gap: bool) -> u8 {
-        let saved = if gap { self.config.thanh.cach_mep } else { self.config.thanh.bong };
+        let saved = if gap { self.config.bar.gap } else { self.config.bar.shadow };
         self.settings.as_ref().and_then(|s| s.bar_style).filter(|v| v.0 == gap)
             .map_or(saved, |v| v.1).min(if gap { 24 } else { 100 })
     }
 
     pub fn bar_size(&self, height: bool) -> u8 {
-        let bar = &self.config.thanh;
-        let saved = if height { bar.chieu_cao } else { bar.co_icon };
+        let bar = &self.config.bar;
+        let saved = if height { bar.height } else { bar.icon_size };
         self.settings.as_ref().and_then(|s| s.bar_size)
             .filter(|&(h, _)| h == height).map_or(saved, |(_, v)| v)
     }
 
     pub fn bar_height(&self) -> f32 {
-        f32::from(self.bar_size(true)) - if self.config.pill.dang == crate::config::Shape::Notch { 2. } else { 0. }
+        f32::from(self.bar_size(true)) - if self.config.pill.shape == crate::config::Shape::Notch { 2. } else { 0. }
     }
 
     pub fn bar_icon(&self) -> f32 {
@@ -591,26 +591,26 @@ impl App {
             }
             Do::Put(section, key, value) => {
                 // Cập nhật trực tiếp cấu hình màu/giao diện để người dùng và test thấy ngay không chờ đĩa.
-                if section == "mau"
-                    && key == "nhan"
+                if section == "color"
+                    && key == "accent"
                     && let Value::Text(ref t) = value
                 {
-                    self.config.mau.nhan = t.clone();
+                    self.config.color.accent = t.clone();
                     self.tint();
-                } else if section == "giao_dien" {
+                } else if section == "appearance" {
                     match (key.as_str(), &value) {
-                        ("nen_tren", Value::Text(t)) => {
-                            self.config.giao_dien.nen_tren = t.clone();
+                        ("background_top", Value::Text(t)) => {
+                            self.config.appearance.background_top = t.clone();
                             self.tint();
                         }
-                        ("nen_duoi", Value::Text(t)) => {
-                            self.config.giao_dien.nen_duoi = t.clone();
+                        ("background_bottom", Value::Text(t)) => {
+                            self.config.appearance.background_bottom = t.clone();
                             self.tint();
                         }
-                        ("kinh", Value::Bool(b)) => {
-                            self.config.giao_dien.kinh = *b;
-                            self.config.giao_dien.chat_lieu =
-                                if *b { Material::KinhMo } else { Material::TheoHinhNen };
+                        ("glass", Value::Bool(b)) => {
+                            self.config.appearance.glass = *b;
+                            self.config.appearance.material =
+                                if *b { Material::FrostedGlass } else { Material::Wallpaper };
                             self.tint();
                         }
                         _ => {}
@@ -619,22 +619,22 @@ impl App {
                 put(fx, &section, &key, value);
             }
             Do::Remove(section, key, item) => {
-                if section == "start" && key == "cong_cu" && crate::config::engine(&item).is_some_and(|e| e.2 == self.config.start.web) {
-                    put(fx, "start", "web", Value::Text(crate::config::ENGINES[0].2.into()));
+                if section == "start" && key == "search_engines" && crate::config::engine(&item).is_some_and(|e| e.2 == self.config.start.web_search) {
+                    put(fx, "start", "web_search", Value::Text(crate::config::ENGINES[0].2.into()));
                 }
                 let mut list = self.list(&section, &key);
                 list.retain(|x| *x != item);
                 put(fx, &section, &key, Value::List(list));
             }
             Do::RemoveSite(url) => {
-                let left = self.config.theo_doi.server.iter().filter(|s| s.url != url).cloned().collect();
+                let left = self.config.sites.server.iter().filter(|s| s.url != url).cloned().collect();
                 fx.push(Effect::EditConfig(Edit::Sites(left)));
             }
             Do::RemoveCalendar(name) => {
-                let mut list = self.config.lich.nguon.clone();
+                let mut list = self.config.calendar.sources.clone();
                 list.retain(|x| *x != name);
                 fx.push(Effect::Settings(Ask::Secret(CALENDARS.into(), name, String::new())));
-                put(fx, "lich", "nguon", Value::List(list));
+                put(fx, "calendar", "sources", Value::List(list));
             }
             Do::Mail(action) => {
                 if action == mail::Do::Accounts
@@ -642,23 +642,23 @@ impl App {
                     self.settings_do(mon, Do::Open(Tab::Clock), fx);
                 }
                 if let Some(s) = &mut self.settings {
-                    s.mail_do(&self.config.thu, action, fx);
+                    s.mail_do(&self.config.mail, action, fx);
                 }
             }
             Do::Place(id, side) => {
                 if matches!(self.open, Some(Open { place: Place::Menu(Menu::Cluster(_)), .. })) {
                     self.set_open(None, fx);
                 }
-                let c = &mut self.config.thanh;
-                c.trai.retain(|x| x != id);
-                c.phai.retain(|x| x != id);
+                let c = &mut self.config.bar;
+                c.left.retain(|x| x != id);
+                c.right.retain(|x| x != id);
                 match side {
                     // Cụm mới nằm ngoài cùng, ngay sau hình nền ở góc: không chen vào chỗ các cụm đang quen mắt.
                     Some(Side::Left) => {
-                        let at = usize::from(c.trai.first().is_some_and(|x| x == "hinh_nen") && id != "hinh_nen");
-                        c.trai.insert(at, id.into());
+                        let at = usize::from(c.left.first().is_some_and(|x| x == "wallpaper") && id != "wallpaper");
+                        c.left.insert(at, id.into());
                     }
-                    Some(Side::Right) => c.phai.push(id.into()),
+                    Some(Side::Right) => c.right.push(id.into()),
                     None => {}
                 }
                 self.put_bar(fx);
@@ -677,13 +677,13 @@ impl App {
                 if let Some(s) = &mut self.settings { s.display = i; }
             }
             Do::StatusIcon(id) => {
-                let bar = &mut self.config.thanh;
+                let bar = &mut self.config.bar;
                 if bar.shows(id) {
-                    bar.an_trang_thai.push(id.into());
+                    bar.hidden_status.push(id.into());
                 } else {
-                    bar.an_trang_thai.retain(|v| v != id);
+                    bar.hidden_status.retain(|v| v != id);
                 }
-                put(fx, "thanh", "an_trang_thai", Value::List(bar.an_trang_thai.clone()));
+                put(fx, "bar", "hidden_status", Value::List(bar.hidden_status.clone()));
                 if matches!(self.open, Some(Open { place: Place::Menu(Menu::StatusIcon(_)), .. })) {
                     self.set_open(None, fx);
                 }
@@ -699,10 +699,10 @@ impl App {
                 }
                 let list: Vec<String> = on.iter().map(|p| p.key().into()).collect();
                 match part {
-                    Part::Machine(_) => self.config.may_tinh.hien = list.clone(),
-                    Part::Quota(_) => self.config.han_muc.hien = list.clone(),
+                    Part::Machine(_) => self.config.machine.show = list.clone(),
+                    Part::Quota(_) => self.config.quota.show = list.clone(),
                 }
-                put(fx, id, "hien", Value::List(list));
+                put(fx, id, "show", Value::List(list));
             }
             Do::Sort { id, step, bar } => self.sort_cluster(id, step, bar.then_some(mon), fx),
             Do::Query(text) => {
@@ -806,7 +806,7 @@ impl App {
                     return;
                 }
                 match &mut self.settings {
-                    Some(s) if s.mail.step != mail::Step::List => s.mail_back(&self.config.thu, fx),
+                    Some(s) if s.mail.step != mail::Step::List => s.mail_back(&self.config.mail, fx),
                     Some(s) if s.delete_page => s.delete_page = false,
                     Some(s) if s.editing.is_some() => {
                         s.editing = None;
@@ -899,14 +899,14 @@ impl App {
             }
             Do::FinishSize => {
                 if let Some((gap, value)) = self.settings.as_mut().and_then(|s| s.bar_style.take()) {
-                    put(fx, "thanh", if gap { "cach_mep" } else { "bong" }, Value::Int(value.into()));
+                    put(fx, "bar", if gap { "gap" } else { "shadow" }, Value::Int(value.into()));
                 }
                 if let Some((height, size)) = self.settings.as_mut().and_then(|s| s.bar_size.take()) {
-                    put(fx, "thanh", if height { "chieu_cao" } else { "co_icon" }, Value::Int(size.into()));
+                    put(fx, "bar", if height { "height" } else { "icon_size" }, Value::Int(size.into()));
                 }
             }
             Do::PreviewWheel(steps) => {
-                if self.config.thanh.lan_chuot && let Some(s) = &mut self.settings {
+                if self.config.bar.wheel && let Some(s) = &mut self.settings {
                     let v = i32::from(s.wheel_preview.unwrap_or(50));
                     s.wheel_preview = Some(v.saturating_add(steps.saturating_mul(2)).clamp(0, 100) as u8);
                 }
@@ -997,60 +997,60 @@ impl App {
                     s.blank_menu = None;
                 }
                 if middle {
-                    self.config.thanh.bam_giua = action;
-                    put(fx, "thanh", "bam_giua", Value::Text(action.key().into()));
+                    self.config.bar.middle_click = action;
+                    put(fx, "bar", "middle_click", Value::Text(action.key().into()));
                 } else {
-                    self.config.thanh.bam_doi = action;
-                    put(fx, "thanh", "bam_doi", Value::Text(action.key().into()));
+                    self.config.bar.double_click = action;
+                    put(fx, "bar", "double_click", Value::Text(action.key().into()));
                 }
             }
             Do::SetMaterial(mat) => {
                 if let Some(s) = &mut self.settings {
                     s.material_menu = false;
                 }
-                let glass_on = matches!(mat, Material::KinhMo | Material::KinhLong);
-                self.config.giao_dien.chat_lieu = mat;
-                self.config.giao_dien.kinh = glass_on;
-                put(fx, "giao_dien", "chat_lieu", Value::Text(mat.key().into()));
-                put(fx, "giao_dien", "kinh", Value::Bool(glass_on));
+                let glass_on = matches!(mat, Material::FrostedGlass | Material::LiquidGlass);
+                self.config.appearance.material = mat;
+                self.config.appearance.glass = glass_on;
+                put(fx, "appearance", "material", Value::Text(mat.key().into()));
+                put(fx, "appearance", "glass", Value::Bool(glass_on));
                 self.tint();
             }
             Do::SetGlass { blur, opacity, tint } => {
                 if let Some(v) = blur {
                     let v = v.min(100);
-                    self.config.giao_dien.kinh_mo = v;
-                    put(fx, "giao_dien", "kinh_mo", Value::Int(i64::from(v)));
+                    self.config.appearance.glass_blur = v;
+                    put(fx, "appearance", "glass_blur", Value::Int(i64::from(v)));
                 }
                 if let Some(v) = opacity {
                     let v = v.min(100);
-                    self.config.giao_dien.kinh_phu = v;
-                    put(fx, "giao_dien", "kinh_phu", Value::Int(i64::from(v)));
+                    self.config.appearance.glass_tint = v;
+                    put(fx, "appearance", "glass_tint", Value::Int(i64::from(v)));
                 }
                 if let Some(v) = tint {
                     let v = v.min(100);
-                    self.config.giao_dien.kinh_dam = v;
-                    put(fx, "giao_dien", "kinh_dam", Value::Int(i64::from(v)));
+                    self.config.appearance.glass_saturation = v;
+                    put(fx, "appearance", "glass_saturation", Value::Int(i64::from(v)));
                 }
                 self.tint();
             }
             Do::ResetGlass => {
                 let d = GlassTune::default();
-                self.config.giao_dien.kinh_mo = d.blur;
-                self.config.giao_dien.kinh_phu = d.opacity;
-                self.config.giao_dien.kinh_dam = d.tint;
-                put(fx, "giao_dien", "kinh_mo", Value::Int(i64::from(d.blur)));
-                put(fx, "giao_dien", "kinh_phu", Value::Int(i64::from(d.opacity)));
-                put(fx, "giao_dien", "kinh_dam", Value::Int(i64::from(d.tint)));
+                self.config.appearance.glass_blur = d.blur;
+                self.config.appearance.glass_tint = d.opacity;
+                self.config.appearance.glass_saturation = d.tint;
+                put(fx, "appearance", "glass_blur", Value::Int(i64::from(d.blur)));
+                put(fx, "appearance", "glass_tint", Value::Int(i64::from(d.opacity)));
+                put(fx, "appearance", "glass_saturation", Value::Int(i64::from(d.tint)));
                 self.tint();
             }
             Do::SetCorners(c) => {
-                self.config.giao_dien.bo_goc = c;
-                put(fx, "giao_dien", "bo_goc", Value::Text(c.key().into()));
+                self.config.appearance.corners = c;
+                put(fx, "appearance", "corners", Value::Text(c.key().into()));
                 self.tint();
             }
             Do::SetThinBorder(on) => {
-                self.config.giao_dien.vien_manh = on;
-                put(fx, "giao_dien", "vien_manh", Value::Bool(on));
+                self.config.appearance.thin_border = on;
+                put(fx, "appearance", "thin_border", Value::Bool(on));
                 self.tint();
             }
             Do::PickThemeColor(slot) => fx.push(Effect::Settings(Ask::PickColor(slot))),
@@ -1059,25 +1059,25 @@ impl App {
                 let hex = look::hex_string(color);
                 match slot {
                     ThemeColorSlot::Accent => {
-                        self.config.mau.nhan = hex.clone();
-                        put(fx, "mau", "nhan", Value::Text(hex));
+                        self.config.color.accent = hex.clone();
+                        put(fx, "color", "accent", Value::Text(hex));
                     }
                     ThemeColorSlot::Top => {
-                        self.config.giao_dien.nen_tren = hex.clone();
-                        put(fx, "giao_dien", "nen_tren", Value::Text(hex));
+                        self.config.appearance.background_top = hex.clone();
+                        put(fx, "appearance", "background_top", Value::Text(hex));
                     }
                     ThemeColorSlot::Deep => {
-                        self.config.giao_dien.nen_duoi = hex.clone();
-                        put(fx, "giao_dien", "nen_duoi", Value::Text(hex));
+                        self.config.appearance.background_bottom = hex.clone();
+                        put(fx, "appearance", "background_bottom", Value::Text(hex));
                     }
                 }
                 self.tint();
             }
             Do::ResetThemeColors => {
-                self.config.giao_dien.nen_tren.clear();
-                self.config.giao_dien.nen_duoi.clear();
-                put(fx, "giao_dien", "nen_tren", Value::Text(String::new()));
-                put(fx, "giao_dien", "nen_duoi", Value::Text(String::new()));
+                self.config.appearance.background_top.clear();
+                self.config.appearance.background_bottom.clear();
+                put(fx, "appearance", "background_top", Value::Text(String::new()));
+                put(fx, "appearance", "background_bottom", Value::Text(String::new()));
                 self.tint();
             }
             Do::CatalogOpen(open) => {
@@ -1155,9 +1155,9 @@ impl App {
                 let before = self.custom_themes.len();
                 self.custom_themes.retain(|t| t.id != id);
                 if self.custom_themes.len() != before {
-                    if self.config.giao_dien.chu_de == format!("{CUSTOM_PREFIX}{id}") {
-                        self.config.giao_dien.chu_de = WALLPAPER_ID.into();
-                        put(fx, "giao_dien", "chu_de", Value::Text(WALLPAPER_ID.into()));
+                    if self.config.appearance.theme == format!("{CUSTOM_PREFIX}{id}") {
+                        self.config.appearance.theme = WALLPAPER_ID.into();
+                        put(fx, "appearance", "theme", Value::Text(WALLPAPER_ID.into()));
                         self.tint();
                     }
                     fx.push(Effect::Settings(Ask::SaveThemes(look::format_custom_themes(&self.custom_themes))));
@@ -1174,18 +1174,18 @@ impl App {
             Do::ApplyShareCode(raw) => match look::decode_share(&raw) {
                 Ok(sh) => {
                     self.snapshot_theme_undo();
-                    let g = &mut self.config.giao_dien;
-                    g.chu_de = WALLPAPER_ID.into();
-                    g.nen_tren = sh.top.map(look::hex_string).unwrap_or_default();
-                    g.nen_duoi = sh.deep.map(look::hex_string).unwrap_or_default();
-                    g.chat_lieu = sh.material;
-                    g.kinh = matches!(sh.material, Material::KinhMo | Material::KinhLong);
-                    g.bo_goc = sh.corners;
-                    g.vien_manh = sh.thin_border;
-                    g.kinh_mo = sh.glass.blur;
-                    g.kinh_phu = sh.glass.opacity;
-                    g.kinh_dam = sh.glass.tint;
-                    self.config.mau.nhan = sh.accent.map(look::hex_string).unwrap_or_default();
+                    let g = &mut self.config.appearance;
+                    g.theme = WALLPAPER_ID.into();
+                    g.background_top = sh.top.map(look::hex_string).unwrap_or_default();
+                    g.background_bottom = sh.deep.map(look::hex_string).unwrap_or_default();
+                    g.material = sh.material;
+                    g.glass = matches!(sh.material, Material::FrostedGlass | Material::LiquidGlass);
+                    g.corners = sh.corners;
+                    g.thin_border = sh.thin_border;
+                    g.glass_blur = sh.glass.blur;
+                    g.glass_tint = sh.glass.opacity;
+                    g.glass_saturation = sh.glass.tint;
+                    self.config.color.accent = sh.accent.map(look::hex_string).unwrap_or_default();
                     self.flush_theme_config(fx);
                     self.tint();
                     if let Some(s) = &mut self.settings {
@@ -1202,19 +1202,19 @@ impl App {
     }
 
     fn theme_snapshot(&self) -> ThemeSnapshot {
-        let g = &self.config.giao_dien;
+        let g = &self.config.appearance;
         ThemeSnapshot {
-            chu_de: g.chu_de.clone(),
-            chat_lieu: g.chat_lieu,
-            kinh: g.kinh,
-            nen_tren: g.nen_tren.clone(),
-            nen_duoi: g.nen_duoi.clone(),
-            bo_goc: g.bo_goc,
-            vien_manh: g.vien_manh,
-            kinh_mo: g.kinh_mo,
-            kinh_phu: g.kinh_phu,
-            kinh_dam: g.kinh_dam,
-            mau_nhan: self.config.mau.nhan.clone(),
+            theme: g.theme.clone(),
+            material: g.material,
+            glass: g.glass,
+            background_top: g.background_top.clone(),
+            background_bottom: g.background_bottom.clone(),
+            corners: g.corners,
+            thin_border: g.thin_border,
+            glass_opacity: g.glass_blur,
+            glass_tint: g.glass_tint,
+            glass_strength: g.glass_saturation,
+            accent: self.config.color.accent.clone(),
         }
     }
 
@@ -1226,18 +1226,18 @@ impl App {
     }
 
     fn flush_theme_config(&self, fx: &mut Vec<Effect>) {
-        let g = &self.config.giao_dien;
-        put(fx, "giao_dien", "chu_de", Value::Text(g.chu_de.clone()));
-        put(fx, "giao_dien", "chat_lieu", Value::Text(g.chat_lieu.key().into()));
-        put(fx, "giao_dien", "kinh", Value::Bool(g.kinh));
-        put(fx, "giao_dien", "nen_tren", Value::Text(g.nen_tren.clone()));
-        put(fx, "giao_dien", "nen_duoi", Value::Text(g.nen_duoi.clone()));
-        put(fx, "giao_dien", "bo_goc", Value::Text(g.bo_goc.key().into()));
-        put(fx, "giao_dien", "vien_manh", Value::Bool(g.vien_manh));
-        put(fx, "giao_dien", "kinh_mo", Value::Int(i64::from(g.kinh_mo)));
-        put(fx, "giao_dien", "kinh_phu", Value::Int(i64::from(g.kinh_phu)));
-        put(fx, "giao_dien", "kinh_dam", Value::Int(i64::from(g.kinh_dam)));
-        put(fx, "mau", "nhan", Value::Text(self.config.mau.nhan.clone()));
+        let g = &self.config.appearance;
+        put(fx, "appearance", "theme", Value::Text(g.theme.clone()));
+        put(fx, "appearance", "material", Value::Text(g.material.key().into()));
+        put(fx, "appearance", "glass", Value::Bool(g.glass));
+        put(fx, "appearance", "background_top", Value::Text(g.background_top.clone()));
+        put(fx, "appearance", "background_bottom", Value::Text(g.background_bottom.clone()));
+        put(fx, "appearance", "corners", Value::Text(g.corners.key().into()));
+        put(fx, "appearance", "thin_border", Value::Bool(g.thin_border));
+        put(fx, "appearance", "glass_blur", Value::Int(i64::from(g.glass_blur)));
+        put(fx, "appearance", "glass_tint", Value::Int(i64::from(g.glass_tint)));
+        put(fx, "appearance", "glass_saturation", Value::Int(i64::from(g.glass_saturation)));
+        put(fx, "color", "accent", Value::Text(self.config.color.accent.clone()));
     }
 
     fn pick_theme(&mut self, id: String, fx: &mut Vec<Effect>) {
@@ -1254,17 +1254,17 @@ impl App {
         if let Some(rest) = id.strip_prefix(CUSTOM_PREFIX)
             && let Some(c) = self.custom_themes.iter().find(|t| t.id == rest).cloned()
         {
-            self.config.giao_dien.bo_goc = c.corners;
-            self.config.giao_dien.vien_manh = c.thin_border;
-            put(fx, "giao_dien", "bo_goc", Value::Text(c.corners.key().into()));
-            put(fx, "giao_dien", "vien_manh", Value::Bool(c.thin_border));
+            self.config.appearance.corners = c.corners;
+            self.config.appearance.thin_border = c.thin_border;
+            put(fx, "appearance", "corners", Value::Text(c.corners.key().into()));
+            put(fx, "appearance", "thin_border", Value::Bool(c.thin_border));
         }
-        self.config.giao_dien.chu_de = id.clone();
-        self.config.giao_dien.nen_tren.clear();
-        self.config.giao_dien.nen_duoi.clear();
-        put(fx, "giao_dien", "chu_de", Value::Text(id));
-        put(fx, "giao_dien", "nen_tren", Value::Text(String::new()));
-        put(fx, "giao_dien", "nen_duoi", Value::Text(String::new()));
+        self.config.appearance.theme = id.clone();
+        self.config.appearance.background_top.clear();
+        self.config.appearance.background_bottom.clear();
+        put(fx, "appearance", "theme", Value::Text(id));
+        put(fx, "appearance", "background_top", Value::Text(String::new()));
+        put(fx, "appearance", "background_bottom", Value::Text(String::new()));
         self.tint();
     }
 
@@ -1274,18 +1274,18 @@ impl App {
             return;
         }
         let p = undo.prev;
-        let g = &mut self.config.giao_dien;
-        g.chu_de = p.chu_de;
-        g.chat_lieu = p.chat_lieu;
-        g.kinh = p.kinh;
-        g.nen_tren = p.nen_tren;
-        g.nen_duoi = p.nen_duoi;
-        g.bo_goc = p.bo_goc;
-        g.vien_manh = p.vien_manh;
-        g.kinh_mo = p.kinh_mo;
-        g.kinh_phu = p.kinh_phu;
-        g.kinh_dam = p.kinh_dam;
-        self.config.mau.nhan = p.mau_nhan;
+        let g = &mut self.config.appearance;
+        g.theme = p.theme;
+        g.material = p.material;
+        g.glass = p.glass;
+        g.background_top = p.background_top;
+        g.background_bottom = p.background_bottom;
+        g.corners = p.corners;
+        g.thin_border = p.thin_border;
+        g.glass_blur = p.glass_opacity;
+        g.glass_tint = p.glass_tint;
+        g.glass_saturation = p.glass_strength;
+        self.config.color.accent = p.accent;
         self.flush_theme_config(fx);
         self.tint();
     }
@@ -1294,7 +1294,7 @@ impl App {
         if let Some(s) = &mut self.settings
             && s.tab == Tab::Look
         {
-            let hold = (360.0 * self.config.giao_dien.toc_do.factor()).round() as u64;
+            let hold = (360.0 * self.config.appearance.motion_speed.factor()).round() as u64;
             s.motion_pulse_until = Some(now.saturating_add(hold));
         }
     }
@@ -1307,7 +1307,7 @@ impl App {
                 let n = self.custom_themes.len() + 1;
                 crate::tf!("Chủ đề của tôi {n}", "My theme {n}")
             }
-            Slot::Engine(index) => index.and_then(|i| self.config.start.cong_cu.get(i)).cloned().unwrap_or_default(),
+            Slot::Engine(index) => index.and_then(|i| self.config.start.search_engines.get(i)).cloned().unwrap_or_default(),
             Slot::ThemeRename(id) => self
                 .custom_themes
                 .iter()
@@ -1318,20 +1318,20 @@ impl App {
             Slot::Text(section, key) => {
                 let c = &self.config;
                 match (section.as_str(), key.as_str()) {
-                    ("dong_ho", "mau") => c.dong_ho.mau.clone(),
-                    ("mau", "nhan") => c.mau.nhan.clone(),
-                    ("giao_dien", "nen_tren") => c.giao_dien.nen_tren.clone(),
-                    ("giao_dien", "nen_duoi") => c.giao_dien.nen_duoi.clone(),
-                    ("start", "web") => c.start.web.clone(),
-                    ("terminal", "phim") => c.terminal.phim.clone(),
-                    ("terminal", "chu") => c.terminal.chu.clone(),
-                    ("hinh_nen", "thu_muc") => c.hinh_nen.thu_muc.clone(),
-                    ("tro_chuyen", "phim") => c.tro_chuyen.phim.clone(),
-                    ("tro_chuyen", "model") => c.tro_chuyen.model.clone(),
-                    ("tro_chuyen", "dia_chi") => c.tro_chuyen.dia_chi.clone(),
-                    ("chup", "phim") => c.chup.phim.clone(),
-                    ("chup", "thu_muc") => c.chup.thu_muc.clone(),
-                    ("tai_xuong", "thu_muc") => c.tai_xuong.thu_muc.clone(),
+                    ("clock", "pattern") => c.clock.pattern.clone(),
+                    ("color", "accent") => c.color.accent.clone(),
+                    ("appearance", "background_top") => c.appearance.background_top.clone(),
+                    ("appearance", "background_bottom") => c.appearance.background_bottom.clone(),
+                    ("start", "web_search") => c.start.web_search.clone(),
+                    ("terminal", "shortcut") => c.terminal.shortcut.clone(),
+                    ("terminal", "font") => c.terminal.font.clone(),
+                    ("wallpaper", "folder") => c.wallpaper.folder.clone(),
+                    ("chat", "shortcut") => c.chat.shortcut.clone(),
+                    ("chat", "model") => c.chat.model.clone(),
+                    ("chat", "address") => c.chat.address.clone(),
+                    ("screenshot", "shortcut") => c.screenshot.shortcut.clone(),
+                    ("screenshot", "folder") => c.screenshot.folder.clone(),
+                    ("downloads", "folder") => c.downloads.folder.clone(),
                     _ => {
                         let id = section.strip_prefix("plugin.").unwrap_or_default();
                         let field = |p: &crate::widget::Plugin| {
@@ -1346,30 +1346,30 @@ impl App {
     }
 
     fn put_bar(&self, fx: &mut Vec<Effect>) {
-        let c = &self.config.thanh;
-        put(fx, "thanh", "trai", Value::List(c.trai.clone()));
-        put(fx, "thanh", "phai", Value::List(c.phai.clone()));
+        let c = &self.config.bar;
+        put(fx, "bar", "left", Value::List(c.left.clone()));
+        put(fx, "bar", "right", Value::List(c.right.clone()));
     }
 
     fn sort_cluster(&mut self, carried: u64, step: Sorted, bar: Option<MonitorId>, fx: &mut Vec<Effect>) {
         if step == Sorted::Start {
-            let c = &self.config.thanh;
+            let c = &self.config.bar;
             let id = c
-                .trai
+                .left
                 .iter()
-                .chain(&c.phai)
+                .chain(&c.right)
                 .find(|x| code(x) == carried)
                 .map(|x| intern(x))
                 .or_else(|| (carried == code(STATUS_ID)).then_some(STATUS_ID));
             let Some(id) = id else { return };
             self.sorting =
-                Some(Sorting { id, bar, away: false, before: (c.trai.clone(), c.phai.clone()) });
+                Some(Sorting { id, bar, away: false, before: (c.left.clone(), c.right.clone()) });
             self.dock = None;
             self.set_open(None, fx);
             return;
         }
         let Some(sorting) = &mut self.sorting else { return };
-        let (id, c) = (sorting.id, &mut self.config.thanh);
+        let (id, c) = (sorting.id, &mut self.config.bar);
         let name = |app: &Self| app.cluster_name(id).to_string();
         match step {
             Sorted::Start | Sorted::Over(_) => {}
@@ -1377,40 +1377,40 @@ impl App {
                 if std::mem::take(&mut sorting.away) {
                     self.state.pill.clear_said();
                 }
-                c.trai.retain(|x| x != id);
-                c.phai.retain(|x| x != id);
+                c.left.retain(|x| x != id);
+                c.right.retain(|x| x != id);
                 // Thả cụm trạng thái ở góc phải (`RIGHT_END`) thì gỡ khỏi danh sách để về góc phải mặc định.
                 if id == STATUS_ID && slot == RIGHT_END {
                     return;
                 }
                 let at = |list: &[String]| list.iter().position(|x| code(x) == slot).map(|i| i + usize::from(after));
-                match (slot, at(&c.trai), at(&c.phai)) {
-                    (LEFT_END, ..) => c.trai.push(id.into()),
-                    (_, Some(i), _) => c.trai.insert(i, id.into()),
-                    (_, _, Some(i)) => c.phai.insert(i, id.into()),
-                    _ => c.phai.push(id.into()),
+                match (slot, at(&c.left), at(&c.right)) {
+                    (LEFT_END, ..) => c.left.push(id.into()),
+                    (_, Some(i), _) => c.left.insert(i, id.into()),
+                    (_, _, Some(i)) => c.right.insert(i, id.into()),
+                    _ => c.right.push(id.into()),
                 }
             }
             Sorted::Away => {
                 // Cụm trạng thái không kéo ra khỏi thanh được: trả tạm về chỗ cũ để thả ngoài thì về chỗ cũ.
                 if id == STATUS_ID {
-                    (c.trai, c.phai) = sorting.before.clone();
+                    (c.left, c.right) = sorting.before.clone();
                     sorting.away = false;
                     return;
                 }
                 sorting.away = true;
-                c.trai.retain(|x| x != id);
-                c.phai.retain(|x| x != id);
+                c.left.retain(|x| x != id);
+                c.right.retain(|x| x != id);
                 let hint = crate::tf!("Thả tay để bỏ {}", "Release to remove {}", name(self));
                 self.state.pill.show_said(self.now, hint, 10 * FEEDBACK_MS);
             }
             Sorted::Cancel => {
-                (c.trai, c.phai) = std::mem::take(&mut sorting.before);
+                (c.left, c.right) = std::mem::take(&mut sorting.before);
                 self.sorting = None;
                 self.state.pill.clear_said();
             }
             Sorted::Drop => {
-                let moved = sorting.before != (c.trai.clone(), c.phai.clone());
+                let moved = sorting.before != (c.left.clone(), c.right.clone());
                 let away = sorting.away;
                 self.sorting = None;
                 if moved {
@@ -1428,16 +1428,16 @@ impl App {
     fn list(&self, section: &str, key: &str) -> Vec<String> {
         let c = &self.config;
         match (section, key) {
-            ("pill", "bo_qua_app") => c.pill.bo_qua_app.clone(),
-            ("start", "cong_cu") => c.start.cong_cu.clone(),
-            ("start", "du_an") => c.start.du_an.clone(),
-            ("don_may", "bo_qua") => c.don_may.bo_qua.clone(),
-            ("don_ram", "loai_tru") => c.don_ram.loai_tru.clone(),
-            ("cong_dev", "them") => c.cong_dev.them.clone(),
-            ("thoi_gian_code", "app") => c.thoi_gian_code.app.clone(),
-            ("tin", "nguon") => c.tin.nguon.clone(),
-            ("nut_nhanh", "lenh") => c.nut_nhanh.lenh.clone(),
-            ("gio_the_gioi", "noi") => c.gio_the_gioi.noi.clone(),
+            ("pill", "ignored_apps") => c.pill.ignored_apps.clone(),
+            ("start", "search_engines") => c.start.search_engines.clone(),
+            ("start", "project_folders") => c.start.project_folders.clone(),
+            ("cleanup", "ignored") => c.cleanup.ignored.clone(),
+            ("ram", "excluded") => c.ram.excluded.clone(),
+            ("dev_ports", "extra") => c.dev_ports.extra.clone(),
+            ("coding_time", "apps") => c.coding_time.apps.clone(),
+            ("news", "sources") => c.news.sources.clone(),
+            ("quick_commands", "commands") => c.quick_commands.commands.clone(),
+            ("world_clock", "places") => c.world_clock.places.clone(),
             _ => vec![],
         }
     }
@@ -1466,18 +1466,18 @@ impl App {
             Slot::Engine(index) => {
                 use crate::config::{engine, ENGINES};
                 let Some((prefix, _, url)) = engine(text) else { return };
-                let mut list = self.config.start.cong_cu.clone();
+                let mut list = self.config.start.search_engines.clone();
                 if ENGINES.iter().any(|e| e.0.eq_ignore_ascii_case(prefix))
                     || list.iter().enumerate().any(|(i, line)| Some(i) != index &&
                         engine(line).is_some_and(|e| e.0.eq_ignore_ascii_case(prefix))) { return; }
                 if let Some(i) = index {
                     let Some(old) = list.get_mut(i) else { return };
-                    if engine(old).is_some_and(|e| e.2 == self.config.start.web) {
-                        put(fx, "start", "web", Value::Text(url.into()));
+                    if engine(old).is_some_and(|e| e.2 == self.config.start.web_search) {
+                        put(fx, "start", "web_search", Value::Text(url.into()));
                     }
                     *old = text.into();
                 } else { list.push(text.into()); }
-                put(fx, "start", "cong_cu", Value::List(list));
+                put(fx, "start", "search_engines", Value::List(list));
             }
             Slot::FocusApp => {}
             Slot::FocusSite => {
@@ -1489,15 +1489,15 @@ impl App {
             }
             Slot::Site => {
                 let (name, url) = pair().unwrap_or_else(|| (host(text).to_string(), text.into()));
-                if !is_web(&url) || self.config.theo_doi.server.iter().any(|s| s.url == url) {
+                if !is_web(&url) || self.config.sites.server.iter().any(|s| s.url == url) {
                     return;
                 }
-                let mut all = self.config.theo_doi.server.clone();
-                all.push(crate::config::SiteConfig { ten: name, url });
+                let mut all = self.config.sites.server.clone();
+                all.push(crate::config::SiteConfig { name, url });
                 fx.push(Effect::EditConfig(Edit::Sites(all)));
             }
             Slot::Calendar => {
-                let mut list = self.config.lich.nguon.clone();
+                let mut list = self.config.calendar.sources.clone();
                 // Không đặt tên thì tự chọn tên chưa dùng, để không ghi đè lịch đã thêm.
                 let free = || {
                     let named = (2..).map(|i| crate::tf!("Lịch {i}", "Calendar {i}"));
@@ -1513,7 +1513,7 @@ impl App {
                 }
                 // Cất địa chỉ trước, để lúc cấu hình mới tới thì đã đọc được.
                 fx.push(Effect::Settings(Ask::Secret(CALENDARS.into(), name, url)));
-                put(fx, "lich", "nguon", Value::List(list));
+                put(fx, "calendar", "sources", Value::List(list));
             }
             Slot::City => {
                 if !text.is_empty() {
@@ -1525,12 +1525,12 @@ impl App {
                 }
             }
             Slot::Zone => {
-                let mut list = self.config.gio_the_gioi.noi.clone();
+                let mut list = self.config.world_clock.places.clone();
                 // Không khớp nơi nào thì giữ ô để gõ lại, không thêm một dòng không ra giờ.
                 match zones::search(text, &list).first().filter(|_| !text.is_empty()) {
                     Some(city) => {
                         list.push(city.name.into());
-                        put(fx, "gio_the_gioi", "noi", Value::List(list));
+                        put(fx, "world_clock", "places", Value::List(list));
                     }
                     None => {
                         if let Some(s) = &mut self.settings {
@@ -1539,12 +1539,12 @@ impl App {
                     }
                 }
             }
-            Slot::Secret("tro_chuyen", key) => {
+            Slot::Secret("chat", key) => {
                 if let Some(s) = &mut self.settings {
                     s.text.clear();
                 }
                 if !text.is_empty() {
-                    fx.push(Effect::Settings(Ask::Secret("tro_chuyen".into(), key, text.into())));
+                    fx.push(Effect::Settings(Ask::Secret("chat".into(), key, text.into())));
                 }
             }
             Slot::Secret(id, key) => {
@@ -1575,12 +1575,12 @@ impl App {
                 self.snapshot_theme_undo();
                 self.custom_themes.push(saved);
                 let full_id = format!("{CUSTOM_PREFIX}{id}");
-                self.config.giao_dien.chu_de = full_id.clone();
-                self.config.giao_dien.nen_tren.clear();
-                self.config.giao_dien.nen_duoi.clear();
-                put(fx, "giao_dien", "chu_de", Value::Text(full_id));
-                put(fx, "giao_dien", "nen_tren", Value::Text(String::new()));
-                put(fx, "giao_dien", "nen_duoi", Value::Text(String::new()));
+                self.config.appearance.theme = full_id.clone();
+                self.config.appearance.background_top.clear();
+                self.config.appearance.background_bottom.clear();
+                put(fx, "appearance", "theme", Value::Text(full_id));
+                put(fx, "appearance", "background_top", Value::Text(String::new()));
+                put(fx, "appearance", "background_bottom", Value::Text(String::new()));
                 fx.push(Effect::Settings(Ask::SaveThemes(look::format_custom_themes(&self.custom_themes))));
                 self.tint();
             }
@@ -1614,14 +1614,14 @@ impl App {
         use crate::data::QuotaState;
         use crate::msg::Tab;
         let (all, chosen, usual): (Vec<Part>, &[String], usize) = match id {
-            "may_tinh" => {
+            "machine" => {
                 let gpu = self.sample.gpu.is_some();
                 let all = [Tab::Cpu, Tab::Gpu, Tab::Ram].into_iter().filter(|t| *t != Tab::Gpu || gpu);
-                (all.map(Part::Machine).collect(), &self.config.may_tinh.hien, 1)
+                (all.map(Part::Machine).collect(), &self.config.machine.show, 1)
             }
-            "han_muc" => {
+            "quota" => {
                 let ready = self.quotas.iter().filter(|q| q.state != QuotaState::NotSignedIn && !q.windows.is_empty());
-                (ready.map(|q| Part::Quota(q.tool)).collect(), &self.config.han_muc.hien, 2)
+                (ready.map(|q| Part::Quota(q.tool)).collect(), &self.config.quota.show, 2)
             }
             _ => return vec![],
         };
@@ -1633,7 +1633,7 @@ impl App {
     /// Mọi cụm trên thanh theo thứ tự đang hiện.
     pub fn bar_order(&self) -> (Vec<WidgetId>, Vec<WidgetId>) {
         let ids = |v: &[String]| v.iter().map(|x| intern(x)).collect();
-        (ids(&self.config.thanh.trai), ids(&self.config.thanh.phai))
+        (ids(&self.config.bar.left), ids(&self.config.bar.right))
     }
 }
 
@@ -1706,7 +1706,7 @@ mod tests {
     #[test]
     fn plugin_debug_does_not_print_draft_or_submitted_keys() {
         let mut form = PluginForm::default();
-        form.draft.insert("key".into(), "gia-lap-nhay-cam".into());
+        form.draft.insert("key".into(), "fake-sensitive".into());
         let check = PluginCheck {
             use_session: false,
             id: "demo",
@@ -1714,8 +1714,8 @@ mod tests {
             public: Default::default(),
             secrets: form.draft.clone(),
         };
-        assert!(!format!("{form:?}").contains("gia-lap-nhay-cam"));
-        assert!(!format!("{:?}", Ask::CheckPlugin(Box::new(check))).contains("gia-lap-nhay-cam"));
+        assert!(!format!("{form:?}").contains("fake-sensitive"));
+        assert!(!format!("{:?}", Ask::CheckPlugin(Box::new(check))).contains("fake-sensitive"));
     }
 
     #[test]
@@ -1723,10 +1723,10 @@ mod tests {
         let mut app = app();
         let url = "https://example.org/chat".to_owned();
         run(&mut app, Do::Open(Tab::Ai));
-        run(&mut app, Do::Edit(Some(Slot::Secret("tro_chuyen", url.clone()))));
-        run(&mut app, Do::Typing("gia-lap".into()));
+        run(&mut app, Do::Edit(Some(Slot::Secret("chat", url.clone()))));
+        run(&mut app, Do::Typing("fake".into()));
         let fx = run(&mut app, Do::Save);
-        assert!(fx.contains(&Effect::Settings(Ask::Secret("tro_chuyen".into(), url, "gia-lap".into()))));
+        assert!(fx.contains(&Effect::Settings(Ask::Secret("chat".into(), url, "fake".into()))));
         assert!(app.settings.unwrap().plugin_form.draft.is_empty());
     }
 
@@ -1743,13 +1743,13 @@ mod tests {
     #[test]
     fn a_new_widget_goes_to_the_outer_end_and_comes_off_again() {
         let mut app = app();
-        run(&mut app, Do::Place(intern("thoi_tiet"), Some(Side::Left)));
-        assert_eq!(app.config.thanh.trai, ["hinh_nen", "thoi_tiet", "du_an", "may_tinh", "han_muc"]);
-        run(&mut app, Do::Place(intern("thoi_tiet"), Some(Side::Right)));
-        assert_eq!(app.config.thanh.trai, ["hinh_nen", "du_an", "may_tinh", "han_muc"]);
-        assert_eq!(app.config.thanh.phai, ["ung_dung", "github", "thoi_tiet"]);
-        let fx = run(&mut app, Do::Place(intern("thoi_tiet"), None));
-        assert_eq!(app.side_of("thoi_tiet"), None);
+        run(&mut app, Do::Place(intern("weather"), Some(Side::Left)));
+        assert_eq!(app.config.bar.left, ["wallpaper", "weather", "project", "machine", "quota"]);
+        run(&mut app, Do::Place(intern("weather"), Some(Side::Right)));
+        assert_eq!(app.config.bar.left, ["wallpaper", "project", "machine", "quota"]);
+        assert_eq!(app.config.bar.right, ["apps", "github", "weather"]);
+        let fx = run(&mut app, Do::Place(intern("weather"), None));
+        assert_eq!(app.side_of("weather"), None);
         assert_eq!(fx.len(), 2, "ghi cả hai bên");
     }
 
@@ -1757,31 +1757,31 @@ mod tests {
     fn dragging_reorders_live_and_saves_only_on_drop() {
         let mut app = app();
         let step = |app: &mut App, id: &str, step| run(app, Do::Sort { id: code(id), step, bar: true });
-        let (left, right) = (app.config.thanh.trai.clone(), app.config.thanh.phai.clone());
+        let (left, right) = (app.config.bar.left.clone(), app.config.bar.right.clone());
 
         step(&mut app, "github", Sorted::Start);
-        assert_eq!(step(&mut app, "github", Sorted::Near(code("may_tinh"), false)), [], "chưa thả thì chưa ghi file");
-        assert_eq!(app.config.thanh.trai, ["hinh_nen", "du_an", "github", "may_tinh", "han_muc"]);
-        step(&mut app, "github", Sorted::Near(code("may_tinh"), true));
-        assert_eq!(app.config.thanh.trai, ["hinh_nen", "du_an", "may_tinh", "github", "han_muc"]);
-        assert_eq!(app.config.thanh.phai, ["ung_dung"]);
+        assert_eq!(step(&mut app, "github", Sorted::Near(code("machine"), false)), [], "chưa thả thì chưa ghi file");
+        assert_eq!(app.config.bar.left, ["wallpaper", "project", "github", "machine", "quota"]);
+        step(&mut app, "github", Sorted::Near(code("machine"), true));
+        assert_eq!(app.config.bar.left, ["wallpaper", "project", "machine", "github", "quota"]);
+        assert_eq!(app.config.bar.right, ["apps"]);
         // Esc trả về đúng như cũ, không ghi gì.
         assert_eq!(step(&mut app, "github", Sorted::Cancel), []);
-        assert_eq!((&app.config.thanh.trai, &app.config.thanh.phai), (&left, &right));
+        assert_eq!((&app.config.bar.left, &app.config.bar.right), (&left, &right));
         assert_eq!(app.sorting, None);
 
         // Kéo qua bên kia, tới mốc cuối mỗi bên.
-        step(&mut app, "du_an", Sorted::Start);
-        step(&mut app, "du_an", Sorted::Near(RIGHT_END, false));
-        assert_eq!(app.config.thanh.phai, ["ung_dung", "github", "du_an"]);
-        step(&mut app, "du_an", Sorted::Near(LEFT_END, true));
-        assert_eq!(app.config.thanh.trai, ["hinh_nen", "may_tinh", "han_muc", "du_an"]);
-        assert_eq!(step(&mut app, "du_an", Sorted::Drop).len(), 2, "ghi cả hai bên");
+        step(&mut app, "project", Sorted::Start);
+        step(&mut app, "project", Sorted::Near(RIGHT_END, false));
+        assert_eq!(app.config.bar.right, ["apps", "github", "project"]);
+        step(&mut app, "project", Sorted::Near(LEFT_END, true));
+        assert_eq!(app.config.bar.left, ["wallpaper", "machine", "quota", "project"]);
+        assert_eq!(step(&mut app, "project", Sorted::Drop).len(), 2, "ghi cả hai bên");
 
         // Nhấc lên rồi đặt lại chỗ cũ thì không ghi, mã lạ thì bỏ qua.
-        step(&mut app, "du_an", Sorted::Start);
-        assert_eq!(step(&mut app, "du_an", Sorted::Drop), []);
-        step(&mut app, "khong_co", Sorted::Start);
+        step(&mut app, "project", Sorted::Start);
+        assert_eq!(step(&mut app, "project", Sorted::Drop), []);
+        step(&mut app, "missing", Sorted::Start);
         assert_eq!(app.sorting, None);
     }
 
@@ -1794,8 +1794,8 @@ mod tests {
         assert!(app.sorting.as_ref().unwrap().away);
         assert_eq!(app.pill, crate::app::Pill::Said("Thả tay để bỏ GitHub".into()));
         // Đưa về lại thì vẫn còn.
-        step(&mut app, Sorted::Near(code("ung_dung"), true));
-        assert_eq!(app.config.thanh.phai, ["ung_dung", "github"]);
+        step(&mut app, Sorted::Near(code("apps"), true));
+        assert_eq!(app.config.bar.right, ["apps", "github"]);
         step(&mut app, Sorted::Away);
         assert_eq!(step(&mut app, Sorted::Drop).len(), 2);
         assert_eq!(app.side_of("github"), None);
@@ -1808,27 +1808,27 @@ mod tests {
         let mut app = app();
         let (cpu, gpu, ram) = (Part::Machine(Card::Cpu), Part::Machine(Card::Gpu), Part::Machine(Card::Ram));
         app.sample.gpu = Some(5);
-        assert_eq!(app.bar_parts("may_tinh"), [(cpu, true), (gpu, false), (ram, false)]);
-        let id = intern("may_tinh");
+        assert_eq!(app.bar_parts("machine"), [(cpu, true), (gpu, false), (ram, false)]);
+        let id = intern("machine");
         let fx = run(&mut app, Do::Part(id, ram));
         let list = |v: &[&str]| Value::List(v.iter().map(|s| s.to_string()).collect());
-        assert_eq!(fx, [Effect::EditConfig(Edit::Put("may_tinh".into(), "hien".into(), list(&["cpu", "ram"])))]);
+        assert_eq!(fx, [Effect::EditConfig(Edit::Put("machine".into(), "show".into(), list(&["cpu", "ram"])))]);
         run(&mut app, Do::Part(id, cpu));
-        assert_eq!(app.bar_parts("may_tinh"), [(cpu, false), (gpu, false), (ram, true)]);
+        assert_eq!(app.bar_parts("machine"), [(cpu, false), (gpu, false), (ram, true)]);
         assert_eq!(run(&mut app, Do::Part(id, ram)), [], "phần cuối cùng thì giữ lại");
 
         // Máy không có GPU rời mà cấu hình chỉ chọn GPU: vẫn có gì đó để hiện.
-        app.config.may_tinh.hien = vec!["gpu".into()];
+        app.config.machine.show = vec!["gpu".into()];
         app.sample.gpu = None;
-        assert_eq!(app.bar_parts("may_tinh"), [(cpu, true), (ram, false)]);
+        assert_eq!(app.bar_parts("machine"), [(cpu, true), (ram, false)]);
     }
 
     #[test]
     fn widgets_are_found_by_name_then_by_what_they_do() {
         let ids = |q: &str| search(q).iter().map(|i| i.id).collect::<Vec<_>>();
-        assert_eq!(ids("pin")[..2], ["pin", "pin_thiet_bi"]);
-        assert!(ids("bàn phím").contains(&"pin_thiet_bi"));
-        assert!(ids("json").contains(&"do_nghe"));
+        assert_eq!(ids("pin")[..2], ["battery", "device_batteries"]);
+        assert!(ids("bàn phím").contains(&"device_batteries"));
+        assert!(ids("json").contains(&"dev_tools"));
         assert!(ids("qqqq").is_empty());
     }
 
@@ -1855,8 +1855,8 @@ mod tests {
         assert_eq!(
             fx,
             [
-                Effect::Settings(Ask::Secret("lich".into(), "Lịch riêng".into(), "https://x.example/abc.ics".into())),
-                Effect::EditConfig(Edit::Put("lich".into(), "nguon".into(), Value::List(vec!["Lịch riêng".into()]))),
+                Effect::Settings(Ask::Secret("calendar".into(), "Lịch riêng".into(), "https://x.example/abc.ics".into())),
+                Effect::EditConfig(Edit::Put("calendar".into(), "sources".into(), Value::List(vec!["Lịch riêng".into()]))),
             ]
         );
         assert_eq!(app.settings.as_ref().unwrap().editing, None);
@@ -1865,11 +1865,11 @@ mod tests {
     #[test]
     fn a_calendar_without_a_name_never_replaces_another() {
         let mut app = app();
-        app.config.lich.nguon = vec!["Lịch".into(), "Lịch 2".into()];
+        app.config.calendar.sources = vec!["Lịch".into(), "Lịch 2".into()];
         run(&mut app, Do::Open(Tab::Clock));
         run(&mut app, Do::Edit(Some(Slot::Calendar)));
         let fx = run(&mut app, Do::Typed("https://x.example/moi.ics".into()));
-        assert_eq!(fx[0], Effect::Settings(Ask::Secret("lich".into(), "Lịch 3".into(), "https://x.example/moi.ics".into())));
+        assert_eq!(fx[0], Effect::Settings(Ask::Secret("calendar".into(), "Lịch 3".into(), "https://x.example/moi.ics".into())));
     }
 
     #[test]
@@ -1883,14 +1883,14 @@ mod tests {
             let fx = run(&mut app, Do::Typed(line.into()));
             let Some(Effect::EditConfig(Edit::Put(_, _, Value::List(list)))) = fx.last() else { panic!() };
             assert_eq!(list, &[line]);
-            app.config.start.cong_cu = list.clone();
+            app.config.start.search_engines = list.clone();
             let url = crate::config::engine(line).unwrap().2;
             if index.is_some() {
-                assert!(fx.contains(&Effect::EditConfig(Edit::Put("start".into(), "web".into(), Value::Text(url.into())))));
+                assert!(fx.contains(&Effect::EditConfig(Edit::Put("start".into(), "web_search".into(), Value::Text(url.into())))));
             }
-            app.config.start.web = url.into();
+            app.config.start.web_search = url.into();
         }
-        let fx = run(&mut app, Do::Remove("start".into(), "cong_cu".into(), edited.into()));
+        let fx = run(&mut app, Do::Remove("start".into(), "search_engines".into(), edited.into()));
         assert!(matches!(fx.last(), Some(Effect::EditConfig(Edit::Put(_, _, Value::List(v)))) if v.is_empty()));
         assert_eq!(fx.len(), 2);
     }
@@ -1906,7 +1906,7 @@ mod tests {
         run(&mut app, Do::Edit(Some(Slot::Site)));
         let fx = run(&mut app, Do::Typed("https://api.example.com/health".into()));
         let [Effect::EditConfig(Edit::Sites(list))] = fx.as_slice() else { panic!("{fx:?}") };
-        assert_eq!((list[0].ten.as_str(), list.len()), ("api.example.com", 1));
+        assert_eq!((list[0].name.as_str(), list.len()), ("api.example.com", 1));
     }
 
     #[test]
@@ -1914,13 +1914,13 @@ mod tests {
         let mut app = app();
         for (id, _) in STATUS_ICONS {
             let fx = run(&mut app, Do::StatusIcon(id));
-            assert!(!app.config.thanh.shows(id));
+            assert!(!app.config.bar.shows(id));
             assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(_))));
         }
-        assert_eq!(app.config.thanh.an_trang_thai.len(), 8);
-        run(&mut app, Do::StatusIcon("gio"));
-        assert!(app.config.thanh.shows("gio"));
-        assert!(!app.config.thanh.shows("ngay"));
+        assert_eq!(app.config.bar.hidden_status.len(), 8);
+        run(&mut app, Do::StatusIcon("time"));
+        assert!(app.config.bar.shows("time"));
+        assert!(!app.config.bar.shows("date"));
     }
 
     #[test]
@@ -1930,10 +1930,10 @@ mod tests {
         app.settings_do(0, Do::Open(Tab::Bar), &mut fx);
         app.settings_do(0, Do::BarSize(true, 50), &mut fx);
         assert_eq!(app.bar_height(), 50.);
-        assert_eq!(app.config.thanh.chieu_cao, 34);
+        assert_eq!(app.config.bar.height, 34);
         assert!(!fx.iter().any(|f| matches!(f, Effect::EditConfig(_))));
         app.settings_do(0, Do::FinishSize, &mut fx);
-        assert!(fx.contains(&Effect::EditConfig(Edit::Put("thanh".into(), "chieu_cao".into(), Value::Int(50)))));
+        assert!(fx.contains(&Effect::EditConfig(Edit::Put("bar".into(), "height".into(), Value::Int(50)))));
         app.settings_do(0, Do::BarSize(false, 16), &mut fx);
         assert_eq!(app.bar_icon(), 16.);
     }
@@ -1968,14 +1968,14 @@ mod tests {
     #[test]
     fn world_clock_city_is_picked_from_the_list() {
         let mut app = app();
-        app.config.gio_the_gioi.noi = vec!["Tokyo".into()];
+        app.config.world_clock.places = vec!["Tokyo".into()];
         run(&mut app, Do::Open(Tab::Clock));
         let fx = run(&mut app, Do::Edit(Some(Slot::Zone)));
         assert_eq!(fx, [Effect::Widget(crate::widget::Ask::Time(crate::widget::time::Ask::Zones))]);
         // Gõ tên nước cũng ra, và ghi tên thật của thành phố.
         let fx = run(&mut app, Do::Typed("đức".into()));
         let list = |items: &[&str]| Value::List(items.iter().map(|s| s.to_string()).collect());
-        assert_eq!(fx, [Effect::EditConfig(Edit::Put("gio_the_gioi".into(), "noi".into(), list(&["Tokyo", "Berlin"])))]);
+        assert_eq!(fx, [Effect::EditConfig(Edit::Put("world_clock".into(), "places".into(), list(&["Tokyo", "Berlin"])))]);
         assert_eq!(app.settings.as_ref().unwrap().editing, None);
 
         // Gõ thứ không có, hay chưa gõ gì, thì ô vẫn mở và không thêm gì.
@@ -2002,7 +2002,7 @@ mod tests {
     fn mail_preserves_input_and_ignores_cancelled_results() {
         use super::mail::{Do as M, Job, Provider, Step};
         let mut app = app();
-        app.config.thu.google_client_id = Some(String::new());
+        app.config.mail.google_client_id = Some(String::new());
         let mut send = |action| run(&mut app, Do::Mail(action));
         send(M::Add);
         send(M::Choose(Provider::Gmail));
@@ -2036,7 +2036,7 @@ mod tests {
         assert_eq!(app.settings.as_ref().unwrap().motion_pulse_until, None);
 
         let mut cfg = app.config.clone();
-        cfg.giao_dien.chuyen_dong = crate::config::MotionFeel::Em;
+        cfg.appearance.motion = crate::config::MotionFeel::Smooth;
         let fx = app.on(100, Msg::Event(crate::msg::Event::Config(Box::new(cfg))));
         let until = app.settings.as_ref().unwrap().motion_pulse_until.expect("phải kích hoạt ô xem thử");
         assert!(until > 100);
@@ -2065,34 +2065,34 @@ mod tests {
         assert!(app.open.is_none(), "kéo cụm trạng thái phải đóng Control Center trước");
         assert_eq!(app.sorting.as_ref().map(|s| s.id), Some(STATUS_ID));
 
-        step(&mut app, Sorted::Near(code("may_tinh"), false));
+        step(&mut app, Sorted::Near(code("machine"), false));
         assert_eq!(app.side_of(STATUS_ID), Some(Side::Left));
-        assert!(app.config.thanh.trai.contains(&STATUS_ID.to_string()));
+        assert!(app.config.bar.left.contains(&STATUS_ID.to_string()));
         assert_eq!(step(&mut app, Sorted::Drop).len(), 2);
 
         // Kéo ra khỏi thanh rồi thả -> phải về đúng chỗ cũ, không mất khỏi thanh.
-        let before_trai = app.config.thanh.trai.clone();
+        let before_trai = app.config.bar.left.clone();
         step(&mut app, Sorted::Start);
-        step(&mut app, Sorted::Near(code("ung_dung"), true));
+        step(&mut app, Sorted::Near(code("apps"), true));
         step(&mut app, Sorted::Away);
         assert!(!app.sorting.as_ref().unwrap().away);
         assert!(step(&mut app, Sorted::Drop).is_empty());
-        assert_eq!(app.config.thanh.trai, before_trai);
+        assert_eq!(app.config.bar.left, before_trai);
 
         // Thả ở góc phải (`RIGHT_END`) -> gỡ khỏi cả hai danh sách để về góc phải mặc định.
         step(&mut app, Sorted::Start);
         step(&mut app, Sorted::Near(RIGHT_END, false));
         assert_eq!(app.side_of(STATUS_ID), None);
         assert_eq!(step(&mut app, Sorted::Drop).len(), 2);
-        assert!(!app.config.thanh.trai.iter().any(|x| x == STATUS_ID));
-        assert!(!app.config.thanh.phai.iter().any(|x| x == STATUS_ID));
+        assert!(!app.config.bar.left.iter().any(|x| x == STATUS_ID));
+        assert!(!app.config.bar.right.iter().any(|x| x == STATUS_ID));
     }
 
     #[test]
     fn reopening_current_page_keeps_undo_until_leaving() {
         let mut app = app();
         run(&mut app, Do::Open(Tab::Music));
-        app.config.nhac.loi = !crate::config::Config::default().nhac.loi;
+        app.config.music.lyrics = !crate::config::Config::default().music.lyrics;
         run(&mut app, Do::ResetPage);
         let backup = app.settings.as_ref().unwrap().page_undo.clone().unwrap();
         run(&mut app, Do::Advanced);
@@ -2156,12 +2156,12 @@ mod tests {
         assert_eq!(s.highlight.as_deref(), Some("Lời bài hát"));
 
         // Do::Tiles mở "Sắp xếp ô", chọn ô và đánh dấu cuộn tới nó.
-        run(&mut app, Do::Tiles(Some("viec")));
+        run(&mut app, Do::Tiles(Some("todos")));
         let s = app.settings.as_ref().unwrap();
         assert_eq!(s.tab, Tab::Pill);
         assert!(!s.pill_behavior);
-        assert_eq!(s.picked, Some("viec"));
-        assert_eq!(s.pill_reveal.map(|(id, _)| id), Some("viec"));
+        assert_eq!(s.picked, Some("todos"));
+        assert_eq!(s.pill_reveal.map(|(id, _)| id), Some("todos"));
     }
 
     #[test]
@@ -2176,13 +2176,13 @@ mod tests {
         // 1. Chọn từng bộ có sẵn đều áp ngay cho mọi màn hình, rồi hoàn tác trong 10 giây.
         let orig_t0 = app.themes[0].clone();
         let fx = app.on(1_000, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
-        assert_eq!(app.config.giao_dien.chu_de, "deep-tide");
+        assert_eq!(app.config.appearance.theme, "deep-tide");
         assert_eq!(app.themes[0].accent, Color::rgb(0x3dd6c6));
         assert!(app.theme_undo.is_some());
         assert!(fx.iter().any(|e| matches!(e, Effect::Wake(Some(t)) if *t <= 11_000)));
 
         app.on(5_000, Msg::Do(0, Action::Settings(Do::UndoTheme)));
-        assert_eq!(app.config.giao_dien.chu_de, WALLPAPER_ID);
+        assert_eq!(app.config.appearance.theme, WALLPAPER_ID);
         assert_eq!(app.themes[0], orig_t0);
         assert!(app.theme_undo.is_none());
 
@@ -2211,7 +2211,7 @@ mod tests {
         assert_eq!(app.custom_themes.len(), 2);
         app.on(22_000, Msg::Do(0, Action::Settings(Do::DeleteTheme(cid))));
         assert_eq!(app.custom_themes.len(), 1);
-        assert_eq!(app.config.giao_dien.chu_de, WALLPAPER_ID);
+        assert_eq!(app.config.appearance.theme, WALLPAPER_ID);
 
         // 3. Mở Kho chủ đề mới nạp RAM, lọc theo tên/tác giả, đóng kho trả RAM ngay.
         assert!(app.settings.as_ref().unwrap().catalog.is_none());
@@ -2223,26 +2223,26 @@ mod tests {
         let first_idx = app.settings.as_ref().unwrap().catalog_hits[0];
         let cat_id = app.settings.as_ref().unwrap().catalog.as_ref().unwrap()[first_idx].id.clone();
         app.on(23_200, Msg::Do(0, Action::Settings(Do::PickTheme(format!("{CATALOG_PREFIX}{cat_id}")))));
-        assert_eq!(app.config.giao_dien.chu_de, format!("{CATALOG_PREFIX}{cat_id}"));
+        assert_eq!(app.config.appearance.theme, format!("{CATALOG_PREFIX}{cat_id}"));
         app.on(23_300, Msg::Do(0, Action::Settings(Do::CatalogOpen(false))));
         assert!(app.settings.as_ref().unwrap().catalog.is_none());
 
         // 4. Chia sẻ: chép mã, dán mã sai không đổi gì, dán mã đúng khôi phục đủ.
-        app.on(24_000, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::KinhMo))));
+        app.on(24_000, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::FrostedGlass))));
         app.on(24_100, Msg::Do(0, Action::Settings(Do::SetGlass { blur: Some(75), opacity: Some(55), tint: Some(80) })));
         let fx = app.on(24_200, Msg::Do(0, Action::Settings(Do::CopyThemeCode)));
         let code = fx.iter().find_map(|e| if let Effect::Copy(c) = e { Some(c.clone()) } else { None }).unwrap();
         assert!(code.starts_with(look::SHARE_PREFIX));
 
-        let before = app.config.giao_dien.clone();
+        let before = app.config.appearance.clone();
         app.on(24_300, Msg::Do(0, Action::Settings(Do::ApplyShareCode("pilune-9:bad".into()))));
-        assert_eq!(app.config.giao_dien, before);
+        assert_eq!(app.config.appearance, before);
         assert!(app.settings.as_ref().unwrap().share_note.as_ref().unwrap().1);
 
-        app.on(24_400, Msg::Do(0, Action::Settings(Do::PickTheme("den_tuyen".into()))));
+        app.on(24_400, Msg::Do(0, Action::Settings(Do::PickTheme("pure_black".into()))));
         app.on(24_500, Msg::Do(0, Action::Settings(Do::ApplyShareCode(code))));
-        assert_eq!(app.config.giao_dien.chat_lieu, Material::KinhMo);
-        assert_eq!((app.config.giao_dien.kinh_mo, app.config.giao_dien.kinh_phu, app.config.giao_dien.kinh_dam), (75, 55, 80));
+        assert_eq!(app.config.appearance.material, Material::FrostedGlass);
+        assert_eq!((app.config.appearance.glass_blur, app.config.appearance.glass_tint, app.config.appearance.glass_saturation), (75, 55, 80));
     }
 
     #[test]
@@ -2265,10 +2265,10 @@ mod tests {
         app.on(40, Msg::Do(0, Action::Settings(Do::ToggleBlankMenu(false))));
         let fx = app.on(50, Msg::Do(0, Action::Settings(Do::SetBlank(false, BlankAction::Desktop))));
         assert_eq!(app.settings.as_ref().unwrap().blank_menu, None);
-        assert_eq!(app.config.thanh.bam_doi, BlankAction::Desktop);
+        assert_eq!(app.config.bar.double_click, BlankAction::Desktop);
         assert!(fx.contains(&Effect::EditConfig(Edit::Put(
-            "thanh".into(),
-            "bam_doi".into(),
+            "bar".into(),
+            "double_click".into(),
             Value::Text("desktop".into()),
         ))));
     }

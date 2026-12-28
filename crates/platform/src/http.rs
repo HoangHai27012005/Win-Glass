@@ -559,13 +559,13 @@ mod tests {
 
     #[test]
     fn parse_url_valid_and_rejects_file() {
-        let a = parse_url("https://api.du-an.dev/health?ok=1#frag").unwrap();
+        let a = parse_url("https://api.web-app.dev/health?ok=1#frag").unwrap();
         assert!(a.secure);
-        assert_eq!(a.host, "api.du-an.dev");
+        assert_eq!(a.host, "api.web-app.dev");
         assert_eq!(a.port, 443);
         assert!(!a.explicit_port);
         assert_eq!(a.target, "/health?ok=1");
-        assert_eq!(a.host_display(), "api.du-an.dev");
+        assert_eq!(a.host_display(), "api.web-app.dev");
 
         let b = parse_url("http://example.com:8080").unwrap();
         assert!(!b.secure);

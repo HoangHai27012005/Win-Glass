@@ -118,7 +118,7 @@ fn renders_selection_toolbar_and_all_seven_annotations_on_synthetic_scene() {
     sel.pointer_move(860, 355);
     let selecting_bmp = compose_selection(&shots, &sel, &ink, accent, view, 1.0);
     assert_eq!((selecting_bmp.w, selecting_bmp.h), (1280, 720));
-    maybe_save("chup-chon-vung", &selecting_bmp);
+    maybe_save("screenshot-pick-region", &selecting_bmp);
 
     // 2. Chốt vùng chọn rộng 680×380, vẽ đủ cả 7 loại chú thích.
     sel.pointer_move(900, 500);
@@ -164,7 +164,7 @@ fn renders_selection_toolbar_and_all_seven_annotations_on_synthetic_scene() {
 
     let exported = render_export(&cropped, &editor, &ink);
     assert_eq!((exported.w, exported.h), (680, 380));
-    maybe_save("chup-da-ve", &exported);
+    maybe_save("screenshot-drawn", &exported);
 
     // Xác minh vùng làm mờ không còn màu caro gốc [40,40,230] hay [245,245,245].
     for y in 148..220 {
@@ -197,7 +197,7 @@ fn renders_selection_toolbar_and_all_seven_annotations_on_synthetic_scene() {
     let tb_node = toolbar(&editor, accent, None);
     let tb_laid = layout(&ink, &tb_node, 1200.0, 200.0);
     assert!(tb_laid.rect.w > 400.0 && tb_laid.rect.h >= 60.0);
-    maybe_save("chup-thanh-cong-cu", &editing_bmp);
+    maybe_save("screenshot-toolbar", &editing_bmp);
 
     // 4. Thẻ tiện ích Ảnh chụp (với lịch sử giả) và pill "Đã chép ảnh".
     let mut app = sample::app(&|name| sample_pic(&ink, name));
@@ -222,21 +222,21 @@ fn renders_selection_toolbar_and_all_seven_annotations_on_synthetic_scene() {
     ];
     app.pill = Pill::SnapCopied(r"C:\tmp\1.png".into());
     let cx = Cx::new(&app, 0, &ink);
-    let card_node = view::card(&cx, &Card::Widget(intern("chup")));
+    let card_node = view::card(&cx, &Card::Widget(intern("screenshot")));
     let card_laid = layout(&ink, &card_node, 1200.0, 3000.0);
     assert_eq!(card_laid.rect.w, 380.0);
-    maybe_save("chup-the-lich-su", &paint(&ink, &card_node, &card_laid, 1.0));
+    maybe_save("screenshot-card-history", &paint(&ink, &card_node, &card_laid, 1.0));
 
     let pill_node: pilune_ui::node::Node<Action> = view::pill(&cx);
     let pill_laid = layout(&ink, &pill_node, 800.0, 100.0);
-    maybe_save("chup-pill-da-chep", &paint(&ink, &pill_node, &pill_laid, 1.0));
+    maybe_save("screenshot-pill-copied", &paint(&ink, &pill_node, &pill_laid, 1.0));
 
     // 5. Trang Cài đặt Start và phím chứa nhóm Chụp màn hình.
     let s = pilune_core::settings::Settings { tab: pilune_core::settings::Tab::Start, advanced: true, ..Default::default() };
     let sf = pilune::frames::settings(&cx, &s);
     let sn = sf.content.fill(sf.fill);
     let sl = layout(&ink, &sn, 1200.0, 1200.0);
-    maybe_save("chup-cai-dat", &paint(&ink, &sn, &sl, 1.0));
+    maybe_save("screenshot-settings", &paint(&ink, &sn, &sl, 1.0));
 }
 
 #[test]

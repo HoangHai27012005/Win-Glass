@@ -739,7 +739,7 @@ mod tests {
     #[test]
     fn tail_reads_completed_records_after_append_and_truncation() {
         let tmp = TempDir::new("session");
-        let file = tmp.0.join("fake.jsonl");
+        let file = tmp.0.join("fashelf.jsonl");
         let mut tail = SessionTail::default();
         fs::write(&file, b"{\"message\":{\"usage\":{\"input_tokens\":4}}}\n").unwrap();
         tail.update(&file).unwrap();

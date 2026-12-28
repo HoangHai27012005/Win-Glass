@@ -2,17 +2,17 @@
 # Cách dùng: powershell -File tools\package.ps1
 $ErrorActionPreference = 'Stop'
 
-$goc = Split-Path $PSScriptRoot
-$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $goc 'target' }
+$root = Split-Path $PSScriptRoot
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 
-Push-Location $goc
+Push-Location $root
 $oldExe = $env:PILUNE_EXE
 $oldClean = $env:PILUNE_CLEAN_EXE
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
     # Không để đường dẫn máy dựng, có tên người dùng Windows, nằm trong file chạy.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$goc=pilune") -join [char]0x1f
+    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=pilune") -join [char]0x1f
 
     Write-Host '1/2 Dựng bản release pilune và pilune-clean...'
     cargo build --release -j 3 -p pilune -p pilune-clean
@@ -37,7 +37,7 @@ try {
     $setupExe = Join-Path $target 'release\pilune-setup.exe'
     if (-not (Test-Path $setupExe)) { throw "Không thấy $setupExe" }
 
-    $outDir = Join-Path $goc 'dist'
+    $outDir = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     $out = Join-Path $outDir 'Pilune-Setup.exe'
     Copy-Item -Force $setupExe $out

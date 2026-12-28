@@ -128,12 +128,12 @@ fn screen_time_card_renders_picked_day_with_clickable_bars() {
         },
     ];
 
-    let id = intern("thoi_gian_may");
+    let id = intern("screen_time");
     app.on(1_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget(id)))));
     app.on(2_000, Msg::Do(0, Action::Widget(WidgetDo::Machine(MachineDo::PickUsageDay(wed)))));
 
     let card = view::card(&Cx::new(&app, 0, &ink), &Card::Widget(id));
-    let laid = look("the-thoi-gian-ngay-khac", &ink, &card, 500.0, 1200.0);
+    let laid = look("card-screen-time-other-day", &ink, &card, 500.0, 1200.0);
     assert_eq!(laid.rect.w, 380.0);
     let txt = collect_text(&card);
     assert!(txt.contains("Thứ Tư, 23 tháng 12"), "{txt}");
@@ -148,7 +148,7 @@ fn screen_time_card_renders_picked_day_with_clickable_bars() {
         assert!(found, "trỏ vào cột phải chọn ngày đó");
         app.on(3_000, Msg::Do(0, pick));
         let other = view::card(&Cx::new(&app, 0, &ink), &Card::Widget(id));
-        let name = if day == today { "the-thoi-gian-hom-nay" } else { "the-thoi-gian-trong" };
+        let name = if day == today { "card-screen-time-today" } else { "card-screen-time-empty" };
         assert_eq!(look(name, &ink, &other, 500.0, 1200.0).rect.h, laid.rect.h, "{name}");
     }
 }
@@ -161,7 +161,7 @@ fn pill_alphanumeric_code_and_downloads_render_cleanly() {
     let mut app_code = base_app(&ink);
     app_code.pill = Pill::Code { app: "GitHub".into(), code: "7KQ2XM".into(), ends: 45_000 };
     let p_code = view::pill(&Cx::new(&app_code, 0, &ink));
-    let l_code = look("pill-ma-chu", &ink, &p_code, 440.0, 100.0);
+    let l_code = look("pill-code-text", &ink, &p_code, 440.0, 100.0);
     assert!(l_code.rect.w <= 440.0 && l_code.rect.h == 34.0);
     let code_txt = collect_text(&p_code);
     assert!(code_txt.contains("7KQ 2XM"), "{code_txt}");
@@ -174,7 +174,7 @@ fn pill_alphanumeric_code_and_downloads_render_cleanly() {
         speed: 12_500_000,
     }]);
     let p_dl = view::pill(&Cx::new(&app_dl, 0, &ink));
-    let l_dl = look("pill-dang-tai", &ink, &p_dl, 440.0, 100.0);
+    let l_dl = look("pill-downloading", &ink, &p_dl, 440.0, 100.0);
     assert!(l_dl.rect.w <= 440.0 && l_dl.rect.h == 34.0);
     let dl_txt = collect_text(&p_dl);
     assert!(dl_txt.contains(".iso") && dl_txt.contains("420 MB") && dl_txt.contains("MB/s"), "{dl_txt}");
@@ -187,7 +187,7 @@ fn pill_alphanumeric_code_and_downloads_render_cleanly() {
         ActiveDownload { name: "c.zip".into(), bytes: 30_000_000, speed: 6_000_000 },
     ]);
     let p_multi = view::pill(&Cx::new(&app_multi, 0, &ink));
-    let l_multi = look("pill-dang-tai-nhieu", &ink, &p_multi, 440.0, 100.0);
+    let l_multi = look("pill-downloading-many", &ink, &p_multi, 440.0, 100.0);
     assert!(l_multi.rect.w <= 440.0 && l_multi.rect.h == 34.0);
     let multi_txt = collect_text(&p_multi);
     assert!(multi_txt.contains("3 file") && multi_txt.contains("MB/s"), "{multi_txt}");
@@ -199,7 +199,7 @@ fn pill_alphanumeric_code_and_downloads_render_cleanly() {
         path: r"C:\Users\demo\Downloads\ubuntu-24.04.1-desktop-amd64.iso".into(),
     });
     let p_done = view::pill(&Cx::new(&app_done, 0, &ink));
-    let l_done = look("pill-tai-xong", &ink, &p_done, 440.0, 100.0);
+    let l_done = look("pill-downloaded", &ink, &p_done, 440.0, 100.0);
     assert!(l_done.rect.w <= 440.0 && l_done.rect.h == 34.0);
     let done_txt = collect_text(&p_done);
     assert!(done_txt.contains("Đã tải xong") && done_txt.contains(".iso"), "{done_txt}");
@@ -252,7 +252,7 @@ fn quota_card_shows_weekly_pace_amber_early_runout_and_fits_max_numbers() {
     ];
 
     let card = view::card(&Cx::new(&app, 0, &ink), &Card::Quota);
-    let laid = look("the-han-muc-nhip", &ink, &card, 500.0, 1200.0);
+    let laid = look("card-quota-pace", &ink, &card, 500.0, 1200.0);
     assert_eq!(laid.rect.w, 380.0);
     let txt = collect_text(&card);
     assert!(txt.contains("còn khoảng 19% mỗi ngày tới lúc đó"), "{txt}");
@@ -283,7 +283,7 @@ fn quota_card_shows_weekly_pace_amber_early_runout_and_fits_max_numbers() {
         resets_at: Some(NOW + 7 * DAY - 58 * HOUR - 40 * 60),
     };
     let card_max = view::card(&Cx::new(&app, 0, &ink), &Card::Quota);
-    let laid_max = look("the-han-muc-nhip-lon", &ink, &card_max, 500.0, 1200.0);
+    let laid_max = look("card-quota-pace-large", &ink, &card_max, 500.0, 1200.0);
     assert_eq!(laid_max.rect.w, 380.0);
     walk(&card_max, &laid_max, &mut |n, _| {
         if let Kind::Text(s, st) = &n.kind

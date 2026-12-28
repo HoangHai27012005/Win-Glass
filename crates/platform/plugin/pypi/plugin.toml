@@ -1,72 +1,72 @@
-ten = "PyPI"
-mo_ta = "Lượt tải và bản mới của một gói Python"
-nhom = "Viết code"
+name = "PyPI"
+description = "Lượt tải và bản mới của một gói Python"
+group = "Viết code"
 icon = "i-pypi"
-nhip = 3600
+interval = 3600
 
-[[buoc]]
-chu = "Tìm gói Python trên PyPI."
+[[step]]
+text = "Tìm gói Python trên PyPI."
 link = "https://pypi.org/search/?q=requests"
 
-[[buoc]]
-chu = "Dán liên kết hoặc chép tên gói."
+[[step]]
+text = "Dán liên kết hoặc chép tên gói."
 
-[[o]]
-khoa = "goi"
-ten = "Tên gói Python"
-goi_y = "requests"
-giai_thich = "Tên đứng sau /project/ trong liên kết."
-mac_dinh = "requests"
+[[field]]
+key = "package"
+label = "Tên gói Python"
+placeholder = "requests"
+help = "Tên đứng sau /project/ trong liên kết."
+default = "requests"
 
-[[hoi]]
-ten = "tai"
-url = "https://pypistats.org/api/packages/{o.goi}/recent"
+[[request]]
+name = "downloads"
+url = "https://pypistats.org/api/packages/{field.package}/recent"
 
-[[hoi]]
-ten = "ngay"
-url = "https://pypistats.org/api/packages/{o.goi}/overall?mirrors=false"
-cho_loi = true
+[[request]]
+name = "days"
+url = "https://pypistats.org/api/packages/{field.package}/overall?mirrors=false"
+allow_error = true
 
-[[hoi]]
-ten = "goi"
-url = "https://pypi.org/pypi/{o.goi}/json"
-cho_loi = true
+[[request]]
+name = "package"
+url = "https://pypi.org/pypi/{field.package}/json"
+allow_error = true
 
-[thanh]
-manh = [
-  { so = "{tai.data.last_week|gon}" },
-  { mo = "{o.goi}" },
+[bar]
+pieces = [
+  { number = "{downloads.data.last_week|short}" },
+  { dim = "{field.package}" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-pypi"
-gia_tri = "{tai.data.last_week|gon}"
-don_vi = "lượt/tuần"
-ghi_chu = "{o.goi} · v{goi.info.version|hoac:?}"
+value = "{downloads.data.last_week|short}"
+unit = "lượt/tuần"
+note = "{field.package} · v{package.info.version|or:?}"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{tai.data.last_day|gon}", nhan = "Hôm qua" },
-  { gia_tri = "{tai.data.last_month|gon}", nhan = "30 ngày" },
-  { gia_tri = "{goi.urls[0].upload_time_iso_8601|ngay}", nhan = "Bản mới" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{downloads.data.last_day|short}", label = "Hôm qua" },
+  { value = "{downloads.data.last_month|short}", label = "30 ngày" },
+  { value = "{package.urls[0].upload_time_iso_8601|date}", label = "Bản mới" },
 ]
 
-[[the]]
-loai = "bieu_do"
-diem = "ngay.data[-30:].downloads"
-cot = true
-nhan = ["{ngay.data[-30].date|ngay}", "{ngay.data[-1].date|ngay}"]
+[[card]]
+kind = "chart"
+points = "days.data[-30:].downloads"
+columns = true
+labels = ["{days.data[-30].date|date}", "{days.data[-1].date|date}"]
 
-[[the]]
-loai = "ghi_chu"
-chu = "{goi.info.summary}"
-neu = "{goi.info.summary}"
+[[card]]
+kind = "note"
+text = "{package.info.summary}"
+when = "{package.info.summary}"
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở trên PyPI", url = "https://pypi.org/project/{o.goi}/", chinh = true },
-  { ten = "Chép lệnh cài", chep = "pip install {o.goi}" },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở trên PyPI", url = "https://pypi.org/project/{field.package}/", primary = true },
+  { name = "Chép lệnh cài", copy = "pip install {field.package}" },
 ]

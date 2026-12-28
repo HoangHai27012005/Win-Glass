@@ -84,7 +84,7 @@ fn repo_root() -> PathBuf {
     panic!("không thấy thư mục docs/mockup/reference");
 }
 
-/// So ảnh thanh Đợt 3 (`thanh3-music`) vì `pilune_ui::compare_with` chỉ nhận tiền tố `thanh-`.
+/// So ảnh thanh Đợt 3 (`thanh3-music`) vì `pilune_ui::compare_with` chỉ nhận tiền tố `bar-`.
 fn compare_bar3(name: &str, got: &Bitmap, tol: Diff) -> Result<Diff, String> {
     let root = repo_root();
     let ref_png = load(&root.join("docs/mockup/reference").join(format!("{name}.png")), (0, 0))
@@ -506,7 +506,7 @@ fn walls_tabs_loading_height_busy_undo_monitor_ring_and_sources() {
 
     // Ghi nguồn ở cuối theo từng nhóm.
     let mut src_app = coding_app(&ink);
-    src_app.config.hinh_nen.thu_muc = "D:\\Anh\\HinhDep".into();
+    src_app.config.wallpaper.folder = "D:\\Anh\\HinhDep".into();
     let nat = words(&view::card(&Cx::new(&src_app, 0, &ink), &Card::Walls(WallTab::Nature))).join("|");
     assert!(nat.contains("Ảnh từ wallhaven.cc"), "{nat}");
     let mine = words(&view::card(&Cx::new(&src_app, 0, &ink), &Card::Walls(WallTab::Mine))).join("|");
@@ -594,7 +594,7 @@ fn two_hundred_char_names_do_not_overflow() {
         by: long.clone(),
         thumb: None,
     };
-    app.config.hinh_nen.thu_muc = format!("D:\\{long}");
+    app.config.wallpaper.folder = format!("D:\\{long}");
 
     let cx = Cx::new(&app, 0, &ink);
     for card in [Card::Project, Card::GitHub, Card::Walls(WallTab::Mine)] {

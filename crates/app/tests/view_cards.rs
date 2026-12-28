@@ -67,7 +67,7 @@ fn cards_match_the_mockup() {
     for (name, detail, what) in cases {
         let mut app = app(&ink);
         app.detail = detail.or(app.detail);
-        app.config.ung_dung.ghim = Some(vec!["vscode".into()]);
+        app.config.apps.pinned = Some(vec!["vscode".into()]);
         let cx = Cx::new(&app, 0, &ink);
         let node = match what {
             Ok(card) => view::card(&cx, &card),
@@ -126,17 +126,17 @@ fn quota_states_and_many_accounts_fit_a_small_screen() {
     app.quotas.retain(|q| q.tool != Tool::Antigravity);
     app.quotas.extend((1..=4).map(|i| Quota {
         tool: Tool::Antigravity,
-        account: format!("tai-khoan-{i}"),
+        account: format!("account-{i}"),
         state: if i == 4 { QuotaState::NotSignedIn } else { QuotaState::Ok },
         ..one.clone()
     }));
     let claude_gpt = QuotaWindow { kind: QuotaKind::ClaudeGptWeek, used: 37, resets_at: None };
-    app.quotas.iter_mut().filter(|q| q.account != "tai-khoan-4").filter(|q| q.tool == Tool::Antigravity).for_each(|q| q.windows.push(claude_gpt.clone()));
+    app.quotas.iter_mut().filter(|q| q.account != "account-4").filter(|q| q.tool == Tool::Antigravity).for_each(|q| q.windows.push(claude_gpt.clone()));
     app.quotas.extend([Quota { tool: Tool::OpenCode, windows: vec![], state: QuotaState::Unreadable, ..one.clone() }]);
     app.quotas.extend([Quota { tool: Tool::Other, ..one }]);
     let node = view::card(&Cx::new(&app, 0, &ink), &Card::Quota);
     let text = all(&node);
-    for want in ["số lúc 14:02", "không đọc được, số lúc 14:02", "4 tài khoản", "chưa đăng nhập", "tai-khoan-3", "Claude và GPT|Tuần 37%"] {
+    for want in ["số lúc 14:02", "không đọc được, số lúc 14:02", "4 tài khoản", "chưa đăng nhập", "account-3", "Claude và GPT|Tuần 37%"] {
         assert!(text.contains(want), "thiếu '{want}': {text}");
     }
     let (laid, _) = draw(&ink, &node);
@@ -162,7 +162,7 @@ fn empty_tray_and_overflowing_apps() {
 
     let one = app.apps[0].clone();
     app.apps = (0..15).map(|i| { let mut a = one.clone(); a.id = format!("a{i}"); a.name = format!("App {i}"); a }).collect();
-    app.config.ung_dung.ghim = Some(vec![]);
+    app.config.apps.pinned = Some(vec![]);
     let text = all(&view::card(&Cx::new(&app, 0, &ink), &Card::Windows(String::new())));
     assert_eq!(text, "Ứng dụng khác|App 12|App 13|App 14");
 }
@@ -213,11 +213,11 @@ fn tray_selected_and_kill_menu_render_cleanly() {
     if let Ok(dir) = std::env::var("PILUNE_OUT") {
         let dir = std::path::Path::new(&dir);
         std::fs::create_dir_all(dir).unwrap();
-        save_png(&bmp, &dir.join("the-tray-chon.png")).unwrap();
-        save_png(&bmp_over, &dir.join("the-tray-tro.png")).unwrap();
-        save_png(&bmp_mn, &dir.join("menu-khay-tat.png")).unwrap();
-        save_png(&bmp_ms, &dir.join("menu-khay-xac-nhan.png")).unwrap();
-        save_png(&bmp_mw, &dir.join("menu-khay-windows.png")).unwrap();
+        save_png(&bmp, &dir.join("card-tray-picked.png")).unwrap();
+        save_png(&bmp_over, &dir.join("card-tray-hover.png")).unwrap();
+        save_png(&bmp_mn, &dir.join("menu-tray-off.png")).unwrap();
+        save_png(&bmp_ms, &dir.join("menu-tray-confirm.png")).unwrap();
+        save_png(&bmp_mw, &dir.join("menu-tray-windows.png")).unwrap();
     }
 }
 
@@ -258,7 +258,7 @@ fn app_menu_shows_header_windows_hung_actions_and_force_kill_confirm() {
 
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    app.config.ung_dung.ghim = Some(vec!["vscode".into()]);
+    app.config.apps.pinned = Some(vec!["vscode".into()]);
     let entry = app.apps.iter_mut().find(|a| a.id == "vscode").unwrap();
     entry.windows = (1..=10)
         .map(|i| AppWindow {
@@ -307,7 +307,7 @@ fn app_menu_shows_header_windows_hung_actions_and_force_kill_confirm() {
     }
 
     // Đã đổi icon và đang chờ xác nhận buộc tắt.
-    app.config.ung_dung.icon.insert("vscode".into(), "abc.png".into());
+    app.config.apps.icons.insert("vscode".into(), "abc.png".into());
     app.app_kill_confirm = Some("vscode".into());
     let node2 = view::menu(&Cx::new(&app, 0, &ink), &Menu::App("vscode".into()));
     let txt2 = all(&node2);
@@ -328,8 +328,8 @@ fn settings_apps_tab_lists_hidden_apps_and_custom_icons() {
     use pilune_core::settings::{Settings, Tab as SetTab};
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    app.config.ung_dung.an = vec!["vscode".into()];
-    app.config.ung_dung.icon.insert("t3".into(), "icon123.png".into());
+    app.config.apps.hidden = vec!["vscode".into()];
+    app.config.apps.icons.insert("t3".into(), "icon123.png".into());
     let s = Settings { tab: SetTab::Apps, ..Settings::default() };
     let node = view::settings::settings(&Cx::new(&app, 0, &ink), &s);
     let txt = all(&node);
@@ -347,13 +347,13 @@ fn app_preview_fits_when_the_bar_is_at_the_bottom() {
     use pilune_core::settings::{Settings, Tab as SetTab};
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    app.config.thanh.vi_tri = pilune_core::config::Edge::Duoi;
-    app.config.thanh.chieu_cao = 30;
-    app.config.thanh.co_icon = 23;
+    app.config.bar.position = pilune_core::config::Edge::Bottom;
+    app.config.bar.height = 30;
+    app.config.bar.icon_size = 23;
     let node = view::settings::settings(&Cx::new(&app, 0, &ink), &Settings { tab: SetTab::Apps, ..Settings::default() });
     let laid = layout(&ink, &node, view::settings::SIZE.0, view::settings::SIZE.1);
     if let Ok(dir) = std::env::var("PILUNE_OUT") {
-        save_png(&paint(&ink, &node, &laid, 1.0), &std::path::Path::new(&dir).join("cai-dat-ung-dung-thanh-duoi.png")).unwrap();
+        save_png(&paint(&ink, &node, &laid, 1.0), &std::path::Path::new(&dir).join("settings-apps-bottom-bar.png")).unwrap();
     }
     let mut tallest = 0f32;
     walk_model(&node, &laid, &mut tallest);
@@ -414,8 +414,8 @@ fn dot6_app_row_and_menu_scenes_render_cleanly() {
 
     // 3. Menu app có hai cửa sổ trong đó một cái treo ("Không trả lời" màu WARN).
     let mut app_menu = app(&ink);
-    app_menu.config.ung_dung.ghim = Some(vec!["vscode".into()]);
-    app_menu.config.ung_dung.icon.insert("vscode".into(), "mau.png".into());
+    app_menu.config.apps.pinned = Some(vec!["vscode".into()]);
+    app_menu.config.apps.icons.insert("vscode".into(), "color.png".into());
     let entry = app_menu.apps.iter_mut().find(|a| a.id == "vscode").unwrap();
     entry.windows = vec![
         AppWindow {
@@ -444,7 +444,7 @@ fn dot6_app_row_and_menu_scenes_render_cleanly() {
     // 4. Hàng app nhiều app có nút "…" (và app tràn có attention nên nút "…" màu hổ phách).
     let mut app_more = app(&ink);
     let sample_icons: Vec<_> = app_more.apps.iter().filter_map(|a| a.icon.clone()).collect();
-    app_more.config.ung_dung.ghim = Some(vec!["a0".into(), "a1".into(), "a2".into()]);
+    app_more.config.apps.pinned = Some(vec!["a0".into(), "a1".into(), "a2".into()]);
     app_more.apps = (0..18)
         .map(|i| AppEntry {
             id: format!("a{i}"),
@@ -467,8 +467,8 @@ fn dot6_app_row_and_menu_scenes_render_cleanly() {
 
     // 5. Trang Cài đặt -> Ứng dụng có app đang ẩn và app đã đổi icon.
     let mut app_set = app(&ink);
-    app_set.config.ung_dung.an = vec!["vscode".into()];
-    app_set.config.ung_dung.icon.insert("t3".into(), "icon123.png".into());
+    app_set.config.apps.hidden = vec!["vscode".into()];
+    app_set.config.apps.icons.insert("t3".into(), "icon123.png".into());
     let set_node = view::settings::settings(&Cx::new(&app_set, 0, &ink), &Settings { tab: SetTab::Apps, ..Settings::default() });
     let set_laid = layout(&ink, &set_node, view::settings::SIZE.0, view::settings::SIZE.1);
     let bmp_set = paint(&ink, &set_node, &set_laid, 1.5);
@@ -476,10 +476,10 @@ fn dot6_app_row_and_menu_scenes_render_cleanly() {
 
     if let Ok(dir) = std::env::var("PILUNE_OUT") {
         let dir = std::path::Path::new(&dir);
-        save_png(&bmp_amber, &dir.join("hang-app-ho-phach.png")).unwrap();
-        save_png(&bmp_drag, &dir.join("hang-app-dang-keo.png")).unwrap();
+        save_png(&bmp_amber, &dir.join("app-row-amber.png")).unwrap();
+        save_png(&bmp_drag, &dir.join("app-row-dragging.png")).unwrap();
         save_png(&bmp_menu, &dir.join("menu-app-treo.png")).unwrap();
-        save_png(&bmp_more, &dir.join("hang-app-them.png")).unwrap();
-        save_png(&bmp_set, &dir.join("cai-dat-ung-dung.png")).unwrap();
+        save_png(&bmp_more, &dir.join("app-row-add.png")).unwrap();
+        save_png(&bmp_set, &dir.join("settings-apps.png")).unwrap();
     }
 }

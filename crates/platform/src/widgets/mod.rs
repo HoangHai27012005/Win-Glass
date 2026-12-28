@@ -51,27 +51,27 @@ struct Kind {
 }
 
 static KINDS: &[Kind] = &[
-    Kind { ids: &["mang"], start: traffic::start },
+    Kind { ids: &["network"], start: traffic::start },
     Kind { ids: &["ping"], start: ping::start },
-    Kind { ids: &["o_dia","don_may"], start: disks::start },
-    Kind { ids: &["thung_rac"], start: bin::start },
-    Kind { ids: &["pin"], start: battery::start_battery },
-    Kind { ids: &["pin_thiet_bi"], start: receiver::start },
-    Kind { ids: &["pin_thiet_bi"], start: crate::control::radio::batteries },
-    Kind { ids: &["may_chay"], start: about::start },
-    Kind { ids: &["lich"], start: calendar::start_calendar },
-    Kind { ids: &["gio_the_gioi"], start: calendar::start_zones },
-    Kind { ids: &["nghi"], start: calendar::start_breaks },
+    Kind { ids: &["disks","cleanup"], start: disks::start },
+    Kind { ids: &["recycle_bin"], start: bin::start },
+    Kind { ids: &["battery"], start: battery::start_battery },
+    Kind { ids: &["device_batteries"], start: receiver::start },
+    Kind { ids: &["device_batteries"], start: crate::control::radio::batteries },
+    Kind { ids: &["uptime"], start: about::start },
+    Kind { ids: &["calendar"], start: calendar::start_calendar },
+    Kind { ids: &["world_clock"], start: calendar::start_zones },
+    Kind { ids: &["breaks"], start: calendar::start_breaks },
     Kind {
-        ids: &["thoi_tiet", "khong_khi", "mat_troi"],
+        ids: &["weather", "air_quality", "sun"],
         start: |ctx| Box::new(weather::Weather::start(ctx)),
     },
     Kind {
-        ids: &["tien_te"],
+        ids: &["currency"],
         start: |ctx| Box::new(money::Money::start(ctx)),
     },
     Kind {
-        ids: &["tin_tuc"],
+        ids: &["news"],
         start: |ctx| Box::new(news::News::start(ctx)),
     },
 ];
@@ -92,9 +92,9 @@ impl Widgets {
 
     /// `on` là các tiện ích trên thanh, `open` là tiện ích đang mở thẻ.
     pub fn want(&mut self, on: &[WidgetId], open: Option<WidgetId>) {
-        let opened = open == Some("thu");
-        self.mail.want(&self.ctx, opened || on.contains(&"thu"), opened);
-        self.dl.want(open == Some("tai_xuong"));
+        let opened = open == Some("mail");
+        self.mail.want(&self.ctx, opened || on.contains(&"mail"), opened);
+        self.dl.want(open == Some("downloads"));
         for (kind, slot) in KINDS.iter().zip(&mut self.running) {
             let opened = open.is_some_and(|id| kind.ids.contains(&id));
             if !opened && !on.iter().any(|id| kind.ids.contains(id)) {
@@ -110,10 +110,10 @@ impl Widgets {
     }
 
     pub fn config(&mut self, config: &Config) {
-        if self.ctx.config.thu != config.thu {
+        if self.ctx.config.mail != config.mail {
             self.mail.config(config);
         }
-        if self.ctx.config.tai_xuong != config.tai_xuong {
+        if self.ctx.config.downloads != config.downloads {
             self.dl.config(config);
         }
         self.ctx.config = config.clone();
@@ -191,12 +191,12 @@ mod tests {
         });
         assert!(widgets.running.iter().all(Option::is_none));
 
-        widgets.want(&["may_chay"], None);
+        widgets.want(&["uptime"], None);
         assert_eq!(widgets.running.iter().filter(|s| s.is_some()).count(), 1);
         let ev = rx.recv_timeout(Duration::from_secs(2)).expect("nguồn may_chay phải gửi số liệu");
         assert!(matches!(ev, pilune_core::msg::Event::Widget(pilune_core::widget::Data::Machine(pilune_core::widget::machine::Data::About(_)))));
 
-        widgets.want(&[], Some("o_dia"));
+        widgets.want(&[], Some("disks"));
         assert_eq!(widgets.running.iter().filter(|s| s.is_some()).count(), 1);
 
         widgets.want(&[], None);

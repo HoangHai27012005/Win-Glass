@@ -89,7 +89,7 @@ fn labels(n: &Node<Action>, laid: &Laid) -> Vec<String> {
 
 fn app(ink: &Ink) -> App {
     let mut app = sample::coding(&|name| sample_pic(ink, name));
-    app.config.thanh.phai = vec!["ung_dung".into(), "github".into()];
+    app.config.bar.right = vec!["apps".into(), "github".into()];
     app
 }
 
@@ -113,9 +113,9 @@ fn run(app: &mut App, what: Do) {
 fn the_panel_shows_exactly_the_tiles_the_user_chose_in_that_order() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    app.config.pill.o = ["viec", "agent", "may_tinh", "github", "mang", "gio_the_gioi", "o_dia"].map(String::from).into();
-    let (shown, names, _) = home("o-pill-tu-chon", &ink, &app);
-    let ids: Vec<u64> = ["viec", "agent", "may_tinh", "github", "mang", "gio_the_gioi", "o_dia"].map(code).into();
+    app.config.pill.tiles = ["todos", "agent", "machine", "github", "network", "world_clock", "disks"].map(String::from).into();
+    let (shown, names, _) = home("pill-tiles-custom", &ink, &app);
+    let ids: Vec<u64> = ["todos", "agent", "machine", "github", "network", "world_clock", "disks"].map(code).into();
     assert_eq!(shown.iter().map(|t| t.0).collect::<Vec<_>>(), ids);
     let wide = |i: usize| shown[i].1.w > 380.0;
     assert_eq!([0, 1, 2, 3, 4, 5, 6].map(wide), [true, true, false, false, false, false, true], "ô lẻ đôi giãn hết hàng");
@@ -126,20 +126,20 @@ fn the_panel_shows_exactly_the_tiles_the_user_chose_in_that_order() {
     let laid = layout(&ink, &n, 500.0, 1000.0);
     let mut opens = vec![];
     walk(&n, &laid, &mut |n, _| opens.extend(n.on.iter().map(|x| x.1.clone())));
-    assert!(opens.contains(&Action::Open(Place::Card(Card::Widget(intern("mang"))))));
+    assert!(opens.contains(&Action::Open(Place::Card(Card::Widget(intern("network"))))));
     assert!(opens.contains(&Action::Open(Place::Panel(Page::Todos))));
 
     // Đang kéo: ô mờ đi ở chỗ mới, kéo hẳn ra ngoài thì các ô còn lại khép lại.
-    run(&mut app, Do::TileSort { id: code("mang"), step: Sorted::Start });
-    run(&mut app, Do::TileSort { id: code("mang"), step: Sorted::Near(code("viec"), false) });
-    let (shown, _, _) = home("o-pill-dang-keo", &ink, &app);
-    assert_eq!(shown[0].0, code("mang"));
-    run(&mut app, Do::TileSort { id: code("mang"), step: Sorted::Away });
-    let (shown, _, _) = home("o-pill-keo-ra", &ink, &app);
+    run(&mut app, Do::TileSort { id: code("network"), step: Sorted::Start });
+    run(&mut app, Do::TileSort { id: code("network"), step: Sorted::Near(code("todos"), false) });
+    let (shown, _, _) = home("pill-tiles-dragging", &ink, &app);
+    assert_eq!(shown[0].0, code("network"));
+    run(&mut app, Do::TileSort { id: code("network"), step: Sorted::Away });
+    let (shown, _, _) = home("pill-tiles-drag-out", &ink, &app);
     assert_eq!(shown.len(), 6);
 
-    app.config.pill.o.clear();
-    let (shown, names, _) = home("o-pill-trong", &ink, &app);
+    app.config.pill.tiles.clear();
+    let (shown, names, _) = home("pill-tiles-empty", &ink, &app);
     assert!(shown.is_empty() && names.contains(&"Thêm ô vào pill".to_string()));
 }
 
@@ -148,19 +148,19 @@ fn the_pill_page_arranges_tiles_and_the_store_leaves_them_out() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     run(&mut app, Do::Open(Tab::Pill));
-    let (shown, names) = page("cai-pill", &ink, &app);
+    let (shown, names) = page("settings-pill", &ink, &app);
     assert_eq!(shown.iter().map(|t| t.0).collect::<Vec<_>>(), app.tiles().iter().map(|id| code(id)).collect::<Vec<_>>());
     for id in app.spare_tiles() {
         let add = format!("Thêm {} vào pill", app.cluster_name(id));
         assert!(names.contains(&add), "{add}");
     }
 
-    run(&mut app, Do::Pick(Some(intern("viec"))));
-    let (_, names) = page("cai-pill-chon", &ink, &app);
+    run(&mut app, Do::Pick(Some(intern("todos"))));
+    let (_, names) = page("settings-pill-picked", &ink, &app);
     assert!(names.contains(&"Hiện trên thanh".to_string()) && names.contains(&"Bỏ khỏi pill".to_string()));
     // Agent chỉ có trong pill nên không mời đặt lên thanh.
     run(&mut app, Do::Pick(Some(intern("agent"))));
-    assert!(!page("cai-pill-agent", &ink, &app).1.contains(&"Hiện trên thanh".to_string()));
+    assert!(!page("settings-pill-agent", &ink, &app).1.contains(&"Hiện trên thanh".to_string()));
 
     run(&mut app, Do::Open(Tab::Bar));
     run(&mut app, Do::Advanced);
@@ -168,16 +168,16 @@ fn the_pill_page_arranges_tiles_and_the_store_leaves_them_out() {
         let (_, names) = page(name, &ink, app);
         ALL.iter().filter(|i| names.contains(&format!("Đặt {} lên thanh", i.name))).map(|i| i.id).collect::<Vec<_>>()
     };
-    let list = store(&app, "cai-kho-tien-ich");
-    assert!(list.contains(&"mang"));
+    let list = store(&app, "settings-store-widgets");
+    assert!(list.contains(&"network"));
     assert!(app.tiles().iter().all(|id| !list.contains(id)), "{list:?}");
     // Bỏ khỏi pill thì nó trở lại kho.
-    run(&mut app, Do::Tile(intern("viec"), false));
-    assert!(store(&app, "cai-kho-sau-khi-bo").contains(&"viec"));
+    run(&mut app, Do::Tile(intern("todos"), false));
+    assert!(store(&app, "settings-store-after-remove").contains(&"todos"));
 
     // Tìm thì vẫn thấy, và dẫn sang trang Pill.
     run(&mut app, Do::Query("hẹn giờ".into()));
-    let (_, names) = page("cai-kho-tim", &ink, &app);
+    let (_, names) = page("settings-store-search", &ink, &app);
     assert!(names.contains(&"Hẹn giờ trong pill".to_string()), "{names:?}");
 }
 
@@ -211,7 +211,7 @@ fn the_store_heading_stays_put_and_bar_placement_lives_in_look() {
         (all, inside, l.rect)
     };
     run(&mut app, Do::Open(Tab::Bar));
-    let (all, inside, area) = scrolled(&app, "cai-kho-ghim");
+    let (all, inside, area) = scrolled(&app, "settings-store-pin");
     for fixed in ["Kho tiện ích", "Tất cả", "Viết code"] {
         assert!(all.iter().any(|t| t == fixed), "thiếu {fixed}");
     }
@@ -220,17 +220,17 @@ fn the_store_heading_stays_put_and_bar_placement_lives_in_look() {
     assert!(!all.iter().any(|t| t == "Vị trí thanh"));
 
     run(&mut app, Do::Query("mạng".into()));
-    let (all, inside, _) = scrolled(&app, "cai-kho-ghim-tim");
+    let (all, inside, _) = scrolled(&app, "settings-store-pin-search");
     assert!(all.iter().any(|t| t == "Kho tiện ích") && !inside.iter().any(|t| t == "Kho tiện ích"));
 
     run(&mut app, Do::Open(Tab::Look));
     run(&mut app, Do::Advanced);
-    let (_, inside, _) = scrolled(&app, "cai-giao-dien");
+    let (_, inside, _) = scrolled(&app, "settings-appearance");
     assert!(!inside.iter().any(|t| t == "Hiện trên màn hình phụ"));
     app.monitors = [0, 1920].map(|x| MonitorInfo {
         rect: Rect { x, y: 0, w: 1920, h: 1080 }, scale: 1., hz: 60,
     }).to_vec();
-    let (_, inside, _) = scrolled(&app, "cai-giao-dien-hai-man");
+    let (_, inside, _) = scrolled(&app, "settings-appearance-two-screens");
     for moved in ["Vị trí thanh", "Hiện trên màn hình phụ", "Khi app toàn màn hình"] {
         assert!(inside.iter().any(|t| t == moved), "thiếu {moved}");
     }
@@ -252,7 +252,7 @@ fn the_song_bar_can_be_dragged_and_shows_a_knob_only_when_needed() {
         });
         (t, reached, laid.rect)
     };
-    let (still, reached, size) = bar(&app, "tua-dung-yen");
+    let (still, reached, size) = bar(&app, "seek-still");
     let (rect, drag) = still.expect("bài đang phát phải kéo được");
     assert_eq!(reached, Some(true));
     assert_eq!(drag.at(0.0, rect.w), Action::Seek(0));
@@ -260,19 +260,19 @@ fn the_song_bar_can_be_dragged_and_shows_a_knob_only_when_needed() {
     assert_eq!(drag.at(rect.w * 0.5, rect.w), Action::Seek(500));
 
     app.on(10, Msg::Do(0, Action::SeekNear(true)));
-    let (near, _, size_near) = bar(&app, "tua-tro-vao");
+    let (near, _, size_near) = bar(&app, "seek-hover");
     assert_eq!((near.unwrap().0, size_near), (rect, size), "hiện núm thì không được xê dịch gì");
     app.on(20, Msg::Do(0, Action::Seek(800)));
-    bar(&app, "tua-dang-keo");
+    bar(&app, "seek-dragging");
 
     app.media.as_mut().unwrap().can_seek = false;
-    assert!(bar(&app, "tua-khong-cho").0.is_none(), "app nhạc không cho tua thì không mời kéo");
+    assert!(bar(&app, "seek-not-allowed").0.is_none(), "app nhạc không cho tua thì không mời kéo");
 }
 
 /// Tập 16 ô giống cấu hình thực tế, đủ dữ liệu cho mọi ô để so khớp và soi ảnh.
 fn full_16_tiles_app(ink: &Ink) -> App {
     let mut app = sample::coding(&|name| sample_pic(ink, name));
-    app.config.thoi_tiet.noi = "Hà Nội".into();
+    app.config.weather.place = "Hà Nội".into();
     let base = sample::NOW - (sample::NOW % 3_600);
     app.widgets.online.weather = Some(WeatherReport {
         lat: 21.0245,
@@ -298,32 +298,32 @@ fn full_16_tiles_app(ink: &Ink) -> App {
     app.shelf = vec![ShelfItem {
         path: r"C:\du-an\bao-cao.pdf".into(),
         name: "bao-cao.pdf".into(),
-        folder: "du-an".into(),
+        folder: "project".into(),
         size: Some(2_400_000),
         icon: None,
         exists: true,
     }];
-    app.config.pill.o = [
-        "nhac",
-        "thoi_tiet",
+    app.config.pill.tiles = [
+        "music",
+        "weather",
         "agent",
-        "du_an",
-        "han_muc",
-        "hen_gio",
-        "tap_trung",
-        "viec",
-        "thong_bao",
-        "cong_dev",
-        "kho_tam",
-        "ke",
-        "bo_cuc",
-        "thoi_gian_code",
+        "project",
+        "quota",
+        "timer",
+        "focus",
+        "todos",
+        "notifications",
+        "dev_ports",
+        "clipboard",
+        "shelf",
+        "layouts",
+        "coding_time",
         "server",
-        "lich",
+        "calendar",
     ]
     .map(String::from)
     .into();
-    app.config.thanh.phai = vec!["ung_dung".into(), "github".into()];
+    app.config.bar.right = vec!["apps".into(), "github".into()];
     app
 }
 
@@ -344,11 +344,11 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     // 0. Ảnh bảng chính thật cùng dữ liệu 16 ô để đặt cạnh soi bằng mắt.
     let mut full = full_16_tiles_app(&ink);
     let real_home = view::panel(&Cx::new(&full, 0, &ink), Page::Home);
-    let _ = draw("bang-chinh-tham-khao", &ink, &real_home);
+    let _ = draw("main-panel-reference", &ink, &real_home);
 
     // 1. Trang Pill mặc định ("Sắp xếp ô") với 16 ô, trộn cả ô đang có nội dung và ô mờ chưa có nội dung.
     let mut mixed = full_16_tiles_app(&ink);
-    mixed.config.thoi_tiet.noi.clear();
+    mixed.config.weather.place.clear();
     mixed.coding.ports.clear();
     mixed.coding.containers = None;
     mixed.coding.clips.clear();
@@ -356,8 +356,8 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     mixed.coding.sites.clear();
     run(&mut mixed, Do::Open(Tab::Pill));
     let n_mixed = view::settings::settings(&Cx::new(&mixed, 0, &ink), mixed.settings.as_ref().unwrap());
-    let l_mixed = draw("cai-pill-16-o", &ink, &n_mixed);
-    check_settings_invariants("cai-pill-16-o", &n_mixed, &l_mixed);
+    let l_mixed = draw("settings-pill-16-tiles", &ink, &n_mixed);
+    check_settings_invariants("settings-pill-16-tiles", &n_mixed, &l_mixed);
     let pill_tiles = tiles(&n_mixed, &l_mixed);
     let spare_srcs = sources(&n_mixed, &l_mixed);
     assert_eq!(pill_tiles.len(), 16, "cả ô mờ lẫn ô sáng đều phải nằm trong pill giả lập");
@@ -387,40 +387,40 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     // 1b. Bản đủ nội dung cả 16 ô (giống hệt bang-chinh-tham-khao.png).
     run(&mut full, Do::Open(Tab::Pill));
     let n_full = view::settings::settings(&Cx::new(&full, 0, &ink), full.settings.as_ref().unwrap());
-    let l_full = draw("cai-pill-du-16-o", &ink, &n_full);
-    check_settings_invariants("cai-pill-du-16-o", &n_full, &l_full);
+    let l_full = draw("settings-pill-full-16-tiles", &ink, &n_full);
+    check_settings_invariants("settings-pill-full-16-tiles", &n_full, &l_full);
 
     // 2. Đang kéo một mục từ kho ("mang") vào giữa pill (trước "viec").
     let mut dragging = full_16_tiles_app(&ink);
     run(&mut dragging, Do::Open(Tab::Pill));
-    run(&mut dragging, Do::TileSort { id: code("mang"), step: Sorted::Start });
-    run(&mut dragging, Do::TileSort { id: code("mang"), step: Sorted::Near(code("viec"), false) });
+    run(&mut dragging, Do::TileSort { id: code("network"), step: Sorted::Start });
+    run(&mut dragging, Do::TileSort { id: code("network"), step: Sorted::Near(code("todos"), false) });
     let n_drag = view::settings::settings(&Cx::new(&dragging, 0, &ink), dragging.settings.as_ref().unwrap());
-    let l_drag = draw("cai-pill-keo-tu-kho", &ink, &n_drag);
-    check_settings_invariants("cai-pill-keo-tu-kho", &n_drag, &l_drag);
+    let l_drag = draw("settings-pill-drag-from-store", &ink, &n_drag);
+    check_settings_invariants("settings-pill-drag-from-store", &n_drag, &l_drag);
     let drag_ids: Vec<u64> = tiles(&n_drag, &l_drag).into_iter().map(|(id, _)| id).collect();
-    let network_pos = drag_ids.iter().position(|&id| id == code("mang")).expect("ô đang kéo phải hiện trong pill");
-    let todo_pos = drag_ids.iter().position(|&id| id == code("viec")).unwrap();
+    let network_pos = drag_ids.iter().position(|&id| id == code("network")).expect("ô đang kéo phải hiện trong pill");
+    let todo_pos = drag_ids.iter().position(|&id| id == code("todos")).unwrap();
     assert_eq!(network_pos + 1, todo_pos);
 
     // 3. Đang chọn một ô ("viec").
     let mut picked = full_16_tiles_app(&ink);
     run(&mut picked, Do::Open(Tab::Pill));
-    run(&mut picked, Do::Pick(Some(intern("viec"))));
+    run(&mut picked, Do::Pick(Some(intern("todos"))));
     let n_pick = view::settings::settings(&Cx::new(&picked, 0, &ink), picked.settings.as_ref().unwrap());
-    let l_pick = draw("cai-pill-dang-chon", &ink, &n_pick);
-    check_settings_invariants("cai-pill-dang-chon", &n_pick, &l_pick);
+    let l_pick = draw("settings-pill-selecting", &ink, &n_pick);
+    check_settings_invariants("settings-pill-selecting", &n_pick, &l_pick);
     let pick_labels = labels(&n_pick, &l_pick);
     assert!(pick_labels.contains(&"Hiện trên thanh".to_string()));
     assert!(pick_labels.contains(&"Bỏ khỏi pill".to_string()));
 
     // 4. Pill trống: hiện ô "Kéo một mục vào đây" làm mốc nhận thả (id 0, không phải nguồn).
     let mut empty = full_16_tiles_app(&ink);
-    empty.config.pill.o.clear();
+    empty.config.pill.tiles.clear();
     run(&mut empty, Do::Open(Tab::Pill));
     let n_empty = view::settings::settings(&Cx::new(&empty, 0, &ink), empty.settings.as_ref().unwrap());
-    let l_empty = draw("cai-pill-trong", &ink, &n_empty);
-    check_settings_invariants("cai-pill-trong", &n_empty, &l_empty);
+    let l_empty = draw("settings-pill-empty", &ink, &n_empty);
+    check_settings_invariants("settings-pill-empty", &n_empty, &l_empty);
     assert!(collect_texts(&n_empty, &l_empty).iter().any(|t| t == "Kéo một mục vào đây"));
     let mut has_drop_slot = false;
     walk(&n_empty, &l_empty, &mut |node, _| {
@@ -435,8 +435,8 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     run(&mut behavior, Do::Open(Tab::Pill));
     run(&mut behavior, Do::PillMode(true));
     let n_beh = view::settings::settings(&Cx::new(&behavior, 0, &ink), behavior.settings.as_ref().unwrap());
-    let l_beh = draw("cai-pill-cach-hoat-dong", &ink, &n_beh);
-    check_settings_invariants("cai-pill-cach-hoat-dong", &n_beh, &l_beh);
+    let l_beh = draw("settings-pill-how-it-works", &ink, &n_beh);
+    check_settings_invariants("settings-pill-how-it-works", &n_beh, &l_beh);
     let beh_texts = collect_texts(&n_beh, &l_beh);
     assert!(beh_texts.iter().any(|t| t == "Mở bảng chính khi"));
     assert!(beh_texts.iter().any(|t| t == "Nhớ 30 thứ vừa chép trong RAM, mục ghim lưu mã hoá trên máy này"));
@@ -451,8 +451,8 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     low.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 556 }, scale: 1.0, hz: 60 }];
     run(&mut low, Do::Open(Tab::Pill));
     let n_low = view::settings::settings(&Cx::new(&low, 0, &ink), low.settings.as_ref().unwrap());
-    let l_low = draw("cai-pill-thap-500", &ink, &n_low);
-    check_settings_invariants("cai-pill-thap-500", &n_low, &l_low);
+    let l_low = draw("settings-pill-short-500", &ink, &n_low);
+    check_settings_invariants("settings-pill-short-500", &n_low, &l_low);
     assert!((l_low.rect.h - 500.0).abs() < 0.5, "cửa sổ phải co còn 500 px: {}", l_low.rect.h);
     // Kiểm tra dòng dưới cùng (about_tile) vẫn nằm trọn trong 500 px.
     walk(&n_low, &l_low, &mut |node, r| {
@@ -465,20 +465,20 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
 
     // 7. Thanh ở dưới + dáng Notch (có backdrop), và Notch không backdrop.
     let mut notch_bot = full_16_tiles_app(&ink);
-    notch_bot.config.thanh.vi_tri = Edge::Duoi;
-    notch_bot.config.pill.dang = Shape::Notch;
+    notch_bot.config.bar.position = Edge::Bottom;
+    notch_bot.config.pill.shape = Shape::Notch;
     run(&mut notch_bot, Do::Open(Tab::Pill));
     let n_nb = view::settings::settings(&Cx::new(&notch_bot, 0, &ink), notch_bot.settings.as_ref().unwrap());
-    let l_nb = draw("cai-pill-notch-duoi", &ink, &n_nb);
-    check_settings_invariants("cai-pill-notch-duoi", &n_nb, &l_nb);
+    let l_nb = draw("settings-pill-notch-bottom", &ink, &n_nb);
+    check_settings_invariants("settings-pill-notch-bottom", &n_nb, &l_nb);
 
     let mut no_bg = full_16_tiles_app(&ink);
-    no_bg.config.pill.dang = Shape::Notch;
+    no_bg.config.pill.shape = Shape::Notch;
     no_bg.themes[0].backdrop = None;
     run(&mut no_bg, Do::Open(Tab::Pill));
     let n_nobg = view::settings::settings(&Cx::new(&no_bg, 0, &ink), no_bg.settings.as_ref().unwrap());
-    let l_nobg = draw("cai-pill-notch-khong-nen", &ink, &n_nobg);
-    check_settings_invariants("cai-pill-notch-khong-nen", &n_nobg, &l_nobg);
+    let l_nobg = draw("settings-pill-notch-no-background", &ink, &n_nobg);
+    check_settings_invariants("settings-pill-notch-no-background", &n_nobg, &l_nobg);
 }
 
 /// Thứ tự và cách ghép hàng (trọn hàng / cặp nửa hàng) của pill giả lập trùng bảng thật khi mọi ô đều có nội dung.
@@ -487,7 +487,7 @@ fn simulated_pill_matches_real_panel_order_and_row_packing() {
     let ink = Ink::new().unwrap();
     let mut app = full_16_tiles_app(&ink);
     // Bỏ một ô nửa hàng ở giữa để kiểm tra cả trường hợp ô lẻ đôi giãn ra trọn hàng.
-    app.config.pill.o.retain(|x| x != "bo_cuc");
+    app.config.pill.tiles.retain(|x| x != "layouts");
     run(&mut app, Do::Open(Tab::Pill));
 
     let real_n = view::panel(&Cx::new(&app, 0, &ink), Page::Home);
@@ -533,7 +533,7 @@ fn live_clock_and_media_ticks_only_repaint_changed_layer_in_pill_page() {
     app.now += 1_000;
     let new = build(&app);
     let ops = changes(&ink, &old, &new, w, h);
-    assert_eq!(ops, vec![LayerOp::Repaint { key: Key::at("tile", "nhac"), motion: pilune_ui::node::Motion::Slide }]);
+    assert_eq!(ops, vec![LayerOp::Repaint { key: Key::at("tile", "music"), motion: pilune_ui::node::Motion::Slide }]);
 
     // 2. Đồng hồ sang phút kế: chỉ đầu pill giả lập (`pill-preview-head`) vẽ lại.
     let old2 = build(&app);

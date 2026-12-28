@@ -171,7 +171,7 @@ fn emit_zone_offsets(names: &[String], emit: &Emit) {
 }
 
 pub(super) fn read_zones(ctx: &Ctx) {
-    let (emit, names) = (ctx.emit.clone(), ctx.config.gio_the_gioi.noi.clone());
+    let (emit, names) = (ctx.emit.clone(), ctx.config.world_clock.places.clone());
     ctx.worker.run(move || emit_zone_offsets(&names, &emit));
 }
 
@@ -184,7 +184,7 @@ struct ZonesSource {
 
 impl Source for ZonesSource {
     fn config(&mut self, config: &Config) {
-        let next = config.gio_the_gioi.noi.clone();
+        let next = config.world_clock.places.clone();
         let mut cur = self.names.lock().unwrap();
         if *cur == next {
             return;
@@ -197,7 +197,7 @@ impl Source for ZonesSource {
 }
 
 pub fn start_zones(ctx: &Ctx) -> Box<dyn Source> {
-    let names = Arc::new(Mutex::new(ctx.config.gio_the_gioi.noi.clone()));
+    let names = Arc::new(Mutex::new(ctx.config.world_clock.places.clone()));
     let n = names.clone();
     let emit = ctx.emit.clone();
     let poll = ctx.worker.every(ZONES_EVERY, move || {
@@ -390,8 +390,8 @@ impl Drop for CalendarSource {
 impl Source for CalendarSource {
     fn config(&mut self, config: &Config) {
         let mut st = self.shared.lock().unwrap();
-        if st.names != config.lich.nguon {
-            st.names = config.lich.nguon.clone();
+        if st.names != config.calendar.sources {
+            st.names = config.calendar.sources.clone();
             st.dirty = true;
         }
     }
@@ -405,7 +405,7 @@ impl Source for CalendarSource {
 
 pub fn start_calendar(ctx: &Ctx) -> Box<dyn Source> {
     let shared = Arc::new(Mutex::new(CalShared {
-        names: ctx.config.lich.nguon.clone(),
+        names: ctx.config.calendar.sources.clone(),
         cache: HashMap::new(),
         dirty: true,
         failed: false,

@@ -26,8 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MB: u64 = 1 << 20;
 const GB: u64 = 1 << 30;
-const LIVE: [&str; 5] = ["thoi_tiet", "khong_khi", "mat_troi", "tien_te", "tin_tuc"];
-const LIVE_PLUGINS: [&str; 5] = ["npm", "crates-io", "pypi", "coin", "trang-thai"];
+const LIVE: [&str; 5] = ["weather", "air_quality", "sun", "currency", "news"];
+const LIVE_PLUGINS: [&str; 5] = ["npm", "crates-io", "pypi", "coin", "service-status"];
 
 fn on(app: &mut App, now: u64, e: Event) {
     app.on(now, Msg::Event(e));
@@ -65,13 +65,13 @@ fn online(s: &Scene, pic: &dyn Fn(&str) -> Pic) {
     let mut app = sample::app(pic);
     app.now = 0;
     app.clock = Clock { unix, year: y as _, month: m, day: d, weekday: ((unix.div_euclid(86_400) + 3) % 7) as _, hour: (secs / 3_600) as _, minute: (secs / 60 % 60) as _ };
-    app.config.thoi_tiet.noi = "London".into();
-    app.config.thoi_tiet.vi_do = 51.5085;
-    app.config.thoi_tiet.kinh_do = -0.1257;
-    app.config.tien_te.tu = "USD".into();
-    app.config.tien_te.sang = "EUR".into();
-    app.config.tin.nguon = vec!["https://blog.rust-lang.org/feed.xml".into()];
-    app.config.plugin.insert("coin".into(), [("tien".to_string(), "USD".to_string())].into());
+    app.config.weather.place = "London".into();
+    app.config.weather.latitude = 51.5085;
+    app.config.weather.longitude = -0.1257;
+    app.config.currency.from = "USD".into();
+    app.config.currency.to = "EUR".into();
+    app.config.news.sources = vec!["https://blog.rust-lang.org/feed.xml".into()];
+    app.config.plugin.insert("coin".into(), [("currency".to_string(), "USD".to_string())].into());
     let dir = std::env::temp_dir().join(format!("pilune-readme-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let got: Arc<Mutex<Vec<Event>>> = Default::default();
@@ -154,8 +154,8 @@ fn rich(pic: &dyn Fn(&str) -> Pic) -> App {
     });
 
     // Lịch, giờ thế giới, hẹn, gói đăng ký.
-    app.config.lich.nguon = vec!["Work".into()];
-    app.config.gio_the_gioi.noi = ["San Francisco", "London", "Tokyo", "New York"].map(String::from).into();
+    app.config.calendar.sources = vec!["Work".into()];
+    app.config.world_clock.places = ["San Francisco", "London", "Tokyo", "New York"].map(String::from).into();
     let event = |title: &str, place: &str, from: i64, mins: i64| {
         let hm = |u: i64| (((u + 7 * 3_600).rem_euclid(86_400) / 3_600) as u8, (u.rem_euclid(3_600) / 60) as u8);
         let start = sample::NOW + from * 60;
@@ -183,7 +183,7 @@ fn rich(pic: &dyn Fn(&str) -> Pic) -> App {
         });
     }
 
-    app.config.thanh.phai.push("goi".into());
+    app.config.bar.right.push("subscriptions".into());
     let clock = app.clock;
     on(&mut app, 700_000, Event::Clock(clock));
     for (i, ms) in [22, 26, 24, 31, 25, 40, 29, 23, 25, 24].into_iter().enumerate() {
@@ -199,7 +199,7 @@ fn rich(pic: &dyn Fn(&str) -> Pic) -> App {
     for c in [0x1a1a2e, 0xe94560, 0xf5a623, 0x3fd07c, 0x9b59b6, 0xff6259, 0xdd9f7e, 0x4aa8ff] {
         on(&mut app, 700_003, Event::Widget(widget::Data::Color(Some(Color::rgb(c)))));
     }
-    act(&mut app, 700_004, Action::Widget(widget::Do::Tab("do_nghe", 0)));
+    act(&mut app, 700_004, Action::Widget(widget::Do::Tab("dev_tools", 0)));
     act(&mut app, 700_005, tool(Tool_::DevInput(r#"{"name": "Pilune", "language": "Rust", "webview": false}"#.into())));
 
     // Tải xuống, kệ file, ảnh chụp.
@@ -220,7 +220,7 @@ fn rich(pic: &dyn Fn(&str) -> Pic) -> App {
 
     // Thư và tin nhắn.
     let note = |uid, from: &str, subject: &str, mins: i64| mail::MailItem { uid, box_email: "alex@example.com".into(), from: from.into(), subject: subject.into(), date: sample::NOW - mins * 60 };
-    app.config.thu.hop = vec!["alex@example.com".into()];
+    app.config.mail.accounts = vec!["alex@example.com".into()];
     on(&mut app, 700_010, Event::Widget(widget::Data::Mail(mail::Data::Report(Some(mail::MailReport { boxes: vec![mail::BoxReport {
         key: mail::entry_key("alex@example.com"), email: "alex@example.com".into(), provider: "Gmail".into(), webmail: Some("https://mail.google.com/".into()), unread: 4, total: 1_284,
         messages: vec![note(4, "Mina Park", "Notes from the design review", 15), note(3, "GitHub", "[pilune] Review requested on #18", 52), note(2, "Campus library", "Your book is due on Saturday", 130), note(1, "Sam Rivera", "Weekend hike, who is in?", 300)],
@@ -394,24 +394,24 @@ fn find_key(n: &mut Node<Action>, key: Key) -> Option<&mut Node<Action>> {
     }
 }
 
-/// Trang lời đang chạy với bìa động. Lượt đầu chỉ tải `bia.mp4`, script tách khung vào `bia/` rồi chạy lại.
+/// Trang lời đang chạy với bìa động. Lượt đầu chỉ tải `cover.mp4`, script tách khung vào `cover/` rồi chạy lại.
 fn moving(s: &Scene, pic: &dyn Fn(&str) -> Pic) {
     let dir = s.dir.clone().unwrap();
     let mut app = rich(pic);
     let (song, _) = real_song(&app, 1499378607);
-    let video = dir.join("bia.mp4");
+    let video = dir.join("cover.mp4");
     if !video.exists() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let cache = dir.join("bia-dem");
+        let cache = dir.join("cover-cache");
         let source = pilune_platform::artwork::ArtworkSource::start(cache, Arc::new(move |e| drop(tx.send(e))));
-        source.fetch(pilune_core::artwork::art_key(&song, pilune_core::config::CoverQuality::Net));
+        source.fetch(pilune_core::artwork::art_key(&song, pilune_core::config::CoverQuality::Sharp));
         let Event::Artwork(_, Some(path)) = rx.recv_timeout(Duration::from_secs(60)).unwrap() else { panic!("Apple không có bìa động cho bài này") };
         std::fs::copy(path, &video).unwrap();
     }
-    let mut covers: Vec<_> = std::fs::read_dir(dir.join("bia")).into_iter().flatten().map(|f| f.unwrap().path()).collect();
+    let mut covers: Vec<_> = std::fs::read_dir(dir.join("cover")).into_iter().flatten().map(|f| f.unwrap().path()).collect();
     covers.sort();
     if covers.is_empty() {
-        return eprintln!("Chạy node tools/readme-stills.mjs <thư mục> --bia rồi chạy lại bài này");
+        return eprintln!("Chạy node tools/readme-stills.mjs <thư mục> --cover rồi chạy lại bài này");
     }
     let lyrics = real_lyrics();
     let (from, change, to) = (lyrics.lines[LINE].at, lyrics.lines[LINE + 1].at, lyrics.lines[LINE + 2].at);
@@ -465,7 +465,7 @@ fn desktop(s: &Scene, pic: &dyn Fn(&str) -> Pic) {
     let (song, song_cover) = real_song(&app, 1499378607); // Blinding Lights, The Weeknd
     let (next, _) = real_song(&app, 1657869393); // Kill Bill, SZA
     play(&mut app, &song);
-    app.config.thanh.trai = ["du_an", "github", "may_tinh", "han_muc"].map(String::from).into();
+    app.config.bar.left = ["project", "github", "machine", "quota"].map(String::from).into();
     s.shot("d-rest", &app);
 
     *s.art.borrow_mut() = Some(Surface::cover(8, None).with_preview(Some(song_cover)));
@@ -543,7 +543,7 @@ fn desktop(s: &Scene, pic: &dyn Fn(&str) -> Pic) {
 
     let mut chat = rich(pic);
     play(&mut chat, &next);
-    chat.config.tro_chuyen.bat = true;
+    chat.config.chat.enabled = true;
     let fx = &mut Vec::new();
     chat.chat.draft = "How far does light travel in one nanosecond?".into();
     chat.chat.act(pilune_core::ask::Do::Send, fx);
@@ -572,19 +572,19 @@ fn gallery(s: &Scene, pic: &dyn Fn(&str) -> Pic) {
             a.open = Some(Open { monitor: 0, place: Place::Panel(*page), held: true });
             s.panel(&a, &format!("w-{}", w.id));
         } else if let Some(card) = match w.id {
-            "may_tinh" => Some(Card::Machine(pilune_core::msg::Tab::Cpu)),
-            "han_muc" => Some(Card::Quota),
-            "du_an" => Some(Card::Project),
+            "machine" => Some(Card::Machine(pilune_core::msg::Tab::Cpu)),
+            "quota" => Some(Card::Quota),
+            "project" => Some(Card::Project),
             "github" => Some(Card::GitHub),
-            "hinh_nen" => Some(Card::Walls(pilune_core::data::WallTab::Art)),
-            "ung_dung" | "nhac" => None,
+            "wallpaper" => Some(Card::Walls(pilune_core::data::WallTab::Art)),
+            "apps" | "music" => None,
             id => Some(Card::Widget(id)),
         } {
             let cx = Cx::new(&app, 0, s.ink);
             s.node(&format!("w-{}", w.id), view::card(&cx, &card), 460.0);
         }
     }
-    for (id, page) in [("agent", Page::Agents), ("bo_cuc", Page::Layouts)] {
+    for (id, page) in [("agent", Page::Agents), ("layouts", Page::Layouts)] {
         let mut a = rich(pic);
         a.open = Some(Open { monitor: 0, place: Place::Panel(page), held: true });
         s.panel(&a, &format!("w-{id}"));

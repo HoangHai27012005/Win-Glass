@@ -78,7 +78,7 @@ fn max_panel_h(cx: &Cx) -> f32 {
 fn page_slug(page: Page) -> &'static str {
     match page {
         Page::Image => "resize",
-        Page::Lyrics => "loi",
+        Page::Lyrics => "lyrics",
         Page::Home => "home",
         Page::Agents => "agents",
         Page::Quota => "quota",
@@ -189,8 +189,8 @@ fn panel_shell_with(
 }
 
 fn full_art(cx: &Cx) -> bool {
-    (cx.app.lyrics_open() || cx.app.page_index() == 0 || cx.app.tile_page("nhac") == Some(cx.app.page_index()))
-        && cx.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang
+    (cx.app.lyrics_open() || cx.app.page_index() == 0 || cx.app.tile_page("music") == Some(cx.app.page_index()))
+        && cx.app.config.music.album_background == pilune_core::config::AlbumBackground::WholePanel
         && (cx.app.current_cover().is_some() || cx.art.is_some())
 }
 
@@ -261,7 +261,7 @@ fn blurred_cover(pic: &pilune_core::data::Pic) -> CoverBackdrop {
 fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     use pilune_core::config::AlbumBackground;
     let cover = cx.app.current_backdrop();
-    if cx.app.config.nhac.nen_nhac == AlbumBackground::Tat {
+    if cx.app.config.music.album_background == AlbumBackground::Off {
         return None;
     }
     let full = full_art(cx);
@@ -321,7 +321,7 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     }
     // Chỉ bật quầng cố định đầu bảng khi ô Nhạc đứng đầu danh sách ô đang hiện.
     let first = cx.app.tiles().into_iter().find(|id| tile_span(cx, id).is_some());
-    if !cx.app.lyrics_open() && first != Some("nhac") {
+    if !cx.app.lyrics_open() && first != Some("music") {
         return None;
     }
     const OVERFLOW: f32 = 32.0;
@@ -396,11 +396,11 @@ pub(super) fn home_header_h(cx: &Cx) -> f32 {
 
 pub(super) fn page_title(cx: &Cx, i: usize) -> String {
     let pill = &cx.app.config.pill;
-    let p = i.checked_sub(1).and_then(|n| pill.trang.get(n));
-    let name = p.map_or(&pill.ten, |p| &p.ten);
+    let p = i.checked_sub(1).and_then(|n| pill.pages.get(n));
+    let name = p.map_or(&pill.name, |p| &p.name);
     if !name.trim().is_empty() {
         single_line(name)
-    } else if p.is_some_and(|p| p.id == "loi") {
+    } else if p.is_some_and(|p| p.id == "lyrics") {
         t!("Lời bài hát", "Lyrics").into()
     } else if i == 0 {
         t!("Trang chính", "Home").into()
@@ -411,9 +411,9 @@ pub(super) fn page_title(cx: &Cx, i: usize) -> String {
 
 fn page_home(cx: &Cx, max_h: f32) -> Node<Action> {
     let page = cx.app.page_index();
-    let count = cx.app.config.pill.trang.len() + 1;
+    let count = cx.app.config.pill.pages.len() + 1;
     let footer = if count > 1 { 38.0 } else { 0.0 };
-    let lyrics = cx.app.extra_page().is_some_and(|p| p.id == "loi");
+    let lyrics = cx.app.extra_page().is_some_and(|p| p.id == "lyrics");
     let mut kids = if lyrics { vec![super::lyrics(cx, PANEL_W, max_h - footer)] } else {
         let body = home_grid(cx)
             .pad(18.0, 0.0, 18.0, if count > 1 { 3.0 } else { 14.0 })
@@ -445,9 +445,9 @@ fn add_tile() -> Node<Action> {
 }
 
 fn home_weather(cx: &Cx) -> Node<Action> {
-    let open = Action::Open(Place::Card(Card::Widget(intern("thoi_tiet"))));
+    let open = Action::Open(Place::Card(Card::Widget(intern("weather"))));
     let Some(w) = online::home_weather(cx.app) else {
-        let city = cx.app.config.thoi_tiet.noi.trim();
+        let city = cx.app.config.weather.place.trim();
         let sub = if cx.app.widgets.online.weather_err.is_some() {
             t!("Không đọc được thời tiết", "Weather unavailable")
         } else {
@@ -515,10 +515,10 @@ fn make_home_add(s: String) -> Action {
 }
 
 fn home_today(cx: &Cx) -> Node<Action> {
-    let names = cx.app.config.lich.dau_tuan.names();
+    let names = cx.app.config.calendar.week_start.names();
     let accent = cx.theme().accent;
     let c = &cx.app.clock;
-    let open_cal = Action::Open(Place::Card(Card::Widget(intern("lich"))));
+    let open_cal = Action::Open(Place::Card(Card::Widget(intern("calendar"))));
 
     let expand = row([icon("f-arrow-maximize", 14.0).color(MUTED)])
         .size(28.0, 28.0)
@@ -727,7 +727,7 @@ pub(super) fn home_header(cx: &Cx) -> Node<Action> {
     );
 
     let mut kids = vec![left];
-    if cx.app.config.pill.trang.is_empty() {
+    if cx.app.config.pill.pages.is_empty() {
         kids.push(add_tile());
     }
     kids.push(clock);
@@ -876,22 +876,22 @@ pub(super) fn tile_span(cx: &Cx, id: WidgetId) -> Option<bool> {
         _ => Some(false),
     };
     match id {
-        "nhac" => full(app.media.is_some()),
-        "thoi_tiet" => full(!app.config.thoi_tiet.noi.trim().is_empty()),
+        "music" => full(app.media.is_some()),
+        "weather" => full(!app.config.weather.place.trim().is_empty()),
         "agent" => full(app.agents.is_some() || !app.coding.hooks.is_empty()),
-        "lich" | "goi" => Some(true),
-        "du_an" => half(app.coding.project.is_some()),
+        "calendar" | "subscriptions" => Some(true),
+        "project" => half(app.coding.project.is_some()),
         // Chưa có gì khác về viết code thì hạn mức đứng riêng một hàng, đủ chỗ cho giờ làm mới.
-        "han_muc" => (!app.quotas.is_empty()).then(|| !has_coding(cx)),
-        "hen_gio" => timer(TimerKind::Timer, "tap_trung"),
-        "tap_trung" => timer(TimerKind::Focus, "hen_gio"),
-        "viec" | "thong_bao" | "may_tinh" | "github" => Some(false),
-        "cong_dev" => half(coding::has_ports(cx)),
-        "kho_tam" => half(coding::has_clips(cx)),
-        "ke" => half(!app.shelf.is_empty()),
-        "sap_xep" => half(app.sort.pending_total() > 0),
-        "bo_cuc" => half(has_layouts(cx)),
-        "thoi_gian_code" => half(coding::has_code(cx)),
+        "quota" => (!app.quotas.is_empty()).then(|| !has_coding(cx)),
+        "timer" => timer(TimerKind::Timer, "focus"),
+        "focus" => timer(TimerKind::Focus, "timer"),
+        "todos" | "notifications" | "machine" | "github" => Some(false),
+        "dev_ports" => half(coding::has_ports(cx)),
+        "clipboard" => half(coding::has_clips(cx)),
+        "shelf" => half(!app.shelf.is_empty()),
+        "file_sort" => half(app.sort.pending_total() > 0),
+        "layouts" => half(has_layouts(cx)),
+        "coding_time" => half(coding::has_code(cx)),
         "server" => half(!app.coding.sites.is_empty()),
         _ => half(app.face(id).is_some()),
     }
@@ -941,23 +941,23 @@ pub(super) const TILES: u64 = 2;
 pub(super) fn tile_body(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
     let app = cx.app;
     match (id, &app.saved.timer) {
-        ("nhac", _) => app.media.as_ref().map_or_else(space, |m| home_media(cx, m, false)),
-        ("thoi_tiet", _) => home_weather(cx),
-        ("lich", _) => home_today(cx),
+        ("music", _) => app.media.as_ref().map_or_else(space, |m| home_media(cx, m, false)),
+        ("weather", _) => home_weather(cx),
+        ("calendar", _) => home_today(cx),
         ("agent", _) => app.agents.as_ref().map_or_else(coding::tile_agent_setup, |a| tile_agents(a)),
-        ("du_an", _) => app.coding.project.as_ref().map_or_else(space, coding::tile_project),
-        ("han_muc", _) => tile_quota(cx, full),
-        ("hen_gio" | "tap_trung", Some(t)) if full && tile_span(cx, id) == Some(true) => tile_running_timer(cx, t),
-        ("nhac_loi", _) => tile_frame("f-document",t!("Nhắc lời","Teleprompter"),None,row([ellipsis(t!("Mở kịch bản","Open scripts"),15.,500)]),t!("Nhắc lời","Teleprompter"),Action::Prompt),
-        ("hen_gio", _) => tile_timer_idle(),
-        ("tap_trung", _) => tile_focus_idle(),
-        ("viec", _) => tile_todos(cx),
-        ("thong_bao", _) => tile_notices(cx),
-        ("cong_dev", _) => coding::tile_ports(cx),
-        ("kho_tam", _) => coding::tile_clips(cx),
-        ("ke", _) => tile_shelf(cx),
-        ("bo_cuc", _) => tile_layouts(cx),
-        ("thoi_gian_code", _) => coding::tile_code(cx),
+        ("project", _) => app.coding.project.as_ref().map_or_else(space, coding::tile_project),
+        ("quota", _) => tile_quota(cx, full),
+        ("timer" | "focus", Some(t)) if full && tile_span(cx, id) == Some(true) => tile_running_timer(cx, t),
+        ("teleprompter", _) => tile_frame("f-document",t!("Nhắc lời","Teleprompter"),None,row([ellipsis(t!("Mở kịch bản","Open scripts"),15.,500)]),t!("Nhắc lời","Teleprompter"),Action::Prompt),
+        ("timer", _) => tile_timer_idle(),
+        ("focus", _) => tile_focus_idle(),
+        ("todos", _) => tile_todos(cx),
+        ("notifications", _) => tile_notices(cx),
+        ("dev_ports", _) => coding::tile_ports(cx),
+        ("clipboard", _) => coding::tile_clips(cx),
+        ("shelf", _) => tile_shelf(cx),
+        ("layouts", _) => tile_layouts(cx),
+        ("coding_time", _) => coding::tile_code(cx),
         ("server", _) => coding::tile_sites(cx),
         _ => tile_widget(cx, id),
     }
@@ -979,7 +979,7 @@ fn tile(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
 /// Ô của một tiện ích hay plugin người dùng thêm vào: cùng nội dung với cụm của nó trên thanh.
 fn tile_widget(cx: &Cx, id: WidgetId) -> Node<Action> {
     let val = match id {
-        "may_tinh" => {
+        "machine" => {
             let s = cx.app.sample;
             let part = |name, v: u8| [text(name, 14.0, 500).color(MUTED), text(format!("{v}%"), 16.0, 600).color(WHITE)];
             let parts = [part("CPU", s.cpu), part("RAM", s.ram.percent().min(100))];
@@ -2199,7 +2199,7 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
     use super::{icon_button, small_button};
     use pilune_core::{fmt::bytes, sweep::Do};
     let s = &cx.app.sweep;
-    let c = &cx.app.config.don_may;
+    let c = &cx.app.config.cleanup;
     let act = Action::Sweep;
     let accent = cx.theme().accent;
     let check = |yes| {

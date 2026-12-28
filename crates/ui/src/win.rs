@@ -2961,7 +2961,7 @@ impl FirstFrame {
         // SetTimer có mức tối thiểu 10 ms, đã hơn một khung ở 180 Hz. Chỉ hẹn một lần
         // lúc mở lớp phủ, không chặn luồng vẽ và không giữ luồng chờ lúc nghỉ.
         let pending = Arc::downgrade(&frame);
-        std::thread::Builder::new().name("cho-khung".into()).spawn(move || {
+        std::thread::Builder::new().name("wait-frame".into()).spawn(move || {
             std::thread::sleep(until.saturating_duration_since(Instant::now()));
             if let Some(frame) = pending.upgrade() { frame.signal(); }
         }).ok()?;
@@ -6312,7 +6312,7 @@ impl Drop for ListenerGuard {
 
 // Mỗi mốc kết thúc đúng một khoảng trên luồng UI. GetMessageW cũng chạy
 // callback WinEvent và tin gửi đồng bộ trong khi chờ tin tiếp theo.
-const PHASES: [&str; 8] = ["mo", "lay", "re", "bam-phim", "hen-gio", "ve", "noi-bo", "win"];
+const PHASES: [&str; 8] = ["open", "take", "render", "key-press", "timer", "draw", "internal", "win"];
 type LoopTotals = [(u64, u64); PHASES.len()];
 thread_local! {
     static LOOP_CPU: std::cell::RefCell<(u64, LoopTotals)> =
@@ -6979,7 +6979,7 @@ mod tests {
             opacity: 1.0,
             from: None,
             into: None,
-            content: Node::new(Kind::Space).size(200.0, 40.0).key(Key::of("cu"), Motion::Slide).button("cu", "old"),
+            content: Node::new(Kind::Space).size(200.0, 40.0).key(Key::of("old"), Motion::Slide).button("old", "old"),
             enter: None,
             leave: None,
         };
@@ -6992,7 +6992,7 @@ mod tests {
             opacity: 1.0,
             from: None,
             into: None,
-            content: Node::new(Kind::Space).size(300.0, 200.0).key(Key::of("moi"), Motion::Slide).button("moi", "new"),
+            content: Node::new(Kind::Space).size(300.0, 200.0).key(Key::of("new"), Motion::Slide).button("new", "new"),
             enter: None,
             leave: None,
         };
@@ -7033,7 +7033,7 @@ mod tests {
             Node::new(Kind::Space)
                 .size(40.0, 40.0)
                 .bg(OK)
-                .button("keo", Act::Click)
+                .button("drag", Act::Click)
                 .carry(7),
             Node::new(Kind::Space)
                 .size(60.0, 40.0)
@@ -8774,7 +8774,7 @@ mod tests {
             opacity: 1.0,
             from: Some(RectF { x: x + 50.0, y: 10.0, w: 100.0, h: 34.0 }),
             into: Some(RectF { x: x + 50.0, y: 10.0, w: 100.0, h: 34.0 }),
-            content: text(label, 14.0, 600).color(WHITE).key(Key::of("so"), Motion::Roll),
+            content: text(label, 14.0, 600).color(WHITE).key(Key::of("number"), Motion::Roll),
             enter: None,
             leave: None,
         };
@@ -9170,7 +9170,7 @@ mod tests {
             let _ = std::fs::create_dir_all(out);
             crate::sample::save_png(
                 &pilune_core::data::Bitmap { w: 480, h: 260, px: px.clone() },
-                &out.join("kinh-in-tree-blur.png"),
+                &out.join("glass-in-tree-blur.png"),
             )
             .unwrap();
         }

@@ -168,7 +168,7 @@ fn send_job(emit: &Emit, slot: &Mutex<Option<Sender<Job>>>, memory: &Arc<Mutex<M
     let _ = tx.send(job);
     let session = Session { emit: emit.clone(), memory: memory.clone(), tx: keep.then(|| Arc::new(tx.clone())), w: Watch::default() };
     *guard = keep.then_some(tx);
-    let _ = std::thread::Builder::new().name("song".into()).spawn(move || run_thread(rx, session));
+    let _ = std::thread::Builder::new().name("wave".into()).spawn(move || run_thread(rx, session));
 }
 fn deny_radio(slot: &Mutex<Option<Sender<Job>>>, memory: &Arc<Mutex<Memory>>) {
     memory.lock().unwrap().last_radios = None;
@@ -913,7 +913,7 @@ impl HeadsetWatcher {
         let (tx, rx) = mpsc::channel();
         let tx_bg = tx.clone();
         let _ = std::thread::Builder::new()
-            .name("tai-nghe".into())
+            .name("headset".into())
             .spawn(move || run_headset_watcher(tx_bg, rx, emit, levels));
         Self { tx: Some(tx) }
     }

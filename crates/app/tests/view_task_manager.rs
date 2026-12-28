@@ -128,7 +128,7 @@ fn look(name: &str, ink: &Ink, n: &Node<Action>, check_covered: bool) -> Laid {
             );
         }
     });
-    if name.starts_with("tac-vu-") {
+    if name.starts_with("tasks-") {
         check_buttons(name, n, &laid, name.ends_with("-menu"));
     }
     if check_covered {
@@ -553,7 +553,7 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
     // 1. Trang Tiến trình: Theo app (bung VS Code, hiện đủ nhãn Không phản hồi, Tiết kiệm, Quản trị, rò rỉ handle).
     app.on(1_000_100, Msg::Do(0, Action::TaskMgr(Do::ToggleExpand(vscode))));
     let n_grouped = render_tm(&ink, &app);
-    let laid_grouped = look("tac-vu-theo-app", &ink, &n_grouped, true);
+    let laid_grouped = look("tasks-by-app", &ink, &n_grouped, true);
     assert_eq!((laid_grouped.rect.w, laid_grouped.rect.h), view::taskmgr::SIZE);
     let mut t_grouped = vec![];
     collect_texts(&n_grouped, &mut t_grouped);
@@ -577,13 +577,13 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
     // 2. Trang Tiến trình: Cây.
     app.on(1_000_200, Msg::Do(0, Action::TaskMgr(Do::ViewMode(ViewMode::Tree))));
     let n_tree = render_tm(&ink, &app);
-    let laid_tree = look("tac-vu-cay", &ink, &n_tree, true);
+    let laid_tree = look("tasks-tree", &ink, &n_tree, true);
     assert_eq!((laid_tree.rect.w, laid_tree.rect.h), view::taskmgr::SIZE);
 
     // 3. Trang Tiến trình: Danh sách phẳng.
     app.on(1_000_300, Msg::Do(0, Action::TaskMgr(Do::ViewMode(ViewMode::Flat))));
     let n_flat = render_tm(&ink, &app);
-    let laid_flat = look("tac-vu-danh-sach", &ink, &n_flat, true);
+    let laid_flat = look("tasks-list", &ink, &n_flat, true);
     assert_eq!((laid_flat.rect.w, laid_flat.rect.h), view::taskmgr::SIZE);
 
     // 4. Khung chi tiết 300 px đang mở (có chữ ký số, cổng mở, dòng lệnh, ưu tiên, Tiết kiệm).
@@ -612,7 +612,7 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
         })),
     );
     let n_detail = render_tm(&ink, &app);
-    let laid_detail = look("tac-vu-chi-tiet", &ink, &n_detail, true);
+    let laid_detail = look("tasks-detail", &ink, &n_detail, true);
     assert_eq!((laid_detail.rect.w, laid_detail.rect.h), view::taskmgr::SIZE);
     let mut t_detail = vec![];
     collect_texts(&n_detail, &mut t_detail);
@@ -625,7 +625,7 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
     app.on(1_000_500, Msg::Do(0, Action::TaskMgr(Do::CloseDetail)));
     app.on(1_000_510, Msg::Do(0, Action::TaskMgr(Do::Query(":5173".into()))));
     let n_search = render_tm(&ink, &app);
-    look("tac-vu-tim-kiem", &ink, &n_search, true);
+    look("tasks-search", &ink, &n_search, true);
     let mut t_search = vec![];
     collect_texts(&n_search, &mut t_search);
     assert!(t_search.iter().any(|s| s.contains("Visual Studio Code")));
@@ -639,8 +639,8 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
     app.on(1_000_640, Msg::Do(0, Action::TaskMgr(Do::OpenContextMenu { key: vscode, row_idx: 1 })));
     app.on(1_000_650, Msg::Do(0, Action::TaskMgr(Do::ContextSub(Some(ContextSub::Priority)))));
     let n_menu = render_tm(&ink, &app);
-    let l_menu = look("tac-vu-chon-nhieu-menu", &ink, &n_menu, false);
-    menu_gets_clicks("tac-vu-chon-nhieu-menu", &n_menu, &l_menu, &["Kết thúc (3)", "Tiết kiệm", "Ưu tiên", "Mở vị trí file", "Chép", "Tìm trên web", "Thấp", "Cao"]);
+    let l_menu = look("tasks-multi-select-menu", &ink, &n_menu, false);
+    menu_gets_clicks("tasks-multi-select-menu", &n_menu, &l_menu, &["Kết thúc (3)", "Tiết kiệm", "Ưu tiên", "Mở vị trí file", "Chép", "Tìm trên web", "Thấp", "Cao"]);
     let mut t_menu = vec![];
     collect_texts(&n_menu, &mut t_menu);
     let menu_joined = t_menu.join("|");
@@ -654,7 +654,7 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
     let vh_confirm = view::taskmgr::list_viewport_height(view::taskmgr::SIZE.1, true);
     app.on(1_000_715, Msg::Do(0, Action::TaskMgr(Do::SetViewport(vh_confirm))));
     let n_confirm = render_tm(&ink, &app);
-    look("tac-vu-xac-nhan-tat", &ink, &n_confirm, true);
+    look("tasks-confirm-off", &ink, &n_confirm, true);
     let mut t_confirm = vec![];
     collect_texts(&n_confirm, &mut t_confirm);
     assert!(
@@ -666,11 +666,11 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
     // 8–12. Trang Hiệu năng: CPU (P/E), RAM, Ổ đĩa, Mạng, GPU.
     app.on(1_000_800, Msg::Do(0, Action::TaskMgr(Do::Page(Page::Performance))));
     let perf_cases = [
-        ("tac-vu-hieu-nang-cpu", PerfTarget::Cpu, &["Intel Core Ultra 7 155H", "P · Nhân mạnh", "E · Nhân tiết kiệm"][..]),
-        ("tac-vu-hieu-nang-ram", PerfTarget::Ram, &["5600 MT/s", "2 / 2 khe", "Đang dùng", "Để sẵn"]),
-        ("tac-vu-hieu-nang-o-dia", PerfTarget::Disk(0), &["Ổ đĩa 0 (C:)", "Độ trễ trung bình", "Còn trống"]),
-        ("tac-vu-hieu-nang-mang", PerfTarget::Net(0), &["Wi-Fi", "192.168.1.42", "1.1.1.1"]),
-        ("tac-vu-hieu-nang-gpu", PerfTarget::Gpu(0), &["NVIDIA GeForce RTX 4070 Laptop GPU", "58°C"]),
+        ("tasks-performance-cpu", PerfTarget::Cpu, &["Intel Core Ultra 7 155H", "P · Nhân mạnh", "E · Nhân tiết kiệm"][..]),
+        ("tasks-performance-ram", PerfTarget::Ram, &["5600 MT/s", "2 / 2 khe", "Đang dùng", "Để sẵn"]),
+        ("tasks-performance-disk", PerfTarget::Disk(0), &["Ổ đĩa 0 (C:)", "Độ trễ trung bình", "Còn trống"]),
+        ("tasks-performance-network", PerfTarget::Net(0), &["Wi-Fi", "192.168.1.42", "1.1.1.1"]),
+        ("tasks-performance-gpu", PerfTarget::Gpu(0), &["NVIDIA GeForce RTX 4070 Laptop GPU", "58°C"]),
     ];
     for (name, target, musts) in perf_cases {
         app.on(1_000_810, Msg::Do(0, Action::TaskMgr(Do::PerfSelect(target))));
@@ -694,7 +694,7 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
     let vh_short = view::taskmgr::list_viewport_height(short_size.1, false);
     app.on(1_000_910, Msg::Do(0, Action::TaskMgr(Do::SetViewport(vh_short))));
     let n_short = render_tm(&ink, &app);
-    let laid_short = look("tac-vu-thap-520", &ink, &n_short, true);
+    let laid_short = look("tasks-short-520", &ink, &n_short, true);
     assert_eq!((laid_short.rect.w, laid_short.rect.h), (980.0, 520.0));
 
     // 14. Ảnh Cài đặt tham khảo (đặt cạnh để soi sự đồng nhất phong cách + kiểm tra mục Ctrl+Shift+Esc).
@@ -702,7 +702,7 @@ fn taskmgr_all_views_and_reference_settings_render_cleanly() {
     let s = Settings { tab: SetTab::Start, hello: false, ..Settings::default() };
     let sf = frames::settings(&Cx::new(&app, 0, &ink), &s);
     let sn = sf.content.fill(sf.fill);
-    let sl = look("cai-dat-tham-khao", &ink, &sn, false);
+    let sl = look("settings-reference", &ink, &sn, false);
     assert_eq!((sl.rect.w, sl.rect.h), view::settings::SIZE);
     let mut s_texts = vec![];
     collect_texts(&sn, &mut s_texts);
@@ -1288,7 +1288,7 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     app.on(1_000_100, Msg::Do(0, Action::TaskMgr(Do::Page(Page::History))));
     app.on(1_000_105, Msg::Event(Event::TaskMgr(Data::History(Box::new(HistoryStore::new())))));
     let n_hist_empty = render_tm(&ink, &app);
-    look("tac-vu-lich-su-rong", &ink, &n_hist_empty, true);
+    look("tasks-history-empty", &ink, &n_hist_empty, true);
     let mut t = vec![];
     collect_texts(&n_hist_empty, &mut t);
     assert!(t.iter().any(|s| s.contains("Chưa có dữ liệu lịch sử")));
@@ -1312,7 +1312,7 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     app.on(1_000_116, Msg::Do(0, Action::TaskMgr(Do::HistoryMetric(HistoryMetric::Cpu))));
     app.on(1_000_120, Msg::Do(0, Action::TaskMgr(Do::HistoryPick(spike_ts))));
     let n_hist = render_tm(&ink, &app);
-    let l_hist = look("tac-vu-lich-su", &ink, &n_hist, true);
+    let l_hist = look("tasks-history", &ink, &n_hist, true);
     assert_eq!((l_hist.rect.w, l_hist.rect.h), view::taskmgr::SIZE);
     let mut t_hist = vec![];
     collect_texts(&n_hist, &mut t_hist);
@@ -1324,7 +1324,7 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     // 3. Trang Lịch sử — bấm vào mốc Máy ngủ.
     app.on(1_000_125, Msg::Do(0, Action::TaskMgr(Do::HistoryPick(sleep_ts))));
     let n_sleep = render_tm(&ink, &app);
-    look("tac-vu-lich-su-ngu", &ink, &n_sleep, true);
+    look("tasks-history-sleep", &ink, &n_sleep, true);
     let mut t_sleep = vec![];
     collect_texts(&n_sleep, &mut t_sleep);
     assert!(t_sleep.iter().any(|s| s.contains("Máy ngủ lúc")));
@@ -1332,14 +1332,14 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     // 4. Trang Lịch sử — 7 ngày (có mẫu gộp 10 phút) + cửa sổ thấp 520 px.
     app.on(1_000_130, Msg::Do(0, Action::TaskMgr(Do::HistoryRange(HistoryRange::Days7))));
     let n_7d = render_tm(&ink, &app);
-    look("tac-vu-lich-su-7ngay", &ink, &n_7d, true);
+    look("tasks-history-7-days", &ink, &n_7d, true);
 
     app.monitors[0].rect.h = 576;
     app.monitors[0].scale = 1.0;
     app.on(1_000_135, Msg::Do(0, Action::TaskMgr(Do::HistoryRange(HistoryRange::Hour1))));
     app.on(1_000_136, Msg::Do(0, Action::TaskMgr(Do::HistoryPick(spike_ts))));
     let n_hist_520 = render_tm(&ink, &app);
-    let l_hist_520 = look("tac-vu-lich-su-520", &ink, &n_hist_520, true);
+    let l_hist_520 = look("tasks-history-520", &ink, &n_hist_520, true);
     assert_eq!((l_hist_520.rect.w, l_hist_520.rect.h), (980.0, 520.0));
     app.monitors[0].rect.h = 1080;
 
@@ -1349,7 +1349,7 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     app.on(1_000_201, Msg::Do(0, Action::TaskMgr(Do::SetViewport(vh_conn))));
     app.on(1_000_205, Msg::Event(Event::TaskMgr(Data::Connections { self_pid: 99_999, list: vec![] })));
     let n_conn_empty = render_tm(&ink, &app);
-    look("tac-vu-ket-noi-rong", &ink, &n_conn_empty, true);
+    look("tasks-connections-empty", &ink, &n_conn_empty, true);
     let mut t_ce = vec![];
     collect_texts(&n_conn_empty, &mut t_ce);
     assert!(t_ce.iter().any(|s| s.contains("Chưa có kết nối nào")));
@@ -1370,7 +1370,7 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
         })),
     );
     let n_conn = render_tm(&ink, &app);
-    let l_conn = look("tac-vu-ket-noi", &ink, &n_conn, true);
+    let l_conn = look("tasks-connections", &ink, &n_conn, true);
     assert_eq!((l_conn.rect.w, l_conn.rect.h), view::taskmgr::SIZE);
     let mut t_conn = vec![];
     collect_texts(&n_conn, &mut t_conn);
@@ -1391,8 +1391,8 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
         .unwrap_or(0);
     app.on(1_000_222, Msg::Do(0, Action::TaskMgr(Do::ConnContextMenu { id: 101, row_idx: vscode_row })));
     let n_conn_menu = render_tm(&ink, &app);
-    let l_conn_menu = look("tac-vu-ket-noi-menu", &ink, &n_conn_menu, false);
-    menu_gets_clicks("tac-vu-ket-noi-menu", &n_conn_menu, &l_conn_menu, &["Kết thúc tiến trình", "Chép địa chỉ của máy"]);
+    let l_conn_menu = look("tasks-connections-menu", &ink, &n_conn_menu, false);
+    menu_gets_clicks("tasks-connections-menu", &n_conn_menu, &l_conn_menu, &["Kết thúc tiến trình", "Chép địa chỉ của máy"]);
     let mut t_cm = vec![];
     collect_texts(&n_conn_menu, &mut t_cm);
     let j_cm = t_cm.join("|");
@@ -1401,14 +1401,14 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     }
     app.on(1_000_225, Msg::Do(0, Action::TaskMgr(Do::ConnContextMenu { id: 102, row_idx: 1 })));
     let n_conn_menu2 = render_tm(&ink, &app);
-    look("tac-vu-ket-noi-dns-menu", &ink, &n_conn_menu2, false);
+    look("tasks-connections-dns-menu", &ink, &n_conn_menu2, false);
     let mut t_cm2 = vec![];
     collect_texts(&n_conn_menu2, &mut t_cm2);
     assert!(t_cm2.iter().any(|s| s == "Tra tên"));
     app.on(1_000_228, Msg::Do(0, Action::TaskMgr(Do::CloseContextMenu)));
 
     app.on(1_000_230, Msg::Do(0, Action::TaskMgr(Do::ConnKill(101))));
-    look("tac-vu-ket-noi-xac-nhan", &ink, &render_tm(&ink, &app), true);
+    look("tasks-connections-confirm", &ink, &render_tm(&ink, &app), true);
     app.on(1_000_240, Msg::Do(0, Action::TaskMgr(Do::CancelKill)));
 
     // 8. Trang Khởi động — chưa có dữ liệu.
@@ -1417,7 +1417,7 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     app.on(1_000_301, Msg::Do(0, Action::TaskMgr(Do::SetViewport(vh_st))));
     app.on(1_000_305, Msg::Event(Event::TaskMgr(Data::Startup(vec![]))));
     let n_st_empty = render_tm(&ink, &app);
-    look("tac-vu-khoi-dong-rong", &ink, &n_st_empty, true);
+    look("tasks-startup-empty", &ink, &n_st_empty, true);
     let mut t_se = vec![];
     collect_texts(&n_st_empty, &mut t_se);
     assert!(t_se.iter().any(|s| s.contains("Chưa có mục khởi động nào")));
@@ -1425,7 +1425,7 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     // 9. Trang Khởi động — có đủ 5 nguồn, "File không còn", chỉ xoá được mục hỏng.
     app.on(1_000_310, Msg::Event(Event::TaskMgr(Data::Startup(sample_startup(&ink)))));
     let n_st = render_tm(&ink, &app);
-    let l_st = look("tac-vu-khoi-dong", &ink, &n_st, true);
+    let l_st = look("tasks-startup", &ink, &n_st, true);
     assert_eq!((l_st.rect.w, l_st.rect.h), view::taskmgr::SIZE);
     let mut t_st = vec![];
     collect_texts(&n_st, &mut t_st);
@@ -1448,13 +1448,13 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
         assert!(j_st.contains(want), "tac-vu-khoi-dong thiếu `{want}`");
     }
     assert!(j_st.contains("Xoá mục hỏng (1)"));
-    menu_gets_clicks("tac-vu-khoi-dong", &n_st, &l_st, &["Xoá mục hỏng (1)", "Xoá Trình cập nhật cũ khỏi khởi động"]);
+    menu_gets_clicks("tasks-startup", &n_st, &l_st, &["Xoá mục hỏng (1)", "Xoá Trình cập nhật cũ khỏi khởi động"]);
 
     // 10. Menu chỉ cho xoá mục có file đích chắc chắn không còn.
     app.on(1_000_320, Msg::Do(0, Action::TaskMgr(Do::StartupContextMenu { row_id: 1, anchor_row: 0 })));
     let n_st_menu = render_tm(&ink, &app);
-    let l_st_menu = look("tac-vu-khoi-dong-menu", &ink, &n_st_menu, false);
-    menu_gets_clicks("tac-vu-khoi-dong-menu", &n_st_menu, &l_st_menu, &["Tắt khởi động cùng Windows", "Mở vị trí file"]);
+    let l_st_menu = look("tasks-startup-menu", &ink, &n_st_menu, false);
+    menu_gets_clicks("tasks-startup-menu", &n_st_menu, &l_st_menu, &["Tắt khởi động cùng Windows", "Mở vị trí file"]);
     let mut t_sm = vec![];
     collect_texts(&n_st_menu, &mut t_sm);
     assert!(t_sm.iter().any(|s| s.contains("Tắt khởi động")));
@@ -1462,18 +1462,18 @@ fn taskmgr_part2_history_connections_startup_and_privacy_settings_render_cleanly
     assert!(!t_sm.iter().any(|s| s == "Xoá khỏi khởi động"));
     app.on(1_000_321, Msg::Do(0, Action::TaskMgr(Do::StartupContextMenu { row_id: 4, anchor_row: 3 })));
     let menu = render_tm(&ink, &app);
-    let laid = look("tac-vu-khoi-dong-xoa-menu", &ink, &menu, false);
-    menu_gets_clicks("tac-vu-khoi-dong-xoa-menu", &menu, &laid, &["Xoá khỏi khởi động"]);
+    let laid = look("tasks-startup-delete-menu", &ink, &menu, false);
+    menu_gets_clicks("tasks-startup-delete-menu", &menu, &laid, &["Xoá khỏi khởi động"]);
     app.on(1_000_322, Msg::Do(0, Action::TaskMgr(Do::StartupDelete(vec!["hklm:run32:OldDriver".into()]))));
     let confirm = render_tm(&ink, &app);
-    let laid = look("tac-vu-khoi-dong-xoa", &ink, &confirm, true);
-    menu_gets_clicks("tac-vu-khoi-dong-xoa", &confirm, &laid, &["Xoá", "Huỷ"]);
+    let laid = look("tasks-startup-delete", &ink, &confirm, true);
+    menu_gets_clicks("tasks-startup-delete", &confirm, &laid, &["Xoá", "Huỷ"]);
 
     // 11. Cài đặt -> Riêng tư: có công tắc Ghi lịch sử tác vụ và nút Xoá lịch sử.
     let s_priv = Settings { tab: SetTab::Privacy, hello: false, ..Settings::default() };
     let pf = frames::settings(&Cx::new(&app, 0, &ink), &s_priv);
     let pn = pf.content.fill(pf.fill);
-    let pl = look("cai-dat-rieng-tu", &ink, &pn, false);
+    let pl = look("settings-privacy", &ink, &pn, false);
     assert_eq!((pl.rect.w, pl.rect.h), view::settings::SIZE);
     let mut p_texts = vec![];
     collect_texts(&pn, &mut p_texts);
@@ -1551,7 +1551,7 @@ fn taskmgr_restored_pos_keeps_title_bar_visible_after_monitor_unplug() {
         }
         let out_dir = std::path::Path::new(&dir);
         std::fs::create_dir_all(out_dir).unwrap();
-        save_png(&canvas, &out_dir.join("tac-vu-khoi-phuc-rut-man.png")).unwrap();
+        save_png(&canvas, &out_dir.join("tasks-restore-narrowed.png")).unwrap();
     }
 }
 
@@ -1572,7 +1572,7 @@ fn startup_english_and_narrow() {
     app.monitors[0].scale = 1.0;
     look("startup-remove-narrow", &ink, &render_tm(&ink, &app), true);
     pilune_core::lang::set_english(false);
-    look("tac-vu-khoi-dong-hep", &ink, &render_tm(&ink, &app), true);
+    look("tasks-startup-narrow", &ink, &render_tm(&ink, &app), true);
 }
 
 #[test]
@@ -1624,7 +1624,7 @@ fn overlay_buttons_win_over_rows() {
     check_buttons("kệ file", &shelf, &laid, true);
     if let Some(dir) = std::env::var_os("PILUNE_OUT") {
         std::fs::create_dir_all(&dir).unwrap();
-        save_png(&paint(&ink, &shelf, &laid, 1.), &std::path::Path::new(&dir).join("ke-file-menu.png")).unwrap();
+        save_png(&paint(&ink, &shelf, &laid, 1.), &std::path::Path::new(&dir).join("shelf-file-menu.png")).unwrap();
     }
     let tree = pilune_ui::hit::build(&shelf, &laid, (0., 0.), &Default::default());
     let target = tree.targets.iter().find(|t| t.label.as_deref() == Some("3.txt")).unwrap();

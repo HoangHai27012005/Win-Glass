@@ -161,13 +161,13 @@ pub fn guess_words(text: &str, at: Ms, end: Ms) -> Vec<(Ms, usize)> {
         if matches!(c, '\u{3099}' | '\u{309a}') {
             continue;
         }
-        let han = matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}');
-        if gap || han {
+        let cjk = matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}');
+        if gap || cjk {
             parts.push((i, 0.));
         }
         gap = false;
         let Some((_, beats)) = parts.last_mut() else { continue };
-        *beats += if han || matches!(c, '\u{ac00}'..='\u{d7a3}') {
+        *beats += if cjk || matches!(c, '\u{ac00}'..='\u{d7a3}') {
             1.
         } else if ",.;:!?…".contains(c) {
             0.5
@@ -598,7 +598,7 @@ mod tests {
         let m = sample_media("Đêm mưa", 5_000, 1_000, true);
         let key = track_key(&m).unwrap();
 
-        // Khi `config.nhac.loi` bật và nhạc đang phát: hỏi lời đúng 1 lần.
+        // Khi `config.music.lyrics` bật và nhạc đang phát: hỏi lời đúng 1 lần.
         let fx = app.on(1_000, Msg::Event(Event::Media(Some(m.clone()))));
         assert!(fx.contains(&Effect::FetchLyrics(key.clone())));
         // Mọi màn hình đều đang toàn màn hình thì không hỏi, vì không ai thấy lời.
@@ -644,10 +644,10 @@ mod tests {
         let fx_away = app.on(14_100, Msg::Event(Event::Away(true)));
         assert!(fx_away.contains(&Effect::Wake(None)));
 
-        // Tắt `config.nhac.loi` -> trả None và không hỏi lời cho bài mới.
+        // Tắt `config.music.lyrics` -> trả None và không hỏi lời cho bài mới.
         app.on(15_000, Msg::Event(Event::Away(false)));
         let mut cfg = app.config.clone();
-        cfg.nhac.loi = false;
+        cfg.music.lyrics = false;
         app.on(15_100, Msg::Event(Event::Config(Box::new(cfg))));
         assert_eq!(app.current_lyric(), None);
         let fx_off = app.on(15_200, Msg::Event(Event::Media(Some(sample_media("Bài mới", 0, 15_200, true)))));
@@ -688,7 +688,7 @@ mod tests {
         app.on(3001, Msg::Do(0, Action::PillClick));
         assert_eq!(app.page_index(), 1);
         assert!(!app.lyrics_from_media());
-        app.config.pill.trang.clear();
+        app.config.pill.pages.clear();
         app.on(3002, open(Page::Lyrics));
         assert!(app.lyrics_from_media());
         app.on(3003, Msg::Do(0, Action::Back));
@@ -703,7 +703,7 @@ mod tests {
             if page == Page::Home {
                 app.select_page(1);
             } else {
-                app.config.pill.trang.clear();
+                app.config.pill.pages.clear();
             }
             let m = sample_media("Gió", 0, 0, true);
             let key = track_key(&m).unwrap();
@@ -716,7 +716,7 @@ mod tests {
             app.on(4900, scroll());
             assert_eq!(app.lyrics.preview, Some(2));
             app.on(4901, Msg::Do(0, Action::Lyric(LyricDo::Follow)));
-            app.config.thanh.truot = 0;
+            app.config.bar.slide = 0;
             app.on(4902, scroll());
             assert_eq!(app.lyrics.preview, Some(1));
             app.on(9402, Msg::Event(Event::Wake));

@@ -42,35 +42,35 @@ fn config_defaults_and_empty_file() {
 
 #[test]
 fn config_reads_open_by_and_shape() {
-    let c = config::parse("[pill]\ndang = \"notch\"\nmo_bang = \"bam\"\n").unwrap();
-    assert_eq!(c.pill.dang, Shape::Notch);
-    assert_eq!(c.pill.mo_bang, OpenBy::Bam);
+    let c = config::parse("[pill]\nshape = \"notch\"\nopen_by = \"click\"\n").unwrap();
+    assert_eq!(c.pill.shape, Shape::Notch);
+    assert_eq!(c.pill.open_by, OpenBy::Click);
 }
 
 #[test]
 fn config_unknown_keys_and_syntax_errors_report_the_line() {
-    let text = "[pill]\ndang = \"noi\"\n# dòng 3\nkhoa_la = 123\n";
+    let text = "[pill]\nshape = \"floating\"\n# dòng 3\nkhoa_la = 123\n";
     let err = config::parse(text).unwrap_err();
     assert!(err.contains("dòng 4"), "thiếu số dòng: {err}");
 
     let err_top = config::parse("# 1\n# 2\nmuc_la = true\n").unwrap_err();
     assert!(err_top.contains("dòng 3"), "thiếu số dòng gốc: {err_top}");
 
-    let half = "[pill]\ndang = \"noi\n";
+    let half = "[pill]\nshape = \"floating\n";
     let err_half = config::parse(half).unwrap_err();
     assert!(err_half.contains("dòng 2"), "thiếu số dòng khi ghi dở: {err_half}");
 
-    let bad_val = "[pill]\nmo_bang = \"sai\"\n";
+    let bad_val = "[pill]\nopen_by = \"sai\"\n";
     let err_val = config::parse(bad_val).unwrap_err();
     assert!(err_val.contains("dòng 2"), "thiếu số dòng giá trị sai: {err_val}");
 
     // Khoá hợp lệ ở mục trên nhưng lạ ở mục dưới vẫn phải chỉ đúng dòng.
-    let dup = "[pill]\ndang = \"noi\"\n[don_ram]\ndang = \"noi\"\n";
+    let dup = "[pill]\nshape = \"floating\"\n[ram]\nshape = \"floating\"\n";
     let err_dup = config::parse(dup).unwrap_err();
     assert!(err_dup.contains("dòng 4"), "chỉ nhầm dòng: {err_dup}");
 
     // BOM đầu file vẫn đọc bình thường.
-    assert_eq!(config::parse("\u{feff}[pill]\nmo_bang = \"bam\"\n").unwrap().pill.mo_bang, OpenBy::Bam);
+    assert_eq!(config::parse("\u{feff}[pill]\nopen_by = \"click\"\n").unwrap().pill.open_by, OpenBy::Click);
 }
 
 #[test]
@@ -79,25 +79,25 @@ fn config_edit_keeps_comments_order_and_unknown_keys() {
 # Ghi chú đầu file
 [pill]
 # Dáng pill
-dang = \"notch\" # ghi chú cuối dòng
+shape = \"notch\" # ghi chú cuối dòng
 khoa_rieng = \"giu-nguyen\"
 
-[ung_dung]
+[apps]
 # Danh sách app ghim
-ghim = [\"old\"] # giữ luôn
+pinned = [\"old\"] # giữ luôn
 
-[don_ram]
-tu_don = false
+[ram]
+auto = false
 ";
     let edited = config::edit(src, &Edit::PinnedApps(vec!["vscode".into(), "terminal".into()])).unwrap();
-    assert!(edited.starts_with("# Ghi chú đầu file\n[pill]\n# Dáng pill\ndang = \"notch\" # ghi chú cuối dòng\nkhoa_rieng = \"giu-nguyen\"\n\n[ung_dung]\n# Danh sách app ghim\n"));
+    assert!(edited.starts_with("# Ghi chú đầu file\n[pill]\n# Dáng pill\nshape = \"notch\" # ghi chú cuối dòng\nkhoa_rieng = \"giu-nguyen\"\n\n[apps]\n# Danh sách app ghim\n"));
     assert!(edited.contains("# giữ luôn"));
-    assert!(edited.ends_with("\n[don_ram]\ntu_don = false\n"));
+    assert!(edited.ends_with("\n[ram]\nauto = false\n"));
     // Chỉ thay phần ung_dung.ghim, các phần khác nguyên vẹn.
     let no_unknown = edited.replace("khoa_rieng = \"giu-nguyen\"\n", "");
     let parsed = config::parse(&no_unknown).unwrap();
-    assert_eq!(parsed.ung_dung.ghim, Some(vec!["vscode".into(), "terminal".into()]));
-    assert_eq!(parsed.pill.dang, Shape::Notch);
+    assert_eq!(parsed.apps.pinned, Some(vec!["vscode".into(), "terminal".into()]));
+    assert_eq!(parsed.pill.shape, Shape::Notch);
 }
 
 #[test]
@@ -105,17 +105,17 @@ fn config_edit_adds_missing_sections_and_leaves_broken_files() {
     let added = config::edit(config::DEFAULT, &Edit::PinnedApps(vec!["edge".into()])).unwrap();
     assert!(added.contains('#'));
     let parsed = config::parse(&added).unwrap();
-    assert_eq!(parsed.ung_dung.ghim, Some(vec!["edge".into()]));
+    assert_eq!(parsed.apps.pinned, Some(vec!["edge".into()]));
 
     // Bảng viết gọn trên một dòng vẫn sửa được.
-    let put = |section: &str| Edit::Put(section.into(), "noi".into(), config::Value::Text("Huế".into()));
-    for (src, section) in [("thoi_tiet = { noi = \"Vinh\" }\n", "thoi_tiet"), ("plugin = { coin = { noi = \"a\" } }\n", "plugin.coin")] {
+    let put = |section: &str| Edit::Put(section.into(), "place".into(), config::Value::Text("Huế".into()));
+    for (src, section) in [("weather = { place = \"Vinh\" }\n", "weather"), ("plugin = { coin = { place = \"a\" } }\n", "plugin.coin")] {
         let out = config::edit(src, &put(section)).unwrap();
         let tight = out.replace(' ', "");
-        assert!(tight.contains(&format!("[{section}]\nnoi=\"Huế\"")), "{out}");
+        assert!(tight.contains(&format!("[{section}]\nplace=\"Huế\"")), "{out}");
     }
     let from_empty = config::edit("", &Edit::PinnedApps(vec!["a".into()])).unwrap();
-    assert_eq!(config::parse(&from_empty).unwrap().ung_dung.ghim, Some(vec!["a".into()]));
+    assert_eq!(config::parse(&from_empty).unwrap().apps.pinned, Some(vec!["a".into()]));
 
     let tray = config::edit(
         "",
@@ -123,16 +123,16 @@ fn config_edit_adds_missing_sections_and_leaves_broken_files() {
     )
     .unwrap();
     let p_tray = config::parse(&tray).unwrap();
-    assert_eq!(p_tray.khay.ghim, Some(vec!["unikey".into()]));
-    assert_eq!(p_tray.khay.thu_tu, vec!["docker", "discord"]);
+    assert_eq!(p_tray.tray.pinned, Some(vec!["unikey".into()]));
+    assert_eq!(p_tray.tray.order, vec!["docker", "discord"]);
 
     let z = config::edit(config::DEFAULT, &Edit::CleanZones(vec![1, 2, 6])).unwrap();
     let z = config::edit(&z, &Edit::AutoClean(true)).unwrap();
     let pz = config::parse(&z).unwrap();
-    assert_eq!(pz.don_ram.vung, vec![1, 2, 6]);
-    assert!(pz.don_ram.tu_don);
+    assert_eq!(pz.ram.zones, vec![1, 2, 6]);
+    assert!(pz.ram.auto);
 
-    assert!(config::edit("[pill\ndang = ", &Edit::AutoClean(true)).is_err());
+    assert!(config::edit("[pill\nshape = ", &Edit::AutoClean(true)).is_err());
 }
 
 // ---- Màu từ hình nền ----
@@ -397,7 +397,7 @@ fn agents_display_tools_and_models() {
     assert_eq!(agents::display("codex", "gpt-5.4"), (Tool::Codex, "GPT-5.4".into()));
     assert_eq!(agents::display("codex", ""), (Tool::Codex, "Codex".into()));
     assert_eq!(agents::display("opencode_1", "claude-sonnet-4"), (Tool::OpenCode, "Sonnet".into()));
-    assert_eq!(agents::display("khac", ""), (Tool::Other, "Khac".into()));
+    assert_eq!(agents::display("other", ""), (Tool::Other, "Other".into()));
 }
 
 // ---- Định dạng tiếng Việt ----

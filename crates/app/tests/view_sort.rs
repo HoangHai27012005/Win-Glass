@@ -126,17 +126,17 @@ fn sort_pages() {
             name,
         );
     };
-    page(&a, 600., "danh-sach");
+    page(&a, 600., "list");
     a.sort.expanded.insert("Tài liệu".into());
-    page(&a, 600., "mo-nhom");
-    page(&a, 520., "bang-520");
+    page(&a, 600., "open-group");
+    page(&a, 520., "panel-520");
     {
         use pilune_core::{
             app::Open,
             config::Edge,
             msg::{Page, Place},
         };
-        a.config.thanh.vi_tri = Edge::Duoi;
+        a.config.bar.position = Edge::Bottom;
         a.monitors[0].rect.h = 768;
         a.monitors[0].rect.w = 1366;
         a.open = Some(Open {
@@ -168,7 +168,7 @@ fn sort_pages() {
         }
         a.monitors[0].scale = 1.;
         a.open = None;
-        page(&a, 664., "thanh-duoi-768");
+        page(&a, 664., "bottom-bar-768");
     }
     a.sort.file_menu = Some(SortFileMenu {
         path: r"C:\Demo\Downloads\Báo cáo.pdf".into(),
@@ -179,18 +179,18 @@ fn sort_pages() {
     a.sort.file_menu = None;
     a.sort.expanded.clear();
     a.sort.expanded.insert(UNMATCHED_GROUP.into());
-    page(&a, 600., "chua-co-luat");
+    page(&a, 600., "no-rules");
     a.sort.expanded.clear();
     a.sort.interrupted.push(run.clone());
-    page(&a, 600., "do-dang");
+    page(&a, 600., "unfinished");
     a.sort.interrupted.clear();
     a.sort.busy = true;
     a.sort.progress = "Đang chuyển 8 file…".into();
-    page(&a, 600., "dang-chuyen");
+    page(&a, 600., "moving");
     a.sort.busy = false;
     let saved = a.sort.plan.take();
     a.sort.just_done = Some(run);
-    page(&a, 600., "da-chuyen");
+    page(&a, 600., "moved");
     let done = a.sort.just_done.as_mut().unwrap();
     done.status = RunStatus::Pending;
     done.moves.clear();
@@ -205,11 +205,11 @@ fn sort_pages() {
         },
     ];
     a.sort.interrupted.push(done.clone());
-    page(&a, 600., "khoi-phuc-do-dang");
+    page(&a, 600., "restore-unfinished");
     a.sort.interrupted.clear();
     a.sort.just_done = None;
     a.sort.error = Some("Thư mục chứa dự án mã nguồn.".into());
-    page(&a, 600., "tu-choi");
+    page(&a, 600., "refused");
     a.sort.error = None;
     page(&a, 600., "trong");
     a.sort.plan = saved;
@@ -226,7 +226,7 @@ fn sort_pages() {
             assert!(has(&n, "4 file trong Tải xuống khớp"));
         }
     };
-    rules(&a, "luat");
+    rules(&a, "rule");
     a.on(
         2,
         Msg::Do(
@@ -237,7 +237,7 @@ fn sort_pages() {
             }),
         ),
     );
-    rules(&a, "sua-luat");
+    rules(&a, "edit-rule");
     a.sort.editor = None;
     a.on(
         3,

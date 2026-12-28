@@ -75,13 +75,13 @@ fn setup_window_renders_every_state_cleanly() {
     let locked = "Không ghi được pilune.exe: file đang được một tiến trình khác giữ.";
     use setup_view::Phase;
     let cases = [
-        ("cai-san-sang", Phase::Ready, None, "Cài đặt"),
-        ("cai-cap-nhat", Phase::Ready, Some("0.0.9"), "Cập nhật"),
-        ("cai-dang-cai", Phase::Installing(1), None, "Đang cài"),
-        ("cai-dang-cap-nhat", Phase::Installing(3), Some("0.0.9"), "Đang cập nhật"),
-        ("cai-xong", Phase::Done(None), None, "Xong"),
-        ("cai-xong-con-nhac", Phase::Done(Some(hook.into())), Some("0.1.0"), "Xong"),
-        ("cai-loi", Phase::Error(locked.into()), None, "Thử lại"),
+        ("installer-ready", Phase::Ready, None, "Cài đặt"),
+        ("installer-update", Phase::Ready, Some("0.0.9"), "Cập nhật"),
+        ("installer-working", Phase::Installing(1), None, "Đang cài"),
+        ("installer-updating", Phase::Installing(3), Some("0.0.9"), "Đang cập nhật"),
+        ("installer-done", Phase::Done(None), None, "Xong"),
+        ("installer-done-music-still-on", Phase::Done(Some(hook.into())), Some("0.1.0"), "Xong"),
+        ("installer-error", Phase::Error(locked.into()), None, "Thử lại"),
     ]
     .map(|(name, phase, old, button)| {
         let model = setup_view::Model {
@@ -112,11 +112,11 @@ fn about_page_shows_every_update_state() {
     let mut app = sample::app(&|name| sample_pic(&ink, name));
     let s = Settings { tab: Tab::About, ..Settings::default() };
     for (name, state, button) in [
-        ("cap-nhat-cho", Update::Idle, Some("Tìm bản mới")),
-        ("cap-nhat-tai", Update::Getting { version: "0.2.0".into(), percent: 45 }, None),
-        ("cap-nhat-san-sang", Update::Ready("0.2.0".into()), Some("Cập nhật ngay")),
-        ("cap-nhat-chua-cai", Update::NotInstalled, None),
-        ("cap-nhat-loi", Update::Failed("Hết hạn kết nối".into()), Some("Tìm bản mới")),
+        ("update-wait", Update::Idle, Some("Tìm bản mới")),
+        ("update-downloading", Update::Getting { version: "0.2.0".into(), percent: 45 }, None),
+        ("update-ready", Update::Ready("0.2.0".into()), Some("Cập nhật ngay")),
+        ("update-not-set-up", Update::NotInstalled, None),
+        ("update-error", Update::Failed("Hết hạn kết nối".into()), Some("Tìm bản mới")),
     ] {
         app.update = state;
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
@@ -136,12 +136,12 @@ fn hello_settings_tab_renders_with_all_first_run_items() {
     let ink = Ink::new().unwrap();
     let mut app = sample::app(&|name| sample_pic(&ink, name));
     app.autostart = true;
-    app.config.thoi_tiet.noi = "Hà Nội".into();
+    app.config.weather.place = "Hà Nội".into();
 
     let s = Settings { tab: Tab::Hello, hello: true, ..Settings::default() };
     let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
     let node = f.content.fill(f.fill);
-    let laid = look("cai-dat-bat-dau", &ink, &node, false);
+    let laid = look("settings-start", &ink, &node, false);
     assert_eq!((laid.rect.w, laid.rect.h), view::settings::SIZE);
 
     let mut texts = vec![];
@@ -165,24 +165,24 @@ fn hello_settings_tab_renders_with_all_first_run_items() {
 
     // Trạng thái chưa chọn thời tiết và chưa có công cụ AI nào.
     app.quotas.clear();
-    app.config.thoi_tiet.noi.clear();
+    app.config.weather.place.clear();
     let f2 = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
     let node2 = f2.content.fill(f2.fill);
-    let laid2 = look("cai-dat-bat-dau-trong", &ink, &node2, false);
+    let laid2 = look("settings-start-empty", &ink, &node2, false);
     assert_eq!((laid2.rect.w, laid2.rect.h), view::settings::SIZE);
 
     // Ảnh tham khảo trang Thanh (không có trang Bắt đầu) để đặt cạnh soi bằng mắt.
     let ref_s = Settings { tab: Tab::Bar, hello: false, ..Settings::default() };
     let ref_f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &ref_s);
     let ref_node = ref_f.content.fill(ref_f.fill);
-    let ref_laid = look("cai-dat-tham-khao-thanh", &ink, &ref_node, false);
+    let ref_laid = look("settings-reference-bar", &ink, &ref_node, false);
     assert_eq!((ref_laid.rect.w, ref_laid.rect.h), view::settings::SIZE);
 
     // Trang Start và phím có đủ 3 công tắc mới của bảng [phim].
     let start_s = Settings { tab: Tab::Start, advanced: true, hello: false, ..Settings::default() };
     let start_f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &start_s);
     let start_node = start_f.content.fill(start_f.fill);
-    let start_laid = look("cai-dat-start-phim", &ink, &start_node, false);
+    let start_laid = look("settings-start-keys", &ink, &start_node, false);
     assert_eq!((start_laid.rect.w, start_laid.rect.h), view::settings::SIZE);
     let mut start_texts = vec![];
     collect_texts(&start_node, &start_laid, &mut start_texts);
@@ -229,13 +229,13 @@ fn settings_window_fits_high_dpi_and_small_screens() {
     let s = Settings { tab: Tab::Look, hello: false, ..Settings::default() };
 
     let cases = [
-        (1366, 768, 1.0_f32, "cai-dat-1366x768-100"),
-        (1366, 768, 1.5_f32, "cai-dat-1366x768-150"),
-        (1366, 768, 2.0_f32, "cai-dat-1366x768-200"),
-        (1280, 720, 1.5_f32, "cai-dat-1280x720-150"),
-        (1920, 1080, 1.0_f32, "cai-dat-1920x1080-100"),
-        (1920, 1080, 1.5_f32, "cai-dat-1920x1080-150"),
-        (1920, 1080, 2.0_f32, "cai-dat-1920x1080-200"),
+        (1366, 768, 1.0_f32, "settings-1366x768-100"),
+        (1366, 768, 1.5_f32, "settings-1366x768-150"),
+        (1366, 768, 2.0_f32, "settings-1366x768-200"),
+        (1280, 720, 1.5_f32, "settings-1280x720-150"),
+        (1920, 1080, 1.0_f32, "settings-1920x1080-100"),
+        (1920, 1080, 1.5_f32, "settings-1920x1080-150"),
+        (1920, 1080, 2.0_f32, "settings-1920x1080-200"),
     ];
 
     for (sw, sh, dpi_scale, name) in cases {
@@ -327,10 +327,10 @@ fn wallpaper_page_targets_a_display_and_shows_the_gallery() {
     let set = |a: Action| Action::Settings(Do::Wall(Box::new(a)));
     let list = app.coding.walls.as_ref().unwrap().list.clone();
     for (name, wall, on, state) in [
-        ("hinh-nen-tranh", WallTab::Art, None, WallsState::Ok),
-        ("hinh-nen-cua-toi", WallTab::Mine, Some(1), WallsState::Ok),
-        ("hinh-nen-mat-mang", WallTab::Nature, None, WallsState::Offline),
-        ("hinh-nen-dang-tai", WallTab::Nature, None, WallsState::Loading),
+        ("wallpaper-art", WallTab::Art, None, WallsState::Ok),
+        ("wallpaper-mine", WallTab::Mine, Some(1), WallsState::Ok),
+        ("wallpaper-offline", WallTab::Nature, None, WallsState::Offline),
+        ("wallpaper-downloading", WallTab::Nature, None, WallsState::Loading),
     ] {
         let s = Settings { tab: Tab::Walls, wall, wall_on: on, ..Settings::default() };
         let walls = app.coding.walls.as_mut().unwrap();

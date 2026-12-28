@@ -104,7 +104,7 @@ fn serve(tx: mpsc::Sender<usize>) {
 fn cycles() {
     let (tx, rx) = mpsc::channel();
     let join = thread::Builder::new()
-        .name("khay-mau".into())
+        .name("tray-sample".into())
         .spawn(move || serve(tx))
         .unwrap();
     let h = HWND(rx.recv().unwrap() as _);
@@ -213,7 +213,7 @@ fn cycles() {
 fn dc_lives_only_on_the_reader_thread() {
     use windows::Win32::Graphics::Gdi::{GetCurrentObject, OBJ_BITMAP};
     let thread = thread::Builder::new()
-        .name("doc-icon".into())
+        .name("read-icons".into())
         .spawn(|| {
             // SAFETY: Mượn icon hệ thống, không huỷ.
             let icon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap() };

@@ -74,7 +74,7 @@ fn subscriptions() {
     for english in [false, true] {
         lang::set_english(english);
         let mut app = App::new(Default::default(), Default::default());
-        app.config.pill.o = vec!["lich".into(), "goi".into()];
+        app.config.pill.tiles = vec!["calendar".into(), "subscriptions".into()];
         let dn = day_number(2026, 12, 25) as i32;
         for (i, name) in [
             "Netflix",
@@ -126,10 +126,10 @@ fn subscriptions() {
             )
         };
         snap("pill", view::pill(&cx));
-        snap("thanh", view::cluster(&cx, view::Cluster::Widget("goi")));
-        snap("lich", view::card(&cx, &Card::Widget("lich")));
-        snap("danh-sach", view::card(&cx, &Card::Widget("goi")));
-        snap("hom-nay", view::panel(&cx, Page::Home));
+        snap("thanh", view::cluster(&cx, view::Cluster::Widget("subscriptions")));
+        snap("calendar", view::card(&cx, &Card::Widget("calendar")));
+        snap("list", view::card(&cx, &Card::Widget("subscriptions")));
+        snap("today", view::panel(&cx, Page::Home));
         app.on(
             2,
             Msg::Do(
@@ -138,8 +138,8 @@ fn subscriptions() {
             ),
         );
         snap(
-            "them",
-            view::card(&Cx::new(&app, 0, &ink), &Card::Widget("goi")),
+            "add",
+            view::card(&Cx::new(&app, 0, &ink), &Card::Widget("subscriptions")),
         );
         let change = |app: &mut App, a| {
             app.on(
@@ -149,15 +149,15 @@ fn subscriptions() {
         };
         change(&mut app, Do::Type(0, "spot".into()));
         snap(
-            "tim",
-            view::card(&Cx::new(&app, 0, &ink), &Card::Widget("goi")),
+            "search",
+            view::card(&Cx::new(&app, 0, &ink), &Card::Widget("subscriptions")),
         );
         change(&mut app, Do::Pick(0, "Spotify".into()));
         change(&mut app, Do::Type(1, "59000".into()));
         change(&mut app, Do::Calendar(Some((4, dn.into()))));
         snap(
-            "ngay",
-            view::card(&Cx::new(&app, 0, &ink), &Card::Widget("goi")),
+            "day",
+            view::card(&Cx::new(&app, 0, &ink), &Card::Widget("subscriptions")),
         );
         change(&mut app, Do::Pick(4, "31/01/2027".into()));
         change(&mut app, Do::Save);

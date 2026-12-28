@@ -21,8 +21,8 @@ pub static QUICK: crate::lang::Table<(&'static str, &'static str)> = crate::lang
 ]);
 
 pub(super) fn active_pair(app: &App) -> (String, String) {
-    let cfg_from = norm_code(&app.config.tien_te.tu, "USD");
-    let cfg_to = norm_code(&app.config.tien_te.sang, "VND");
+    let cfg_from = norm_code(&app.config.currency.from, "USD");
+    let cfg_to = norm_code(&app.config.currency.to, "VND");
     let st = &app.widgets.online;
     (st.money_from.clone().unwrap_or(cfg_from), st.money_to.clone().unwrap_or(cfg_to))
 }
@@ -115,14 +115,14 @@ fn amount_action(s: String) -> Action {
 }
 
 fn bar_chip(app: &App, rep: &MoneyReport) -> Vec<Bit> {
-    let tu = norm_code(&app.config.tien_te.tu, "USD");
-    let sang = norm_code(&app.config.tien_te.sang, "VND");
-    let Some(rate) = cross_rate(&rep.rates, &tu, &sang) else {
-        return vec![Bit::Text(tu, Tone::Muted), Bit::Text("—".into(), Tone::Muted)];
+    let from_code = norm_code(&app.config.currency.from, "USD");
+    let to_code = norm_code(&app.config.currency.to, "VND");
+    let Some(rate) = cross_rate(&rep.rates, &from_code, &to_code) else {
+        return vec![Bit::Text(from_code, Tone::Muted), Bit::Text("—".into(), Tone::Muted)];
     };
-    let mut chip = vec![Bit::Text(tu, Tone::Muted), Bit::Number(fmt_amount(rate))];
-    if sang != "VND" {
-        chip.push(Bit::Text(sang, Tone::Muted));
+    let mut chip = vec![Bit::Text(from_code, Tone::Muted), Bit::Number(fmt_amount(rate))];
+    if to_code != "VND" {
+        chip.push(Bit::Text(to_code, Tone::Muted));
     }
     chip
 }

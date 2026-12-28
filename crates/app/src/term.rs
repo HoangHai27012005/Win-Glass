@@ -288,7 +288,7 @@ fn input(q: &Queue, gate: &Gate, hwnd: HWND, msg: u32, w: usize, l: isize) -> bo
 impl Shell {
     pub(super) fn term_config_changed(&mut self) {
         self.term.force = true;
-        if !self.app.config.terminal.bat {
+        if !self.app.config.terminal.enabled {
             self.term.tabs.visible = false;
         }
         self.term_refresh();
@@ -315,10 +315,10 @@ impl Shell {
         self.queue.push(Item::Term(Event::Tick));
     }
     pub(super) fn term_open(&mut self, dir: String) {
-        self.term_start(dir, self.app.config.terminal.quan_tri);
+        self.term_start(dir, self.app.config.terminal.admin);
     }
     fn term_start(&mut self, dir: String, admin: bool) {
-        let shell = self.app.config.terminal.vo.clone();
+        let shell = self.app.config.terminal.shell.clone();
         let id = self.term.tabs.add(dir.clone());
         let tab = self.term.tabs.get(id).unwrap();
         tab.admin = admin;
@@ -376,7 +376,7 @@ impl Shell {
     }
     pub(super) fn term_event(&mut self, e: Event) {
         let id = self.term.tabs.active;
-        if matches!(e, Event::Cmd(_)) && !self.app.config.terminal.bat {
+        if matches!(e, Event::Cmd(_)) && !self.app.config.terminal.enabled {
             return;
         }
         match e {
@@ -390,7 +390,7 @@ impl Shell {
                     .as_ref()
                     .map(|p| p.repo.path.clone())
                     .unwrap_or_default();
-                self.term_start(dir, c == Cmd::Admin || self.app.config.terminal.quan_tri);
+                self.term_start(dir, c == Cmd::Admin || self.app.config.terminal.admin);
             }
             Event::Cmd(Cmd::Select(_) | Cmd::Toggle) => {
                 let id = if let Event::Cmd(Cmd::Select(i)) = e {
@@ -571,7 +571,7 @@ impl Shell {
             .term
             .tabs
             .alert()
-            .filter(|_| self.app.config.terminal.bat);
+            .filter(|_| self.app.config.terminal.enabled);
         if !self.term.tabs.visible {
             self.term.tabs.hide();
             self.term.win = None;
@@ -585,11 +585,11 @@ impl Shell {
     }
     fn term_rect(&self) -> (RectF, Size, f32, f32) {
         let m = &self.monitors[self.term.monitor].screen.info;
-        let size = self.app.config.terminal.co_chu as f32;
+        let size = self.app.config.terminal.font_size as f32;
         let h = (size * 1.45).ceil();
         let w = (m.rect.w as f32 / m.scale * 0.8).floor();
-        let height = (m.rect.h as f32 / m.scale * self.app.config.terminal.cao).floor();
-        let cols = ((w - 24.) / width(&self.app.config.terminal.chu, size)).max(2.) as usize;
+        let height = (m.rect.h as f32 / m.scale * self.app.config.terminal.height).floor();
+        let cols = ((w - 24.) / width(&self.app.config.terminal.font, size)).max(2.) as usize;
         let lines = ((height - 56.) / h).max(1.) as usize;
         let bar = crate::frames::bar_strip(&self.app.config);
         let height = (lines as f32 * h + 56.).max(match self.term.tabs.question {
@@ -652,7 +652,7 @@ impl Shell {
             crate::view::term::update(
                 &mut self.term.rows,
                 &mut s,
-                &self.app.config.terminal.chu,
+                &self.app.config.terminal.font,
                 size,
                 self.term.force || resize,
             );
@@ -736,7 +736,7 @@ impl Shell {
             if y < 0. || x < 0. || x >= r.w - 24. || y >= r.h - 56. {
                 return;
             }
-            let col = ((x / width(&self.app.config.terminal.chu, size)) as usize).min(dims.0 - 1);
+            let col = ((x / width(&self.app.config.terminal.font, size)) as usize).min(dims.0 - 1);
             let row = ((y / h) as usize).min(dims.1 - 1);
             let point = Point::new(
                 Line(row as i32 - s.term.grid().display_offset() as i32),

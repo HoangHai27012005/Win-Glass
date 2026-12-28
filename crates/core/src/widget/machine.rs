@@ -219,9 +219,9 @@ pub enum Ask {
 /// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
-        "mang" => Some(traffic_face(app)),
+        "network" => Some(traffic_face(app)),
         "ping" => Some(ping_face(app)),
-        "don_may" => {
+        "cleanup" => {
             let chip = app.widgets.machine.drives.iter().find(|d| d.system).map_or_else(
                 || Bit::Text("…".into(), Tone::Muted),
                 |d| Bit::Text(
@@ -231,13 +231,13 @@ pub fn face(app: &App, id: &str) -> Option<Face> {
             );
             Some(Face { chip: vec![chip], card: vec![] })
         }
-        "o_dia" => Some(disks_face(app)),
-        "thung_rac" => Some(bin_face(app)),
-        "pin" => Some(battery_face(app)),
-        "pin_thiet_bi" => Some(device_batteries_face(app)),
-        "may_chay" => Some(uptime_face(app)),
-        "thoi_gian_may" => Some(screen_time_face(app)),
-        "nut_nhanh" => Some(quick_actions_face(app)),
+        "disks" => Some(disks_face(app)),
+        "recycle_bin" => Some(bin_face(app)),
+        "battery" => Some(battery_face(app)),
+        "device_batteries" => Some(device_batteries_face(app)),
+        "uptime" => Some(uptime_face(app)),
+        "screen_time" => Some(screen_time_face(app)),
+        "quick_commands" => Some(quick_actions_face(app)),
         _ => None,
     }
 }
@@ -263,7 +263,7 @@ pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) 
             st.drives = drives;
         }
         Data::DiskActivity(act) => {
-            if is_open(app, "o_dia") {
+            if is_open(app, "disks") {
                 app.widgets.machine.disk_activity = act;
             }
         }
@@ -316,15 +316,15 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
             }
         }
         Do::Run(i) => {
-            let Some((_, line)) = app.config.nut_nhanh.commands().nth(i) else { return };
+            let Some((_, line)) = app.config.quick_commands.commands().nth(i) else { return };
             let path = app.coding.project.as_ref().map(|p| p.repo.path.as_str());
-            if line.contains("{du_an}") && path.is_none() {
+            if line.contains("{project}") && path.is_none() {
                 app.state.pill.show_said(now, crate::t!("Chưa có dự án nào đang mở", "No open projects").into(), FEEDBACK_MS);
                 return;
             }
-            // Người dùng tự bọc `"{du_an}"` hay không thì đường dẫn cũng chỉ có một cặp nháy.
+            // Người dùng tự bọc `"{project}"` hay không thì đường dẫn cũng chỉ có một cặp nháy.
             let quoted = format!("\"{}\"", path.unwrap_or_default());
-            let line = line.replace("\"{du_an}\"", "{du_an}").replace("{du_an}", &quoted);
+            let line = line.replace("\"{project}\"", "{project}").replace("{project}", &quoted);
             app.set_open(None, fx);
             fx.push(Effect::Widget(super::Ask::Machine(Ask::Run(line))));
         }
@@ -388,7 +388,7 @@ pub(crate) fn count(app: &mut App, now: Ms) {
 
 /// Nhận icon đã nạp từ `catalog` cho các app đang hiện trong thẻ `thoi_gian_may`.
 pub(crate) fn on_icons(app: &mut App, list: &[(String, Pic)]) {
-    if !is_open(app, "thoi_gian_may") {
+    if !is_open(app, "screen_time") {
         return;
     }
     let st = &mut app.widgets.machine;
@@ -405,13 +405,13 @@ pub(crate) fn after(app: &mut App, fx: &mut Vec<Effect>) {
     if app.widgets.machine.tracked.as_ref().map(|t| &t.0) != active.as_ref() {
         app.widgets.machine.tracked = active.map(|name| (name, app.now));
     }
-    if !is_open(app, "thung_rac") {
+    if !is_open(app, "recycle_bin") {
         app.widgets.machine.bin_confirm_until = None;
     }
-    if !is_open(app, "o_dia") {
+    if !is_open(app, "disks") {
         app.widgets.machine.disk_activity = None;
     }
-    if !is_open(app, "thoi_gian_may") {
+    if !is_open(app, "screen_time") {
         app.widgets.machine.usage_picked = None;
         app.widgets.machine.usage_icons.clear();
         app.widgets.machine.usage_asked.clear();
@@ -456,7 +456,7 @@ fn is_open(app: &App, id: &str) -> bool {
 }
 
 fn active_app(app: &App) -> Option<String> {
-    if app.away || app.idle || app.clock.year == 0 || !app.config.thoi_gian_may.bat {
+    if app.away || app.idle || app.clock.year == 0 || !app.config.screen_time.enabled {
         return None;
     }
     let entry = app.apps.iter().find(|a| a.windows.iter().any(|w| w.active))?;
@@ -1033,7 +1033,7 @@ fn usage_app_icon(app: &App, name: &str) -> Option<Pic> {
 }
 
 fn screen_time_face(app: &App) -> Face {
-    let days = crate::config::WeekStart::ThuHai.names();
+    let days = crate::config::WeekStart::Monday.names();
     let usage = &app.saved.widgets.machine.usage;
     let today_num = usage_today_num(app);
     let today = usage.iter().find(|d| d.day == today_num);
@@ -1093,7 +1093,7 @@ fn screen_time_face(app: &App) -> Face {
         })
         .collect();
     if lines.is_empty() {
-        let why = match (app.config.thoi_gian_may.bat, is_today) {
+        let why = match (app.config.screen_time.enabled, is_today) {
             (false, _) => crate::t!("Đang tắt đếm, bật lại ở Cài đặt, Ứng dụng", "Enable tracking in Settings, Apps"),
             (true, true) => crate::t!("Chưa ghi nhận gì hôm nay", "No activity yet today"),
             (true, false) => crate::t!("Không có dữ liệu ngày này", "No data for this day"),
@@ -1121,7 +1121,7 @@ fn screen_time_face(app: &App) -> Face {
 
 fn quick_actions_face(app: &App) -> Face {
     let run = |i| Action::Widget(super::Do::Machine(Do::Run(i)));
-    let own: Vec<_> = app.config.nut_nhanh.commands().enumerate().map(|(i, (name, _))| Button::new(name, run(i))).collect();
+    let own: Vec<_> = app.config.quick_commands.commands().enumerate().map(|(i, (name, _))| Button::new(name, run(i))).collect();
     let mut face = Face {
         chip: Vec::new(),
         card: vec![Block::Buttons(vec![
@@ -1254,7 +1254,7 @@ mod tests {
 
     fn app_with_bar(ids: &[&str]) -> App {
         let mut cfg = Config::default();
-        cfg.thanh.phai = ids.iter().map(|s| (*s).into()).collect();
+        cfg.bar.right = ids.iter().map(|s| (*s).into()).collect();
         let mut app = App::new(cfg, Saved::default());
         app.on(0, Msg::Event(Event::Clock(clock(24, 10, 1))));
         app
@@ -1276,15 +1276,15 @@ mod tests {
     #[test]
     fn all_nine_machine_widgets_return_faces() {
         let app = app_with_bar(&[]);
-        for id in ["mang", "ping", "o_dia", "thung_rac", "pin", "pin_thiet_bi", "may_chay", "thoi_gian_may", "nut_nhanh"] {
+        for id in ["network", "ping", "disks", "recycle_bin", "battery", "device_batteries", "uptime", "screen_time", "quick_commands"] {
             assert!(face(&app, id).is_some(), "thiếu mặt của {id}");
         }
-        assert!(face(&app, "tien_do").is_none());
+        assert!(face(&app, "progress").is_none());
     }
 
     #[test]
     fn traffic_chip_history_copy_ip_and_public_ip_lookup() {
-        let mut app = app_with_bar(&["mang"]);
+        let mut app = app_with_bar(&["network"]);
         for i in 1..=35u64 {
             app.on(
                 i * 2_000,
@@ -1301,7 +1301,7 @@ mod tests {
             );
         }
         assert_eq!(app.widgets.machine.down_history.len(), NET_HISTORY);
-        let f = face(&app, "mang").unwrap();
+        let f = face(&app, "network").unwrap();
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s.starts_with('↓') && s.contains(','))));
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Line(pts, _) if pts.len() == 12)));
         assert!(f.card.iter().any(|b| matches!(b, Block::Chart(c) if !c.bars && c.points.len() == NET_HISTORY)));
@@ -1322,7 +1322,7 @@ mod tests {
                 city: "Hà Nội".into(),
             }))))),
         );
-        let f = face(&app, "mang").unwrap();
+        let f = face(&app, "network").unwrap();
         let text_dump = format!("{:?}", f.card);
         assert!(text_dump.contains("203.0.113.7"));
         assert!(text_dump.contains("VNPT"));
@@ -1360,7 +1360,7 @@ mod tests {
 
     #[test]
     fn disks_chip_system_drive_and_activity_only_when_open() {
-        let mut app = app_with_bar(&["o_dia"]);
+        let mut app = app_with_bar(&["disks"]);
         app.on(
             1_000,
             Msg::Event(Event::Widget(widget::Data::Machine(Data::Drives(vec![
@@ -1368,7 +1368,7 @@ mod tests {
                 Drive { letter: "C:".into(), label: "Windows".into(), free: 212 * GB_U, total: 476 * GB_U, system: true },
             ])))),
         );
-        let f = face(&app, "o_dia").unwrap();
+        let f = face(&app, "disks").unwrap();
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s.contains("212,0 GB"))));
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Meter(v) if (*v - (476.0 - 212.0) / 476.0).abs() < 0.02)));
         assert!(!f.card.iter().any(|b| matches!(b, Block::Tiles(_))), "chưa có số đo đọc/ghi thì không hiện");
@@ -1382,7 +1382,7 @@ mod tests {
         assert!(lines.iter().all(|l| matches!(l.track, Track::Under(_))));
         assert!(lines.iter().any(|l| l.action == Some(Action::FileOpen("C:\\".into()))));
 
-        app.on(2_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("o_dia")))));
+        app.on(2_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("disks")))));
         app.on(
             3_000,
             Msg::Event(Event::Widget(widget::Data::Machine(Data::DiskActivity(Some(DiskActivity {
@@ -1391,7 +1391,7 @@ mod tests {
                 busy: 6.5,
             }))))),
         );
-        let f = face(&app, "o_dia").unwrap();
+        let f = face(&app, "disks").unwrap();
         let tiles = f.card.iter().find_map(|b| match b {
             Block::Tiles(t) => Some(t),
             _ => None,
@@ -1405,11 +1405,11 @@ mod tests {
 
     #[test]
     fn bin_requires_two_presses_within_3_seconds() {
-        let mut app = app_with_bar(&["thung_rac"]);
-        app.on(0, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thung_rac")))));
+        let mut app = app_with_bar(&["recycle_bin"]);
+        app.on(0, Msg::Do(0, Action::Open(Place::Card(Card::Widget("recycle_bin")))));
         app.on(100, Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { snapshot: std::sync::Arc::new(vec![vec![1]]), items: 23, bytes: 418 * MB_U })))));
 
-        let f = face(&app, "thung_rac").unwrap();
+        let f = face(&app, "recycle_bin").unwrap();
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Number(s) if s == "23")));
 
         // Lần 1: chưa dọn, chỉ bật chờ xác nhận và hẹn wake 3 giây.
@@ -1429,7 +1429,7 @@ mod tests {
         assert_eq!(app.widgets.machine.bin_confirm_until, None);
 
         // Bấm 2 lần trong 3 giây: gửi Ask::EmptyBin.
-        app.on(6_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thung_rac")))));
+        app.on(6_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("recycle_bin")))));
         app.on(6_100, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
         let fx = app.on(7_500, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
         assert!(fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin(std::sync::Arc::new(vec![vec![1]]))))));
@@ -1443,17 +1443,17 @@ mod tests {
 
     #[test]
     fn system_battery_source_follows_hotplug() {
-        let mut app = app_with_bar(&["pin"]);
+        let mut app = app_with_bar(&["battery"]);
         for present in [false, true, false] {
             let battery = present.then_some(crate::data::Battery { percent: 50, charging: false });
             app.on(1, Msg::Event(Event::Battery(battery)));
-            assert_eq!(app.widgets.wanted.0.contains(&"pin"), present);
+            assert_eq!(app.widgets.wanted.0.contains(&"battery"), present);
         }
     }
 
     #[test]
     fn battery_present_and_absent() {
-        let mut app = app_with_bar(&["pin"]);
+        let mut app = app_with_bar(&["battery"]);
         app.on(
             1_000,
             Msg::Event(Event::Widget(widget::Data::Machine(Data::Battery(BatteryDetail {
@@ -1461,7 +1461,7 @@ mod tests {
                 ..Default::default()
             })))),
         );
-        let f = face(&app, "pin").unwrap();
+        let f = face(&app, "battery").unwrap();
         assert!(f.card.iter().any(|b| matches!(b, Block::Note(s) if s == "Máy này không có pin")));
 
         app.on(
@@ -1479,7 +1479,7 @@ mod tests {
                 cycles: Some(142),
             })))),
         );
-        let f = face(&app, "pin").unwrap();
+        let f = face(&app, "battery").unwrap();
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Number(s) if s == "84%")));
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s.contains("5 giờ 20 phút"))));
         assert!(f.card.iter().any(|b| matches!(b, Block::Hero(h) if matches!(h.mark, Mark::Ring(_, _)))));
@@ -1502,7 +1502,7 @@ mod tests {
 
     #[test]
     fn merge_batteries_keeps_distinct_ids_and_combines_missing_levels() {
-        let mut app = app_with_bar(&["pin_thiet_bi"]);
+        let mut app = app_with_bar(&["device_batteries"]);
         let a = device("A", DeviceKind::Mouse, None);
         machine(&mut app, Data::BtBatteries(vec![a.clone(), DeviceBattery { id: "B".into(), ..a.clone() }]));
         machine(&mut app, Data::ReceiverBatteries(vec![DeviceBattery {
@@ -1517,7 +1517,7 @@ mod tests {
 
     #[test]
     fn device_batteries_put_the_two_lowest_on_the_bar_and_list_all() {
-        let mut app = app_with_bar(&["pin_thiet_bi"]);
+        let mut app = app_with_bar(&["device_batteries"]);
         machine(
             &mut app,
             Data::BtBatteries(vec![
@@ -1532,7 +1532,7 @@ mod tests {
                 device("Bàn phím", DeviceKind::Keyboard, Some(27)),
             ]),
         );
-        let f = face(&app, "pin_thiet_bi").unwrap();
+        let f = face(&app, "device_batteries").unwrap();
         assert_eq!(
             f.chip,
             [
@@ -1552,25 +1552,25 @@ mod tests {
 
     #[test]
     fn device_batteries_tell_reading_none_asleep_and_charging_apart() {
-        let mut app = app_with_bar(&["pin_thiet_bi"]);
+        let mut app = app_with_bar(&["device_batteries"]);
         machine(&mut app, Data::BtBatteries(vec![]));
-        assert_eq!(face(&app, "pin_thiet_bi").unwrap().chip, [Bit::Text("…".into(), Tone::Muted)]);
+        assert_eq!(face(&app, "device_batteries").unwrap().chip, [Bit::Text("…".into(), Tone::Muted)]);
         machine(&mut app, Data::ReceiverBatteries(vec![]));
-        assert_eq!(face(&app, "pin_thiet_bi").unwrap().chip, [Bit::Text("không có".into(), Tone::Muted)]);
+        assert_eq!(face(&app, "device_batteries").unwrap().chip, [Bit::Text("không có".into(), Tone::Muted)]);
 
         machine(&mut app, Data::ReceiverBatteries(vec![DeviceBattery { id: "hid:1".into(), ..device("Chuột", DeviceKind::Mouse, None) }]));
-        let f = face(&app, "pin_thiet_bi").unwrap();
+        let f = face(&app, "device_batteries").unwrap();
         assert_eq!(f.chip, [Bit::Glyph(Glyph::Icon("f-mouse")), Bit::Text("đang ngủ".into(), Tone::Muted)]);
         assert!(format!("{:?}", f.card).contains("Di chuột hoặc gõ vài phím"));
 
         let charging = DeviceBattery { charging: true, ..device("Chuột", DeviceKind::Mouse, Some(9)) };
         machine(&mut app, Data::ReceiverBatteries(vec![charging]));
-        assert!(format!("{:?}", face(&app, "pin_thiet_bi").unwrap().card).contains("đang sạc, 9%"));
+        assert!(format!("{:?}", face(&app, "device_batteries").unwrap().card).contains("đang sạc, 9%"));
     }
 
     #[test]
     fn uptime_formats_vietnamese_and_hides_machine_name() {
-        let mut app = app_with_bar(&["may_chay"]);
+        let mut app = app_with_bar(&["uptime"]);
         app.on(
             1_000,
             Msg::Event(Event::Widget(widget::Data::Machine(Data::About(AboutInfo {
@@ -1579,7 +1579,7 @@ mod tests {
                 windows_build: "26100".into(),
             })))),
         );
-        let f = face(&app, "may_chay").unwrap();
+        let f = face(&app, "uptime").unwrap();
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Text(s, _) if s == "3 ngày 4 giờ")));
         let dump = format!("{:?}", f.card);
         assert!(dump.contains("Windows 11 Pro"));
@@ -1589,8 +1589,8 @@ mod tests {
     #[test]
     fn screen_time_counts_without_the_widget_skips_idle_away_sleep_and_keeps_8_days() {
         // Tắt trong Cài đặt thì không đếm.
-        let mut off = app_with_bar(&["thoi_gian_may"]);
-        off.config.thoi_gian_may.bat = false;
+        let mut off = app_with_bar(&["screen_time"]);
+        off.config.screen_time.enabled = false;
         off.on(1_000, Msg::Event(using("c:\\x\\edge.exe", "Edge", "Bí mật riêng tư")));
         off.on(31_000, Msg::Event(using("c:\\x\\code.exe", "VS Code", "main.rs")));
         assert!(off.saved.widgets.machine.usage.is_empty());
@@ -1627,7 +1627,7 @@ mod tests {
         app.on(5_011_000, Msg::Event(Event::Wake));
         assert_eq!(app.saved.widgets.machine.usage.len(), 8);
 
-        let f = face(&app, "thoi_gian_may").unwrap();
+        let f = face(&app, "screen_time").unwrap();
         let bar_charts: Vec<usize> = f
             .card
             .iter()
@@ -1648,7 +1648,7 @@ mod tests {
         let bar_icon = pic(10);
         let installed_icon = pic(20);
 
-        let mut app = app_with_bar(&["thoi_gian_may"]);
+        let mut app = app_with_bar(&["screen_time"]);
         let today = day_number(2026, 12, 24); // Thứ Năm, 24 tháng 12
         let yesterday = today - 1; // Thứ Tư, 23 tháng 12
 
@@ -1690,8 +1690,8 @@ mod tests {
         }];
 
         // Mở thẻ: mặc định là hôm nay (cột 6).
-        app.on(1_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thoi_gian_may")))));
-        let f_today = face(&app, "thoi_gian_may").unwrap();
+        app.on(1_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("screen_time")))));
+        let f_today = face(&app, "screen_time").unwrap();
         assert!(f_today.card.iter().any(|b| matches!(b, Block::Hero(h) if h.value == "30 phút" && h.note == "hôm nay")));
         let week_chart = f_today
             .card
@@ -1713,7 +1713,7 @@ mod tests {
         );
         app.on(2_100, Msg::Event(Event::Icons(vec![("blender.exe".into(), installed_icon.clone())])));
 
-        let f_yest = face(&app, "thoi_gian_may").unwrap();
+        let f_yest = face(&app, "screen_time").unwrap();
         assert_eq!(f_yest.chip, [Bit::Text("30 phút".into(), Tone::Plain)], "trên thanh vẫn giữ tổng hôm nay");
         assert!(f_yest.card.iter().any(|b| matches!(b, Block::Hero(h) if h.value == "1 giờ 30 phút" && h.note == "Thứ Tư, 23 tháng 12")));
 
@@ -1755,8 +1755,8 @@ mod tests {
 
         // Đóng thẻ rồi mở lại -> về hôm nay.
         app.on(3_000, Msg::Do(0, Action::Dismiss));
-        app.on(4_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thoi_gian_may")))));
-        let f_reopen = face(&app, "thoi_gian_may").unwrap();
+        app.on(4_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("screen_time")))));
+        let f_reopen = face(&app, "screen_time").unwrap();
         assert!(f_reopen.card.iter().any(|b| matches!(b, Block::Hero(h) if h.value == "30 phút" && h.note == "hôm nay")));
         let week_reopen = f_reopen
             .card
@@ -1771,8 +1771,8 @@ mod tests {
 
     #[test]
     fn own_commands_get_the_project_folder() {
-        let mut app = app_with_bar(&["nut_nhanh"]);
-        app.config.nut_nhanh.lenh = vec!["Dev = wt -d {du_an} npm run dev".into(), "thiếu dấu bằng".into(), "Ghi chú = notepad".into()];
+        let mut app = app_with_bar(&["quick_commands"]);
+        app.config.quick_commands.commands = vec!["Dev = wt -d {project} npm run dev".into(), "thiếu dấu bằng".into(), "Ghi chú = notepad".into()];
         let run = |app: &mut App, i| app.on(1_000, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::Run(i)))));
         let ask = |fx: Vec<Effect>| {
             fx.into_iter().find_map(|e| if let Effect::Widget(widget::Ask::Machine(Ask::Run(l))) = e { Some(l) } else { None })
@@ -1782,15 +1782,15 @@ mod tests {
         let repo = crate::data::Repo { path: r"E:\Dự án\web".into(), name: "web".into(), branch: "main".into(), dirty: 0, ahead: 0, used: 0 };
         app.coding.project = Some(crate::data::Project { repo, changes: vec![] });
         assert_eq!(ask(run(&mut app, 0)).as_deref(), Some(r#"wt -d "E:\Dự án\web" npm run dev"#));
-        app.config.nut_nhanh.lenh = vec![r#"Dev = wt -d "{du_an}""#.into()];
+        app.config.quick_commands.commands = vec![r#"Dev = wt -d "{project}""#.into()];
         assert_eq!(ask(run(&mut app, 0)).as_deref(), Some(r#"wt -d "E:\Dự án\web""#), "đã có sẵn dấu nháy");
     }
 
     #[test]
     fn quick_actions_chip_empty_and_buttons_wired() {
-        let mut app = app_with_bar(&["nut_nhanh"]);
-        let f = face(&app, "nut_nhanh").unwrap();
-        assert!(f.chip.is_empty(), "nut_nhanh chỉ có icon trên thanh");
+        let mut app = app_with_bar(&["quick_commands"]);
+        let f = face(&app, "quick_commands").unwrap();
+        assert!(f.chip.is_empty(), "quick_commands chỉ có icon trên thanh");
         let btns = f
             .card
             .iter()

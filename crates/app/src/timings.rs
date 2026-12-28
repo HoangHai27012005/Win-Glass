@@ -81,9 +81,9 @@ fn scene(music: bool) -> App {
     app.monitors.push(second);
     app.themes.push(app.themes[0].clone());
     app.fullscreen.push(false);
-    app.config.nhac.loi = true;
-    app.config.start.alt_tre = 0;
-    app.config.may_tinh.hien = vec!["cpu".into(), "ram".into()];
+    app.config.music.lyrics = true;
+    app.config.start.alt_tab_delay = 0;
+    app.config.machine.show = vec!["cpu".into(), "ram".into()];
     let media = music.then(|| {
         let mut m = app.media.take().unwrap();
         m.position = 0;

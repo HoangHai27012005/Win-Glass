@@ -5,12 +5,12 @@ use pilune_ui::{Frame, Ink, Laid, Ui, Win, hit, layout, node::{Node, stack}, pai
 
 fn example(ink: &Ink) -> App {
     let mut app = sample::coding(&|name| sample_pic(ink, name));
-    app.config.pill.o = ["nhac", "hen_gio", "tap_trung", "lich"].map(String::from).into();
-    app.config.pill.dang = Shape::Notch;
-    app.config.pill.trang = vec![
+    app.config.pill.tiles = ["music", "timer", "focus", "calendar"].map(String::from).into();
+    app.config.pill.shape = Shape::Notch;
+    app.config.pill.pages = vec![
         PillPage {
-            ten: pilune_core::t!("Công việc", "Work").into(),
-            o: ["viec", "thong_bao", "may_tinh", "github", "mang", "o_dia"].map(String::from).into(),
+            name: pilune_core::t!("Công việc", "Work").into(),
+            tiles: ["todos", "notifications", "machine", "github", "network", "disks"].map(String::from).into(),
             ..Default::default()
         },
         PillPage::default(),
@@ -72,7 +72,7 @@ fn a_lyrics_page_follows_the_music() {
     use pilune_core::{lyrics::{parse_lrc, track_key}, msg::Effect};
     let ink = Ink::new().unwrap();
     let mut app = example(&ink);
-    app.config.pill.trang[1] = PillPage { id: "loi".into(), ..Default::default() };
+    app.config.pill.pages[1] = PillPage { id: "lyrics".into(), ..Default::default() };
     let m = app.media.as_mut().unwrap();
     (m.title, m.artist, m.length, m.position, m.at, m.playing) = ("Thành phố giấy".into(), "Vòm Xanh".into(), 57_000, 0, 0, true);
     let key = track_key(m).unwrap();
@@ -81,7 +81,7 @@ fn a_lyrics_page_follows_the_music() {
     let wake = |fx: Vec<Effect>| fx.into_iter().find_map(|e| if let Effect::Wake(Some(at)) = e { Some(at) } else { None });
     let fx = app.on(5_500, Msg::Do(0, Action::Settings(Do::PillPage(2))));
     assert!(wake(fx).is_some_and(|at| at < 9_000), "không hẹn dậy ở câu kế tiếp");
-    check(&ink, "trang-loi", &frame(&mut app, &ink, 2).content);
+    check(&ink, "page-lyrics", &frame(&mut app, &ink, 2).content);
 }
 
 #[test]
@@ -90,23 +90,23 @@ fn pages_and_swipe() {
     let ink = ui.ink();
     for (en, locale) in [(false, "vi"), (true, "en")] {
         lang::set_english(en);
-        for (edge, pos) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
+        for (edge, pos) in [(Edge::Top, "top"), (Edge::Bottom, "bottom")] {
             let mut app = example(ink);
-            app.config.thanh.vi_tri = edge;
+            app.config.bar.position = edge;
             let prefix = format!("{locale}-{pos}");
-            let pages = std::mem::take(&mut app.config.pill.trang);
+            let pages = std::mem::take(&mut app.config.pill.pages);
             check(ink, &format!("{prefix}-1"), &frame(&mut app, ink, 0).content);
-            app.config.pill.trang = pages;
+            app.config.pill.pages = pages;
             let a = frame(&mut app, ink, 0);
             let b = frame(&mut app, ink, 1);
             check(ink, &format!("{prefix}-3"), &a.content);
-            check(ink, &format!("{prefix}-cong-viec"), &b.content);
-            halfway(ink, &format!("{prefix}-keo"), a, b);
-            check(ink, &format!("{prefix}-trong"), &frame(&mut app, ink, 2).content);
+            check(ink, &format!("{prefix}-work"), &b.content);
+            halfway(ink, &format!("{prefix}-drag"), a, b);
+            check(ink, &format!("{prefix}-empty"), &frame(&mut app, ink, 2).content);
             app.pill_page = 1;
             for (suffix, action) in [
-                ("cai-dat", Do::Tiles(None)), ("doi-ten", Do::Edit(Some(pilune_core::settings::Slot::PageName))),
-                ("xoa", Do::DeletePage(false)), ("loi", Do::AddPage(true)), ("nam", Do::AddPage(false)),
+                ("settings", Do::Tiles(None)), ("rename", Do::Edit(Some(pilune_core::settings::Slot::PageName))),
+                ("delete", Do::DeletePage(false)), ("error", Do::AddPage(true)), ("year", Do::AddPage(false)),
                 ("sau", Do::AddPage(false)),
             ] {
                 app.on(app.now + 10, Msg::Do(0, Action::Settings(action)));
@@ -125,14 +125,14 @@ fn pages_and_swipe() {
     };
     let with_pages = collapsed(&mut app);
     let single = Win::new(&ui, false, |_| {}).unwrap();
-    let pages = std::mem::take(&mut app.config.pill.trang);
+    let pages = std::mem::take(&mut app.config.pill.pages);
     let without_pages = collapsed(&mut app);
     assert_eq!(with_pages, without_pages);
     println!("Pill thu gọn, một trang {without_pages}, ba trang {with_pages}");
     app.on(300, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
     single.set(vec![frame(&mut app, ink, 0)]);
     println!("Một trang BGRA {}", single.layer_bytes());
-    app.config.pill.trang = pages;
+    app.config.pill.pages = pages;
     drop(single);
     let mut baseline = None;
     for steps in [6, 60, 120] {

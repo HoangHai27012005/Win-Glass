@@ -1,4 +1,4 @@
-//! Lưu trạng thái `.pilune-tai.json`, chia phần tải và kiểm tra chỗ trống ổ đĩa.
+//! Lưu trạng thái `.pilune-part.json`, chia phần tải và kiểm tra chỗ trống ổ đĩa.
 
 use pilune_core::t;
 use std::collections::HashMap;
@@ -25,8 +25,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::PCWSTR;
 
-pub const PART_EXT: &str = ".pilune-tai";
-pub const STATE_EXT: &str = ".pilune-tai.json";
+pub const PART_EXT: &str = ".pilune-part";
+pub const STATE_EXT: &str = ".pilune-part.json";
 pub const STATE_VERSION: u8 = 1;
 
 
@@ -100,7 +100,7 @@ fn is_reparse_meta(m: &fs::Metadata) -> bool {
     m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
-/// Mở hoặc tạo mới file `.pilune-tai` không đi theo liên kết, khoá không chia sẻ ghi/xoá và giữ quyền `DELETE`.
+/// Mở hoặc tạo mới file `.pilune-part` không đi theo liên kết, khoá không chia sẻ ghi/xoá và giữ quyền `DELETE`.
 pub fn open_part_no_follow(path: &Path, create_new: bool) -> io::Result<(File, FileId)> {
     let mut opts = OpenOptions::new();
     opts.access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0)
@@ -121,7 +121,7 @@ pub fn open_part_no_follow(path: &Path, create_new: bool) -> io::Result<(File, F
     Ok((file, id))
 }
 
-/// Mở file `.pilune-tai` không đi theo liên kết và xác minh đúng danh tính `(volume, file_index)` đã đăng ký.
+/// Mở file `.pilune-part` không đi theo liên kết và xác minh đúng danh tính `(volume, file_index)` đã đăng ký.
 pub fn open_verified_part(path: &Path, expected: FileId) -> io::Result<File> {
     let (file, id) = open_part_no_follow(path, false)?;
     if id != expected {
@@ -221,7 +221,7 @@ pub fn default_registry_path() -> PathBuf {
             let base = std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir);
-            base.join("Pilune").join("tai-xuong-kho.json")
+            base.join("Pilune").join("download-links.json")
         })
         .clone()
     }
@@ -508,9 +508,9 @@ mod tests {
     #[test]
     fn saves_and_loads_state_atomically_and_checks_disk_space() {
         let dir = TempDir::new();
-        let part = dir.0.join("app.iso.pilune-tai");
+        let part = dir.0.join("app.iso.pilune-part");
         let st_path = state_path_for(&part);
-        assert!(st_path.to_string_lossy().ends_with(".pilune-tai.json"));
+        assert!(st_path.to_string_lossy().ends_with(".pilune-part.json"));
 
         let saved = SavedState {
             version: 1,
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn rejects_overlapping_or_gapped_segments() {
         let dir = TempDir::new();
-        let st_overlap = dir.0.join("overlap.pilune-tai.json");
+        let st_overlap = dir.0.join("overlap.pilune-part.json");
         let overlap = SavedState {
             version: STATE_VERSION,
             url: "https://example.com/a.bin".into(),
@@ -553,7 +553,7 @@ mod tests {
         save_atomic(&st_overlap, &overlap).unwrap();
         assert!(load(&st_overlap).is_err(), "đoạn chồng lấn phải bị từ chối");
 
-        let st_gap = dir.0.join("gap.pilune-tai.json");
+        let st_gap = dir.0.join("gap.pilune-part.json");
         let gap = SavedState {
             segments: vec![
                 Segment { start: 0, end: 40, cursor: 40, crc32: None },

@@ -30,8 +30,8 @@ pub struct DayEvent {
 /// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
-        "lich" => Some(calendar(app)),
-        "mat_trang" => Some(moon(app)),
+        "calendar" => Some(calendar(app)),
+        "moon" => Some(moon(app)),
         _ => None,
     }
 }
@@ -116,14 +116,14 @@ pub fn events_on_day(events: &[DayEvent], dn: i64) -> Vec<&DayEvent> {
     list
 }
 
-/// Ngày đầu tuần hiện tại (`day_number`, theo `[lich] dau_tuan`) và ngày đang chọn trong thẻ Hôm nay.
+/// Ngày đầu tuần hiện tại (`day_number`, theo `[calendar] week_start`) và ngày đang chọn trong thẻ Hôm nay.
 pub fn home_week_picked(app: &App) -> (i64, (i32, u8, u8)) {
     let c = &app.clock;
     if c.year == 0 || c.month == 0 || c.day == 0 {
         return (0, (0, 0, 0));
     }
     let today_dn = day_number(c.year, c.month, c.day);
-    let week_start_dn = today_dn - i64::from(app.config.lich.dau_tuan.offset(weekday_of(today_dn)));
+    let week_start_dn = today_dn - i64::from(app.config.calendar.week_start.offset(weekday_of(today_dn)));
     let picked = app
         .widgets
         .time
@@ -142,18 +142,18 @@ pub fn join_url<'a>(app:&'a App,ev:&crate::pill::CalendarPill)->Option<&'a str>{
 }
 
 pub(crate) fn reminder(app:&mut App,now:crate::data::Ms,fx:&mut Vec<crate::msg::Effect>){
-    let cfg=&app.config.lich;
+    let cfg=&app.config.calendar;
     let time=&mut app.widgets.time;
     let unix=app.clock.unix;
     if unix<=0 || time.events.is_empty() || time.meeting_minute==Some(unix/60){return}
     let Some(event)=time.events.iter().find(|e|{
         let left=e.start_unix.saturating_sub(unix);
-        !e.all_day && e.meeting.is_some() && left>0 && [cfg.nhac_som,cfg.nhac_sat].into_iter().any(|m|m>0&&(left-1)/60==i64::from(m)-1)
+        !e.all_day && e.meeting.is_some() && left>0 && [cfg.early_reminder,cfg.final_reminder].into_iter().any(|m|m>0&&(left-1)/60==i64::from(m)-1)
     }) else{return};
     time.meeting_minute=Some(unix/60);
     let ev=crate::pill::CalendarPill{title:event.title.clone(),starts_at:event.start_unix};
     app.state.pill.push(now,crate::pill::News::Meeting(ev),false);
-    if cfg.chuong{fx.push(crate::msg::Effect::Chime);}
+    if cfg.chime{fx.push(crate::msg::Effect::Chime);}
 }
 
 pub(crate) fn pill_event(app: &App) -> Option<crate::pill::CalendarPill> {
@@ -196,7 +196,7 @@ fn calendar(app: &App) -> Face {
     }
 
     let events = merged_events(app);
-    let show_lunar = app.config.lich.am_lich;
+    let show_lunar = app.config.calendar.lunar;
     let today_lunar = lunar::from_solar(c.year, c.month, c.day);
     let chip = if let Some(ev) = upcoming_for_chip(app, &events) {
         if ev.all_day {
@@ -216,9 +216,9 @@ fn calendar(app: &App) -> Face {
     let (view_y, view_m) = app.widgets.time.cal_view.unwrap_or((c.year, c.month));
     let picked = app.widgets.time.cal_picked.unwrap_or((c.year, c.month, c.day));
 
-    // Lưới 6 hàng × 7 ngày bắt đầu từ ngày đầu tuần (`[lich] dau_tuan`).
+    // Lưới 6 hàng × 7 ngày bắt đầu từ ngày đầu tuần (`[calendar] week_start`).
     let first_dn = day_number(view_y, view_m, 1);
-    let start_dn = first_dn - i64::from(app.config.lich.dau_tuan.offset(weekday_of(first_dn)));
+    let start_dn = first_dn - i64::from(app.config.calendar.week_start.offset(weekday_of(first_dn)));
     let mut days = Vec::with_capacity(42);
     for i in 0..42i64 {
         let dn = start_dn + i;
@@ -272,7 +272,7 @@ fn calendar(app: &App) -> Face {
         .map(|name| Line::new(name, crate::t!("Ngày lễ", "Holiday")).tone(Tone::Accent))
         .collect();
 
-    let multi_source = app.config.lich.nguon.len() > 1;
+    let multi_source = app.config.calendar.sources.len() > 1;
     for ev in events_on_day(&events, picked_dn) {
         let time_val = if ev.all_day {
             crate::t!("Cả ngày", "All day").to_string()
@@ -303,7 +303,7 @@ fn calendar(app: &App) -> Face {
 
     if !lines.is_empty() {
         card.push(Block::Lines(lines));
-    } else if !app.config.lich.nguon.is_empty() || !app.saved.widgets.time.events.is_empty() {
+    } else if !app.config.calendar.sources.is_empty() || !app.saved.widgets.time.events.is_empty() {
         card.push(Block::Note(crate::t!("Không có sự kiện trong ngày này.", "No events on this day").into()));
     }
 
@@ -311,7 +311,7 @@ fn calendar(app: &App) -> Face {
         card.push(Block::Note(crate::t!("Không tải được một số lịch đã nối.", "Some calendars could not load").into()));
     }
 
-    if app.config.lich.nguon.is_empty() {
+    if app.config.calendar.sources.is_empty() {
         card.push(Block::Buttons(vec![Button::new(
             crate::t!("Nối lịch trong Cài đặt", "Link calendars in Settings"),
             Action::Settings(settings::Do::Open(settings::Tab::Clock)),
@@ -334,7 +334,7 @@ fn cap_weekday(w: u8) -> &'static str {
 }
 
 fn short_weekday(w: u8) -> &'static str {
-    crate::config::WeekStart::ThuHai.names()[usize::from(w % 7)]
+    crate::config::WeekStart::Monday.names()[usize::from(w % 7)]
 }
 
 fn moon(app: &App) -> Face {
@@ -423,7 +423,7 @@ mod tests {
     #[test]
     fn calendar_chip_and_month_card_show_lunar_and_settings_button() {
         let app = test_app();
-        let f = face(&app, "lich").expect("phải có mặt lịch");
+        let f = face(&app, "calendar").expect("phải có mặt lịch");
         let chip_text: String = f
             .chip
             .iter()
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn calendar_can_switch_month_and_pick_day() {
         let mut app = test_app();
-        let f = face(&app, "lich").unwrap();
+        let f = face(&app, "calendar").unwrap();
         let next = f
             .card
             .iter()
@@ -489,7 +489,7 @@ mod tests {
             })
             .unwrap();
         app.on(10, Msg::Do(0, next));
-        let f2 = face(&app, "lich").unwrap();
+        let f2 = face(&app, "calendar").unwrap();
         let m2 = f2
             .card
             .iter()
@@ -503,7 +503,7 @@ mod tests {
         let d1 = m2.days.iter().find(|d| !d.dim && d.day == 1).unwrap();
         assert!(d1.dot);
         app.on(20, Msg::Do(0, d1.action.clone()));
-        let f3 = face(&app, "lich").unwrap();
+        let f3 = face(&app, "calendar").unwrap();
         let has_new_year = f3.card.iter().any(|b| match b {
             Block::Lines(ls) => ls.iter().any(|l| l.title.contains("Tết Dương lịch")),
             _ => false,
@@ -515,7 +515,7 @@ mod tests {
     #[test]
     fn moon_widget_shows_hero_seven_nights_and_upcoming_full_and_new() {
         let app = test_app();
-        let f = face(&app, "mat_trang").expect("phải có mặt trăng");
+        let f = face(&app, "moon").expect("phải có mặt trăng");
         assert!(!f.chip.is_empty());
         assert!(f.card.iter().any(|b| matches!(b, Block::Hero(_))));
         let strip_len = f
@@ -542,7 +542,7 @@ mod tests {
     #[test]
     fn calendar_shows_upcoming_event_on_chip_and_selected_day_events_in_card() {
         let mut app = test_app();
-        app.config.lich.nguon = vec!["Công việc".into()];
+        app.config.calendar.sources = vec!["Công việc".into()];
         let ev = crate::widget::ics::CalendarEvent {
             title: "Họp nhóm".into(),
             source: "Công việc".into(),
@@ -560,7 +560,7 @@ mod tests {
             events: vec![ev],
             failed: false,
         }))));
-        let f = face(&app, "lich").unwrap();
+        let f = face(&app, "calendar").unwrap();
         let chip: String = f
             .chip
             .iter()
@@ -642,13 +642,13 @@ mod tests {
             failed: false,
         }))));
 
-        // Chưa đặt `lich` trên thanh và chưa nối lịch -> sự kiện sắp tới trong 30 phút vẫn hiện trên pill, đứng trước nhạc.
+        // Chưa đặt `calendar` trên thanh và chưa nối lịch -> sự kiện sắp tới trong 30 phút vẫn hiện trên pill, đứng trước nhạc.
         assert_eq!(app.pill, Pill::Calendar(CalendarPill { title: "Họp nhóm".into(), starts_at: now_u + 12 * 60 }));
         assert!(!app.pill.is_news(), "nhắc lịch là nội dung nền ngang mục 6");
 
         // Bấm vào pill mở thẻ Lịch.
         app.on(30, Msg::Do(0, Action::PillClick));
-        assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Card(Card::Widget("lich"))));
+        assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Card(Card::Widget("calendar"))));
 
         // Hẹn giờ (mục 6) đang chạy -> không bị nhạc đè, ưu tiên giữ Timer.
         app.on(40, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 5)));
@@ -672,8 +672,8 @@ mod tests {
         let mut app = test_app();
         let now_u = 1_798_182_300;
         // Không nối lịch ICS nào, không đặt cụm Lịch lên thanh.
-        assert!(app.config.lich.nguon.is_empty());
-        assert!(app.side_of("lich").is_none());
+        assert!(app.config.calendar.sources.is_empty());
+        assert!(app.side_of("calendar").is_none());
 
         // Thêm một sự kiện Pilune sắp tới trong 20 phút, và một sự kiện ICS sau đó 1 tiếng.
         app.saved.widgets.time.events.push(time::SavedEvent {
@@ -706,7 +706,7 @@ mod tests {
         assert_eq!(app.pill, Pill::Calendar(CalendarPill { title: "Khám răng".into(), starts_at: now_u + 20 * 60 }));
 
         // 2. Chip hiện sự kiện sớm nhất (Khám răng 14:25).
-        let f = face(&app, "lich").unwrap();
+        let f = face(&app, "calendar").unwrap();
         let chip: String = f
             .chip
             .iter()
@@ -759,7 +759,7 @@ mod tests {
     fn week_start_sunday_shifts_month_grid_and_home_week() {
         let mut app = test_app();
         // 25/12/2026 là Thứ 6 (weekday == 4). 1/12/2026 là Thứ 3 (weekday == 1).
-        app.config.lich.dau_tuan = crate::config::WeekStart::ThuHai;
+        app.config.calendar.week_start = crate::config::WeekStart::Monday;
         let (mon_start, _) = home_week_picked(&app);
         assert_eq!(date_of(mon_start), (2026, 12, 21));
         let face_mon = calendar(&app);
@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(m_mon.days[0].day, 30); // T2 30/11/2026
         assert_eq!(m_mon.days[1].day, 1); // T3 1/12/2026
 
-        app.config.lich.dau_tuan = crate::config::WeekStart::ChuNhat;
+        app.config.calendar.week_start = crate::config::WeekStart::Sunday;
         let (sun_start, _) = home_week_picked(&app);
         assert_eq!(date_of(sun_start), (2026, 12, 20)); // CN 20/12/2026
         let face_sun = calendar(&app);

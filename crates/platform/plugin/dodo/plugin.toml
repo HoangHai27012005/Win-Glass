@@ -1,94 +1,94 @@
-ten = "Dodo Payments"
-mo_ta = "Thanh toán thành công và doanh thu"
-nhom = "Bán hàng"
+name = "Dodo Payments"
+description = "Thanh toán thành công và doanh thu"
+group = "Bán hàng"
 icon = "i-dodo"
-nhip = 600
-trang_khoa = "https://app.dodopayments.com/developer/api-keys"
-huong_dan = "https://docs.dodopayments.com/api-reference/introduction"
+interval = 600
+key_page = "https://app.dodopayments.com/developer/api-keys"
+guide = "https://docs.dodopayments.com/api-reference/introduction"
 
-[[buoc]]
-chu = "Chọn Live rồi bấm Create API key."
+[[step]]
+text = "Chọn Live rồi bấm Create API key."
 link = "https://app.dodopayments.com/developer/api-keys"
 
-[[buoc]]
-chu = "Chọn None cho tất cả, riêng Payments chọn Read."
+[[step]]
+text = "Chọn None cho tất cả, riêng Payments chọn Read."
 
-[[buoc]]
-chu = "Chép dòng API key vừa tạo."
+[[step]]
+text = "Chép dòng API key vừa tạo."
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá thanh toán"
-goi_y = "aB12cD34…"
-giai_thich = "Lấy ở Developer → API Keys trong chế độ Live."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá thanh toán"
+placeholder = "aB12cD34…"
+help = "Lấy ở Developer → API Keys trong chế độ Live."
+secret = true
 
-[[o]]
-khoa = "tien"
-ten = "Tiền nhận về"
-goi_y = "USD"
-giai_thich = "Điền mã tiền trên đơn, ví dụ USD."
-mac_dinh = "USD"
+[[field]]
+key = "currency"
+label = "Tiền nhận về"
+placeholder = "USD"
+help = "Điền mã tiền trên đơn, ví dụ USD."
+default = "USD"
 
-[[hoi]]
-ten = "gd"
-url = "https://live.dodopayments.com/payments?status=succeeded&page_size=100&currency={o.tien}&created_at_gte={nay|lui:31|iso}"
-dau = { Authorization = "Bearer {o.khoa}" }
-mang = "items"
-con = "{trang.items[99].payment_id}"
-them = "&page_number={trang_so|tru:1}"
+[[request]]
+name = "payments"
+url = "https://live.dodopayments.com/payments?status=succeeded&page_size=100&currency={field.currency}&created_at_gte={now|days_ago:31|iso}"
+headers = { Authorization = "Bearer {field.key}" }
+items = "items"
+has_more = "{page.items[99].payment_id}"
+next = "&page_number={page_number|subtract:1}"
 
-[thanh]
-manh = [
-  { so = "{gd.items|theo_ngay:created_at:total_amount:1|cong|xu:=o.tien}" },
-  { mo = "{gd.items|theo_ngay:created_at::1|cong|so} đơn" },
-  { duong = "gd.items|theo_ngay:created_at:total_amount:14", mau = "nhan" },
+[bar]
+pieces = [
+  { number = "{payments.items|by_day:created_at:total_amount:1|sum|cents:=field.currency}" },
+  { dim = "{payments.items|by_day:created_at::1|sum|number} đơn" },
+  { line = "payments.items|by_day:created_at:total_amount:14", color = "accent" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-dodo"
-gia_tri = "{gd.items|theo_ngay:created_at:total_amount:1|cong|xu:=o.tien}"
-don_vi = "hôm nay"
-ghi_chu = "{gd.items|theo_ngay:created_at::1|cong|so} đơn"
+value = "{payments.items|by_day:created_at:total_amount:1|sum|cents:=field.currency}"
+unit = "hôm nay"
+note = "{payments.items|by_day:created_at::1|sum|number} đơn"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{gd.items|theo_ngay:created_at:total_amount:7|cong|xu:=o.tien}", nhan = "7 ngày", ghi_chu = "{gd.items|theo_ngay:created_at::7|cong|so} đơn" },
-  { gia_tri = "{gd.items|theo_ngay:created_at:total_amount:30|cong|xu:=o.tien}", nhan = "30 ngày", ghi_chu = "{gd.items|theo_ngay:created_at::30|cong|so} đơn" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{payments.items|by_day:created_at:total_amount:7|sum|cents:=field.currency}", label = "7 ngày", note = "{payments.items|by_day:created_at::7|sum|number} đơn" },
+  { value = "{payments.items|by_day:created_at:total_amount:30|sum|cents:=field.currency}", label = "30 ngày", note = "{payments.items|by_day:created_at::30|sum|number} đơn" },
 ]
 
-[[the]]
-loai = "bieu_do"
-diem = "gd.items|theo_ngay:created_at:total_amount:30"
-cot = true
-nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+[[card]]
+kind = "chart"
+points = "payments.items|by_day:created_at:total_amount:30"
+columns = true
+labels = ["{now|days_ago:29|date}", "{now|days_ago:15|date}", "Hôm nay"]
 
-[[the]]
-loai = "ten_phan"
-ten = "30 ngày qua"
+[[card]]
+kind = "heading"
+name = "30 ngày qua"
 
-[[the]]
-loai = "dong"
-muc = [
-  { tieu_de = "Doanh thu", gia_tri = "{gd.items|theo_ngay:created_at:total_amount:30|cong|xu:=o.tien}" },
-  { tieu_de = "Số đơn", gia_tri = "{gd.items|theo_ngay:created_at::30|cong|so}" },
+[[card]]
+kind = "rows"
+items = [
+  { title = "Doanh thu", value = "{payments.items|by_day:created_at:total_amount:30|sum|cents:=field.currency}" },
+  { title = "Số đơn", value = "{payments.items|by_day:created_at::30|sum|number}" },
 ]
 
-[[the]]
-loai = "ten_phan"
-ten = "Mới nhất"
-neu = "{gd.items|dem|doi:0=,*=1}"
+[[card]]
+kind = "heading"
+name = "Mới nhất"
+when = "{payments.items|count|map:0=,*=1}"
 
-[[the]]
-loai = "dong"
-lap = "gd.items"
-toi_da = 4
-tieu_de = "{customer.name|hoac:Khách|cat:40}"
-phu = "{created_at|luc}"
-gia_tri = "{total_amount|xu:=o.tien}"
+[[card]]
+kind = "rows"
+repeat = "payments.items"
+limit = 4
+title = "{customer.name|or:Khách|truncate:40}"
+subtitle = "{created_at|ago}"
+value = "{total_amount|cents:=field.currency}"
 
-[[the]]
-loai = "nut"
-muc = [{ ten = "Mở Dodo Payments", url = "https://app.dodopayments.com", chinh = true }]
+[[card]]
+kind = "buttons"
+items = [{ name = "Mở Dodo Payments", url = "https://app.dodopayments.com", primary = true }]

@@ -124,34 +124,34 @@ fn assert_all_hit_targets_at_least_28(ink: &Ink, n: &Node<Action>, ctx: &str) {
 fn mockup_home_pages_match() {
     let ink = Ink::new().unwrap();
 
-    // Ảnh mẫu Đợt 1 chưa có thẻ Hôm nay: tắt `hom_nay` riêng khi đối chiếu ảnh mẫu cũ.
+    // Ảnh mẫu Đợt 1 chưa có thẻ Hôm nay: tắt `today` riêng khi đối chiếu ảnh mẫu cũ.
     let mut app_home = sample_app(&ink);
     // Ba ảnh mốc có đúng một trang, không có dải chấm lật trang.
-    app_home.config.pill.trang.clear();
-    app_home.config.pill.hom_nay = false;
+    app_home.config.pill.pages.clear();
+    app_home.config.pill.today = false;
     // Ảnh đối chiếu cũ dùng nền theo chủ đề.
-    app_home.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::Tat;
+    app_home.config.music.album_background = pilune_core::config::AlbumBackground::Off;
     check_panel(&ink, &app_home, Page::Home, "panel-home");
 
     // bang-nhaimlang: không có nhạc.
-    let mut app_im = sample_app(&ink);
-    app_im.config.pill.trang.clear();
-    app_im.config.pill.hom_nay = false;
-    app_im.media = None;
-    check_panel(&ink, &app_im, Page::Home, "panel-home-muted");
+    let mut app_muted = sample_app(&ink);
+    app_muted.config.pill.pages.clear();
+    app_muted.config.pill.today = false;
+    app_muted.media = None;
+    check_panel(&ink, &app_muted, Page::Home, "panel-home-muted");
 
     // bang-nhagio: đang chạy hẹn giờ còn 0:48.
-    let mut app_gio = sample_app(&ink);
-    app_gio.config.pill.trang.clear();
-    app_gio.config.pill.hom_nay = false;
+    let mut app_timer = sample_app(&ink);
+    app_timer.config.pill.pages.clear();
+    app_timer.config.pill.today = false;
     // Ảnh đối chiếu cũ dùng nền theo chủ đề.
-    app_gio.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::Tat;
-    app_gio.saved.timer = Some(Timer {
+    app_timer.config.music.album_background = pilune_core::config::AlbumBackground::Off;
+    app_timer.saved.timer = Some(Timer {
         kind: TimerKind::Timer,
         ends_at: sample::NOW + 48,
         total: 60,
     });
-    check_panel(&ink, &app_gio, Page::Home, "panel-home-timer");
+    check_panel(&ink, &app_timer, Page::Home, "panel-home-timer");
 }
 
 #[test]
@@ -489,10 +489,10 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
         ends_at: sample::NOW + 482,
         total: 602,
     });
-    let dem = panel(&Cx::new(&app_timer_running, 0, &ink), Page::Timer);
+    let countdown = panel(&Cx::new(&app_timer_running, 0, &ink), Page::Timer);
     let mut ring_value = false;
-    let mut dem_digits = Vec::new();
-    walk_nodes(&dem, &mut |n| {
+    let mut countdown_digits = Vec::new();
+    walk_nodes(&countdown, &mut |n| {
         if n.key.is_some()
             && n.motion == Motion::Value
             && matches!(n.kind, Kind::Shape(UiShape::Ring { .. }))
@@ -503,13 +503,13 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
             && n.motion == Motion::Roll
             && let Kind::Text(s, _) = &n.kind
         {
-            dem_digits.push(s.clone());
+            countdown_digits.push(s.clone());
         }
     });
     assert!(ring_value, "vòng đếm ngược phải có khoá Motion::Value");
-    assert_eq!(dem_digits, vec!["8", "0", "2"]);
-    assert!(collect_actions(&dem).contains(&Action::StopTimer));
-    assert_all_hit_targets_at_least_28(&ink, &dem, "Page::Timer running");
+    assert_eq!(countdown_digits, vec!["8", "0", "2"]);
+    assert!(collect_actions(&countdown).contains(&Action::StopTimer));
+    assert_all_hit_targets_at_least_28(&ink, &countdown, "Page::Timer running");
 
     // 3b. Phiên tập trung đang chạy hiện vòng đếm ngược trên Page::Focus và ô Tập trung trên Page::Home.
     let mut app_focus_run = sample_app(&ink);
@@ -579,7 +579,7 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
     app_read.saved.notices_read = i64::MAX;
     let read_node = panel(&Cx::new(&app_read, 0, &ink), Page::Notices);
     assert!(!collect_actions(&read_node).contains(&Action::NoticesRead) && !collect_text(&read_node).contains("mới"));
-    for (name, app) in [("bao-moi", &sample_app(&ink)), ("bao-da-doc", &app_read)] {
+    for (name, app) in [("new-notice", &sample_app(&ink)), ("read-notice", &app_read)] {
         if let Ok(dir) = std::env::var("PILUNE_OUT") {
             let node = panel(&Cx::new(app, 0, &ink), Page::Notices);
             let laid = layout(&ink, &node, 438.0, 700.0);
@@ -589,7 +589,7 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
 
     // 6. Dáng Notch và chuỗi rất dài (300 ký tự, xuống dòng, emoji) không làm bảng vượt 438 px.
     let mut app_long = sample_app(&ink);
-    app_long.config.pill.dang = Shape::Notch;
+    app_long.config.pill.shape = Shape::Notch;
     app_long.name = "Tên người dùng rất dài ".repeat(15);
     if let Some(ref mut m) = app_long.media {
         m.title = "Bài hát siêu dài 🎵\nDòng hai ".repeat(15);
@@ -598,7 +598,7 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
     app_long.agents = Some(vec![Agent {
         id: "long".into(),
         title: "Tác vụ dài\r\nnhiều dòng ".repeat(15),
-        project: "du-an-ten-rat-dai-".repeat(10),
+        project: "project-very-long-name-".repeat(10),
         tool: Tool::Codex,
         name: "Codex".into(),
         state: AgentState::WaitingInput,
@@ -633,9 +633,9 @@ fn actions_keys_motions_notch_long_text_and_hit_targets() {
 }
 
 fn attach_sample_weather(app: &mut App) {
-    app.config.thoi_tiet.noi = "Hà Nội".into();
-    app.config.thoi_tiet.vi_do = 21.0245;
-    app.config.thoi_tiet.kinh_do = 105.8412;
+    app.config.weather.place = "Hà Nội".into();
+    app.config.weather.latitude = 21.0245;
+    app.config.weather.longitude = 105.8412;
     let base = 1_798_095_600; // 14:00, 24/12/2026 UTC+7
     app.widgets.online.weather = Some(WeatherReport {
         lat: 21.0245,
@@ -732,8 +732,8 @@ fn home_weather_and_today_cards_render_three_scenes_and_interactions() {
     let t1 = collect_text(&n1);
     assert!(t1.contains("Hôm nay") && t1.contains("Không có sự kiện"));
     assert!(t1.contains("Thêm: khám răng 15h, hoặc một việc"));
-    assert!(!collect_actions(&n1).contains(&Action::Open(Place::Card(Card::Widget(intern("thoi_tiet"))))));
-    save_scene("bang5-trong", &b1);
+    assert!(!collect_actions(&n1).contains(&Action::Open(Place::Card(Card::Widget(intern("weather"))))));
+    save_scene("panel5-empty", &b1);
 
     // Cảnh 2: có thời tiết và ba sự kiện hôm nay (gộp ICS + Pilune).
     let mut weather_events = sample_app(&ink);
@@ -747,11 +747,11 @@ fn home_weather_and_today_cards_render_three_scenes_and_interactions() {
     assert!(t2.contains("Hà Nội") && t2.contains("21°") && t2.contains("15h") && t2.contains("18h"));
     assert!(t2.contains("Standup sáng") && t2.contains("Khám răng") && t2.contains("Ăn tối với Minh"));
     let a2 = collect_actions(&n2);
-    assert!(a2.contains(&Action::Open(Place::Card(Card::Widget(intern("thoi_tiet"))))));
-    assert!(a2.contains(&Action::Open(Place::Card(Card::Widget(intern("lich"))))));
+    assert!(a2.contains(&Action::Open(Place::Card(Card::Widget(intern("weather"))))));
+    assert!(a2.contains(&Action::Open(Place::Card(Card::Widget(intern("calendar"))))));
     assert!(a2.contains(&Action::Widget(WDo::Time(time::Do::EventRemove(1)))));
     assert!(a2.contains(&Action::Widget(WDo::Time(time::Do::EventRemove(2)))));
-    save_scene("bang5-ngay", &b2);
+    save_scene("panel5-day", &b2);
 
     // Dư hơn 3 sự kiện trong ngày -> chỉ hiện 3 và ghi "còn 2 nữa".
     let today = day_number(2026, 12, 24);
@@ -768,7 +768,7 @@ fn home_weather_and_today_cards_render_three_scenes_and_interactions() {
     let (n3, l3, b3) = render_panel(&ink, &full, Page::Home);
     assert!((l3.rect.w - 438.0).abs() < 0.01);
     assert_all_hit_targets_at_least_28(&ink, &n3, "cảnh 3 đủ phần coding");
-    save_scene("bang5-coding", &b3);
+    save_scene("panel5-coding", &b3);
 
     // Làm mới đồng hồ, thời tiết và số liệu dự án không được làm giật hay trượt lại khoá nào trên bảng chính.
     let mut updated = sample::coding(&|name| sample_pic(&ink, name));
@@ -791,8 +791,8 @@ fn home_weather_and_today_cards_render_three_scenes_and_interactions() {
         assert!(still, "bảng chính bị giật khi làm mới: {op:?}");
     }
 
-    // Tắt `[pill] hom_nay = false` -> không còn thẻ Hôm nay.
-    full.config.pill.hom_nay = false;
+    // Tắt `[pill] today = false` -> không còn thẻ Hôm nay.
+    full.config.pill.today = false;
     let t_off = collect_text(&panel(&Cx::new(&full, 0, &ink), Page::Home));
     assert!(!t_off.contains("Thêm: khám răng 15h, hoặc một việc"));
 }
@@ -827,7 +827,7 @@ fn the_todo_field_stays_put_however_long_the_list_is() {
     assert_eq!(short, long, "ô nhập phải cách đáy bảng như cũ");
     assert_eq!(reveal, Some(Key::at("todo", app.saved.todos.last().unwrap().id)));
     if let Ok(dir) = std::env::var("PILUNE_OUT") {
-        save_png(&bmp, &std::path::Path::new(&dir).join("viec-dai.png")).unwrap();
+        save_png(&bmp, &std::path::Path::new(&dir).join("tasks-long.png")).unwrap();
     }
     app.on(100, Msg::Do(0, Action::Open(Place::Panel(Page::Todos))));
     assert_eq!(field(&app).1, None);
@@ -852,7 +852,7 @@ fn toast_gallery() {
     app.pill = pilune_core::app::Pill::Notice(n.clone());
     let node = pilune::view::pill(&Cx::new(&app,0,&ink));
     let laid = layout(&ink,&node,440.,100.);
-    save_png(&paint(&ink,&node,&laid,1.),&dir.join("01-thuong.png")).unwrap();
+    save_png(&paint(&ink,&node,&laid,1.),&dir.join("01-normal.png")).unwrap();
     let button = |label: &str,style: &str,input: Option<String>| ToastButton {
         label: label.into(),style:style.into(),input,
         target:Activation::Callback { clsid:0,args:String::new(),background:false },
@@ -869,9 +869,9 @@ fn toast_gallery() {
     };
     app.notices.push(n.clone());
     app.on(0,Msg::Do(0,Action::Open(Place::Panel(Page::Reply(n.id)))));
-    shot(&app,Page::Reply(n.id),"02-tra-loi.png");
+    shot(&app,Page::Reply(n.id),"02-reply.png");
     app.on(1,Msg::Do(0,Action::NoticeEdit(0,"Ừ, mình sẽ đến sớm một chút.".into(),false)));
-    shot(&app,Page::Reply(n.id),"03-dang-go.png");
+    shot(&app,Page::Reply(n.id),"03-typing.png");
     n.id+=1;
     n.title="Nhóm thiết kế".into();
     n.body="Cuộc gọi đến".into();
@@ -879,7 +879,7 @@ fn toast_gallery() {
         buttons:vec![button("Nghe máy","Success",None),button("Từ chối","Critical",None)],..Default::default()}.into();
     app.notices.insert(0,n.clone());
     app.on(2,Msg::Do(0,Action::Open(Place::Panel(Page::Reply(n.id)))));
-    shot(&app,Page::Reply(n.id),"04-cuoc-goi.png");
+    shot(&app,Page::Reply(n.id),"04-call.png");
     app.on(3,Msg::Do(0,Action::Open(Place::Panel(Page::Notices))));
-    shot(&app,Page::Notices,"05-danh-sach.png");
+    shot(&app,Page::Notices,"05-list.png");
 }

@@ -1,90 +1,90 @@
-ten = "Stripe"
-mo_ta = "Doanh thu hôm nay, 7 ngày và 30 ngày"
-nhom = "Bán hàng"
+name = "Stripe"
+description = "Doanh thu hôm nay, 7 ngày và 30 ngày"
+group = "Bán hàng"
 icon = "i-stripe"
-nhip = 600
-trang_khoa = "https://dashboard.stripe.com/apikeys"
-huong_dan = "https://dashboard.stripe.com/apikeys"
+interval = 600
+key_page = "https://dashboard.stripe.com/apikeys"
+guide = "https://dashboard.stripe.com/apikeys"
 
-[[buoc]]
-chu = "Chọn Create restricted key và đặt tên Pilune."
+[[step]]
+text = "Chọn Create restricted key và đặt tên Pilune."
 link = "https://dashboard.stripe.com/apikeys"
 
-[[buoc]]
-chu = "Chọn Read cho Balance, các quyền khác để None."
+[[step]]
+text = "Chọn Read cho Balance, các quyền khác để None."
 
-[[buoc]]
-chu = "Chép dòng Restricted key bắt đầu bằng rk_live_."
+[[step]]
+text = "Chép dòng Restricted key bắt đầu bằng rk_live_."
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá chỉ đọc"
-goi_y = "rk_live_…"
-giai_thich = "Lấy trong Restricted keys ở chế độ Live."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá chỉ đọc"
+placeholder = "rk_live_…"
+help = "Lấy trong Restricted keys ở chế độ Live."
+secret = true
 
-[[hoi]]
-ten = "so"
-url = "https://api.stripe.com/v1/balance_transactions?limit=100&created%5Bgte%5D={nay|lui:31}"
-dau = { Authorization = "Bearer {o.khoa}" }
-mang = "data"
-con = "{trang.has_more}"
-them = "&starting_after={trang.data[-1].id}"
+[[request]]
+name = "charges"
+url = "https://api.stripe.com/v1/balance_transactions?limit=100&created%5Bgte%5D={now|days_ago:31}"
+headers = { Authorization = "Bearer {field.key}" }
+items = "data"
+has_more = "{page.has_more}"
+next = "&starting_after={page.data[-1].id}"
 
-[thanh]
-manh = [
-  { so = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:1|cong|xu:=so.data[0].currency}" },
-  { mo = "{so.data|loc:type=charge/payment|theo_ngay:created::1|cong|so} đơn" },
-  { duong = "so.data|loc:type=charge/payment|theo_ngay:created:amount:14", mau = "nhan" },
+[bar]
+pieces = [
+  { number = "{charges.data|where:type=charge/payment|by_day:created:amount:1|sum|cents:=charges.data[0].currency}" },
+  { dim = "{charges.data|where:type=charge/payment|by_day:created::1|sum|number} đơn" },
+  { line = "charges.data|where:type=charge/payment|by_day:created:amount:14", color = "accent" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-stripe"
-gia_tri = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:1|cong|xu:=so.data[0].currency}"
-don_vi = "hôm nay"
-ghi_chu = "{so.data|loc:type=charge/payment|theo_ngay:created::1|cong|so} đơn"
+value = "{charges.data|where:type=charge/payment|by_day:created:amount:1|sum|cents:=charges.data[0].currency}"
+unit = "hôm nay"
+note = "{charges.data|where:type=charge/payment|by_day:created::1|sum|number} đơn"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:7|cong|xu:=so.data[0].currency}", nhan = "7 ngày", ghi_chu = "{so.data|loc:type=charge/payment|theo_ngay:created::7|cong|so} đơn" },
-  { gia_tri = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:30|cong|xu:=so.data[0].currency}", nhan = "30 ngày", ghi_chu = "{so.data|loc:type=charge/payment|theo_ngay:created::30|cong|so} đơn" },
-  { gia_tri = "{so.data|loc:type=payout|theo_ngay:created:amount:30|cong|nhan_voi:-1|xu:=so.data[0].currency}", nhan = "Về ngân hàng", ghi_chu = "30 ngày" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{charges.data|where:type=charge/payment|by_day:created:amount:7|sum|cents:=charges.data[0].currency}", label = "7 ngày", note = "{charges.data|where:type=charge/payment|by_day:created::7|sum|number} đơn" },
+  { value = "{charges.data|where:type=charge/payment|by_day:created:amount:30|sum|cents:=charges.data[0].currency}", label = "30 ngày", note = "{charges.data|where:type=charge/payment|by_day:created::30|sum|number} đơn" },
+  { value = "{charges.data|where:type=payout|by_day:created:amount:30|sum|multiply:-1|cents:=charges.data[0].currency}", label = "Về ngân hàng", note = "30 ngày" },
 ]
 
-[[the]]
-loai = "bieu_do"
-diem = "so.data|loc:type=charge/payment|theo_ngay:created:amount:30"
-cot = true
-nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+[[card]]
+kind = "chart"
+points = "charges.data|where:type=charge/payment|by_day:created:amount:30"
+columns = true
+labels = ["{now|days_ago:29|date}", "{now|days_ago:15|date}", "Hôm nay"]
 
-[[the]]
-loai = "ten_phan"
-ten = "30 ngày qua"
+[[card]]
+kind = "heading"
+name = "30 ngày qua"
 
-[[the]]
-loai = "dong"
-muc = [
-  { tieu_de = "Doanh thu", gia_tri = "{so.data|loc:type=charge/payment|theo_ngay:created:amount:30|cong|xu:=so.data[0].currency}" },
-  { tieu_de = "Hoàn tiền", gia_tri = "{so.data|loc:type=refund/payment_refund|theo_ngay:created:amount:30|cong|xu:=so.data[0].currency}" },
-  { tieu_de = "Phí Stripe", gia_tri = "{so.data|theo_ngay:created:fee:30|cong|nhan_voi:-1|xu:=so.data[0].currency}" },
-  { tieu_de = "Còn lại", gia_tri = "{so.data|loc:type!=payout|theo_ngay:created:net:30|cong|xu:=so.data[0].currency}" },
+[[card]]
+kind = "rows"
+items = [
+  { title = "Doanh thu", value = "{charges.data|where:type=charge/payment|by_day:created:amount:30|sum|cents:=charges.data[0].currency}" },
+  { title = "Hoàn tiền", value = "{charges.data|where:type=refund/payment_refund|by_day:created:amount:30|sum|cents:=charges.data[0].currency}" },
+  { title = "Phí Stripe", value = "{charges.data|by_day:created:fee:30|sum|multiply:-1|cents:=charges.data[0].currency}" },
+  { title = "Còn lại", value = "{charges.data|where:type!=payout|by_day:created:net:30|sum|cents:=charges.data[0].currency}" },
 ]
 
-[[the]]
-loai = "ten_phan"
-ten = "Mới nhất"
-neu = "{so.data|loc:type=charge/payment|dem|doi:0=,*=1}"
+[[card]]
+kind = "heading"
+name = "Mới nhất"
+when = "{charges.data|where:type=charge/payment|count|map:0=,*=1}"
 
-[[the]]
-loai = "dong"
-lap = "so.data|loc:type=charge/payment"
-toi_da = 4
-tieu_de = "{amount|xu:=muc.currency}"
-phu = "{description|hoac:Thanh toán|cat:40}"
-gia_tri = "{created|luc}"
+[[card]]
+kind = "rows"
+repeat = "charges.data|where:type=charge/payment"
+limit = 4
+title = "{amount|cents:=item.currency}"
+subtitle = "{description|or:Thanh toán|truncate:40}"
+value = "{created|ago}"
 
-[[the]]
-loai = "nut"
-muc = [{ ten = "Mở Stripe", url = "https://dashboard.stripe.com", chinh = true }]
+[[card]]
+kind = "buttons"
+items = [{ name = "Mở Stripe", url = "https://dashboard.stripe.com", primary = true }]

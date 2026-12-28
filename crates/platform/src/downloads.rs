@@ -60,7 +60,7 @@ impl Downloads {
         };
         let (tx, rx) = mpsc::channel();
         let thread = thread::Builder::new()
-            .name("tai-file".into())
+            .name("downloads".into())
             .spawn(move || {
                 let _ = watch(&dir, &stop_thread, &emit, tick, stall, tx);
             })
@@ -638,7 +638,7 @@ mod tests {
         );
 
         // 1. Huỷ tải (xoá file tạm, không có file đích): thôi hiện và im lặng (không gửi DownloadDone).
-        let cancel_tmp = dir.0.join("huy.zip.crdownload");
+        let cancel_tmp = dir.0.join("cancelled.zip.crdownload");
         let mut f = fs::File::create(&cancel_tmp).unwrap();
         f.write_all(&vec![1u8; 4096]).unwrap();
         f.flush().unwrap();
@@ -649,7 +649,7 @@ mod tests {
 
         assert!(
             wait_until(&rx, Duration::from_secs(3), |e| {
-                matches!(e, Event::Downloads(list) if list.iter().any(|d| d.name == "huy.zip"))
+                matches!(e, Event::Downloads(list) if list.iter().any(|d| d.name == "cancelled.zip"))
             })
             .is_some()
         );
@@ -664,7 +664,7 @@ mod tests {
         assert!(unexpected_done.is_none(), "huỷ tải phải im lặng");
 
         // 2. File đứng yên quá hạn (`stall`): tự ẩn khỏi danh sách đang tải.
-        let stall_tmp = dir.0.join("dung-yen.iso.crdownload");
+        let stall_tmp = dir.0.join("idle.iso.crdownload");
         let mut fs_file = fs::File::create(&stall_tmp).unwrap();
         fs_file.write_all(&vec![5u8; 4096]).unwrap();
         fs_file.flush().unwrap();
@@ -675,7 +675,7 @@ mod tests {
 
         assert!(
             wait_until(&rx, Duration::from_secs(3), |e| {
-                matches!(e, Event::Downloads(list) if list.iter().any(|d| d.name == "dung-yen.iso"))
+                matches!(e, Event::Downloads(list) if list.iter().any(|d| d.name == "idle.iso"))
             })
             .is_some()
         );
@@ -700,7 +700,7 @@ mod tests {
             Duration::from_millis(1_500),
         );
 
-        let names = ["mot.zip.crdownload", "hai.iso.crdownload", "ba.pdf.part"];
+        let names = ["one.zip.crdownload", "two.iso.crdownload", "ba.pdf.part"];
         let mut files: Vec<fs::File> = names
             .iter()
             .map(|n| {

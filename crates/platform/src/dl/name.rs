@@ -13,8 +13,8 @@ use windows::Win32::Storage::FileSystem::{
     FILE_RENAME_INFO, FileRenameInfoEx, SetFileInformationByHandle,
 };
 
-const DEFAULT_NAME: &str = "tai-xuong";
-/// Giới hạn theo đơn vị UTF-16 để còn chỗ cho hậu tố đánh số ` (9999)` và đuôi `.pilune-tai.json` (< 255 của NTFS).
+const DEFAULT_NAME: &str = "download";
+/// Giới hạn theo đơn vị UTF-16 để còn chỗ cho hậu tố đánh số ` (9999)` và đuôi `.pilune-part.json` (< 255 của NTFS).
 const MAX_NAME_UTF16: usize = 180;
 
 const RESERVED_DEVICES: &[&str] = &[
@@ -225,7 +225,7 @@ fn sanitize_with_budget(raw: &str, max_utf16: usize) -> String {
     if cleaned.is_empty() { DEFAULT_NAME.into() } else { cleaned }
 }
 
-/// Tạo tên đã đánh số ` ({n})` và gắn hậu tố phụ (như `.pilune-tai`) trong giới hạn UTF-16 để hậu tố không bị cắt mất.
+/// Tạo tên đã đánh số ` ({n})` và gắn hậu tố phụ (như `.pilune-part`) trong giới hạn UTF-16 để hậu tố không bị cắt mất.
 pub(crate) fn numbered_name(safe_name: &str, n: u32, extra_suffix: &str) -> String {
     let safe = sanitize(safe_name);
     let (stem, ext) = split_ext(&safe);
@@ -257,7 +257,7 @@ pub(crate) fn split_ext(name: &str) -> (&str, &str) {
     (name, "")
 }
 
-/// Chọn tên file an toàn từ `Content-Disposition` rồi đến URL, mặc định `"tai-xuong"`.
+/// Chọn tên file an toàn từ `Content-Disposition` rồi đến URL, mặc định `"download"`.
 pub fn choose(content_disposition: Option<&str>, final_url: &str) -> String {
     let raw = content_disposition
         .and_then(parse_content_disposition)
@@ -493,7 +493,7 @@ mod tests {
     fn renames_uniquely_and_writes_mark_of_the_web() {
         let dir = TempDir::new();
         fs::write(dir.0.join("bao-cao.pdf"), b"existing").unwrap();
-        let tmp = dir.0.join("bao-cao.pdf.pilune-tai");
+        let tmp = dir.0.join("bao-cao.pdf.pilune-part");
         fs::write(&tmp, b"new-body").unwrap();
 
         let dest = rename_unique(&tmp, &dir.0, "bao-cao.pdf").unwrap();
@@ -515,7 +515,7 @@ mod tests {
         let long_raw = format!("{}.txt", "a".repeat(180));
         let first_name = sanitize(&long_raw);
         fs::write(dir.0.join(&first_name), b"existing").unwrap();
-        let tmp = dir.0.join("tmp.pilune-tai");
+        let tmp = dir.0.join("tmp.pilune-part");
         fs::write(&tmp, b"second").unwrap();
         let dest = rename_unique(&tmp, &dir.0, &long_raw).expect("tên dài trùng tên vẫn phải đổi tên đánh số được");
         assert_ne!(dest.file_name().unwrap(), first_name.as_str());

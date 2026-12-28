@@ -66,8 +66,8 @@ fn four_app_group(ink: &Ink) -> App {
     let ids: Vec<String> = app.apps.iter().take(4).map(|a| a.id.clone()).collect();
     assert_eq!(ids.len(), 4);
     let rest: Vec<String> = app.apps.iter().skip(4).map(|a| a.id.clone()).collect();
-    app.config.ung_dung.nhom = vec![AppGroup { ten: "Làm việc".into(), app: ids }];
-    app.config.ung_dung.thu_tu = std::iter::once("nhom:0".to_string()).chain(rest).collect();
+    app.config.apps.groups = vec![AppGroup { name: "Làm việc".into(), apps: ids }];
+    app.config.apps.order = std::iter::once("group:0".to_string()).chain(rest).collect();
     app
 }
 
@@ -92,7 +92,7 @@ fn group_bar_icon_expanded_row_preview_menu_and_settings_render_expected_nodes()
     assert!(has_shape_edge(&hold_bar), "giữ 400 ms phải hiện vòng sáng quanh icon đích");
 
     // 3. Hàng app của nhóm đang bung: bấm mở app, menu riêng của app, kéo ra ngoài, xem trước cửa sổ.
-    let first_id = app.config.ung_dung.nhom[0].app[0].clone();
+    let first_id = app.config.apps.groups[0].apps[0].clone();
     let row_card = view::card(&Cx::new(&app, 0, &ink), &Card::Group(0));
     assert!(all_text(&row_card).contains("Làm việc"));
     assert!(has_action(&row_card, &|a| *a == Action::AppClick(first_id.clone())));
@@ -109,9 +109,9 @@ fn group_bar_icon_expanded_row_preview_menu_and_settings_render_expected_nodes()
     // Khi đang xem trước một app trong nhóm -> có thẻ cửa sổ bên dưới.
     let preview_id = app
         .config
-        .ung_dung
-        .nhom[0]
-        .app
+        .apps
+        .groups[0]
+        .apps
         .iter()
         .find(|id| app.apps.iter().any(|a| &a.id == *id && !a.windows.is_empty()))
         .unwrap()
@@ -172,8 +172,8 @@ fn dot6_app_groups_scenes_render_cleanly() {
         }],
     });
     let g2 = vec![app_four.apps[4].id.clone(), "chat-extra".into()];
-    app_four.config.ung_dung.nhom.push(AppGroup { ten: "Trao đổi".into(), app: g2 });
-    app_four.config.ung_dung.thu_tu = vec!["nhom:0".into(), "nhom:1".into()];
+    app_four.config.apps.groups.push(AppGroup { name: "Trao đổi".into(), apps: g2 });
+    app_four.config.apps.order = vec!["group:0".into(), "group:1".into()];
     let bmp_bar = frame_on_bg(view::cluster(&Cx::new(&app_four, 0, &ink), view::Cluster::Apps), 20.0);
     assert!(bmp_bar.w > 0 && bmp_bar.h > 0);
     let _ = WARN;
@@ -185,9 +185,9 @@ fn dot6_app_groups_scenes_render_cleanly() {
 
     let preview_id = app_open
         .config
-        .ung_dung
-        .nhom[0]
-        .app
+        .apps
+        .groups[0]
+        .apps
         .iter()
         .find(|id| app_open.apps.iter().any(|a| &a.id == *id && !a.windows.is_empty()))
         .unwrap()
@@ -227,13 +227,13 @@ fn dot6_app_groups_scenes_render_cleanly() {
     if let Ok(dir) = std::env::var("PILUNE_OUT") {
         let dir = std::path::Path::new(&dir);
         std::fs::create_dir_all(dir).unwrap();
-        save_png(&bmp_bar, &dir.join("nhom-bon-app.png")).unwrap();
-        save_png(&bmp_open, &dir.join("nhom-dang-bung.png")).unwrap();
-        save_png(&bmp_preview, &dir.join("nhom-dang-bung-xem-truoc.png")).unwrap();
-        save_png(&bmp_hold, &dir.join("nhom-dang-giu-tao.png")).unwrap();
-        save_png(&bmp_menu, &dir.join("nhom-menu.png")).unwrap();
-        save_png(&bmp_rename, &dir.join("nhom-menu-doi-ten.png")).unwrap();
-        save_png(&bmp_set, &dir.join("nhom-cai-dat-ung-dung.png")).unwrap();
+        save_png(&bmp_bar, &dir.join("group-four-apps.png")).unwrap();
+        save_png(&bmp_open, &dir.join("group-expanding.png")).unwrap();
+        save_png(&bmp_preview, &dir.join("group-expanding-preview.png")).unwrap();
+        save_png(&bmp_hold, &dir.join("group-holding-to-create.png")).unwrap();
+        save_png(&bmp_menu, &dir.join("group-menu.png")).unwrap();
+        save_png(&bmp_rename, &dir.join("group-menu-rename.png")).unwrap();
+        save_png(&bmp_set, &dir.join("group-settings-apps.png")).unwrap();
     }
     let _ = AppEntry { id: String::new(), name: String::new(), icon: None, windows: vec![] };
 }

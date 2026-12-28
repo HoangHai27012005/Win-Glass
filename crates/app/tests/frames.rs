@@ -47,8 +47,8 @@ fn cards_grow_from_their_cluster_and_stay_on_screen() {
 fn panel_and_pill_share_one_frame_with_hover_actions() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    for shape in [Shape::Noi, Shape::Notch] {
-        app.config.pill.dang = shape;
+    for shape in [Shape::Floating, Shape::Notch] {
+        app.config.pill.shape = shape;
         app.open = None;
         let closed = frames::pill(&Cx::new(&app, 0, &ink), W);
         app.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: false });
@@ -68,8 +68,8 @@ fn panel_and_pill_share_one_frame_with_hover_actions() {
 fn clusters_make_room_when_the_pill_opens_up() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    for shape in [Shape::Noi, Shape::Notch] {
-        app.config.pill.dang = shape;
+    for shape in [Shape::Floating, Shape::Notch] {
+        app.config.pill.shape = shape;
         for w in [1366.0, 1536.0, W, 2560.0] {
             app.open = None;
             let closed = frames::bar(&Cx::new(&app, 0, &ink), w).1;
@@ -113,7 +113,7 @@ fn a_new_sample_only_changes_the_machine_cluster() {
     app.sample = Sample { cpu: 100, ..app.sample };
     let after = frames::bar(&Cx::new(&app, 0, &ink), W).0;
     let changed: Vec<Key> = before.iter().zip(&after).filter(|(a, b)| a != b).map(|(a, _)| a.id).collect();
-    assert_eq!(changed, [Key::at("cluster", "may_tinh")]);
+    assert_eq!(changed, [Key::at("cluster", "machine")]);
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn an_open_card_stays_where_it_opened() {
     assert!(frames::same_spot(&card(Card::Machine(Tab::Cpu)), &card(Card::Machine(Tab::Clean))));
     assert!(!frames::same_spot(&card(Card::Machine(Tab::Cpu)), &card(Card::Quota)));
     assert!(!frames::same_spot(&card(Card::Windows("a".into())), &card(Card::Windows("b".into()))));
-    assert!(!frames::same_spot(&card(Card::Widget("lich")), &card(Card::Widget("thoi_tiet"))));
+    assert!(!frames::same_spot(&card(Card::Widget("calendar")), &card(Card::Widget("weather"))));
     assert!(!frames::same_spot(&Place::Menu(Menu::Pill), &Place::Menu(Menu::Windows)));
 }
 
@@ -213,20 +213,20 @@ fn no_cluster_disappears_or_overlaps_while_the_dock_is_zoomed() {
     use pilune_core::msg::Msg;
     let ink = Ink::new().unwrap();
     let sides: [(&[&str], &[&str]); 4] = [
-        (&["du_an", "may_tinh"], &["github", "ung_dung"]),
-        (&["du_an"], &["ung_dung", "github"]),
-        (&["ung_dung", "du_an"], &["github"]),
-        (&["hinh_nen", "du_an", "ung_dung", "may_tinh"], &["github", "trang_thai"]),
+        (&["project", "machine"], &["github", "apps"]),
+        (&["project"], &["apps", "github"]),
+        (&["apps", "project"], &["github"]),
+        (&["wallpaper", "project", "apps", "machine"], &["github", "status"]),
     ];
-    for shape in [Shape::Noi, Shape::Notch] {
-        for edge in [PillEdge::TheoThanh, PillEdge::Duoi] {
+    for shape in [Shape::Floating, Shape::Notch] {
+        for edge in [PillEdge::Bar, PillEdge::Bottom] {
             for (left, right) in sides {
                 let mut app = app(&ink);
                 app.open = None;
-                app.config.pill.dang = shape;
-                app.config.pill.mep = edge;
-                app.config.thanh.trai = left.iter().map(|s| s.to_string()).collect();
-                app.config.thanh.phai = right.iter().map(|s| s.to_string()).collect();
+                app.config.pill.shape = shape;
+                app.config.pill.edge = edge;
+                app.config.bar.left = left.iter().map(|s| s.to_string()).collect();
+                app.config.bar.right = right.iter().map(|s| s.to_string()).collect();
                 // Quét bề rộng màn hình để chỗ trống bên cạnh hàng app đi qua mọi mức, từ dư tới vừa khít.
                 for w in (1240..1700).step_by(13).map(|w| w as f32) {
                     app.monitors[0].rect.w = w as i32;
@@ -247,7 +247,7 @@ fn no_cluster_disappears_or_overlaps_while_the_dock_is_zoomed() {
                         }
                         assert!(zoomed[0].1.x >= 7.9 && zoomed.last().unwrap().1.x + zoomed.last().unwrap().1.w <= w - 7.9, "{at}");
                         let hits = |r: &RectF| r.x < pill.x + pill.w && r.x + r.w > pill.x;
-                        assert!(edge == PillEdge::Duoi || !zoomed.iter().any(|p| hits(&p.1)), "{at}: đè lên pill");
+                        assert!(edge == PillEdge::Bottom || !zoomed.iter().any(|p| hits(&p.1)), "{at}: đè lên pill");
                     }
                 }
             }
@@ -284,12 +284,12 @@ fn a_bar_at_the_bottom_mirrors_the_one_on_top() {
         out
     };
     let panel = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
-    for (shape, open) in [(Shape::Noi, None), (Shape::Noi, panel.clone()), (Shape::Notch, None), (Shape::Notch, panel)] {
-        app.config.pill.dang = shape;
+    for (shape, open) in [(Shape::Floating, None), (Shape::Floating, panel.clone()), (Shape::Notch, None), (Shape::Notch, panel)] {
+        app.config.pill.shape = shape;
         app.open = open;
-        app.config.thanh.vi_tri = Edge::Tren;
+        app.config.bar.position = Edge::Top;
         let top = all(&app);
-        app.config.thanh.vi_tri = Edge::Duoi;
+        app.config.bar.position = Edge::Bottom;
         let bottom = all(&app);
         assert_eq!(top.len(), bottom.len());
         for ((id, t), (_, b)) in top.iter().zip(&bottom) {
@@ -305,10 +305,10 @@ fn alt_tab_stays_on_top_wherever_the_bar_is() {
     let ink = Ink::new().unwrap();
     let mut app = sample::switch(&|name| sample_pic(&ink, name));
     let mut at = |edge| {
-        app.config.thanh.vi_tri = edge;
+        app.config.bar.position = edge;
         frames::switch(&Cx::new(&app, 0, &ink), W).rect
     };
-    let (top, bottom) = (at(Edge::Tren), at(Edge::Duoi));
+    let (top, bottom) = (at(Edge::Top), at(Edge::Bottom));
     assert_eq!(top.y, 10.0);
     assert_eq!(top, bottom);
 }
@@ -318,8 +318,8 @@ fn alt_tab_stays_on_top_wherever_the_bar_is() {
 fn the_notch_grows_out_of_the_edge_the_bar_is_on() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    app.config.pill.dang = Shape::Notch;
-    app.config.thanh.vi_tri = Edge::Duoi;
+    app.config.pill.shape = Shape::Notch;
+    app.config.bar.position = Edge::Bottom;
     let pill = frames::pill(&Cx::new(&app, 0, &ink), W);
     assert_eq!(pill.len(), 3);
     assert!(pill.iter().all(|f| f.rect.y + f.rect.h == 1080.0));
@@ -330,7 +330,7 @@ fn the_notch_grows_out_of_the_edge_the_bar_is_on() {
     let band = &frames::bar(&Cx::new(&app, 0, &ink), W).0[0];
     assert_eq!((band.rect.y, band.rect.h), (1048.0, 32.0));
     assert_eq!(frames::reserved(&app.config), [-34.0]);
-    app.config.thanh.vi_tri = Edge::Tren;
+    app.config.bar.position = Edge::Top;
     assert_eq!(frames::reserved(&app.config), [34.0]);
 }
 
@@ -342,12 +342,12 @@ fn an_auto_hiding_bar_leaves_a_thin_strip_and_takes_no_room() {
     // Dải sát mép thay cho vùng nhận chuột ở chỗ trống của thanh nổi.
     let shown = frames::bar(&Cx::new(&app, 0, &ink), W).0.into_iter()
         .filter(|f| f.id != pilune_ui::node::Key::of("bar-space")).count();
-    app.config.thanh.tu_an = pilune_core::config::AutoHide::Luon;
-    for (shape, edge) in [(Shape::Noi, Edge::Tren), (Shape::Noi, Edge::Duoi), (Shape::Notch, Edge::Tren), (Shape::Notch, Edge::Duoi)] {
-        app.config.pill.dang = shape;
-        app.config.thanh.vi_tri = edge;
+    app.config.bar.auto_hide = pilune_core::config::AutoHide::Always;
+    for (shape, edge) in [(Shape::Floating, Edge::Top), (Shape::Floating, Edge::Bottom), (Shape::Notch, Edge::Top), (Shape::Notch, Edge::Bottom)] {
+        app.config.pill.shape = shape;
+        app.config.bar.position = edge;
         assert!(frames::reserved(&app.config).is_empty());
-        let touches = |r: RectF| if edge == Edge::Tren { r.y == 0.0 } else { r.y + r.h == 1080.0 };
+        let touches = |r: RectF| if edge == Edge::Top { r.y == 0.0 } else { r.y + r.h == 1080.0 };
 
         app.bar_up = None;
         let (hidden, places) = frames::bar(&Cx::new(&app, 0, &ink), W);
@@ -362,7 +362,7 @@ fn an_auto_hiding_bar_leaves_a_thin_strip_and_takes_no_room() {
         assert_eq!(up.len(), shown + 1 + usize::from(shape == Shape::Notch));
         assert!(up.iter().all(|f| (&f.enter, &f.leave) == (&Some(Action::BarNear(true)), &Some(Action::BarNear(false)))));
         assert!(touches(up[0].rect) && places.iter().all(|p| p.1.h <= up[0].rect.h), "{:?}", up[0].rect);
-        let off = |r: RectF| if edge == Edge::Tren { r.y + r.h <= 0.0 } else { r.y >= 1080.0 };
+        let off = |r: RectF| if edge == Edge::Top { r.y + r.h <= 0.0 } else { r.y >= 1080.0 };
         assert!(up[1..].iter().all(|f| f.from.is_some_and(off) && f.into.is_some_and(off)), "trượt ra từ mép");
         assert_eq!(frames::bar(&Cx::new(&app, 1, &ink), W).0.len(), 1, "màn hình kia vẫn ẩn");
 
@@ -379,10 +379,10 @@ fn clusters_follow_the_order_in_the_config() {
     use pilune::view::Cluster;
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    app.config.thanh.trai = ["tien_do", "ung_dung", "may_tinh"].map(String::from).into();
-    app.config.thanh.phai = ["han_muc", "viec", "khong-con-plugin-nay"].map(String::from).into();
+    app.config.bar.left = ["progress", "apps", "machine"].map(String::from).into();
+    app.config.bar.right = ["quota", "todos", "no-such-plugin"].map(String::from).into();
     let ids = |app: &App| frames::bar(&Cx::new(app, 0, &ink), W).1.into_iter().map(|p| p.0.id()).collect::<Vec<_>>();
-    assert_eq!(ids(&app), ["tien_do", "ung_dung", "may_tinh", "han_muc", "viec", "trang_thai"]);
+    assert_eq!(ids(&app), ["progress", "apps", "machine", "quota", "todos", "status"]);
     // Cụm app ở bên trái vẫn phóng to quanh chuột và không chạm vào pill.
     let still = frames::bar(&Cx::new(&app, 0, &ink), W).1;
     let apps = still.iter().find(|p| p.0 == Cluster::Apps).unwrap().1;
@@ -399,9 +399,9 @@ fn clusters_follow_the_order_in_the_config() {
 #[test]
 fn lyrics_take_only_the_free_space_beside_the_pill() {
     let ink = Ink::new().unwrap();
-    for shape in [Shape::Noi, Shape::Notch] {
+    for shape in [Shape::Floating, Shape::Notch] {
         let mut app = app(&ink);
-        app.config.pill.dang = shape;
+        app.config.pill.shape = shape;
         let names = |w: f32, pointer: Option<f32>, pill: f32| {
             let cx = Cx { pointer, ..Cx::new(&app, 0, &ink) };
             pilune::view::bar(&cx, w, pill).into_iter().map(|p| p.0).collect::<Vec<_>>()
@@ -439,8 +439,8 @@ fn dock_zoom_with_app_groups_keeps_all_clusters_and_group_card_stays_on_screen()
     let mut app = app(&ink);
     let g_apps: Vec<String> = app.apps.iter().take(4).map(|a| a.id.clone()).collect();
     let rest: Vec<String> = app.apps.iter().skip(4).map(|a| a.id.clone()).collect();
-    app.config.ung_dung.nhom = vec![AppGroup { ten: "Code".into(), app: g_apps }];
-    app.config.ung_dung.thu_tu = std::iter::once("nhom:0".to_string()).chain(rest).collect();
+    app.config.apps.groups = vec![AppGroup { name: "Code".into(), apps: g_apps }];
+    app.config.apps.order = std::iter::once("group:0".to_string()).chain(rest).collect();
     app.open = None;
 
     for w in (1280..1700).step_by(37).map(|w| w as f32) {
@@ -497,15 +497,15 @@ fn app_menu_with_many_windows_fits_screen_and_scrolls() {
     app.menu_no_kill = false;
 
     let cases = [
-        (1366, 768, 1.0_f32, Edge::Tren, "menu-app-1366x768-100-tren"),
-        (1366, 768, 1.5_f32, Edge::Tren, "menu-app-1366x768-150-tren"),
-        (1366, 768, 1.5_f32, Edge::Duoi, "menu-app-1366x768-150-duoi"),
-        (1366, 768, 2.0_f32, Edge::Tren, "menu-app-1366x768-200-tren"),
-        (1366, 768, 2.0_f32, Edge::Duoi, "menu-app-1366x768-200-duoi"),
+        (1366, 768, 1.0_f32, Edge::Top, "menu-app-1366x768-100-top"),
+        (1366, 768, 1.5_f32, Edge::Top, "menu-app-1366x768-150-top"),
+        (1366, 768, 1.5_f32, Edge::Bottom, "menu-app-1366x768-150-bottom"),
+        (1366, 768, 2.0_f32, Edge::Top, "menu-app-1366x768-200-top"),
+        (1366, 768, 2.0_f32, Edge::Bottom, "menu-app-1366x768-200-bottom"),
     ];
 
     for (sw, sh, scale, edge, name) in cases {
-        app.config.thanh.vi_tri = edge;
+        app.config.bar.position = edge;
         app.monitors[0] = MonitorInfo { rect: Rect { x: 0, y: 0, w: sw, h: sh }, scale, hz: 60 };
         let logical_w = sw as f32 / scale;
         let logical_h = sh as f32 / scale;
@@ -602,8 +602,8 @@ fn app_menu_with_many_windows_fits_screen_and_scrolls() {
 fn desktop_corner_reaches_both_edges_and_can_be_disabled() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    for edge in [Edge::Tren, Edge::Duoi] {
-        app.config.thanh.vi_tri = edge;
+    for edge in [Edge::Top, Edge::Bottom] {
+        app.config.bar.position = edge;
         let cx = Cx::new(&app, 0, &ink);
         let frames = frames::bar(&cx, W).0;
         let corner = frames.iter().find(|f| f.id == Key::of("desktop-corner")).unwrap();
@@ -613,7 +613,7 @@ fn desktop_corner_reaches_both_edges_and_can_be_disabled() {
         assert!(corner.content.hover.is_some());
         assert!(matches!(&corner.content.kind, pilune_ui::node::Kind::Row(kids) if kids.is_empty()));
     }
-    app.config.thanh.goc_desktop = false;
+    app.config.bar.desktop_corner = false;
     assert!(frames::bar(&Cx::new(&app, 0, &ink), W).0.iter().all(|f| f.id != Key::of("desktop-corner")));
 }
 
@@ -623,8 +623,8 @@ fn render_desktop_corner() {
     let Some(dir) = std::env::var_os("PILUNE_31") else { return };
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
-        app.config.thanh.vi_tri = edge;
+    for (edge, name) in [(Edge::Top, "top"), (Edge::Bottom, "bottom")] {
+        app.config.bar.position = edge;
         let cx = Cx::new(&app, 0, &ink);
         let (frames, places) = frames::bar(&cx, W);
         let r = places.iter().find(|p| p.0 == Cluster::Status).unwrap().1;
@@ -656,8 +656,8 @@ fn switch_close_only_on_hover_keeps_picker_open() {
     }
     let mut app = sample::switch(&|name| sample_pic(&ink, name));
     let id = app.switch.as_ref().unwrap().windows[0];
-    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
-        app.config.thanh.vi_tri = edge;
+    for (edge, name) in [(Edge::Top, "top"), (Edge::Bottom, "bottom")] {
+        app.config.bar.position = edge;
         app.on(1, Msg::Do(0, Action::SwitchHover(Some(id))));
         let cx = Cx::new(&app, 0, &ink);
         let f = frames::switch(&cx, W);
@@ -683,9 +683,9 @@ fn dragging_over_app_opens_previews() {
     use pilune_core::msg::{Event, Msg};
     use pilune_ui::{layout, paint, save_png};
     let ink = Ink::new().unwrap();
-    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
+    for (edge, name) in [(Edge::Top, "top"), (Edge::Bottom, "bottom")] {
         let mut app = app(&ink);
-        app.config.thanh.vi_tri = edge;
+        app.config.bar.position = edge;
         let a = app.apps.iter_mut().find(|a| a.id == "vscode").unwrap();
         let mut second = a.windows[0].clone();
         second.id = 999;
@@ -713,17 +713,17 @@ fn dragging_over_app_opens_previews() {
 fn per_monitor_bar_choices() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    app.config = pilune_core::config::parse(r#"[thanh]
-an_man = ["2"]
-an_cum = ["1:may_tinh"]
-app_theo_man = true
-tin_tren = "dang_dung"
+    app.config = pilune_core::config::parse(r#"[bar]
+hidden_screens = ["2"]
+hidden_clusters = ["1:machine"]
+apps_per_screen = true
+notices_on = "active"
 "#).unwrap();
-    assert!(app.config.thanh.enabled_on(0));
-    assert!(!app.config.thanh.enabled_on(1));
-    assert!(app.config.thanh.enabled_on(2));
-    assert!(!app.config.thanh.cluster_on(0, "may_tinh"));
-    assert!(app.config.thanh.cluster_on(2, "may_tinh"));
+    assert!(app.config.bar.enabled_on(0));
+    assert!(!app.config.bar.enabled_on(1));
+    assert!(app.config.bar.enabled_on(2));
+    assert!(!app.config.bar.cluster_on(0, "machine"));
+    assert!(app.config.bar.cluster_on(2, "machine"));
     for w in app.apps.iter_mut().flat_map(|a| &mut a.windows) {
         w.monitor = 2;
     }
@@ -732,14 +732,14 @@ tin_tren = "dang_dung"
     assert!(app.notice_on(2));
     assert!(!app.notice_on(0));
     // Màn hình chính không có thanh thì thông báo hiện ở màn hình đầu tiên có thanh.
-    app.config.thanh.tin_tren = pilune_core::config::NoticeScreen::Chinh;
+    app.config.bar.notices_on = pilune_core::config::NoticeScreen::Main;
     app.monitors = vec![app.monitors[0].clone(); 3];
-    app.config.thanh.an_man = vec!["1".into(), "2".into()];
+    app.config.bar.hidden_screens = vec!["1".into(), "2".into()];
     assert!(!app.notice_on(0) && !app.notice_on(1) && app.notice_on(2));
-    app.config.thanh.an_man = vec!["2".into()];
+    app.config.bar.hidden_screens = vec!["2".into()];
     if let Some(dir) = std::env::var_os("PILUNE_31") {
-        for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
-            app.config.thanh.vi_tri = edge;
+        for (edge, name) in [(Edge::Top, "top"), (Edge::Bottom, "bottom")] {
+            app.config.bar.position = edge;
             let cx = Cx::new(&app, 2, &ink);
             let dock = frames::bar(&cx, W).0.into_iter().find(|f| f.id == Key::of("dock")).unwrap();
             let node = dock.content.bg(cx.theme().deep);
@@ -766,8 +766,8 @@ fn preview_controls_target_only_matching_media_session() {
     let fx = app.on(2, Msg::Do(0, Action::AppMedia("vscode".into(), MediaKey::Next)));
     assert!(fx.contains(&Effect::AppMedia("VSCODE".into(), MediaKey::Next)));
     assert!(!fx.contains(&Effect::Media(MediaKey::Next)));
-    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
-        app.config.thanh.vi_tri = edge;
+    for (edge, name) in [(Edge::Top, "top"), (Edge::Bottom, "bottom")] {
+        app.config.bar.position = edge;
         let card = Card::Windows("vscode".into());
         let anchor = cluster(&app, &ink, &card);
         let cx = Cx::new(&app, 0, &ink);
@@ -790,8 +790,8 @@ fn settings_scroll_grip() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     let s = Settings { tab: Tab::Look, hello: false, ..Settings::default() };
-    for (edge, name) in [(Edge::Tren, "tren"), (Edge::Duoi, "duoi")] {
-        app.config.thanh.vi_tri = edge;
+    for (edge, name) in [(Edge::Top, "top"), (Edge::Bottom, "bottom")] {
+        app.config.bar.position = edge;
         let f = frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let laid = layout(&ink, &node, f.rect.w, f.rect.h);
@@ -810,9 +810,9 @@ fn settings_scroll_grip() {
 fn floating_gap_and_shadow_follow_config() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    app.config.pill.dang = Shape::Noi;
-    app.config.thanh.cach_mep = 18;
-    app.config.thanh.bong = 0;
+    app.config.pill.shape = Shape::Floating;
+    app.config.bar.gap = 18;
+    app.config.bar.shadow = 0;
     let cx = Cx::new(&app, 0, &ink);
     let (frames, places) = frames::bar(&cx, W);
     assert_eq!(places[0].1.y, 18.);

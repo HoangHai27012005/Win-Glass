@@ -237,7 +237,7 @@ mod tests {
             layer::extract(Key::of("grid"), &n, &l)
         };
         let a = tree("một");
-        let b = tree("hai");
+        let b = tree("two");
         assert_eq!(layer::diff(&a, &b).len(), 1);
         assert!(layer::diff(&a, &a).is_empty());
         if let Ok(dir) = std::env::var("PILUNE_OUT") {

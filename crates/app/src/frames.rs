@@ -27,8 +27,8 @@ pub fn bar_strip(c: &Config) -> f32 {
 
 /// Chỗ cần giữ trên mỗi màn hình. Thanh hay pill tự ẩn thì không giữ chỗ nào.
 pub fn reserved(c: &Config) -> Vec<f32> {
-    let pill = c.pill_apart() && c.pill.chua_cho;
-    let bar = (!c.thanh.tu_an.enabled()).then(|| bar_strip(c));
+    let pill = c.pill_apart() && c.pill.reserve_space;
+    let bar = (!c.bar.auto_hide.enabled()).then(|| bar_strip(c));
     bar.into_iter().chain(pill.then(|| strip(c, c.pill_below()))).collect()
 }
 
@@ -143,7 +143,7 @@ fn decorate(cx: &Cx, mut f: Frame<Action>, allow_border: bool) -> Frame<Action> 
 /// Điểm trượt ra từ mép màn hình khi thanh tự ẩn, hoặc khi nó hiện đè lên app toàn màn hình (`cham_mep`).
 fn off_edge(cx: &Cx, r: RectF) -> Option<RectF> {
     let peeking = cx.app.fullscreen.get(cx.monitor).copied().unwrap_or(false);
-    (peeking || cx.app.config.thanh.tu_an.enabled()).then(|| beyond(cx, r))
+    (peeking || cx.app.config.bar.auto_hide.enabled()).then(|| beyond(cx, r))
 }
 
 /// Dải nhận chuột của thanh tự ẩn. Thanh đang ẩn thì chỉ là một vạch trong suốt sát mép; đang hiện thì phủ hết
@@ -160,15 +160,15 @@ pub const BAR_SPACE: [&str; 3] = ["bar-space", "notch-band", "bar-edge"];
 
 fn blank_area(cx: &Cx, mut n: Node<Action>) -> Node<Action> {
     use pilune_core::config::BlankAction;
-    let bar = &cx.app.config.thanh;
+    let bar = &cx.app.config.bar;
     n = n.on(Gesture::Right, Action::Open(Place::Menu(Menu::Windows)));
-    if bar.bam_doi != BlankAction::Khong {
+    if bar.double_click != BlankAction::None {
         n = n.on(Gesture::Double, Action::BlankBar(false));
     }
-    if bar.bam_giua != BlankAction::Khong {
+    if bar.middle_click != BlankAction::None {
         n = n.on(Gesture::Middle, Action::BlankBar(true));
     }
-    if bar.lan_chuot { n = n.wheel(view::bar_wheel); }
+    if bar.wheel { n = n.wheel(view::bar_wheel); }
     n
 }
 
@@ -245,11 +245,11 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
     }
     let mut frames = Vec::with_capacity(places.len() + 2);
     let tucked = cx.app.bar_tucked(cx.monitor);
-    let hides = cx.app.config.thanh.tu_an.enabled() || tucked;
+    let hides = cx.app.config.bar.auto_hide.enabled() || tucked;
     if hides {
         frames.push(edge_strip(cx, screen_w, tucked));
     }
-    let bar = &cx.app.config.thanh;
+    let bar = &cx.app.config.bar;
     if !hides && !cx.notch() {
         // Up to the screen edge, so a pointer pushed against it still lands here.
         let rect = at_edge(cx, RectF { x: 0., y: 0., w: screen_w, h: cx.bar_gap() + cx.app.bar_height() });
@@ -283,7 +283,7 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         frames.push(f);
         frames.extend(dock.map(|d| Frame { opacity: if away { 0.5 } else { 1.0 }, from: off_edge(cx, d.rect), into: off_edge(cx, d.rect), ..d }));
     }
-    if bar.goc_desktop && !tucked {
+    if bar.desktop_corner && !tucked {
         let w = if cx.notch() { 8.0 } else { 14.0 };
         let h = cx.app.bar_height() + cx.bar_gap();
         let rect = at_edge(cx, RectF { x: screen_w - w, y: 0.0, w, h });

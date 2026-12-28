@@ -209,7 +209,7 @@ impl App {
         self.set_open(None, fx);
         if what == Sys::TaskManager {
             self.taskmgr_open(mon, None, fx);
-        } else if what == Sys::Screenshot && self.config.chup.dung == crate::config::SnapTool::Pilune {
+        } else if what == Sys::Screenshot && self.config.screenshot.tool == crate::config::SnapTool::Pilune {
             fx.push(Effect::Snap(crate::snap::Ask::Start));
         } else {
             fx.push(Effect::Sys(what));
@@ -621,10 +621,10 @@ mod tests {
     #[test]
     fn device_sources_follow_visibility_and_stop_when_locked() {
         let mut app = app();
-        app.config.thanh.phai.clear();
-        app.config.thanh.trai.clear();
+        app.config.bar.right.clear();
+        app.config.bar.left.clear();
         let page = |p| Action::Open(Place::Card(Card::Control(p)));
-        let wanted = |app: &App| app.widgets.wanted.0.contains(&"pin_thiet_bi");
+        let wanted = |app: &App| app.widgets.wanted.0.contains(&"device_batteries");
         act(&mut app, 1, page(ControlPage::Batteries));
         assert!(wanted(&app));
         app.on(2, Msg::Event(Event::Away(true)));
@@ -635,7 +635,7 @@ mod tests {
         assert!(wanted(&app));
         act(&mut app, 5, Action::Dismiss);
         assert!(!wanted(&app));
-        app.config.thanh.phai.push("pin_thiet_bi".into());
+        app.config.bar.right.push("device_batteries".into());
         app.on(6, Msg::Event(Event::Wake));
         assert!(wanted(&app));
     }

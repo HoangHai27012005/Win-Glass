@@ -298,7 +298,7 @@ fn open_parent(pid: u32) -> Result<OwnedHandle> {
     }
 }
 
-/// Điểm vào riêng của pilune-clean --terminal. Không nhận lệnh từ --quyen.
+/// Điểm vào riêng của pilune-clean --terminal. Không nhận lệnh từ --serve.
 pub fn serve_admin(id: &str, pid: &str) -> Result<()> {
     let pid = pid.parse::<u32>().map_err(|_| E_INVALIDARG)?;
     let parent = open_parent(pid)?;
@@ -364,8 +364,8 @@ fn serve(id: &str, pid: u32, parent: OwnedHandle) -> Result<()> {
     let (pty, mut reader, mut writer) = Pty::start(&cmd, dir, dims, true)?;
     output.write_all(&[1])?;
     let (job, console) = pty.split();
-    let out = std::thread::Builder::new().name("pty-ra".into()).spawn(move || io::copy(&mut reader, &mut output))?;
-    let incoming = std::thread::Builder::new().name("pty-vao".into()).spawn(move || -> Result<()> {
+    let out = std::thread::Builder::new().name("pty-output".into()).spawn(move || io::copy(&mut reader, &mut output))?;
+    let incoming = std::thread::Builder::new().name("pty-input".into()).spawn(move || -> Result<()> {
         loop {
             match read::<1>(&mut input)?[0] {
                 1 => writer.write_all(block(&mut input, &mut buf)?)?,

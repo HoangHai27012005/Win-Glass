@@ -226,7 +226,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             let mut roots = vec![];
             for p in paths {
                 let Some(protected) = &protected else { break };
-                if let Some(root) = Root::checked(&p, name == "File tạm của bạn", &cfg.bo_qua, protected) {
+                if let Some(root) = Root::checked(&p, name == "File tạm của bạn", &cfg.ignored, protected) {
                     if root.path.join(".git").exists()
                         || root.path.join("Cargo.toml").is_file()
                         || root.path.join("package.json").is_file()
@@ -654,7 +654,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             ".venv",
         ]
         .into_iter()
-        .filter(|n| p.join(n).is_dir() && project_ok(&p, n, cfg.ngay_du_an, current, c))
+        .filter(|n| p.join(n).is_dir() && project_ok(&p, n, cfg.project_days, current, c))
         .map(|n| p.join(n))
         .collect();
         add(
@@ -663,7 +663,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
             false,
             t!("Tải lại · Thư mục build", "Download again · Build folders"),
             paths,
-            Kind::Project(p.clone(), cfg.ngay_du_an),
+            Kind::Project(p.clone(), cfg.project_days),
             "",
         )
     }
@@ -674,7 +674,7 @@ pub fn list(cfg: &Config, repos: Vec<String>, current: Option<&str>, c: &Cancel)
                 continue;
             }
             if let Some(protected) = &protected
-                && let Some(root) = Root::checked(&p, false, &cfg.bo_qua, protected)
+                && let Some(root) = Root::checked(&p, false, &cfg.ignored, protected)
                 && seen.insert(root.path.clone())
             {
                 offline_roots.push(root.with_exe(exe));

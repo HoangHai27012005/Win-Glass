@@ -1,91 +1,91 @@
-ten = "X"
-mo_ta = "Người theo dõi, đang theo và số bài trên X"
-nhom = "Trên mạng"
+name = "X"
+description = "Người theo dõi, đang theo và số bài trên X"
+group = "Trên mạng"
 icon = "i-x"
-nhip = 21600
-trang_khoa = "https://developer.x.com/en/portal/dashboard"
-huong_dan = "https://developer.x.com/en/portal/dashboard"
+interval = 21600
+key_page = "https://developer.x.com/en/portal/dashboard"
+guide = "https://developer.x.com/en/portal/dashboard"
 
-[[buoc]]
-chu = "Mở ứng dụng trong Developer Console → Keys and tokens."
+[[step]]
+text = "Mở ứng dụng trong Developer Console → Keys and tokens."
 link = "https://developer.x.com/en/portal/dashboard"
 
-[[buoc]]
-chu = "Chọn quyền đọc nếu có, X có thể tính phí mỗi lần xem."
+[[step]]
+text = "Chọn quyền đọc nếu có, X có thể tính phí mỗi lần xem."
 
-[[buoc]]
-chu = "Chép dòng Bearer Token của ứng dụng."
+[[step]]
+text = "Chép dòng Bearer Token của ứng dụng."
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá ứng dụng"
-goi_y = "AAAA…"
-giai_thich = "Dùng Bearer Token trong Keys and tokens."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá ứng dụng"
+placeholder = "AAAA…"
+help = "Dùng Bearer Token trong Keys and tokens."
+secret = true
 
-[[o]]
-khoa = "ten"
-ten = "Tài khoản X"
-goi_y = "northwind"
-giai_thich = "Dán liên kết hồ sơ hoặc tên có @."
+[[field]]
+key = "username"
+label = "Tài khoản X"
+placeholder = "northwind"
+help = "Dán liên kết hồ sơ hoặc tên có @."
 
-[[hoi]]
-ten = "u"
-url = "https://api.x.com/2/users/by/username/{o.ten|url}?user.fields=public_metrics"
-dau = { Authorization = "Bearer {o.khoa}" }
+[[request]]
+name = "u"
+url = "https://api.x.com/2/users/by/username/{field.username|url}?user.fields=public_metrics"
+headers = { Authorization = "Bearer {field.key}" }
 
-[[nho]]
-ten = "theo_doi"
-gia_tri = "{u.data.public_metrics.followers_count}"
+[[remember]]
+name = "followers"
+value = "{u.data.public_metrics.followers_count}"
 
-[thanh]
-manh = [
-  { so = "{u.data.public_metrics.followers_count|gon}" },
-  { chu = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
-  { duong = "nho.theo_doi.so", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
+[bar]
+pieces = [
+  { number = "{u.data.public_metrics.followers_count|short}" },
+  { text = "{remember.followers[-1].value|subtract:=remember.followers[0].value|number:+}", color = "{remember.followers[-1].value|subtract:=remember.followers[0].value|sign}", when = "{remember.followers[1].date}" },
+  { line = "remember.followers.value", color = "{remember.followers[-1].value|subtract:=remember.followers[0].value|sign}", when = "{remember.followers[1].date}" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-x"
-gia_tri = "{u.data.public_metrics.followers_count|so}"
-don_vi = "người theo dõi"
-ghi_chu = "@{u.data.username} · {nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+} trong {nho.theo_doi|dem|tru:1} ngày"
-neu = "{nho.theo_doi[1].ngay}"
+value = "{u.data.public_metrics.followers_count|number}"
+unit = "người theo dõi"
+note = "@{u.data.username} · {remember.followers[-1].value|subtract:=remember.followers[0].value|number:+} trong {remember.followers|count|subtract:1} ngày"
+when = "{remember.followers[1].date}"
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-x"
-gia_tri = "{u.data.public_metrics.followers_count|so}"
-don_vi = "người theo dõi"
-ghi_chu = "@{u.data.username}"
-neu = "{nho.theo_doi[1].ngay|doi:=1,*=}"
+value = "{u.data.public_metrics.followers_count|number}"
+unit = "người theo dõi"
+note = "@{u.data.username}"
+when = "{remember.followers[1].date|map:=1,*=}"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{u.data.public_metrics.following_count|so}", nhan = "Đang theo" },
-  { gia_tri = "{u.data.public_metrics.tweet_count|so}", nhan = "Bài viết" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{u.data.public_metrics.following_count|number}", label = "Đang theo" },
+  { value = "{u.data.public_metrics.tweet_count|number}", label = "Bài viết" },
 ]
 
-[[the]]
-loai = "bieu_do"
-diem = "nho.theo_doi.so"
-cot = false
-nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
-neu = "{nho.theo_doi[1].ngay}"
+[[card]]
+kind = "chart"
+points = "remember.followers.value"
+columns = false
+labels = ["{remember.followers[0].date|date}", "Hôm nay"]
+when = "{remember.followers[1].date}"
 
-[[the]]
-loai = "ghi_chu"
-chu = "Lưu mỗi ngày một lần từ {nho.theo_doi[0].ngay|ngay}: X chỉ trả số hiện tại, không trả lịch sử."
-neu = "{nho.theo_doi[0].ngay}"
+[[card]]
+kind = "note"
+text = "Lưu mỗi ngày một lần từ {remember.followers[0].date|date}: X chỉ trả số hiện tại, không trả lịch sử."
+when = "{remember.followers[0].date}"
 
-[[the]]
-loai = "ghi_chu"
-chu = "X tính tiền cho mỗi lần hỏi API. Pilune chỉ hỏi 6 giờ một lần để tránh tốn phí."
+[[card]]
+kind = "note"
+text = "X tính tiền cho mỗi lần hỏi API. Pilune chỉ hỏi 6 giờ một lần để tránh tốn phí."
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở X", url = "https://x.com/{u.data.username|url}", chinh = true },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở X", url = "https://x.com/{u.data.username|url}", primary = true },
 ]

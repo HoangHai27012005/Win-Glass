@@ -62,7 +62,7 @@ macro_rules! bundled {
 
 /// Plugin kèm sẵn. Phần lớn cần khoá của người dùng, chưa điền thì không gửi gì ra mạng.
 pub const BUNDLED: &[(&str, &str)] = bundled![
-    "co-phieu",
+    "stocks",
     "coin",
     "crates-io",
     "datafast",
@@ -87,7 +87,7 @@ pub const BUNDLED: &[(&str, &str)] = bundled![
     "shopify",
     "stripe",
     "supabase",
-    "trang-thai",
+    "service-status",
     "vercel",
     "x",
     "youtube",
@@ -103,50 +103,50 @@ const OPEN_STALE: Duration = Duration::from_secs(30);
 
 const SAMPLE_PLUGIN: &str = "\
 # Plugin mẫu của Pilune. Sửa file này hoặc tạo thư mục mới cạnh thư mục `vi-du`.
-# Để hiện lên thanh, thêm tên thư mục (vd \"vi-du\") vào [thanh] trai hoặc phai trong config.toml,
+# Để hiện lên thanh, thêm tên thư mục (vd \"vi-du\") vào [bar] left hoặc right trong config.toml,
 # hoặc bật trong cửa sổ Cài đặt -> Plugin.
 
-ten = \"Ví dụ\"
-mo_ta = \"Plugin mẫu đọc lượt tải gói npm\"
-nhom = \"Viết code\"
+name = \"Ví dụ\"
+description = \"Plugin mẫu đọc lượt tải gói npm\"
+group = \"Viết code\"
 icon = \"k-puzzle-piece\"   # Tên icon có sẵn hoặc file .png trong cùng thư mục
-nhip = 3600               # Giây giữa hai lần đọc, tối thiểu 30
+interval = 3600               # Giây giữa hai lần đọc, tối thiểu 30
 
-[[o]]
-khoa = \"goi\"
-ten = \"Tên gói\"
-goi_y = \"typescript\"
-mac_dinh = \"typescript\"
-# bi_mat = true           # Cất trong Credential Manager, chỉ dùng trong dau, than và url
-# la_ten_mien = true      # Cho phép đưa ô này vào phần tên miền của url
+[[field]]
+key = \"package\"
+label = \"Tên gói\"
+placeholder = \"typescript\"
+default = \"typescript\"
+# secret = true           # Cất trong Credential Manager, chỉ dùng trong headers, body và url
+# is_host = true      # Cho phép đưa ô này vào phần tên miền của url
 
-[[hoi]]
-ten = \"tuan\"
-url = \"https://api.npmjs.org/downloads/range/last-week/{o.goi}\"
-# cach = \"POST\"
-# dau = { Authorization = \"Bearer {o.key}\" }
-# than = '{\"query\":\"...\"}'
+[[request]]
+name = \"week\"
+url = \"https://api.npmjs.org/downloads/range/last-week/{field.package}\"
+# method = \"POST\"
+# headers = { Authorization = \"Bearer {field.key}\" }
+# body = '{\"query\":\"...\"}'
 
-# Hoặc thay [[hoi]] bằng lệnh chạy trong thư mục plugin (in JSON ra stdout, tối đa 20 giây và 1 MB):
-# lenh = [\"python\", \"main.py\"]
+# Hoặc thay [[request]] bằng lệnh chạy trong thư mục plugin (in JSON ra stdout, tối đa 20 giây và 1 MB):
+# command = [\"python\", \"main.py\"]
 
-[thanh]
-manh = [
-  { so = \"{tuan.downloads.downloads|cong|gon}\" },
-  { mo = \"{o.goi}\" },
+[bar]
+pieces = [
+  { number = \"{week.downloads.downloads|sum|short}\" },
+  { dim = \"{field.package}\" },
 ]
 
-[[the]]
-loai = \"so_lon\"
-gia_tri = \"{tuan.downloads.downloads|cong|gon}\"
-don_vi = \"lượt/tuần\"
-ghi_chu = \"Gói {o.goi}\"
+[[card]]
+kind = \"big_number\"
+value = \"{week.downloads.downloads|sum|short}\"
+unit = \"lượt/tuần\"
+note = \"Gói {field.package}\"
 
-[[the]]
-loai = \"nut\"
-muc = [
-  { ten = \"Mở trên npm\", url = \"https://www.npmjs.com/package/{o.goi}\", chinh = true },
-  { ten = \"Chép lệnh cài\", chep = \"npm i {o.goi}\" },
+[[card]]
+kind = \"buttons\"
+items = [
+  { name = \"Mở trên npm\", url = \"https://www.npmjs.com/package/{field.package}\", primary = true },
+  { name = \"Chép lệnh cài\", copy = \"npm i {field.package}\" },
 ]
 ";
 
@@ -258,7 +258,7 @@ impl Plugins {
         read_secret: fn(&str, &str) -> Option<String>,
         include_bundled: bool,
     ) -> Self {
-        let history_dir = folder.join("_plugin-small");
+        let history_dir = folder.join("_plugin-history");
         Self::start_with_history(folder, history_dir, config, emit, log, read_secret, include_bundled)
     }
 
@@ -434,7 +434,7 @@ fn prepare_folder(folder: &Path) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     let empty = !existed || fs::read_dir(folder).map(|mut d| d.next().is_none()).unwrap_or(false);
     if empty {
-        let sample_dir = folder.join("vi-du");
+        let sample_dir = folder.join("example");
         fs::create_dir_all(&sample_dir)?;
         let sample_file = sample_dir.join("plugin.toml");
         if !sample_file.exists() {
@@ -750,12 +750,12 @@ const GOOGLE_DESKTOP_ID: Option<&str> = None;
 fn account<'a>(spec: &'a Spec, owner: &str) -> Option<(&'a str, crate::oauth::Flow<'a>)> {
     let (key, issuer, scopes, resource, desktop) = if let Some(l) = &spec.login {
         // Chỉ bản đi kèm được đổi mã lấy khoá chi tiêu hoặc dùng cầu nối Linear.
-        match l.may_chu.as_str() {
+        match l.server.as_str() {
             "https://openrouter.ai" if owner != "openrouter" => return None,
             "https://mcp.linear.app" if owner != "linear" => return None,
             _ => {}
         }
-        (l.o.as_str(), l.may_chu.as_str(), &l.quyen, l.tai_nguyen.as_str(), None)
+        (l.field.as_str(), l.server.as_str(), &l.scopes, l.resource.as_str(), None)
     } else {
         let g = spec.google.as_ref()?;
         (g.key_field.as_str(), "https://accounts.google.com", &g.scopes, "", Some(GOOGLE_DESKTOP_ID?))
@@ -891,7 +891,7 @@ fn load_all(
             match Spec::parse(name, src) {
                 Ok(mut spec) => {
                     if name == "polar"
-                        && let Some(field) = spec.fields.iter_mut().find(|f| f.key == "mui_gio")
+                        && let Some(field) = spec.fields.iter_mut().find(|f| f.key == "timezone")
                         && let Ok(zone) = windows::Globalization::Calendar::new().and_then(|c| c.GetTimeZone())
                         && !zone.is_empty()
                     {
@@ -1019,7 +1019,7 @@ fn default_history_dir() -> PathBuf {
     }
     .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
     .unwrap_or_else(std::env::temp_dir);
-    local.join("Pilune").join("plugin-small")
+    local.join("Pilune").join("plugin-history")
 }
 
 fn history_file(dir: &Path, id: &str) -> Option<PathBuf> {
@@ -1230,7 +1230,7 @@ fn check_plugin(
         return Err(t!("Plugin đã đổi, hãy mở lại trang này", "Plugin changed. Reopen this page").into());
     }
     cfg.extend(check.public.clone());
-    if e.bundled && spec.id == "shopify" && !cfg.get("cua_hang").is_some_and(|s| {
+    if e.bundled && spec.id == "shopify" && !cfg.get("shop").is_some_and(|s| {
         s.strip_suffix(".myshopify.com").is_some_and(|shop| !shop.is_empty() && shop.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
     }) {
         return Err(t!("Hãy nhập đúng tên miền đuôi .myshopify.com", "Enter the store domain ending in .myshopify.com").into());
@@ -1436,7 +1436,7 @@ fn execute_plugin_with(
         {
             log("plugin", &format!("{}: không ghi được lịch sử ngày", spec.id));
         }
-        data.insert("nho".into(), history.to_value());
+        data.insert("remember".into(), history.to_value());
     }
     (Ok((spec.render(&data, cfg, now), history)), google_cache)
 }
@@ -1458,7 +1458,7 @@ fn collect_data(
         let env = spec.env_vars(cfg, secrets);
         let value = run_command_with_timeout(cwd, &spec.command, &env, CMD_TIMEOUT)?;
         let mut data = Map::new();
-        data.insert("lenh".into(), value);
+        data.insert("command".into(), value);
         return Ok(data);
     }
 
@@ -1473,13 +1473,13 @@ fn collect_data(
         };
         let name = req.name.clone();
         let linear = signed_in && spec.id == "linear"
-            && spec.login.as_ref().is_some_and(|l| l.may_chu == "https://mcp.linear.app");
+            && spec.login.as_ref().is_some_and(|l| l.server == "https://mcp.linear.app");
         if linear {
             req.mcp = Some(plugin::McpCall {
                 url: "https://mcp.linear.app/mcp".into(), tool: "list_issues".into(), rest_fallback: false,
                 args: [("assignee".into(), "me".into()), ("limit".into(), 50.into())].into_iter().collect(),
             });
-            req.headers = vec![("Authorization".into(), format!("Bearer {}", secrets.get("khoa").ok_or(mcp_error())?))];
+            req.headers = vec![("Authorization".into(), format!("Bearer {}", secrets.get("key").ok_or(mcp_error())?))];
         }
         let result = match &req.mcp {
             Some(call) if linear => fetch_mcp(&req, call).and_then(linear_issues),
@@ -1582,19 +1582,19 @@ fn local_data(
     };
     let (key, bytes) = match id {
         "vercel" => {
-            let team = slug("nhom")?;
+            let team = slug("team")?;
             let mut args = vec!["api", "/v7/deployments", "--method", "GET", "-f", "limit=12", "--raw"];
             let item = format!("teamId={team}");
             if !team.is_empty() { args.extend(["-f", &item]); }
             ("d", run(&args)?)
         }
         "sentry" => {
-            let org = slug("to_chuc")?;
-            if org.is_empty() || cfg.get("may").is_some_and(|s| !s.is_empty() && s != "sentry.io") {
+            let org = slug("org")?;
+            if org.is_empty() || cfg.get("host").is_some_and(|s| !s.is_empty() && s != "sentry.io") {
                 return Err(t!("Phiên Sentry cần tên tổ chức trên sentry.io", "Enter an organization on sentry.io").into());
             }
             let endpoint = format!("organizations/{org}/issues/");
-            ("loi", run(&["api", &endpoint, "--method", "GET", "-f", "query=is:unresolved",
+            ("issues", run(&["api", &endpoint, "--method", "GET", "-f", "query=is:unresolved",
                 "-f", "statsPeriod=24h", "-f", "sort=freq", "-f", "limit=25", "--json"])?)
         }
         _ => return Err(session_error().into()),
@@ -1660,7 +1660,7 @@ fn run_bytes_timed(
     }
     let stdout = child.stdout.take().ok_or_else(|| t!("không đọc được đầu ra lệnh", "Cannot read command output").to_string())?;
     let (tx, rx) = mpsc::sync_channel(1);
-    let reader = thread::Builder::new().name("plugin-doc".into()).spawn(move || {
+    let reader = thread::Builder::new().name("plugin-read".into()).spawn(move || {
         let mut buf = Vec::new();
         let res = stdout.take(CMD_LIMIT + 1).read_to_end(&mut buf).map(|_| buf);
         let _ = tx.send(res);
@@ -1892,15 +1892,15 @@ mod tests {
         assert!(mcp_value(&serde_json::json!({"isError":true,"structuredContent":{}})).is_err());
         assert_eq!(mcp_value(&serde_json::json!({"content":[{"type":"text","text":"[1]"}]})).unwrap()[0], 1);
         let src = r#"
-ten = "MCP"
-[[hoi]]
-ten = "so"
+name = "MCP"
+[[request]]
+name = "stats"
 mcp = "https://datafa.st/api/mcp"
-cong_cu = "datafast_analytics_overview"
-tham_so = { startAt = "{nay|iso:ngay}" }
+tool = "datafast_analytics_overview"
+arguments = { startAt = "{now|iso:date}" }
 "#;
         assert!(Spec::parse("demo", src).is_ok());
-        for bad in ["delete_user", "{o.name}", "list_and_delete"] {
+        for bad in ["delete_user", "{field.name}", "list_and_delete"] {
             assert!(Spec::parse("demo", &src.replace("datafast_analytics_overview", bad)).is_err());
         }
     }
@@ -1941,16 +1941,16 @@ tham_so = { startAt = "{nay|iso:ngay}" }
         ] {
             let listener = TcpListener::bind("localhost:0").unwrap();
             let src = format!(r#"
-ten = "Demo"
-[[o]]
-khoa = "key"
-bi_mat = true
-[[hoi]]
-ten = "r"
+name = "Demo"
+[[field]]
+key = "key"
+secret = true
+[[request]]
+name = "r"
 url = "http://localhost:{}/demo"
-dau = {{ Authorization = "Bearer {{o.key}}" }}
-[thanh]
-manh = [{{so = "{{r.value}}"}}]
+headers = {{ Authorization = "Bearer {{field.key}}" }}
+[bar]
+pieces = [{{number = "{{r.value}}"}}]
 "#, listener.local_addr().unwrap().port());
             let spec = Spec::parse("demo", &src).unwrap();
             let server = thread::spawn(move || {
@@ -1990,7 +1990,7 @@ manh = [{{so = "{{r.value}}"}}]
 
     #[test]
     fn local_sessions_request_only_expected_data() {
-        let mut cfg = BTreeMap::from([("nhom".into(), "team_123".into()), ("to_chuc".into(), "sample".into())]);
+        let mut cfg = BTreeMap::from([("team".into(), "team_123".into()), ("org".into(), "sample".into())]);
         let data = local_data("vercel", &cfg, |args| {
             assert_eq!(args, ["api", "/v7/deployments", "--method", "GET", "-f", "limit=12", "--raw", "-f", "teamId=team_123"]);
             Ok(br#"{"deployments":[]}"#.to_vec())
@@ -2000,11 +2000,11 @@ manh = [{{so = "{{r.value}}"}}]
             assert_eq!(args[..4], ["api", "organizations/sample/issues/", "--method", "GET"]);
             Ok(br#"{"data":[{"id":42}]}"#.to_vec())
         }).unwrap();
-        assert_eq!(data["loi"][0]["id"], 42);
+        assert_eq!(data["issues"][0]["id"], 42);
         assert!(local_data("vercel", &cfg, |_| Ok(b"{}".to_vec())).is_err());
-        cfg.insert("to_chuc".into(), "../other".into());
+        cfg.insert("org".into(), "../other".into());
         assert!(local_data("sentry", &cfg, |_| unreachable!()).is_err());
-        cfg.insert("nhom".into(), "team & echo".into());
+        cfg.insert("team".into(), "team & echo".into());
         assert!(local_data("vercel", &cfg, |_| unreachable!()).is_err());
     }
 
@@ -2018,7 +2018,7 @@ manh = [{{so = "{{r.value}}"}}]
             assert_eq!(spec.steps.len(), en.steps.len());
             assert!(spec.steps.iter().any(|s| s.link.is_some()), "{id}");
             for (a, b) in spec.steps.iter().zip(en.steps) {
-                assert_ne!(a.chu, b.chu, "{id}");
+                assert_ne!(a.text, b.text, "{id}");
                 assert_eq!(a.link, b.link);
                 assert!(a.link.as_ref().is_none_or(|u| u.starts_with("https://")));
             }
@@ -2059,19 +2059,19 @@ manh = [{{so = "{{r.value}}"}}]
     #[test]
     fn real_command_runs_with_env_and_kills_process_tree_on_timeout() {
         let dir = Temp::new();
-        // Lệnh thật đọc biến môi trường PILUNE_GOI và in JSON.
+        // Lệnh thật đọc biến môi trường PILUNE_PACKAGE và in JSON.
         let script = dir.0.join("emit.cmd");
-        fs::write(&script, "@echo {\"goi\":\"%PILUNE_GOI%\",\"so\":7}\r\n").unwrap();
+        fs::write(&script, "@echo {\"package\":\"%PILUNE_PACKAGE%\",\"stats\":7}\r\n").unwrap();
         let ok_cmd = vec!["emit.cmd".to_string()];
         let val = run_command_with_timeout(
             &dir.0,
             &ok_cmd,
-            &[("PILUNE_GOI".into(), "pilune".into())],
+            &[("PILUNE_PACKAGE".into(), "pilune".into())],
             Duration::from_secs(30),
         )
         .unwrap();
-        assert_eq!(val["goi"], "pilune");
-        assert_eq!(val["so"], 7);
+        assert_eq!(val["package"], "pilune");
+        assert_eq!(val["stats"], 7);
 
         // Quá giờ: cả tiến trình cha (`cmd.exe`) lẫn tiến trình con (`ping.exe` giữ file `alive`) đều bị dừng.
         let hang_script = dir.0.join("hang.cmd");
@@ -2102,15 +2102,15 @@ manh = [{{so = "{{r.value}}"}}]
         let dir = Temp::new();
         let target = dir.0.join("plugin");
         prepare_folder(&target).unwrap();
-        assert!(target.join("vi-du/plugin.toml").is_file());
-        let sample_src = fs::read_to_string(target.join("vi-du/plugin.toml")).unwrap();
-        assert!(Spec::parse("vi-du", &sample_src).is_ok());
+        assert!(target.join("example/plugin.toml").is_file());
+        let sample_src = fs::read_to_string(target.join("example/plugin.toml")).unwrap();
+        assert!(Spec::parse("example", &sample_src).is_ok());
 
-        // Thư mục trùng tên tiện ích có sẵn `mang` phải bị bỏ qua và ghi log.
-        fs::create_dir_all(target.join("mang")).unwrap();
+        // Thư mục trùng tên tiện ích có sẵn `network` phải bị bỏ qua và ghi log.
+        fs::create_dir_all(target.join("network")).unwrap();
         fs::write(
-            target.join("mang/plugin.toml"),
-            "ten = \"Trùng\"\n[[hoi]]\nten = \"a\"\nurl = \"https://example.com\"\n",
+            target.join("network/plugin.toml"),
+            "name = \"Trùng\"\n[[request]]\nname = \"a\"\nurl = \"https://example.com\"\n",
         )
         .unwrap();
 
@@ -2121,7 +2121,7 @@ manh = [{{so = "{{r.value}}"}}]
         let no_sec: SecretReader = Arc::new(no_secrets);
         let entries = load_all(
             &target,
-            &dir.0.join("plugin-small"),
+            &dir.0.join("plugin-history"),
             &Config::default(),
             &no_sec,
             false,
@@ -2130,9 +2130,9 @@ manh = [{{so = "{{r.value}}"}}]
         );
         assert!(!entries.iter().any(|e| e.id == "x"));
         assert!(logs.lock().unwrap().iter().any(|l| l.contains("trùng tên với plugin có sẵn")));
-        assert!(entries.iter().any(|e| e.id == "vi-du"));
-        assert!(!entries.iter().any(|e| e.id == "mang"));
-        assert!(logs.lock().unwrap().iter().any(|l| l.contains("mang") && l.contains("trùng")));
+        assert!(entries.iter().any(|e| e.id == "example"));
+        assert!(!entries.iter().any(|e| e.id == "network"));
+        assert!(logs.lock().unwrap().iter().any(|l| l.contains("network") && l.contains("trùng")));
     }
 
     #[test]
@@ -2178,25 +2178,25 @@ manh = [{{so = "{{r.value}}"}}]
             plug_dir.join("plugin.toml"),
             format!(
                 r#"
-ten = "Local Demo"
+name = "Local Demo"
 icon = "icon.png"
-nhip = 3600
+interval = 3600
 
-[[o]]
-khoa = "v"
-ten = "Bản"
-mac_dinh = "1"
+[[field]]
+key = "v"
+label = "Bản"
+default = "1"
 
-[[hoi]]
-ten = "d"
-url = "http://localhost:{port}/data?v={{o.v}}"
+[[request]]
+name = "d"
+url = "http://localhost:{port}/data?v={{field.v}}"
 
-[thanh]
-manh = [{{ so = "{{d.n|so}}" }}]
+[bar]
+pieces = [{{ number = "{{d.n|number}}" }}]
 
-[[the]]
-loai = "so_lon"
-gia_tri = "{{d.n|so}}"
+[[card]]
+kind = "big_number"
+value = "{{d.n|number}}"
 "#
             ),
         )
@@ -2300,24 +2300,24 @@ gia_tri = "{{d.n|so}}"
 
         let toml = format!(
             r#"
-ten = "Trang"
-[[hoi]]
-ten = "list"
+name = "Trang"
+[[request]]
+name = "list"
 url = "http://localhost:{port}/items?limit=2"
-mang = "data"
-con = "{{trang.has_more}}"
-them = "&starting_after={{trang.data[-1].id}}&page={{trang_so}}"
-[thanh]
-manh = [{{ so = "{{list.data.v|cong}}" }}, {{ mo = "{{list.data|dem}}" }}]
+items = "data"
+has_more = "{{page.has_more}}"
+next = "&starting_after={{page.data[-1].id}}&page={{page_number}}"
+[bar]
+pieces = [{{ number = "{{list.data.v|sum}}" }}, {{ dim = "{{list.data|count}}" }}]
 "#
         );
-        let spec = Spec::parse("trang", &toml).unwrap();
+        let spec = Spec::parse("site", &toml).unwrap();
         let face = execute_plugin(&spec, None, &BTreeMap::new(), &BTreeMap::new()).unwrap();
         assert_eq!(face.chip, vec![Bit::Number("100".into()), Bit::Text("4".into(), pilune_core::widget::Tone::Muted)]);
     }
 
     #[test]
-    fn request_neu_skips_and_cho_loi_continues() {
+    fn request_when_skips_and_allow_error_continues() {
         let listener = TcpListener::bind("localhost:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
@@ -2339,27 +2339,27 @@ manh = [{{ so = "{{list.data.v|cong}}" }}, {{ mo = "{{list.data|dem}}" }}]
         });
         let toml = format!(
             r#"
-ten = "Chịu lỗi"
-[[o]]
-khoa = "phu"
-ten = "Phụ"
-khong_bat_buoc = true
-[[hoi]]
-ten = "bo_qua"
+name = "Chịu lỗi"
+[[field]]
+key = "phu"
+label = "Phụ"
+optional = true
+[[request]]
+name = "skip"
 url = "http://localhost:{port}/skip"
-neu = "{{o.phu}}"
-[[hoi]]
-ten = "hong"
+when = "{{field.phu}}"
+[[request]]
+name = "hong"
 url = "http://localhost:{port}/fail"
-cho_loi = true
-[[hoi]]
-ten = "chinh"
+allow_error = true
+[[request]]
+name = "chinh"
 url = "http://localhost:{port}/ok"
-[thanh]
-manh = [{{ chu = "{{chinh.ok}}" }}]
+[bar]
+pieces = [{{ text = "{{chinh.ok}}" }}]
 "#
         );
-        let spec = Spec::parse("chiu-loi", &toml).unwrap();
+        let spec = Spec::parse("tolerant", &toml).unwrap();
         let face = execute_plugin(&spec, None, &BTreeMap::new(), &BTreeMap::new()).unwrap();
         assert_eq!(face.chip, vec![Bit::Text("sống".into(), pilune_core::widget::Tone::Plain)]);
     }
@@ -2368,7 +2368,7 @@ manh = [{{ chu = "{{chinh.ok}}" }}]
     fn daily_history_persists_to_disk_and_resets_on_account_change() {
         let dir = Temp::new();
         let plug_dir = dir.0.join("social-demo");
-        let hist_dir = dir.0.join("plugin-small");
+        let hist_dir = dir.0.join("plugin-history");
         fs::create_dir_all(&plug_dir).unwrap();
 
         let listener = TcpListener::bind("localhost:0").unwrap();
@@ -2389,26 +2389,26 @@ manh = [{{ chu = "{{chinh.ok}}" }}]
 
         let toml = format!(
             r#"
-ten = "Social Demo"
-nhip = 3600
+name = "Social Demo"
+interval = 3600
 
-[[o]]
-khoa = "ten"
-ten = "Tài khoản"
-mac_dinh = "alice"
+[[field]]
+key = "username"
+label = "Tài khoản"
+default = "alice"
 
-[[hoi]]
-ten = "u"
-url = "http://localhost:{port}/u/{{o.ten}}"
+[[request]]
+name = "u"
+url = "http://localhost:{port}/u/{{field.username}}"
 
-[[nho]]
-ten = "theo_doi"
-gia_tri = "{{u.followers}}"
+[[remember]]
+name = "followers"
+value = "{{u.followers}}"
 
-[thanh]
-manh = [
-  {{ so = "{{u.followers|so}}" }},
-  {{ chu = "{{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}}", neu = "{{nho.theo_doi[1].ngay}}" }},
+[bar]
+pieces = [
+  {{ number = "{{u.followers|number}}" }},
+  {{ text = "{{remember.followers[-1].value|subtract:=remember.followers[0].value|number:+}}", when = "{{remember.followers[1].date}}" }},
 ]
 "#
         );
@@ -2423,7 +2423,7 @@ manh = [
             format!("{y:04}-{m:02}-{d:02}")
         };
         let mut seed = plugin::History { sig: sig_alice, day: BTreeMap::new() };
-        seed.day.insert("theo_doi".into(), vec![plugin::HistoryPoint { ngay: yesterday, so: 100.0 }]);
+        seed.day.insert("followers".into(), vec![plugin::HistoryPoint { date: yesterday, value: 100.0 }]);
         save_history(&hist_dir, "social-demo", &seed).unwrap();
 
         let (tx, rx) = mpsc::channel();
@@ -2456,11 +2456,11 @@ manh = [
             vec![Bit::Number("150".into()), Bit::Text("+50".into(), pilune_core::widget::Tone::Plain)]
         );
         let saved1 = load_history(&hist_dir, "social-demo", sig_alice);
-        assert_eq!(saved1.day["theo_doi"].len(), 2);
-        assert_eq!(saved1.day["theo_doi"][1].so, 150.0);
+        assert_eq!(saved1.day["followers"].len(), 2);
+        assert_eq!(saved1.day["followers"][1].value, 150.0);
 
         // Đổi nhịp trong plugin.toml (không đổi tài khoản) rồi Reload -> đọc lại lần 2 (175) ghi đè hôm nay, vẫn 2 điểm.
-        fs::write(plug_dir.join("plugin.toml"), toml.replace("nhip = 3600", "nhip = 3500")).unwrap();
+        fs::write(plug_dir.join("plugin.toml"), toml.replace("interval = 3600", "interval = 3500")).unwrap();
         plugins.ask(&Ask::Reload);
         let p2 = loop {
             let list = rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -2473,12 +2473,12 @@ manh = [
             vec![Bit::Number("175".into()), Bit::Text("+75".into(), pilune_core::widget::Tone::Plain)]
         );
         let saved2 = load_history(&hist_dir, "social-demo", sig_alice);
-        assert_eq!(saved2.day["theo_doi"].len(), 2);
-        assert_eq!(saved2.day["theo_doi"][1].so, 175.0);
+        assert_eq!(saved2.day["followers"].len(), 2);
+        assert_eq!(saved2.day["followers"][1].value, 175.0);
 
         // Đổi sang tài khoản `bob` -> lịch sử cũ phải bị bỏ, chỉ còn 1 điểm của hôm nay (20).
         let mut cfg_bob = Config::default();
-        cfg_bob.plugin.insert("social-demo".into(), BTreeMap::from([("ten".into(), "bob".into())]));
+        cfg_bob.plugin.insert("social-demo".into(), BTreeMap::from([("username".into(), "bob".into())]));
         plugins.config(&cfg_bob);
         let p3 = loop {
             let list = rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -2489,8 +2489,8 @@ manh = [
         assert_eq!(p3.face.chip, vec![Bit::Number("20".into())]);
         let sig_bob = input_signature(&spec, cfg_for(&cfg_bob, "social-demo"), &BTreeMap::new());
         let saved3 = load_history(&hist_dir, "social-demo", sig_bob);
-        assert_eq!(saved3.day["theo_doi"].len(), 1);
-        assert_eq!(saved3.day["theo_doi"][0].so, 20.0);
+        assert_eq!(saved3.day["followers"].len(), 1);
+        assert_eq!(saved3.day["followers"][0].value, 20.0);
     }
 
     #[test]
@@ -2502,7 +2502,7 @@ manh = [
         let mut e = merge_entry("demo", spec, None, false, None, &dir.0, &cfg, &reader, None);
         e.face.chip.push(widget::Bit::Text("A".into(), widget::Tone::Plain));
         e.last_ok = Some((Instant::now(), 123));
-        cfg.plugin.entry("demo".into()).or_default().insert("goi".into(), "B".into());
+        cfg.plugin.entry("demo".into()).or_default().insert("package".into(), "B".into());
         assert!(refresh_inputs(std::slice::from_mut(&mut e), &dir.0, &cfg, &reader));
         assert!(e.face.chip.is_empty() && e.last_ok.is_none());
     }
@@ -2549,23 +2549,23 @@ manh = [
         fs::write(
             plug_dir.join("plugin.toml"),
             r#"
-ten = "Google Demo"
-[[o]]
-khoa = "khoa_json"
-ten = "Khoá JSON"
-bi_mat = true
-[[o]]
-khoa = "api"
-bi_mat = true
+name = "Google Demo"
+[[field]]
+key = "key_json"
+label = "Khoá JSON"
+secret = true
+[[field]]
+key = "api"
+secret = true
 [google]
-khoa = "khoa_json"
-quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
-[[hoi]]
-ten = "t"
+key = "key_json"
+scopes = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[request]]
+name = "t"
 url = "https://searchconsole.googleapis.com/webmasters/v3/sites/a/searchAnalytics/query"
-dau = { Authorization = "Bearer {google.token}" }
-[thanh]
-manh = [{ so = "{t.clicks}" }]
+headers = { Authorization = "Bearer {google.token}" }
+[bar]
+pieces = [{ number = "{t.clicks}" }]
 "#,
         )
         .unwrap();
@@ -2595,7 +2595,7 @@ manh = [{ so = "{t.clicks}" }]
         });
         let mut plugins = Plugins::start_with_store(
             dir.0.clone(),
-            dir.0.join("nho"),
+            dir.0.join("history"),
             &Config::default(),
             emit,
             Box::new(|_, _| {}),
@@ -2617,7 +2617,7 @@ manh = [{ so = "{t.clicks}" }]
         })
         .to_string();
         fs::write(&sa_path, &full).unwrap();
-        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), sa_path.to_string_lossy().into_owned()));
+        plugins.ask(&Ask::Secret("g-demo".into(), "key_json".into(), sa_path.to_string_lossy().into_owned()));
 
         let ok_p = loop {
             let list = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -2630,7 +2630,7 @@ manh = [{ so = "{t.clicks}" }]
         let saved = {
             let map = store.lock().unwrap();
             let ((owner, key), value) = map.iter().next().unwrap();
-            assert!(owner.starts_with("g-demo~") && key == "khoa_json");
+            assert!(owner.starts_with("g-demo~") && key == "key_json");
             value.clone()
         };
         assert!(saved.len() <= google::CRED_MAX_BYTES && !saved.contains("evil.example"));
@@ -2642,7 +2642,7 @@ manh = [{ so = "{t.clicks}" }]
             "private_key": pem_4096
         })
         .to_string();
-        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), big));
+        plugins.ask(&Ask::Secret("g-demo".into(), "key_json".into(), big));
         let bad_p = loop {
             let list = rx.recv_timeout(Duration::from_secs(5)).unwrap();
             if matches!(list[0].state, PluginState::Failed(_)) {
@@ -2652,12 +2652,12 @@ manh = [{ so = "{t.clicks}" }]
         let PluginState::Failed(why) = &bad_p.state else { unreachable!() };
         assert!(why.contains("2.560") && !why.contains("BEGIN PRIVATE KEY"), "{why}");
         assert!(store.lock().unwrap().values().any(|v| *v == saved));
-        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), "missing-file.json".into()));
+        plugins.ask(&Ask::Secret("g-demo".into(), "key_json".into(), "missing-file.json".into()));
         let failed = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(failed[0].state, PluginState::Failed(_)));
         assert!(store.lock().unwrap().values().any(|v| *v == saved));
-        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), full));
-        plugins.ask(&Ask::Secret("g-demo".into(), "khoa_json".into(), String::new()));
+        plugins.ask(&Ask::Secret("g-demo".into(), "key_json".into(), full));
+        plugins.ask(&Ask::Secret("g-demo".into(), "key_json".into(), String::new()));
         loop {
             let list = rx.recv_timeout(Duration::from_secs(5)).unwrap();
             if list[0].fields[0].value.is_empty() { break; }
@@ -2680,7 +2680,7 @@ manh = [{ so = "{t.clicks}" }]
     #[test]
     #[ignore = "gọi ra mạng"]
     fn live_plugins_without_keys_answer() {
-        for (id, field) in [("npm", None), ("crates-io", None), ("coin", None), ("pypi", None), ("trang-thai", None), ("leetcode", Some(("ten", "lee215")))] {
+        for (id, field) in [("npm", None), ("crates-io", None), ("coin", None), ("pypi", None), ("service-status", None), ("leetcode", Some(("username", "lee215")))] {
             let spec = Spec::parse(id, BUNDLED.iter().find(|b| b.0 == id).unwrap().1).unwrap();
             let cfg: BTreeMap<String, String> = field.map(|(k, v): (&str, &str)| (k.into(), v.into())).into_iter().collect();
             let face = execute_plugin(&spec, None, &cfg, &BTreeMap::new()).unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -2694,16 +2694,16 @@ manh = [{ so = "{t.clicks}" }]
     #[ignore = "gọi ra mạng"]
     fn live_plugins_reach_the_key_check() {
         let extra = [
-            ("cua_hang", "pilune-khong-co-that.myshopify.com"),
-            ("du_an", "abcdefghijklmnopqrst"),
-            ("to_chuc", "pilune"),
-            ("trang", "example.com"),
-            ("kenh", "@youtube"),
-            ("ma", "123456789"),
-            ("ten", "x"),
+            ("shop", "pilune-does-not-exist.myshopify.com"),
+            ("project", "abcdefghijklmnopqrst"),
+            ("org", "pilune"),
+            ("site", "example.com"),
+            ("channel", "@youtube"),
+            ("symbol", "123456789"),
+            ("username", "x"),
         ];
         let cfg: BTreeMap<String, String> = extra.iter().map(|&(k, v)| (k.into(), v.into())).collect();
-        let secrets = BTreeMap::from([("khoa".to_string(), "pilune_test_000000000000000000000000".to_string())]);
+        let secrets = BTreeMap::from([("key".to_string(), "pilune_test_000000000000000000000000".to_string())]);
         for (id, src) in BUNDLED {
             let spec = Spec::parse(id, src).unwrap();
             if spec.google.is_some() {
@@ -2742,12 +2742,12 @@ manh = [{ so = "{t.clicks}" }]
         // 2. Bốn địa chỉ API thật phải trả lỗi thiếu quyền khi gửi khoá bịa.
         type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], Option<&'a str>);
         let cases: &[Case<'_>] = &[
-            ("search-console", &[("trang", "https://example.com/")], Some("ya29.pilune_fake_token")),
-            ("google-analytics", &[("ma", "123456789")], Some("ya29.pilune_fake_token")),
-            ("x", &[("ten", "x")], None),
+            ("search-console", &[("site", "https://example.com/")], Some("ya29.pilune_fake_token")),
+            ("google-analytics", &[("property", "123456789")], Some("ya29.pilune_fake_token")),
+            ("x", &[("username", "x")], None),
             ("instagram", &[], None),
         ];
-        let fake_sec = BTreeMap::from([("khoa".to_string(), "pilune_fake_token_000000000000".to_string())]);
+        let fake_sec = BTreeMap::from([("key".to_string(), "pilune_fake_token_000000000000".to_string())]);
         for &(id, fields, g_tok) in cases {
             let src = BUNDLED.iter().find(|b| b.0 == id).expect("phải có plugin").1;
             let spec = Spec::parse(id, src).unwrap();

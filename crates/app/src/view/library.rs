@@ -508,7 +508,7 @@ pub(super) fn wall_source(cx: &Cx, tab: WallTab) -> String {
         WallTab::Art => t!("Tranh CC0 của Bảo tàng Nghệ thuật Cleveland", "CC0 art from Cleveland Museum of Art").into(),
         WallTab::Nature | WallTab::Minimal => t!("Ảnh từ wallhaven.cc", "From wallhaven.cc").into(),
         WallTab::Mine => {
-            let dir = cx.app.config.hinh_nen.thu_muc.trim();
+            let dir = cx.app.config.wallpaper.folder.trim();
             if dir.is_empty() {
                 t!("Thư mục Ảnh", "Pictures").into()
             } else {

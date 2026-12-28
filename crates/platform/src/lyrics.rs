@@ -205,11 +205,11 @@ mod tests {
         (format!("http://127.0.0.1:{port}"), rx)
     }
 
-    /// Soi một bài thật: đặt `PILUNE_BAI` là `ca sĩ|tên bài|số giây`.
+    /// Soi một bài thật: đặt `PILUNE_SONG` là `ca sĩ|tên bài|số giây`.
     #[test]
     #[ignore = "gọi lrclib.net thật"]
     fn real_song_reads_cleanly() {
-        let song = std::env::var("PILUNE_BAI").unwrap();
+        let song = std::env::var("PILUNE_SONG").unwrap();
         let part: Vec<_> = song.split('|').collect();
         let key = TrackKey { artist: part[0].into(), title: part[1].into(), duration_s: part[2].parse().unwrap() };
         let l = fetch_from("https://lrclib.net", &key, || false).expect("có lời");

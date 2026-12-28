@@ -24,11 +24,11 @@ pub(super) fn has_ports(cx: &Cx) -> bool {
 }
 
 pub(super) fn has_clips(cx: &Cx) -> bool {
-    cx.app.config.kho_tam.bat && !cx.app.coding.clips.is_empty()
+    cx.app.config.clipboard.enabled && !cx.app.coding.clips.is_empty()
 }
 
 pub(super) fn has_code(cx: &Cx) -> bool {
-    cx.app.config.thoi_gian_code.bat && cx.app.code_week().iter().any(|(_, s)| *s > 0)
+    cx.app.config.coding_time.enabled && cx.app.code_week().iter().any(|(_, s)| *s > 0)
 }
 
 fn tile_val(s: impl AsRef<str>, muted: bool) -> Node<Action> {
@@ -793,8 +793,8 @@ fn clip_icon(name: &'static str) -> Node<Action> {
 
 pub(super) fn code(cx: &Cx, max_h: f32) -> Node<Action> {
     let week = cx.app.code_week();
-    // "tuần này" tính từ ngày đầu tuần (`[lich] dau_tuan`) tới hôm nay.
-    let since_start = usize::from(cx.app.config.lich.dau_tuan.offset(cx.app.clock.weekday)) + 1;
+    // "tuần này" tính từ ngày đầu tuần (`[calendar] week_start`) tới hôm nay.
+    let since_start = usize::from(cx.app.config.calendar.week_start.offset(cx.app.clock.weekday)) + 1;
     let week_secs: u32 = week[7 - since_start..].iter().map(|(_, s)| *s).sum();
     let right = if week_secs >= 3_600 {
         Some(tf!("tuần này {} giờ", "{}h this week", week_secs / 3_600))

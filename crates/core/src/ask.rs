@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn off() {
         let mut app = App::new(Default::default(), Default::default());
-        assert!(!app.config.tro_chuyen.bat);
+        assert!(!app.config.chat.enabled);
         for a in [Action::Hot(Hot::Chat), Action::Chat(Do::Send)] {
             let fx = app.on(1, Msg::Do(0, a));
             assert!(app.open.is_none() && !fx.iter().any(|f| matches!(f, Effect::Chat(_))));
@@ -261,9 +261,9 @@ mod tests {
     #[test]
     fn conversation() {
         let mut app = App::new(Default::default(), Default::default());
-        app.config.tro_chuyen.bat = true;
-        app.config.pill.mep = crate::config::PillEdge::Duoi;
-        app.config.pill.chua_cho = false;
+        app.config.chat.enabled = true;
+        app.config.pill.edge = crate::config::PillEdge::Bottom;
+        app.config.pill.reserve_space = false;
         app.on(1, Msg::Do(0, Action::StartButton));
         app.on(2, Msg::Do(0, Action::StartType("đạo hàm".into())));
         let i = app.start.found.len() - 1;

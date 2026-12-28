@@ -38,7 +38,7 @@ fn round_trip() {
         assert!(fs::read_to_string(&path).ok().as_deref() == source);
         if source.is_some() {
             assert!(
-                fs::read_to_string(path.with_extension("json.pilune-cu"))
+                fs::read_to_string(path.with_extension("json.pilune-old"))
                     .ok()
                     .as_deref()
                     == source

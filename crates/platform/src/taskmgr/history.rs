@@ -1,5 +1,5 @@
 //! Ghi lịch sử mỗi phút trên nhịp chung của [`Worker`] (không giữ luồng riêng),
-//! lưu file nhị phân gọn `%LOCALAPPDATA%\Pilune\lich-su-tac-vu.bin`, ghi gộp 5 phút/lần và lúc thoát.
+//! lưu file nhị phân gọn `%LOCALAPPDATA%\Pilune\task-history.bin`, ghi gộp 5 phút/lần và lúc thoát.
 
 use std::collections::HashMap;
 use std::os::windows::io::AsRawHandle;
@@ -26,7 +26,7 @@ use crate::procs::{
 use crate::worker::{PollHandle, Worker};
 
 /// Tên file nhị phân lịch sử nằm trong `%LOCALAPPDATA%\Pilune`.
-pub const HISTORY_FILE_NAME: &str = "lich-su-tac-vu.bin";
+pub const HISTORY_FILE_NAME: &str = "task-history.bin";
 /// Số nhịp 2 giây của `worker.rs` cho một mẫu 60 giây.
 pub const POLL_TICKS_PER_MINUTE: u32 = 30;
 /// Ghi gộp xuống đĩa sau mỗi 5 mẫu (5 phút) và khi thoát hoặc ngủ máy.

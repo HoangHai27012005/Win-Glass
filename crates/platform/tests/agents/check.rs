@@ -5,7 +5,7 @@ use pilune_core::data::Tool;
 #[test]
 fn states_and_schema() {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE projection_projects(project_id,title); INSERT INTO projection_projects VALUES('p1','du-an-web');
+    db.execute_batch("CREATE TABLE projection_projects(project_id,title); INSERT INTO projection_projects VALUES('p1','web-app');
  CREATE TABLE orchestration_v2_projection_threads(thread_id,title,project_id,payload_json,archived_at,deleted_at);
  CREATE TABLE orchestration_v2_projection_runs(thread_id,ordinal,status,requested_at,completed_at,provider);
  CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id,kind,created_at,resolved_at);").unwrap();
@@ -25,7 +25,7 @@ fn states_and_schema() {
         [WaitingCommand, WaitingInput, Running, Done, Failed]
     );
     // Người dùng tự dừng thì không báo lỗi, nên thread đó không có trong danh sách.
-    assert!(rows.iter().all(|r| r.child && r.tool == Tool::Codex && r.project == "du-an-web"));
+    assert!(rows.iter().all(|r| r.child && r.tool == Tool::Codex && r.project == "web-app"));
     db.execute_batch("ALTER TABLE orchestration_v2_projection_threads DROP COLUMN title")
         .unwrap();
     let (tx, rx) = std::sync::mpsc::channel();

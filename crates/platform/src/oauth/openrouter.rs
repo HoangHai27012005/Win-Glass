@@ -4,7 +4,7 @@ use super::*;
 impl Flow<'_> {
     pub(super) fn openrouter(&self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>) -> Result<()> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| bad())?;
-        let uri = format!("http://{}/xong", listener.local_addr().map_err(|_| bad())?);
+        let uri = format!("http://{}/done", listener.local_addr().map_err(|_| bad())?);
         let state = random()?;
         let verifier = random()?;
         let challenge = base64url_encode(&sha256(verifier.as_bytes()).ok_or(bad())?);
@@ -41,9 +41,9 @@ fn personal_key_with_pkce() {
     flow.login(&AtomicBool::new(false), |url| {
         let q = params(url.split_once('?').unwrap().1).unwrap();
         assert_eq!(q["limit"], "0.01");
-        let host = q["callback_url"].trim_start_matches("http://").trim_end_matches("/xong");
+        let host = q["callback_url"].trim_start_matches("http://").trim_end_matches("/done");
         let mut s = TcpStream::connect(host).unwrap();
-        write!(s, "GET /xong?code=sample&state={} HTTP/1.1\r\nHost: {host}\r\n\r\n", q["state"]).unwrap();
+        write!(s, "GET /done?code=sample&state={} HTTP/1.1\r\nHost: {host}\r\n\r\n", q["state"]).unwrap();
         Ok(())
     }).unwrap();
     assert_eq!(flow.access().unwrap(), "fake-key");

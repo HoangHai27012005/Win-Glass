@@ -26,12 +26,12 @@ fn nothing_is_hidden_under_a_layer() {
 
     let mut app = sample::app(&pic);
     app.open = None;
-    for shape in [config::Shape::Noi, config::Shape::Notch] {
-        app.config.pill.dang = shape;
+    for shape in [config::Shape::Floating, config::Shape::Notch] {
+        app.config.pill.shape = shape;
         check(&ink, "thanh", frames::bar(&Cx::new(&app, 0, &ink), W).0, &mut bad);
         check(&ink, "pill", frames::pill(&Cx::new(&app, 0, &ink), W), &mut bad);
     }
-    app.config.pill.dang = config::Shape::Noi;
+    app.config.pill.shape = config::Shape::Floating;
 
     let open = |app: &mut App, place| app.open = Some(Open { monitor: 0, place, held: true });
     for page in [Page::Home, Page::Agents, Page::Quota, Page::Timer, Page::Focus, Page::Todos, Page::Notices] {
@@ -95,11 +95,11 @@ fn nothing_is_hidden_under_a_layer() {
     check(&ink, "Alt+Tab", vec![frames::switch(&Cx::new(&sample::switch(&pic), 0, &ink), W)], &mut bad);
 
     let mut coding = sample::coding(&pic);
-    for shape in [config::Shape::Noi, config::Shape::Notch] {
-        coding.config.pill.dang = shape;
+    for shape in [config::Shape::Floating, config::Shape::Notch] {
+        coding.config.pill.shape = shape;
         check(&ink, "thanh3", frames::bar(&Cx::new(&coding, 0, &ink), W).0, &mut bad);
     }
-    coding.config.pill.dang = config::Shape::Noi;
+    coding.config.pill.shape = config::Shape::Floating;
     for card in [
         Card::Project,
         Card::GitHub,

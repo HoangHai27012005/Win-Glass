@@ -17,7 +17,7 @@ pub fn is_web_url(url: &str) -> bool {
 }
 
 pub fn face(app: &App) -> Face {
-    if app.config.tin.nguon.is_empty() {
+    if app.config.news.sources.is_empty() {
         return Face {
             chip: vec![Bit::Text(crate::t!("Chưa có nguồn", "No feeds").into(), Tone::Muted)],
             card: vec![Block::Note(crate::t!("Chưa có nguồn tin. Thêm địa chỉ RSS hoặc Atom trong Cài đặt.", "Add RSS or Atom feeds in Settings.").into())],

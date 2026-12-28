@@ -1,69 +1,69 @@
-ten = "npm"
-mo_ta = "Lượt tải và bản mới của một gói npm"
-nhom = "Viết code"
+name = "npm"
+description = "Lượt tải và bản mới của một gói npm"
+group = "Viết code"
 icon = "i-node"
-nhip = 3600
+interval = 3600
 
-[[buoc]]
-chu = "Tìm gói trên npm."
+[[step]]
+text = "Tìm gói trên npm."
 link = "https://www.npmjs.com/search?q=react"
 
-[[buoc]]
-chu = "Dán liên kết hoặc chép tên gói."
+[[step]]
+text = "Dán liên kết hoặc chép tên gói."
 
-[[o]]
-khoa = "goi"
-ten = "Tên gói npm"
-goi_y = "react"
-giai_thich = "Giữ cả phần @nhóm nếu tên gói có phần này."
-mac_dinh = "react"
+[[field]]
+key = "package"
+label = "Tên gói npm"
+placeholder = "react"
+help = "Giữ cả phần @nhóm nếu tên gói có phần này."
+default = "react"
 
-[[hoi]]
-ten = "tuan"
-url = "https://api.npmjs.org/downloads/range/last-month/{o.goi}"
+[[request]]
+name = "week"
+url = "https://api.npmjs.org/downloads/range/last-month/{field.package}"
 
-[[hoi]]
-ten = "goi"
-url = "https://registry.npmjs.org/{o.goi}/latest"
+[[request]]
+name = "package"
+url = "https://registry.npmjs.org/{field.package}/latest"
 
-[thanh]
-manh = [
-  { so = "{tuan.downloads[-7:].downloads|cong|gon}" },
-  { mo = "{o.goi}" },
+[bar]
+pieces = [
+  { number = "{week.downloads[-7:].downloads|sum|short}" },
+  { dim = "{field.package}" },
 ]
 
-[[the]]
-loai = "so_lon"
-gia_tri = "{tuan.downloads[-7:].downloads|cong|gon}"
-don_vi = "lượt/tuần"
-ghi_chu = "{o.goi} · v{goi.version|hoac:?}"
+[[card]]
+kind = "big_number"
+value = "{week.downloads[-7:].downloads|sum|short}"
+unit = "lượt/tuần"
+note = "{field.package} · v{package.version|or:?}"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{tuan.downloads[-1].downloads|gon}", nhan = "Hôm qua" },
-  { gia_tri = "{tuan.downloads.downloads|cong|gon}", nhan = "30 ngày" },
-  { gia_tri = "{goi.version|hoac:—}", nhan = "Bản mới" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{week.downloads[-1].downloads|short}", label = "Hôm qua" },
+  { value = "{week.downloads.downloads|sum|short}", label = "30 ngày" },
+  { value = "{package.version|or:—}", label = "Bản mới" },
 ]
 
-[[the]]
-loai = "ten_phan"
-ten = "14 ngày gần nhất"
+[[card]]
+kind = "heading"
+name = "14 ngày gần nhất"
 
-[[the]]
-loai = "bieu_do"
-diem = "tuan.downloads[-14:].downloads"
-cot = true
-nhan = ["{tuan.downloads[-14].day|ngay}", "{tuan.downloads[-7].day|ngay}", "{tuan.downloads[-1].day|ngay}"]
+[[card]]
+kind = "chart"
+points = "week.downloads[-14:].downloads"
+columns = true
+labels = ["{week.downloads[-14].day|date}", "{week.downloads[-7].day|date}", "{week.downloads[-1].day|date}"]
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở trên npm", url = "https://www.npmjs.com/package/{o.goi}", chinh = true },
-  { ten = "Chép lệnh cài", chep = "npm i {o.goi}" },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở trên npm", url = "https://www.npmjs.com/package/{field.package}", primary = true },
+  { name = "Chép lệnh cài", copy = "npm i {field.package}" },
 ]
 
-[[the]]
-loai = "ghi_chu"
-chu = "{goi.description}"
-neu = "{goi.description}"
+[[card]]
+kind = "note"
+text = "{package.description}"
+when = "{package.description}"

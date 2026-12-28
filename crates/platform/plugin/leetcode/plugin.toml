@@ -1,75 +1,75 @@
-ten = "LeetCode"
-mo_ta = "Số bài đã giải và chuỗi ngày"
-nhom = "Viết code"
+name = "LeetCode"
+description = "Số bài đã giải và chuỗi ngày"
+group = "Viết code"
 icon = "i-leetcode"
-nhip = 1800
+interval = 1800
 
-[[buoc]]
-chu = "Mở hồ sơ công khai của bạn trên LeetCode."
+[[step]]
+text = "Mở hồ sơ công khai của bạn trên LeetCode."
 link = "https://leetcode.com/profile/"
 
-[[buoc]]
-chu = "Dán liên kết hồ sơ hoặc tên sau /u/."
+[[step]]
+text = "Dán liên kết hồ sơ hoặc tên sau /u/."
 
-[[o]]
-khoa = "ten"
-ten = "Tên tài khoản"
-goi_y = "northwind"
-giai_thich = "Dùng tên trên liên kết hồ sơ, bỏ phần còn lại."
+[[field]]
+key = "username"
+label = "Tên tài khoản"
+placeholder = "northwind"
+help = "Dùng tên trên liên kết hồ sơ, bỏ phần còn lại."
 
-[[hoi]]
-ten = "l"
+[[request]]
+name = "l"
 url = "https://leetcode.com/graphql"
-cach = "POST"
-dau = { Content-Type = "application/json", Referer = "https://leetcode.com" }
-than = '{"query":"query($u:String!){ allQuestionsCount { difficulty count } matchedUser(username:$u) { username profile { ranking } submitStatsGlobal { acSubmissionNum { difficulty count } } userCalendar { streak totalActiveDays submissionCalendar } } recentAcSubmissionList(username:$u, limit:5) { title titleSlug timestamp } }","variables":{"u":"{o.ten}"}}'
+method = "POST"
+headers = { Content-Type = "application/json", Referer = "https://leetcode.com" }
+body = '{"query":"query($u:String!){ allQuestionsCount { difficulty count } matchedUser(username:$u) { username profile { ranking } submitStatsGlobal { acSubmissionNum { difficulty count } } userCalendar { streak totalActiveDays submissionCalendar } } recentAcSubmissionList(username:$u, limit:5) { title titleSlug timestamp } }","variables":{"u":"{field.username}"}}'
 
-[thanh]
-manh = [
-  { so = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[0].count|so}" },
-  { mo = "bài" },
-  { chu = "chuỗi {l.data.matchedUser.userCalendar.streak} ngày", mau = "canh_bao", neu = "{l.data.matchedUser.userCalendar.streak|doi:0=}" },
+[bar]
+pieces = [
+  { number = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[0].count|number}" },
+  { dim = "bài" },
+  { text = "chuỗi {l.data.matchedUser.userCalendar.streak} ngày", color = "warn", when = "{l.data.matchedUser.userCalendar.streak|map:0=}" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-leetcode"
-gia_tri = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[0].count|so}"
-don_vi = "bài đã giải"
-ghi_chu = "{l.data.matchedUser.username} · hạng {l.data.matchedUser.profile.ranking|so}"
+value = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[0].count|number}"
+unit = "bài đã giải"
+note = "{l.data.matchedUser.username} · hạng {l.data.matchedUser.profile.ranking|number}"
 
-[[the]]
-loai = "dong"
-muc = [
-  { tieu_de = "Dễ", gia_tri = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[1].count} / {l.data.allQuestionsCount[1].count|so}", thanh_duoi = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[1].count|chia:=l.data.allQuestionsCount[1].count}" },
-  { tieu_de = "Vừa", gia_tri = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[2].count} / {l.data.allQuestionsCount[2].count|so}", thanh_duoi = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[2].count|chia:=l.data.allQuestionsCount[2].count}" },
-  { tieu_de = "Khó", gia_tri = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[3].count} / {l.data.allQuestionsCount[3].count|so}", thanh_duoi = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[3].count|chia:=l.data.allQuestionsCount[3].count}" },
+[[card]]
+kind = "rows"
+items = [
+  { title = "Dễ", value = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[1].count} / {l.data.allQuestionsCount[1].count|number}", progress_below = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[1].count|divide:=l.data.allQuestionsCount[1].count}" },
+  { title = "Vừa", value = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[2].count} / {l.data.allQuestionsCount[2].count|number}", progress_below = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[2].count|divide:=l.data.allQuestionsCount[2].count}" },
+  { title = "Khó", value = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[3].count} / {l.data.allQuestionsCount[3].count|number}", progress_below = "{l.data.matchedUser.submitStatsGlobal.acSubmissionNum[3].count|divide:=l.data.allQuestionsCount[3].count}" },
 ]
 
-[[the]]
-loai = "ten_phan"
-ten = "{l.data.matchedUser.userCalendar.totalActiveDays} ngày có nộp bài trong năm"
+[[card]]
+kind = "heading"
+name = "{l.data.matchedUser.userCalendar.totalActiveDays} ngày có nộp bài trong năm"
 
-[[the]]
-loai = "o_nhiet"
-ngay = "l.data.matchedUser.userCalendar.submissionCalendar|json|theo_ngay:::182"
+[[card]]
+kind = "heatmap"
+days = "l.data.matchedUser.userCalendar.submissionCalendar|json|by_day:::182"
 
-[[the]]
-loai = "ten_phan"
-ten = "Vừa giải"
-neu = "{l.data.recentAcSubmissionList[0].title}"
+[[card]]
+kind = "heading"
+name = "Vừa giải"
+when = "{l.data.recentAcSubmissionList[0].title}"
 
-[[the]]
-loai = "dong"
-lap = "l.data.recentAcSubmissionList"
-toi_da = 5
-tieu_de = "{title}"
-gia_tri = "{timestamp|luc}"
-bam = "https://leetcode.com/problems/{titleSlug}/"
+[[card]]
+kind = "rows"
+repeat = "l.data.recentAcSubmissionList"
+limit = 5
+title = "{title}"
+value = "{timestamp|ago}"
+link = "https://leetcode.com/problems/{titleSlug}/"
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Bài hôm nay", url = "https://leetcode.com/problemset/", chinh = true },
-  { ten = "Trang của bạn", url = "https://leetcode.com/u/{o.ten}/" },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Bài hôm nay", url = "https://leetcode.com/problemset/", primary = true },
+  { name = "Trang của bạn", url = "https://leetcode.com/u/{field.username}/" },
 ]

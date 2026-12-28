@@ -444,8 +444,8 @@ impl Drop for Mail {
 
 impl Mail {
     pub(super) fn new(ctx: &Ctx) -> Self {
-        let mut inner = Inner { config: ctx.config.thu.clone(), ..Inner::default() };
-        inner.sync_entries(&ctx.config.thu.hop);
+        let mut inner = Inner { config: ctx.config.mail.clone(), ..Inner::default() };
+        inner.sync_entries(&ctx.config.mail.accounts);
         Self {
             shared: Arc::new(Shared {
                 inner: Mutex::new(inner),
@@ -474,11 +474,11 @@ impl Mail {
 
     pub(super) fn config(&self, config: &Config) {
         let mut st = self.shared.inner.lock().unwrap();
-        if config.thu.google() != st.config.google() || config.thu.microsoft() != st.config.microsoft() {
+        if config.mail.google() != st.config.google() || config.mail.microsoft() != st.config.microsoft() {
             st.trackers.retain(|t| !is_web(&t.entry));
         }
-        st.config.clone_from(&config.thu);
-        st.sync_entries(&config.thu.hop);
+        st.config.clone_from(&config.mail);
+        st.sync_entries(&config.mail.accounts);
         st.publish(&self.shared.emit);
         drop(st);
         fetch_aside(&self.shared);
@@ -496,7 +496,7 @@ impl Mail {
     ) {
         let edit = files.editor();
         let shared = self.shared.clone();
-        let config = ctx.config.thu.clone();
+        let config = ctx.config.mail.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         self.pending = Some((id, cancel.clone()));
         worker::aside(move || {
@@ -537,7 +537,7 @@ fn persist(shared: &Shared, verified: Verified, cancel: &AtomicBool,
         || secrets::get(settings::MAIL, &key),
         |value| secrets::set(settings::MAIL, &key, value).is_ok(),
         || edit(&|cfg| {
-            let mut list = cfg.thu.hop.clone();
+            let mut list = cfg.mail.accounts.clone();
             if removing {
                 list.retain(|e| mail::entry_key(e) != key);
                 *old.borrow_mut() = Some(entry.clone());
@@ -549,7 +549,7 @@ fn persist(shared: &Shared, verified: Verified, cancel: &AtomicBool,
                     list.push(entry.clone());
                 }
             }
-            Edit::Put("thu".into(), "hop".into(), Value::List(list))
+            Edit::Put("mail".into(), "accounts".into(), Value::List(list))
         }),
     );
     let mut st = shared.inner.lock().unwrap();
@@ -563,7 +563,7 @@ fn persist(shared: &Shared, verified: Verified, cancel: &AtomicBool,
         }
     }
     // File được đọc lại bất đồng bộ. Phát lại báo cáo cả sau khi đọc.
-    let synced = st.config.hop.iter().any(|e| mail::entry_key(e) == key);
+    let synced = st.config.accounts.iter().any(|e| mail::entry_key(e) == key);
     if synced && !removing { st.publish(&shared.emit); } else { st.last_emitted = None; }
     drop(st);
     if let Some(prev) = old.into_inner() {
@@ -791,7 +791,7 @@ mod tests {
             provider: "Gmail".into(),
             webmail: Some("https://mail.google.com/".into()),
         };
-        let err = fetch_tls(&spec, "mat-khau-sai-khong-hop-le").unwrap_err();
+        let err = fetch_tls(&spec, "wrong-invalid-password").unwrap_err();
         assert_eq!(err, MailError::AuthFailed, "phải nối TLS thành công tới Gmail và nhận đúng AuthFailed");
     }
 
@@ -861,7 +861,7 @@ mod tests {
             local: Default::default(),
             config: Config::default(),
         };
-        ctx.config.thu.hop = vec!["a@custom.example".into(), "b@custom.example".into()];
+        ctx.config.mail.accounts = vec!["a@custom.example".into(), "b@custom.example".into()];
         let mut source = Mail::new(&ctx);
         {
             let mut st = source.shared.inner.lock().unwrap();
@@ -873,7 +873,7 @@ mod tests {
         }
         source.want(&ctx, true, false);
         source.want(&ctx, false, false);
-        ctx.config.thu.hop.remove(0);
+        ctx.config.mail.accounts.remove(0);
         source.config(&ctx.config);
         source.want(&ctx, true, true);
         assert!(source.shared.inner.lock().unwrap().trackers[0].halted);

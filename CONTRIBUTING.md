@@ -28,7 +28,7 @@ Running `pilune.exe` hides the Windows taskbar. `pilune.exe --restore` brings it
 
 ## Find your way
 
-[docs/architecture.md](docs/architecture.md) explains the crates, the path of one click, and the Vietnamese words used in the code.
+[docs/architecture.md](docs/architecture.md) explains the crates, the path of one click and the naming rules.
 
 ## README images
 
@@ -37,7 +37,7 @@ A test draws every panel, and a script arranges the frames into `docs/media`. Th
 ```powershell
 $env:PILUNE_SCENES = "$env:TEMP\pilune-images"
 cargo test -p pilune --test scenes -- --ignored readme
-node tools/readme-stills.mjs $env:PILUNE_SCENES --bia      # split the animated cover into frames
+node tools/readme-stills.mjs $env:PILUNE_SCENES --cover    # split the animated cover into frames
 cargo test -p pilune --test scenes -- --ignored readme::pictures::motion
 node tools/readme-stills.mjs $env:PILUNE_SCENES            # stills and lyrics
 node tools/readme-film.mjs $env:PILUNE_SCENES           # animations, scripted in tools/readme-film-scenes.mjs

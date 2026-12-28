@@ -523,7 +523,7 @@ fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
         Found::App(id) => {
             let is_steam = id.starts_with("steam:");
             let in_start = cx.app.start.pinned.contains(id);
-            let on_bar = cx.app.config.ung_dung.ghim.iter().flatten().any(|p| p == id);
+            let on_bar = cx.app.config.apps.pinned.iter().flatten().any(|p| p == id);
             if let Some(used) = last_used_label(cx, id) {
                 infos.push(used);
             } else if cx.app.start.apps.iter().find(|a| a.id == *id).is_some_and(|a| is_new(a, cx.app.unix())) {

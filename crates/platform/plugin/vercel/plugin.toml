@@ -1,76 +1,76 @@
-ten = "Vercel"
-mo_ta = "Các lần deploy gần đây"
-nhom = "Viết code"
+name = "Vercel"
+description = "Các lần deploy gần đây"
+group = "Viết code"
 icon = "i-vercel"
-nhip = 120
-trang_khoa = "https://vercel.com/account/settings/tokens"
-huong_dan = "https://vercel.com/account/settings/tokens"
+interval = 120
+key_page = "https://vercel.com/account/settings/tokens"
+guide = "https://vercel.com/account/settings/tokens"
 
-[[buoc]]
-chu = "Trong Tokens, đặt tên Pilune và chọn nhóm cần xem."
+[[step]]
+text = "Trong Tokens, đặt tên Pilune và chọn nhóm cần xem."
 link = "https://vercel.com/account/settings/tokens"
 
-[[buoc]]
-chu = "Chọn hạn dùng ngắn rồi bấm Create."
+[[step]]
+text = "Chọn hạn dùng ngắn rồi bấm Create."
 
-[[buoc]]
-chu = "Chép cả dòng Token trước khi đóng cửa sổ."
+[[step]]
+text = "Chép cả dòng Token trước khi đóng cửa sổ."
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá Vercel"
-goi_y = "vcp_…"
-giai_thich = "Khoá trong Account → Tokens có thể sửa dự án."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá Vercel"
+placeholder = "vcp_…"
+help = "Khoá trong Account → Tokens có thể sửa dự án."
+secret = true
 
-[[o]]
-khoa = "nhom"
-ten = "Mã nhóm"
-goi_y = "team_…"
-giai_thich = "Lấy Team ID trong Settings → General, có thể bỏ trống."
-khong_bat_buoc = true
+[[field]]
+key = "team"
+label = "Mã nhóm"
+placeholder = "team_…"
+help = "Lấy Team ID trong Settings → General, có thể bỏ trống."
+optional = true
 
-[[hoi]]
-ten = "d"
-url = "https://api.vercel.com/v7/deployments?limit=12&teamId={o.nhom}"
-neu = "{o.nhom}"
-dau = { Authorization = "Bearer {o.khoa}" }
+[[request]]
+name = "d"
+url = "https://api.vercel.com/v7/deployments?limit=12&teamId={field.team}"
+when = "{field.team}"
+headers = { Authorization = "Bearer {field.key}" }
 
-[[hoi]]
-ten = "d"
+[[request]]
+name = "d"
 url = "https://api.vercel.com/v7/deployments?limit=12"
-neu = "{o.nhom|doi:=1,*=}"
-dau = { Authorization = "Bearer {o.khoa}" }
+when = "{field.team|map:=1,*=}"
+headers = { Authorization = "Bearer {field.key}" }
 
-[thanh]
-manh = [
-  { chu = "{d.deployments[0].readyState|doi:READY=Đã lên,ERROR=Lỗi,BUILDING=Đang build,INITIALIZING=Đang build,QUEUED=Đang chờ,CANCELED=Đã huỷ}", mau = "{d.deployments[0].readyState|doi:READY=tot,ERROR=xau,BUILDING=canh_bao,INITIALIZING=canh_bao,QUEUED=canh_bao,*=}" },
-  { mo = "{d.deployments[0].name|cat:18}" },
+[bar]
+pieces = [
+  { text = "{d.deployments[0].readyState|map:READY=Đã lên,ERROR=Lỗi,BUILDING=Đang build,INITIALIZING=Đang build,QUEUED=Đang chờ,CANCELED=Đã huỷ}", color = "{d.deployments[0].readyState|map:READY=good,ERROR=bad,BUILDING=warn,INITIALIZING=warn,QUEUED=warn,*=}" },
+  { dim = "{d.deployments[0].name|truncate:18}" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-vercel"
-gia_tri = "{d.deployments[0].readyState|doi:READY=Đã lên,ERROR=Lỗi,BUILDING=Đang build,INITIALIZING=Đang build,QUEUED=Đang chờ,CANCELED=Đã huỷ}"
-ghi_chu = "{d.deployments[0].name} · {d.deployments[0].createdAt|luc}"
+value = "{d.deployments[0].readyState|map:READY=Đã lên,ERROR=Lỗi,BUILDING=Đang build,INITIALIZING=Đang build,QUEUED=Đang chờ,CANCELED=Đã huỷ}"
+note = "{d.deployments[0].name} · {d.deployments[0].createdAt|ago}"
 
-[[the]]
-loai = "ten_phan"
-ten = "Gần đây"
+[[card]]
+kind = "heading"
+name = "Gần đây"
 
-[[the]]
-loai = "dong"
-lap = "d.deployments"
-toi_da = 6
-tieu_de = "{name}"
-phu = "{meta.githubCommitMessage|hoac:Deploy tay|cat:44}"
-gia_tri = "{readyState|doi:READY=Đã lên,ERROR=Lỗi,BUILDING=Đang build,INITIALIZING=Đang build,QUEUED=Đang chờ,CANCELED=Đã huỷ}"
-mau = "{readyState|doi:READY=tot,ERROR=xau,BUILDING=canh_bao,INITIALIZING=canh_bao,QUEUED=canh_bao,*=mo}"
-bam = "{inspectorUrl}"
+[[card]]
+kind = "rows"
+repeat = "d.deployments"
+limit = 6
+title = "{name}"
+subtitle = "{meta.githubCommitMessage|or:Deploy tay|truncate:44}"
+value = "{readyState|map:READY=Đã lên,ERROR=Lỗi,BUILDING=Đang build,INITIALIZING=Đang build,QUEUED=Đang chờ,CANCELED=Đã huỷ}"
+color = "{readyState|map:READY=good,ERROR=bad,BUILDING=warn,INITIALIZING=warn,QUEUED=warn,*=muted}"
+link = "{inspectorUrl}"
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở bản mới nhất", url = "https://{d.deployments[0].url}", chinh = true },
-  { ten = "Bảng Vercel", url = "https://vercel.com/dashboard" },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở bản mới nhất", url = "https://{d.deployments[0].url}", primary = true },
+  { name = "Bảng Vercel", url = "https://vercel.com/dashboard" },
 ]

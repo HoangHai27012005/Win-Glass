@@ -341,7 +341,7 @@ fn sidebar(cx: &Cx, tm: &TaskMgrState, win_h: f32) -> N {
             }
         }
         Page::History => {
-            if !cx.app.config.tac_vu.lich_su {
+            if !cx.app.config.task_manager.history {
                 t!("Đang tắt ghi lịch sử", "History off").into()
             } else {
                 tf!("{} mẫu đã ghi", "{} samples", tm.history.records.len())

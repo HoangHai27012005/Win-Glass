@@ -1,4 +1,4 @@
-//! Bộ phát bìa album động tách sang tiến trình phụ (`pilune.exe --bia-dong`).
+//! Bộ phát bìa album động tách sang tiến trình phụ (`pilune.exe --motion-cover`).
 //!
 //! Tiến trình phụ nạp Media Foundation theo yêu cầu, giải mã H.264 bằng CPU, đưa hình ra swap chain
 //! của WARP rồi gửi handle swap chain qua `stdout`. Tiến trình chính
@@ -62,12 +62,12 @@ use windows::Win32::System::WinRT::Composition::ICompositorInterop;
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, s, w};
 
 /// Đối số để `pilune.exe` chạy làm tiến trình phụ giải mã bìa động.
-pub const WORKER_ARG: &str = "--bia-dong";
+pub const WORKER_ARG: &str = "--motion-cover";
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const GUARD_PID_ENV: &str = "PILUNE_GUARD_PID";
 
-/// Bộ phát bìa động chạy ngoài tiến trình chính qua `pilune.exe --bia-dong`.
+/// Bộ phát bìa động chạy ngoài tiến trình chính qua `pilune.exe --motion-cover`.
 pub struct ArtPlayer {
     child: Child,
     _job: Option<OwnedHandle>,
@@ -131,7 +131,7 @@ impl ArtPlayer {
             .map_err(|e| {
                 windows::core::Error::new(
                     HRESULT(0x8000_4005u32 as i32),
-                    format!("spawn --bia-dong: {e}"),
+                    format!("spawn --motion-cover: {e}"),
                 )
             })?;
 
@@ -430,7 +430,7 @@ fn dup_current_handle(src: HANDLE) -> windows::core::Result<OwnedHandle> {
 }
 
 // ============================================================================
-// Tiến trình phụ `--bia-dong`: giải mã H.264 bằng CPU, đưa hình qua WARP
+// Tiến trình phụ `--motion-cover`: giải mã H.264 bằng CPU, đưa hình qua WARP
 //
 // Bộ giải mã GPU và driver đồ hoạ chiếm hơn 60 MB, trong khi clip chỉ khoảng 0,2 triệu điểm ảnh. Bộ giải mã
 // H.264 của Windows chạy một luồng CPU cùng swap chain WARP chỉ cần khoảng 16 MB và không đánh thức GPU.
@@ -771,7 +771,7 @@ impl Clip {
     }
 }
 
-/// Điểm vào của tiến trình phụ `pilune.exe --bia-dong`.
+/// Điểm vào của tiến trình phụ `pilune.exe --motion-cover`.
 pub fn run_worker() -> ExitCode {
     let emit = |line: String| {
         let mut out = io::stdout().lock();
@@ -798,7 +798,7 @@ pub fn run_worker() -> ExitCode {
     {
         let _ = tx.send(WorkerCmd::Open { seq: 1, play: play != "0", path: path.clone() });
     }
-    let _ = thread::Builder::new().name("bia-dong-stdin".into()).spawn(move || {
+    let _ = thread::Builder::new().name("motion-cover-stdin".into()).spawn(move || {
         for line in io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Some(cmd) = parse_worker_cmd(&line)

@@ -179,8 +179,8 @@ fn ram_summary_and_deadline() {
 fn costs_group_by_name_and_reset_after_reading() {
     take_costs();
     for _ in 0..3 {
-        let _cost = cost("thu");
+        let _cost = cost("mail");
     }
-    assert!(take_costs().contains(" thu=3/"));
-    assert!(!take_costs().contains("thu"));
+    assert!(take_costs().contains(" mail=3/"));
+    assert!(!take_costs().contains("mail"));
 }

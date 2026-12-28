@@ -320,12 +320,12 @@ pub enum Ask {
 /// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
-        "goi" => Some(super::billing::face(app)),
-        "tien_do" => Some(progress(&app.clock)),
-        "bam_gio" => Some(stopwatch(app)),
-        "dem_nguoc" => Some(countdown(app)),
-        "nghi" => Some(breaks(app)),
-        "gio_the_gioi" => Some(world_clocks(app)),
+        "subscriptions" => Some(super::billing::face(app)),
+        "progress" => Some(progress(&app.clock)),
+        "stopwatch" => Some(stopwatch(app)),
+        "countdown" => Some(countdown(app)),
+        "breaks" => Some(breaks(app)),
+        "world_clock" => Some(world_clocks(app)),
         _ => None,
     }
 }
@@ -455,7 +455,7 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
             app.widgets.time.break_since = Some(now);
         }
         Do::PickCity(idx) => {
-            if idx < app.config.gio_the_gioi.noi.len() {
+            if idx < app.config.world_clock.places.len() {
                 app.widgets.time.picked_city = idx;
             }
         }
@@ -526,7 +526,7 @@ pub(crate) fn tick(app: &mut App, now: Ms, _fx: &mut Vec<Effect>) {
     }
 
     let every = app.saved.widgets.time.break_every;
-    if every == 0 || !is_visible(app, "nghi") {
+    if every == 0 || !is_visible(app, "breaks") {
         return;
     }
     let since = *app.widgets.time.break_since.get_or_insert(now);
@@ -547,14 +547,14 @@ pub(crate) fn wake(app: &App, now: Ms) -> Option<Ms> {
         earliest = Some(earliest.map_or(t, |e| e.min(t)));
     };
 
-    if app.saved.widgets.time.stopwatch.started_unix.is_some() && is_visible(app, "bam_gio") {
+    if app.saved.widgets.time.stopwatch.started_unix.is_some() && is_visible(app, "stopwatch") {
         let base = app.widgets.time.stopwatch_at.unwrap_or(app.clock_at);
         let elapsed = now.saturating_sub(base);
         consider(base.saturating_add((elapsed / 1_000 + 1).saturating_mul(1_000)));
     }
 
     let every = app.saved.widgets.time.break_every;
-    if every > 0 && is_visible(app, "nghi") {
+    if every > 0 && is_visible(app, "breaks") {
         let since = app.widgets.time.break_since.unwrap_or(now);
         consider(since.saturating_add(u64::from(every) * 60_000));
     }
@@ -1011,7 +1011,7 @@ pub fn city_now(app: &App, name: &str) -> Option<((u8, u8), String)> {
 }
 
 fn world_clocks(app: &App) -> Face {
-    let list = &app.config.gio_the_gioi.noi;
+    let list = &app.config.world_clock.places;
     if list.is_empty() {
         return Face {
             chip: vec![Bit::Text(crate::t!("chưa chọn", "none").into(), Tone::Muted)],
@@ -1056,7 +1056,7 @@ mod tests {
     #[test]
     fn a_city_nobody_knows_has_no_time() {
         let mut app = base_app();
-        app.config.gio_the_gioi.noi = vec!["Tokio".into(), "Tokyo".into()];
+        app.config.world_clock.places = vec!["Tokio".into(), "Tokyo".into()];
         let f = world_clocks(&app);
         assert_eq!(f.chip[1], Bit::Number("—".into()));
         let Some(Block::Lines(l)) = f.card.last() else { panic!() };
@@ -1123,12 +1123,12 @@ mod tests {
         assert_eq!(wake(&app, 1_000), None);
 
         // Mở thẻ bấm giờ -> hẹn wake ở giây kế tiếp.
-        app.open = Some(Open { monitor: 0, place: Place::Card(Card::Widget("bam_gio")), held: true });
+        app.open = Some(Open { monitor: 0, place: Place::Card(Card::Widget("stopwatch")), held: true });
         assert_eq!(wake(&app, 1_200), Some(2_000));
 
         // Ghi vòng lúc 65_400 ms sau khi bắt đầu (1:05,4).
         app.on(66_400, Msg::Do(0, Action::Widget(WDo::Time(Do::StopwatchLap))));
-        let f = face(&app, "bam_gio").expect("phải có mặt bấm giờ");
+        let f = face(&app, "stopwatch").expect("phải có mặt bấm giờ");
         let lines = f.card.iter().find_map(|b| match b { Block::Lines(l) => Some(l), _ => None }).expect("phải có danh sách vòng");
         assert_eq!(lines.len(), 1);
         assert!(lines[0].value.contains("1:05"), "lap: {}", lines[0].value);
@@ -1145,14 +1145,14 @@ mod tests {
             hour: 14,
             minute: 7,
         })));
-        let f2 = face(&reopened, "bam_gio").unwrap();
+        let f2 = face(&reopened, "stopwatch").unwrap();
         let hero_val = f2.card.iter().find_map(|b| match b { Block::Hero(h) => Some(h.value.clone()), _ => None }).unwrap();
         assert!(hero_val.starts_with("2:00"), "phải chạy đúng sau mở lại app: {hero_val}");
 
         // Dừng rồi xoá.
         reopened.on(6_000, Msg::Do(0, Action::Widget(WDo::Time(Do::StopwatchStop))));
         reopened.on(7_000, Msg::Do(0, Action::Widget(WDo::Time(Do::StopwatchReset))));
-        let f3 = face(&reopened, "bam_gio").unwrap();
+        let f3 = face(&reopened, "stopwatch").unwrap();
         assert!(!f3.card.iter().any(|b| matches!(b, Block::Lines(_))));
     }
 
@@ -1181,7 +1181,7 @@ mod tests {
         app.on(10, Msg::Do(0, Action::Widget(WDo::Time(Do::CountdownAdd("Bảo vệ đồ án 15/6".into())))));
         app.on(20, Msg::Do(0, Action::Widget(WDo::Time(Do::CountdownAdd("Tết 1/1 âm".into())))));
 
-        let f = face(&app, "dem_nguoc").expect("phải có đếm ngược");
+        let f = face(&app, "countdown").expect("phải có đếm ngược");
         // Từ 25/12/2026 tới Tết 2027 (6/2/2027) là 43 ngày — gần nhất nên hiện trên chip.
         let chip: String = f.chip.iter().filter_map(|b| match b { Bit::Text(s, _) | Bit::Number(s) => Some(s.as_str()), _ => None }).collect::<Vec<_>>().join(" ");
         assert_eq!(chip, "Tết 43 ngày");
@@ -1191,7 +1191,7 @@ mod tests {
         // Xoá mốc đầu.
         let crate::widget::End::Remove(remove_act) = lines[0].end.clone() else { panic!("phải có nút xoá") };
         app.on(30, Msg::Do(0, remove_act));
-        let f2 = face(&app, "dem_nguoc").unwrap();
+        let f2 = face(&app, "countdown").unwrap();
         let lines2 = f2.card.iter().find_map(|b| match b { Block::Lines(l) => Some(l), _ => None }).unwrap();
         assert_eq!(lines2.len(), 1);
         assert_eq!(lines2[0].title, "Bảo vệ đồ án");
@@ -1204,9 +1204,9 @@ mod tests {
         use crate::widget::{Data as WData, Do as WDo};
 
         let mut app = base_app();
-        app.config.thanh.phai.push("nghi".into());
+        app.config.bar.right.push("breaks".into());
         app.on(1_000, Msg::Do(0, Action::Widget(WDo::Time(Do::BreakEvery(25)))));
-        let f = face(&app, "nghi").expect("phải có nghỉ mắt");
+        let f = face(&app, "breaks").expect("phải có nghỉ mắt");
         assert!(f.card.iter().any(|b| matches!(b, Block::Choices(c) if c.len() == 4)));
 
         // Sau 20 phút, rời máy 5 phút (300_000 ms) -> tính là đã nghỉ, không nhắc lúc phút 25.
@@ -1264,7 +1264,7 @@ mod tests {
                 ],
             }))),
         );
-        let f = face(&app, "gio_the_gioi").expect("phải có giờ thế giới");
+        let f = face(&app, "world_clock").expect("phải có giờ thế giới");
         // 14:05 ở VN (UTC+7) -> San Francisco (UTC-8, kém 15 giờ) là 23:05 hôm qua.
         let chip: String = f.chip.iter().filter_map(|b| match b { Bit::Text(s, _) | Bit::Number(s) => Some(s.as_str()), _ => None }).collect::<Vec<_>>().join(" ");
         assert_eq!(chip, "San Francisco 23:05");

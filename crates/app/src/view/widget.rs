@@ -56,7 +56,7 @@ pub(super) fn cluster(cx: &Cx, id: WidgetId) -> Option<Node<Action>> {
     let name = cx.app.cluster_name(id).to_string();
     let plugin = cx.app.widgets.plugins.iter().find(|p| p.id == id);
     let mut kids = Vec::with_capacity(face.chip.len() + 1);
-    if id == "goi"
+    if id == "subscriptions"
         && let Some(mark) = super::billing::next_logo(cx, 18.0)
     {
         kids.push(mark);
@@ -89,7 +89,7 @@ pub(super) fn cluster(cx: &Cx, id: WidgetId) -> Option<Node<Action>> {
 
 /// Icon của một tiện ích, một ô của pill hay một plugin.
 pub(super) fn badge(cx: &Cx, id: &str, size: f32) -> Node<Action> {
-    if id == "goi"
+    if id == "subscriptions"
         && let Some(mark) = super::billing::next_logo(cx, size)
     {
         return mark;
@@ -164,9 +164,9 @@ fn bar(color: Color, w: f32, h: f32, v: f32) -> Node<Action> {
 
 pub(super) fn card(cx: &Cx, id: WidgetId) -> Vec<Node<Action>> {
     let name = cx.app.cluster_name(id).to_string();
-    if id == "goi" { return vec![super::billing::card(cx)]; }
+    if id == "subscriptions" { return vec![super::billing::card(cx)]; }
     let mut out = vec![title(&name).pad(0.0, 0.0, 0.0, 12.0)];
-    if id == "tai_xuong" {
+    if id == "downloads" {
         out.extend(downloads_card(cx));
         return out;
     }
@@ -528,7 +528,7 @@ fn day_number(d: &Day) -> Option<i64> {
 }
 
 fn month(cx: &Cx, at: &str, m: &Month) -> Node<Action> {
-    let names = cx.app.config.lich.dau_tuan.names();
+    let names = cx.app.config.calendar.week_start.names();
     let accent = cx.theme().accent;
     let arrow = |name: &'static str, label: &str, a: &Action| {
         row([icon(name, 14.0)]).size(28.0, 28.0).center().radius(14.0).hover(CHIP).button(label, a.clone())
@@ -667,10 +667,10 @@ pub(super) fn input(at: &str, hint: &str, w: f32, make: fn(String) -> Action) ->
 }
 
 pub(super) fn has(cx: &Cx, id: WidgetId) -> bool {
-    if id == "tai_xuong" {
+    if id == "downloads" {
         return cx.app.widgets.downloads.show_on_bar();
     }
-    if id == "sap_xep" {
+    if id == "file_sort" {
         return cx.app.sort.pending_total() > 0;
     }
     find(id).is_some() || cx.app.widgets.plugins.iter().any(|p| p.id == id)

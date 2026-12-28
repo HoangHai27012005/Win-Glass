@@ -32,7 +32,7 @@ fn app(ink: &Ink) -> App {
     let line = |t: &str, v: &str| Line::new(t, v);
     let faces = [
         (
-            "khoi-1",
+            "block-1",
             Face {
                 chip: vec![Bit::Number("41°".into()), Bit::Text("nhiều mây".into(), Tone::Muted), Bit::Line(wave(12, 0.7), Tone::Plain)],
                 card: vec![
@@ -51,7 +51,7 @@ fn app(ink: &Ink) -> App {
             },
         ),
         (
-            "khoi-2",
+            "block-2",
             Face {
                 chip: vec![Bit::Number("23".into()), Bit::Meter(0.6), Bit::Dots(vec![Tone::Good, Tone::Warn, Tone::Bad]), Bit::Bars(wave(5, 1.1))],
                 card: vec![
@@ -75,7 +75,7 @@ fn app(ink: &Ink) -> App {
             },
         ),
         (
-            "khoi-3",
+            "block-3",
             Face {
                 chip: vec![],
                 card: vec![
@@ -134,11 +134,11 @@ fn every_block_draws_inside_the_card() {
     let ink = Ink::new().unwrap();
     let app = app(&ink);
     let cx = Cx::new(&app, 0, &ink);
-    for id in ["khoi-1", "khoi-2", "khoi-3", "tien_do"] {
+    for id in ["block-1", "block-2", "block-3", "progress"] {
         let card = view::card(&cx, &Card::Widget(intern(id)));
         let laid = look(id, &ink, &card);
         assert_eq!(laid.rect.w, 380.0, "{id}");
-        look(&format!("cum-{id}"), &ink, &view::cluster(&cx, Cluster::Widget(intern(id))));
+        look(&format!("chip-{id}"), &ink, &view::cluster(&cx, Cluster::Widget(intern(id))));
     }
 }
 
@@ -172,10 +172,10 @@ fn every_built_in_widget_has_a_cluster() {
         if app.face(i.id).is_none() {
             continue;
         }
-        let laid = look(&format!("co-san-{}", i.id), &ink, &view::cluster(&cx, Cluster::Widget(i.id)));
+        let laid = look(&format!("built-in-{}", i.id), &ink, &view::cluster(&cx, Cluster::Widget(i.id)));
         assert!(laid.rect.w > 36.0, "{}", i.id);
         if i.page.is_none() {
-            look(&format!("the-{}", i.id), &ink, &view::card(&cx, &Card::Widget(i.id)));
+            look(&format!("card-{}", i.id), &ink, &view::card(&cx, &Card::Widget(i.id)));
         }
     }
 }
@@ -185,8 +185,8 @@ fn every_built_in_widget_has_a_cluster() {
 fn every_cluster_on_the_bar_opens_something_when_clicked() {
     let ink = Ink::new().unwrap();
     let mut app = sample::coding(&|name| sample_pic(&ink, name));
-    for shape in [Shape::Noi, Shape::Notch] {
-        app.config.pill.dang = shape;
+    for shape in [Shape::Floating, Shape::Notch] {
+        app.config.pill.shape = shape;
         let cx = Cx::new(&app, 0, &ink);
         let drawn = [Cluster::Machine, Cluster::Quota, Cluster::Apps, Cluster::Status, Cluster::Project, Cluster::GitHub, Cluster::Walls];
         let widgets = ALL.iter().filter(|i| app.face(i.id).is_some()).map(|i| Cluster::of(i.id));
@@ -205,13 +205,13 @@ fn every_cluster_on_the_bar_opens_something_when_clicked() {
 }
 
 #[test]
-fn phim_admin_settings() {
+fn keys_admin_settings() {
     use pilune_core::settings::{Settings, Tab};
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     let s = Settings { tab: Tab::Start, advanced: true, ..Default::default() };
-    for (on, name) in [(false, "phim-tat"), (true, "phim-chua-chay")] {
-        app.config.quyen.quan_tri = on;
+    for (on, name) in [(false, "shortcuts"), (true, "keys-not-running")] {
+        app.config.permissions.admin = on;
         app.admin_keys_failed = on;
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         look(name, &ink, &f.content.fill(f.fill));
@@ -229,30 +229,30 @@ fn the_bar_page_shows_what_is_picked_found_and_hidden() {
     };
     let shot = |app: &App, name: &str| {
         let f = pilune::frames::settings(&Cx::new(app, 0, &ink), app.settings.as_ref().unwrap());
-        look(&format!("cai-dat-thanh-{name}"), &ink, &f.content.fill(f.fill))
+        look(&format!("settings-bar-{name}"), &ink, &f.content.fill(f.fill))
     };
     run(&mut app, Do::Open(Tab::Bar));
-    run(&mut app, Do::Pick(Some(intern("may_tinh"))));
-    shot(&app, "chon");
+    run(&mut app, Do::Pick(Some(intern("machine"))));
+    shot(&app, "picked");
     run(&mut app, Do::Pick(None));
     let menu = |id| view::menu(&Cx::new(&app, 0, &ink), &pilune_core::msg::Menu::Cluster(intern(id)));
-    look("menu-cum", &ink, &menu("may_tinh"));
-    look("menu-hinh-nen", &ink, &menu("hinh_nen"));
-    look("menu-ai", &ink, &menu("han_muc"));
+    look("menu-chip", &ink, &menu("machine"));
+    look("menu-wallpaper", &ink, &menu("wallpaper"));
+    look("menu-ai", &ink, &menu("quota"));
     // Nhiều cụm hơn chỗ trống: mô hình vẫn vừa khung và nói rõ cụm nào đang ẩn.
-    for id in ["pin_thiet_bi", "lich", "gio_the_gioi", "hen_gio", "mang", "o_dia", "viec", "ghi_chu", "thoi_tiet"] {
+    for id in ["device_batteries", "calendar", "world_clock", "timer", "network", "disks", "todos", "notes", "weather"] {
         run(&mut app, Do::Place(intern(id), Some(pilune_core::settings::Side::Left)));
     }
-    shot(&app, "het-cho");
-    run(&mut app, Do::Query("pin".into()));
-    shot(&app, "tim");
+    shot(&app, "no-room");
+    run(&mut app, Do::Query("battery".into()));
+    shot(&app, "search");
     run(&mut app, Do::Query("qqqq".into()));
-    shot(&app, "khong-thay");
+    shot(&app, "not-found");
     run(&mut app, Do::Query(String::new()));
-    let step = |app: &mut App, step| run(app, Do::Sort { id: code("may_tinh"), step, bar: false });
+    let step = |app: &mut App, step| run(app, Do::Sort { id: code("machine"), step, bar: false });
     step(&mut app, Sorted::Start);
-    step(&mut app, Sorted::Near(code("ung_dung"), true));
-    shot(&app, "dang-keo");
+    step(&mut app, Sorted::Near(code("apps"), true));
+    shot(&app, "dragging");
 }
 
 #[test]
@@ -261,8 +261,8 @@ fn a_carried_cluster_keeps_its_frame_and_leaves_a_gap() {
     use pilune_core::settings::{Do, LEFT_END, code};
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
-    app.config.thanh.trai = vec!["may_tinh".into()];
-    app.config.thanh.phai = vec!["ung_dung".into(), "o_dia".into()];
+    app.config.bar.left = vec!["machine".into()];
+    app.config.bar.right = vec!["apps".into(), "disks".into()];
     let bar = |app: &App| pilune::frames::bar(&Cx::new(app, 0, &ink), 1920.0).0;
     let find = |frames: &[pilune_ui::Frame<Action>], id: &str| {
         frames.iter().find(|f| f.content.sort.as_ref().is_some_and(|s| s.id == code(id))).map(|f| (f.rect, f.opacity))
@@ -271,27 +271,27 @@ fn a_carried_cluster_keeps_its_frame_and_leaves_a_gap() {
         app.on(app.now + 1, Msg::Do(0, Action::Settings(Do::Sort { id: code(id), step, bar: true })));
     };
     let before = bar(&app);
-    let gap = find(&before, "ung_dung").unwrap().0;
+    let gap = find(&before, "apps").unwrap().0;
     // Kéo Ổ đĩa vào trước hàng app: hàng app dạt ra đúng một cụm.
-    step(&mut app, "o_dia", Sorted::Start);
-    step(&mut app, "o_dia", Sorted::Near(code("ung_dung"), false));
+    step(&mut app, "disks", Sorted::Start);
+    step(&mut app, "disks", Sorted::Near(code("apps"), false));
     let moved = bar(&app);
-    let (disk, apps) = (find(&moved, "o_dia").unwrap().0, find(&moved, "ung_dung").unwrap().0);
+    let (disk, apps) = (find(&moved, "disks").unwrap().0, find(&moved, "apps").unwrap().0);
     assert_eq!(disk.x, gap.x);
     assert!((apps.x - (disk.x + disk.w + 6.0)).abs() < 1.0);
-    step(&mut app, "o_dia", Sorted::Cancel);
+    step(&mut app, "disks", Sorted::Cancel);
 
     // Kéo cụm cuối cùng của bên trái ra ngoài: khung vẫn còn, mờ đi, và bên trái có chỗ để thả về.
-    step(&mut app, "may_tinh", Sorted::Start);
-    step(&mut app, "may_tinh", Sorted::Away);
+    step(&mut app, "machine", Sorted::Start);
+    step(&mut app, "machine", Sorted::Away);
     let out = bar(&app);
-    assert_eq!(find(&out, "may_tinh").unwrap().1, 0.5);
+    assert_eq!(find(&out, "machine").unwrap().1, 0.5);
     assert!(out.iter().any(|f| f.content.sort.as_ref().is_some_and(|s| s.id == LEFT_END)));
     // Màn hình khác không có cụm nào đang bay.
     let other = pilune::frames::bar(&Cx::new(&app, 1, &ink), 1920.0).0;
-    assert!(find(&other, "may_tinh").is_none());
-    step(&mut app, "may_tinh", Sorted::Near(LEFT_END, false));
-    assert_eq!(find(&bar(&app), "may_tinh").unwrap().1, 1.0);
+    assert!(find(&other, "machine").is_none());
+    step(&mut app, "machine", Sorted::Near(LEFT_END, false));
+    assert_eq!(find(&bar(&app), "machine").unwrap().1, 1.0);
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn every_settings_page_fits_its_window() {
     ];
     app.widgets.plugins[0].hosts = vec!["api.example.com".into()];
     for tab in Tab::ALL {
-        for plugin in [None, Some(intern("khoi-1"))] {
+        for plugin in [None, Some(intern("block-1"))] {
             if plugin.is_some() && tab != Tab::Plugins {
                 continue;
             }

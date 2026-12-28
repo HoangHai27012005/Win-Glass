@@ -90,14 +90,14 @@ fn walk<A>(n: &Node<A>, l: &Laid, f: &mut impl FnMut(&Node<A>, &Laid)) {
 #[test]
 fn layout_at_all_four_sizes_and_three_dpis_does_not_overflow_and_hits_match() {
     let ink = Ink::new().unwrap();
-    let sizes = [UiSize::Nho, UiSize::Vua, UiSize::Lon, UiSize::RatLon];
+    let sizes = [UiSize::Small, UiSize::Medium, UiSize::Large, UiSize::ExtraLarge];
     let dpis = [1.0_f32, 1.25, 1.5];
 
     // Vùng làm việc chừa cho thanh phải tăng dần theo cỡ.
     let mut prev_res = 0.0_f32;
     for sz in sizes {
         let mut cfg = pilune_core::config::Config::default();
-        cfg.giao_dien.co = sz;
+        cfg.appearance.size = sz;
         let res = frames::reserved(&cfg)[0].abs() * sz.factor();
         assert!(res > prev_res, "chỗ chừa phải tăng theo cỡ: {sz:?} => {res}");
         prev_res = res;
@@ -107,7 +107,7 @@ fn layout_at_all_four_sizes_and_three_dpis_does_not_overflow_and_hits_match() {
         for sz in sizes {
             let eff_scale = dpi * sz.factor();
             let mut app = sample::app(&|n| sample_pic(&ink, n));
-            app.config.giao_dien.co = sz;
+            app.config.appearance.size = sz;
             app.monitors = vec![MonitorInfo {
                 rect: Rect { x: 0, y: 0, w: 1920, h: 1080 },
                 scale: eff_scale,
@@ -231,9 +231,9 @@ fn render_size_weight_and_look_tab_snapshots() {
     let _reset = WeightReset;
 
     // 1. Thanh + bảng ở cỡ Nhỏ và Rất lớn.
-    for (tag, sz) in [("co-small", UiSize::Nho), ("co-rat-lon", UiSize::RatLon)] {
+    for (tag, sz) in [("size-small", UiSize::Small), ("size-huge", UiSize::ExtraLarge)] {
         let mut app = sample::app(&|n| sample_pic(&ink, n));
-        app.config.giao_dien.co = sz;
+        app.config.appearance.size = sz;
         app.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
         let scale = sz.factor();
         app.monitors = vec![MonitorInfo {
@@ -254,7 +254,7 @@ fn render_size_weight_and_look_tab_snapshots() {
     let render_weight = |fw: FontWeight| -> Bitmap {
         pilune_ui::text::set_weight_shift(fw.delta());
         let mut app = sample::app(&|n| sample_pic(&ink, n));
-        app.config.giao_dien.chu = fw;
+        app.config.appearance.font_weight = fw;
         app.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
         let cx = Cx::new(&app, 0, &ink);
         let w = cx.screen_w();
@@ -262,11 +262,11 @@ fn render_size_weight_and_look_tab_snapshots() {
         all.extend(frames::pill(&cx, w));
         compose_frames(&ink, &all, w, 580.0, 1.0, Color::rgb(0x1b2333))
     };
-    let thin = render_weight(FontWeight::Manh);
-    let bold = render_weight(FontWeight::Dam);
+    let thin = render_weight(FontWeight::Light);
+    let bold = render_weight(FontWeight::Bold);
     pilune_ui::text::set_weight_shift(0);
-    save_if_ra("chu-manh", &thin);
-    save_if_ra("chu-dam", &bold);
+    save_if_ra("text-thin", &thin);
+    save_if_ra("text-bold", &bold);
     let diff_px = thin
         .px
         .as_chunks::<4>()
@@ -296,12 +296,12 @@ fn render_size_weight_and_look_tab_snapshots() {
         compose_frames(&ink, &[page], 660.0, h, 1.0, BLACK)
     };
     let bmp_rest = whole(&f_rest);
-    save_if_ra("trang-giao-dien", &bmp_rest);
+    save_if_ra("page-appearance", &bmp_rest);
 
     // Bật kính mờ mà Windows đang chặn: trang nói rõ vì sao, có nút mở đúng trang của Windows.
     let mut blocked = sample::app(&|n| sample_pic(&ink, n));
-    let mut help = |kinh: bool, why: Option<GlassBlock>| {
-        (blocked.config.giao_dien.kinh, blocked.glass_block) = (kinh, why);
+    let mut help = |glass_on: bool, why: Option<GlassBlock>| {
+        (blocked.config.appearance.glass, blocked.glass_block) = (glass_on, why);
         let f = frames::settings(&Cx::new(&blocked, 0, &ink), &look_rest);
         let mut opens = None;
         walk(&f.content, &layout(&ink, &f.content, f.rect.w, f.rect.h), &mut |n, _| {
@@ -314,17 +314,17 @@ fn render_size_weight_and_look_tab_snapshots() {
     assert_eq!(help(true, None).0, None);
     let (opens, page) = help(true, Some(GlassBlock::Unsupported));
     assert_eq!(opens, None);
-    save_if_ra("kinh-khong-ho-tro", &page);
+    save_if_ra("glass-unsupported", &page);
     assert_eq!(help(false, Some(GlassBlock::Transparency)).0, None);
     assert_eq!(help(true, Some(GlassBlock::Saver)).0, Some(Action::Sys(Sys::SettingsPower)));
     let (opens, page) = help(true, Some(GlassBlock::Transparency));
     assert_eq!(opens, Some(Action::Sys(Sys::SettingsColors)));
-    save_if_ra("trang-giao-dien-kinh", &page);
+    save_if_ra("page-appearance-glass", &page);
 
     let look_pulse = Settings { tab: Tab::Look, advanced: true, motion_pulse_until: Some(500), ..Settings::default() };
     let f_pulse = frames::settings(&cx, &look_pulse);
     let bmp_pulse = whole(&f_pulse);
-    save_if_ra("trang-giao-dien-no", &bmp_pulse);
+    save_if_ra("page-appearance-solid", &bmp_pulse);
     assert_ne!(bmp_rest.px, bmp_pulse.px, "viên thuốc xem thử phải nở ra khác trạng thái nghỉ");
     let _ = Fill::Color(BLACK);
 }
@@ -348,7 +348,7 @@ fn contrast_white_over_glass_on_white(tint: Color) -> f32 {
 fn glass_contrast_meets_wcag_aa_across_all_hues_and_frames() {
     let ink = Ink::new().unwrap();
     let mut app = sample::app(&|n| sample_pic(&ink, n));
-    app.config.giao_dien.kinh = true;
+    app.config.appearance.glass = true;
     app.glass_block = None;
 
     // Kiểm tra mọi màu chủ đạo quanh vòng màu 360 độ: độ đục trong [0,55; 0,70] và tương phản >= 4,5 trên nền trắng.
@@ -586,7 +586,7 @@ fn live_glass_capture_and_benchmark() {
     win.origin(60, 60, 1.0);
 
     // 1. Chụp kính bật trên nền sáng và nền tối (cửa sổ thử của chính mình).
-    app.config.giao_dien.kinh = true;
+    app.config.appearance.glass = true;
     app.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
     let mut panel_frames = frames::pill(&Cx::new(&app, 0, ink), 520.0);
     panel_frames[0].rect.x = 40.0;
@@ -600,7 +600,7 @@ fn live_glass_capture_and_benchmark() {
     };
     let _ = &mut idle_frames;
 
-    for (tag, light) in [("kinh-nen-sang", true), ("kinh-nen-toi", false)] {
+    for (tag, light) in [("glass-background-light", true), ("glass-background-dark", false)] {
         let bg = make_backdrop_window(60, 60, 520, 640, light);
         win.set(panel_frames.clone());
         win.visible(true);
@@ -684,10 +684,10 @@ fn live_glass_capture_and_benchmark() {
 
     let pid = std::process::id();
     let cores = std::thread::available_parallelism().map_or(1, usize::from) as f64;
-    let mut measure = |label: &str, kinh: bool, open_panel: bool| {
-        app.config.giao_dien.kinh = kinh;
+    let mut measure = |label: &str, glass_on: bool, open_panel: bool| {
+        app.config.appearance.glass = glass_on;
         app.open = open_panel.then_some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
-        if !kinh {
+        if !glass_on {
             ui.release_glass();
         }
         let mut fs = frames::pill(&Cx::new(&app, 0, ink), 520.0);
@@ -706,10 +706,10 @@ fn live_glass_capture_and_benchmark() {
         println!("DO_KINH {label}: private_mb={ram_mb:.2}, cpu_pct={cpu_pct:.3}, gpu_pct={gpu_pct:.2}");
     };
 
-    measure("khong_kinh_dung_yen", false, false);
-    measure("khong_kinh_mo_bang", false, true);
-    measure("co_kinh_dung_yen", true, false);
-    measure("co_kinh_mo_bang", true, true);
+    measure("no_glass_still", false, false);
+    measure("no_glass_panel_open", false, true);
+    measure("glass_still", true, false);
+    measure("glass_panel_open", true, true);
     win.visible(false);
 }
 
@@ -730,15 +730,15 @@ fn status_cluster_works_in_corner_left_and_right_with_clamped_popups_and_menu() 
     };
 
     let cases: [(&str, Vec<&str>, Vec<&str>, bool); 3] = [
-        ("goc-phai", vec!["hinh_nen", "may_tinh", "han_muc"], vec!["ung_dung", "github"], false),
-        ("ben-trai", vec!["trang_thai", "may_tinh", "han_muc"], vec!["ung_dung", "github"], true),
-        ("ben-phai", vec!["hinh_nen", "may_tinh", "han_muc"], vec!["trang_thai", "ung_dung"], true),
+        ("corner-right", vec!["wallpaper", "machine", "quota"], vec!["apps", "github"], false),
+        ("left", vec!["status", "machine", "quota"], vec!["apps", "github"], true),
+        ("right", vec!["wallpaper", "machine", "quota"], vec!["status", "apps"], true),
     ];
 
-    for (tag, trai, phai, expect_back_to_corner) in cases {
+    for (tag, left_img, right_img, expect_back_to_corner) in cases {
         let mut app = sample::app(&|n| sample_pic(&ink, n));
-        app.config.thanh.trai = trai.into_iter().map(String::from).collect();
-        app.config.thanh.phai = phai.into_iter().map(String::from).collect();
+        app.config.bar.left = left_img.into_iter().map(String::from).collect();
+        app.config.bar.right = right_img.into_iter().map(String::from).collect();
         let cx = Cx::new(&app, 0, &ink);
         let w = cx.screen_w();
         let (_, clusters) = frames::bar(&cx, w);
@@ -749,9 +749,9 @@ fn status_cluster_works_in_corner_left_and_right_with_clamped_popups_and_menu() 
             .find(|(c, _)| *c == Cluster::Status)
             .unwrap_or_else(|| panic!("{tag}: thiếu cụm trạng thái"));
         match tag {
-            "goc-phai" => assert!(sr.x + sr.w >= w - 20.0, "{tag}: phải nằm góc phải: {sr:?}"),
-            "ben-trai" => assert!(sr.x + sr.w <= pill.x, "{tag}: phải nằm bên trái pill: {sr:?} vs {pill:?}"),
-            "ben-phai" => assert!(sr.x >= pill.x + pill.w && sr.x + sr.w < w - 50.0, "{tag}: phải nằm sát bên phải pill: {sr:?}"),
+            "corner-right" => assert!(sr.x + sr.w >= w - 20.0, "{tag}: phải nằm góc phải: {sr:?}"),
+            "left" => assert!(sr.x + sr.w <= pill.x, "{tag}: phải nằm bên trái pill: {sr:?} vs {pill:?}"),
+            "right" => assert!(sr.x >= pill.x + pill.w && sr.x + sr.w < w - 50.0, "{tag}: phải nằm sát bên phải pill: {sr:?}"),
             _ => unreachable!(),
         }
 
@@ -820,25 +820,25 @@ fn week_start_sunday_applies_to_month_strip_and_seven_day_chart() {
         apps: vec![("Visual Studio Code".into(), 3 * 3_600)],
     });
 
-    app.config.lich.dau_tuan = WeekStart::ThuHai;
+    app.config.calendar.week_start = WeekStart::Monday;
     let cx_mon = Cx::new(&app, 0, &ink);
     let home_mon = collect_texts(&view::panel(&cx_mon, Page::Home));
     let i_t2 = home_mon.iter().position(|s| s == "T2").unwrap();
     let i_cn = home_mon.iter().position(|s| s == "CN").unwrap();
     assert!(i_t2 < i_cn, "dải tuần Thứ Hai phải xếp T2 trước CN");
-    let cal_mon = collect_texts(&view::card(&cx_mon, &Card::Widget(intern("lich"))));
+    let cal_mon = collect_texts(&view::card(&cx_mon, &Card::Widget(intern("calendar"))));
     assert!(cal_mon.iter().position(|s| s == "T2").unwrap() < cal_mon.iter().position(|s| s == "CN").unwrap());
     let code_mon = collect_texts(&view::panel(&cx_mon, Page::Code));
     let week_mon = code_mon.iter().find(|s| s.starts_with("tuần này ")).cloned().unwrap();
 
-    app.config.lich.dau_tuan = WeekStart::ChuNhat;
+    app.config.calendar.week_start = WeekStart::Sunday;
     let cx_sun = Cx::new(&app, 0, &ink);
     let home_sun = collect_texts(&view::panel(&cx_sun, Page::Home));
     assert!(
         home_sun.iter().position(|s| s == "CN").unwrap() < home_sun.iter().position(|s| s == "T2").unwrap(),
         "dải tuần Chủ nhật phải xếp CN trước T2"
     );
-    let cal_sun = collect_texts(&view::card(&cx_sun, &Card::Widget(intern("lich"))));
+    let cal_sun = collect_texts(&view::card(&cx_sun, &Card::Widget(intern("calendar"))));
     assert!(
         cal_sun.iter().position(|s| s == "CN").unwrap() < cal_sun.iter().position(|s| s == "T2").unwrap(),
         "lịch tháng Chủ nhật phải xếp CN trước T2"
@@ -907,7 +907,7 @@ fn settings_find_searches_accentless_telex_jumps_and_renders_snapshot() {
     assert!(has_jump, "bấm kết quả tìm phải phát Do::Jump tới đúng trang và dòng");
 
     let bmp_find = compose_frames(&ink, &[sf], view::settings::SIZE.0, view::settings::SIZE.1, 1.0, BLACK);
-    save_if_ra("trang-tim", &bmp_find);
+    save_if_ra("page-search", &bmp_find);
 
     // 5. Khi dòng được làm sáng sau khi nhảy, hình vẽ trang đích khác rõ với khi không làm sáng.
     let s_plain = Settings { tab: Tab::Start, ..Settings::default() };
@@ -958,7 +958,7 @@ fn about_tab_has_export_import_controls_and_note() {
     assert!(has_export && has_import, "trang Giới thiệu phải có cả hai nút Xuất và Nhập cấu hình");
 
     let bmp = compose_frames(&ink, &[sf], view::settings::SIZE.0, view::settings::SIZE.1, 1.0, BLACK);
-    save_if_ra("trang-gioi-thieu", &bmp);
+    save_if_ra("page-about", &bmp);
 }
 
 #[test]
@@ -1003,7 +1003,7 @@ fn live_wave_cpu_benchmark() {
         [0.7, 0.4, 0.9, 0.5],
     ];
 
-    for (label, reduced) in [("khong_hoat_anh_snap", true), ("hoat_anh_composition_100ms", false)] {
+    for (label, reduced) in [("no_animation_snap", true), ("animation_composition_100ms", false)] {
         ui.reduced_motion(reduced);
         let cpu0 = cpu_100ns();
         let t0 = Instant::now();
@@ -1041,7 +1041,7 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
     let ink = Ink::new().unwrap();
     let mut app = sample::coding(&|n| sample_pic(&ink, n));
     app.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1.0, hz: 60 }];
-    app.config.thanh.vi_tri = Edge::Duoi;
+    app.config.bar.position = Edge::Bottom;
     let media = Media {
         title: "Đêm Mưa Thành Phố".into(),
         artist: "Minh Quân".into(),
@@ -1064,20 +1064,20 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
     app.on(now, Msg::Event(Event::Lyrics(key, Some(lrc))));
     let (w, h) = (1920.0, 1080.0);
 
-    for (shape, tag, thick) in [(Shape::Noi, "noi", 48.0), (Shape::Notch, "notch", 34.0)] {
-        app.config.pill.dang = shape;
+    for (shape, tag, thick) in [(Shape::Floating, "floating", 48.0), (Shape::Notch, "notch", 34.0)] {
+        app.config.pill.shape = shape;
         app.open = None;
         // Cùng mép với thanh: như trước, pill nằm giữa thanh ở dưới.
-        app.config.pill.mep = PillEdge::TheoThanh;
+        app.config.pill.edge = PillEdge::Bar;
         assert_eq!(frames::reserved(&app.config), [-thick]);
         let cx = Cx::new(&app, 0, &ink);
         assert!(frames::pill(&cx, w)[0].rect.y > h * 0.9);
 
-        app.config.pill.mep = PillEdge::Tren;
+        app.config.pill.edge = PillEdge::Top;
         assert_eq!(frames::reserved(&app.config), [-thick], "tự ẩn thì không chiếm chỗ của app");
-        app.config.pill.chua_cho = true;
+        app.config.pill.reserve_space = true;
         assert_eq!(frames::reserved(&app.config), [-thick, thick]);
-        app.config.pill.chua_cho = false;
+        app.config.pill.reserve_space = false;
 
         // Đã thu vào: còn một vạch mảnh sát mép trên, chạm vào thì gọi pill ra.
         app.tucked = true;
@@ -1128,7 +1128,7 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
         assert!(places.iter().any(|p| (p.1.x - left).abs() < 1.0), "mở bảng ở trên thì thanh ở dưới đứng yên");
         let mut all = bar;
         all.extend(frames::pill(&cx, w));
-        save_if_ra(&format!("tach-{tag}-bang"), &compose_frames(&ink, &all, w, h, 1.0, Color::rgb(0x33465c)));
+        save_if_ra(&format!("tach-{tag}-panel"), &compose_frames(&ink, &all, w, h, 1.0, Color::rgb(0x33465c)));
         let at = places.iter().find(|p| p.0 == Cluster::Machine).unwrap().1;
         let card = |anchor| frames::pop(&cx, &Place::Card(Card::Quota), w, anchor).unwrap().rect;
         assert!(card(at).y > h * 0.4, "thẻ của cụm ở dưới");
@@ -1159,7 +1159,7 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
     app.monitors[0].rect.w = 1920;
     let cx = Cx::new(&app, 0, &ink);
     let look = frames::settings(&cx, &Settings { tab: Tab::Look, ..Settings::default() });
-    save_if_ra("tach-cai-dat", &compose_frames(&ink, &[look], 900.0, 640.0, 1.0, BLACK));
+    save_if_ra("split-settings", &compose_frames(&ink, &[look], 900.0, 640.0, 1.0, BLACK));
 
     // Bật tự ẩn thanh: trang Giao diện có thêm phần của pill, tắt hết thì không có gì để chỉnh.
     let says = |app: &pilune_core::app::App, name: &str| {
@@ -1168,18 +1168,18 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
         walk(&look.content, &layout(&ink, &look.content, 900.0, 640.0), &mut |n, _| found |= n.label.as_deref() == Some(name));
         found
     };
-    app.config.pill.mep = PillEdge::TheoThanh;
+    app.config.pill.edge = PillEdge::Bar;
     assert!(view::settings::search_index_hits(&Cx::new(&app, 0, &ink), "Tự ẩn thanh")
         .contains(&(Tab::Look, "Tự ẩn thanh".into())));
     assert!(!says(&app, "Luôn hiện khi đang phát nhạc"));
-    app.config.thanh.tu_an = pilune_core::config::AutoHide::Luon;
+    app.config.bar.auto_hide = pilune_core::config::AutoHide::Always;
     assert!(says(&app, "Luôn hiện khi đang phát nhạc"));
     let cx = Cx::new(&app, 0, &ink);
     let look = frames::settings(&cx, &Settings { tab: Tab::Look, ..Settings::default() });
-    save_if_ra("tu-an-cai-dat", &compose_frames(&ink, &[look], 900.0, 640.0, 1.0, BLACK));
+    save_if_ra("auto-hide-settings", &compose_frames(&ink, &[look], 900.0, 640.0, 1.0, BLACK));
     let mut all = frames::bar(&cx, 1920.0).0;
     all.extend(frames::pill(&cx, 1920.0));
-    save_if_ra("tu-an-nhac", &compose_frames(&ink, &all, 1920.0, 1080.0, 1.0, Color::rgb(0x33465c)));
+    save_if_ra("auto-hide-music", &compose_frames(&ink, &all, 1920.0, 1080.0, 1.0, Color::rgb(0x33465c)));
 }
 
 #[test]
@@ -1189,8 +1189,8 @@ fn app_tint_snapshots() {
     for preset in &pilune_core::look::PRESETS[..3] {
         for name in ["vscode", "spotify", "discord", "edge", "ytm"] {
             let mut app = sample::app(&|n| sample_pic(&ink, n));
-            app.config.giao_dien.chu_de = preset.id.into();
-            app.config.mau.theo_ung_dung = true;
+            app.config.appearance.theme = preset.id.into();
+            app.config.color.follow_app = true;
             let icon = sample_pic(&ink, &format!("i-app-{name}"));
             assert!(icon.0.w > 1);
             let now = app.now;
@@ -1201,7 +1201,7 @@ fn app_tint_snapshots() {
             let mut all = frames::bar(&cx, w).0;
             all.extend(frames::pill(&cx, w));
             let bmp = compose_frames(&ink, &all, w, 80., 1., Color::rgb(0x1b2333));
-            save_if_ra(&format!("thanh-{}-{name}", preset.id), &bmp);
+            save_if_ra(&format!("bar-{}-{name}", preset.id), &bmp);
         }
     }
 }

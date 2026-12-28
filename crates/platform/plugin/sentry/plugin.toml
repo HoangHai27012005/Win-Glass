@@ -1,67 +1,67 @@
-ten = "Sentry"
-mo_ta = "Lỗi chưa xử lý trong 24 giờ"
-nhom = "Viết code"
+name = "Sentry"
+description = "Lỗi chưa xử lý trong 24 giờ"
+group = "Viết code"
 icon = "i-sentry"
-nhip = 300
-trang_khoa = "https://sentry.io/settings/account/api/auth-tokens/"
-huong_dan = "https://docs.sentry.io/account/auth-tokens/"
+interval = 300
+key_page = "https://sentry.io/settings/account/api/auth-tokens/"
+guide = "https://docs.sentry.io/account/auth-tokens/"
 
-[[buoc]]
-chu = "Tạo User Auth Token trong tài khoản Sentry."
+[[step]]
+text = "Tạo User Auth Token trong tài khoản Sentry."
 link = "https://sentry.io/settings/account/api/auth-tokens/"
 
-[[buoc]]
-chu = "Chỉ chọn event:read rồi chép dòng Auth Token."
+[[step]]
+text = "Chỉ chọn event:read rồi chép dòng Auth Token."
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá cá nhân"
-goi_y = "sntryu_…"
-giai_thich = "Lấy trong User Auth Tokens của Sentry."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá cá nhân"
+placeholder = "sntryu_…"
+help = "Lấy trong User Auth Tokens của Sentry."
+secret = true
 
-[[o]]
-khoa = "to_chuc"
-ten = "Tổ chức"
-goi_y = "northwind"
-giai_thich = "Dán liên kết nhóm hoặc chép tên trước .sentry.io."
+[[field]]
+key = "org"
+label = "Tổ chức"
+placeholder = "northwind"
+help = "Dán liên kết nhóm hoặc chép tên trước .sentry.io."
 
-[[o]]
-khoa = "may"
-ten = "Máy chủ nhận khoá"
-goi_y = "sentry.io"
-giai_thich = "Chỉ đổi nếu bạn tự chạy Sentry."
-mac_dinh = "sentry.io"
-la_ten_mien = true
+[[field]]
+key = "host"
+label = "Máy chủ nhận khoá"
+placeholder = "sentry.io"
+help = "Chỉ đổi nếu bạn tự chạy Sentry."
+default = "sentry.io"
+is_host = true
 
-[[hoi]]
-ten = "loi"
-url = "https://{o.may}/api/0/organizations/{o.to_chuc}/issues/?query=is:unresolved&statsPeriod=24h&sort=freq&limit=25"
-dau = { Authorization = "Bearer {o.khoa}" }
+[[request]]
+name = "issues"
+url = "https://{field.host}/api/0/organizations/{field.org}/issues/?query=is:unresolved&statsPeriod=24h&sort=freq&limit=25"
+headers = { Authorization = "Bearer {field.key}" }
 
-[thanh]
-manh = [
-  { so = "{loi|dem}" },
-  { mo = "lỗi" },
+[bar]
+pieces = [
+  { number = "{issues|count}" },
+  { dim = "lỗi" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-sentry"
-gia_tri = "{loi|dem}"
-don_vi = "lỗi chưa xử lý"
-ghi_chu = "{loi|loc:level=fatal/error|dem} nghiêm trọng, trong 24 giờ"
+value = "{issues|count}"
+unit = "lỗi chưa xử lý"
+note = "{issues|where:level=fatal/error|count} nghiêm trọng, trong 24 giờ"
 
-[[the]]
-loai = "dong"
-lap = "loi"
-toi_da = 6
-tieu_de = "{title|cat:46}"
-phu = "{shortId} · {project.slug} · {lastSeen|luc}"
-gia_tri = "{count|gon}"
-mau = "{level|doi:fatal=xau,error=xau,warning=canh_bao,*=}"
-bam = "{permalink}"
+[[card]]
+kind = "rows"
+repeat = "issues"
+limit = 6
+title = "{title|truncate:46}"
+subtitle = "{shortId} · {project.slug} · {lastSeen|ago}"
+value = "{count|short}"
+color = "{level|map:fatal=bad,error=bad,warning=warn,*=}"
+link = "{permalink}"
 
-[[the]]
-loai = "nut"
-muc = [{ ten = "Mở Sentry", url = "https://{o.may}/organizations/{o.to_chuc}/issues/", chinh = true }]
+[[card]]
+kind = "buttons"
+items = [{ name = "Mở Sentry", url = "https://{field.host}/organizations/{field.org}/issues/", primary = true }]

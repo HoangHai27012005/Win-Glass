@@ -91,11 +91,11 @@ fn embedded() -> Binaries<'static> {
 
 fn main() -> ExitCode {
     let has = |flag: &str| std::env::args().skip(1).any(|a| a == flag);
-    if has("--im-lang") {
+    if has("--silent") {
         return run_silent();
     }
     // Người dùng đã bấm cập nhật trong Pilune thì không hỏi lại.
-    match run_gui(has("--cap-nhat")) {
+    match run_gui(has("--update")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Không mở được bộ cài Pilune: {e}");

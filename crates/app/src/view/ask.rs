@@ -149,10 +149,10 @@ pub fn panel(cx: &Cx) -> N {
     let inner = w - 40.;
     let h = (cx.screen_h() - 95.).clamp(300., 680.);
     let theme = cx.theme();
-    let name = match cx.app.config.tro_chuyen.nguon {
+    let name = match cx.app.config.chat.provider {
         Provider::ClaudeCode => "Claude Code",
         Provider::Codex => "Codex",
-        Provider::Khoa => &cx.app.config.tro_chuyen.model,
+        Provider::ApiKey => &cx.app.config.chat.model,
     };
     let title = row([
         icon("k-bot-sparkle", 20.).color(theme.accent_light),
@@ -270,10 +270,10 @@ mod tests {
     fn pictures() {
         let ink = Ink::new().unwrap();
         let mut app = App::new(Default::default(), Default::default());
-        app.config.tro_chuyen.bat = true;
+        app.config.chat.enabled = true;
         use pilune_core::{config::PillEdge, msg::{Hot, Msg}};
-        app.config.pill.mep = PillEdge::Duoi;
-        app.config.pill.chua_cho = false;
+        app.config.pill.edge = PillEdge::Bottom;
+        app.config.pill.reserve_space = false;
         app.on(1, Msg::Do(0, Action::Hot(Hot::Chat)));
         let cx = Cx::new(&app, 0, &ink);
         let rect = crate::frames::pill(&cx, cx.screen_w())[0].rect;
@@ -296,7 +296,7 @@ mod tests {
         app.chat.act(Do::Send, &mut vec![]);
         app.chat.error = Some("Chưa nhận được phản hồi, hãy kiểm tra mạng rồi thử lại.");
         app.chat.busy = false;
-        draw(&app, "loi");
+        draw(&app, "error");
         app.chat.busy = true;
         app.chat.update(Update {
             id: 1,

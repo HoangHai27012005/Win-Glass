@@ -66,8 +66,8 @@ pub(crate) const UNFINISHED_EXTS: [&str; 21] = [
     ".tmp",
     ".dctmp",
     ".icloud",
-    ".pilune-tai",
-    ".pilune-tai.json",
+    ".pilune-part",
+    ".pilune-part.json",
 ];
 
 /// Khoá tài liệu và bản lưu tạm của trình soạn thảo.

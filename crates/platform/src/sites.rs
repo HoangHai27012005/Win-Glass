@@ -164,7 +164,7 @@ impl Tracker {
         let sites = list
             .iter()
             .map(|c| Site {
-                name: c.ten.clone(),
+                name: c.name.clone(),
                 url: c.url.clone(),
                 host: site_host(&c.url),
                 history: Vec::new(),
@@ -204,8 +204,8 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
 
-    fn cfg(ten: &str, url: &str) -> SiteConfig {
-        SiteConfig { ten: ten.into(), url: url.into() }
+    fn cfg(name: &str, url: &str) -> SiteConfig {
+        SiteConfig { name: name.into(), url: url.into() }
     }
 
     #[test]
@@ -216,14 +216,14 @@ mod tests {
         for code in [199, 400, 404, 429, 500, 502, 503] {
             assert!(!is_alive(code), "{code} không phải là sống");
         }
-        assert_eq!(site_host("https://api.du-an.dev/health"), "api.du-an.dev");
-        assert_eq!(site_host("http://api.du-an.dev:8080/v1"), "api.du-an.dev:8080");
-        assert_eq!(site_host("https://api.du-an.dev:443/"), "api.du-an.dev:443");
+        assert_eq!(site_host("https://api.web-app.dev/health"), "api.web-app.dev");
+        assert_eq!(site_host("http://api.web-app.dev:8080/v1"), "api.web-app.dev:8080");
+        assert_eq!(site_host("https://api.web-app.dev:443/"), "api.web-app.dev:443");
     }
 
     #[test]
     fn state_sequence_alive_fail_once_fail_twice_and_recover() {
-        let mut tr = Tracker::new(&[cfg("api", "https://api.du-an.dev/health")]);
+        let mut tr = Tracker::new(&[cfg("api", "https://api.web-app.dev/health")]);
         assert!(tr.record(&[Some(45)], 100, true));
         assert_eq!(tr.sites[0].history, [Some(45)]);
         assert_eq!(tr.sites[0].down, None);

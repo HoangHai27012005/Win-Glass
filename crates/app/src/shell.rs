@@ -300,7 +300,7 @@ struct Shell {
     queue: Arc<Queue>,
     host: HWND,
     ui: Rc<Ui>,
-    /// Danh sách màn hình gốc theo DPI của Windows, trước khi nhân hệ số `[giao_dien] co`.
+    /// Danh sách màn hình gốc theo DPI của Windows, trước khi nhân hệ số `[appearance] size`.
     raw_screens: Vec<Screen>,
     monitors: Vec<Monitor>,
     pop: Win<Action>,
@@ -486,17 +486,17 @@ fn start(opt: Options) -> windows::core::Result<()> {
     pilune_ui::measure::startup("vùng thanh");
     let ui_health = UiHealth::new(host.0 as isize, WM_UI_PING);
     let log = |what: &str, e: String| files.log(what, &e);
-    let tray = opt.take_over.then(|| Tray::start(emit.clone()).map_err(|e| log("khay", e)).ok()).flatten();
+    let tray = opt.take_over.then(|| Tray::start(emit.clone()).map_err(|e| log("tray", e)).ok()).flatten();
     let keys = opt
         .take_over
-        .then(|| hot_keys(&queue, &config, hidden.is_some(), &ui_health).map_err(|e| log("phim", e.to_string())).ok())
+        .then(|| hot_keys(&queue, &config, hidden.is_some(), &ui_health).map_err(|e| log("keys", e.to_string())).ok())
         .flatten();
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("khay và phím");
     let t3 = config.t3code.enabled.then(|| T3::start(&worker, emit.clone())).flatten();
     let (cached, name) = ready.recv().unwrap_or_else(|_| (Catalog::cached(files.local()), desktop::display_name()));
     let src = Sources {
-        admin: (opt.take_over && !opt.check && config.quyen.quan_tri)
+        admin: (opt.take_over && !opt.check && config.permissions.admin)
             .then(|| admin_keys(&queue, &config, hidden.is_some(), &ui_health))
             .flatten(),
         admin_busy: false,
@@ -518,24 +518,24 @@ fn start(opt: Options) -> windows::core::Result<()> {
         notices: Notices::start(&worker, own_banners(&config, opt.check, hidden.is_some()), emit.clone()),
         machine: Machine::start(&worker, emit.clone()),
         procs: Procs::start(&worker, emit.clone()),
-        taskmgr: TaskMgr::start(&worker, files.local().into(), config.tac_vu.lich_su, emit.clone()),
+        taskmgr: TaskMgr::start(&worker, files.local().into(), config.task_manager.history, emit.clone()),
         quotas: Quotas::start(&worker, config.t3code.enabled, saved.quotas.clone(), emit.clone()),
         sessions: pilune_platform::tokens::SessionWatch::start(&worker, emit.clone()),
         trees: Default::default(),
         t3,
         catalog: Catalog::start(&worker, files.local().into(), cached, emit.clone()),
-        repos: Repos::start(&worker, config.start.du_an.clone(), emit.clone()),
+        repos: Repos::start(&worker, config.start.project_folders.clone(), emit.clone()),
         finder: Finder::start(emit.clone()),
         control: ControlCenter::start(&worker, &screens, emit.clone()),
-        github: GitHubSource::start(&worker, config.github.bat, emit.clone()),
-        dev: Dev::start(&worker, config.cong_dev.them.clone(), emit.clone()),
-        _sites: Sites::start(&worker, config.theo_doi.server.clone(), emit.clone()),
-        clips: config.kho_tam.bat.then(|| Clips::start(files.local().into(), emit.clone())),
+        github: GitHubSource::start(&worker, config.github.enabled, emit.clone()),
+        dev: Dev::start(&worker, config.dev_ports.extra.clone(), emit.clone()),
+        _sites: Sites::start(&worker, config.sites.server.clone(), emit.clone()),
+        clips: config.clipboard.enabled.then(|| Clips::start(files.local().into(), emit.clone())),
         walls: walls(&worker, &files, &config, &screens, &emit),
         sweep: Default::default(),
         sort: pilune_platform::sort::Session::start(
-            files.config_path().with_file_name("sap-xep.toml"),
-            files.local().join("sap-xep"),
+            files.config_path().with_file_name("sort.toml"),
+            files.local().join("sort"),
             emit.clone(),
         ),
         widgets: Widgets::new(Ctx {
@@ -547,21 +547,21 @@ fn start(opt: Options) -> windows::core::Result<()> {
         plugins: Plugins::start(&worker, files.config_path().with_file_name("plugin"), &config, emit.clone(), Box::new(files.logger())),
         tokens: TokenCount::start(&worker, config.t3code.enabled, emit.clone()),
         hooks: Hooks::start(&worker, !config.t3code.enabled, emit.clone()),
-        shelf: Shelf::start(&worker, files.local().join("ke.json"), emit.clone()),
+        shelf: Shelf::start(&worker, files.local().join("shelf.json"), emit.clone()),
         lyrics: LyricsSource::start(emit.clone()),
-        artwork: ArtworkSource::start(files.local().join("bia-dong"), emit.clone()),
-        downloads: config.pill.tai_file.then(|| Downloads::start(emit.clone())),
+        artwork: ArtworkSource::start(files.local().join("motion-cover"), emit.clone()),
+        downloads: config.pill.download_notices.then(|| Downloads::start(emit.clone())),
         _idle: idle::watch(&worker, emit.clone()),
-        quiet: (!opt.check && config.don_ram.windows_nam_im && hidden.is_some())
+        quiet: (!opt.check && config.ram.quiet_windows && hidden.is_some())
             .then(|| QuietWindows::start(platform_procs::quiet_state_path(files.local()))),
-        update: Updater::start(&worker, config.cap_nhat.tu_dong && !opt.check, emit.clone(), files.logger()),
+        update: Updater::start(&worker, config.updates.auto && !opt.check, emit.clone(), files.logger()),
         hidden,
     };
-    src.apps.watch_bounds(config.thanh.tu_an.smart());
-    src.apps.pinned(&config.ung_dung.meta_ids());
-    if !config.ung_dung.icon.is_empty() {
+    src.apps.watch_bounds(config.bar.auto_hide.smart());
+    src.apps.pinned(&config.apps.meta_ids());
+    if !config.apps.icons.is_empty() {
         let icon_dir = files.local().join("icon");
-        let entries = config.ung_dung.icon.clone();
+        let entries = config.apps.icons.clone();
         let emit_icons = emit.clone();
         worker.run(move || {
             let loaded = icons::load_custom_icons(&icon_dir, &entries, 48);
@@ -575,7 +575,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         let (emit, log, upgrade) = (emit.clone(), files.logger(), opt.take_over && !opt.check);
         worker.run(move || {
             if upgrade && let Err(e) = autostart::upgrade() {
-                log("tu-chay", &e.to_string());
+                log("autostart", &e.to_string());
             }
             emit(Event::Autostart(autostart::enabled()));
         });
@@ -590,7 +590,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         })?
     };
     if let Err(e) = pop.accept_files() {
-        files.log("tien-trinh", &e.to_string());
+        files.log("processes", &e.to_string());
     }
     let switch = {
         let queue = queue.clone();
@@ -606,7 +606,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         GetLocaleInfoEx(windows::core::PCWSTR::null(), LOCALE_SDECIMAL, Some(&mut decimal))
     };
     app.start.decimal_point = written == 2 && decimal[0] == u16::from(b'.');
-    let themes_path = files.config_path().with_file_name("chu-de.toml");
+    let themes_path = files.config_path().with_file_name("themes.toml");
     if let Ok(text) = std::fs::read_to_string(&themes_path) {
         app.custom_themes = pilune_core::look::parse_custom_themes(&text);
     }
@@ -623,7 +623,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         });
         app.settings_up = true;
     }
-    src.repos.count_commits(app.config.github.bat);
+    src.repos.count_commits(app.config.github.enabled);
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("App");
     let mut shell = Shell {
@@ -725,18 +725,18 @@ fn v37_license_refresh() {
 
 fn glass_blur_sigma(c: &Config) -> f32 {
     pilune_core::look::GlassTune {
-        blur: c.giao_dien.kinh_mo,
-        opacity: c.giao_dien.kinh_phu,
-        tint: c.giao_dien.kinh_dam,
+        blur: c.appearance.glass_blur,
+        opacity: c.appearance.glass_tint,
+        tint: c.appearance.glass_saturation,
     }
     .blur_sigma()
 }
 
 /// Áp độ đậm chữ, kiểu chuyển động, độ mờ kính mờ và hệ số cỡ giao diện vào `Ui`.
 fn apply_look_ui(ui: &Ui, c: &Config) {
-    ui.set_ui_scale(c.giao_dien.co.factor());
-    ui.set_weight_shift(c.giao_dien.chu.delta());
-    ui.set_motion(c.giao_dien.chuyen_dong == MotionFeel::Em, c.giao_dien.toc_do.factor());
+    ui.set_ui_scale(c.appearance.size.factor());
+    ui.set_weight_shift(c.appearance.font_weight.delta());
+    ui.set_motion(c.appearance.motion == MotionFeel::Smooth, c.appearance.motion_speed.factor());
     ui.set_glass_blur(glass_blur_sigma(c));
 }
 
@@ -751,7 +751,7 @@ fn sync_glass_blur_after_batch(ui: &Ui, c: &Config, clear_frames: impl FnOnce())
 
 /// Nhân cỡ giao diện vào tỉ lệ DPI của từng màn hình ở một chỗ duy nhất.
 fn scale_screens(raw: &[Screen], c: &Config) -> Vec<Screen> {
-    let factor = c.giao_dien.co.factor();
+    let factor = c.appearance.size.factor();
     raw.iter()
         .map(|s| {
             let mut s = s.clone();
@@ -769,64 +769,64 @@ fn usable_rect(screen: &Screen) -> Rect {
 /// Những màn hình có thanh.
 fn with_bar(screens: &[Screen], c: &Config) -> Vec<Screen> {
     let mut shown: Vec<_> = screens.iter().enumerate()
-        .filter(|(i, s)| c.thanh.enabled_for(*i, &s.key)).map(|(_, s)| s.clone()).collect();
+        .filter(|(i, s)| c.bar.enabled_for(*i, &s.key)).map(|(_, s)| s.clone()).collect();
     if shown.is_empty() { shown.extend(screens.first().cloned()); }
     shown
 }
 
 fn walls(worker: &Worker, files: &Files, config: &Config, screens: &[Screen], emit: &Emit) -> WallLibrary {
-    let folder = config.hinh_nen.thu_muc.clone();
+    let folder = config.wallpaper.folder.clone();
     WallLibrary::start(worker, files.local(), folder, screens, |path, max| pilune_ui::load(path, max).ok(), emit.clone())
 }
 
 /// Lần chạy đầu: chép app ghim và icon khay đang hiện từ taskbar của Windows vào file cấu hình.
 fn first_run(files: &Files, config: &mut Config, write: bool) {
-    if config.ung_dung.ghim.is_none() {
+    if config.apps.pinned.is_none() {
         let pins = apps::taskbar_pins();
         if write {
             files.edit(&Edit::PinnedApps(pins.clone()));
         }
-        config.ung_dung.ghim = Some(pins);
+        config.apps.pinned = Some(pins);
     }
-    if config.khay.ghim.is_none() {
+    if config.tray.pinned.is_none() {
         let pinned = tray::default_pins();
         if write {
-            files.edit(&Edit::Tray { pinned: pinned.clone(), order: config.khay.thu_tu.clone() });
+            files.edit(&Edit::Tray { pinned: pinned.clone(), order: config.tray.order.clone() });
         }
-        config.khay.ghim = Some(pinned);
+        config.tray.pinned = Some(pinned);
     }
-    if config.start.ghim.is_none() {
+    if config.start.pinned.is_none() {
         let pins = catalog::start_pins();
         if write {
             files.edit(&Edit::StartPins(pins.clone()));
         }
-        config.start.ghim = Some(pins);
+        config.start.pinned = Some(pins);
     }
 }
 
 fn keys_want(config: &Config, hidden: bool) -> Want {
-    let pilune_snap = config.chup.dung == SnapTool::Pilune;
+    let pilune_snap = config.screenshot.tool == SnapTool::Pilune;
     Want {
-        win: config.start.phim_win,
-        disable_game_win: config.phim.tat_win_khi_choi_game,
+        win: config.start.win_key,
+        disable_game_win: config.keys.block_win_in_games,
         tab: config.start.alt_tab,
-        win_a: config.phim.win_a,
-        win_b: config.phim.win_b,
-        win_v: config.phim.win_v && config.kho_tam.bat,
-        win_n: config.phim.win_n,
-        win_s: config.phim.win_s,
-        win_x: config.phim.win_x,
-        ctrl_shift_esc: config.phim.ctrl_shift_esc,
-        volume: config.phim.am_luong,
+        win_a: config.keys.win_a,
+        win_b: config.keys.win_b,
+        win_v: config.keys.win_v && config.clipboard.enabled,
+        win_n: config.keys.win_n,
+        win_s: config.keys.win_s,
+        win_x: config.keys.win_x,
+        ctrl_shift_esc: config.keys.ctrl_shift_esc,
+        volume: config.keys.volume,
         numbers: hidden,
-        prtsc: pilune_snap && config.chup.phim_prtsc,
+        prtsc: pilune_snap && config.screenshot.print_screen,
         chat: config
-            .tro_chuyen
-            .bat
-            .then(|| core_snap::parse_shortcut(&config.tro_chuyen.phim))
+            .chat
+            .enabled
+            .then(|| core_snap::parse_shortcut(&config.chat.shortcut))
             .flatten(),
         snap: pilune_snap
-            .then(|| core_snap::parse_shortcut(&config.chup.phim))
+            .then(|| core_snap::parse_shortcut(&config.screenshot.shortcut))
             .flatten(),
         terminal: config.terminal.hotkey(),
     }
@@ -834,8 +834,8 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
 
 fn apply_language(config: &Config) {
     use pilune_core::{config::Language, lang};
-    lang::set_english(match config.giao_dien.ngon_ngu {
-        Language::TuDong => !pilune_platform::system::speaks_vietnamese(),
+    lang::set_english(match config.appearance.language {
+        Language::Auto => !pilune_platform::system::speaks_vietnamese(),
         Language::Vi => false,
         Language::En => true,
     });
@@ -947,17 +947,17 @@ fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
 fn kind(item: &Item) -> &'static str {
     match item {
         Item::Msg(Msg::Event(e)) => match e {
-            Event::Sample(_) => "mau",
-            Event::Wake => "hen",
-            Event::Media(_) => "nhac",
-            Event::Tray(_) => "khay",
-            Event::Apps(_) => "app",
-            _ => "tin",
+            Event::Sample(_) => "sample",
+            Event::Wake => "timer",
+            Event::Media(_) => "music",
+            Event::Tray(_) => "tray",
+            Event::Apps(_) => "apps",
+            _ => "event",
         },
-        Item::Msg(Msg::Do(..)) => "bam",
+        Item::Msg(Msg::Do(..)) => "action",
         Item::Term(_) => "terminal",
-        Item::GlassCheck => "kinh",
-        _ => "khac",
+        Item::GlassCheck => "glass",
+        _ => "other",
     }
 }
 
@@ -976,7 +976,7 @@ impl Shell {
                 let bytes = raw.and_then(|rx| rx.recv_timeout(std::time::Duration::from_millis(100)).ok()).unwrap_or(0);
                 log("ram", &crate::ram::line(pics, bytes, layers, text));
                 log("cpu", &costs);
-                log("khay", &format!("{:?} {:x?}", pilune_platform::tray::counts(), pilune_platform::tray::busiest()));
+                log("tray", &format!("{:?} {:x?}", pilune_platform::tray::counts(), pilune_platform::tray::busiest()));
             });
         }
         loop {
@@ -1012,7 +1012,7 @@ impl Shell {
                 match item {
                     Item::AdminSetup(enable, ok) => {
                         self.src.admin_busy = false;
-                        let change = self.app.config.quyen.change(enable, ok);
+                        let change = self.app.config.permissions.change(enable, ok);
                         self.sync_admin();
                         if let Some(edit) = change {
                             self.files.edit(&edit);
@@ -1024,7 +1024,7 @@ impl Shell {
                         let failed = !running && self.src.admin.is_some();
                         // Còn thử lại nhiều lần, chỉ báo lần đầu.
                         if std::mem::replace(&mut self.app.admin_keys_failed, failed) != failed && failed {
-                            self.files.log("quyen", "Không nối được trợ thủ quyền quản trị");
+                            self.files.log("admin", "Không nối được trợ thủ quyền quản trị");
                             self.feed(Msg::Event(Event::Say(admin_update().into())), &mut effects);
                         }
                     }
@@ -1077,7 +1077,7 @@ impl Shell {
                         }
                         Err(e) => {
                             if let pilune_platform::snap::OcrError::Failed(ref msg) = e {
-                                self.files.log("chup-ocr", msg);
+                                self.files.log("screenshot-ocr", msg);
                             }
                             self.feed(
                                 Msg::Event(Event::Snap(core_snap::SnapEvent::Notice(e.user_message()))),
@@ -1130,7 +1130,7 @@ impl Shell {
                             self.raw_screens = raw;
                             let screens = scale_screens(&self.raw_screens, &self.app.config);
                             if let Err(e) = self.set_screens(screens, &mut effects) {
-                                self.files.log("man-hinh", &e.to_string());
+                                self.files.log("screens", &e.to_string());
                             }
                         }
                     }
@@ -1203,7 +1203,7 @@ impl Shell {
     fn sync_admin(&mut self) {
         self.app.admin_keys_failed = false;
         self.src.admin = None;
-        if self.opt.take_over && !self.opt.check && self.app.config.quyen.quan_tri {
+        if self.opt.take_over && !self.opt.check && self.app.config.permissions.admin {
             self.src.admin = admin_keys(&self.queue, &self.app.config, self.src.hidden.is_some(), &self.ui_health);
         }
     }
@@ -1225,7 +1225,7 @@ impl Shell {
             self.timer(TIMER_DISPLAY, Some(200));
         }
         if let Msg::Do(_, Action::Settings(settings::Do::Put(section, key, pilune_core::config::Value::Bool(enable)))) = &msg
-            && section == "quyen" && key == "quan_tri"
+            && section == "permissions" && key == "admin"
         {
             if !self.src.admin_busy && self.opt.take_over && !self.opt.check {
                 self.src.admin_busy = true;
@@ -1240,7 +1240,7 @@ impl Shell {
             }
             return;
         }
-        if !self.src.admin_notified && !self.app.config.quyen.quan_tri
+        if !self.src.admin_notified && !self.app.config.permissions.admin
             && let Msg::Event(Event::Fullscreen(i, full)) = &msg
         {
             if *full && pilune_platform::elevation::foreground_high() {
@@ -1422,32 +1422,32 @@ impl Shell {
     }
 
     fn config_changed(&mut self, old: &Config, effects: &mut Vec<Effect>) {
-        if old.terminal != self.app.config.terminal || old.thanh.vi_tri != self.app.config.thanh.vi_tri { self.term_config_changed(); }
+        if old.terminal != self.app.config.terminal || old.bar.position != self.app.config.bar.position { self.term_config_changed(); }
         let hidden = self.src.hidden.is_some();
-        if self.app.config.giao_dien != old.giao_dien || self.app.config.mau != old.mau {
+        if self.app.config.appearance != old.appearance || self.app.config.color != old.color {
             apply_language(&self.app.config);
-            if self.app.config.giao_dien.ngon_ngu != old.giao_dien.ngon_ngu {
+            if self.app.config.appearance.language != old.appearance.language {
                 // Chữ của plugin dịch lúc đọc file.
                 self.src.plugins.ask(&settings::Ask::Reload);
             }
             apply_look_ui(&self.ui, &self.app.config);
-            if (self.app.config.giao_dien.kinh != old.giao_dien.kinh
-                || self.app.config.giao_dien.chat_lieu != old.giao_dien.chat_lieu)
+            if (self.app.config.appearance.glass != old.appearance.glass
+                || self.app.config.appearance.material != old.appearance.material)
                 && !self.app.glass()
             {
                 self.ui.release_glass();
             }
-            if self.app.config.giao_dien.chu != old.giao_dien.chu
-                || self.app.config.giao_dien.kinh_mo != old.giao_dien.kinh_mo
+            if self.app.config.appearance.font_weight != old.appearance.font_weight
+                || self.app.config.appearance.glass_blur != old.appearance.glass_blur
             {
                 self.clear_frames();
             }
-            if self.app.config.giao_dien.co != old.giao_dien.co {
+            if self.app.config.appearance.size != old.appearance.size {
                 self.apply_scale(effects);
             }
             self.term_config_changed();
         }
-        if old.quyen.quan_tri != self.app.config.quyen.quan_tri {
+        if old.permissions.admin != self.app.config.permissions.admin {
             self.sync_admin();
         }
         let c = &self.app.config;
@@ -1455,18 +1455,18 @@ impl Shell {
             if let Some(client) = &self.src.admin { client.update(keys_want(c, hidden)); }
             self.src.keys = None;
             self.src.keys = hot_keys(&self.queue, c, hidden, &self.ui_health)
-                .map_err(|e| self.files.log("phim", &e.to_string()))
+                .map_err(|e| self.files.log("keys", &e.to_string()))
                 .ok();
         }
-        if c.start.du_an != old.start.du_an {
-            self.src.repos = Repos::start(&self.worker, c.start.du_an.clone(), self.emit.clone());
-            self.src.repos.count_commits(c.github.bat);
+        if c.start.project_folders != old.start.project_folders {
+            self.src.repos = Repos::start(&self.worker, c.start.project_folders.clone(), self.emit.clone());
+            self.src.repos.count_commits(c.github.enabled);
         }
-        self.src.apps.watch_bounds(c.thanh.tu_an.smart());
-        self.src.apps.pinned(&c.ung_dung.meta_ids());
-        if c.ung_dung.icon != old.ung_dung.icon {
+        self.src.apps.watch_bounds(c.bar.auto_hide.smart());
+        self.src.apps.pinned(&c.apps.meta_ids());
+        if c.apps.icons != old.apps.icons {
             let icon_dir = self.files.local().join("icon");
-            let entries = c.ung_dung.icon.clone();
+            let entries = c.apps.icons.clone();
             let emit = self.emit.clone();
             self.worker.run(move || {
                 let loaded = icons::load_custom_icons(&icon_dir, &entries, 48);
@@ -1474,37 +1474,37 @@ impl Shell {
             });
         }
         if c.github != old.github {
-            self.src.github = GitHubSource::start(&self.worker, c.github.bat, self.emit.clone());
-            self.src.repos.count_commits(c.github.bat);
+            self.src.github = GitHubSource::start(&self.worker, c.github.enabled, self.emit.clone());
+            self.src.repos.count_commits(c.github.enabled);
         }
-        if c.cong_dev != old.cong_dev {
-            self.src.dev = Dev::start(&self.worker, c.cong_dev.them.clone(), self.emit.clone());
+        if c.dev_ports != old.dev_ports {
+            self.src.dev = Dev::start(&self.worker, c.dev_ports.extra.clone(), self.emit.clone());
         }
-        if c.theo_doi != old.theo_doi {
-            self.src._sites = Sites::start(&self.worker, c.theo_doi.server.clone(), self.emit.clone());
+        if c.sites != old.sites {
+            self.src._sites = Sites::start(&self.worker, c.sites.server.clone(), self.emit.clone());
         }
-        if c.kho_tam != old.kho_tam {
-            self.src.clips = c.kho_tam.bat.then(|| Clips::start(self.files.local().into(), self.emit.clone()));
-            if !c.kho_tam.bat {
+        if c.clipboard != old.clipboard {
+            self.src.clips = c.clipboard.enabled.then(|| Clips::start(self.files.local().into(), self.emit.clone()));
+            if !c.clipboard.enabled {
                 (self.emit)(Event::Clips(vec![]));
             }
         }
-        if c.pill.tai_file != old.pill.tai_file {
-            self.src.downloads = c.pill.tai_file.then(|| Downloads::start(self.emit.clone()));
-            if !c.pill.tai_file {
+        if c.pill.download_notices != old.pill.download_notices {
+            self.src.downloads = c.pill.download_notices.then(|| Downloads::start(self.emit.clone()));
+            if !c.pill.download_notices {
                 (self.emit)(Event::Downloads(vec![]));
             }
         }
-        if c.hinh_nen.thu_muc != old.hinh_nen.thu_muc {
+        if c.wallpaper.folder != old.wallpaper.folder {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
             self.src.walls = walls(&self.worker, &self.files, c, &screens, &self.emit);
         }
-        if c.tac_vu.lich_su != old.tac_vu.lich_su {
-            self.src.taskmgr.set_history_enabled(c.tac_vu.lich_su);
+        if c.task_manager.history != old.task_manager.history {
+            self.src.taskmgr.set_history_enabled(c.task_manager.history);
         }
-        self.src.update.auto(c.cap_nhat.tu_dong);
-        let kept = |c: &Config| (c.thanh.vi_tri, c.thanh.man_phu, c.thanh.tu_an, c.thanh.chieu_cao, c.pill.dang, c.pill.mep, c.pill.chua_cho);
-        if (kept(c) != kept(old) || c.thanh.an_man != old.thanh.an_man || c.thanh.cach_mep != old.thanh.cach_mep)
+        self.src.update.auto(c.updates.auto);
+        let kept = |c: &Config| (c.bar.position, c.bar.other_screens, c.bar.auto_hide, c.bar.height, c.pill.shape, c.pill.edge, c.pill.reserve_space);
+        if (kept(c) != kept(old) || c.bar.hidden_screens != old.bar.hidden_screens || c.bar.gap != old.bar.gap)
             && let Some(hidden) = &mut self.src.hidden
         {
             let screens: Vec<Screen> = self.monitors.iter().map(|m| m.screen.clone()).collect();
@@ -1518,7 +1518,7 @@ impl Shell {
         if banners(c) != banners(old) {
             self.src.notices.banners(banners(c));
         }
-        let quiet_changed = c.don_ram.windows_nam_im != old.don_ram.windows_nam_im;
+        let quiet_changed = c.ram.quiet_windows != old.ram.quiet_windows;
         let t3 = c.t3code.enabled;
         if t3 != old.t3code.enabled {
             self.src.t3 = t3.then(|| T3::start(&self.worker, self.emit.clone())).flatten();
@@ -1558,10 +1558,10 @@ impl Shell {
                 let pill = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
                 bar.drag_hover(true, drag_target);
                 if let Err(e) = bar.accept_files() {
-                    self.files.log("keo-app", &e.to_string());
+                    self.files.log("drag-app", &e.to_string());
                 }
                 if let Err(e) = pill.accept_files() {
-                    self.files.log("ke-file", &e.to_string());
+                    self.files.log("shelf", &e.to_string());
                 }
                 self.monitors.push(Monitor {
                     screen: screen.clone(),
@@ -1608,7 +1608,7 @@ impl Shell {
         Ok(())
     }
 
-    /// Cập nhật tỉ lệ mới cho mọi cửa sổ và vùng làm việc khi `[giao_dien] co` đổi, không nạp lại hình nền.
+    /// Cập nhật tỉ lệ mới cho mọi cửa sổ và vùng làm việc khi `[appearance] size` đổi, không nạp lại hình nền.
     fn apply_scale(&mut self, effects: &mut Vec<Effect>) {
         let screens = scale_screens(&self.raw_screens, &self.app.config);
         for (m, screen) in self.monitors.iter_mut().zip(&screens) {
@@ -1644,7 +1644,7 @@ impl Shell {
             return false;
         }
         let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
-        !fs || (self.app.config.thanh.toan_man_hinh == FullscreenBar::ChamMep
+        !fs || (self.app.config.bar.fullscreen == FullscreenBar::EdgeTouch
             && self.monitors.get(i).is_some_and(|m| m.fs_peek.shown))
     }
 
@@ -1660,15 +1660,15 @@ impl Shell {
             self.src.plugins.pause(asleep);
             if let Some(tray) = &self.src.tray { tray.pause(asleep); }
         }
-        let cham_mep = self.app.config.thanh.toan_man_hinh == FullscreenBar::ChamMep;
+        let edge_touch = self.app.config.bar.fullscreen == FullscreenBar::EdgeTouch;
         for (i, m) in self.monitors.iter_mut().enumerate() {
             let fs = self.app.fullscreen.get(i).copied().unwrap_or(false);
-            if !fs || !cham_mep {
+            if !fs || !edge_touch {
                 m.fs_peek.reset();
             }
         }
         // Không hỏi vị trí chuột định kỳ khi không có app toàn màn hình.
-        let want = cham_mep
+        let want = edge_touch
             && !self.app.away
             && self
                 .app
@@ -1683,7 +1683,7 @@ impl Shell {
     }
 
     fn fs_edge_tick(&mut self) {
-        if self.app.config.thanh.toan_man_hinh != FullscreenBar::ChamMep || self.app.away {
+        if self.app.config.bar.fullscreen != FullscreenBar::EdgeTouch || self.app.away {
             self.set_fs_edge();
             return;
         }
@@ -1721,7 +1721,7 @@ impl Shell {
     // ---- Dựng hình ----
 
     fn render(&mut self) {
-        let _cost = crate::ram::cost("dung");
+        let _cost = crate::ram::cost("build");
         self.render_once();
         // DWM hoặc compositor có thể từ chối ngay trong lần dựng đầu tiên.
         if self.app.glass() && self.ui.glass_failed() {
@@ -1795,7 +1795,7 @@ impl Shell {
                     m.bar_frames.clone_from(&bar);
                     let tucked = self.app.bar_tucked(i);
                     if std::mem::replace(&mut m.bar_tucked, tucked) != tucked {
-                        m.bar.set_slide(bar, self.app.config.thanh.truot);
+                        m.bar.set_slide(bar, self.app.config.bar.slide);
                     } else {
                         m.bar.set(bar);
                     }
@@ -1854,7 +1854,7 @@ impl Shell {
     }
 
     fn prepare_page(&mut self, i: MonitorId, page: usize) {
-        if !self.home_open(i) || i >= self.monitors.len() || page > self.app.config.pill.trang.len() {
+        if !self.home_open(i) || i >= self.monitors.len() || page > self.app.config.pill.pages.len() {
             return;
         }
         // Chỉ mượn chỉ số để dựng ảnh. Nguồn tiện ích đổi sau khi trượt xong.
@@ -1866,15 +1866,15 @@ impl Shell {
         });
         self.app.pill_page = old;
         if let Err(err) = result {
-            self.files.log("trang-pill", &err.to_string());
+            self.files.log("pill-pages", &err.to_string());
             self.monitors[i].pill.paging(0, 0, |n| Action::Settings(settings::Do::PillPage(n)));
         }
     }
 
     fn render_pill(&mut self, i: MonitorId) {
         self.monitors[i].pill.compact_overlay(self.app.config.pill_below() || self.app.fullscreen.get(i) == Some(&true));
-        let count = if self.home_open(i) { self.app.config.pill.trang.len() + 1 } else { 0 };
-        if self.monitors[i].pill.paging_motion(self.app.page_index(), count, |n| Action::Settings(settings::Do::PillPage(n)), self.app.config.thanh.truot != 0) {
+        let count = if self.home_open(i) { self.app.config.pill.pages.len() + 1 } else { 0 };
+        if self.monitors[i].pill.paging_motion(self.app.page_index(), count, |n| Action::Settings(settings::Do::PillPage(n)), self.app.config.bar.slide != 0) {
             return;
         }
         let art_surf = self.art_surface_for(i);
@@ -1887,7 +1887,7 @@ impl Shell {
             m.pill_frames.clone_from(&pill);
             let tucked = self.app.pill_tucked(i);
             if std::mem::replace(&mut m.pill_tucked, tucked) != tucked && !self.app.config.pill_apart() {
-                m.pill.set_slide(pill, self.app.config.thanh.truot);
+                m.pill.set_slide(pill, self.app.config.bar.slide);
             } else {
                 m.pill.set(pill);
             }
@@ -1916,8 +1916,8 @@ impl Shell {
         }
         let panel_open = match self.app.open {
             Some(Open { monitor, place: Place::Panel(pilune_core::msg::Page::Home | pilune_core::msg::Page::Lyrics), .. }) => {
-                self.bar_visible(monitor) && (self.app.lyrics_open() || (self.app.page_index() == 0 && self.app.config.nhac.nen_nhac == pilune_core::config::AlbumBackground::CaBang)
-                    || self.app.tiles().contains(&"nhac"))
+                self.bar_visible(monitor) && (self.app.lyrics_open() || (self.app.page_index() == 0 && self.app.config.music.album_background == pilune_core::config::AlbumBackground::WholePanel)
+                    || self.app.tiles().contains(&"music"))
             }
             _ => false,
         };
@@ -1955,7 +1955,7 @@ impl Shell {
         if self.art_player.as_ref().is_some_and(ArtPlayer::failed) {
             if let Some(p) = &self.art_player {
                 if let Some(err) = p.last_error() {
-                    self.files.log("bia-dong", &err);
+                    self.files.log("motion-cover", &err);
                 }
                 self.art_failed_path = Some(p.path().to_path_buf());
             }
@@ -1993,7 +1993,7 @@ impl Shell {
             }
             Err(e) => {
                 self.art_failed_path = Some(path.to_path_buf());
-                self.files.log("bia-dong", &e.to_string());
+                self.files.log("motion-cover", &e.to_string());
             }
         }
         retired
@@ -2167,7 +2167,7 @@ impl Shell {
             let queue = self.queue.clone();
             match Win::window(&self.ui, pilune_core::t!("Cài đặt Pilune", "Pilune settings"), move |x| queue.push(item(x, Role::Settings, 0))) {
                 Ok(win) => self.settings = Some(win),
-                Err(e) => return self.files.log("cai-dat", &e.to_string()),
+                Err(e) => return self.files.log("settings", &e.to_string()),
             }
         }
         let Some(win) = &self.settings else { return };
@@ -2224,7 +2224,7 @@ impl Shell {
                     win.raw_input(move |msg, wp, lp| taskmgr_raw_input(&q_raw, &ui_st, msg, wp, lp));
                     self.taskmgr = Some(win);
                 }
-                Err(e) => return self.files.log("tac-vu", &e.to_string()),
+                Err(e) => return self.files.log("tasks", &e.to_string()),
             }
         }
         let Some(hwnd) = self.taskmgr.as_ref().map(Win::hwnd) else { return };
@@ -2332,7 +2332,7 @@ impl Shell {
             .and_then(|win| Ok((Picker::start(move |p| queue.push(Item::Pick(p)))?, win)));
         match started {
             Ok(both) => self.picking = Some(both),
-            Err(e) => self.files.log("lay-mau", &e.to_string()),
+            Err(e) => self.files.log("sample", &e.to_string()),
         }
     }
 
@@ -2370,7 +2370,7 @@ impl Shell {
         let captured = match pilune_platform::snap::capture_all(&screens, &own) {
             Ok(c) => c,
             Err(e) => {
-                self.files.log("chup", &e.to_string());
+                self.files.log("screenshot", &e.to_string());
                 (self.emit)(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không chụp được màn hình", "Could not capture the screen").into())));
                 return;
             }
@@ -2383,7 +2383,7 @@ impl Shell {
             queue.push(Item::Snap(out));
         }) {
             Ok(overlay) => self.snapping = Some(overlay),
-            Err(e) => self.files.log("chup", &e.to_string()),
+            Err(e) => self.files.log("screenshot", &e.to_string()),
         }
     }
 
@@ -2395,7 +2395,7 @@ impl Shell {
                 let queue = self.queue.clone();
                 match PinnedSnap::open(bitmap, region, accent, move |ev| queue.push(Item::Pin(ev))) {
                     Ok(pin) => self.pinned_snaps.push(pin),
-                    Err(e) => self.files.log("chup-ghim", &e.to_string()),
+                    Err(e) => self.files.log("screenshot-pin", &e.to_string()),
                 }
             }
             SnapOut::Ocr(bmp) => {
@@ -2409,16 +2409,16 @@ impl Shell {
                 match pilune_platform::snap::build_clipboard_image(&bmp) {
                     Ok(clip) => {
                         if let Err(e) = pilune_platform::snap::copy_image_to_clipboard(self.host, &clip) {
-                            self.files.log("chup-clipboard", &e.to_string());
+                            self.files.log("screenshot-clipboard", &e.to_string());
                             (self.emit)(Event::Snap(core_snap::SnapEvent::Notice(
                                 pilune_core::t!("Chưa chép được ảnh vào clipboard", "Could not copy the image").into(),
                             )));
                             return;
                         }
-                        let hist_dir = self.files.local().join("chup");
+                        let hist_dir = self.files.local().join("screenshot");
                         let emit = self.emit.clone();
                         let log = self.files.logger();
-                        let auto=self.app.config.chup.tu_dat_ten;
+                        let auto=self.app.config.screenshot.auto_name;
                         let png = clip.png;
                         worker::aside(move || match pilune_platform::snap::save_history(&hist_dir, &png) {
                             Ok(path) => {
@@ -2431,28 +2431,28 @@ impl Shell {
                                 emit(Event::Snap(core_snap::SnapEvent::Copied(current)));
                             },
                             Err(e) => {
-                                log("chup-lich-su", &e.to_string());
+                                log("screenshot-history", &e.to_string());
                                 emit(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Đã chép ảnh", "Image copied").into())));
                             }
                         });
                     }
                     Err(e) => {
-                        self.files.log("chup-png", &e.to_string());
+                        self.files.log("screenshot-png", &e.to_string());
                         (self.emit)(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không xuất được ảnh", "Could not export the image").into())));
                     }
                 }
             }
             SnapOut::Save(bmp) => {
-                let auto=self.app.config.chup.tu_dat_ten;
-                let save_dir = pilune_platform::snap::resolve_save_dir(&self.app.config.chup.thu_muc);
-                let hist_dir = self.files.local().join("chup");
+                let auto=self.app.config.screenshot.auto_name;
+                let save_dir = pilune_platform::snap::resolve_save_dir(&self.app.config.screenshot.folder);
+                let hist_dir = self.files.local().join("screenshot");
                 let emit = self.emit.clone();
                 let log = self.files.logger();
                 worker::aside(move || {
                     let png = match pilune_platform::snap::encode_png(&bmp) {
                         Ok(p) => p,
                         Err(e) => {
-                            log("chup-png", &e.to_string());
+                            log("screenshot-png", &e.to_string());
                             emit(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không mã hoá được PNG", "Could not encode the PNG").into())));
                             return;
                         }
@@ -2470,7 +2470,7 @@ impl Shell {
                             }));
                         }
                         Err(e) => {
-                            log("chup-luu", &e.kind().to_string());
+                            log("screenshot-save", &e.kind().to_string());
                             emit(Event::Snap(core_snap::SnapEvent::Notice(pilune_core::t!("Không lưu được ảnh", "Could not save the image").into())));
                         }
                     }
@@ -2493,7 +2493,7 @@ impl Shell {
             queue.push(Item::Snap(out));
         }) {
             Ok(overlay) => self.snapping = Some(overlay),
-            Err(e) => self.files.log("chup-mo-lai", &e.to_string()),
+            Err(e) => self.files.log("screenshot-reopen", &e.to_string()),
         }
     }
 
@@ -2797,7 +2797,7 @@ impl Shell {
 
     /// Bốn cột theo độ lớn của tiếng đang phát. Mỗi cột một tỉ lệ khác nhau, xoay vòng để không lên xuống đều nhau.
     fn wave_tick(&mut self) {
-        let _cost = crate::ram::cost("song");
+        let _cost = crate::ram::cost("wave");
         self.wave_step = self.wave_step.wrapping_add(1);
         let target = wave_levels(self.wave_step, status::peak());
         if target != self.wave {
@@ -2893,7 +2893,7 @@ impl Shell {
                     match icons::import_custom_icon(&path, &icon_dir) {
                         Ok((file, pic)) => emit(Event::AppIconPicked(app_id, file, pic)),
                         Err(e) => {
-                            log("doi-icon", &e.to_string());
+                            log("app-icon", &e.to_string());
                             emit(Event::Say(pilune_core::t!("Không đọc được icon từ file đã chọn", "Could not read an icon from that file").into()));
                         }
                     }
@@ -2901,7 +2901,7 @@ impl Shell {
             }
             Effect::Launch(id) => {
                 self.jump_until_open(&id);
-                self.aside("mo-app", move || {
+                self.aside("open-app", move || {
                     if let Some(appid) = pilune_platform::steam::app_id(&id) {
                         pilune_platform::steam::launch(appid)
                     } else {
@@ -2944,7 +2944,7 @@ impl Shell {
             }
             Effect::OpenRepo(path, how) => {
                 let t3 = self.app.config.t3code.enabled;
-                self.aside("du-an", move || repos::open(&path, how, t3));
+                self.aside("project", move || repos::open(&path, how, t3));
             }
             Effect::OpenFile(path) => self.aside("file", move || {
                 desktop::open_file(path.as_ref());
@@ -3053,8 +3053,8 @@ impl Shell {
                 self.pick_color();
             }
             Effect::Widget(what) => self.src.widgets.ask(what),
-            Effect::Settings(settings::Ask::Secret(owner, entry, password)) if owner == "tro_chuyen" => {
-                self.aside("khoa", move || secrets::set(&owner, &entry, &password));
+            Effect::Settings(settings::Ask::Secret(owner, entry, password)) if owner == "chat" => {
+                self.aside("secrets", move || secrets::set(&owner, &entry, &password));
             }
             Effect::Settings(settings::Ask::CancelMail(id)) => self.src.widgets.cancel_mail(id),
             Effect::Settings(settings::Ask::Mail(id, job)) => {
@@ -3082,7 +3082,7 @@ impl Shell {
             Effect::Settings(settings::Ask::ExportConfig) => {
                 let exporter = self.files.exporter();
                 let queue = self.queue.clone();
-                self.aside("xuat-cau-hinh", move || {
+                self.aside("export-settings", move || {
                     let Some(path) = pilune_platform::files::pick_export_file() else {
                         return Ok::<(), String>(());
                     };
@@ -3109,13 +3109,13 @@ impl Shell {
             Effect::Settings(settings::Ask::ImportConfig) => {
                 let importer = self.files.importer();
                 let queue = self.queue.clone();
-                self.aside("nhap-cau-hinh", move || {
+                self.aside("import-settings", move || {
                     let Some(path) = pilune_platform::files::pick_import_file() else {
                         return Ok::<(), String>(());
                     };
                     let (text, error) = match importer(&path) {
                         Ok(_) => (
-                            pilune_core::t!("Đã nhập cấu hình và áp dụng ngay. Bản cũ được lưu ở config.truoc-khi-nhap.toml.", "Settings imported and applied. The old ones are in config.truoc-khi-nhap.toml.").into(),
+                            pilune_core::t!("Đã nhập cấu hình và áp dụng ngay. Bản cũ được lưu ở config.before-import.toml.", "Settings imported and applied. The old ones are in config.before-import.toml.").into(),
                             false,
                         ),
                         Err(err) => (pilune_core::tf!("Không nhập được cấu hình: {err}", "Could not import settings: {err}"), true),
@@ -3130,8 +3130,8 @@ impl Shell {
                 self.src.artwork.clear_cache();
             }
             Effect::Settings(settings::Ask::SaveThemes(toml)) => {
-                let path = self.files.config_path().with_file_name("chu-de.toml");
-                self.aside("chu-de", move || {
+                let path = self.files.config_path().with_file_name("themes.toml");
+                self.aside("themes", move || {
                     pilune_platform::files::write_atomic_file(&path, toml.as_bytes())
                 });
             }
@@ -3148,7 +3148,7 @@ impl Shell {
                 if let settings::Ask::Secret(owner, key, value) = &what
                     && matches!(owner.as_str(), settings::CALENDARS | settings::MAIL)
                 {
-                    self.try_to("khoa", secrets::set(owner, key, value));
+                    self.try_to("secrets", secrets::set(owner, key, value));
                     self.src.widgets.secret(owner);
                     return;
                 }
@@ -3175,11 +3175,11 @@ impl Shell {
             }
             Effect::Chat(req) => {
                 self.chat = None;
-                if self.app.config.tro_chuyen.bat
+                if self.app.config.chat.enabled
                     && let Some(req) = req
                 {
                     self.chat = Some(pilune_platform::ask::start(
-                        self.app.config.tro_chuyen.clone(),
+                        self.app.config.chat.clone(),
                         req,
                         self.emit.clone(),
                     ));
@@ -3208,7 +3208,7 @@ impl Shell {
                     worker::aside(move || match pilune_platform::snap::load_png_file(std::path::Path::new(&path)) {
                         Ok(bmp) => queue.push(Item::SnapReopen(bmp)),
                         Err(e) => {
-                            log("chup-mo-lai", &e.kind().to_string());
+                            log("screenshot-reopen", &e.kind().to_string());
                             emit(Event::Snap(core_snap::SnapEvent::Notice(
                                 pilune_core::t!("Không mở lại được ảnh chụp", "Could not reopen the screenshot").into(),
                             )));
@@ -3216,12 +3216,12 @@ impl Shell {
                     });
                 }
                 core_snap::Ask::Rename(path,undo) => {
-                    let dir=self.files.local().join("chup");
+                    let dir=self.files.local().join("screenshot");
                     let emit=self.emit.clone();
                     self.worker.slow(move|| emit(Event::Snap(pilune_platform::snap::naming::history(&dir,path,undo))));
                 }
                 core_snap::Ask::LoadHistory => {
-                    let dir = self.files.local().join("chup");
+                    let dir = self.files.local().join("screenshot");
                     let emit = self.emit.clone();
                     self.worker.run(move || {
                         let items = pilune_platform::snap::list_history(&dir, 48);
@@ -3229,7 +3229,7 @@ impl Shell {
                     });
                 }
             },
-            Effect::RevealFile(path) => self.aside("ke-file", move || shelf::reveal(&path)),
+            Effect::RevealFile(path) => self.aside("shelf", move || shelf::reveal(&path)),
             Effect::FetchLyrics(key) => self.src.lyrics.fetch(key),
             Effect::FetchArtwork(key) => {
                 let cover = self.app.current_cover().cloned();
@@ -3239,7 +3239,7 @@ impl Shell {
                 });
             }
             Effect::KeepAwake(on) => system::keep_awake(on),
-            Effect::Sys(what) => self.aside("he-thong", move || system::run(what)),
+            Effect::Sys(what) => self.aside("system", move || system::run(what)),
             Effect::SetVolume(v) => status::set_volume(v),
             Effect::TrayClick(id, click, at) => {
                 if let Some(tray) = &self.src.tray {
@@ -3323,16 +3323,16 @@ impl Shell {
                 }
             },
             Effect::Clean(zones) => {
-                let c = self.app.config.don_ram.clone();
+                let c = self.app.config.ram.clone();
                 let emit = self.emit.clone();
                 let helper = self.src.admin.as_ref().map(|c| c.handle());
-                self.worker.slow(move || clean::clean(&zones, &c.loai_tru, helper.as_ref(), emit));
+                self.worker.slow(move || clean::clean(&zones, &c.excluded, helper.as_ref(), emit));
             }
             Effect::Chime => status::chime(),
             Effect::Save(saved) => self.files.save(&saved),
             Effect::EditConfig(edit) => {
                 self.files.edit(&edit);
-                self.src.apps.pinned(&self.app.config.ung_dung.meta_ids());
+                self.src.apps.pinned(&self.app.config.apps.meta_ids());
             }
             Effect::OpenConfig => self.perform(Effect::OpenFile(self.files.config_path().to_string_lossy().into())),
             Effect::OpenLicenses => {
@@ -3348,7 +3348,7 @@ impl Shell {
                 let (emit, log) = (self.emit.clone(), self.files.logger());
                 self.worker.run(move || {
                     if let Err(e) = autostart::set(on) {
-                        log("tu-chay", &e.to_string());
+                        log("autostart", &e.to_string());
                     }
                     emit(Event::Autostart(autostart::enabled()));
                 });
@@ -3399,14 +3399,14 @@ impl Shell {
             if let Some(client) = &self.src.admin { client.update(keys_want(&self.app.config, hidden)); }
             self.src.keys = None;
             self.src.keys = hot_keys(&self.queue, &self.app.config, hidden, &self.ui_health)
-                .map_err(|e| self.files.log("phim", &e.to_string()))
+                .map_err(|e| self.files.log("keys", &e.to_string()))
                 .ok();
         }
     }
 
     fn sync_quiet_windows(&mut self) {
         let want =
-            !self.opt.check && self.app.config.don_ram.windows_nam_im && self.src.hidden.is_some();
+            !self.opt.check && self.app.config.ram.quiet_windows && self.src.hidden.is_some();
         match (want, self.src.quiet.is_some()) {
             (true, false) => {
                 let path = platform_procs::quiet_state_path(self.files.local());
@@ -3454,11 +3454,11 @@ impl Shell {
     fn on_timer(&mut self, id: usize) {
         let _cost = match id {
             TIMER_WAVE => None, // wave_tick đã tính riêng
-            TIMER_TERM => Some(crate::ram::cost("hen-terminal")),
-            TIMER_FS_EDGE => Some(crate::ram::cost("mep")),
-            TIMER_TRAY => Some(crate::ram::cost("menu-khay")),
-            TIMER_HOP => Some(crate::ram::cost("nhay")),
-            _ => Some(crate::ram::cost("hen-shell")),
+            TIMER_TERM => Some(crate::ram::cost("timer-terminal")),
+            TIMER_FS_EDGE => Some(crate::ram::cost("edge")),
+            TIMER_TRAY => Some(crate::ram::cost("tray-menu")),
+            TIMER_HOP => Some(crate::ram::cost("caret")),
+            _ => Some(crate::ram::cost("timer-shell")),
         };
         match id {
             TIMER_WAKE => {
@@ -4134,12 +4134,12 @@ fn sample_dirty(app: &App, old: pilune_core::data::Sample, visible: bool) -> boo
     if app.open.is_some() || app.settings.is_some() || app.sorting.is_some() {
         return true;
     }
-    if !visible || app.side_of("may_tinh").is_none() {
+    if !visible || app.side_of("machine").is_none() {
         return false;
     }
     let new = app.sample;
     old.gpu.is_some() != new.gpu.is_some()
-        || app.bar_parts("may_tinh").into_iter().any(|(part, shown)| {
+        || app.bar_parts("machine").into_iter().any(|(part, shown)| {
             shown && match part {
                 settings::Part::Machine(Tab::Gpu) => old.gpu != new.gpu,
                 settings::Part::Machine(Tab::Ram) => old.ram.percent().min(100) != new.ram.percent().min(100),
@@ -4253,7 +4253,7 @@ fn perf_minute() {
 #[test]
 fn perf_sample() {
     let mut app = App::new(Config::default(), Default::default());
-    app.config.may_tinh.hien = vec!["cpu".into()];
+    app.config.machine.show = vec!["cpu".into()];
     let mut frames = 0;
     for i in 1..=30 {
         let old = app.sample;
@@ -4268,12 +4268,12 @@ fn perf_sample() {
     app.sample.cpu = 12;
     assert!(sample_dirty(&app, old, true));
     assert!(!sample_dirty(&app, old, false));
-    app.config.may_tinh.hien = vec!["ram".into()];
+    app.config.machine.show = vec!["ram".into()];
     assert!(!sample_dirty(&app, old, true));
     app.sample.ram.total = 100;
     app.sample.ram.used = 91;
     assert!(sample_dirty(&app, old, true));
-    app.config.may_tinh.hien = vec!["gpu".into()];
+    app.config.machine.show = vec!["gpu".into()];
     let old = app.sample;
     app.sample.gpu = Some(0);
     assert!(sample_dirty(&app, old, true));
@@ -4323,7 +4323,7 @@ fn wave_levels(step: usize, peak: f32) -> [f32; 4] {
 
 /// App vẫn giữ banner của Windows khi Pilune nhận phần báo tin, `None` là để Windows tự lo.
 fn own_banners(c: &Config, check: bool, took_over: bool) -> Option<Vec<String>> {
-    (c.pill.an_banner && !check && took_over).then(|| c.pill.bo_qua_app.clone())
+    (c.pill.hide_banners && !check && took_over).then(|| c.pill.ignored_apps.clone())
 }
 
 fn wave_visible(app: &App, i: MonitorId, bar: bool) -> bool {
@@ -4397,20 +4397,20 @@ fn set_glass_blur_updates_ui_and_clears_frame_cache() {
     use pilune_core::look::Material;
     let ui = Ui::new().expect("Ui::new");
     let mut cfg = Config::default();
-    cfg.giao_dien.chat_lieu = Material::KinhMo;
-    cfg.giao_dien.kinh = true;
-    cfg.giao_dien.kinh_mo = 60;
+    cfg.appearance.material = Material::FrostedGlass;
+    cfg.appearance.glass = true;
+    cfg.appearance.glass_blur = 60;
     apply_look_ui(&ui, &cfg);
 
     let mut app = App::new(cfg, Default::default());
     let mut cached_frames = 3usize;
 
-    // Bấm đổi thanh Độ mờ: core sửa thẳng `app.config.giao_dien.kinh_mo` trước khi ghi file.
+    // Bấm đổi thanh Độ mờ: core sửa thẳng `app.config.appearance.glass_opacity` trước khi ghi file.
     let _ = app.on(
         100,
         Msg::Do(0, Action::Settings(settings::Do::SetGlass { blur: Some(10), opacity: None, tint: None })),
     );
-    assert_eq!(app.config.giao_dien.kinh_mo, 10);
+    assert_eq!(app.config.appearance.glass_blur, 10);
 
     // Sau đợt xử lý tin, Ui phải nhận sigma mới và xoá bộ nhớ đệm khung.
     let changed = sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0);
@@ -4447,9 +4447,9 @@ mod chat_tests {
     fn shortcuts() {
         let mut c = pilune_core::config::Config::default();
         assert!(keys_want(&c, false).chat.is_none());
-        c.tro_chuyen.bat = true;
+        c.chat.enabled = true;
         assert_eq!(keys_want(&c, false).chat, pilune_core::snap::parse_shortcut("Alt+C"));
-        c.tro_chuyen.phim.clear();
+        c.chat.shortcut.clear();
         assert!(keys_want(&c, false).chat.is_none());
     }
 }

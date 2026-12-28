@@ -1,4 +1,4 @@
-//! Sổ giao dịch chống mất điện trong `%LOCALAPPDATA%\Pilune\sap-xep\`, `FlushFileBuffers` ở bước ghi ý định và sau từng file.
+//! Sổ giao dịch chống mất điện trong `%LOCALAPPDATA%\Pilune\sort\`, `FlushFileBuffers` ở bước ghi ý định và sau từng file.
 
 use pilune_core::t;
 use std::collections::{HashMap, HashSet};

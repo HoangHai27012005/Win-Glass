@@ -1,63 +1,63 @@
-ten = "OpenRouter"
-mo_ta = "Tiền còn lại và đã dùng"
-nhom = "Viết code"
+name = "OpenRouter"
+description = "Tiền còn lại và đã dùng"
+group = "Viết code"
 icon = "i-openrouter"
-nhip = 900
-trang_khoa = "https://openrouter.ai/settings/keys"
-huong_dan = "https://openrouter.ai/settings/keys"
+interval = 900
+key_page = "https://openrouter.ai/settings/keys"
+guide = "https://openrouter.ai/settings/keys"
 
-[dang_nhap]
-may_chu = "https://openrouter.ai"
-quyen = []
-o = "khoa"
+[login]
+server = "https://openrouter.ai"
+scopes = []
+field = "key"
 
-[[buoc]]
-chu = "Chọn Create Key rồi đặt hạn mức chi tiêu thấp."
+[[step]]
+text = "Chọn Create Key rồi đặt hạn mức chi tiêu thấp."
 link = "https://openrouter.ai/settings/keys"
 
-[[buoc]]
-chu = "Chép cả dòng API Key của tài khoản cá nhân."
+[[step]]
+text = "Chép cả dòng API Key của tài khoản cá nhân."
 
-[[buoc]]
-chu = "Với tổ chức, tạo Management key chỉ đọc."
+[[step]]
+text = "Với tổ chức, tạo Management key chỉ đọc."
 link = "https://openrouter.ai/settings/management-keys"
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá đọc số dư"
-goi_y = "sk-or-v1-…"
-giai_thich = "Lấy trong Keys hoặc Management Keys của tổ chức."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá đọc số dư"
+placeholder = "sk-or-v1-…"
+help = "Lấy trong Keys hoặc Management Keys của tổ chức."
+secret = true
 
-[[hoi]]
-ten = "du"
+[[request]]
+name = "balance"
 url = "https://openrouter.ai/api/v1/credits"
-dau = { Authorization = "Bearer {o.khoa}" }
+headers = { Authorization = "Bearer {field.key}" }
 
-[thanh]
-manh = [
-  { so = "{du.data.total_credits|tru:=du.data.total_usage|tien:USD}" },
-  { vong = "{du.data.total_credits|tru:=du.data.total_usage|chia:=du.data.total_credits}" },
+[bar]
+pieces = [
+  { number = "{balance.data.total_credits|subtract:=balance.data.total_usage|money:USD}" },
+  { ring = "{balance.data.total_credits|subtract:=balance.data.total_usage|divide:=balance.data.total_credits}" },
 ]
 
-[[the]]
-loai = "so_lon"
-gia_tri = "{du.data.total_credits|tru:=du.data.total_usage|tien:USD}"
-don_vi = "còn lại"
-ghi_chu = "Đã nạp {du.data.total_credits|tien:USD}"
-vong = "{du.data.total_credits|tru:=du.data.total_usage|chia:=du.data.total_credits}"
-vong_chu = "{du.data.total_credits|tru:=du.data.total_usage|chia:=du.data.total_credits|nhan_voi:100|so:0}%"
+[[card]]
+kind = "big_number"
+value = "{balance.data.total_credits|subtract:=balance.data.total_usage|money:USD}"
+unit = "còn lại"
+note = "Đã nạp {balance.data.total_credits|money:USD}"
+ring = "{balance.data.total_credits|subtract:=balance.data.total_usage|divide:=balance.data.total_credits}"
+ring_text = "{balance.data.total_credits|subtract:=balance.data.total_usage|divide:=balance.data.total_credits|multiply:100|number:0}%"
 
-[[the]]
-loai = "dong"
-muc = [
-  { tieu_de = "Đã nạp", gia_tri = "{du.data.total_credits|tien:USD}" },
-  { tieu_de = "Đã dùng", gia_tri = "{du.data.total_usage|tien:USD}" },
+[[card]]
+kind = "rows"
+items = [
+  { title = "Đã nạp", value = "{balance.data.total_credits|money:USD}" },
+  { title = "Đã dùng", value = "{balance.data.total_usage|money:USD}" },
 ]
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Nạp thêm", url = "https://openrouter.ai/settings/credits", chinh = true },
-  { ten = "Xem mức dùng", url = "https://openrouter.ai/activity" },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Nạp thêm", url = "https://openrouter.ai/settings/credits", primary = true },
+  { name = "Xem mức dùng", url = "https://openrouter.ai/activity" },
 ]

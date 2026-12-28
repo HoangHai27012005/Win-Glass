@@ -259,7 +259,7 @@ fn procs_tab_renders_groups_detail_file_lock_and_machine_tiles_cleanly() {
     // 1. Ba nhóm Ứng dụng, Chạy nền, Windows + gộp con + chiếc lá tiết kiệm.
     let mut app = setup_app(&ink);
     let node_groups = view::card(&Cx::new(&app, 0, &ink), &Card::Machine(Tab::Procs));
-    let laid_groups = check_and_save("tien-trinh-nhom", &ink, &node_groups, 600.0);
+    let laid_groups = check_and_save("process-group", &ink, &node_groups, 600.0);
     assert_eq!(laid_groups.rect.w, 380.0);
     let txt = texts(&node_groups).join("|");
     for want in [
@@ -279,7 +279,7 @@ fn procs_tab_renders_groups_detail_file_lock_and_machine_tiles_cleanly() {
     app.on(1_200, Msg::Do(0, Action::Procs(Do::Select(Some(vscode_key)))));
     app.on(1_250, Msg::Do(0, Action::Procs(Do::ToggleExpand(vscode_key))));
     let node_detail = view::card(&Cx::new(&app, 0, &ink), &Card::Machine(Tab::Procs));
-    let laid_detail = check_and_save("tien-trinh-chi-tiet", &ink, &node_detail, 600.0);
+    let laid_detail = check_and_save("process-detail", &ink, &node_detail, 600.0);
     assert_eq!(laid_detail.rect.w, 380.0);
     let txt_detail = texts(&node_detail).join("|");
     for want in [
@@ -315,7 +315,7 @@ fn procs_tab_renders_groups_detail_file_lock_and_machine_tiles_cleanly() {
         })),
     );
     let node_lock = view::card(&Cx::new(&app, 0, &ink), &Card::Machine(Tab::Procs));
-    let laid_lock = check_and_save("tien-trinh-khoa-file", &ink, &node_lock, 600.0);
+    let laid_lock = check_and_save("process-file-locks", &ink, &node_lock, 600.0);
     assert_eq!(laid_lock.rect.w, 380.0);
     let txt_lock = texts(&node_lock).join("|");
     for want in [
@@ -331,19 +331,19 @@ fn procs_tab_renders_groups_detail_file_lock_and_machine_tiles_cleanly() {
     // 4. Các tab CPU / RAM với 4 ô tab mới (đặt cạnh để soi bố cục không bị chèn chữ).
     let mut app_cpu = sample::app(&|name| sample_pic(&ink, name));
     let node_cpu = view::card(&Cx::new(&app_cpu, 0, &ink), &Card::Machine(Tab::Cpu));
-    let laid_cpu = check_and_save("the-pc-cpu-4tab", &ink, &node_cpu, 600.0);
+    let laid_cpu = check_and_save("card-pc-cpu-4tab", &ink, &node_cpu, 600.0);
     assert_eq!(laid_cpu.rect.w, 380.0);
 
     app_cpu.detail = Some(sample::detail_ram(&|name| sample_pic(&ink, name)));
     let node_ram = view::card(&Cx::new(&app_cpu, 0, &ink), &Card::Machine(Tab::Ram));
-    let laid_ram = check_and_save("the-pc-ram-4tab", &ink, &node_ram, 600.0);
+    let laid_ram = check_and_save("card-pc-ram-4tab", &ink, &node_ram, 600.0);
     assert_eq!(laid_ram.rect.w, 380.0);
 
     // 5. Trang Dọn RAM trong Cài đặt có công tắc "Cho phần Windows đã thay nằm im".
     let s = Settings { tab: SetTab::Memory, ..Settings::default() };
     let f = pilune::frames::settings(&Cx::new(&app_cpu, 0, &ink), &s);
     let node_set = f.content.fill(f.fill);
-    let laid_set = check_and_save("cai-dat-don-ram", &ink, &node_set, 1200.0);
+    let laid_set = check_and_save("settings-ram-cleanup", &ink, &node_set, 1200.0);
     assert_eq!((laid_set.rect.w, laid_set.rect.h), view::settings::SIZE);
     let txt_set = texts(&node_set).join("|");
     assert!(txt_set.contains("Cho phần Windows đã thay nằm im"), "thiếu công tắc nằm im: {txt_set}");

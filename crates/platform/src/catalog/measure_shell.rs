@@ -85,8 +85,8 @@ fn measure_shell_handles() {
     let path = exe.to_str().unwrap();
     repeat("ImageFactory", || icons::plain_icon(path, 32).unwrap());
     repeat("SHGetFileInfo", || crate::shelf::type_icon(".exe").unwrap());
-    repeat("khay", crate::tray::default_pins);
-    repeat("ghim", apps::taskbar_pins);
+    repeat("tray", crate::tray::default_pins);
+    repeat("pins", apps::taskbar_pins);
     repeat("tên", || apps::resolve_app_name(path, None));
     repeat("icon STA tạm", || {
         std::thread::scope(|s| {

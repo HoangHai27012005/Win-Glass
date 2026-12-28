@@ -41,16 +41,16 @@ fn layouts_page_offers_every_grid_and_every_saved_layout() {
     let mut app = sample::app(&|name| sample_pic(&ink, name));
     let open = Action::Open(Place::Panel(Page::Layouts));
 
-    let empty = look("bo-cuc-trong", &ink, &app, Page::Layouts);
+    let empty = look("layouts-empty", &ink, &app, Page::Layouts);
     assert!(Grid::ALL.iter().all(|g| empty.contains(&Action::Layout(Do::Grid(*g)))));
-    assert!(look("bang-co-o-bo-cuc", &ink, &app, Page::Home).contains(&open));
+    assert!(look("panel-with-layouts-tile", &ink, &app, Page::Home).contains(&open));
 
     let ids: Vec<isize> = app.apps.iter().flat_map(|a| &a.windows).map(|w| w.id).collect();
     save(&mut app, "Viết code", &ids);
     save(&mut app, "Họp và ghi chép với cả nhóm vào mỗi sáng thứ hai", &ids[..2]);
     save(&mut app, "", &ids[1..4]);
     app.on(20, Msg::Do(0, Action::Layout(Do::Grid(Grid::Halves))));
-    let full = look("bo-cuc", &ink, &app, Page::Layouts);
+    let full = look("layouts", &ink, &app, Page::Layouts);
     assert!((1..=3).all(|i| full.contains(&Action::Layout(Do::Use(i))) && full.contains(&Action::Layout(Do::Remove(i)))));
     assert!(full.contains(&Action::Layout(Do::Undo)));
     assert_eq!(app.saved.layouts[2].name, "Bố cục 1");
@@ -58,6 +58,6 @@ fn layouts_page_offers_every_grid_and_every_saved_layout() {
     // Không có cửa sổ nào thì không có gì để xếp.
     app.on(30, Msg::Event(Event::Apps(vec![])));
     app.saved.layouts.clear();
-    assert!(!look("bo-cuc-khong-cua-so", &ink, &app, Page::Layouts).contains(&Action::Layout(Do::Grid(Grid::Halves))));
-    assert!(!look("bang-khong-bo-cuc", &ink, &app, Page::Home).contains(&open));
+    assert!(!look("layouts-no-windows", &ink, &app, Page::Layouts).contains(&Action::Layout(Do::Grid(Grid::Halves))));
+    assert!(!look("panel-no-layouts", &ink, &app, Page::Home).contains(&open));
 }

@@ -1444,7 +1444,7 @@ impl Host {
         let t_win_dir = win_dir.clone();
 
         let thread = thread::Builder::new()
-            .name("khay".into())
+            .name("tray".into())
             .spawn(move || run_thread(emit, t_win_dir, t_targets, t_placed, t_launch, (tx, endpoint, pause_flag)))
             .map_err(|e| format!("Không tạo được luồng khay: {e}"))?;
 

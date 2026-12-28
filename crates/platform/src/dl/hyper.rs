@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn lists_downloads_and_controls_them_over_mock_jsonrpc() {
-        let secret = "tok-bi-mat-999";
+        let secret = "secret-token-999";
         let rpc = MockRpc::start(secret, true, |method, params| match method {
             "hd.state" => Ok(json!({
                 "downloads": [
@@ -725,19 +725,19 @@ mod tests {
         client.remove("0000000000000004", true).unwrap();
 
         let recorded = rpc.reqs.lock().unwrap();
-        assert!(recorded.iter().all(|r| r.params.first().and_then(Value::as_str) == Some("token:tok-bi-mat-999")));
+        assert!(recorded.iter().all(|r| r.params.first().and_then(Value::as_str) == Some("token:secret-token-999")));
         assert!(recorded.iter().any(|r| r.method == "aria2.removeDownloadResult"));
     }
 
     #[test]
     fn rpc_errors_never_leak_token_and_detects_magnet_and_torrent() {
-        let rpc = MockRpc::start("dung-token", false, |_, _| Ok(json!({})));
+        let rpc = MockRpc::start("right-token", false, |_, _| Ok(json!({})));
         let dir = TempDir::new();
         let rpc_path = dir.0.join("rpc.json");
         fs::write(&rpc_path, format!(r#"{{"port": {}, "token": "sai-token-khong-lo"}}"#, rpc.port)).unwrap();
         let client = Client::from_rpc_file(&rpc_path).unwrap();
         let err = client.list().unwrap_err();
-        assert!(!err.to_string().contains("sai-token-khong-lo"));
+        assert!(!err.to_string().contains("wrong-token-not-leaked"));
 
         assert!(is_magnet("magnet:?xt=urn:btih:abc"));
         assert!(is_magnet("  MAGNET:?xt=urn:btih:abc  "));

@@ -227,13 +227,13 @@ impl App {
     }
 
     fn code_app(&self) -> Option<String> {
-        let c = &self.config.thoi_gian_code;
-        if !c.bat || self.away || self.idle || self.clock.year == 0 {
+        let c = &self.config.coding_time;
+        if !c.enabled || self.away || self.idle || self.clock.year == 0 {
             return None;
         }
         let app = self.apps.iter().find(|a| a.windows.iter().any(|w| w.active))?;
         let (id, name) = (app.id.to_lowercase(), app.name.to_lowercase());
-        let extra = c.app.iter().map(|a| a.to_lowercase()).any(|a| !a.is_empty() && (name == a || id.contains(&a)));
+        let extra = c.apps.iter().map(|a| a.to_lowercase()).any(|a| !a.is_empty() && (name == a || id.contains(&a)));
         (extra || CODE_APPS.iter().any(|a| id.contains(a))).then(|| app.name.clone())
     }
 
@@ -253,9 +253,9 @@ impl App {
         let look = if self.away {
             Look::default()
         } else {
-            let ports = self.side_of("cong_dev").is_some() || self.tile_visible("cong_dev");
+            let ports = self.side_of("dev_ports").is_some() || self.tile_visible("dev_ports");
             let walls = self.settings.as_ref().filter(|s| s.tab == crate::settings::Tab::Walls && s.find.trim().is_empty());
-            look(self.open.as_ref(), ports, self.tile_visible("du_an"), walls.map(|s| s.wall_ask()))
+            look(self.open.as_ref(), ports, self.tile_visible("project"), walls.map(|s| s.wall_ask()))
         };
         if look != self.coding.private.look {
             if look.walls != self.coding.private.look.walls {
@@ -753,7 +753,7 @@ mod tests {
     #[test]
     fn code_time_is_kept_by_day_and_saved_every_five_minutes() {
         let mut app = app();
-        app.config.thoi_gian_code.app = vec!["Blender".into()];
+        app.config.coding_time.apps = vec!["Blender".into()];
         app.saved.code = vec![CodeDay { day: 1, apps: vec![("Cũ".into(), 9)] }];
         app.on(0, Msg::Event(using("c:\\x\\blender.exe", "Blender")));
         assert!(!app.on(60_000, Msg::Event(Event::Clock(clock(24, 10, 2)))).iter().any(|f| matches!(f, Effect::Save(_))));
@@ -767,7 +767,7 @@ mod tests {
         let week = app.code_week();
         assert_eq!(week[6].0, app.clock.weekday);
         assert_eq!(week[5].1, 60);
-        app.config.thoi_gian_code.bat = false;
+        app.config.coding_time.enabled = false;
         app.on(601_000, Msg::Event(Event::Wake));
         let before = app.saved.code.clone();
         app.on(640_000, Msg::Event(Event::Wake));
@@ -903,7 +903,7 @@ mod tests {
 
         // Phím 1..9 dán nhanh khi ô tìm đang trống, không dán khi đang gõ tìm.
         app.on(70, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
-        app.on(75, Msg::Do(0, Action::Clip(ClipDo::Query("cam".into()))));
+        app.on(75, Msg::Do(0, Action::Clip(ClipDo::Query("ban".into()))));
         let fx = app.on(80, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Digit(1)))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::ClipPaste { .. })));
         app.on(85, Msg::Do(0, Action::Clip(ClipDo::ClearQuery)));

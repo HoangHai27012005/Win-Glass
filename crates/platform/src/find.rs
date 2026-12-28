@@ -115,7 +115,7 @@ impl Finder {
         let emit = self.emit.clone();
         let idle = self.idle;
         p.worker = Some(thread::Builder::new()
-            .name("tim-file".into())
+            .name("find-files".into())
             .spawn(move || worker_loop(&shared, &emit, idle))
             .expect("không tạo được luồng tìm file"));
     }
@@ -981,7 +981,7 @@ fn is_existing_file_fast(path: &Path, dead_net_roots: &mut HashSet<String>) -> b
         }
         let owned = path.to_path_buf();
         let (tx, rx) = mpsc::sync_channel(1);
-        let _ = thread::Builder::new().name("tim-mang".into()).spawn(move || {
+        let _ = thread::Builder::new().name("find-network".into()).spawn(move || {
             let ok = fs::metadata(&owned).is_ok_and(|m| m.is_file());
             let _ = tx.send(ok);
         });
@@ -1200,7 +1200,7 @@ mod tests {
         let finder = Finder::start_with(
             emit,
             Backend::Mock(Box::new(move |query, _repos, _recent, stale| {
-                if query == "lan-cu" {
+                if query == "old-scan" {
                     let _ = started_tx.send(());
                     let deadline = Instant::now() + Duration::from_secs(2);
                     while Instant::now() < deadline {
@@ -1212,7 +1212,7 @@ mod tests {
                     }
                     return vec![FileHit {
                         path: r"C:\tmp\cu.txt".into(),
-                        name: "cu.txt".into(),
+                        name: "old.txt".into(),
                         folder: "tmp".into(),
                         kind: FileKind::Document,
                         used: None,
@@ -1220,7 +1220,7 @@ mod tests {
                 }
                 vec![FileHit {
                     path: r"C:\tmp\moi.rs".into(),
-                    name: "moi.rs".into(),
+                    name: "new.rs".into(),
                     folder: "tmp".into(),
                     kind: FileKind::Code,
                     used: None,
@@ -1229,11 +1229,11 @@ mod tests {
         );
 
         // Chờ lần tìm 1 thật sự bắt đầu chạy rồi mới gửi lần tìm 2 đè lên.
-        finder.find(1, "lan-cu".into(), vec![]);
+        finder.find(1, "old-scan".into(), vec![]);
         started_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("lần tìm cũ không bắt đầu");
-        finder.find(2, "lan-moi".into(), vec![]);
+        finder.find(2, "new-scan".into(), vec![]);
 
         let ev = rx
             .recv_timeout(Duration::from_secs(1))
@@ -1242,7 +1242,7 @@ mod tests {
             Event::Files(seq, hits) => {
                 assert_eq!(seq, 2, "lần tìm cũ không được phát sự kiện");
                 assert_eq!(hits.len(), 1);
-                assert_eq!(hits[0].name, "moi.rs");
+                assert_eq!(hits[0].name, "new.rs");
             }
             other => panic!("sự kiện ngoài ý muốn: {other:?}"),
         }
@@ -1269,19 +1269,19 @@ mod tests {
         fs::write(&in_repo, "fn main() {}\n").unwrap();
 
         // Thư mục cùng tiền tố nhưng không thuộc repo.
-        let sibling = tmp.0.join("pilune-demo-khac");
+        let sibling = tmp.0.join("pilune-demo-other");
         fs::create_dir_all(&sibling).unwrap();
-        let in_sibling = sibling.join("ghi-chu.md");
+        let in_sibling = sibling.join("notes.md");
         fs::write(&in_sibling, "# ghi chu\n").unwrap();
 
         // Thư mục thường ngoài repo.
         let docs = tmp.0.join("TaiLieu");
         fs::create_dir_all(&docs).unwrap();
-        let outside = docs.join("anh.png");
+        let outside = docs.join("picture.png");
         fs::write(&outside, b"png").unwrap();
 
         // File đã xoá và thư mục: phải bị bỏ qua.
-        let gone = docs.join("da-xoa.txt");
+        let gone = docs.join("deleted.txt");
         fs::write(&gone, "bye").unwrap();
 
         create_shortcut(&recent_dir.join("outside.lnk"), &outside);
@@ -1309,11 +1309,11 @@ mod tests {
         assert_eq!(hits[0].folder, "pilune-demo");
         assert_eq!(hits[0].kind, FileKind::Code);
 
-        assert_eq!(hits[1].name, "ghi-chu.md");
-        assert_eq!(hits[1].folder, "pilune-demo-khac");
+        assert_eq!(hits[1].name, "notes.md");
+        assert_eq!(hits[1].folder, "pilune-demo-other");
         assert_eq!(hits[1].kind, FileKind::Document);
 
-        assert_eq!(hits[2].name, "anh.png");
+        assert_eq!(hits[2].name, "picture.png");
         assert_eq!(hits[2].folder, "TaiLieu");
         assert_eq!(hits[2].kind, FileKind::Image);
     }
@@ -1324,7 +1324,7 @@ mod tests {
             return;
         };
         let tmp = TempDir::new("ls-files");
-        let repo_dir = tmp.0.join("repo-mau");
+        let repo_dir = tmp.0.join("sample-repo");
         fs::create_dir_all(&repo_dir).unwrap();
 
         let run_git = |args: &[&str]| {
@@ -1343,7 +1343,7 @@ mod tests {
 
         let repos = vec![Repo {
             path: repo_dir.to_string_lossy().into_owned(),
-            name: "repo-mau".into(),
+            name: "sample-repo".into(),
             branch: "main".into(),
             dirty: 0,
             ahead: 0,

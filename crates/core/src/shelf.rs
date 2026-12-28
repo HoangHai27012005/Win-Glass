@@ -171,8 +171,8 @@ mod tests {
     #[test]
     fn shelf_drag_drop_actions_and_widget_face() {
         let mut app = App::new(Config::default(), Saved::default());
-        // Chưa có file: tiện ích `ke` hiện số 0.
-        let face0 = app.face("ke").expect("tiện ích ke phải có mặt");
+        // Chưa có file: tiện ích `shelf` hiện số 0.
+        let face0 = app.face("shelf").expect("tiện ích ke phải có mặt");
         assert_eq!(face0.chip, vec![crate::widget::Bit::Number("0".into())]);
 
         // Kéo file tới pill: pill chuyển sang DropFile.
@@ -185,7 +185,7 @@ mod tests {
         assert!(fx.contains(&Effect::ShelfAdd(vec![r"C:\a.png".into(), r"C:\b.pdf".into()])));
         assert_eq!(app.pill, Pill::Said("Đã cất 2 file".into()));
 
-        // Nguồn gửi danh sách 2 file: tiện ích `ke` hiện số 2.
+        // Nguồn gửi danh sách 2 file: tiện ích `shelf` hiện số 2.
         app.on(
             300,
             Msg::Event(Event::Shelf(vec![
@@ -207,7 +207,7 @@ mod tests {
                 },
             ])),
         );
-        assert_eq!(app.face("ke").unwrap().chip, vec![crate::widget::Bit::Number("2".into())]);
+        assert_eq!(app.face("shelf").unwrap().chip, vec![crate::widget::Bit::Number("2".into())]);
 
         // Mở trang Kệ file gửi ShelfRefresh; bấm mở file / mở thư mục / bỏ / bỏ hết phát đúng Effect.
         let fx_open = app.on(400, Msg::Do(0, Action::Open(Place::Panel(Page::Shelf))));

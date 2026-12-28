@@ -44,8 +44,8 @@ fn main() -> ExitCode {
     if let Some(at) = args.iter().position(|a| a == "--hook") {
         return hooks::relay(args.get(at + 1).map_or("", String::as_str));
     }
-    if has("--go-cai") {
-        return install::uninstall_cli(has("--im-lang"));
+    if has("--uninstall") {
+        return install::uninstall_cli(has("--silent"));
     }
     if has("--restore") {
         pilune_platform::procs::restore_quiet_windows();
@@ -55,10 +55,10 @@ fn main() -> ExitCode {
         return done;
     }
     if has("--bar") {
-        if needs_guard(has("--khong-an-taskbar"), taskbar::has_guard()) {
+        if needs_guard(has("--keep-taskbar"), taskbar::has_guard()) {
             return taskbar::guard(&["--bar"]);
         }
-        return shell::run(Options { take_over: !has("--khong-an-taskbar"), check: has("--check") });
+        return shell::run(Options { take_over: !has("--keep-taskbar"), check: has("--check") });
     }
     taskbar::guard(&["--bar"])
 }

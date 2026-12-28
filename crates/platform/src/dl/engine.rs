@@ -1,4 +1,4 @@
-//! Động cơ tải file nhiều kết nối: tự tăng kết nối 4..=16, chia việc lại, ghi thẳng vào `.pilune-tai`,
+//! Động cơ tải file nhiều kết nối: tự tăng kết nối 4..=16, chia việc lại, ghi thẳng vào `.pilune-part`,
 //! lưu trạng thái mỗi 2 giây và tải lại từ đầu khi file trên máy chủ thay đổi.
 
 use pilune_core::{t, tf};
@@ -168,7 +168,7 @@ impl Shared {
         let Some((path, saved)) = built else {
             return;
         };
-        // Đồng bộ dữ liệu `.pilune-tai` xuống đĩa trước khi ghi mốc tiến độ `.pilune-tai.json`.
+        // Đồng bộ dữ liệu `.pilune-part` xuống đĩa trước khi ghi mốc tiến độ `.pilune-part.json`.
         if let Some(pf) = &part_file
             && pf.sync_all().is_err()
         {
@@ -249,7 +249,7 @@ impl Job {
         });
         let bg = shared.clone();
         let handle = thread::Builder::new()
-            .name("pilune-tai".into())
+            .name("pilune-download".into())
             .spawn(move || run_job(&bg, None))
             .ok();
         Self { shared, handle }
@@ -314,7 +314,7 @@ impl Job {
         });
         let bg = shared.clone();
         let handle = thread::Builder::new()
-            .name("pilune-tai".into())
+            .name("pilune-download".into())
             .spawn(move || run_job(&bg, Some(saved)))
             .ok();
         Ok(Self { shared, handle })
@@ -435,7 +435,7 @@ fn validator_changed(
     !can_resume_validators(old_etag, old_lm, old_total, new_etag, new_lm, new_total)
 }
 
-/// Kiểm tra độ dài, độ phủ không chồng lấn và dấu kiểm CRC32 từng đoạn đã ghi trên chính handle `.pilune-tai`.
+/// Kiểm tra độ dài, độ phủ không chồng lấn và dấu kiểm CRC32 từng đoạn đã ghi trên chính handle `.pilune-part`.
 fn verify_part_integrity(part_file: &File, prev: &SavedState, shared: &Shared) -> bool {
     let Some(total) = prev.total else {
         return false;
@@ -807,7 +807,7 @@ fn spawn_worker(shared: &Arc<Shared>, part_file: &Arc<File>) -> JoinHandle<()> {
     let f = part_file.clone();
     s.active_conns.fetch_add(1, Ordering::AcqRel);
     thread::Builder::new()
-        .name("pilune-tai-luong".into())
+        .name("pilune-download-part".into())
         .spawn(move || {
             worker_loop(&s, &f);
             s.active_conns.fetch_sub(1, Ordering::AcqRel);
@@ -1555,8 +1555,8 @@ mod tests {
         let Phase::Done(path) = snap.phase else { panic!("phải xong: {snap:?}") };
         assert_eq!(fs::metadata(&path).unwrap().len(), total);
         assert_eq!(sha256_file(&path), sha256_pattern(1, total));
-        assert!(!dir.0.join("big.bin.pilune-tai").exists());
-        assert!(!dir.0.join("big.bin.pilune-tai.json").exists());
+        assert!(!dir.0.join("big.bin.pilune-part").exists());
+        assert!(!dir.0.join("big.bin.pilune-part.json").exists());
         let zone = fs::read_to_string(format!("{}:Zone.Identifier", path.display())).unwrap();
         assert!(zone.contains("ZoneId=3"));
     }
@@ -1705,7 +1705,7 @@ mod tests {
         let eng_cfg = EngineConfig { free_space_override: Some(1024), ..EngineConfig::default() };
         let snap = Job::start(srv.url("/no-space.bin"), dir.0.clone(), eng_cfg, noop()).wait();
         assert!(matches!(snap.phase, Phase::Failed(_)), "hết ổ đĩa phải báo trước: {snap:?}");
-        assert!(!dir.0.join("no-space.bin.pilune-tai").exists());
+        assert!(!dir.0.join("no-space.bin.pilune-part").exists());
     }
 
     #[test]
@@ -1757,8 +1757,8 @@ mod tests {
         job.cancel();
         let cancelled = job.wait();
         assert_eq!(cancelled.phase, Phase::Cancelled);
-        assert!(!dir.0.join("cancel.bin.pilune-tai").exists());
-        assert!(!dir.0.join("cancel.bin.pilune-tai.json").exists());
+        assert!(!dir.0.join("cancel.bin.pilune-part").exists());
+        assert!(!dir.0.join("cancel.bin.pilune-part.json").exists());
         assert!(!dir.0.join("cancel.bin").exists());
     }
 
@@ -1853,7 +1853,7 @@ mod tests {
     fn allocate_part_path_is_exclusive_and_never_truncates_existing() {
         let dir = TempDir::new();
         let reg = dir.0.join("reg.json");
-        let existing = dir.0.join("doc.pdf.pilune-tai");
+        let existing = dir.0.join("doc.pdf.pilune-part");
         fs::write(&existing, b"EXISTING-DATA").unwrap();
         let (p1, s1, f1, _, _) = allocate_part_path(&dir.0, "doc.pdf", &reg, "https://example.com/doc.pdf").unwrap();
         let (p2, s2, f2, _, _) = allocate_part_path(&dir.0, "doc.pdf", &reg, "https://example.com/doc.pdf").unwrap();

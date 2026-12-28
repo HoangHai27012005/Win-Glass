@@ -74,7 +74,7 @@ fn batteries_and_bluetooth_in_both_languages() {
             },
         ]);
         assert!(draw(&app, ControlPage::Main, "laptop-4").contains(&"+2".to_owned()));
-        let details = draw(&app, ControlPage::Batteries, "danh-sach");
+        let details = draw(&app, ControlPage::Batteries, "list");
         assert!(details.contains(&keyboard.to_owned()));
         assert!(details.contains(&t!("Không báo pin", "No battery data").to_owned()));
         app.battery = None;
@@ -96,7 +96,7 @@ fn batteries_and_bluetooth_in_both_languages() {
             battery: None,
         };
         app.control.bt.nearby.push(device.clone());
-        let words = draw(&app, ControlPage::Bluetooth, "quet");
+        let words = draw(&app, ControlPage::Bluetooth, "scan");
         for want in [
             t!("Của bạn", "Your devices"),
             t!("Thiết bị khác", "Other devices"),
@@ -106,9 +106,9 @@ fn batteries_and_bluetooth_in_both_languages() {
             assert!(words.contains(&want.to_owned()));
         }
         for (name, step) in [
-            ("so-ma", Step::Ask(Prompt::Compare(Secret("094326".into())))),
-            ("nhap-ma", Step::Ask(Prompt::Enter(Secret::default()))),
-            ("hien-ma", Step::TypingOnDevice(Secret("094326".into()))),
+            ("compare-code", Step::Ask(Prompt::Compare(Secret("094326".into())))),
+            ("enter-code", Step::Ask(Prompt::Enter(Secret::default()))),
+            ("show-code", Step::TypingOnDevice(Secret("094326".into()))),
             ("quen", Step::ConfirmForget),
         ] {
             app.control.bt.pending = Some(Pending { device: device.clone(), step, until: 60_000 });
@@ -116,6 +116,6 @@ fn batteries_and_bluetooth_in_both_languages() {
         }
         app.control.bt.pending = None;
         app.control.bt.error = Some(Failure::Rejected);
-        draw(&app, ControlPage::Bluetooth, "loi");
+        draw(&app, ControlPage::Bluetooth, "error");
     }
 }

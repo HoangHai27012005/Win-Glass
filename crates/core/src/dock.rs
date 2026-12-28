@@ -97,7 +97,7 @@ impl App {
                 if self.open.as_ref().is_some_and(|o| o.held) || self.previewing() == Some(id.as_str()) {
                     return;
                 }
-                if self.config.dock.xem_truoc && self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
+                if self.config.dock.previews && self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
                     let wait = if leaving.is_some() { SWITCH_MS } else { OPEN_MS };
                     self.state.dock.open = Some((monitor, DockTarget::App(id), now.saturating_add(wait)));
                 } else {
@@ -146,7 +146,7 @@ impl App {
                 if self.group_preview.as_deref() == Some(id.as_str()) {
                     return;
                 }
-                if self.config.dock.xem_truoc && self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
+                if self.config.dock.previews && self.apps.iter().any(|a| a.id == id && !a.windows.is_empty()) {
                     let wait = if self.group_preview.is_some() { SWITCH_MS } else { OPEN_MS };
                     self.state.dock.group_preview_open = Some((id, now.saturating_add(wait)));
                 } else if self.group_preview.is_some() {
@@ -267,7 +267,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new(Default::default(), Default::default());
-        let list = vec![entry("mot", &[1]), entry("hai", &[2, 3]), entry("tat", &[])];
+        let list = vec![entry("one", &[1]), entry("two", &[2, 3]), entry("closed", &[])];
         app.on(0, Msg::Event(Event::Apps(list)));
         app
     }
@@ -286,16 +286,16 @@ mod tests {
     fn drag_waits_then_activates_only_the_target_window() {
         let mut app = app();
         let hover = |id: &str| Msg::Do(0, Action::DragApp(id.into()));
-        app.on(0, hover("mot"));
+        app.on(0, hover("one"));
         assert!(!app.on(499, Msg::Event(Event::Wake)).contains(&Effect::Activate(1)));
         assert!(app.on(500, Msg::Event(Event::Wake)).contains(&Effect::Activate(1)));
-        app.on(600, hover("hai"));
-        assert_eq!(wake(&mut app, 1100).as_deref(), Some("hai"));
+        app.on(600, hover("two"));
+        assert_eq!(wake(&mut app, 1100).as_deref(), Some("two"));
         app.on(1200, Msg::Do(0, Action::DragWindow(2)));
         app.on(1400, Msg::Do(0, Action::DragWindow(3)));
         assert!(!app.on(1700, Msg::Event(Event::Wake)).contains(&Effect::Activate(2)));
         assert!(app.on(1900, Msg::Event(Event::Wake)).contains(&Effect::Activate(3)));
-        app.on(2000, hover("mot"));
+        app.on(2000, hover("one"));
         app.on(2100, Msg::Do(0, Action::DragAway));
         assert!(!app.on(2500, Msg::Event(Event::Wake)).contains(&Effect::Activate(1)));
     }
@@ -303,14 +303,14 @@ mod tests {
     #[test]
     fn resting_on_an_app_shows_its_windows_and_gliding_switches_at_once() {
         let mut app = app();
-        enter(&mut app, 0, "mot");
+        enter(&mut app, 0, "one");
         assert_eq!(wake(&mut app, 349), None);
-        assert_eq!(wake(&mut app, 350).as_deref(), Some("mot"));
-        enter(&mut app, 1_000, "hai");
-        assert_eq!(wake(&mut app, 1_069).as_deref(), Some("mot"), "chưa nháy tắt lúc lướt qua");
-        assert_eq!(wake(&mut app, 1_070).as_deref(), Some("hai"));
+        assert_eq!(wake(&mut app, 350).as_deref(), Some("one"));
+        enter(&mut app, 1_000, "two");
+        assert_eq!(wake(&mut app, 1_069).as_deref(), Some("one"), "chưa nháy tắt lúc lướt qua");
+        assert_eq!(wake(&mut app, 1_070).as_deref(), Some("two"));
         // App chưa mở thì không có gì để xem.
-        enter(&mut app, 2_000, "tat");
+        enter(&mut app, 2_000, "closed");
         assert_eq!(wake(&mut app, 2_400), None);
         assert_eq!(wake(&mut app, 3_000), None);
     }
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn preview_survives_the_trip_from_icon_to_card() {
         let mut app = app();
-        enter(&mut app, 0, "hai");
+        enter(&mut app, 0, "two");
         assert!(wake(&mut app, 350).is_some());
         app.on(400, Msg::Do(0, Action::AppLeave));
         app.on(600, Msg::Do(0, Action::PreviewEnter));
@@ -332,31 +332,31 @@ mod tests {
     #[test]
     fn a_late_goodbye_does_not_close_the_preview() {
         let mut app = app();
-        enter(&mut app, 0, "hai");
+        enter(&mut app, 0, "two");
         assert!(wake(&mut app, 350).is_some());
         app.on(400, Msg::Do(0, Action::PreviewEnter));
         app.on(401, Msg::Do(0, Action::AppLeave));
         assert!(wake(&mut app, 9_000).is_some(), "chuột đang ở trong thẻ");
         // Về lại đúng icon đó.
-        app.on(9_100, Msg::Do(0, Action::AppEnter("hai".into())));
+        app.on(9_100, Msg::Do(0, Action::AppEnter("two".into())));
         app.on(9_101, Msg::Do(0, Action::PreviewLeave));
         assert!(wake(&mut app, 12_000).is_some(), "chuột đang ở trên icon");
         // Từ thẻ sang icon khác thì đổi thẻ.
         app.on(12_000, Msg::Do(0, Action::PreviewEnter));
         app.on(12_001, Msg::Do(0, Action::AppLeave));
-        app.on(12_100, Msg::Do(0, Action::AppEnter("mot".into())));
+        app.on(12_100, Msg::Do(0, Action::AppEnter("one".into())));
         app.on(12_101, Msg::Do(0, Action::PreviewLeave));
-        assert_eq!(wake(&mut app, 12_200).as_deref(), Some("mot"));
+        assert_eq!(wake(&mut app, 12_200).as_deref(), Some("one"));
         // Đi hẳn thì đóng.
         app.on(13_000, Msg::Do(0, Action::AppLeave));
         assert_eq!(wake(&mut app, 13_400), None);
         // Thẻ đóng lúc chuột còn ở trong nó (bấm chọn cửa sổ): lần mở sau vẫn đóng được như thường.
-        enter(&mut app, 14_000, "hai");
+        enter(&mut app, 14_000, "two");
         assert!(wake(&mut app, 14_350).is_some());
         app.on(14_400, Msg::Do(0, Action::PreviewEnter));
         app.on(14_401, Msg::Do(0, Action::AppLeave));
         app.on(14_500, Msg::Do(0, Action::WindowClick(2)));
-        enter(&mut app, 15_000, "mot");
+        enter(&mut app, 15_000, "one");
         assert!(wake(&mut app, 15_350).is_some());
         app.on(15_400, Msg::Do(0, Action::AppLeave));
         assert_eq!(wake(&mut app, 15_800), None);
@@ -367,7 +367,7 @@ mod tests {
         let mut app = app();
         let panel = Open { monitor: 0, place: Place::Panel(Page::Home), held: true };
         app.on(0, Msg::Do(0, Action::Open(panel.place.clone())));
-        enter(&mut app, 100, "mot");
+        enter(&mut app, 100, "one");
         assert_eq!(wake(&mut app, 2_000), None);
         assert_eq!(app.open, Some(panel));
     }
@@ -375,26 +375,26 @@ mod tests {
     #[test]
     fn clicking_an_icon_beats_the_waiting_preview() {
         let mut app = app();
-        enter(&mut app, 0, "mot");
-        app.on(100, Msg::Do(0, Action::AppClick("mot".into())));
+        enter(&mut app, 0, "one");
+        app.on(100, Msg::Do(0, Action::AppClick("one".into())));
         assert_eq!(wake(&mut app, 2_000), None);
         // App nhiều cửa sổ: bấm lúc đang xem trước thì giữ lại, bấm lần nữa mới đóng.
-        enter(&mut app, 3_000, "hai");
+        enter(&mut app, 3_000, "two");
         assert!(wake(&mut app, 3_350).is_some());
-        app.on(3_400, Msg::Do(0, Action::AppClick("hai".into())));
+        app.on(3_400, Msg::Do(0, Action::AppClick("two".into())));
         assert!(app.open.as_ref().is_some_and(|o| o.held));
-        app.on(3_500, Msg::Do(0, Action::AppClick("hai".into())));
+        app.on(3_500, Msg::Do(0, Action::AppClick("two".into())));
         assert_eq!(app.open, None);
     }
 
     #[test]
     fn preview_closes_with_the_last_window() {
         let mut app = app();
-        enter(&mut app, 0, "hai");
+        enter(&mut app, 0, "two");
         assert!(wake(&mut app, 350).is_some());
-        app.on(400, Msg::Event(Event::Apps(vec![entry("hai", &[3])])));
-        assert_eq!(app.previewing(), Some("hai"), "còn một cửa sổ thì vẫn xem được");
-        app.on(500, Msg::Event(Event::Apps(vec![entry("hai", &[])])));
+        app.on(400, Msg::Event(Event::Apps(vec![entry("two", &[3])])));
+        assert_eq!(app.previewing(), Some("two"), "còn một cửa sổ thì vẫn xem được");
+        app.on(500, Msg::Event(Event::Apps(vec![entry("two", &[])])));
         assert_eq!(app.open, None);
     }
 
@@ -419,26 +419,26 @@ mod tests {
     #[test]
     fn dragging_an_app_icon_stops_zoom_and_preview() {
         let mut app = app();
-        enter(&mut app, 0, "mot");
+        enter(&mut app, 0, "one");
         app.on(50, Msg::Do(0, Action::Dock(Some(100))));
         assert!(app.dock.is_some());
 
         // Bắt đầu kéo icon: tắt phóng to và huỷ hình xem trước đang chờ.
-        let id = crate::settings::code("mot");
+        let id = crate::settings::code("one");
         app.on(100, Msg::Do(0, Action::AppSort(id, crate::msg::Sorted::Start)));
         assert_eq!(app.dock, None);
         app.on(120, Msg::Do(0, Action::Dock(Some(140))));
         assert_eq!(app.dock, None);
-        enter(&mut app, 130, "hai");
+        enter(&mut app, 130, "two");
         assert_eq!(wake(&mut app, 1_000), None);
     }
 
     #[test]
     fn hovering_a_group_opens_its_row_and_hovering_an_app_inside_shows_previews() {
         let mut cfg = crate::config::Config::default();
-        cfg.ung_dung.nhom = vec![crate::config::AppGroup { ten: "Code".into(), app: vec!["mot".into(), "hai".into()] }];
+        cfg.apps.groups = vec![crate::config::AppGroup { name: "Code".into(), apps: vec!["one".into(), "two".into()] }];
         let mut app = App::new(cfg, Default::default());
-        app.on(0, Msg::Event(Event::Apps(vec![entry("mot", &[1]), entry("hai", &[2, 3])])));
+        app.on(0, Msg::Event(Event::Apps(vec![entry("one", &[1]), entry("two", &[2, 3])])));
 
         // Trỏ vào nhóm 0 -> sau 350 ms bung hàng nhóm (không giữ tay).
         app.on(10, Msg::Do(0, Action::GroupEnter(0)));
@@ -454,17 +454,17 @@ mod tests {
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Group(0)), held: false }));
 
         // Trỏ vào app `hai` bên trong hàng nhóm -> sau 350 ms hiện hình xem trước cửa sổ.
-        app.on(2_010, Msg::Do(0, Action::GroupAppEnter("hai".into())));
+        app.on(2_010, Msg::Do(0, Action::GroupAppEnter("two".into())));
         app.on(2_359, Msg::Event(Event::Wake));
         assert_eq!(app.group_preview, None);
         app.on(2_360, Msg::Event(Event::Wake));
-        assert_eq!(app.group_preview.as_deref(), Some("hai"));
+        assert_eq!(app.group_preview.as_deref(), Some("two"));
 
         // Di chuột sang hình xem trước rồi rời đi -> đóng xem trước sau 400 ms.
         app.on(2_400, Msg::Do(0, Action::GroupAppLeave));
         app.on(2_500, Msg::Do(0, Action::GroupPreviewEnter));
         app.on(4_000, Msg::Event(Event::Wake));
-        assert_eq!(app.group_preview.as_deref(), Some("hai"));
+        assert_eq!(app.group_preview.as_deref(), Some("two"));
         app.on(4_100, Msg::Do(0, Action::GroupPreviewLeave));
         app.on(4_500, Msg::Event(Event::Wake));
         assert_eq!(app.group_preview, None);

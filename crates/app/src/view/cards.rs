@@ -429,7 +429,7 @@ fn ram(cx: &Cx) -> Node<Action> {
 }
 
 fn clean_button(cx: &Cx, short: bool) -> Node<Action> {
-    let nothing = cx.app.config.don_ram.zones().is_empty();
+    let nothing = cx.app.config.ram.zones().is_empty();
     let label = match cx.app.cleaning {
         CleanState::Running => t!("Đang dọn", "Cleaning"),
         CleanState::JustDone => t!("Đã dọn xong", "Cleanup complete"),
@@ -493,7 +493,7 @@ pub(super) fn zones() -> [(Zone, &'static str, &'static str); 8] {
 
 fn clean(cx: &Cx) -> Node<Action> {
     let accent = cx.theme().accent;
-    let on = cx.app.config.don_ram.zones();
+    let on = cx.app.config.ram.zones();
     let sizes = match &cx.app.detail {
         Some(Detail::Clean { sizes }) => *sizes,
         _ => [None; 8],
@@ -537,7 +537,7 @@ fn clean(cx: &Cx) -> Node<Action> {
             .button(name, Action::ZoneToggle(zone))
     }));
 
-    let auto = cx.app.config.don_ram.tu_don;
+    let auto = cx.app.config.ram.auto;
     kids.push(
         row([
             row([
@@ -1179,12 +1179,12 @@ fn group_card(cx: &Cx, idx: usize) -> Node<Action> {
     if apps.is_empty() {
         return list_card(cx, t!("Nhóm trống", "Empty group"), vec![]);
     }
-    let name = cx.app.config.ung_dung.nhom.get(idx).map_or("", |g| g.ten.as_str());
+    let name = cx.app.config.apps.groups.get(idx).map_or("", |g| g.name.as_str());
     let preview_app = cx
         .app
         .group_preview
         .as_deref()
-        .filter(|_| cx.app.config.dock.xem_truoc)
+        .filter(|_| cx.app.config.dock.previews)
         .and_then(|id| apps.iter().copied().find(|a| a.id == id && !a.windows.is_empty()));
 
     let cells: Vec<Node<Action>> = apps
@@ -1354,8 +1354,8 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
         Menu::App(id) => {
             let entry = cx.app.apps.iter().find(|a| a.id == *id);
             let windows = entry.map_or(0, |a| a.windows.len());
-            let pinned = cx.app.config.ung_dung.ghim.iter().flatten().any(|p| p == id);
-            let has_custom = cx.app.config.ung_dung.icon.contains_key(id);
+            let pinned = cx.app.config.apps.pinned.iter().flatten().any(|p| p == id);
+            let has_custom = cx.app.config.apps.icons.contains_key(id);
             let head_icon = match cx.app.app_icon(id) {
                 Some(p) => pic(p, 20.0, 20.0),
                 None => blank(Len::Px(20.0), 20.0),
@@ -1440,7 +1440,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
         }
         Menu::StartApp(id) => {
             let in_start = cx.app.start.pinned.contains(id);
-            let on_bar = cx.app.config.ung_dung.ghim.iter().flatten().any(|p| p == id);
+            let on_bar = cx.app.config.apps.pinned.iter().flatten().any(|p| p == id);
             let pin = |on: bool| Some(if on { "f-pin-off" } else { "f-pin" });
             let start = if in_start { t!("Bỏ ghim khỏi Start", "Unpin from Start") } else { t!("Ghim vào Start", "Pin to Start") };
             let bar = if on_bar { t!("Bỏ ghim khỏi thanh", "Unpin from bar") } else { t!("Ghim vào thanh", "Pin to bar") };
@@ -1511,7 +1511,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 }
             } else {
                 // Hình nền luôn nằm ở góc trái nên không đổi bên được.
-                if let Some(side) = cx.app.side_of(id).filter(|_| *id != "hinh_nen") {
+                if let Some(side) = cx.app.side_of(id).filter(|_| *id != "wallpaper") {
                     let (name, to) = match side {
                         Side::Left => (t!("Chuyển sang bên phải", "Move right"), Side::Right),
                         Side::Right => (t!("Chuyển sang bên trái", "Move left"), Side::Left),
@@ -1549,7 +1549,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
         }
         Menu::Group(idx) => {
             let apps = cx.app.group_apps(*idx);
-            let name = cx.app.config.ung_dung.nhom.get(*idx).map_or("", |g| g.ten.as_str());
+            let name = cx.app.config.apps.groups.get(*idx).map_or("", |g| g.name.as_str());
             let title_text = if !name.is_empty() { name.to_string() } else { tf!("Nhóm ({} app)", "Group ({} apps)", apps.len()) };
             let mut kids = vec![
                 row([super::bar::group_icon(&apps, 20.0), ellipsis(&title_text, 14.0, 600).grow()])

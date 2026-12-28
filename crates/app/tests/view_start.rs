@@ -225,7 +225,7 @@ fn start_event_and_todo_rows_render_cleanly() {
     let (node_b, laid_b) = view(&ink, &b);
     let wb = words(&node_b, &laid_b);
     assert!(wb.contains("mua sữa") && wb.contains("Việc cần làm") && wb.contains("Thêm"), "{wb}");
-    save("start-viec", &b, &node_b, &laid_b);
+    save("start-tasks", &b, &node_b, &laid_b);
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn dot6_search_mixed_detail_and_pinned_only_render_cleanly() {
     let w = words(&node, &laid);
     assert!(w.contains("DisplayCal") && w.contains("Display Hades") && w.contains("Trò chơi Steam") && w.contains("Màn hình"), "{w}");
     assert!((laid.rect.w - view::START_SEARCH_W).abs() < 0.1);
-    save("dot6-tim-hon-hop", &mixed, &node, &laid);
+    save("dot6-mixed-search", &mixed, &node, &laid);
 
     // 2. Khung chi tiết của app (đủ việc làm được và phím Ctrl ⇧ ↵).
     let mut app_det = app(&ink);
@@ -276,7 +276,7 @@ fn dot6_search_mixed_detail_and_pinned_only_render_cleanly() {
     for must in ["Visual Studio Code", "Ứng dụng", "Mở", "Quyền quản trị", "Ctrl ⇧", "Vị trí file", "Bỏ ghim Start", "Ghim lên thanh", "Ẩn khỏi Start", "Gỡ cài đặt"] {
         assert!(w.contains(must), "thiếu `{must}` trong khung chi tiết app: {w}");
     }
-    save("dot6-chi-tiet-app", &app_det, &node, &laid);
+    save("dot6-detail-app", &app_det, &node, &laid);
 
     // 3. Khung chi tiết của dự án (nhánh git và các cách mở kèm phím).
     let mut repo_det = app(&ink);
@@ -286,27 +286,27 @@ fn dot6_search_mixed_detail_and_pinned_only_render_cleanly() {
     for must in ["api-server", "Dự án", "feat/login, 2 commit chưa đẩy", "Mở trong T3 Code", "Mở bằng VS Code", "Ctrl", "Mở Terminal", "⇧"] {
         assert!(w.contains(must), "thiếu `{must}` trong khung chi tiết dự án: {w}");
     }
-    save("dot6-chi-tiet-du-an", &repo_det, &node, &laid);
+    save("dot6-detail-project", &repo_det, &node, &laid);
 
-    // 4. Trang chính chỉ có app ghim (`chi_ghim = true`).
+    // 4. Trang chính chỉ có app ghim (`pinned_only = true`).
     let mut pinned = app(&ink);
-    pinned.config.start.chi_ghim = true;
+    pinned.config.start.pinned_only = true;
     pinned.start.pinned_only = true;
     let (node, laid) = view(&ink, &pinned);
     let w = words(&node, &laid);
     assert!(w.contains("Đã ghim") && !w.contains("Dự án") && !w.contains("Mở gần đây"), "{w}");
     assert!((laid.rect.w - view::START_W).abs() < 0.1);
-    save("dot6-chi-ghim", &pinned, &node, &laid);
+    save("dot6-pinned-only", &pinned, &node, &laid);
 
     // 5. Trang chính bình thường (tham khảo cỡ chữ và lề).
     let normal = app(&ink);
     let (node, laid) = view(&ink, &normal);
-    save("dot6-nha-tham-khao", &normal, &node, &laid);
+    save("dot6-home-reference", &normal, &node, &laid);
 
     // 6. Trang Start trong Cài đặt có app ẩn và nút Hiện lại.
     let mut with_hidden = app(&ink);
-    with_hidden.config.start.an = vec!["i-app-discord".into(), "i-app-spotify".into()];
-    with_hidden.config.start.chi_ghim = true;
+    with_hidden.config.start.hidden = vec!["i-app-discord".into(), "i-app-spotify".into()];
+    with_hidden.config.start.pinned_only = true;
     let s = pilune_core::settings::Settings { tab: pilune_core::settings::Tab::Start, advanced: true, ..Default::default() };
     let sf = frames::settings(&Cx::new(&with_hidden, 0, &ink), &s);
     let snode = sf.content.fill(sf.fill);
@@ -316,6 +316,6 @@ fn dot6_search_mixed_detail_and_pinned_only_render_cleanly() {
         assert!(sw.contains(must), "thiếu `{must}` trong Cài đặt Start: {sw}");
     }
     if let Ok(dir) = std::env::var("PILUNE_OUT") {
-        save_png(&paint(&ink, &snode, &slaid, 1.0), &std::path::Path::new(&dir).join("dot6-cai-dat-start.png")).unwrap();
+        save_png(&paint(&ink, &snode, &slaid, 1.0), &std::path::Path::new(&dir).join("dot6-settings-start.png")).unwrap();
     }
 }

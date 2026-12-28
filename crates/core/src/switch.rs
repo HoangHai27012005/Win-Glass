@@ -35,7 +35,7 @@ impl App {
             .apps
             .iter()
             .flat_map(|a| a.windows.iter().map(move |w| (a, w)))
-            .filter(|(_, w)| !self.config.start.alt_man_chuot || w.monitor == monitor)
+            .filter(|(_, w)| !self.config.start.alt_tab_this_screen || w.monitor == monitor)
             .filter(|(a, w)| filter.is_empty() || bare(&w.title).contains(&filter) || bare(&a.name).contains(&filter))
             .map(|(_, w)| (w.used, w.id))
             .collect();
@@ -110,7 +110,7 @@ impl App {
         // Khi có game, cho cú bấm nhanh đi thẳng tới đích dù độ trễ thường đặt bằng 0.
         // Con trỏ có thể ở màn hình khác với cửa sổ đang nhận phím.
         let minimum = if self.fullscreen.contains(&true) { 100 } else { 0 };
-        let show_at = self.now.saturating_add(self.config.start.alt_tre.clamp(minimum, 2000));
+        let show_at = self.now.saturating_add(self.config.start.alt_tab_delay.clamp(minimum, 2000));
         self.switch = Some(Switch { hover: None, monitor, windows, picked, filter: String::new(), show_at });
     }
 
@@ -146,7 +146,7 @@ impl App {
         let Some(s) = &mut self.switch else { return };
         let monitor = s.monitor;
         let alive = |id: &WindowId| self.apps.iter().any(|a| a.windows.iter().any(|w| {
-            w.id == *id && (!self.config.start.alt_man_chuot || w.monitor == monitor)
+            w.id == *id && (!self.config.start.alt_tab_this_screen || w.monitor == monitor)
         }));
         // Còn lại một cửa sổ thì mới có ô Màn hình nền: người dùng không chọn nó nên đừng nhảy sang.
         let on_desktop = s.picked >= s.windows.len();
@@ -218,8 +218,8 @@ mod tests {
     #[test]
     fn bar_switch_filters_and_commits_before_showing() {
         let mut app = app();
-        app.config.start.alt_man_chuot = true;
-        app.config.start.alt_tre = 150;
+        app.config.start.alt_tab_this_screen = true;
+        app.config.start.alt_tab_delay = 150;
         app.apps[2].windows[0].monitor = 1;
         assert!(key(&mut app, NEXT).contains(&Effect::Wake(Some(151))));
         assert_eq!(app.switch.as_ref().unwrap().windows, vec![3]);

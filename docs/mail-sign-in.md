@@ -19,10 +19,10 @@ Google treats this scope as restricted. While the app is in testing, access expi
 
 ## Give the IDs to Pilune
 
-Add them to `%APPDATA%\Pilune\config.toml`. Keep any `hop` line that is already there.
+Add them to `%APPDATA%\Pilune\config.toml`. Keep any `accounts` line that is already there.
 
 ```toml
-[thu]
+[mail]
 microsoft_client_id = "…"
 google_client_id = "…"
 google_client_secret = "…"

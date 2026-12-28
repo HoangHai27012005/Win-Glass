@@ -56,7 +56,7 @@ pub(super) struct Receivers {
 pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
     let (tx, rx) = mpsc::channel();
     let emit = ctx.emit.clone();
-    let spawned = thread::Builder::new().name("pin-2g4".into()).spawn(move || run(&rx, &emit));
+    let spawned = thread::Builder::new().name("battery-2g4".into()).spawn(move || run(&rx, &emit));
     drop(spawned);
     Box::new(Receivers { _plug: PlugWatch::new(tx.clone()), tx })
 }

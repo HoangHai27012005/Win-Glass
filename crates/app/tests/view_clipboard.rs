@@ -95,7 +95,7 @@ fn renders_all_clip_states_and_checks_layout() {
     let mut app = rich_clips_app(&ink);
 
     // 1. Danh sách đủ loại: kiểm tra đủ 7 nút lọc, tên miền đậm + phần sau nhạt.
-    let (list_node, list_laid) = check_and_save(&ink, &app, "kho-danh-sach");
+    let (list_node, list_laid) = check_and_save(&ink, &app, "store-list");
     let mut saw_host = false;
     let mut saw_rest = false;
     let mut filters_found = 0usize;
@@ -128,7 +128,7 @@ fn renders_all_clip_states_and_checks_layout() {
 
     // 2. Trang Đã ghim: chỉ hiện 2 mục ghim.
     app.on(20, Msg::Do(0, Action::Clip(ClipDo::Filter(Filter::Pinned))));
-    let (pin_node, pin_laid) = check_and_save(&ink, &app, "kho-da-ghim");
+    let (pin_node, pin_laid) = check_and_save(&ink, &app, "store-pinned");
     let mut row_count = 0usize;
     walk_laid(&pin_node, &pin_laid, &mut |n, _| {
         if n.on.iter().any(|(_, a)| matches!(a, Action::ClipCopy(_))) {
@@ -151,7 +151,7 @@ fn renders_all_clip_states_and_checks_layout() {
         )),
     );
     app.on(60, Msg::Do(0, Action::Clip(ClipDo::Fix(Fix::JsonPretty))));
-    let (json_node, json_laid) = check_and_save(&ink, &app, "kho-xem-truoc-json");
+    let (json_node, json_laid) = check_and_save(&ink, &app, "store-preview-json");
     let mut has_copy_result = false;
     let mut fix_btns = 0usize;
     walk_laid(&json_node, &json_laid, &mut |n, _| {
@@ -171,10 +171,10 @@ fn renders_all_clip_states_and_checks_layout() {
     app.on(70, Msg::Do(0, Action::Clip(ClipDo::Preview(4))));
     app.on(80, Msg::Event(Event::ClipBody(4, Some(ClipBody::Image(sample_pic(&ink, "bierstadt-small"))))));
     app.on(90, Msg::Do(0, Action::Clip(ClipDo::Zoom(1))));
-    check_and_save(&ink, &app, "kho-xem-truoc-anh");
+    check_and_save(&ink, &app, "store-preview-image");
 
     // 5. Thanh hoàn tác 5 giây sau khi xoá một mục.
     app.on(100, Msg::Do(0, Action::Clip(ClipDo::ClosePreview)));
     app.on(110, Msg::Do(0, Action::ClipDrop(5)));
-    check_and_save(&ink, &app, "kho-hoan-tac");
+    check_and_save(&ink, &app, "store-undo");
 }

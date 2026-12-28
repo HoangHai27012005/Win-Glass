@@ -1,87 +1,87 @@
-ten = "Supabase"
-mo_ta = "Lượt gọi API và tình trạng dự án"
-nhom = "Viết code"
+name = "Supabase"
+description = "Lượt gọi API và tình trạng dự án"
+group = "Viết code"
 icon = "i-supabase"
-nhip = 300
-trang_khoa = "https://supabase.com/dashboard/account/tokens"
-huong_dan = "https://supabase.com/dashboard/account/tokens"
+interval = 300
+key_page = "https://supabase.com/dashboard/account/tokens"
+guide = "https://supabase.com/dashboard/account/tokens"
 
-[dang_nhap]
-may_chu = "https://api.supabase.com"
-quyen = ["projects:read", "analytics:read", "organizations:read"]
-o = "khoa"
+[login]
+server = "https://api.supabase.com"
+scopes = ["projects:read", "analytics:read", "organizations:read"]
+field = "key"
 
-[[buoc]]
-chu = "Chọn Generate new token trong Access Tokens."
+[[step]]
+text = "Chọn Generate new token trong Access Tokens."
 link = "https://supabase.com/dashboard/account/tokens"
 
-[[buoc]]
-chu = "Khoá cá nhân có quyền rộng, hãy chọn hạn dùng ngắn."
+[[step]]
+text = "Khoá cá nhân có quyền rộng, hãy chọn hạn dùng ngắn."
 
-[[buoc]]
-chu = "Chép dòng Personal access token."
+[[step]]
+text = "Chép dòng Personal access token."
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá cá nhân"
-goi_y = "sbp_…"
-giai_thich = "Lấy trong Account → Access Tokens."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá cá nhân"
+placeholder = "sbp_…"
+help = "Lấy trong Account → Access Tokens."
+secret = true
 
-[[o]]
-khoa = "du_an"
-ten = "Dự án"
-goi_y = "abcdefghijklmnopqrst"
-giai_thich = "Dán liên kết dự án hoặc mã trước .supabase.co."
+[[field]]
+key = "project"
+label = "Dự án"
+placeholder = "abcdefghijklmnopqrst"
+help = "Dán liên kết dự án hoặc mã trước .supabase.co."
 
-[[hoi]]
-ten = "khoe"
-url = "https://api.supabase.com/v1/projects/{o.du_an}/health?services=auth&services=db&services=realtime&services=rest&services=storage"
-dau = { Authorization = "Bearer {o.khoa}" }
+[[request]]
+name = "health"
+url = "https://api.supabase.com/v1/projects/{field.project}/health?services=auth&services=db&services=realtime&services=rest&services=storage"
+headers = { Authorization = "Bearer {field.key}" }
 
-[[hoi]]
-ten = "goi"
-url = "https://api.supabase.com/v1/projects/{o.du_an}/analytics/endpoints/usage.api-counts?interval=1day"
-dau = { Authorization = "Bearer {o.khoa}" }
-cho_loi = true
+[[request]]
+name = "usage"
+url = "https://api.supabase.com/v1/projects/{field.project}/analytics/endpoints/usage.api-counts?interval=1day"
+headers = { Authorization = "Bearer {field.key}" }
+allow_error = true
 
-[thanh]
-manh = [
-  { so = "{goi.result.total_rest_requests|cong|gon}" },
-  { mo = "lượt gọi" },
-  { cham = "khoe.status|doi:ACTIVE_HEALTHY=tot,COMING_UP=canh_bao,UNHEALTHY=xau" },
+[bar]
+pieces = [
+  { number = "{usage.result.total_rest_requests|sum|short}" },
+  { dim = "lượt gọi" },
+  { dots = "health.status|map:ACTIVE_HEALTHY=good,COMING_UP=warn,UNHEALTHY=bad" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-supabase"
-gia_tri = "{goi.result.total_rest_requests|cong|so}"
-don_vi = "lượt gọi REST"
-ghi_chu = "24 giờ qua · {o.du_an}"
+value = "{usage.result.total_rest_requests|sum|number}"
+unit = "lượt gọi REST"
+note = "24 giờ qua · {field.project}"
 
-[[the]]
-loai = "bieu_do"
-diem = "goi.result.total_rest_requests"
+[[card]]
+kind = "chart"
+points = "usage.result.total_rest_requests"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{goi.result.total_auth_requests|cong|gon}", nhan = "Auth" },
-  { gia_tri = "{goi.result.total_storage_requests|cong|gon}", nhan = "Storage" },
-  { gia_tri = "{goi.result.total_realtime_requests|cong|gon}", nhan = "Realtime" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{usage.result.total_auth_requests|sum|short}", label = "Auth" },
+  { value = "{usage.result.total_storage_requests|sum|short}", label = "Storage" },
+  { value = "{usage.result.total_realtime_requests|sum|short}", label = "Realtime" },
 ]
 
-[[the]]
-loai = "ten_phan"
-ten = "Tình trạng"
+[[card]]
+kind = "heading"
+name = "Tình trạng"
 
-[[the]]
-loai = "dong"
-lap = "khoe"
-tieu_de = "{name|doi:auth=Auth,db=Cơ sở dữ liệu,realtime=Realtime,rest=REST,storage=Storage}"
-gia_tri = "{status|doi:ACTIVE_HEALTHY=Tốt,COMING_UP=Đang khởi động,UNHEALTHY=Có lỗi}"
-mau = "{status|doi:ACTIVE_HEALTHY=tot,COMING_UP=canh_bao,UNHEALTHY=xau}"
+[[card]]
+kind = "rows"
+repeat = "health"
+title = "{name|map:auth=Auth,db=Cơ sở dữ liệu,realtime=Realtime,rest=REST,storage=Storage}"
+value = "{status|map:ACTIVE_HEALTHY=Tốt,COMING_UP=Đang khởi động,UNHEALTHY=Có lỗi}"
+color = "{status|map:ACTIVE_HEALTHY=good,COMING_UP=warn,UNHEALTHY=bad}"
 
-[[the]]
-loai = "nut"
-muc = [{ ten = "Mở Supabase", url = "https://supabase.com/dashboard/project/{o.du_an}", chinh = true }]
+[[card]]
+kind = "buttons"
+items = [{ name = "Mở Supabase", url = "https://supabase.com/dashboard/project/{field.project}", primary = true }]

@@ -254,7 +254,7 @@ fn form(cx: &Cx, d: &Draft) -> N {
         let (y, m, _) = time::date_of(day);
         let start = time::day_number(y, m, 1);
         let count = time::days_in(y, m);
-        let offset = cx.app.config.lich.dau_tuan.offset(time::weekday_of(start));
+        let offset = cx.app.config.calendar.week_start.offset(time::weekday_of(start));
         let choose = |dn| Do::Pick(index, date(dn));
         let mut grid = vec![row([
             btn("‹", Do::Calendar(Some((index, start - 1))), false),
@@ -270,8 +270,8 @@ fn form(cx: &Cx, d: &Draft) -> N {
         grid.push(row(cx
             .app
             .config
-            .lich
-            .dau_tuan
+            .calendar
+            .week_start
             .names()
             .map(|name| row([text(name, 12., 500)]).center().grow())));
         for week in 0..6 {

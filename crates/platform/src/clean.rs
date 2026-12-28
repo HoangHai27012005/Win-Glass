@@ -310,7 +310,7 @@ fn close_window(hwnd: isize, pid: u32) -> Result<()> {
     if hwnd == 0 || pid <= 4 || pid == std::process::id() {
         return Err(E_INVALIDARG.into());
     }
-    let args = format!("--dong {} {}", hwnd as usize, pid);
+    let args = format!("--close {} {}", hwnd as usize, pid);
     run_helper(&args)
 }
 
@@ -319,7 +319,7 @@ pub fn force_kill(pid: u32, start: u64) -> Result<()> {
     if pid <= 4 || pid == std::process::id() || start == 0 {
         return Err(E_INVALIDARG.into());
     }
-    run_helper(&format!("--tat {pid} {start}"))
+    run_helper(&format!("--kill {pid} {start}"))
 }
 
 pub fn clean(zones: &[Zone], skip: &[String], admin: Option<&Handle>, emit: Emit) {
@@ -352,7 +352,7 @@ pub fn clean(zones: &[Zone], skip: &[String], admin: Option<&Handle>, emit: Emit
         freed_after: None,
     };
     emit(if outcome.failed { Event::CleanPartial(report) } else { Event::Cleaned(report) });
-    std::thread::Builder::new().name("do-sau-don".into()).spawn(move || {
+    std::thread::Builder::new().name("measure-after-clean".into()).spawn(move || {
         std::thread::sleep(Duration::from_secs(60));
         if GENERATION.load(Ordering::SeqCst) == id {
             report.freed_after = Some(delta());
@@ -494,7 +494,7 @@ pub(crate) fn checked_installed() -> io::Result<PathBuf> {
 
 /// Cài hoặc gỡ trợ thủ phím, Windows hỏi quyền một lần. `helper` là `pilune-clean.exe` dùng để làm việc đó.
 pub fn configure_helper(enable: bool, helper: &Path) -> io::Result<()> {
-    let mode = if enable { "--quyen-cai" } else { "--quyen-go" };
+    let mode = if enable { "--install-helper" } else { "--remove-helper" };
     let sid = crate::hooks::pipe::user()?;
     com(|| elevate(helper, &format!("{mode} {sid}")))?;
     Ok(())
@@ -548,14 +548,14 @@ fn own_image_refuses_a_swapped_file() {
     use std::{fs, process::Command};
     if let Some(dir) = std::env::var_os("PILUNE_TEST_IMAGE").map(PathBuf::from) {
         own_image().unwrap();
-        fs::write(dir.join("chay"), []).unwrap();
+        fs::write(dir.join("running"), []).unwrap();
         while !dir.join("tiep").exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(own_image().is_err(), "file đã bị tráo mà vẫn nhận");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("pilune-trao-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("pilune-swap-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let exe = dir.join("a.exe");
     fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
@@ -564,7 +564,7 @@ fn own_image_refuses_a_swapped_file() {
         .env("PILUNE_TEST_IMAGE", &dir)
         .spawn()
         .unwrap();
-    while !dir.join("chay").exists() && child.try_wait().unwrap().is_none() {
+    while !dir.join("running").exists() && child.try_wait().unwrap().is_none() {
         std::thread::sleep(Duration::from_millis(10));
     }
     fs::rename(&exe, dir.join("b.exe")).unwrap();
@@ -583,7 +583,7 @@ fn remove_running(path: &Path) -> io::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let old = path.with_extension(format!("cu-{}", std::process::id()));
+    let old = path.with_extension(format!("old-{}", std::process::id()));
     std::fs::rename(path, &old)?;
     // SAFETY: Đường dẫn nằm trong thư mục chỉ quản trị ghi được, không có đích đổi tên.
     unsafe { MoveFileExW(PCWSTR(wide(&old).as_ptr()), None, MOVEFILE_DELAY_UNTIL_REBOOT)? };
@@ -651,7 +651,7 @@ pub fn setup_helper(enable: bool, caller: &str) -> io::Result<()> {
                 settings.SetPriority(4)?;
                 let action: IExecAction = task.Actions()?.Create(TASK_ACTION_EXEC)?.cast()?;
                 action.SetPath(&BSTR::from(exe.to_str().ok_or(E_INVALIDARG)?))?;
-                action.SetArguments(&BSTR::from("--quyen"))?;
+                action.SetArguments(&BSTR::from("--serve"))?;
                 let v = VARIANT::default();
                 let acl = format!("D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;{sid})");
                 folder.RegisterTaskDefinition(&task_name(&sid), &task,

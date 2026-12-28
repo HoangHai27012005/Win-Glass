@@ -151,7 +151,7 @@ impl Notices {
         let s = shared.clone();
         let worker = worker.clone();
         let handle = thread::Builder::new()
-            .name("thong-bao".into())
+            .name("notifications".into())
             .spawn(move || run(worker, s, emit))
             .ok();
         Self {

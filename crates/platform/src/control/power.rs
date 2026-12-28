@@ -555,7 +555,7 @@ mod tests {
         assert_eq!(text, "381b4222-f694-41f0-9685-ff5bb260df2e");
         assert_eq!(parse_scheme_guid(&text), Some(g));
         assert_eq!(parse_scheme_guid(&format!("{{{}}}", text.to_uppercase())), Some(g));
-        assert_eq!(parse_scheme_guid("khong-hop-le"), None);
+        assert_eq!(parse_scheme_guid("invalid"), None);
 
         let plans = vec![
             PlanInfo { id: text.clone(), name: "A".into(), active: true },

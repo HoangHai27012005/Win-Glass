@@ -1,68 +1,68 @@
-ten = "crates.io"
-mo_ta = "Lượt tải và các bản phát hành của một crate Rust"
-nhom = "Viết code"
+name = "crates.io"
+description = "Lượt tải và các bản phát hành của một crate Rust"
+group = "Viết code"
 icon = "m-rust"
-nhip = 3600
+interval = 3600
 
-[[buoc]]
-chu = "Tìm gói Rust trên crates.io."
+[[step]]
+text = "Tìm gói Rust trên crates.io."
 link = "https://crates.io/search"
 
-[[buoc]]
-chu = "Dán liên kết hoặc chép tên gói."
+[[step]]
+text = "Dán liên kết hoặc chép tên gói."
 
-[[o]]
-khoa = "goi"
-ten = "Tên gói Rust"
-goi_y = "serde"
-giai_thich = "Tên đứng sau /crates/ trong liên kết."
-mac_dinh = "serde"
+[[field]]
+key = "package"
+label = "Tên gói Rust"
+placeholder = "serde"
+help = "Tên đứng sau /crates/ trong liên kết."
+default = "serde"
 
-[[hoi]]
-ten = "crate"
-url = "https://crates.io/api/v1/crates/{o.goi}"
+[[request]]
+name = "crate"
+url = "https://crates.io/api/v1/crates/{field.package}"
 
-[thanh]
-manh = [
-  { so = "{crate.crate.recent_downloads|gon}" },
-  { mo = "{o.goi}" },
+[bar]
+pieces = [
+  { number = "{crate.crate.recent_downloads|short}" },
+  { dim = "{field.package}" },
 ]
 
-[[the]]
-loai = "so_lon"
-gia_tri = "{crate.crate.recent_downloads|gon}"
-don_vi = "90 ngày"
-ghi_chu = "{crate.crate.name} · v{crate.crate.newest_version}"
+[[card]]
+kind = "big_number"
+value = "{crate.crate.recent_downloads|short}"
+unit = "90 ngày"
+note = "{crate.crate.name} · v{crate.crate.newest_version}"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{crate.crate.downloads|gon}", nhan = "Tổng tải" },
-  { gia_tri = "v{crate.crate.newest_version}", nhan = "Bản mới" },
-  { gia_tri = "{crate.crate.updated_at|luc}", nhan = "Cập nhật" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{crate.crate.downloads|short}", label = "Tổng tải" },
+  { value = "v{crate.crate.newest_version}", label = "Bản mới" },
+  { value = "{crate.crate.updated_at|ago}", label = "Cập nhật" },
 ]
 
-[[the]]
-loai = "ten_phan"
-ten = "Bản phát hành gần đây"
+[[card]]
+kind = "heading"
+name = "Bản phát hành gần đây"
 
-[[the]]
-loai = "dong"
-lap = "crate.versions"
-toi_da = 4
-tieu_de = "v{num}"
-phu = "{created_at|ngay}"
-gia_tri = "{downloads|gon}"
-bam = "https://crates.io/crates/{o.goi}/{num}"
+[[card]]
+kind = "rows"
+repeat = "crate.versions"
+limit = 4
+title = "v{num}"
+subtitle = "{created_at|date}"
+value = "{downloads|short}"
+link = "https://crates.io/crates/{field.package}/{num}"
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở trên crates.io", url = "https://crates.io/crates/{o.goi}", chinh = true },
-  { ten = "Chép cargo add", chep = "cargo add {o.goi}" },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở trên crates.io", url = "https://crates.io/crates/{field.package}", primary = true },
+  { name = "Chép cargo add", copy = "cargo add {field.package}" },
 ]
 
-[[the]]
-loai = "ghi_chu"
-chu = "{crate.crate.description}"
-neu = "{crate.crate.description}"
+[[card]]
+kind = "note"
+text = "{crate.crate.description}"
+when = "{crate.crate.description}"

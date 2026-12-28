@@ -13,13 +13,13 @@ pub fn page_slot(page: usize) -> u64 {
 
 impl PillConfig {
     fn list(&mut self, page: usize) -> &mut Vec<String> {
-        if page == 0 { &mut self.o } else { &mut self.trang[page - 1].o }
+        if page == 0 { &mut self.tiles } else { &mut self.pages[page - 1].tiles }
     }
 
     fn remove_tile(&mut self, id: &str) {
-        self.o.retain(|x| x != id);
-        for p in &mut self.trang {
-            p.o.retain(|x| x != id);
+        self.tiles.retain(|x| x != id);
+        for p in &mut self.pages {
+            p.tiles.retain(|x| x != id);
         }
     }
 }
@@ -37,34 +37,34 @@ pub struct TileSorting {
 
 impl App {
     pub fn page_index(&self) -> usize {
-        self.pill_page.min(self.config.pill.trang.len())
+        self.pill_page.min(self.config.pill.pages.len())
     }
 
     pub fn extra_page(&self) -> Option<&PillPage> {
-        self.config.pill.trang.get(self.page_index().checked_sub(1)?)
+        self.config.pill.pages.get(self.page_index().checked_sub(1)?)
     }
 
     pub fn page_name(&self) -> &str {
-        self.extra_page().map_or(&self.config.pill.ten, |p| &p.ten)
+        self.extra_page().map_or(&self.config.pill.name, |p| &p.name)
     }
 
     pub fn tile_page(&self, id: &str) -> Option<usize> {
         let pill = &self.config.pill;
-        if id == "lich" && !pill.hom_nay {
+        if id == "calendar" && !pill.today {
             return None;
         }
-        if pill.o.iter().any(|x| x == id) {
+        if pill.tiles.iter().any(|x| x == id) {
             return Some(0);
         }
-        pill.trang.iter().position(|p| p.id.is_empty() && p.o.iter().any(|x| x == id)).map(|i| i + 1)
+        pill.pages.iter().position(|p| p.id.is_empty() && p.tiles.iter().any(|x| x == id)).map(|i| i + 1)
     }
 
     /// Chỉ đọc nguồn cho trang hiện tại. Không giữ chuỗi lạ trong kho tên plugin.
     pub fn tiles(&self) -> Vec<WidgetId> {
         let ids = match self.extra_page() {
             Some(p) if !p.id.is_empty() => return vec![],
-            Some(p) => &p.o,
-            None => &self.config.pill.o,
+            Some(p) => &p.tiles,
+            None => &self.config.pill.tiles,
         };
         let mut out = Vec::with_capacity(ids.len());
         for name in ids {
@@ -78,7 +78,7 @@ impl App {
     }
 
     pub(crate) fn select_page(&mut self, page: usize) {
-        self.pill_page = page.min(self.config.pill.trang.len());
+        self.pill_page = page.min(self.config.pill.pages.len());
         if let Some(s) = self.settings.as_mut().filter(|s| s.tab == crate::settings::Tab::Pill) {
             s.delete_page = false;
             s.editing = None;
@@ -88,13 +88,13 @@ impl App {
     }
 
     pub(crate) fn add_page(&mut self, lyrics: bool, fx: &mut Vec<Effect>) {
-        let pages = &mut self.config.pill.trang;
-        if pages.len() + 1 >= MAX_PAGES || (lyrics && pages.iter().any(|p| p.id == "loi")) {
+        let pages = &mut self.config.pill.pages;
+        if pages.len() + 1 >= MAX_PAGES || (lyrics && pages.iter().any(|p| p.id == "lyrics")) {
             return;
         }
-        if lyrics { self.config.pill.bo_trang_loi = false; }
-        pages.push(PillPage { id: if lyrics { "loi".into() } else { String::new() }, ..Default::default() });
-        self.select_page(self.config.pill.trang.len());
+        if lyrics { self.config.pill.lyrics_page_removed = false; }
+        pages.push(PillPage { id: if lyrics { "lyrics".into() } else { String::new() }, ..Default::default() });
+        self.select_page(self.config.pill.pages.len());
         self.save_pages(None, fx);
     }
 
@@ -102,10 +102,10 @@ impl App {
         let name: String = text.trim().chars().take(48).collect();
         let page = self.page_index();
         if page == 0 {
-            self.config.pill.ten.clone_from(&name);
-            fx.push(Effect::EditConfig(Edit::Put("pill".into(), "ten".into(), Value::Text(name))));
+            self.config.pill.name.clone_from(&name);
+            fx.push(Effect::EditConfig(Edit::Put("pill".into(), "name".into(), Value::Text(name))));
         } else {
-            self.config.pill.trang[page - 1].ten = name;
+            self.config.pill.pages[page - 1].name = name;
             self.save_pages(None, fx);
         }
     }
@@ -116,14 +116,14 @@ impl App {
         }
         let page = self.page_index();
         let Some(p) = self.extra_page() else { return };
-        if !p.o.is_empty() && !confirm {
+        if !p.tiles.is_empty() && !confirm {
             if let Some(s) = &mut self.settings {
                 s.delete_page = true;
             }
             return;
         }
-        if self.config.pill.trang.remove(page - 1).id == "loi" {
-            self.config.pill.bo_trang_loi = true;
+        if self.config.pill.pages.remove(page - 1).id == "lyrics" {
+            self.config.pill.lyrics_page_removed = true;
         }
         self.select_page(page);
         self.save_pages(Some(page - 1), fx);
@@ -133,7 +133,7 @@ impl App {
     pub fn spare_tiles(&self) -> Vec<WidgetId> {
         let own = widget::PILL_ONLY.iter().chain(widget::ALL.iter()).map(|i| i.id);
         own.chain(self.widgets.plugins.iter().map(|p| p.id))
-            .filter(|id| !matches!(*id, "hinh_nen" | "ung_dung") && self.tile_page(id).is_none())
+            .filter(|id| !matches!(*id, "wallpaper" | "apps") && self.tile_page(id).is_none())
             .collect()
     }
 
@@ -147,9 +147,9 @@ impl App {
         if on {
             pill.list(page).push(id.into());
             // Người dùng từng tắt thẻ Hôm nay bằng khoá riêng của nó.
-            if id == "lich" && !pill.hom_nay {
-                pill.hom_nay = true;
-                fx.push(Effect::EditConfig(Edit::Put("pill".into(), "hom_nay".into(), Value::Bool(true))));
+            if id == "calendar" && !pill.today {
+                pill.today = true;
+                fx.push(Effect::EditConfig(Edit::Put("pill".into(), "today".into(), Value::Bool(true))));
             }
             if let Some(s) = self.settings.as_mut().filter(|s| s.tab == crate::settings::Tab::Pill) {
                 s.picked = Some(id);
@@ -163,16 +163,16 @@ impl App {
     }
 
     fn save_tiles(&self, fx: &mut Vec<Effect>) {
-        if self.config.pill.trang.iter().any(|p| p.id.is_empty()) {
+        if self.config.pill.pages.iter().any(|p| p.id.is_empty()) {
             return self.save_pages(None, fx);
         }
-        let list = Value::List(self.config.pill.o.clone());
-        fx.push(Effect::EditConfig(Edit::Put("pill".into(), "o".into(), list)));
+        let list = Value::List(self.config.pill.tiles.clone());
+        fx.push(Effect::EditConfig(Edit::Put("pill".into(), "tiles".into(), list)));
     }
 
     fn save_pages(&self, removed: Option<usize>, fx: &mut Vec<Effect>) {
         let pill = &self.config.pill;
-        fx.push(Effect::EditConfig(Edit::PillPages { first: pill.o.clone(), pages: pill.trang.clone(), removed }));
+        fx.push(Effect::EditConfig(Edit::PillPages { first: pill.tiles.clone(), pages: pill.pages.clone(), removed }));
     }
 
     pub(crate) fn sort_tile(&mut self, carried: u64, step: Sorted, fx: &mut Vec<Effect>) {
@@ -202,11 +202,11 @@ impl App {
             Sorted::Start | Sorted::Over(_) => {}
             Sorted::Near(slot, after) => {
                 sorting.away = false;
-                if id == "lich" && !self.config.pill.hom_nay {
-                    self.config.pill.hom_nay = true;
+                if id == "calendar" && !self.config.pill.today {
+                    self.config.pill.today = true;
                 }
-                let dest = (0..=self.config.pill.trang.len()).find(|&i| page_slot(i) == slot).unwrap_or(page);
-                if dest > 0 && !self.config.pill.trang[dest - 1].id.is_empty() {
+                let dest = (0..=self.config.pill.pages.len()).find(|&i| page_slot(i) == slot).unwrap_or(page);
+                if dest > 0 && !self.config.pill.pages[dest - 1].id.is_empty() {
                     return;
                 }
                 self.config.pill.remove_tile(id);
@@ -218,28 +218,28 @@ impl App {
             Sorted::Away => {
                 sorting.away = true;
                 if sorting.from_spare {
-                    self.config.pill.o.clone_from(&sorting.before.o);
-                    self.config.pill.trang.clone_from(&sorting.before.trang);
-                    self.config.pill.hom_nay = sorting.before.hom_nay;
+                    self.config.pill.tiles.clone_from(&sorting.before.tiles);
+                    self.config.pill.pages.clone_from(&sorting.before.pages);
+                    self.config.pill.today = sorting.before.today;
                 } else {
                     self.config.pill.remove_tile(id);
                 }
             }
             Sorted::Cancel => {
-                self.config.pill.o = std::mem::take(&mut sorting.before.o);
-                self.config.pill.trang = std::mem::take(&mut sorting.before.trang);
-                self.config.pill.hom_nay = sorting.before.hom_nay;
+                self.config.pill.tiles = std::mem::take(&mut sorting.before.tiles);
+                self.config.pill.pages = std::mem::take(&mut sorting.before.pages);
+                self.config.pill.today = sorting.before.today;
                 self.pill_page = sorting.page;
             }
             Sorted::Drop => {
-                let hom_nay_changed = self.config.pill.hom_nay != sorting.before.hom_nay;
-                let moved = sorting.before.o != self.config.pill.o || sorting.before.trang != self.config.pill.trang;
+                let today_changed = self.config.pill.today != sorting.before.today;
+                let moved = sorting.before.tiles != self.config.pill.tiles || sorting.before.pages != self.config.pill.pages;
                 let away = sorting.away;
-                if hom_nay_changed {
+                if today_changed {
                     fx.push(Effect::EditConfig(Edit::Put(
                         "pill".into(),
-                        "hom_nay".into(),
-                        Value::Bool(self.config.pill.hom_nay),
+                        "today".into(),
+                        Value::Bool(self.config.pill.today),
                     )));
                 }
                 if moved {
@@ -269,8 +269,8 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new(Config::default(), Saved::default());
-        app.config.pill.trang.clear();
-        app.config.pill.o = ["agent", "viec", "ke", "lich"].map(String::from).into();
+        app.config.pill.pages.clear();
+        app.config.pill.tiles = ["agent", "todos", "shelf", "calendar"].map(String::from).into();
         app
     }
 
@@ -292,12 +292,12 @@ mod tests {
 
     #[test]
     fn pages_round_trip_without_losing_comments_or_loading_missing_plugins() {
-        let src = "[pill]\no = ['viec'] # đầu\n[[pill.trang]]\nten = 'Máy' # tên\no = ['viec','mang','plugin-da-go']\n";
+        let src = "[pill]\ntiles = ['todos'] # đầu\n[[pill.pages]]\nname = 'Máy' # tên\ntiles = ['todos','network','plugin-da-go']\n";
         let mut app = App::new(config::parse(src).unwrap(), Saved::default());
-        assert_eq!(app.tiles(), ["viec"]);
+        assert_eq!(app.tiles(), ["todos"]);
         run(&mut app, Do::PillPage(2));
-        assert_eq!(app.tiles(), ["mang"]);
-        assert!(!app.spare_tiles().contains(&"viec"));
+        assert_eq!(app.tiles(), ["network"]);
+        assert!(!app.spare_tiles().contains(&"todos"));
         let mut fx = vec![];
         app.rename_page("Mạng", &mut fx);
         let Effect::EditConfig(edit) = &fx[0] else { panic!() };
@@ -308,24 +308,24 @@ mod tests {
             run(&mut app, Do::AddPage(true));
             run(&mut app, Do::AddPage(false));
         }
-        assert_eq!(app.config.pill.trang.len(), 5);
-        assert_eq!(app.config.pill.trang.iter().filter(|p| p.id == "loi").count(), 1);
+        assert_eq!(app.config.pill.pages.len(), 5);
+        assert_eq!(app.config.pill.pages.iter().filter(|p| p.id == "lyrics").count(), 1);
     }
 
     #[test]
     fn default_lyrics_migrate_once_respect_capacity_and_stay_deleted() {
         for src in ["", "[pill]\n", config::DEFAULT] {
-            assert_eq!(config::parse(src).unwrap().pill.trang, Config::default().pill.trang);
+            assert_eq!(config::parse(src).unwrap().pill.pages, Config::default().pill.pages);
         }
-        let custom = "[[pill.trang]]\nten = 'Máy' # ghi chú\no = ['mang']\n";
+        let custom = "[[pill.pages]]\nname = 'Máy' # ghi chú\ntiles = ['network']\n";
         let full = custom.repeat(MAX_PAGES - 1);
-        let pages = config::parse(&full).unwrap().pill.trang;
+        let pages = config::parse(&full).unwrap().pill.pages;
         assert_eq!(pages.len(), MAX_PAGES - 1);
-        assert!(pages.iter().all(|p| p.ten == "Máy"));
+        assert!(pages.iter().all(|p| p.name == "Máy"));
         let mut src = custom.to_string();
         let mut app = App::new(config::parse(&src).unwrap(), Saved::default());
-        assert_eq!(app.config.pill.trang[0].id, "loi");
-        assert_eq!(app.config.pill.trang[1].ten, "Máy");
+        assert_eq!(app.config.pill.pages[0].id, "lyrics");
+        assert_eq!(app.config.pill.pages[1].name, "Máy");
         for action in [Do::PillPage(1), Do::DeletePage(false), Do::AddPage(true), Do::AddPage(true)] {
             for effect in run(&mut app, action) {
                 if let Effect::EditConfig(e) = effect { src = config::edit(&src, &e).unwrap(); }
@@ -336,13 +336,13 @@ mod tests {
             app = App::new(cfg, Saved::default());
             app.select_page(1);
         }
-        assert_eq!(app.config.pill.trang.len(), 2);
-        assert_eq!(app.config.pill.trang[1].id, "loi");
+        assert_eq!(app.config.pill.pages.len(), 2);
+        assert_eq!(app.config.pill.pages[1].id, "lyrics");
     }
 
     #[test]
     fn adding_and_deleting_pages_keeps_adjacent_notes() {
-        let mut src = "[pill]\no = [\n # còn ở trang đầu\n 'viec',\n]\n[t3code]\nenabled = false\n".to_owned();
+        let mut src = "[pill]\ntiles = [\n # còn ở trang đầu\n 'todos',\n]\n[t3code]\nenabled = false\n".to_owned();
         let mut app = App::new(config::parse(&src).unwrap(), Saved::default());
         for action in [Do::AddPage(false), Do::AddPage(true), Do::PillPage(1), Do::DeletePage(false), Do::DeletePage(false)] {
             for effect in run(&mut app, action) {
@@ -353,7 +353,7 @@ mod tests {
             assert_eq!(config::parse(&src).unwrap().pill, app.config.pill);
             assert!(src.contains("# còn ở trang đầu") && src.contains("[t3code]"));
         }
-        assert!(!src.contains("[[pill.trang]]"));
+        assert!(!src.contains("[[pill.pages]]"));
     }
 
     #[test]
@@ -362,11 +362,11 @@ mod tests {
         let mut app = app();
         run(&mut app, Do::Tiles(None));
         run(&mut app, Do::AddPage(false));
-        run(&mut app, Do::Tile("mang", true));
+        run(&mut app, Do::Tile("network", true));
         run(&mut app, Do::DeletePage(false));
         assert!(app.settings.as_ref().unwrap().delete_page);
         let mut fresh = app.config.clone();
-        fresh.pill.trang[0].o = vec!["nhac".into()];
+        fresh.pill.pages[0].tiles = vec!["music".into()];
         app.on(50, Msg::Event(Event::Config(Box::new(fresh.clone()))));
         assert!(!app.settings.as_ref().unwrap().delete_page);
         run(&mut app, Do::DeletePage(true));
@@ -381,13 +381,13 @@ mod tests {
             run(&mut app, Do::Tiles(None));
             run(&mut app, Do::AddPage(false));
             run(&mut app, Do::PillPage(0));
-            step(&mut app, "viec", Sorted::Start);
-            step(&mut app, "viec", Sorted::Near(page_slot(1), false));
+            step(&mut app, "todos", Sorted::Start);
+            step(&mut app, "todos", Sorted::Near(page_slot(1), false));
             let mut fresh = Config::default();
-            fresh.pill.trang.clear();
+            fresh.pill.pages.clear();
             app.on(50, Msg::Event(Event::Config(Box::new(fresh.clone()))));
-            step(&mut app, "viec", Sorted::Away);
-            let fx = step(&mut app, "viec", end);
+            step(&mut app, "todos", Sorted::Away);
+            let fx = step(&mut app, "todos", end);
             assert_eq!(app.config.pill, fresh.pill);
             assert!(!fx.iter().any(|e| matches!(e, Effect::EditConfig(_))));
             assert!(app.tile_sorting.is_none());
@@ -401,26 +401,26 @@ mod tests {
         run(&mut app, Do::AddPage(false));
         for end in [Sorted::Cancel, Sorted::Drop] {
             run(&mut app, Do::PillPage(0));
-            step(&mut app, "viec", Sorted::Start);
-            step(&mut app, "viec", Sorted::Near(page_slot(1), false));
-            assert_eq!(app.tiles(), ["viec"]);
-            assert!(!app.config.pill.o.iter().any(|x| x == "viec"));
-            step(&mut app, "viec", end);
-            assert_eq!(app.tile_page("viec"), Some(usize::from(end == Sorted::Drop)));
+            step(&mut app, "todos", Sorted::Start);
+            step(&mut app, "todos", Sorted::Near(page_slot(1), false));
+            assert_eq!(app.tiles(), ["todos"]);
+            assert!(!app.config.pill.tiles.iter().any(|x| x == "todos"));
+            step(&mut app, "todos", end);
+            assert_eq!(app.tile_page("todos"), Some(usize::from(end == Sorted::Drop)));
         }
         run(&mut app, Do::DeletePage(false));
         assert!(app.settings.as_ref().unwrap().delete_page);
         assert_eq!(app.page_index(), 1);
         run(&mut app, Do::DeletePage(true));
         assert_eq!(app.page_index(), 0);
-        assert!(app.spare_tiles().contains(&"viec"));
+        assert!(app.spare_tiles().contains(&"todos"));
     }
 
     #[test]
     fn code_sources_follow_the_visible_page() {
         let mut app = app();
-        app.config.pill.o = vec!["du_an".into()];
-        app.config.pill.trang.push(PillPage { o: vec!["cong_dev".into()], ..Default::default() });
+        app.config.pill.tiles = vec!["project".into()];
+        app.config.pill.pages.push(PillPage { tiles: vec!["dev_ports".into()], ..Default::default() });
         app.on(1, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
         let look = app.coding.private.look;
         assert!(look.project && !look.ports && !look.containers);
@@ -432,55 +432,55 @@ mod tests {
     #[test]
     fn page_only_widget_sleeps_offscreen_and_selection_survives_dismiss() {
         let mut app = app();
-        app.config.pill.trang.push(PillPage { o: vec!["mang".into()], ..Default::default() });
+        app.config.pill.pages.push(PillPage { tiles: vec!["network".into()], ..Default::default() });
         let open = Msg::Do(0, Action::Open(Place::Panel(Page::Home)));
         app.on(1, open.clone());
-        assert!(!app.tile_visible("mang"));
+        assert!(!app.tile_visible("network"));
         run(&mut app, Do::PillPage(1));
-        assert!(app.tile_visible("mang"));
+        assert!(app.tile_visible("network"));
         app.on(30, Msg::Do(0, Action::Dismiss));
-        assert!(!app.tile_visible("mang"));
+        assert!(!app.tile_visible("network"));
         app.on(40, open);
-        assert!(app.tile_visible("mang"));
+        assert!(app.tile_visible("network"));
     }
 
     #[test]
     fn default_order_reads_the_same_from_the_sample_file_and_from_an_old_one() {
-        let usual = Config::default().pill.o;
-        assert_eq!(config::parse(config::DEFAULT).unwrap().pill.o, usual);
-        assert_eq!(config::parse("[pill]\nmo_bang = \"bam\"\n").unwrap().pill.o, usual);
+        let usual = Config::default().pill.tiles;
+        assert_eq!(config::parse(config::DEFAULT).unwrap().pill.tiles, usual);
+        assert_eq!(config::parse("[pill]\nopen_by = \"click\"\n").unwrap().pill.tiles, usual);
         assert!(usual.iter().all(|id| widget::find_tile(id).is_some()), "{usual:?}");
 
         // Người đã tắt thẻ Hôm nay bằng khoá cũ thì vẫn tắt.
-        let mut app = App::new(config::parse("[pill]\nhom_nay = false\n").unwrap(), Saved::default());
-        assert!(!app.tiles().contains(&"lich"));
-        assert!(app.spare_tiles().contains(&"lich"));
-        let fx = run(&mut app, Do::Tile("lich", true));
-        assert!(fx.contains(&put("hom_nay", Value::Bool(true))));
-        assert_eq!(app.tiles().last(), Some(&"lich"));
+        let mut app = App::new(config::parse("[pill]\ntoday = false\n").unwrap(), Saved::default());
+        assert!(!app.tiles().contains(&"calendar"));
+        assert!(app.spare_tiles().contains(&"calendar"));
+        let fx = run(&mut app, Do::Tile("calendar", true));
+        assert!(fx.contains(&put("today", Value::Bool(true))));
+        assert_eq!(app.tiles().last(), Some(&"calendar"));
     }
 
     #[test]
     fn a_tile_moves_while_dragged_and_is_saved_when_dropped() {
         let mut app = app();
-        step(&mut app, "ke", Sorted::Start);
-        assert_eq!(step(&mut app, "ke", Sorted::Near(code("agent"), false)), [], "chưa thả thì chưa ghi file");
-        assert_eq!(app.tiles(), ["ke", "agent", "viec", "lich"]);
-        step(&mut app, "ke", Sorted::Near(code("agent"), true));
-        assert_eq!(app.tiles(), ["agent", "ke", "viec", "lich"]);
-        assert_eq!(step(&mut app, "ke", Sorted::Drop), [put("o", list(&["agent", "ke", "viec", "lich"]))]);
+        step(&mut app, "shelf", Sorted::Start);
+        assert_eq!(step(&mut app, "shelf", Sorted::Near(code("agent"), false)), [], "chưa thả thì chưa ghi file");
+        assert_eq!(app.tiles(), ["shelf", "agent", "todos", "calendar"]);
+        step(&mut app, "shelf", Sorted::Near(code("agent"), true));
+        assert_eq!(app.tiles(), ["agent", "shelf", "todos", "calendar"]);
+        assert_eq!(step(&mut app, "shelf", Sorted::Drop), [put("tiles", list(&["agent", "shelf", "todos", "calendar"]))]);
         assert!(app.tile_sorting.is_none());
 
-        step(&mut app, "viec", Sorted::Start);
-        step(&mut app, "viec", Sorted::Away);
-        assert_eq!(app.tiles(), ["agent", "ke", "lich"]);
-        assert_eq!(step(&mut app, "viec", Sorted::Cancel), []);
-        assert_eq!(app.tiles(), ["agent", "ke", "viec", "lich"]);
+        step(&mut app, "todos", Sorted::Start);
+        step(&mut app, "todos", Sorted::Away);
+        assert_eq!(app.tiles(), ["agent", "shelf", "calendar"]);
+        assert_eq!(step(&mut app, "todos", Sorted::Cancel), []);
+        assert_eq!(app.tiles(), ["agent", "shelf", "todos", "calendar"]);
 
-        step(&mut app, "viec", Sorted::Start);
-        step(&mut app, "viec", Sorted::Away);
-        assert_eq!(step(&mut app, "viec", Sorted::Drop), [put("o", list(&["agent", "ke", "lich"]))]);
-        assert!(app.spare_tiles().contains(&"viec"));
+        step(&mut app, "todos", Sorted::Start);
+        step(&mut app, "todos", Sorted::Away);
+        assert_eq!(step(&mut app, "todos", Sorted::Drop), [put("tiles", list(&["agent", "shelf", "calendar"]))]);
+        assert!(app.spare_tiles().contains(&"todos"));
     }
 
     #[test]
@@ -490,13 +490,13 @@ mod tests {
         app.on(1_000, Msg::Event(crate::msg::Event::Wake));
         let open = |app: &App| matches!(app.open, Some(Open { place: Place::Panel(Page::Home), .. }));
         assert!(open(&app));
-        step(&mut app, "ke", Sorted::Start);
-        step(&mut app, "ke", Sorted::Away);
+        step(&mut app, "shelf", Sorted::Start);
+        step(&mut app, "shelf", Sorted::Away);
         let now = app.now;
         app.on(now, Msg::Do(0, Action::PillLeave));
         app.on(now + 5_000, Msg::Event(crate::msg::Event::Wake));
         assert!(open(&app), "đang kéo thì bảng không được đóng");
-        step(&mut app, "ke", Sorted::Drop);
+        step(&mut app, "shelf", Sorted::Drop);
         let now = app.now;
         app.on(now + 5_000, Msg::Event(crate::msg::Event::Wake));
         assert!(!open(&app), "thả ở ngoài thì bảng đóng như khi rời pill");
@@ -505,10 +505,10 @@ mod tests {
     #[test]
     fn widgets_in_the_pill_are_read_only_while_the_home_page_is_open() {
         let mut app = app();
-        app.config.pill.o = ["mang", "viec"].map(String::from).into();
+        app.config.pill.tiles = ["network", "todos"].map(String::from).into();
         let wanted = |fx: &[Effect]| {
             fx.iter().rev().find_map(|e| match e {
-                Effect::Widgets(on, _) => Some(on.contains(&"mang")),
+                Effect::Widgets(on, _) => Some(on.contains(&"network")),
                 _ => None,
             })
         };
@@ -522,111 +522,111 @@ mod tests {
     #[test]
     fn a_tile_opens_its_own_line_in_settings_and_removing_it_clears_the_pick() {
         let mut app = app();
-        run(&mut app, Do::Tiles(Some("ke")));
+        run(&mut app, Do::Tiles(Some("shelf")));
         let s = app.settings.as_ref().unwrap();
-        assert_eq!((s.tab, s.picked), (Tab::Pill, Some("ke")));
-        run(&mut app, Do::Tile("ke", false));
+        assert_eq!((s.tab, s.picked), (Tab::Pill, Some("shelf")));
+        run(&mut app, Do::Tile("shelf", false));
         assert_eq!(app.settings.as_ref().unwrap().picked, None);
-        assert_eq!(app.tiles(), ["agent", "viec", "lich"]);
+        assert_eq!(app.tiles(), ["agent", "todos", "calendar"]);
     }
 
     #[test]
     fn dragging_a_spare_tile_into_the_middle_outside_or_cancelling() {
         let mut app = app();
         let edits = |fx: Vec<Effect>| fx.into_iter().filter(|e| matches!(e, Effect::EditConfig(_))).collect::<Vec<_>>();
-        assert!(app.spare_tiles().contains(&"mang"));
+        assert!(app.spare_tiles().contains(&"network"));
 
         // Kéo từ kho vào giữa pill rồi thả: nằm đúng chỗ và ghi file.
-        assert_eq!(edits(step(&mut app, "mang", Sorted::Start)), []);
+        assert_eq!(edits(step(&mut app, "network", Sorted::Start)), []);
         assert!(app.tile_sorting.as_ref().expect("phải nhận mục đang ở kho").away);
-        assert_eq!(app.tiles(), ["agent", "viec", "ke", "lich"]);
-        assert_eq!(edits(step(&mut app, "mang", Sorted::Near(code("viec"), false))), []);
+        assert_eq!(app.tiles(), ["agent", "todos", "shelf", "calendar"]);
+        assert_eq!(edits(step(&mut app, "network", Sorted::Near(code("todos"), false))), []);
         assert!(!app.tile_sorting.as_ref().unwrap().away);
-        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "lich"]);
+        assert_eq!(app.tiles(), ["agent", "network", "todos", "shelf", "calendar"]);
         assert_eq!(
-            edits(step(&mut app, "mang", Sorted::Drop)),
-            [put("o", list(&["agent", "mang", "viec", "ke", "lich"]))]
+            edits(step(&mut app, "network", Sorted::Drop)),
+            [put("tiles", list(&["agent", "network", "todos", "shelf", "calendar"]))]
         );
         assert!(app.tile_sorting.is_none());
 
         // Kéo từ kho vào pill rồi ra ngoài và thả: không đổi gì, không ghi file.
-        step(&mut app, "o_dia", Sorted::Start);
-        step(&mut app, "o_dia", Sorted::Near(code("ke"), true));
-        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "o_dia", "lich"]);
-        step(&mut app, "o_dia", Sorted::Away);
-        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "lich"]);
-        assert_eq!(edits(step(&mut app, "o_dia", Sorted::Drop)), []);
-        assert!(app.spare_tiles().contains(&"o_dia"));
+        step(&mut app, "disks", Sorted::Start);
+        step(&mut app, "disks", Sorted::Near(code("shelf"), true));
+        assert_eq!(app.tiles(), ["agent", "network", "todos", "shelf", "disks", "calendar"]);
+        step(&mut app, "disks", Sorted::Away);
+        assert_eq!(app.tiles(), ["agent", "network", "todos", "shelf", "calendar"]);
+        assert_eq!(edits(step(&mut app, "disks", Sorted::Drop)), []);
+        assert!(app.spare_tiles().contains(&"disks"));
 
         // Kéo từ kho rồi thả ngay ngoài pill: không đổi gì.
-        step(&mut app, "o_dia", Sorted::Start);
-        assert_eq!(edits(step(&mut app, "o_dia", Sorted::Drop)), []);
-        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "lich"]);
+        step(&mut app, "disks", Sorted::Start);
+        assert_eq!(edits(step(&mut app, "disks", Sorted::Drop)), []);
+        assert_eq!(app.tiles(), ["agent", "network", "todos", "shelf", "calendar"]);
 
         // Kéo từ kho vào pill rồi bấm Esc: trả lại như trước, không ghi file.
-        step(&mut app, "o_dia", Sorted::Start);
-        step(&mut app, "o_dia", Sorted::Near(code("agent"), false));
-        assert_eq!(app.tiles()[0], "o_dia");
-        assert_eq!(edits(step(&mut app, "o_dia", Sorted::Cancel)), []);
-        assert_eq!(app.tiles(), ["agent", "mang", "viec", "ke", "lich"]);
+        step(&mut app, "disks", Sorted::Start);
+        step(&mut app, "disks", Sorted::Near(code("agent"), false));
+        assert_eq!(app.tiles()[0], "disks");
+        assert_eq!(edits(step(&mut app, "disks", Sorted::Cancel)), []);
+        assert_eq!(app.tiles(), ["agent", "network", "todos", "shelf", "calendar"]);
         assert!(app.tile_sorting.is_none());
     }
 
     #[test]
-    fn dragging_calendar_from_spare_re_enables_hom_nay_only_when_dropped_inside() {
-        let mut app = App::new(config::parse("[pill]\nhom_nay = false\n").unwrap(), Saved::default());
-        app.config.pill.o = ["agent", "viec", "lich"].map(String::from).into();
+    fn dragging_calendar_from_spare_re_enables_today_only_when_dropped_inside() {
+        let mut app = App::new(config::parse("[pill]\ntoday = false\n").unwrap(), Saved::default());
+        app.config.pill.tiles = ["agent", "todos", "calendar"].map(String::from).into();
         let edits = |fx: Vec<Effect>| fx.into_iter().filter(|e| matches!(e, Effect::EditConfig(_))).collect::<Vec<_>>();
-        assert!(!app.tiles().contains(&"lich"));
-        assert!(app.spare_tiles().contains(&"lich"));
+        assert!(!app.tiles().contains(&"calendar"));
+        assert!(app.spare_tiles().contains(&"calendar"));
 
-        // Kéo vào rồi Esc -> vẫn tắt hom_nay, không đổi gì.
-        step(&mut app, "lich", Sorted::Start);
-        step(&mut app, "lich", Sorted::Near(code("agent"), false));
-        assert!(app.tiles().contains(&"lich"), "đang kéo trong pill phải thấy ô Lịch");
-        assert_eq!(edits(step(&mut app, "lich", Sorted::Cancel)), []);
-        assert!(!app.config.pill.hom_nay);
-        assert!(!app.tiles().contains(&"lich"));
+        // Kéo vào rồi Esc -> vẫn tắt today, không đổi gì.
+        step(&mut app, "calendar", Sorted::Start);
+        step(&mut app, "calendar", Sorted::Near(code("agent"), false));
+        assert!(app.tiles().contains(&"calendar"), "đang kéo trong pill phải thấy ô Lịch");
+        assert_eq!(edits(step(&mut app, "calendar", Sorted::Cancel)), []);
+        assert!(!app.config.pill.today);
+        assert!(!app.tiles().contains(&"calendar"));
 
         // Kéo vào rồi kéo ra ngoài thả -> không đổi gì, không ghi gì.
-        step(&mut app, "lich", Sorted::Start);
-        step(&mut app, "lich", Sorted::Near(code("agent"), false));
-        step(&mut app, "lich", Sorted::Away);
-        assert!(!app.tiles().contains(&"lich"));
-        assert_eq!(edits(step(&mut app, "lich", Sorted::Drop)), []);
-        assert!(!app.config.pill.hom_nay);
+        step(&mut app, "calendar", Sorted::Start);
+        step(&mut app, "calendar", Sorted::Near(code("agent"), false));
+        step(&mut app, "calendar", Sorted::Away);
+        assert!(!app.tiles().contains(&"calendar"));
+        assert_eq!(edits(step(&mut app, "calendar", Sorted::Drop)), []);
+        assert!(!app.config.pill.today);
 
-        // Kéo vào giữa rồi thả -> bật lại hom_nay và ghi đúng vị trí mới.
-        step(&mut app, "lich", Sorted::Start);
-        step(&mut app, "lich", Sorted::Near(code("agent"), true));
-        let fx = edits(step(&mut app, "lich", Sorted::Drop));
-        assert!(app.config.pill.hom_nay);
-        assert_eq!(app.tiles(), ["agent", "lich", "viec"]);
-        assert!(fx.contains(&put("hom_nay", Value::Bool(true))), "{fx:?}");
-        assert!(fx.contains(&put("o", list(&["agent", "lich", "viec"]))), "{fx:?}");
+        // Kéo vào giữa rồi thả -> bật lại today và ghi đúng vị trí mới.
+        step(&mut app, "calendar", Sorted::Start);
+        step(&mut app, "calendar", Sorted::Near(code("agent"), true));
+        let fx = edits(step(&mut app, "calendar", Sorted::Drop));
+        assert!(app.config.pill.today);
+        assert_eq!(app.tiles(), ["agent", "calendar", "todos"]);
+        assert!(fx.contains(&put("today", Value::Bool(true))), "{fx:?}");
+        assert!(fx.contains(&put("tiles", list(&["agent", "calendar", "todos"]))), "{fx:?}");
     }
 
     #[test]
     fn clicking_a_spare_tile_on_pill_tab_appends_picks_and_requests_reveal() {
         let mut app = app();
         run(&mut app, Do::Open(Tab::Pill));
-        let fx = run(&mut app, Do::Tile("mang", true));
-        assert!(fx.contains(&put("o", list(&["agent", "viec", "ke", "lich", "mang"]))));
+        let fx = run(&mut app, Do::Tile("network", true));
+        assert!(fx.contains(&put("tiles", list(&["agent", "todos", "shelf", "calendar", "network"]))));
         let s = app.settings.as_ref().unwrap();
-        assert_eq!(s.picked, Some("mang"));
-        assert_eq!(s.pill_reveal.map(|(id, _)| id), Some("mang"));
+        assert_eq!(s.picked, Some("network"));
+        assert_eq!(s.pill_reveal.map(|(id, _)| id), Some("network"));
         let t1 = s.pill_reveal.unwrap().1;
-        run(&mut app, Do::Tile("o_dia", true));
+        run(&mut app, Do::Tile("disks", true));
         let s = app.settings.as_ref().unwrap();
-        assert_eq!(s.picked, Some("o_dia"));
-        assert_eq!(s.pill_reveal, Some(("o_dia", t1 + 1)));
+        assert_eq!(s.picked, Some("disks"));
+        assert_eq!(s.pill_reveal, Some(("disks", t1 + 1)));
     }
 
     #[test]
     fn pill_preview_in_settings_polls_pill_widgets_and_ticks_media_until_left() {
         use crate::data::Media;
         let mut app = app();
-        app.config.pill.o = ["nhac", "mang", "viec"].map(String::from).into();
+        app.config.pill.tiles = ["music", "network", "todos"].map(String::from).into();
         app.media = Some(Media {
             title: "Bài mẫu".into(),
             artist: "Ca sĩ".into(),
@@ -644,7 +644,7 @@ mod tests {
         });
         let wanted = |fx: &[Effect]| {
             fx.iter().rev().find_map(|e| match e {
-                Effect::Widgets(on, _) => Some(on.contains(&"mang")),
+                Effect::Widgets(on, _) => Some(on.contains(&"network")),
                 _ => None,
             })
         };

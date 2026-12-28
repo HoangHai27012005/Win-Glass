@@ -1,116 +1,116 @@
-ten = "Search Console"
-mo_ta = "Lượt bấm, lượt hiện và câu tìm nhiều nhất 28 ngày"
-nhom = "Trên mạng"
+name = "Search Console"
+description = "Lượt bấm, lượt hiện và câu tìm nhiều nhất 28 ngày"
+group = "Trên mạng"
 icon = "i-search-console"
-nhip = 3600
-trang_khoa = "https://console.cloud.google.com/iam-admin/serviceaccounts"
-huong_dan = "https://search.google.com/search-console"
+interval = 3600
+key_page = "https://console.cloud.google.com/iam-admin/serviceaccounts"
+guide = "https://search.google.com/search-console"
 
-[[buoc]]
-chu = "Bật Search Console API cho dự án."
+[[step]]
+text = "Bật Search Console API cho dự án."
 link = "https://console.cloud.google.com/apis/library/searchconsole.googleapis.com"
 
-[[buoc]]
-chu = "Tạo tài khoản dịch vụ, bỏ qua bước cấp vai trò dự án."
+[[step]]
+text = "Tạo tài khoản dịch vụ, bỏ qua bước cấp vai trò dự án."
 link = "https://console.cloud.google.com/iam-admin/serviceaccounts"
 
-[[buoc]]
-chu = "Trong Keys, chọn Add key → Create new key → JSON."
+[[step]]
+text = "Trong Keys, chọn Add key → Create new key → JSON."
 
-[[buoc]]
-chu = "Trong Users and permissions, thêm email tài khoản dịch vụ làm Restricted."
+[[step]]
+text = "Trong Users and permissions, thêm email tài khoản dịch vụ làm Restricted."
 link = "https://search.google.com/search-console/users"
 
-[[buoc]]
-chu = "Dán đường dẫn tệp và tên trang đã cấp quyền."
+[[step]]
+text = "Dán đường dẫn tệp và tên trang đã cấp quyền."
 
-[[o]]
-khoa = "khoa_json"
-ten = "Tệp khoá Google"
-goi_y = "C:\\Pilune\\key.json"
-giai_thich = "Dán đường dẫn hoặc cả nội dung tệp JSON vừa tải."
-bi_mat = true
+[[field]]
+key = "key_json"
+label = "Tệp khoá Google"
+placeholder = "C:\\Pilune\\key.json"
+help = "Dán đường dẫn hoặc cả nội dung tệp JSON vừa tải."
+secret = true
 
-[[o]]
-khoa = "trang"
-ten = "Trang đã xác minh"
-goi_y = "sc-domain:example.com"
-giai_thich = "Dán liên kết báo cáo hoặc dùng sc-domain:tên-miền."
+[[field]]
+key = "site"
+label = "Trang đã xác minh"
+placeholder = "sc-domain:example.com"
+help = "Dán liên kết báo cáo hoặc dùng sc-domain:tên-miền."
 
 [google]
-khoa = "khoa_json"
-quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
+key = "key_json"
+scopes = ["https://www.googleapis.com/auth/webmasters.readonly"]
 
-[[hoi]]
-ten = "tong"
-url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{o.trang|url}/searchAnalytics/query"
-cach = "POST"
-dau = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
-than = '{"startDate":"{nay|lui:27|iso:ngay}","endDate":"{nay|iso:ngay}"}'
+[[request]]
+name = "totals"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{field.site|url}/searchAnalytics/query"
+method = "POST"
+headers = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
+body = '{"startDate":"{now|days_ago:27|iso:date}","endDate":"{now|iso:date}"}'
 
-[[hoi]]
-ten = "ngay"
-url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{o.trang|url}/searchAnalytics/query"
-cach = "POST"
-dau = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
-than = '{"startDate":"{nay|lui:27|iso:ngay}","endDate":"{nay|iso:ngay}","dimensions":["date"],"rowLimit":28}'
+[[request]]
+name = "days"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{field.site|url}/searchAnalytics/query"
+method = "POST"
+headers = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
+body = '{"startDate":"{now|days_ago:27|iso:date}","endDate":"{now|iso:date}","dimensions":["date"],"rowLimit":28}'
 
-[[hoi]]
-ten = "tu"
-url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{o.trang|url}/searchAnalytics/query"
-cach = "POST"
-dau = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
-than = '{"startDate":"{nay|lui:27|iso:ngay}","endDate":"{nay|iso:ngay}","dimensions":["query"],"rowLimit":5}'
-cho_loi = true
+[[request]]
+name = "queries"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{field.site|url}/searchAnalytics/query"
+method = "POST"
+headers = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
+body = '{"startDate":"{now|days_ago:27|iso:date}","endDate":"{now|iso:date}","dimensions":["query"],"rowLimit":5}'
+allow_error = true
 
-[thanh]
-manh = [
-  { so = "{tong.rows[0].clicks|hoac:0|gon}" },
-  { mo = "bấm" },
-  { duong = "ngay.rows.clicks", mau = "nhan" },
+[bar]
+pieces = [
+  { number = "{totals.rows[0].clicks|or:0|short}" },
+  { dim = "bấm" },
+  { line = "days.rows.clicks", color = "accent" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-search-console"
-gia_tri = "{tong.rows[0].clicks|hoac:0|so}"
-don_vi = "lượt bấm"
-ghi_chu = "{o.trang} · 28 ngày qua"
+value = "{totals.rows[0].clicks|or:0|number}"
+unit = "lượt bấm"
+note = "{field.site} · 28 ngày qua"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{tong.rows[0].impressions|hoac:0|gon}", nhan = "Lượt hiện" },
-  { gia_tri = "{tong.rows[0].ctr|nhan_voi:100|phan_tram|hoac:0%}", nhan = "Tỉ lệ bấm" },
-  { gia_tri = "{tong.rows[0].position|so:1|hoac:chưa có}", nhan = "Vị trí TB" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{totals.rows[0].impressions|or:0|short}", label = "Lượt hiện" },
+  { value = "{totals.rows[0].ctr|multiply:100|percent|or:0%}", label = "Tỉ lệ bấm" },
+  { value = "{totals.rows[0].position|number:1|or:chưa có}", label = "Vị trí TB" },
 ]
 
-[[the]]
-loai = "bieu_do"
-diem = "ngay.rows.clicks"
-cot = true
-nhan = ["{ngay.rows[0].keys[0]|ngay}", "{ngay.rows[-1].keys[0]|ngay}"]
+[[card]]
+kind = "chart"
+points = "days.rows.clicks"
+columns = true
+labels = ["{days.rows[0].keys[0]|date}", "{days.rows[-1].keys[0]|date}"]
 
-[[the]]
-loai = "ten_phan"
-ten = "Câu tìm nhiều nhất"
-neu = "{tu.rows[0].keys[0]}"
+[[card]]
+kind = "heading"
+name = "Câu tìm nhiều nhất"
+when = "{queries.rows[0].keys[0]}"
 
-[[the]]
-loai = "dong"
-lap = "tu.rows"
-toi_da = 5
-tieu_de = "{keys[0]|cat:34}"
-phu = "{impressions|gon} hiện · vị trí {position|so:1}"
-gia_tri = "{clicks|so}"
-thanh_duoi = "{clicks|phan:tu.rows.clicks}"
+[[card]]
+kind = "rows"
+repeat = "queries.rows"
+limit = 5
+title = "{keys[0]|truncate:34}"
+subtitle = "{impressions|short} hiện · vị trí {position|number:1}"
+value = "{clicks|number}"
+progress_below = "{clicks|of_max:queries.rows.clicks}"
 
-[[the]]
-loai = "ghi_chu"
-chu = "Thêm email của tài khoản dịch vụ với quyền chỉ xem trong Search Console để đọc số liệu."
+[[card]]
+kind = "note"
+text = "Thêm email của tài khoản dịch vụ với quyền chỉ xem trong Search Console để đọc số liệu."
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở Search Console", url = "https://search.google.com/search-console/performance/search-analytics?resource_id={o.trang|url}", chinh = true },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở Search Console", url = "https://search.google.com/search-console/performance/search-analytics?resource_id={field.site|url}", primary = true },
 ]

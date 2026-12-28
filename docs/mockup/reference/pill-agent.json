@@ -1,9 +1,9 @@
-{"rong":360,"cao":34,"phan":[
-{"lop":"pill","x":0,"y":0,"w":360,"h":34,"chuyen":"linear-gradient(rgb(45, 28, 18), rgb(0, 0, 0) 210px)","bo":"17px"},
-{"lop":"v","x":0.03,"y":0,"w":359.94,"h":34},
-{"lop":"s","x":0.03,"y":0,"w":359.94,"h":34},
-{"lop":"c i-codex","x":14.03,"y":9,"w":16,"h":16},
-{"lop":"span","x":39.03,"y":7.94,"w":111.16,"h":18.13,"chu":"Codex chờ duyệt","co":14.5,"dam":600,"mau":"rgb(255, 255, 255)"},
-{"lop":"g","x":159.19,"y":7.94,"w":146.22,"h":18.13,"chu":"Thêm trang đăng nhập","co":14.5,"dam":500,"mau":"rgba(255, 255, 255, 0.7)"},
-{"lop":"go","x":314.41,"y":5,"w":40.56,"h":24,"chu":"Mở","co":13,"dam":650,"mau":"rgb(0, 0, 0)","nen":"rgb(221, 159, 126)","bo":"12px"}
+{"width":360,"height":34,"parts":[
+{"class":"pill","x":0,"y":0,"w":360,"h":34,"gradient":"linear-gradient(rgb(45, 28, 18), rgb(0, 0, 0) 210px)","radius":"17px"},
+{"class":"v","x":0.03,"y":0,"w":359.94,"h":34},
+{"class":"s","x":0.03,"y":0,"w":359.94,"h":34},
+{"class":"c i-codex","x":14.03,"y":9,"w":16,"h":16},
+{"class":"span","x":39.03,"y":7.94,"w":111.16,"h":18.13,"text":"Codex chờ duyệt","size":14.5,"weight":600,"color":"rgb(255, 255, 255)"},
+{"class":"g","x":159.19,"y":7.94,"w":146.22,"h":18.13,"text":"Thêm trang đăng nhập","size":14.5,"weight":500,"color":"rgba(255, 255, 255, 0.7)"},
+{"class":"go","x":314.41,"y":5,"w":40.56,"h":24,"text":"Mở","size":13,"weight":650,"color":"rgb(0, 0, 0)","background":"rgb(221, 159, 126)","radius":"12px"}
 ]}

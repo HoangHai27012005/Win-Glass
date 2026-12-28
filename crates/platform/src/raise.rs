@@ -52,7 +52,7 @@ pub fn ask(window: WindowId, show: bool) {
         shared.1.notify_one();
     } else {
         let own = shared.clone();
-        queue.running = thread::Builder::new().name("dua-cua-so".into()).spawn(move || run(&own, bring)).is_ok();
+        queue.running = thread::Builder::new().name("raise-window".into()).spawn(move || run(&own, bring)).is_ok();
     }
 }
 
@@ -217,7 +217,7 @@ mod tests {
             // SAFETY: Luồng mới chưa có cửa sổ nào nên đổi desktop được, cửa sổ và vòng tin đều của luồng này.
             unsafe {
                 SetThreadDesktop(desk.0).unwrap();
-                let class = WNDCLASSW { lpfnWndProc: Some(slow_proc), lpszClassName: w!("Pilune.Cham"), ..Default::default() };
+                let class = WNDCLASSW { lpfnWndProc: Some(slow_proc), lpszClassName: w!("Pilune.Slow"), ..Default::default() };
                 RegisterClassW(&class);
                 let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE;
                 let h = CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, w!(""), style, 0, 0, 300, 200, None, None, None, None).unwrap();

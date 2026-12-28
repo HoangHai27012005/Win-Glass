@@ -17,11 +17,11 @@ pub struct When {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Period {
-    Sang,
-    Trua,
-    Chieu,
-    Toi,
-    Dem,
+    Morning,
+    Noon,
+    Afternoon,
+    Evening,
+    Night,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -201,7 +201,7 @@ fn parse_inner(text: &str, clock: &Clock, default_day: Option<(i32, u8, u8)>, re
     }
 
     let mut dn = resolve_day(date.map(|d| d.spec), default_day, (!all_day).then_some(hm), clock)?;
-    if hm.0 == 0 && !all_day && date.is_some_and(|d| matches!(d.spec, DateSpec::Rel(0)) && d.period_hint == Some(Period::Dem)) {
+    if hm.0 == 0 && !all_day && date.is_some_and(|d| matches!(d.spec, DateSpec::Rel(0)) && d.period_hint == Some(Period::Night)) {
         dn += 1;
     }
     if dn < day_number(clock.year, clock.month, clock.day) - EVENT_KEEP_DAYS {
@@ -349,11 +349,11 @@ fn take_duration(toks: &[Tok<'_>], used: &mut [bool]) -> Option<u32> {
 
 fn parse_period_word(b: &str) -> Option<Period> {
     match b {
-        "sang" => Some(Period::Sang),
-        "trua" => Some(Period::Trua),
-        "chieu" => Some(Period::Chieu),
-        "toi" | "tối" => Some(Period::Toi),
-        "dem" | "khuya" => Some(Period::Dem),
+        "sang" => Some(Period::Morning),
+        "trua" => Some(Period::Noon),
+        "chieu" => Some(Period::Afternoon),
+        "toi" | "tối" => Some(Period::Evening),
+        "dem" | "khuya" => Some(Period::Night),
         _ => None,
     }
 }
@@ -614,10 +614,10 @@ fn take_date(toks: &[Tok<'_>], used: &mut [bool]) -> Result<Option<DateMatch>, (
 
     let Some((_, mut start, end, mut dm)) = best else { return Ok(None) };
     if toks[start].bare == "mai" && start > 0 && matches!(toks[start - 1].bare.as_str(), "bua" | "an" | "com") {
-        dm.period_hint = Some(Period::Sang);
+        dm.period_hint = Some(Period::Morning);
         start += 1;
     }
-    if matches!(dm.period_hint, Some(Period::Toi | Period::Trua))
+    if matches!(dm.period_hint, Some(Period::Evening | Period::Noon))
         && start > 0 && is_meal_prefix(&toks[start - 1].bare)
     {
         start += 1;
@@ -765,10 +765,10 @@ fn apply_period(atom: TimeAtom, period: Period) -> (u8, u8) {
         return (atom.hour, atom.minute);
     }
     let h = match period {
-        Period::Sang => if atom.hour == 12 { 0 } else { atom.hour },
-        Period::Trua => if (1..=2).contains(&atom.hour) { atom.hour + 12 } else { atom.hour },
-        Period::Chieu | Period::Toi => if (1..=11).contains(&atom.hour) { atom.hour + 12 } else { atom.hour },
-        Period::Dem => match atom.hour {
+        Period::Morning => if atom.hour == 12 { 0 } else { atom.hour },
+        Period::Noon => if (1..=2).contains(&atom.hour) { atom.hour + 12 } else { atom.hour },
+        Period::Afternoon | Period::Evening => if (1..=11).contains(&atom.hour) { atom.hour + 12 } else { atom.hour },
+        Period::Night => match atom.hour {
             12 => 0,
             7..=11 => atom.hour + 12,
             h => h,

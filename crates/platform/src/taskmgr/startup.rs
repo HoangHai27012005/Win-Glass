@@ -1159,7 +1159,7 @@ fn apply_admin_target(scope: &RegScope, target: &AdminTarget, enable: bool) -> R
     }
 }
 
-// ---- Giao thức pipe với `pilune-clean --khoi-dong <id> <pid>` (giống `sweep/admin.rs`) ----
+// ---- Giao thức pipe với `pilune-clean --startup <id> <pid>` (giống `sweep/admin.rs`) ----
 
 fn pipe_path(id: &str) -> Option<String> {
     (id.len() == 32 && id.bytes().all(|x| x.is_ascii_hexdigit()))
@@ -1292,7 +1292,7 @@ fn admin_session() -> Result<(File, Vec<u64>), String> {
         .ok_or_else(|| t!("Không mở được kênh trao đổi với pilune-clean", "Cannot open pilune-clean channel").to_string())?;
     let helper = crate::clean::helper()
         .map_err(|_| t!("Không tìm thấy pilune-clean.exe", "pilune-clean.exe missing").to_string())?;
-    let process = crate::clean::launch(&helper, &format!("--khoi-dong {pipe_id} {}", std::process::id()))
+    let process = crate::clean::launch(&helper, &format!("--startup {pipe_id} {}", std::process::id()))
         .map_err(|_| t!("Người dùng đã huỷ hoặc không xin được quyền quản trị", "Administrator access cancelled or denied").to_string())?;
     let start = Instant::now();
     // SAFETY: Giữ handle tiến trình đến khi xác minh đúng PID kết nối vào pipe.
@@ -1370,7 +1370,7 @@ fn backup_dir(scope: &RegScope) -> Option<PathBuf> {
 fn backup(scope: &RegScope, id: &str, name: &str, command: &str) -> std::io::Result<PathBuf> {
     let dir = backup_dir(scope).ok_or(std::io::ErrorKind::NotFound)?;
     std::fs::create_dir_all(&dir)?;
-    let mut log = OpenOptions::new().create(true).append(true).open(dir.join("khoi-dong-da-xoa.txt"))?;
+    let mut log = OpenOptions::new().create(true).append(true).open(dir.join("removed-startup.txt"))?;
     let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
     log.write_all(format!("{}\t{}\t{}\n", clean(id), clean(name), clean(command)).as_bytes())?;
     log.sync_data()?;
@@ -1426,7 +1426,7 @@ fn archive_link(scope: &RegScope, id: &str, folder: PathBuf, name: &str) -> Opti
     if !gone_for_good(&target) {
         return None;
     }
-    let dir = backup(scope, id, name, &command).ok()?.join("khoi-dong-da-xoa");
+    let dir = backup(scope, id, name, &command).ok()?.join("removed-startup");
     std::fs::create_dir_all(&dir).ok()?;
     let dest = dir.join(format!("{}-{name}", now_filetime()));
     if read_link_command(&link)?.1 != command || !gone_for_good(&target) {
@@ -1582,7 +1582,7 @@ pub fn toggle_item(id: &str, enable: bool) -> Result<(), String> {
     toggle_in_scope(&RegScope::Real, id, enable)
 }
 
-/// Điểm vào chạy trong tiến trình `pilune-clean --khoi-dong <id> <pid>` có quyền quản trị.
+/// Điểm vào chạy trong tiến trình `pilune-clean --startup <id> <pid>` có quyền quản trị.
 /// Tự đọc lại danh sách mục của máy, chỉ nhận chỉ số mục (u32) + cờ tắt/bật/xoá (u8), tuyệt đối không nhận đường dẫn khoá.
 pub fn serve_admin(name: &str, pid: &str) -> Option<()> {
     serve_admin_with(name, pid, &RegScope::Real)
@@ -1805,8 +1805,8 @@ mod tests {
         delete_in_scope(scope, "hkcu:run:Old").unwrap();
         delete_in_scope(scope, "hkcu:folder:old.lnk").unwrap();
         assert!(!link.exists());
-        assert_eq!(std::fs::read_dir(backup.join("khoi-dong-da-xoa")).unwrap().count(), 1);
-        let log = std::fs::read_to_string(backup.join("khoi-dong-da-xoa.txt")).unwrap();
+        assert_eq!(std::fs::read_dir(backup.join("removed-startup")).unwrap().count(), 1);
+        let log = std::fs::read_to_string(backup.join("removed-startup.txt")).unwrap();
         assert_eq!(log.lines().count(), 2);
         assert!(log.contains(&command));
         assert!(read_approved_map(scope, false, APPROVED_RUN).is_empty());
@@ -1900,7 +1900,7 @@ mod tests {
         let store = items.iter().filter(|i| i.source == StartupSource::StoreApp).count();
         let tasks = items.iter().filter(|i| i.source == StartupSource::ScheduledTask).count();
         println!(
-            "DO_KHOI_DONG: tong={} run_user={run_u} run_may={run_m} thu_muc={folder} store={store} tac_vu={tasks}",
+            "STARTUP: total={} run_user={run_u} run_machine={run_m} folder={folder} store={store} tasks={tasks}",
             items.len()
         );
     }

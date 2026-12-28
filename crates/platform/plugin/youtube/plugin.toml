@@ -1,89 +1,89 @@
-ten = "YouTube"
-mo_ta = "Người đăng ký và lượt xem của một kênh"
-nhom = "Trên mạng"
+name = "YouTube"
+description = "Người đăng ký và lượt xem của một kênh"
+group = "Trên mạng"
 icon = "i-youtube"
-nhip = 3600
-trang_khoa = "https://console.cloud.google.com/apis/credentials"
-huong_dan = "https://console.cloud.google.com/apis/library/youtube.googleapis.com"
+interval = 3600
+key_page = "https://console.cloud.google.com/apis/credentials"
+guide = "https://console.cloud.google.com/apis/library/youtube.googleapis.com"
 
-[[buoc]]
-chu = "Bật YouTube Data API v3 cho dự án."
+[[step]]
+text = "Bật YouTube Data API v3 cho dự án."
 link = "https://console.cloud.google.com/apis/library/youtube.googleapis.com"
 
-[[buoc]]
-chu = "Chọn Create credentials → API key."
+[[step]]
+text = "Chọn Create credentials → API key."
 link = "https://console.cloud.google.com/apis/credentials"
 
-[[buoc]]
-chu = "Trong API restrictions, chỉ cho phép YouTube Data API v3."
+[[step]]
+text = "Trong API restrictions, chỉ cho phép YouTube Data API v3."
 
-[[buoc]]
-chu = "Lưu rồi chép cả dòng API key."
+[[step]]
+text = "Lưu rồi chép cả dòng API key."
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá YouTube"
-goi_y = "AIza…"
-giai_thich = "Lấy trong Google Cloud → Credentials."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá YouTube"
+placeholder = "AIza…"
+help = "Lấy trong Google Cloud → Credentials."
+secret = true
 
-[[o]]
-khoa = "kenh"
-ten = "Tên kênh"
-goi_y = "@northwind"
-giai_thich = "Dán liên kết có @ hoặc tên sau youtube.com/."
+[[field]]
+key = "channel"
+label = "Tên kênh"
+placeholder = "@northwind"
+help = "Dán liên kết có @ hoặc tên sau youtube.com/."
 
-[[hoi]]
-ten = "k"
-url = "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&forHandle={o.kenh}"
-dau = { X-Goog-Api-Key = "{o.khoa}" }
+[[request]]
+name = "k"
+url = "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&forHandle={field.channel}"
+headers = { X-Goog-Api-Key = "{field.key}" }
 
-[[hoi]]
-ten = "v"
+[[request]]
+name = "v"
 url = "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=5&playlistId={k.items[0].contentDetails.relatedPlaylists.uploads}"
-dau = { X-Goog-Api-Key = "{o.khoa}" }
-cho_loi = true
+headers = { X-Goog-Api-Key = "{field.key}" }
+allow_error = true
 
-[thanh]
-manh = [
-  { so = "{k.items[0].statistics.subscriberCount|gon}" },
-  { mo = "đăng ký" },
+[bar]
+pieces = [
+  { number = "{k.items[0].statistics.subscriberCount|short}" },
+  { dim = "đăng ký" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-youtube"
-gia_tri = "{k.items[0].statistics.subscriberCount|so}"
-don_vi = "đăng ký"
-ghi_chu = "{k.items[0].snippet.title}"
+value = "{k.items[0].statistics.subscriberCount|number}"
+unit = "đăng ký"
+note = "{k.items[0].snippet.title}"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{k.items[0].statistics.viewCount|gon}", nhan = "Lượt xem" },
-  { gia_tri = "{k.items[0].statistics.videoCount|so}", nhan = "Video" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{k.items[0].statistics.viewCount|short}", label = "Lượt xem" },
+  { value = "{k.items[0].statistics.videoCount|number}", label = "Video" },
 ]
 
-[[the]]
-loai = "ten_phan"
-ten = "Video mới"
-neu = "{v.items[0].snippet.title}"
+[[card]]
+kind = "heading"
+name = "Video mới"
+when = "{v.items[0].snippet.title}"
 
-[[the]]
-loai = "dong"
-lap = "v.items"
-toi_da = 5
-tieu_de = "{snippet.title|cat:46}"
-gia_tri = "{contentDetails.videoPublishedAt|luc}"
-bam = "https://www.youtube.com/watch?v={contentDetails.videoId}"
+[[card]]
+kind = "rows"
+repeat = "v.items"
+limit = 5
+title = "{snippet.title|truncate:46}"
+value = "{contentDetails.videoPublishedAt|ago}"
+link = "https://www.youtube.com/watch?v={contentDetails.videoId}"
 
-[[the]]
-loai = "ghi_chu"
-chu = "YouTube làm tròn số người đăng ký còn ba chữ số, nên thay đổi nhỏ không hiện ra."
+[[card]]
+kind = "note"
+text = "YouTube làm tròn số người đăng ký còn ba chữ số, nên thay đổi nhỏ không hiện ra."
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở YouTube Studio", url = "https://studio.youtube.com", chinh = true },
-  { ten = "Xem kênh", url = "https://www.youtube.com/{o.kenh}" },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở YouTube Studio", url = "https://studio.youtube.com", primary = true },
+  { name = "Xem kênh", url = "https://www.youtube.com/{field.channel}" },
 ]

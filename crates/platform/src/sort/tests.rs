@@ -214,8 +214,8 @@ fn junction_in_dest_and_dest_replaced_by_file_are_rejected() {
     let src = t.dir("src");
     let outside = t.dir("outside");
     make_junction(&src.join("Tài liệu"), &outside);
-    fs::write(src.join("bi-mat.pdf"), b"secret").unwrap();
-    fs::write(src.join("anh.jpg"), b"img").unwrap();
+    fs::write(src.join("secret.pdf"), b"secret").unwrap();
+    fs::write(src.join("photo.jpg"), b"img").unwrap();
     // Thay thư mục đích "Ảnh" bằng một file thường.
     fs::write(src.join("Ảnh"), b"i-am-a-file").unwrap();
 
@@ -226,9 +226,9 @@ fn junction_in_dest_and_dest_replaced_by_file_are_rejected() {
     let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, ExecOpts::default()).unwrap();
     assert_eq!(entry.moves.len(), 0);
     assert_eq!(entry.skipped.len(), 2);
-    assert!(src.join("bi-mat.pdf").exists());
-    assert!(!outside.join("bi-mat.pdf").exists());
-    assert!(src.join("anh.jpg").exists());
+    assert!(src.join("secret.pdf").exists());
+    assert!(!outside.join("secret.pdf").exists());
+    assert!(src.join("photo.jpg").exists());
     assert_eq!(fs::read(src.join("Ảnh")).unwrap(), b"i-am-a-file");
 }
 
@@ -236,7 +236,7 @@ fn junction_in_dest_and_dest_replaced_by_file_are_rejected() {
 fn cross_drive_keeps_zone_and_times_and_simulated_disk_full_cleans_up() {
     let t = TempTree::new("xdrive");
     let src = t.dir("src");
-    let file = src.join("tai-ve.pdf");
+    let file = src.join("downloaded.pdf");
     fs::write(&file, vec![b'X'; 4096]).unwrap();
     let mut ads = file.as_os_str().to_os_string();
     ads.push(":Zone.Identifier");
@@ -277,8 +277,8 @@ fn cross_drive_keeps_zone_and_times_and_simulated_disk_full_cleans_up() {
 fn cross_drive_keeps_group_together() {
     let t = TempTree::new("xgroup");
     let src = t.dir("src");
-    fs::write(src.join("phim.mkv"), vec![b'M'; 500]).unwrap();
-    fs::write(src.join("phim.srt"), vec![b'S'; 4096]).unwrap();
+    fs::write(src.join("movie.mkv"), vec![b'M'; 500]).unwrap();
+    fs::write(src.join("movie.srt"), vec![b'S'; 4096]).unwrap();
     let f = folder_cfg(&src, preset_by_kind());
     let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
     assert_eq!(plan.items.len(), 2);
@@ -286,8 +286,8 @@ fn cross_drive_keeps_group_together() {
     let opts = ExecOpts { force_cross_drive: true, max_copy_bytes: Some(1024), ..Default::default() };
     let entry = execute_plan(&plan, &all_ids(&plan), false, &store, &trash, opts).unwrap();
     assert_eq!((entry.moves.len(), entry.skipped.len()), (0, 2));
-    assert!(src.join("phim.mkv").exists() && src.join("phim.srt").exists());
-    assert_eq!(fs::read(src.join("phim.mkv")).unwrap().len(), 500);
+    assert!(src.join("movie.mkv").exists() && src.join("movie.srt").exists());
+    assert_eq!(fs::read(src.join("movie.mkv")).unwrap().len(), 500);
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn undo_twice_edited_deleted_moved_and_single_file() {
     // 2. Xoá `deleted.pdf`.
     fs::remove_file(src.join(r"Tài liệu\deleted.pdf")).unwrap();
     // 3. Tự dời `moved.pdf` sang chỗ khác và đặt một file mới hoàn toàn (FileId khác) vào vị trí cũ.
-    fs::rename(src.join(r"Tài liệu\moved.pdf"), src.join("nguoi-dung-doi.pdf")).unwrap();
+    fs::rename(src.join(r"Tài liệu\moved.pdf"), src.join("renamed-by-user.pdf")).unwrap();
     fs::write(src.join(r"Tài liệu\moved.pdf"), b"brand-new-unrelated-file").unwrap();
 
     // 4. Hoàn tác riêng một file `untouched.jpg` trước.
@@ -442,8 +442,8 @@ fn together_group_stays_whole_when_one_part_missing_and_trash_runs_last() {
     let src = t.dir("src");
     fs::write(src.join("IMG_2041.JPG"), b"jpg").unwrap();
     fs::write(src.join("IMG_2041.MOV"), b"mov").unwrap();
-    fs::write(src.join("bo-di.log"), b"trash-me").unwrap();
-    fs::write(src.join("giu-lai.pdf"), b"pdf").unwrap();
+    fs::write(src.join("drop.log"), b"trash-me").unwrap();
+    fs::write(src.join("keep.pdf"), b"pdf").unwrap();
 
     let mut rules = preset_by_kind();
     rules.push(Rule {
@@ -468,14 +468,14 @@ fn together_group_stays_whole_when_one_part_missing_and_trash_runs_last() {
     assert_eq!(run.moves.len(), 2);
     assert!(!run.moves[0].trash);
     assert!(run.moves[1].trash);
-    assert!(!src.join("bo-di.log").exists());
+    assert!(!src.join("drop.log").exists());
     assert_eq!(trash.log.lock().unwrap().len(), 1);
 
     // Hoàn tác trả cả file từ FakeTrash về chỗ cũ.
     let undo = execute_undo(&run.id, None, &store, ExecOpts::default()).unwrap();
     assert_eq!(undo.moves.len(), 2);
-    assert!(src.join("bo-di.log").exists());
-    assert!(src.join("giu-lai.pdf").exists());
+    assert!(src.join("drop.log").exists());
+    assert!(src.join("keep.pdf").exists());
 }
 
 #[test]
@@ -483,21 +483,21 @@ fn unfinished_downloads_ignored_and_watcher_sorts_renamed_and_batches() {
     let t = TempTree::new("watch");
     let src = t.dir("src");
     // File có sẵn lúc bật theo dõi phải ở yên.
-    fs::write(src.join("co-san.pdf"), b"old").unwrap();
+    fs::write(src.join("existing.pdf"), b"old").unwrap();
     // Các file luôn bỏ qua.
-    fs::write(src.join("dang-tai.zip.crdownload"), b"dl").unwrap();
-    fs::write(src.join("phim.iso"), b"iso").unwrap();
-    fs::write(src.join("phim.iso.aria2"), b"meta").unwrap();
+    fs::write(src.join("in-progress.zip.crdownload"), b"dl").unwrap();
+    fs::write(src.join("movie.iso"), b"iso").unwrap();
+    fs::write(src.join("movie.iso.aria2"), b"meta").unwrap();
     fs::write(src.join("~$word.docx"), b"lock").unwrap();
     fs::write(src.join("desktop.ini"), b"sys").unwrap();
-    fs::write(src.join("bo-qua.pdf"), b"skip").unwrap();
+    fs::write(src.join("skipped.pdf"), b"skip").unwrap();
 
     let mut f = folder_cfg(&src, preset_by_kind());
     f.watch = true;
-    let plan = scan_folder_with(&f, &["bo-qua.*".into()], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
-    // Chỉ `co-san.pdf` xuất hiện khi quét thủ công; mọi file tải dở/khoá/desktop.ini/khong_dung_toi bị lọc sạch.
+    let plan = scan_folder_with(&f, &["skipped.*".into()], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
+    // Chỉ `existing.pdf` xuất hiện khi quét thủ công; mọi file tải dở/khoá/desktop.ini/never_touch bị lọc sạch.
     assert_eq!(plan.items.len(), 1);
-    assert_eq!(plan.items[0].source, "co-san.pdf");
+    assert_eq!(plan.items[0].source, "existing.pdf");
 
     // Bật watcher với nhịp nhanh cho test.
     let (tx, rx) = mpsc::channel();
@@ -516,7 +516,7 @@ fn unfinished_downloads_ignored_and_watcher_sorts_renamed_and_batches() {
     };
     let _watcher = WatchHandle::start(
         vec![f],
-        vec!["bo-qua.*".into()],
+        vec!["skipped.*".into()],
         t.0.to_string_lossy().into_owned(),
         store.clone(),
         Arc::new(Mutex::new(())),
@@ -528,30 +528,30 @@ fn unfinished_downloads_ignored_and_watcher_sorts_renamed_and_batches() {
     )
     .expect("watcher phải khởi chạy");
 
-    // 1. Tải dở `.crdownload` rồi đổi tên thành `moi.pdf` -> tự xếp vào Tài liệu.
-    fs::write(src.join("moi.pdf.crdownload"), b"downloading").unwrap();
+    // 1. Tải dở `.crdownload` rồi đổi tên thành `new.pdf` -> tự xếp vào Tài liệu.
+    fs::write(src.join("new.pdf.crdownload"), b"downloading").unwrap();
     std::thread::sleep(Duration::from_millis(60));
-    fs::rename(src.join("moi.pdf.crdownload"), src.join("moi.pdf")).unwrap();
+    fs::rename(src.join("new.pdf.crdownload"), src.join("new.pdf")).unwrap();
 
     let mut sorted_id = None;
     let deadline = Instant::now() + Duration::from_secs(4);
     while Instant::now() < deadline {
         if let Ok(Event::Sort(Batch::Applied { entry, auto: true, .. })) =
             rx.recv_timeout(Duration::from_millis(100))
-            && entry.moves.iter().any(|m| m.from.ends_with("moi.pdf"))
+            && entry.moves.iter().any(|m| m.from.ends_with("new.pdf"))
         {
             sorted_id = Some(entry.id);
             break;
         }
     }
     assert!(sorted_id.is_some(), "file tải dở đổi tên xong phải được tự xếp");
-    assert!(src.join("co-san.pdf").exists(), "file có sẵn lúc bật phải ở yên");
-    assert!(src.join(r"Tài liệu\moi.pdf").exists());
+    assert!(src.join("existing.pdf").exists(), "file có sẵn lúc bật phải ở yên");
+    assert!(src.join(r"Tài liệu\new.pdf").exists());
 
-    // 2. Người dùng đặt lại `moi.pdf` về chỗ cũ -> watcher KHÔNG được xếp lại nữa.
-    fs::rename(src.join(r"Tài liệu\moi.pdf"), src.join("moi.pdf")).unwrap();
+    // 2. Người dùng đặt lại `new.pdf` về chỗ cũ -> watcher KHÔNG được xếp lại nữa.
+    fs::rename(src.join(r"Tài liệu\new.pdf"), src.join("new.pdf")).unwrap();
     std::thread::sleep(Duration::from_millis(350));
-    assert!(src.join("moi.pdf").exists(), "file người dùng đặt lại chỗ cũ phải ở yên");
+    assert!(src.join("new.pdf").exists(), "file người dùng đặt lại chỗ cũ phải ở yên");
 
     // 3. Từ 20 file tới cùng lúc -> gộp thành một lần xếp.
     for i in 0..22 {
@@ -629,7 +629,7 @@ fn watcher_retries_locked_file_and_spawns_no_thread_when_disabled_and_rejects_ne
     )
     .expect("watcher phải chạy");
 
-    let busy_path = src.join("dang-ghi.pdf");
+    let busy_path = src.join("being-written.pdf");
     let mut handle = OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -651,7 +651,7 @@ fn watcher_retries_locked_file_and_spawns_no_thread_when_disabled_and_rejects_ne
     while Instant::now() < deadline {
         if let Ok(Event::Sort(Batch::Applied { entry, auto: true, .. })) =
             rx.recv_timeout(Duration::from_millis(100))
-            && entry.moves.iter().any(|m| m.from.ends_with("dang-ghi.pdf"))
+            && entry.moves.iter().any(|m| m.from.ends_with("being-written.pdf"))
         {
             moved = true;
             break;
@@ -855,7 +855,7 @@ fn sort_config_locked_read_does_not_overwrite_and_concurrent_saves_keep_latest()
     use pilune_core::sort::{Ask, SortConfig};
 
     let t = TempTree::new("sort-cfg");
-    let cfg_path = t.0.join("sap-xep.toml");
+    let cfg_path = t.0.join("sort.toml");
     let original = "ignore = [\"*.keep\"]\n";
     fs::write(&cfg_path, original).unwrap();
     let lock = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&cfg_path).unwrap();
@@ -889,7 +889,7 @@ fn recover_does_not_delete_foreign_temp_prefix_files() {
     let t = TempTree::new("tmp-keep");
     let src = t.dir("src");
     let docs = t.dir("src/Tài liệu");
-    let foreign = docs.join(".pilune-sort-tmp-ghi-chu.txt");
+    let foreign = docs.join(".pilune-sort-tmp-note.txt");
     fs::write(&foreign, b"ghi chu cua nguoi dung").unwrap();
     fs::write(src.join("a.pdf"), b"pdf").unwrap();
 
@@ -967,8 +967,8 @@ fn cross_drive_skips_file_with_custom_ntfs_alternate_stream() {
 fn unfinished_pilune_download_pair_is_ignored_by_sort() {
     let t = TempTree::new("dl-ignore");
     let src = t.dir("src");
-    fs::write(src.join("archive.zip.pilune-tai"), b"partial").unwrap();
-    fs::write(src.join("archive.zip.pilune-tai.json"), b"{}").unwrap();
+    fs::write(src.join("archive.zip.pilune-part"), b"partial").unwrap();
+    fs::write(src.join("archive.zip.pilune-part.json"), b"{}").unwrap();
     let rule = Rule {
         name: "Mọi file".into(),
         on: true,
@@ -978,7 +978,7 @@ fn unfinished_pilune_download_pair_is_ignored_by_sort() {
     };
     let f = folder_cfg(&src, vec![rule]);
     let plan = scan_folder_with(&f, &[], &t.0.to_string_lossy(), &Protected::empty()).unwrap();
-    assert!(plan.items.is_empty(), "cặp .pilune-tai và .pilune-tai.json phải bị loại trừ: {:?}", plan.items);
+    assert!(plan.items.is_empty(), "cặp .pilune-part và .pilune-part.json phải bị loại trừ: {:?}", plan.items);
 }
 
 #[test]
@@ -988,7 +988,7 @@ fn sort_ui_session_round_trip_and_pending_restart() {
     let src = t.dir("src");
     let dst = t.dir("src/Tài liệu");
     let cfg = SortConfig { folders: vec![folder_cfg(&src, preset_by_kind())], ..Default::default() };
-    let path = t.0.join("sap-xep.toml");
+    let path = t.0.join("sort.toml");
     fs::write(&path, format_toml(&cfg)).unwrap();
     fs::write(src.join("báo cáo.pdf"), b"new").unwrap();
     fs::write(dst.join("báo cáo.pdf"), b"old").unwrap();
@@ -1073,7 +1073,7 @@ fn recover_does_not_delete_preexisting_empty_dir() {
     let t = TempTree::new("rec-preexist");
     let src = t.dir("src");
     let preexisting = t.dir("src/Tài liệu");
-    let sibling = t.dir("src_cu");
+    let sibling = t.dir("old_src");
     fs::write(src.join("a.pdf"), b"pdf").unwrap();
 
     let f = folder_cfg(&src, preset_by_kind());

@@ -708,7 +708,7 @@ impl WatchHandle {
         let (ready_tx, ready_rx) = mpsc::channel();
 
         let thread = thread::Builder::new()
-            .name("sap-xep-td".into())
+            .name("sort-watch".into())
             .spawn(move || {
                 let _com = crate::icons::ComGuard::init();
                 let mut active = Vec::with_capacity(opened.len());

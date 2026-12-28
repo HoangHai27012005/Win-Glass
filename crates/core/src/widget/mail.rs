@@ -27,7 +27,7 @@ pub const MAX_SESSION_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOKENS: usize = 65_536;
 const MAX_NESTING: usize = 16;
 
-/// Thông tin một hòm thư đã phân tích từ cấu hình `[thu].hop`.
+/// Thông tin một hòm thư đã phân tích từ cấu hình `[mail].accounts`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoxSpec {
     pub email: String,
@@ -36,7 +36,7 @@ pub struct BoxSpec {
     pub webmail: Option<String>,
 }
 
-/// Kết quả phân tích một dòng trong `[thu].hop`.
+/// Kết quả phân tích một dòng trong `[mail].accounts`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseBox {
     Ok(BoxSpec),
@@ -153,7 +153,7 @@ pub fn entry_key(entry: &str) -> String {
     }
 }
 
-/// Phân tích một dòng trong `[thu].hop`: `"ten@gmail.com"` hoặc `"ten@congty.vn imap.congty.vn"`.
+/// Phân tích một dòng trong `[mail].accounts`: `"ten@gmail.com"` hoặc `"ten@congty.vn imap.congty.vn"`.
 pub fn parse_box(entry: &str) -> ParseBox {
     let mut parts = entry.split_whitespace();
     let Some(email) = parts.next() else {
@@ -1290,7 +1290,7 @@ fn parse_fetch_item(toks: &[ImapToken], box_email: &str) -> Option<MailItem> {
 // ---- Mặt hiển thị trên thanh và trong thẻ ----
 
 pub fn face(app: &App, id: &str) -> Option<Face> {
-    if id != "thu" {
+    if id != "mail" {
         return None;
     }
     Some(mail_face(app))
@@ -1307,7 +1307,7 @@ pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) 
 
 pub(crate) fn filter_report(app: &mut App) {
     if let Some(report) = &mut app.widgets.mail.report {
-        let keys: std::collections::HashSet<_> = app.config.thu.hop.iter().map(|e| entry_key(e)).collect();
+        let keys: std::collections::HashSet<_> = app.config.mail.accounts.iter().map(|e| entry_key(e)).collect();
         report.boxes.retain(|b| keys.contains(&b.key));
         if report.boxes.is_empty() {
             app.widgets.mail.report = None;
@@ -1316,7 +1316,7 @@ pub(crate) fn filter_report(app: &mut App) {
 }
 
 fn mail_face(app: &App) -> Face {
-    let entries = &app.config.thu.hop;
+    let entries = &app.config.mail.accounts;
     if entries.is_empty() {
         return Face {
             chip: vec![Bit::Text(crate::t!("chưa cài", "not set up").into(), Tone::Muted)],
@@ -1755,12 +1755,12 @@ mod tests {
         app.clock = Clock { unix: 1_798_182_300, year: 2026, month: 12, day: 25, weekday: 4, hour: 14, minute: 5 };
 
         // Chưa cài hòm thư nào.
-        let f0 = app.face("thu").unwrap();
+        let f0 = app.face("mail").unwrap();
         assert!(f0.card.iter().any(|b| matches!(b, Block::Note(s) if s == READ_ONLY_NOTE)));
         assert!(f0.card.iter().any(|b| matches!(b, Block::Buttons(_))));
 
         // Hết thư mới.
-        app.config.thu.hop = vec!["an@gmail.com".into()];
+        app.config.mail.accounts = vec!["an@gmail.com".into()];
         let rep0 = MailReport {
             boxes: vec![BoxReport {
                 key: entry_key("an@gmail.com"),
@@ -1775,10 +1775,10 @@ mod tests {
             }],
         };
         app.on(1, Msg::Event(Event::Widget(WidgetData::Mail(Data::Report(Some(rep0))))));
-        let f1 = app.face("thu").unwrap();
+        let f1 = app.face("mail").unwrap();
         let old = app.widgets.mail.report.clone();
         let mut cfg = app.config.clone();
-        cfg.thu.hop = vec!["an@gmail.com other.example".into()];
+        cfg.mail.accounts = vec!["an@gmail.com other.example".into()];
         app.on(2, Msg::Event(Event::Config(Box::new(cfg))));
         assert!(app.widgets.mail.report.is_none());
         app.on(3, Msg::Event(Event::Widget(WidgetData::Mail(Data::Report(old)))));
@@ -1787,7 +1787,7 @@ mod tests {
         assert!(f1.card.iter().any(|b| matches!(b, Block::Buttons(bs) if bs.iter().any(|x| x.action == Action::Url("https://mail.google.com/".into())))));
 
         // Nhiều hòm thư và có thư chưa đọc.
-        app.config.thu.hop = vec!["an@gmail.com".into(), "an@congty.vn imap.congty.vn".into()];
+        app.config.mail.accounts = vec!["an@gmail.com".into(), "an@congty.vn imap.congty.vn".into()];
         let rep2 = MailReport {
             boxes: vec![
                 BoxReport {
@@ -1831,7 +1831,7 @@ mod tests {
             ],
         };
         app.on(2, Msg::Event(Event::Widget(WidgetData::Mail(Data::Report(Some(rep2))))));
-        let f2 = app.face("thu").unwrap();
+        let f2 = app.face("mail").unwrap();
         assert!(f2.chip.iter().any(|b| matches!(b, Bit::Number(n) if n == "9")));
         // Có khối dòng liệt kê từng hòm thư và khối thư mới nhất tối đa 8 thư.
         let line_blocks: Vec<&Vec<crate::widget::Line>> = f2
@@ -1902,8 +1902,8 @@ mod tests {
 
     #[test]
     fn unique_mailboxes_on_load() {
-        let c = crate::config::parse("[thu]\nhop=['a@gmail.com','A@gmail.com IMAP.GMAIL.COM','a@gmail.com']").unwrap();
-        assert_eq!(c.thu.hop.len(), 1);
+        let c = crate::config::parse("[mail]\naccounts=['a@gmail.com','A@gmail.com IMAP.GMAIL.COM','a@gmail.com']").unwrap();
+        assert_eq!(c.mail.accounts.len(), 1);
     }
 
     #[test]
@@ -1948,7 +1948,7 @@ mod tests {
             status: BoxStatus::Ok,
             read_at: 0,
         });
-        app.config.thu.hop = boxes.iter().map(|b| b.key.clone()).collect();
+        app.config.mail.accounts = boxes.iter().map(|b| b.key.clone()).collect();
         let mut report = MailReport { boxes: boxes.into() };
         // Từng số đếm hợp lệ theo kiểu trả về, tổng có thể vượt u32.
         report.boxes[0].unread = u32::MAX;
@@ -1959,11 +1959,11 @@ mod tests {
 
     #[test]
     fn old_and_web_accounts_have_separate_keys() {
-        let cfg = crate::config::parse("[thu]\nhop=['a@gmail.com','b@org.test imap.org.test','a@gmail.com @google','b@org.test @microsoft']").unwrap();
-        assert_eq!(cfg.thu.hop.len(), 4);
-        assert_eq!(entry_key(&cfg.thu.hop[0]), "a@gmail.com imap.gmail.com");
-        assert_eq!(entry_key(&cfg.thu.hop[1]), "b@org.test imap.org.test");
-        assert_eq!(entry_key(&cfg.thu.hop[2]), "a@gmail.com @google");
+        let cfg = crate::config::parse("[mail]\naccounts=['a@gmail.com','b@org.test imap.org.test','a@gmail.com @google','b@org.test @microsoft']").unwrap();
+        assert_eq!(cfg.mail.accounts.len(), 4);
+        assert_eq!(entry_key(&cfg.mail.accounts[0]), "a@gmail.com imap.gmail.com");
+        assert_eq!(entry_key(&cfg.mail.accounts[1]), "b@org.test imap.org.test");
+        assert_eq!(entry_key(&cfg.mail.accounts[2]), "a@gmail.com @google");
         assert_eq!(imap_endpoint("mx.org.test:999"), Some(("mx.org.test", 999)));
         assert!(imap_endpoint("@google").is_none());
     }

@@ -54,7 +54,7 @@ impl MediaSource {
         let (tx, rx) = mpsc::channel();
         let tx_bg = tx.clone();
         let handle = thread::Builder::new()
-            .name("nhac".into())
+            .name("music".into())
             .spawn(move || run(tx_bg, rx, emit, decode))
             .ok();
         Self { tx, thread: handle }

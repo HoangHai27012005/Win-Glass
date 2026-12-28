@@ -37,16 +37,6 @@ flowchart LR
 - Give nodes stable keys, otherwise a refresh animates or flickers.
 - Drop surfaces and caches when a panel closes.
 
-## Vietnamese names
+## Names and comments
 
-Many comments and all configuration and plugin keys are Vietnamese. New files, names and commit messages use English. These words appear most often:
-
-| Word | Meaning | Word | Meaning |
-|---|---|---|---|
-| `thanh` | bar | `the` | card |
-| `cum` | cluster on the bar | `bang` | panel |
-| `giao_dien` | appearance | `chu_de` | theme |
-| `quyen` | permission, admin rights | `don` | cleanup |
-| `han_muc` | usage limit | `ung_dung` | app |
-| `phim` | key, shortcut | `khay` | system tray |
-| `mau` | sample or color | `canh` | scene |
+Files, code, configuration keys and commit messages use English. Many comments are still in Vietnamese; write new ones in English.

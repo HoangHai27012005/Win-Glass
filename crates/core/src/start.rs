@@ -52,9 +52,9 @@ pub struct Start {
     pub apps: Vec<Installed>,
     /// App ghim còn cài trên máy, theo thứ tự trong cấu hình.
     pub pinned: Vec<String>,
-    /// App ẩn khỏi "Tất cả" và tìm kiếm, đồng bộ từ `config.start.an`.
+    /// App ẩn khỏi "Tất cả" và tìm kiếm, đồng bộ từ `config.start.hidden`.
     pub hidden: Vec<String>,
-    /// Trang chính chỉ hiện app đã ghim, đồng bộ từ `config.start.chi_ghim`.
+    /// Trang chính chỉ hiện app đã ghim, đồng bộ từ `config.start.pinned_only`.
     pub pinned_only: bool,
     /// Dùng gần nhất đứng trước. Trang chính hiện bốn cái đầu.
     pub repos: Vec<Repo>,
@@ -201,7 +201,7 @@ impl App {
 
     pub(crate) fn start_do(&mut self, mon: MonitorId, action: Action, fx: &mut Vec<Effect>) {
         match action {
-            Action::StartButton if !self.config.start.phim_win => {
+            Action::StartButton if !self.config.start.win_key => {
                 self.set_open(None, fx);
                 fx.push(Effect::OpenStart);
             }
@@ -232,7 +232,7 @@ impl App {
             }
             Action::StartMenu(id) => self.start.menu = id,
             Action::StartPin(id, on) => {
-                let mut pins = self.config.start.ghim.clone().unwrap_or_default();
+                let mut pins = self.config.start.pinned.clone().unwrap_or_default();
                 pins.retain(|p| *p != id);
                 if on {
                     pins.push(id);
@@ -240,12 +240,12 @@ impl App {
                 self.save_pins(pins, fx);
             }
             Action::StartHide(id, hide) => {
-                let mut hidden = self.config.start.an.clone();
+                let mut hidden = self.config.start.hidden.clone();
                 hidden.retain(|h| *h != id);
                 if hide {
                     hidden.push(id);
                 }
-                self.config.start.an = hidden.clone();
+                self.config.start.hidden = hidden.clone();
                 self.start.menu = None;
                 self.start_pins();
                 if !self.start.found.is_empty() {
@@ -258,7 +258,7 @@ impl App {
                 let (Some(id), Some(target)) = (s.pinned.get(from).cloned(), s.pinned.get(to).cloned()) else {
                     return;
                 };
-                let mut pins = self.config.start.ghim.clone().unwrap_or_default();
+                let mut pins = self.config.start.pinned.clone().unwrap_or_default();
                 let place = pins.iter().position(|p| *p == target);
                 pins.retain(|p| *p != id);
                 pins.insert(place.unwrap_or(pins.len()).min(pins.len()), id);
@@ -339,7 +339,7 @@ impl App {
             apps: &self.start.apps,
             repos: &self.start.repos,
             pinned: &self.start.pinned,
-            hidden: &self.config.start.an,
+            hidden: &self.config.start.hidden,
             uses: &self.saved.uses,
             plugins: &self.widgets.plugins,
             now: self.unix(),
@@ -349,7 +349,7 @@ impl App {
         if !found.is_empty() {
             search::add_files(&mut found, self.start.files.clone());
         }
-        if self.config.tro_chuyen.bat && !self.start.query.trim().is_empty() {
+        if self.config.chat.enabled && !self.start.query.trim().is_empty() {
             found.push(Found::Chat(self.start.query.trim().into()));
         }
         self.start.found = found;
@@ -459,7 +459,7 @@ impl App {
             Found::Timer(n) => self.on_action(now, mon, Action::StartTimer(TimerKind::Timer, n), fx),
             Found::Focus(n) => self.on_action(now, mon, Action::StartTimer(TimerKind::Focus, n), fx),
             Found::Port(n) => fx.push(Effect::OpenUrl(format!("http://localhost:{n}"))),
-            Found::Chat(q) if self.config.tro_chuyen.bat => {
+            Found::Chat(q) if self.config.chat.enabled => {
                 self.on_action(now, mon, Action::Open(Place::Chat), fx);
                 self.chat.act(crate::ask::Do::Draft(q), fx);
                 self.chat.refill += 1;
@@ -495,7 +495,7 @@ impl App {
     }
 
     fn save_pins(&mut self, pins: Vec<String>, fx: &mut Vec<Effect>) {
-        self.config.start.ghim = Some(pins.clone());
+        self.config.start.pinned = Some(pins.clone());
         self.start.menu = None;
         self.start_pins();
         self.load_icons(self.start.pinned.clone(), fx);
@@ -513,14 +513,14 @@ impl App {
     }
 
     fn sync_pins(&mut self) {
-        self.start.hidden = self.config.start.an.clone();
-        self.start.pinned_only = self.config.start.chi_ghim;
+        self.start.hidden = self.config.start.hidden.clone();
+        self.start.pinned_only = self.config.start.pinned_only;
         let hidden = &self.start.hidden;
         let known = |id: &String| {
             !hidden.iter().any(|h| h == id)
                 && (self.start.apps.is_empty() || self.start.apps.iter().any(|a| a.id == *id))
         };
-        self.start.pinned = self.config.start.ghim.iter().flatten().filter(|id| known(id)).cloned().collect();
+        self.start.pinned = self.config.start.pinned.iter().flatten().filter(|id| known(id)).cloned().collect();
     }
 
     fn load_icons(&mut self, ids: Vec<String>, fx: &mut Vec<Effect>) {
@@ -620,7 +620,7 @@ impl App {
         s.drop_icons_at = None;
         s.room = self.monitors.get(monitor).map_or(0.0, |m| m.rect.h as f32 / m.scale);
         if !was {
-            if !self.config.start.chi_ghim {
+            if !self.config.start.pinned_only {
                 fx.push(Effect::LoadStart);
             }
             self.load_icons(self.start.pinned.clone(), fx);
@@ -678,7 +678,7 @@ mod tests {
     /// Tám app, bảy app ghim, ba dự án, hai file, một màn hình cao `h`.
     fn app(h: i32) -> App {
         let mut config = Config::default();
-        config.start.ghim = Some(["a1", "a2", "a3", "a4", "a5", "a6", "a7", "da-go"].map(String::from).into());
+        config.start.pinned = Some(["a1", "a2", "a3", "a4", "a5", "a6", "a7", "removed"].map(String::from).into());
         let mut app = App::new(config, Saved::default());
         let monitor = MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h }, scale: 1.0, hz: 60 };
         app.on(0, Msg::Event(Event::Monitors(vec![monitor.clone(), monitor])));
@@ -712,7 +712,7 @@ mod tests {
         let pins: Vec<String> = (1..8).map(|i| format!("a{i}")).collect();
         assert_eq!(app.start.pinned, pins);
         assert!(fx.contains(&Effect::LoadIcons(pins)));
-        assert!(app.config.start.ghim.as_ref().unwrap().contains(&"da-go".to_string()));
+        assert!(app.config.start.pinned.as_ref().unwrap().contains(&"removed".to_string()));
 
         act(&mut app, 20, Action::StartButton);
         assert_eq!(app.open, None);
@@ -724,7 +724,7 @@ mod tests {
     #[test]
     fn windows_start_when_turned_off() {
         let mut app = app(1080);
-        app.config.start.phim_win = false;
+        app.config.start.win_key = false;
         assert!(act(&mut app, 10, Action::StartButton).contains(&Effect::OpenStart));
         assert_eq!(app.open, None);
     }
@@ -813,7 +813,7 @@ mod tests {
         act(&mut app, 110, Action::StartType("disco".into()));
         let turn = app.start.turn;
         // Câu trả lời của từ khoá cũ bị bỏ.
-        app.on(200, Msg::Event(Event::Files(old, vec![file("cu.txt")])));
+        app.on(200, Msg::Event(Event::Files(old, vec![file("old.txt")])));
         assert_eq!(app.start.found.len(), 2);
         // Đang chọn dòng tìm trên web, file chen vào phía trên thì vẫn chọn dòng đó.
         nav(&mut app, &[Nav::Down]);
@@ -961,7 +961,7 @@ mod tests {
         let mut app = app(1080);
         act(&mut app, 0, Action::StartButton);
         let fx = act(&mut app, 1, Action::StartMove(0, 2));
-        let want: Vec<String> = ["a2", "a3", "a1", "a4", "a5", "a6", "a7", "da-go"].map(String::from).into();
+        let want: Vec<String> = ["a2", "a3", "a1", "a4", "a5", "a6", "a7", "removed"].map(String::from).into();
         assert!(fx.contains(&Effect::EditConfig(Edit::StartPins(want))));
         act(&mut app, 2, Action::StartMove(2, 0));
         assert_eq!(app.start.pinned[..3], ["a1", "a2", "a3"]);
@@ -969,7 +969,7 @@ mod tests {
         assert_eq!(app.start.pinned.last().unwrap(), "discord");
         act(&mut app, 4, Action::StartPin("a1".into(), false));
         assert_eq!(app.start.pinned[0], "a2");
-        assert_eq!(app.config.start.ghim.as_ref().unwrap().len(), 8);
+        assert_eq!(app.config.start.pinned.as_ref().unwrap().len(), 8);
     }
 
     #[test]
@@ -1057,10 +1057,10 @@ mod tests {
     #[test]
     fn pinned_only_hides_and_skips_loading_repos_and_recent() {
         let mut app = app(1080);
-        app.config.start.chi_ghim = true;
+        app.config.start.pinned_only = true;
         app.start_pins();
         let fx = act(&mut app, 10, Action::StartButton);
-        assert!(!fx.contains(&Effect::LoadStart), "chi_ghim bật thì không đọc dự án và file gần đây");
+        assert!(!fx.contains(&Effect::LoadStart), "pinned_only bật thì không đọc dự án và file gần đây");
         assert_eq!(home_counts(&app.start), (0, 0));
         assert!(cells(&app.start).iter().all(|(_, _, c)| matches!(c, Cell::App(_))));
     }

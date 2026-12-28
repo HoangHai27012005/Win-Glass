@@ -279,7 +279,7 @@ fn unit_input(s: String) -> Action {
 }
 
 pub fn face(app: &App) -> Face {
-    let cat_idx = app.tab("doi_don_vi").min(CAT_COUNT - 1);
+    let cat_idx = app.tab("unit_converter").min(CAT_COUNT - 1);
     let cat = &CATEGORIES[cat_idx];
     let slot = &app.widgets.tools.units.slots[cat_idx];
     let from = slot.from.min(cat.units.len() - 1);
@@ -293,7 +293,7 @@ pub fn face(app: &App) -> Face {
     let cat_choices: Vec<Choice> = CATEGORIES
         .iter()
         .enumerate()
-        .map(|(i, c)| Choice { label: c.name.into(), on: i == cat_idx, action: Action::Widget(WidgetDo::Tab("doi_don_vi", i)) })
+        .map(|(i, c)| Choice { label: c.name.into(), on: i == cat_idx, action: Action::Widget(WidgetDo::Tab("unit_converter", i)) })
         .collect();
 
     let hero_note = if cat_idx == CSS_CAT {
@@ -352,7 +352,7 @@ pub fn set_input(app: &mut App, raw: &str) {
         app.widgets.tools.units.error = Some(crate::tf!("Không đọc được \"{s}\" — thử kiểu 5 km, 1,5 GB, 72 F.", "Invalid input “{s}”. Try 5 km, 1.5 GB, 72 F."));
         return;
     };
-    let cur_cat = app.tab("doi_don_vi").min(CAT_COUNT - 1);
+    let cur_cat = app.tab("unit_converter").min(CAT_COUNT - 1);
     if unit_part.is_empty() {
         app.widgets.tools.units.slots[cur_cat].value = num;
         app.widgets.tools.units.error = None;
@@ -365,7 +365,7 @@ pub fn set_input(app: &mut App, raw: &str) {
     app.widgets.tools.units.error = None;
     if cat != cur_cat {
         app.back = cat < cur_cat;
-        app.widgets.tab.insert("doi_don_vi", cat);
+        app.widgets.tab.insert("unit_converter", cat);
     }
     let slot = &mut app.widgets.tools.units.slots[cat];
     slot.value = num;
@@ -517,13 +517,13 @@ mod tests {
     fn parses_inputs_with_units_across_categories() {
         let mut app = mk_app();
         set_input(&mut app, "5 km");
-        assert_eq!(app.tab("doi_don_vi"), 0);
+        assert_eq!(app.tab("unit_converter"), 0);
         let f = face(&app);
         assert_eq!(f.chip, vec![Bit::Text("5 km = 3,1069 mi".into(), Tone::Plain)]);
 
         // "1,5 GB" tự chuyển sang nhóm Dung lượng và có cả hệ 1000 lẫn 1024.
         set_input(&mut app, "1,5 GB");
-        assert_eq!(app.tab("doi_don_vi"), 2);
+        assert_eq!(app.tab("unit_converter"), 2);
         let f = face(&app);
         let lines: Vec<(String, String)> = f
             .card
@@ -539,7 +539,7 @@ mod tests {
 
         // "72 F" tự chuyển sang Nhiệt độ.
         set_input(&mut app, "72 F");
-        assert_eq!(app.tab("doi_don_vi"), 4);
+        assert_eq!(app.tab("unit_converter"), 4);
         let f = face(&app);
         let lines: Vec<String> = f
             .card
@@ -559,7 +559,7 @@ mod tests {
 
         // CSS gốc 16: 16 px = 1 rem = 1 em = 12 pt.
         set_input(&mut app, "16 px");
-        assert_eq!(app.tab("doi_don_vi"), 9);
+        assert_eq!(app.tab("unit_converter"), 9);
         let f = face(&app);
         let lines: Vec<String> = f
             .card

@@ -81,7 +81,7 @@ fn parse_command(args: &[&str]) -> Result<Command> {
             let zones = (2..=8).filter(|&z| selected[z as usize]).collect();
             Ok(Command::Zones(zones))
         }
-        ["--dong", hwnd_s, pid_s] => {
+        ["--close", hwnd_s, pid_s] => {
             let hwnd = parse_positive_u64(hwnd_s)
                 .and_then(|v| usize::try_from(v).ok())
                 .ok_or_else(|| Error::from(E_INVALIDARG))?;
@@ -91,7 +91,7 @@ fn parse_command(args: &[&str]) -> Result<Command> {
                 .ok_or_else(|| Error::from(E_INVALIDARG))?;
             Ok(Command::Close { hwnd, pid })
         }
-        ["--tat", pid_s, start_s] => {
+        ["--kill", pid_s, start_s] => {
             let pid = parse_positive_u64(pid_s)
                 .and_then(|v| u32::try_from(v).ok())
                 .filter(|&p| p > 4)
@@ -498,7 +498,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    if strs.as_slice() == ["--quyen"] {
+    if strs.as_slice() == ["--serve"] {
         return match pilune_platform::elevation::serve(|ask| match ask {
             Ask::Close(hwnd, pid) => close_window(hwnd as usize, pid).is_ok(),
             Ask::Zones(zones) => zones.into_iter().all(|z| run(z).is_ok()),
@@ -508,21 +508,21 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         };
     }
-    if let [mode @ ("--quyen-cai" | "--quyen-go"), sid] = strs.as_slice() {
-        return if pilune_platform::clean::setup_helper(*mode == "--quyen-cai", sid).is_ok() {
+    if let [mode @ ("--install-helper" | "--remove-helper"), sid] = strs.as_slice() {
+        return if pilune_platform::clean::setup_helper(*mode == "--install-helper", sid).is_ok() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
         };
     }
-    if let ["--don-may", name, pid] = strs.as_slice() {
+    if let ["--clean", name, pid] = strs.as_slice() {
         return if pilune_platform::sweep::admin::serve(name, pid).is_some() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
         };
     }
-    if let ["--khoi-dong", name, pid] = strs.as_slice() {
+    if let ["--startup", name, pid] = strs.as_slice() {
         return if pilune_platform::taskmgr::startup::serve_admin(name, pid).is_some() {
             ExitCode::SUCCESS
         } else {
@@ -559,40 +559,40 @@ mod tests {
             vec!["-2"],
             vec!["2, 3"],
             vec!["2,3/a"],
-            vec!["--dong"],
-            vec!["--dong", "100"],
-            vec!["--dong", "100", "200", "300"],
-            vec!["--dong", "0", "200"],
-            vec!["--dong", "0100", "200"],
-            vec!["--dong", "100", "0"],
-            vec!["--dong", "100", "4"],
-            vec!["--dong", "100", "0200"],
-            vec!["--dong", "+100", "200"],
-            vec!["--dong", "-100", "200"],
-            vec!["--dong", "0x64", "200"],
-            vec!["--dong", "100 ", "200"],
-            vec!["--tat"],
-            vec!["--tat", "200"],
-            vec!["--tat", "200", "300", "400"],
-            vec!["--tat", "0", "300"],
-            vec!["--tat", "4", "300"],
-            vec!["--tat", "0200", "300"],
-            vec!["--tat", "200", "0"],
-            vec!["--tat", "200", "0300"],
-            vec!["--tat", "+200", "300"],
-            vec!["--tat", "200", "-300"],
-            vec!["--tat", "4294967296", "300"],
-            vec!["--tat", "200", "abc"],
-            vec!["--khac", "100", "200"],
-            vec!["--tac-vu", "--terminal", "abc", "123"],
+            vec!["--close"],
+            vec!["--close", "100"],
+            vec!["--close", "100", "200", "300"],
+            vec!["--close", "0", "200"],
+            vec!["--close", "0100", "200"],
+            vec!["--close", "100", "0"],
+            vec!["--close", "100", "4"],
+            vec!["--close", "100", "0200"],
+            vec!["--close", "+100", "200"],
+            vec!["--close", "-100", "200"],
+            vec!["--close", "0x64", "200"],
+            vec!["--close", "100 ", "200"],
+            vec!["--kill"],
+            vec!["--kill", "200"],
+            vec!["--kill", "200", "300", "400"],
+            vec!["--kill", "0", "300"],
+            vec!["--kill", "4", "300"],
+            vec!["--kill", "0200", "300"],
+            vec!["--kill", "200", "0"],
+            vec!["--kill", "200", "0300"],
+            vec!["--kill", "+200", "300"],
+            vec!["--kill", "200", "-300"],
+            vec!["--kill", "4294967296", "300"],
+            vec!["--kill", "200", "abc"],
+            vec!["--other", "100", "200"],
+            vec!["--task", "--terminal", "abc", "123"],
             vec!["--terminal", "abc", "123"],
             vec!["-dong", "100", "200"],
-            vec!["--tac-vu", "--don-may","abc","123"],
-            vec!["--tac-vu", "--khoi-dong","abc","123"],
-            vec!["--tac-vu"],
-            vec!["--tac-vu", "--tat", "200", "300"],
-            vec!["--tac-vu", "--tac-vu", "2"],
-            vec!["2", "--tac-vu"],
+            vec!["--task", "--clean","abc","123"],
+            vec!["--task", "--startup","abc","123"],
+            vec!["--task"],
+            vec!["--task", "--kill", "200", "300"],
+            vec!["--task", "--task", "2"],
+            vec!["2", "--task"],
         ] {
             assert!(parse_command(&args).is_err(), "phải từ chối {args:?}");
         }
@@ -602,11 +602,11 @@ mod tests {
     fn ordered_and_valid_close_and_kill_commands() {
         assert_eq!(parse_command(&["8,2,6"]).unwrap(), Command::Zones(vec![2, 6, 8]));
         assert_eq!(
-            parse_command(&["--dong", "65536", "4321"]).unwrap(),
+            parse_command(&["--close", "65536", "4321"]).unwrap(),
             Command::Close { hwnd: 65536, pid: 4321 }
         );
         assert_eq!(
-            parse_command(&["--tat", "4321", "133500000000000000"]).unwrap(),
+            parse_command(&["--kill", "4321", "133500000000000000"]).unwrap(),
             Command::Kill { pid: 4321, start: 133_500_000_000_000_000 }
         );
     }

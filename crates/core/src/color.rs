@@ -79,9 +79,9 @@ impl Surface {
         notch_strip: BLACK.alpha(0.525),
         panel_backdrop: true,
         rich_scrim: false,
-        material: Material::TheoHinhNen,
+        material: Material::Wallpaper,
         glass: GlassTune { blur: 60, opacity: 65, tint: 50 },
-        corners: Corners::Vua,
+        corners: Corners::Medium,
         thin_border: false,
         darkened: false,
     };
@@ -305,13 +305,13 @@ impl Theme {
         let (raw_top, raw_deep) = if look.wallpaper_base {
             let (base_top, base_deep) = (look.top.unwrap_or(self.top), look.deep.unwrap_or(self.deep));
             match mat {
-                Material::HinhNenDam => (boost_chroma(base_top, 1.65, 0.025), boost_chroma(base_deep, 1.65, 0.015)),
+                Material::WallpaperVivid => (boost_chroma(base_top, 1.65, 0.025), boost_chroma(base_deep, 1.65, 0.015)),
                 _ => (base_top, base_deep),
             }
         } else if look.oled_pure {
             let base = BLACK;
             match mat {
-                Material::HinhNenDam => (mix_color(base, self.top, 0.22), mix_color(base, self.deep, 0.14)),
+                Material::WallpaperVivid => (mix_color(base, self.top, 0.22), mix_color(base, self.deep, 0.14)),
                 _ => (base, base),
             }
         } else {
@@ -319,12 +319,12 @@ impl Theme {
             let base_deep = look.deep.unwrap_or(self.deep);
             match mat {
                 // Pha nhẹ tông hình nền của từng màn hình nhưng vẫn giữ đúng sắc chủ đề.
-                Material::TheoHinhNen => (mix_color(base_top, self.top, 0.06), mix_color(base_deep, self.deep, 0.06)),
-                Material::HinhNenDam => (
+                Material::Wallpaper => (mix_color(base_top, self.top, 0.06), mix_color(base_deep, self.deep, 0.06)),
+                Material::WallpaperVivid => (
                     mix_color(base_top, boost_chroma(self.top, 1.4, 0.02), 0.24),
                     mix_color(base_deep, boost_chroma(self.deep, 1.4, 0.01), 0.24),
                 ),
-                Material::MauDon | Material::KinhMo | Material::KinhLong => (base_top, base_deep),
+                Material::Solid | Material::FrostedGlass | Material::LiquidGlass => (base_top, base_deep),
             }
         };
 
@@ -333,7 +333,7 @@ impl Theme {
         let (deep, d_deep) = clamp_bg(raw_deep);
         let darkened = d_top || d_deep;
 
-        // 3. Màu nhấn: `[mau] nhan` thắng màu nhấn của chủ đề; đảm bảo tương phản >= 3:1 trên nền tối.
+        // 3. Màu nhấn: `[color] accent` thắng màu nhấn của chủ đề; đảm bảo tương phản >= 3:1 trên nền tối.
         let chosen_accent = look.accent_override.or(look.accent);
         let accent = match chosen_accent {
             Some(c) => clamp_accent(c, top, deep),
@@ -342,8 +342,8 @@ impl Theme {
         let accent_light = mix_white(accent, 0.58);
 
         // 4. Màu bề mặt dẫn xuất.
-        let use_wallpaper_photo = look.wallpaper_base && matches!(mat, Material::TheoHinhNen | Material::HinhNenDam);
-        let surface = if look.wallpaper_base && mat == Material::TheoHinhNen {
+        let use_wallpaper_photo = look.wallpaper_base && matches!(mat, Material::Wallpaper | Material::WallpaperVivid);
+        let surface = if look.wallpaper_base && mat == Material::Wallpaper {
             Surface {
                 corners: look.corners,
                 thin_border: look.thin_border,
@@ -352,7 +352,7 @@ impl Theme {
                 darkened,
                 ..Surface::WALLPAPER_DEFAULT
             }
-        } else if look.oled_pure && mat != Material::HinhNenDam {
+        } else if look.oled_pure && mat != Material::WallpaperVivid {
             Surface {
                 bottom: BLACK,
                 window_bottom: BLACK,
@@ -370,12 +370,12 @@ impl Theme {
             }
         } else {
             let menu = clamp_bg(lift_surface(top, 0.055)).0;
-            let bottom = if look.wallpaper_base && mat == Material::HinhNenDam {
+            let bottom = if look.wallpaper_base && mat == Material::WallpaperVivid {
                 mix_color(deep, BLACK, 0.35)
             } else {
                 deep
             };
-            let window_bottom = if look.wallpaper_base && mat == Material::KinhMo {
+            let window_bottom = if look.wallpaper_base && mat == Material::FrostedGlass {
                 Color::rgb(0x0a0a0a)
             } else {
                 mix_color(deep, BLACK, 0.18)
@@ -386,9 +386,9 @@ impl Theme {
                 menu,
                 shot: mix_color(deep, BLACK, 0.25),
                 notch: if look.wallpaper_base { BLACK } else { mix_color(deep, BLACK, 0.35) },
-                notch_strip: if mat == Material::MauDon { deep } else { deep.alpha(0.92) },
+                notch_strip: if mat == Material::Solid { deep } else { deep.alpha(0.92) },
                 panel_backdrop: use_wallpaper_photo,
-                rich_scrim: look.wallpaper_base && mat == Material::HinhNenDam,
+                rich_scrim: look.wallpaper_base && mat == Material::WallpaperVivid,
                 material: mat,
                 glass: look.glass,
                 corners: look.corners,
@@ -518,20 +518,20 @@ mod tests {
 
         // Đen tuyền: nền #000000 cho màn OLED.
         let mut cfg = crate::config::Config::default();
-        cfg.giao_dien.chu_de = crate::look::OLED_ID.into();
+        cfg.appearance.theme = crate::look::OLED_ID.into();
         let oled = t0.with(&Look::resolve(&cfg, &[]));
         assert_eq!((oled.top, oled.deep, oled.surface.bottom), (BLACK, BLACK, BLACK));
         assert!(!oled.surface.panel_backdrop);
 
-        // `[mau] nhan` thắng màu nhấn của chủ đề.
-        cfg.giao_dien.chu_de = "deep-tide".into();
-        cfg.mau.nhan = "#ffaa33".into();
+        // `[color] accent` thắng màu nhấn của chủ đề.
+        cfg.appearance.theme = "deep-tide".into();
+        cfg.color.accent = "#ffaa33".into();
         let override_ac = t0.with(&Look::resolve(&cfg, &[]));
         assert_eq!(override_ac.accent, Color::rgb(0xffaa33));
         assert!(!override_ac.surface.darkened);
 
         // Màu sáng chói tự hạ độ sáng, bật cờ `darkened` và vẫn đảm bảo màu nhấn tương phản >= 3:1.
-        cfg.giao_dien.nen_tren = "#ffffff".into();
+        cfg.appearance.background_top = "#ffffff".into();
         let custom = t0.with(&Look::resolve(&cfg, &[]));
         assert!(custom.surface.darkened);
         assert!(crate::look::bg_contrast_ok(custom.top));

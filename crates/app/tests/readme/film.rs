@@ -34,10 +34,10 @@ fn stage(pic: &dyn Fn(&str) -> Pic, song: &Media) -> App {
     let later = a.now + 10_000;
     on(&mut a, later, Event::Wake);
     play(&mut a, song);
-    a.config.thanh.trai = ["du_an", "github", "may_tinh", "han_muc"]
+    a.config.bar.left = ["project", "github", "machine", "quota"]
         .map(String::from)
         .into();
-    a.config.tro_chuyen.bat = true;
+    a.config.chat.enabled = true;
     a.start = sample::start(pic).start;
     a.start.icons.insert(
         pilune_core::windows_pages::SETTINGS_ICON_KEY.into(),
@@ -117,13 +117,13 @@ fn bar(s: &Scene, mut a: App) {
         s.shot(&format!("f-{name}"), &a);
     }
     a.open = None;
-    a.config.pill.dang = Shape::Notch;
+    a.config.pill.shape = Shape::Notch;
     s.shot("f-notch", &a);
     open(&mut a, Place::Panel(Page::Home));
     s.shot("f-notch-home", &a);
     a.open = None;
     a.config = base.clone();
-    a.config.thanh.vi_tri = Edge::Duoi;
+    a.config.bar.position = Edge::Bottom;
     s.shot("f-below", &a);
     open(&mut a, Place::Card(Card::Windows("vscode".into())));
     s.shot("f-below-preview", &a);
@@ -132,9 +132,9 @@ fn bar(s: &Scene, mut a: App) {
     let now = a.now;
     let apps = a.apps.clone();
     on(&mut a, now, Event::Apps(apps));
-    a.config.ung_dung.nhom = vec![AppGroup {
-        ten: "Work".into(),
-        app: vec!["vscode".into(), "terminal".into(), "edge".into()],
+    a.config.apps.groups = vec![AppGroup {
+        name: "Work".into(),
+        apps: vec!["vscode".into(), "terminal".into(), "edge".into()],
     }];
     s.shot("f-group", &a);
     open(&mut a, Place::Card(Card::Group(0)));
@@ -525,8 +525,8 @@ fn files(s: &Scene, mut a: App) {
     s.shot("f-sweep-done", &a);
 
     // Tải xuống chạy dần trong thẻ.
-    let card = Place::Card(Card::Widget("tai_xuong"));
-    a.config.thanh.phai.push("tai_xuong".into());
+    let card = Place::Card(Card::Widget("downloads"));
+    a.config.bar.right.push("downloads".into());
     open(&mut a, card);
     for i in 0..=8u64 {
         let it = &mut a.widgets.downloads.items[0];
@@ -562,7 +562,7 @@ fn themes(s: &Scene, mut a: App) {
         );
     }
     // Màu lấy từ chính hình nền, bằng đúng hàm app dùng.
-    a.config.giao_dien.chu_de = WALLPAPER_ID.into();
+    a.config.appearance.theme = WALLPAPER_ID.into();
     for name in ["cole", "agapanthus", "bierstadt", "pourville"] {
         let art = wallpaper(name, (480, 300));
         a.themes = base
@@ -576,7 +576,7 @@ fn themes(s: &Scene, mut a: App) {
         s.shot(&format!("f-wall-{name}"), &a);
     }
     for name in ["deep-tide", "vampire", "glacier", "sage", "obsidian"] {
-        a.config.giao_dien.chu_de = name.into();
+        a.config.appearance.theme = name.into();
         a.themes = base
             .iter()
             .map(|t| t.with(&Look::resolve(&a.config, &[])))

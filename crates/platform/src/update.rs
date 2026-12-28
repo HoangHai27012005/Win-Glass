@@ -71,13 +71,13 @@ struct Kept {
 
 impl Kept {
     fn read(dir: &Path) -> Option<Self> {
-        let v: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("san-sang.json")).ok()?).ok()?;
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("ready.json")).ok()?).ok()?;
         Some(Self { version: v["version"].as_str()?.into(), sha256: v["sha256"].as_str()?.into(), tried: v["tried"].as_bool()? })
     }
 
     fn write(&self, dir: &Path) -> io::Result<()> {
         let v = serde_json::json!({ "version": self.version, "sha256": self.sha256, "tried": self.tried });
-        fs::write(dir.join("san-sang.json"), v.to_string())
+        fs::write(dir.join("ready.json"), v.to_string())
     }
 
     /// Bộ cài đang chờ, mới hơn bản `current`.
@@ -104,7 +104,7 @@ fn damaged() -> io::Error {
 }
 
 fn folder(local: &Path) -> PathBuf {
-    local.join("cap-nhat")
+    local.join("updates")
 }
 
 fn installed(target: &Target) -> bool {
@@ -124,9 +124,9 @@ pub(crate) fn install_waiting() -> bool {
     }
     let auto = || {
         let text = fs::read_to_string(target.roaming_dir.join("config.toml")).unwrap_or_default();
-        pilune_core::config::parse(&text).is_ok_and(|c| c.cap_nhat.tu_dong)
+        pilune_core::config::parse(&text).is_ok_and(|c| c.updates.auto)
     };
-    install_from(&folder(&target.local_dir), CURRENT, auto, |setup| run_setup(setup, "--im-lang"))
+    install_from(&folder(&target.local_dir), CURRENT, auto, |setup| run_setup(setup, "--silent"))
 }
 
 fn install_from(dir: &Path, current: &str, auto: impl Fn() -> bool, run: impl Fn(&Path) -> io::Result<()>) -> bool {
@@ -324,7 +324,7 @@ impl Updater {
                 let opened = Kept::waiting(&inner.dir, CURRENT)
                     .ok_or_else(damaged)
                     .and_then(|k| k.setup(&inner.dir))
-                    .and_then(|setup| run_setup(&setup, "--cap-nhat"));
+                    .and_then(|setup| run_setup(&setup, "--update"));
                 if let Err(e) = opened {
                     (inner.log)("cap-nhat", &e.to_string());
                     let _ = fs::remove_dir_all(&inner.dir);
@@ -345,7 +345,7 @@ mod tests {
     struct Dir(PathBuf);
     impl Dir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("pilune-cap-nhat-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("pilune-update-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             Self(dir)
         }
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn a_wrong_file_is_never_run() {
-        let dir = Dir::new("hong");
+        let dir = Dir::new("broken");
         let mut r = release(b"bo cai");
         r.sha256 = "0".repeat(64);
         assert!(download(&r, &dir.0, |_| {}).is_err());

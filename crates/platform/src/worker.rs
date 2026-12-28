@@ -60,7 +60,7 @@ pub struct PollHandle {
 
 /// Chạy một việc có thể đứng chờ rất lâu trên luồng riêng của nó.
 pub fn aside(job: impl FnOnce() + Send + 'static) {
-    let spawned = thread::Builder::new().name("rieng".into()).spawn(move || {
+    let spawned = thread::Builder::new().name("private".into()).spawn(move || {
         let _com = crate::icons::ComGuard::init();
         job();
     });
@@ -71,7 +71,7 @@ impl Worker {
     pub fn start() -> Self {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
-        thread::Builder::new().name("nen".into()).spawn(move || run(&s)).expect("không tạo được luồng nền");
+        thread::Builder::new().name("wallpaper".into()).spawn(move || run(&s)).expect("không tạo được luồng nền");
         Self(Arc::new(Owner { queue: shared }))
     }
 
@@ -88,7 +88,7 @@ impl Worker {
         st.slow.push_back(Box::new(job));
         if !std::mem::replace(&mut st.slow_running, true) {
             let s = self.0.queue.clone();
-            thread::Builder::new().name("cham".into()).spawn(move || run_slow(&s)).expect("không tạo được luồng chậm");
+            thread::Builder::new().name("slow".into()).spawn(move || run_slow(&s)).expect("không tạo được luồng chậm");
         }
     }
 

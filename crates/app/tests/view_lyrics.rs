@@ -56,7 +56,7 @@ fn lyrics_gallery_and_clicks() {
     m.position = 0;
     m.at = 0;
     let key = track_key(m).unwrap();
-    app.config.pill.trang.clear();
+    app.config.pill.pages.clear();
     app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Lyrics))));
     for english in [false, true] {
         pilune_core::lang::set_english(english);
@@ -64,8 +64,8 @@ fn lyrics_gallery_and_clicks() {
             let n = view::panel(&Cx::new(app, 0, &ink), Page::Lyrics);
             let l = layout(&ink, &n, 438., 600.);
             let expected = match name {
-                "dung" => 170.,
-                "tim" | "trong" | "mang" | "tat" => 278.,
+                "stopped" => 170.,
+                "search" | "trong" | "network" | "off" => 278.,
                 _ => 510.,
             };
             assert_eq!(l.rect.h, expected);
@@ -89,17 +89,17 @@ fn lyrics_gallery_and_clicks() {
             }
         };
         app.lyrics.retry(&key);
-        show(&app, "tim");
+        show(&app, "search");
         app.lyrics.insert(key.clone(), None);
         show(&app, "trong");
         app.lyrics.fail(key.clone());
-        show(&app, "mang");
-        app.config.nhac.loi = false;
-        show(&app, "tat");
-        app.config.nhac.loi = true;
+        show(&app, "network");
+        app.config.music.lyrics = false;
+        show(&app, "off");
+        app.config.music.lyrics = true;
         app.lyrics.insert(key.clone(), Some(parse_lrc(SONG)));
         for (time, name) in
-            [(6500, "hat"), (11500, "nua-cau"), (15000, "dai"), (19500, "nhat"), (23000, "han"), (28000, "nhac-dem")]
+            [(6500, "hat"), (11500, "nua-cau"), (15000, "dai"), (19500, "nhat"), (23000, "han"), (28000, "instrumental")]
         {
             app.now = time;
             show(&app, name);
@@ -107,12 +107,12 @@ fn lyrics_gallery_and_clicks() {
         app.on(28100, Msg::Do(0, Action::Lyric(Do::Scroll(-1))));
         show(&app, "cuon");
         app.on(28200, Msg::Do(0, Action::Lyric(Do::Menu(8))));
-        show(&app, "chep");
+        show(&app, "copy");
         app.lyrics.follow();
         app.lyrics.insert(key.clone(), parse_plain("Giấy gấp thành phố\nĐèn gấp thành sao\nCửa sổ đung đưa"));
-        show(&app, "thuong");
+        show(&app, "normal");
         let old = app.media.take();
-        show(&app, "dung");
+        show(&app, "stopped");
         app.media = old;
     }
     pilune_core::lang::set_english(false);
@@ -165,9 +165,9 @@ fn lyrics_180_seconds_on_500_lines() {
 fn instant_lyrics_do_not_schedule_line_slides_in_either_view() {
     let ink = Ink::new().unwrap();
     let mut app = sample::app(&|name| sample_pic(&ink, name));
-    app.config.pill.trang = vec![pilune_core::config::PillPage { id: "loi".into(), ..Default::default() }];
+    app.config.pill.pages = vec![pilune_core::config::PillPage { id: "lyrics".into(), ..Default::default() }];
     app.pill_page = 1;
-    app.config.thanh.truot = 0;
+    app.config.bar.slide = 0;
     let m = app.media.as_mut().unwrap();
     m.position = 11000;
     m.at = 0;
@@ -284,14 +284,14 @@ fn one_minute_of_lyrics_on_each_page() {
 fn lyrics_on_light_and_dark_wallpapers() {
     use pilune_core::{color, data::Bitmap};
     let ink = Ink::new().unwrap();
-    for (tone, bgra) in [("sang", [242, 208, 171, 255]), ("toi", [45, 30, 23, 255])] {
+    for (tone, bgra) in [("light", [242, 208, 171, 255]), ("dark", [45, 30, 23, 255])] {
         let mut app = sample::app(&|name| sample_pic(&ink, name));
         app.themes[0] = color::theme(&Bitmap { w: 4, h: 4, px: bgra.repeat(16) }, None);
-        app.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::CaBang;
-        app.config.pill.dang = pilune_core::config::Shape::Noi;
-        app.config.pill.o = ["nhac", "hen_gio", "tap_trung", "lich"].map(String::from).into();
+        app.config.music.album_background = pilune_core::config::AlbumBackground::WholePanel;
+        app.config.pill.shape = pilune_core::config::Shape::Floating;
+        app.config.pill.tiles = ["music", "timer", "focus", "calendar"].map(String::from).into();
         let m = app.media.as_mut().unwrap();
-        m.cover = Some(sample_pic(&ink, if tone == "sang" { "bierstadt-small" } else { "cover" }));
+        m.cover = Some(sample_pic(&ink, if tone == "light" { "bierstadt-small" } else { "cover" }));
         let art = Surface::cover(9, None).with_preview(m.cover.clone());
         m.title = "Thành phố giấy".into();
         m.artist = "Vòm Xanh".into();
@@ -300,19 +300,19 @@ fn lyrics_on_light_and_dark_wallpapers() {
         app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Lyrics))));
         assert_eq!(app.page_index(), 1);
         assert!(!app.lyrics_from_media());
-        for name in ["phat", "dao", "dai", "tam-dung", "thuong", "tim", "chua-phat"] {
+        for name in ["phat", "dao", "dai", "paused", "normal", "search", "not-started"] {
             let m = app.media.as_mut().unwrap();
-            m.playing = name != "tam-dung";
+            m.playing = name != "paused";
             m.position = match name { "dao" => 31_500, "dai" => 15_000, "phat" => 11_500, _ => 6_500 };
-            if name == "thuong" {
+            if name == "normal" {
                 app.lyrics.insert(track_key(m).unwrap(), parse_plain("Dòng suối nhỏ\nMùa hè qua bến\nNắng đậu trên tay"));
             }
-            if name == "tim" {
+            if name == "search" {
                 let key = track_key(app.media.as_ref().unwrap()).unwrap();
                 app.lyrics.retry(&key);
                 app.lyrics.request_if_needed(key);
             }
-            if name == "chua-phat" { app.media = None; }
+            if name == "not-started" { app.media = None; }
             let mut cx = Cx::new(&app, 0, &ink);
             cx.art = app.media.as_ref().map(|_| &art);
             let n = view::panel(&cx, Page::Home);
@@ -334,7 +334,7 @@ fn lyrics_on_light_and_dark_wallpapers() {
                 if let Some(dir) = std::env::var_os("ANH_PILL") {
                     let dir = std::path::Path::new(&dir);
                     std::fs::create_dir_all(dir).unwrap();
-                    let file = dir.join(format!("loi-{name}-{tone}-{}.png", scale * 100.));
+                    let file = dir.join(format!("lyrics-{name}-{tone}-{}.png", scale * 100.));
                     save_png(&paint(&ink, &n, &l, scale), &file).unwrap();
                 }
             }
@@ -392,8 +392,8 @@ fn compare_pages(ink: &Ink, tone: &str, a: Node<Action>, b: Node<Action>) {
     let pair = row([a, b]).align(Align::Start).gap(12.);
     let lp = layout(ink, &pair, w * 2. + 12., 900.);
     for scale in [1., 1.5] {
-        for (name, node, l) in [("hai-trang", &pair, &lp), ("giua-luot", &middle, &lm)] {
-            let file = dir.join(format!("loi-{name}-{tone}-{}.png", scale * 100.));
+        for (name, node, l) in [("two-pages", &pair, &lp), ("giua-luot", &middle, &lm)] {
+            let file = dir.join(format!("lyrics-{name}-{tone}-{}.png", scale * 100.));
             save_png(&paint(ink, node, l, scale), &file).unwrap();
         }
     }
@@ -407,8 +407,8 @@ fn lyrics_swipe_both_ways_with_scrolling_and_shared_art() {
     let ink = ui.ink();
     let mut app = sample::app(&|name| sample_pic(ink, name));
     app.monitors[0].rect.h = 460;
-    app.config.pill.o = ["nhac", "hen_gio", "tap_trung", "lich", "thong_bao", "viec"].map(String::from).into();
-    app.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::CaBang;
+    app.config.pill.tiles = ["music", "timer", "focus", "calendar", "notifications", "todos"].map(String::from).into();
+    app.config.music.album_background = pilune_core::config::AlbumBackground::WholePanel;
     let m = app.media.as_ref().unwrap();
     // Một nguồn Composition đổi độ sáng thay cho bộ giải mã và luồng nhạc thật.
     let comp = ui.compositor();
@@ -457,7 +457,7 @@ fn lyrics_contrast_and_interlude_on_bright_covers() {
         let pic = Pic(std::sync::Arc::new(Bitmap { w: 64, h: 64, px: pixel.repeat(64 * 64) }));
         let art = Surface::cover(9, None).with_preview(Some(pic.clone()));
         let mut app = sample::app(&|name| sample_pic(&ink, name));
-        app.config.nhac.nen_nhac = AlbumBackground::CaBang;
+        app.config.music.album_background = AlbumBackground::WholePanel;
         let m = app.media.as_mut().unwrap();
         m.cover = Some(pic);
         (m.length, m.position, m.at) = (57_000, 6_500, 0);

@@ -107,7 +107,7 @@ impl Drop for Run {
 pub fn start(c: ChatConfig, req: Request, emit: Emit) -> Run {
     let stop = Arc::new(AtomicBool::new(false));
     let run = Run(stop.clone());
-    if !c.bat {
+    if !c.enabled {
         return run;
     }
     worker::aside(move || {
@@ -137,7 +137,7 @@ pub fn start(c: ChatConfig, req: Request, emit: Emit) -> Run {
                 return Err(long());
             }
             // Codex exec có thể chỉ xuất một item.completed cho toàn bộ tin.
-            if c.nguon == Provider::Codex && pending.len() > 100 {
+            if c.provider == Provider::Codex && pending.len() > 100 {
                 let chunk = (pending.chars().count() / 16).max(64);
                 let mut rest = pending.as_str();
                 while let Some((at, _)) = rest.char_indices().nth(chunk) {
@@ -157,9 +157,9 @@ pub fn start(c: ChatConfig, req: Request, emit: Emit) -> Run {
             }
             Ok(())
         };
-        let result = match c.nguon {
-            Provider::Khoa => api(&c, &req, &mut feed),
-            _ => cli(c.nguon, &req, &stop, &mut feed),
+        let result = match c.provider {
+            Provider::ApiKey => api(&c, &req, &mut feed),
+            _ => cli(c.provider, &req, &stop, &mut feed),
         }
         .and_then(|_| feed(b"\n"));
         std::thread::sleep(TICK.saturating_sub(last.elapsed()));
@@ -181,10 +181,10 @@ fn messages(req: &Request) -> Vec<Value> {
         .collect()
 }
 fn api(c: &ChatConfig, req: &Request, feed: &mut impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
-    if !http::parse_url(&c.dia_chi).is_ok_and(|u| u.secure) || c.model.trim().is_empty() {
+    if !http::parse_url(&c.address).is_ok_and(|u| u.secure) || c.model.trim().is_empty() {
         return Err(t!("Hãy nhập địa chỉ HTTPS đầy đủ và tên model trong Cài đặt.", "Enter a full HTTPS URL and model in Settings"));
     }
-    let key = secrets::get("tro_chuyen", &c.dia_chi).ok_or(login())?;
+    let key = secrets::get("chat", &c.address).ok_or(login())?;
     let token = format!("Bearer {key}");
     let mut headers = vec![
         ("Content-Type", "application/json"),
@@ -202,7 +202,7 @@ fn api(c: &ChatConfig, req: &Request, feed: &mut impl FnMut(&[u8]) -> Result<()>
     let mut err = None;
     let reply = http::stream(
         "POST",
-        &c.dia_chi,
+        &c.address,
         &headers,
         Some(body.as_bytes()),
         LIMIT,

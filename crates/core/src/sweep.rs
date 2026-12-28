@@ -17,16 +17,16 @@ use serde::Deserialize;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    pub ngay_du_an: u32,
-    pub bo_qua: Vec<String>,
-    pub chon: Vec<String>,
+    pub project_days: u32,
+    pub ignored: Vec<String>,
+    pub toggled: Vec<String>,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
-            ngay_du_an: 30,
-            bo_qua: vec![],
-            chon: vec![],
+            project_days: 30,
+            ignored: vec![],
+            toggled: vec![],
         }
     }
 }
@@ -46,7 +46,7 @@ pub struct Row {
 }
 impl Row {
     pub fn checked(&self, c: &Config) -> bool {
-        self.default ^ c.chon.contains(&self.id)
+        self.default ^ c.toggled.contains(&self.id)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,13 +182,13 @@ impl App {
                 s.until = None;
             }
         }
-        let c = &self.config.don_may;
-        if s.config.chon != c.chon {
+        let c = &self.config.cleanup;
+        if s.config.toggled != c.toggled {
             s.until = None;
-            s.config.chon.clone_from(&c.chon);
+            s.config.toggled.clone_from(&c.toggled);
         }
-        if s.config.bo_qua != c.bo_qua
-            || s.config.ngay_du_an != c.ngay_du_an
+        if s.config.ignored != c.ignored
+            || s.config.project_days != c.project_days
             || s.generation == 0
             || s.stale
             || s.expires.take().is_some_and(|t| t <= self.now)
@@ -201,7 +201,7 @@ impl App {
         if !s.visible {
             return;
         }
-        let c = &mut self.config.don_may;
+        let c = &mut self.config.cleanup;
         if d != Do::Clean {
             s.until = None
         }
@@ -240,7 +240,7 @@ impl App {
                 s.error = false;
                 s.busy = true;
                 s.generation += 1;
-                Ask::Admin(s.generation, c.bo_qua.clone())
+                Ask::Admin(s.generation, c.ignored.clone())
             }
             Do::Clean => {
                 let ids: Vec<_> = s
@@ -279,15 +279,15 @@ impl App {
                     .collect();
                 let on = rows.iter().any(|r| !r.checked(c));
                 for r in rows {
-                    c.chon.retain(|x| x != &r.id);
+                    c.toggled.retain(|x| x != &r.id);
                     if on != r.default {
-                        c.chon.push(r.id.clone())
+                        c.toggled.push(r.id.clone())
                     }
                 }
                 fx.push(Effect::EditConfig(Edit::Put(
-                    "don_may".into(),
-                    "chon".into(),
-                    Value::List(c.chon.clone()),
+                    "cleanup".into(),
+                    "toggled".into(),
+                    Value::List(c.toggled.clone()),
                 )));
                 return;
             }
@@ -310,7 +310,7 @@ fn sweep_lifetime() {
         bytes: 20,
         ..Default::default()
     };
-    assert!(r.checked(&app.config.don_may));
+    assert!(r.checked(&app.config.cleanup));
     app.sweep.merge(Batch {
         generation: 1,
         rows: vec![r.clone(), r.clone()],
@@ -319,9 +319,9 @@ fn sweep_lifetime() {
     });
     assert_eq!(app.sweep.rows.len(), 1);
     app.sweep_do(Do::Toggle("tmp".into()), &mut fx);
-    assert!(!r.checked(&app.config.don_may));
+    assert!(!r.checked(&app.config.cleanup));
     app.sweep_do(Do::Toggle("tmp".into()), &mut fx);
-    assert!(app.config.don_may.chon.is_empty());
+    assert!(app.config.cleanup.toggled.is_empty());
     app.sweep_do(Do::Clean, &mut fx);
     assert!(app.sweep.until.is_some());
     app.open = None;

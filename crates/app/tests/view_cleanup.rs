@@ -20,13 +20,13 @@ fn sweep_images() {
     }];
     let save = |name: &str, node: Node<Action>| {
         let laid = layout(&ink, &node, 1200., 2000.);
-        if name != "cai-dat" {
+        if name != "settings" {
             assert_eq!(laid.rect.w, 438.)
         }
         if let Ok(dir) = std::env::var("PILUNE_OUT") {
             save_png(
                 &paint(&ink, &node, &laid, 1.),
-                &std::path::Path::new(&dir).join(format!("don-{name}.png")),
+                &std::path::Path::new(&dir).join(format!("cleanup-{name}.png")),
             )
             .unwrap()
         }
@@ -59,25 +59,25 @@ fn sweep_images() {
         })
     }
     for name in [
-        "quet", "ket-qua", "chi-tiet", "xac-nhan", "dang-don", "xong", "sach",
+        "scan", "ket-qua", "detail", "confirm", "cleaning", "done", "clean",
     ] {
         let s = &mut app.sweep;
-        s.busy = matches!(name, "quet" | "dang-don");
-        s.cleaning = name == "dang-don";
+        s.busy = matches!(name, "scan" | "cleaning");
+        s.cleaning = name == "cleaning";
         s.progress = "Ảnh thu nhỏ".into();
         s.fraction = 52;
-        s.details = if name == "chi-tiet" {
+        s.details = if name == "detail" {
             "File tạm của bạn".into()
         } else {
             String::new()
         };
-        s.until = (name == "xac-nhan").then_some(3000);
-        s.result = (name == "xong").then_some((5 << 30, 120 << 20));
-        if matches!(name, "xong" | "sach") {
+        s.until = (name == "confirm").then_some(3000);
+        s.result = (name == "done").then_some((5 << 30, 120 << 20));
+        if matches!(name, "done" | "clean") {
             s.rows.clear()
         }
         for r in &mut s.rows {
-            r.pending = name == "quet" && r.group > 0
+            r.pending = name == "scan" && r.group > 0
         }
         save(name, panel(&Cx::new(&app, 0, &ink), Page::Sweep))
     }
@@ -88,5 +88,5 @@ fn sweep_images() {
             ..Default::default()
         },
     );
-    save("cai-dat", f.content.fill(f.fill))
+    save("settings", f.content.fill(f.fill))
 }

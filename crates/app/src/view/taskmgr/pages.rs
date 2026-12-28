@@ -175,7 +175,7 @@ pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
     let inner_w = content_w - PAD * 2.0;
     let body_h = (win_h - HEAD_H - 12.0).max(320.0);
     let accent = cx.theme().accent;
-    let recording_on = cx.app.config.tac_vu.lich_su;
+    let recording_on = cx.app.config.task_manager.history;
     let offset = clock_offset_secs(&cx.app.clock);
 
     // Thanh công cụ trên cùng: 1 giờ / 24 giờ / 7 ngày / 30 ngày + chú thích Ngủ / Tắt máy.

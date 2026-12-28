@@ -1,4 +1,4 @@
-//! Tiện ích Tải xuống (`tai_xuong`): trạng thái lượt tải của Pilune và hyperdownload, cụm trên thanh và hành động thẻ.
+//! Tiện ích Tải xuống (`downloads`): trạng thái lượt tải của Pilune và hyperdownload, cụm trên thanh và hành động thẻ.
 
 use crate::app::App;
 use crate::data::{ActiveDownload, DownloadDone, Ms};
@@ -150,7 +150,7 @@ fn submit_action(s: String) -> Action {
 }
 
 pub fn face(app: &App, id: &str) -> Option<Face> {
-    if id != "tai_xuong" {
+    if id != "downloads" {
         return None;
     }
     let st = &app.widgets.downloads;
@@ -175,7 +175,7 @@ pub(crate) fn event(app: &mut App, now: Ms, data: Data, _fx: &mut Vec<Effect>) {
             app.widgets.downloads.hyper_running = hyper_running;
         }
         Data::Finished(done) => {
-            if app.config.pill.tai_file {
+            if app.config.pill.download_notices {
                 app.state.pill.push(now, News::DownloadDone(done), app.is_focus());
             }
         }
@@ -331,10 +331,10 @@ mod tests {
     #[test]
     fn widget_is_off_by_default_and_chip_only_shows_when_downloads_exist() {
         let app = App::new(Config::default(), Saved::default());
-        assert!(find("tai_xuong").is_some());
-        assert!(app.side_of("tai_xuong").is_none(), "tắt sẵn trong danh sách tiện ích");
+        assert!(find("downloads").is_some());
+        assert!(app.side_of("downloads").is_none(), "tắt sẵn trong danh sách tiện ích");
         assert!(!app.widgets.downloads.show_on_bar());
-        assert!(app.face("tai_xuong").unwrap().chip.is_empty());
+        assert!(app.face("downloads").unwrap().chip.is_empty());
     }
 
     #[test]
@@ -377,7 +377,7 @@ mod tests {
             }))),
         );
         assert!(app.widgets.downloads.show_on_bar());
-        assert_eq!(app.face("tai_xuong").unwrap().chip, vec![Bit::Number("25%".into())]);
+        assert_eq!(app.face("downloads").unwrap().chip, vec![Bit::Number("25%".into())]);
         assert!(matches!(&app.pill, Pill::Download(list) if list.len() == 1 && list[0].name == "a.iso"));
 
         // Hoàn tất một lượt: dùng chung Pill::DownloadDone của Việc 5.

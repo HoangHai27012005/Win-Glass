@@ -1440,7 +1440,7 @@ impl Drop for OwnedPidl {
     }
 }
 
-pub const SHORTCUT_ARG: &str = "--mo-loi-tat";
+pub const SHORTCUT_ARG: &str = "--open-shortcut";
 
 pub(crate) fn is_shortcut(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
@@ -3342,7 +3342,7 @@ mod tests {
     fn launch_rejects_empty_and_missing_id() {
         assert!(launch("").is_err());
         assert!(launch(r"c:\khong-ton-tai-pilune\khong-co.exe").is_err());
-        assert!(launch("Pilune.KhongTonTai.AppId!App").is_err());
+        assert!(launch("Pilune.DoesNotExist.AppId!App").is_err());
     }
 
     // ---- Hỗ trợ tạo cửa sổ thử của chính bài test (không đụng app khác, không cướp tiêu điểm) ----
@@ -3777,11 +3777,11 @@ mod tests {
         assert!(pinned_entry.windows.is_empty());
 
         // Đổi tiêu đề thật: Windows tự báo qua SHELLHOOK, không gọi thẳng bộ xử lý.
-        let wide = encode_wide_nul("pilune-doi-ten");
+        let wide = encode_wide_nul("pilune-renamed");
         // SAFETY: cửa sổ thuộc luồng này, chuỗi kết thúc bằng NUL.
         unsafe { SetWindowTextW(main_win.0, PCWSTR(wide.as_ptr())).unwrap(); }
         let until = Instant::now() + Duration::from_secs(5);
-        let renamed = |list: &Option<Vec<AppEntry>>| list.iter().flatten().flat_map(|a| &a.windows).any(|w| w.title == "pilune-doi-ten");
+        let renamed = |list: &Option<Vec<AppEntry>>| list.iter().flatten().flat_map(|a| &a.windows).any(|w| w.title == "pilune-renamed");
         while !renamed(&apps.inner.borrow().last_apps) {
             assert!(Instant::now() < until, "tiêu đề mới phải tới qua SHELLHOOK");
             pump_for(Duration::from_millis(10));

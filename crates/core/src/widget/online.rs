@@ -185,7 +185,7 @@ pub struct HomeWeather {
 
 /// `None` khi chưa chọn nơi hoặc chưa có số liệu dự báo.
 pub fn home_weather(app: &App) -> Option<HomeWeather> {
-    let city = app.config.thoi_tiet.noi.trim();
+    let city = app.config.weather.place.trim();
     if city.is_empty() {
         return None;
     }
@@ -222,11 +222,11 @@ pub fn home_weather(app: &App) -> Option<HomeWeather> {
 /// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
-        "thoi_tiet" => Some(weather::weather_face(app)),
-        "khong_khi" => Some(weather::air_face(app)),
-        "mat_troi" => Some(weather::sun_face(app)),
-        "tien_te" => Some(money::face(app)),
-        "tin_tuc" => Some(news::face(app)),
+        "weather" => Some(weather::weather_face(app)),
+        "air_quality" => Some(weather::air_face(app)),
+        "sun" => Some(weather::sun_face(app)),
+        "currency" => Some(money::face(app)),
+        "news" => Some(news::face(app)),
         _ => None,
     }
 }
@@ -305,9 +305,9 @@ pub(crate) fn act(app: &mut App, _now: Ms, what: Do, fx: &mut Vec<Effect>) {
                 st.weather_err = None;
             }
             // Ghi toạ độ trước rồi mới ghi tên, để lần đọc cấu hình sau cùng đã có đủ cả ba giá trị.
-            fx.push(Effect::EditConfig(Edit::Put("thoi_tiet".into(), "vi_do".into(), Value::Number(hit.lat))));
-            fx.push(Effect::EditConfig(Edit::Put("thoi_tiet".into(), "kinh_do".into(), Value::Number(hit.lon))));
-            fx.push(Effect::EditConfig(Edit::Put("thoi_tiet".into(), "noi".into(), Value::Text(hit.name))));
+            fx.push(Effect::EditConfig(Edit::Put("weather".into(), "latitude".into(), Value::Number(hit.lat))));
+            fx.push(Effect::EditConfig(Edit::Put("weather".into(), "longitude".into(), Value::Number(hit.lon))));
+            fx.push(Effect::EditConfig(Edit::Put("weather".into(), "place".into(), Value::Text(hit.name))));
         }
         Do::CityChange(on) => {
             let st = &mut app.widgets.online;
@@ -358,7 +358,7 @@ mod tests {
         app.clock = Clock { unix: 1_798_095_900, year: 2026, month: 12, day: 24, weekday: 3, hour: 14, minute: 5 };
         assert!(home_weather(&app).is_none());
 
-        app.config.thoi_tiet.noi = "Hà Nội".into();
+        app.config.weather.place = "Hà Nội".into();
         let base = 1_798_095_600; // 14:00
         app.widgets.online.weather = Some(WeatherReport {
             lat: 21.02,

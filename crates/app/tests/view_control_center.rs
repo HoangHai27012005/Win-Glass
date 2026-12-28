@@ -221,9 +221,9 @@ fn power_page_shows_plans_only_when_multiple_and_saves_preview() {
     if let Ok(dir) = std::env::var("PILUNE_OUT") {
         let dir = std::path::Path::new(&dir);
         std::fs::create_dir_all(dir).unwrap();
-        save_png(&paint(&ink, &node, &laid, 1.0), &dir.join("cc-nguon.png")).unwrap();
+        save_png(&paint(&ink, &node, &laid, 1.0), &dir.join("cc-power.png")).unwrap();
         let (main_node, main_laid) = view(&ink, &app, ControlPage::Main);
-        save_png(&paint(&ink, &main_node, &main_laid, 1.0), &dir.join("cc-chinh-moi.png")).unwrap();
+        save_png(&paint(&ink, &main_node, &main_laid, 1.0), &dir.join("cc-all-adjusted.png")).unwrap();
     }
 
     // Máy chỉ có một kế hoạch -> ẩn phần "Kế hoạch nguồn".
@@ -233,7 +233,7 @@ fn power_page_shows_plans_only_when_multiple_and_saves_preview() {
     assert!(!text1.contains("Kế hoạch nguồn"), "một kế hoạch thì phải ẩn phần thứ hai: {text1}");
     assert!(text1.contains("Thêm cài đặt nguồn"));
     if let Ok(dir) = std::env::var("PILUNE_OUT") {
-        save_png(&paint(&ink, &node1, &laid1, 1.0), &std::path::Path::new(&dir).join("cc-nguon-1.png")).unwrap();
+        save_png(&paint(&ink, &node1, &laid1, 1.0), &std::path::Path::new(&dir).join("cc-power-1.png")).unwrap();
     }
 }
 
@@ -251,11 +251,11 @@ fn wifi_details_and_password() {
         }
         words(&node, &laid)
     };
-    let more = run("wifi-chi-tiet", &|a| {
+    let more = run("wifi-detail", &|a| {
         a.control.wifi_ui.more = true;
-        a.control.wifi_ui.key = KeyView::Shown(Secret("nha-minh-2024".into()));
+        a.control.wifi_ui.key = KeyView::Shown(Secret("home-minh-2024".into()));
     });
-    for want in ["nha-minh-2024", "WPA2", "Wi-Fi 6", "5 GHz, kênh 44", "86%, -52 dBm", "255.255.255.0", "1.1.1.1, 8.8.8.8"] {
+    for want in ["home-minh-2024", "WPA2", "Wi-Fi 6", "5 GHz, kênh 44", "86%, -52 dBm", "255.255.255.0", "1.1.1.1, 8.8.8.8"] {
         assert!(more.contains(want), "thiếu '{want}': {more}");
     }
     let join = |busy, error| Joining {
@@ -267,11 +267,11 @@ fn wifi_details_and_password() {
         ..Joining::default()
     };
     run("wifi-go", &|a| a.control.wifi_ui.joining = Some(Joining { key: Secret::default(), ..join(false, None) }));
-    run("wifi-dang-noi", &|a| a.control.wifi_ui.joining = Some(join(true, None)));
+    run("wifi-connecting", &|a| a.control.wifi_ui.joining = Some(join(true, None)));
     let wrong = run("wifi-sai", &|a| a.control.wifi_ui.joining = Some(join(false, Some("Sai mật khẩu, gõ lại"))));
     assert!(wrong.contains("Sai mật khẩu") && !wrong.contains("matkhau123"));
     // Windows không cho biết gì thì ẩn dòng, không để ô trống.
-    let bare = run("wifi-thieu", &|a| {
+    let bare = run("wifi-missing", &|a| {
         a.control.wifi_ui.more = true;
         a.control.wifi.as_mut().unwrap().about = Some(Default::default());
     });

@@ -324,16 +324,16 @@ fn detect_edges(rgb: &[[u8; 3]], mask: &[bool], w: usize, h: usize) -> Vec<bool>
 /// So ảnh vẽ được với `docs/mockup/reference/<name>.png` (kèm số đo `<name>.json`) và ghi ảnh so sánh vào `target/reference/<name>.png`.
 pub fn compare_with(name: &str, b: &Bitmap, tolerance: Diff) -> Result<Diff, String> {
     let root = repo_root().ok_or_else(|| "không tìm thấy thư mục docs/mockup/reference".to_string())?;
-    let mau_dir = root.join("docs").join("mockup").join("reference");
-    let ref_png = load(&mau_dir.join(format!("{name}.png")), (0, 0))
+    let reference_dir = root.join("docs").join("mockup").join("reference");
+    let ref_png = load(&reference_dir.join(format!("{name}.png")), (0, 0))
         .map_err(|e| format!("không đọc được ảnh mẫu {name}.png: {e}"))?;
-    let json_text = std::fs::read_to_string(mau_dir.join(format!("{name}.json")))
+    let json_text = std::fs::read_to_string(reference_dir.join(format!("{name}.json")))
         .map_err(|e| format!("không đọc được {name}.json: {e}"))?;
     let meta: serde_json::Value = serde_json::from_str(&json_text)
         .map_err(|e| format!("lỗi phân tích {name}.json: {e}"))?;
 
-    let rong = meta["rong"].as_f64().unwrap_or(b.w as f64) as f32;
-    let cao = meta["cao"].as_f64().unwrap_or(b.h as f64) as f32;
+    let ref_w = meta["width"].as_f64().unwrap_or(b.w as f64) as f32;
+    let ref_h = meta["height"].as_f64().unwrap_or(b.h as f64) as f32;
     let is_bar = name.starts_with("bar-");
 
     let (crop_x, crop_y, w_ref, h_ref, rad) = if is_bar {
@@ -350,12 +350,12 @@ pub fn compare_with(name: &str, b: &Bitmap, tolerance: Diff) -> Result<Diff, Str
             [0.0; 4],
         )
     } else {
-        let w_r = (rong.round() as u32).min(ref_png.0.w.saturating_sub(24));
-        let h_r = (cao.round() as u32).min(ref_png.0.h.saturating_sub(10));
-        let bo = meta["phan"]
+        let w_r = (ref_w.round() as u32).min(ref_png.0.w.saturating_sub(24));
+        let h_r = (ref_h.round() as u32).min(ref_png.0.h.saturating_sub(10));
+        let radius = meta["parts"]
             .as_array()
             .and_then(|a| a.first())
-            .and_then(|o| o["bo"].as_str())
+            .and_then(|o| o["radius"].as_str())
             .unwrap_or("0px");
         // Mép trái trong mockup có thể rơi vào nửa pixel, khi đó Chrome làm tròn sang phải một cột.
         let cost = |x0: u32| -> u64 {
@@ -369,7 +369,7 @@ pub fn compare_with(name: &str, b: &Bitmap, tolerance: Diff) -> Result<Diff, Str
             sum
         };
         let x0 = if cost(25) < cost(24) { 25 } else { 24 };
-        (x0, 10u32, w_r, h_r, parse_radius_px(bo, rong, cao))
+        (x0, 10u32, w_r, h_r, parse_radius_px(radius, ref_w, ref_h))
     };
 
     let cw = w_ref.min(b.w) as usize;
@@ -432,7 +432,7 @@ pub fn compare_with(name: &str, b: &Bitmap, tolerance: Diff) -> Result<Diff, Str
     let size_edge = if is_bar {
         0.0
     } else {
-        (b.w as f32 - rong).abs().max((b.h as f32 - cao).abs())
+        (b.w as f32 - ref_w).abs().max((b.h as f32 - ref_h).abs())
     };
     let e_ref = detect_edges(&ref_rgb, &mask, cw, ch);
     let e_got = detect_edges(&got_rgb, &mask, cw, ch);

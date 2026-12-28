@@ -80,7 +80,7 @@ fn shelf_items(ink: &Ink) -> Vec<ShelfItem> {
     vec![
         ShelfItem {
             path: r"C:\Users\demo\Pictures\anh-chup-man-hinh.png".into(),
-            name: "anh-chup-man-hinh.png".into(),
+            name: "screenshot.png".into(),
             folder: "Pictures".into(),
             size: Some(2_480_000),
             exists: true,
@@ -88,7 +88,7 @@ fn shelf_items(ink: &Ink) -> Vec<ShelfItem> {
         },
         ShelfItem {
             path: r"C:\Users\demo\Documents\Bao-cao-hieu-nang-Pilune-dot-4-ban-cuoi-cung-rat-dai.pdf".into(),
-            name: "Bao-cao-hieu-nang-Pilune-dot-4-ban-cuoi-cung-rat-dai.pdf".into(),
+            name: "Pilune-round-4-performance-report-final-and-very-long.pdf".into(),
             folder: "Documents".into(),
             size: Some(842_000),
             exists: true,
@@ -96,7 +96,7 @@ fn shelf_items(ink: &Ink) -> Vec<ShelfItem> {
         },
         ShelfItem {
             path: r"C:\Users\demo\Projects\thiet-ke-dot-4".into(),
-            name: "thiet-ke-dot-4".into(),
+            name: "thiet-shelf-dot-4".into(),
             folder: "Projects".into(),
             size: None,
             exists: true,
@@ -104,7 +104,7 @@ fn shelf_items(ink: &Ink) -> Vec<ShelfItem> {
         },
         ShelfItem {
             path: r"C:\Users\demo\Downloads\ban-nhap-da-xoa.zip".into(),
-            name: "ban-nhap-da-xoa.zip".into(),
+            name: "deleted-draft.zip".into(),
             folder: "Downloads".into(),
             size: None,
             exists: false,
@@ -127,7 +127,7 @@ fn shelf_page_home_tile_and_bar_widget_layout_cleanly() {
     // Trang Kệ file lúc trống.
     let cx_empty = Cx::new(&app, 0, &ink);
     let empty_panel = view::panel(&cx_empty, Page::Shelf);
-    let empty_laid = look("ke-file-rong", &ink, &empty_panel, 500.0, 900.0);
+    let empty_laid = look("shelf-empty", &ink, &empty_panel, 500.0, 900.0);
     assert_eq!(empty_laid.rect.w, view::PANEL_W);
     assert!(collect_text(&empty_panel).contains("Kéo file thả vào pill"));
 
@@ -135,11 +135,11 @@ fn shelf_page_home_tile_and_bar_widget_layout_cleanly() {
     app.shelf = shelf_items(&ink);
     let cx = Cx::new(&app, 0, &ink);
     let panel = view::panel(&cx, Page::Shelf);
-    let laid = look("ke-file", &ink, &panel, 500.0, 900.0);
+    let laid = look("shelf-file", &ink, &panel, 500.0, 900.0);
     assert_eq!(laid.rect.w, view::PANEL_W);
     let txt = collect_text(&panel);
     assert!(txt.contains("Kệ file") && txt.contains("Bỏ hết"));
-    assert!(txt.contains("anh-chup-man-hinh.png"));
+    assert!(txt.contains("screenshot.png"));
     assert!(txt.contains("Không còn · Downloads"));
 
     // Đúng 3 dòng còn trên đĩa có `drag_file`, dòng bị mất bị làm mờ (`opacity < 1.0`).
@@ -158,13 +158,13 @@ fn shelf_page_home_tile_and_bar_widget_layout_cleanly() {
 
     // Bảng chính hiện ô "Kệ file" khi có file.
     let home = view::panel(&cx, Page::Home);
-    look("bang-chinh-co-ke", &ink, &home, 500.0, 1200.0);
+    look("main-panel-with-shelf", &ink, &home, 500.0, 1200.0);
     let home_txt = collect_text(&home);
     assert!(home_txt.contains("Kệ file") && home_txt.contains("4 file"));
 
-    // Cụm tiện ích `ke` trên thanh hiện số file.
-    let chip = view::cluster(&cx, Cluster::Widget("ke"));
-    let chip_laid = look("cum-ke", &ink, &chip, 400.0, 100.0);
+    // Cụm tiện ích `shelf` trên thanh hiện số file.
+    let chip = view::cluster(&cx, Cluster::Widget("shelf"));
+    let chip_laid = look("chip-shelf", &ink, &chip, 400.0, 100.0);
     assert!(chip_laid.rect.w > 40.0);
     assert!(collect_text(&chip).contains('4'));
 }
@@ -176,23 +176,23 @@ fn pill_file_drop_expands_gently_and_shows_prompt() {
     app.pill = Pill::DropFile;
 
     let cx = Cx::new(&app, 0, &ink);
-    let p_noi = view::pill(&cx);
-    let l_noi = look("pill-keo-file", &ink, &p_noi, 440.0, 100.0);
-    assert!(l_noi.rect.h > 34.0, "pill lúc kéo file tới phải nở nhẹ: {}", l_noi.rect.h);
-    assert!(l_noi.rect.w <= 440.0);
-    assert!(collect_text(&p_noi).contains("Thả vào kệ"));
+    let p_floating = view::pill(&cx);
+    let l_floating = look("pill-drag-file", &ink, &p_floating, 440.0, 100.0);
+    assert!(l_floating.rect.h > 34.0, "pill lúc kéo file tới phải nở nhẹ: {}", l_floating.rect.h);
+    assert!(l_floating.rect.w <= 440.0);
+    assert!(collect_text(&p_floating).contains("Thả vào kệ"));
 
-    app.config.pill.dang = Shape::Notch;
+    app.config.pill.shape = Shape::Notch;
     let cx_notch = Cx::new(&app, 0, &ink);
     let p_notch = view::pill(&cx_notch);
-    let l_notch = look("pill-keo-file-notch", &ink, &p_notch, 440.0, 100.0);
+    let l_notch = look("pill-drag-file-notch", &ink, &p_notch, 440.0, 100.0);
     assert!(l_notch.rect.h > 34.0);
     assert!(collect_text(&p_notch).contains("Thả vào kệ"));
 
-    app.config.pill.dang = Shape::Noi;
+    app.config.pill.shape = Shape::Floating;
     app.pill = Pill::Said("Đã cất 2 file".into());
     let p_said = view::pill(&Cx::new(&app, 0, &ink));
-    look("pill-da-cat", &ink, &p_said, 440.0, 100.0);
+    look("pill-stashed", &ink, &p_said, 440.0, 100.0);
     assert!(collect_text(&p_said).contains("Đã cất 2 file"));
 }
 
@@ -227,13 +227,13 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
 
     // Trước câu đầu (t=1000, pos=5000): hiện tên bài.
     let p_title = view::pill(&Cx::new(&app, 0, &ink));
-    let l_title = look("pill-loi-khong-loi", &ink, &p_title, 440.0, 100.0);
+    let l_title = look("pill-lyrics-none", &ink, &p_title, 440.0, 100.0);
     assert_eq!(collect_text(&p_title), "Đêm Mưa Thành Phố");
 
     // Câu ngắn (t=6500, pos=10500): hiện câu lời, có Motion::Roll.
     app.on(6_500, Msg::Event(Event::Wake));
     let p_short = view::pill(&Cx::new(&app, 0, &ink));
-    let l_short = look("pill-loi-ngan", &ink, &p_short, 440.0, 100.0);
+    let l_short = look("pill-lyrics-short", &ink, &p_short, 440.0, 100.0);
     assert_eq!(collect_text(&p_short), "Mưa rơi nhẹ trên phố nhỏ");
     let mut has_roll = false;
     walk(&p_short, &l_short, &mut |n, _| {
@@ -246,7 +246,7 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
     // Câu rất dài (t=12500, pos=16500): bề rộng giữ nguyên 288 px, không phình ra.
     app.on(12_500, Msg::Event(Event::Wake));
     let p_long = view::pill(&Cx::new(&app, 0, &ink));
-    let l_long = look("pill-loi-dai", &ink, &p_long, 440.0, 100.0);
+    let l_long = look("pill-lyrics-long", &ink, &p_long, 440.0, 100.0);
     // Đoạn dạo đầu dài chỉ có tên bài, pill ôm vừa tên.
     assert!((200.0..260.0).contains(&l_title.rect.w), "{}", l_title.rect.w);
     assert!((l_short.rect.w - 288.0).abs() < 0.01);
@@ -255,7 +255,7 @@ fn pill_lyrics_keeps_fixed_width_uses_roll_and_falls_back_to_title() {
     // Hai bên còn chỗ thì pill rộng ra cho vừa câu, và rộng như nhau suốt bài.
     let roomy = Cx { lyric_room: 416.0, ..Cx::new(&app, 0, &ink) };
     let wide = view::pill(&roomy);
-    let l_wide = look("pill-loi-dai-rong", &ink, &wide, 600.0, 100.0);
+    let l_wide = look("pill-lyrics-long-empty", &ink, &wide, 600.0, 100.0);
     assert_eq!(l_wide.rect.w, 416.0);
     walk(&wide, &l_wide, &mut |n, l| {
         if let Kind::Text(s, st) = &n.kind {
@@ -280,22 +280,22 @@ fn pill_headset_renders_icon_name_battery_and_clamps_long_names() {
     let ink = Ink::new().unwrap();
     let cases = [
         (
-            "pill-tai-nghe-pin",
+            "pill-headphones-pin",
             Headset { name: "AirPods Pro".into(), kind: DeviceKind::Headphones, battery: Some(80) },
             "80%",
         ),
         (
-            "pill-tai-nghe-pin-yeu",
+            "pill-headphones-low-battery",
             Headset { name: "Sony WH-1000XM5".into(), kind: DeviceKind::Headphones, battery: Some(15) },
             "15%",
         ),
         (
-            "pill-tai-nghe-khong-pin",
+            "pill-headphones-no-battery",
             Headset { name: "Loa JBL Charge 5".into(), kind: DeviceKind::Speaker, battery: None },
             "Đã kết nối",
         ),
         (
-            "pill-tai-nghe-ten-dai",
+            "pill-headphones-long-name",
             Headset {
                 name: "Tai nghe không dây chống ồn chủ động tên rất dài của người dùng".into(),
                 kind: DeviceKind::Headphones,

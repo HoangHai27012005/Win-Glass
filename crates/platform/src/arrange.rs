@@ -269,7 +269,7 @@ mod tests {
                 let make = |i: i32| {
                     let ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT;
                     let at = 200 + i * 60;
-                    let h = CreateWindowExW(ex, w!("STATIC"), w!("thu"), WS_OVERLAPPEDWINDOW, at, at, 500, 400, None, None, None, None);
+                    let h = CreateWindowExW(ex, w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, at, at, 500, 400, None, None, None, None);
                     let h = h.unwrap();
                     SetLayeredWindowAttributes(h, Default::default(), 0, LWA_ALPHA).unwrap();
                     let _ = ShowWindow(h, SW_SHOWNOACTIVATE);

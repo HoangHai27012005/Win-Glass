@@ -1,95 +1,95 @@
-ten = "Instagram"
-mo_ta = "Người theo dõi và số bài của tài khoản chuyên nghiệp"
-nhom = "Trên mạng"
+name = "Instagram"
+description = "Người theo dõi và số bài của tài khoản chuyên nghiệp"
+group = "Trên mạng"
 icon = "i-instagram"
-nhip = 3600
-trang_khoa = "https://developers.facebook.com/apps/"
-huong_dan = "https://developers.facebook.com/docs/instagram-platform"
+interval = 3600
+key_page = "https://developers.facebook.com/apps/"
+guide = "https://developers.facebook.com/docs/instagram-platform"
 
-[[buoc]]
-chu = "Mở ứng dụng Meta có Instagram API with Instagram Login."
+[[step]]
+text = "Mở ứng dụng Meta có Instagram API with Instagram Login."
 link = "https://developers.facebook.com/apps/"
 
-[[buoc]]
-chu = "Thêm tài khoản Business hoặc Creator trong API setup."
+[[step]]
+text = "Thêm tài khoản Business hoặc Creator trong API setup."
 
-[[buoc]]
-chu = "Chỉ cần instagram_business_basic để đọc số liệu này."
+[[step]]
+text = "Chỉ cần instagram_business_basic để đọc số liệu này."
 
-[[buoc]]
-chu = "Chọn Generate token rồi chép dòng Access token."
+[[step]]
+text = "Chọn Generate token rồi chép dòng Access token."
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá Instagram"
-goi_y = "IGAA…"
-giai_thich = "Lấy trong Instagram → API setup của ứng dụng Meta."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá Instagram"
+placeholder = "IGAA…"
+help = "Lấy trong Instagram → API setup của ứng dụng Meta."
+secret = true
 
-[[hoi]]
-ten = "u"
-url = "https://graph.instagram.com/me?fields=id,username,followers_count,media_count&access_token={o.khoa|url}"
+[[request]]
+name = "u"
+url = "https://graph.instagram.com/me?fields=id,username,followers_count,media_count&access_token={field.key|url}"
 
-[[nho]]
-ten = "theo_doi"
-gia_tri = "{u.followers_count}"
+[[remember]]
+name = "followers"
+value = "{u.followers_count}"
 
-[thanh]
-manh = [
-  { so = "{u.followers_count|gon}" },
-  { chu = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
-  { duong = "nho.theo_doi.so", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
+[bar]
+pieces = [
+  { number = "{u.followers_count|short}" },
+  { text = "{remember.followers[-1].value|subtract:=remember.followers[0].value|number:+}", color = "{remember.followers[-1].value|subtract:=remember.followers[0].value|sign}", when = "{remember.followers[1].date}" },
+  { line = "remember.followers.value", color = "{remember.followers[-1].value|subtract:=remember.followers[0].value|sign}", when = "{remember.followers[1].date}" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-instagram"
-gia_tri = "{u.followers_count|so}"
-don_vi = "người theo dõi"
-ghi_chu = "@{u.username} · {nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+} trong {nho.theo_doi|dem|tru:1} ngày"
-neu = "{nho.theo_doi[1].ngay}"
+value = "{u.followers_count|number}"
+unit = "người theo dõi"
+note = "@{u.username} · {remember.followers[-1].value|subtract:=remember.followers[0].value|number:+} trong {remember.followers|count|subtract:1} ngày"
+when = "{remember.followers[1].date}"
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "i-instagram"
-gia_tri = "{u.followers_count|so}"
-don_vi = "người theo dõi"
-ghi_chu = "@{u.username}"
-neu = "{nho.theo_doi[1].ngay|doi:=1,*=}"
+value = "{u.followers_count|number}"
+unit = "người theo dõi"
+note = "@{u.username}"
+when = "{remember.followers[1].date|map:=1,*=}"
 
-[[the]]
-loai = "o_nho"
-neu = "{nho.theo_doi[1].ngay}"
-muc = [
-  { gia_tri = "{u.media_count|so}", nhan = "Bài viết" },
-  { gia_tri = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}", nhan = "Thay đổi", ghi_chu = "từ {nho.theo_doi[0].ngay|ngay}" },
+[[card]]
+kind = "tiles"
+when = "{remember.followers[1].date}"
+items = [
+  { value = "{u.media_count|number}", label = "Bài viết" },
+  { value = "{remember.followers[-1].value|subtract:=remember.followers[0].value|number:+}", label = "Thay đổi", note = "từ {remember.followers[0].date|date}" },
 ]
 
-[[the]]
-loai = "dong"
-neu = "{nho.theo_doi[1].ngay|doi:=1,*=}"
-muc = [
-  { tieu_de = "Bài viết", gia_tri = "{u.media_count|so}" },
+[[card]]
+kind = "rows"
+when = "{remember.followers[1].date|map:=1,*=}"
+items = [
+  { title = "Bài viết", value = "{u.media_count|number}" },
 ]
 
-[[the]]
-loai = "bieu_do"
-diem = "nho.theo_doi.so"
-cot = false
-nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
-neu = "{nho.theo_doi[1].ngay}"
+[[card]]
+kind = "chart"
+points = "remember.followers.value"
+columns = false
+labels = ["{remember.followers[0].date|date}", "Hôm nay"]
+when = "{remember.followers[1].date}"
 
-[[the]]
-loai = "ghi_chu"
-chu = "Lưu mỗi ngày một lần từ {nho.theo_doi[0].ngay|ngay}: Instagram chỉ trả số hiện tại, không trả lịch sử."
-neu = "{nho.theo_doi[0].ngay}"
+[[card]]
+kind = "note"
+text = "Lưu mỗi ngày một lần từ {remember.followers[0].date|date}: Instagram chỉ trả số hiện tại, không trả lịch sử."
+when = "{remember.followers[0].date}"
 
-[[the]]
-loai = "ghi_chu"
-chu = "Instagram chỉ trả số liệu cho tài khoản chuyên nghiệp (Doanh nghiệp hoặc Nhà sáng tạo)."
+[[card]]
+kind = "note"
+text = "Instagram chỉ trả số liệu cho tài khoản chuyên nghiệp (Doanh nghiệp hoặc Nhà sáng tạo)."
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở Instagram", url = "https://www.instagram.com/{u.username|url}/", chinh = true },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở Instagram", url = "https://www.instagram.com/{u.username|url}/", primary = true },
 ]

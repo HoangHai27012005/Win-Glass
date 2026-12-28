@@ -193,14 +193,14 @@ impl Manager {
         read_clipboard: fn() -> Option<String>,
         engine_cfg: EngineConfig,
     ) -> Self {
-        let dir = resolve_dir(&config.tai_xuong.thu_muc);
+        let dir = resolve_dir(&config.downloads.folder);
         Self {
             shared: Arc::new(Shared {
                 worker,
                 emit,
                 inner: Mutex::new(Inner {
                     dir,
-                    via_hyper: config.tai_xuong.qua_hyperdownload,
+                    via_hyper: config.downloads.use_hyperdownload,
                     card_open: false,
                     next_id: 1,
                     local: Vec::new(),
@@ -220,7 +220,7 @@ impl Manager {
         }
     }
 
-    /// Gọi khi thẻ `tai_xuong` mở hoặc đóng. Thẻ đóng và không có lượt tải thì dừng hẳn mọi nhịp hỏi.
+    /// Gọi khi thẻ `downloads` mở hoặc đóng. Thẻ đóng và không có lượt tải thì dừng hẳn mọi nhịp hỏi.
     pub fn want(&mut self, card_open: bool) {
         let just_opened = {
             let mut g = self.shared.inner.lock().unwrap();
@@ -245,11 +245,11 @@ impl Manager {
     }
 
     pub fn config(&mut self, config: &Config) {
-        let new_dir = resolve_dir(&config.tai_xuong.thu_muc);
+        let new_dir = resolve_dir(&config.downloads.folder);
         let mut g = self.shared.inner.lock().unwrap();
         let dir_changed = g.dir != new_dir;
         g.dir = new_dir;
-        g.via_hyper = config.tai_xuong.qua_hyperdownload;
+        g.via_hyper = config.downloads.use_hyperdownload;
         let open = g.card_open;
         if dir_changed {
             g.scanned_dir = None;
@@ -287,7 +287,7 @@ impl Manager {
 impl Drop for Manager {
     fn drop(&mut self) {
         *self.shared.poll.lock().unwrap() = None;
-        // Tạm dừng các lượt tải cục bộ đang chạy để lưu `.pilune-tai.json` trước khi đóng.
+        // Tạm dừng các lượt tải cục bộ đang chạy để lưu `.pilune-part.json` trước khi đóng.
         let jobs: Vec<Job> = {
             let mut g = self.shared.inner.lock().unwrap();
             g.local.iter_mut().filter_map(|e| e.job.take()).collect()
@@ -596,7 +596,7 @@ fn resume_download(shared: &Arc<Shared>, id: &str) {
             cfg,
         )
     };
-    // Đợi luồng cũ thoát hẳn trước khi mở lại cùng file `.pilune-tai`.
+    // Đợi luồng cũ thoát hẳn trước khi mở lại cùng file `.pilune-part`.
     drop(old_job);
 
     let cb = make_job_callback(shared, id);
@@ -786,14 +786,14 @@ mod tests {
     #[test]
     fn idle_manager_does_not_poll_and_magnet_without_hyperdownload_explains_clearly() {
         let dir = TempDir::new();
-        let missing_rpc = dir.0.join("khong-ton-tai.json");
+        let missing_rpc = dir.0.join("missing.json");
         let (tx, rx) = mpsc::channel();
         let emit: Emit = Arc::new(move |ev| {
             let _ = tx.send(ev);
         });
         let worker = Worker::start();
         let mut cfg = Config::default();
-        cfg.tai_xuong.thu_muc = dir.0.to_string_lossy().into_owned();
+        cfg.downloads.folder = dir.0.to_string_lossy().into_owned();
 
         let mut mgr = Manager::new_with(
             worker,
@@ -921,8 +921,8 @@ mod tests {
         });
         let worker = Worker::start();
         let mut cfg = Config::default();
-        cfg.tai_xuong.thu_muc = dir.0.to_string_lossy().into_owned();
-        cfg.tai_xuong.qua_hyperdownload = true;
+        cfg.downloads.folder = dir.0.to_string_lossy().into_owned();
+        cfg.downloads.use_hyperdownload = true;
 
         let mut mgr = Manager::new_with(
             worker,
@@ -937,7 +937,7 @@ mod tests {
             matches!(ev, Event::Widget(Data::Downloads(DlData::Snapshot { items, hyper_running: true }))
                 if items.iter().any(|i| i.origin == Origin::HyperDownload && i.name == "via-hd.zip"))
         });
-        assert!(seen.is_some(), "bật qua_hyperdownload phải giao liên kết thường cho hyperdownload");
+        assert!(seen.is_some(), "bật use_hyperdownload phải giao liên kết thường cho hyperdownload");
         assert!(mgr.is_polling_hyper(), "đang có lượt tải hyperdownload phải duy trì nhịp hỏi dù thẻ đóng");
 
         drop(mgr);
@@ -951,8 +951,8 @@ mod tests {
         let reg_path = dir.0.join("priv-reg.json");
         let missing_rpc = dir.0.join("no-rpc.json");
 
-        // 1. Cặp .pilune-tai và .pilune-tai.json lạ đặt sẵn trong thư mục tải: không có trong kho riêng -> chỉ tải lại.
-        let fake_part = dir.0.join("forged.bin.pilune-tai");
+        // 1. Cặp .pilune-part và .pilune-part.json lạ đặt sẵn trong thư mục tải: không có trong kho riêng -> chỉ tải lại.
+        let fake_part = dir.0.join("forged.bin.pilune-part");
         let fake_st = state::state_path_for(&fake_part);
         fs::write(&fake_part, b"victim-file").unwrap();
         let fake_saved = state::SavedState {
@@ -968,8 +968,8 @@ mod tests {
         };
         state::save_atomic(&fake_st, &fake_saved).unwrap();
 
-        // 2. Cặp đã đăng ký hợp lệ, nhưng sau đó file .pilune-tai bị thay bằng tài liệu của người dùng -> Huỷ không được xoá.
-        let real_part = dir.0.join("real.bin.pilune-tai");
+        // 2. Cặp đã đăng ký hợp lệ, nhưng sau đó file .pilune-part bị thay bằng tài liệu của người dùng -> Huỷ không được xoá.
+        let real_part = dir.0.join("real.bin.pilune-part");
         let real_st = state::state_path_for(&real_part);
         let (pf, part_id) = state::open_part_no_follow(&real_part, true).unwrap();
         drop(pf);
@@ -992,7 +992,7 @@ mod tests {
         });
         let worker = Worker::start();
         let mut cfg = Config::default();
-        cfg.tai_xuong.thu_muc = dir.0.to_string_lossy().into_owned();
+        cfg.downloads.folder = dir.0.to_string_lossy().into_owned();
         let eng_cfg = EngineConfig { registry_path: Some(reg_path), ..EngineConfig::default() };
 
         let mut mgr = Manager::new_with(worker, emit, &cfg, Some(missing_rpc), || None, eng_cfg);
@@ -1010,7 +1010,7 @@ mod tests {
             _ => unreachable!(),
         };
 
-        // Thay thế real.bin.pilune-tai bằng tài liệu khác rồi bấm Huỷ.
+        // Thay thế real.bin.pilune-part bằng tài liệu khác rồi bấm Huỷ.
         let moved = dir.0.join("real-old.tmp");
         fs::rename(&real_part, &moved).unwrap();
         fs::write(&real_part, b"USER-DOCUMENT").unwrap();

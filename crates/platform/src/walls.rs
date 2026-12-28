@@ -89,7 +89,7 @@ impl WallLibrary {
 
     #[allow(clippy::too_many_arguments)]
     fn build(local: &Path, folder: String, screens: &[Screen], decode: fn(&Path, (u32, u32)) -> Option<Pic>, emit: Emit, wall_io: WallIoFn, fetch: FetchFn) -> Self {
-        let inner = Inner { screens: screens.to_vec(), current: vec![None; screens.len()], undo: load_undo(&local.join("hinh-nen-cu.json")), ..Inner::default() };
+        let inner = Inner { screens: screens.to_vec(), current: vec![None; screens.len()], undo: load_undo(&local.join("previous-wallpapers.json")), ..Inner::default() };
         Self { shared: Arc::new(Shared { local: local.to_path_buf(), folder, decode, emit, wall_io, fetch, dead: AtomicBool::new(false), st: Mutex::new(inner) }) }
     }
 
@@ -168,9 +168,9 @@ fn undo_one(s: &Shared, monitor: MonitorId) {
     let Some(orig) = orig else { return };
     let ok = orig.is_file() && (s.wall_io)(&screen, Some(&orig)).is_some();
     let mut st = s.st.lock().unwrap();
-    if ok || !orig.is_file() { st.undo.remove(&screen.device); save_undo(&s.local.join("hinh-nen-cu.json"), &st.undo); }
+    if ok || !orig.is_file() { st.undo.remove(&screen.device); save_undo(&s.local.join("previous-wallpapers.json"), &st.undo); }
     if ok {
-        let id = match_path_id(&orig, &s.local.join("hinh-nen"), &st.known);
+        let id = match_path_id(&orig, &s.local.join("wallpapers"), &st.known);
         if let Some(slot) = st.current.get_mut(monitor) { *slot = id; }
     }
     emit_now(s, &mut st);
@@ -210,7 +210,7 @@ fn load_tab(s: &Shared, ask: WallAsk, seq: u64) {
     let screens = s.st.lock().unwrap().screens.clone();
     let os_paths: Vec<Option<PathBuf>> = screens.iter().map(|sc| (s.wall_io)(sc, None)).collect();
     if stale(s, seq) { return; }
-    let cache = s.local.join("hinh-nen");
+    let cache = s.local.join("wallpapers");
     let count = if ask.big { SHOW_BIG } else { SHOW_COUNT };
     let entries = fetch_tab(s, tab, count, &HashSet::new(), false, None);
     if !show(s, tab, seq, &entries, &os_paths) && tab != WallTab::Mine {
@@ -224,7 +224,7 @@ fn load_tab(s: &Shared, ask: WallAsk, seq: u64) {
 fn prune(s: &Shared) {
     let (screens, mut keep) = { let st = s.st.lock().unwrap(); (st.screens.clone(), st.undo.values().cloned().collect::<HashSet<_>>()) };
     keep.extend(screens.iter().filter_map(|sc| (s.wall_io)(sc, None)));
-    prune_cache(&s.local.join("hinh-nen"), CACHE_LIMIT, &keep);
+    prune_cache(&s.local.join("wallpapers"), CACHE_LIMIT, &keep);
 }
 
 fn fetch_ok(url: &str, limit: usize, timeout: Duration) -> io::Result<Vec<u8>> {
@@ -239,7 +239,7 @@ fn show(s: &Shared, tab: WallTab, seq: u64, entries: &[Entry], os_paths: &[Optio
         let mut st = s.st.lock().unwrap();
         if s.dead.load(Ordering::Acquire) || st.seq != seq { return false; }
         for e in entries { st.known.insert(e.id.clone(), e.clone()); }
-        st.current = os_paths.iter().map(|p| match_path_id(p.as_ref()?, &s.local.join("hinh-nen"), &st.known)).collect();
+        st.current = os_paths.iter().map(|p| match_path_id(p.as_ref()?, &s.local.join("wallpapers"), &st.known)).collect();
         let state = if !entries.is_empty() { WallsState::Ok } else if tab == WallTab::Mine { WallsState::Empty } else { WallsState::Offline };
         if let Some(open) = &mut st.open { open.1 = state; }
         st.shown = entries.iter().cloned().map(|e| (e, None)).collect();
@@ -273,15 +273,15 @@ fn show(s: &Shared, tab: WallTab, seq: u64, entries: &[Entry], os_paths: &[Optio
 }
 
 fn resolve_file(s: &Shared, entry: &Entry, full: bool) -> Option<PathBuf> {
-    let cache = s.local.join("hinh-nen");
+    let cache = s.local.join("wallpapers");
     let (url, stem, limit, secs) = match &entry.src {
         Source::Local(p) => return Some(p.clone()),
         Source::Remote { full: f, .. } if full => (f.as_str(), entry.id.clone(), 50 * 1024 * 1024, 30),
         Source::Remote { thumb, full: f } => {
-            let (fp, tp) = (cached_file(&cache, &entry.id, f), cached_file(&cache, &format!("thu-{}", entry.id), thumb));
+            let (fp, tp) = (cached_file(&cache, &entry.id, f), cached_file(&cache, &format!("thumb-{}", entry.id), thumb));
             if tp.is_file() { return Some(tp); }
             if fp.is_file() { return Some(fp); }
-            (thumb.as_str(), format!("thu-{}", entry.id), 12 * 1024 * 1024, 15)
+            (thumb.as_str(), format!("thumb-{}", entry.id), 12 * 1024 * 1024, 15)
         }
     };
     let dest = cached_file(&cache, &stem, url);
@@ -304,7 +304,7 @@ fn apply_entry(s: &Shared, monitor: MonitorId, turn: u64, entry: &Entry) {
             if need_undo && let Some(old) = (s.wall_io)(&screen, None) && old.is_file() && !paths_eq(&old, &path) {
                 let mut st = s.st.lock().unwrap();
                 st.undo.entry(screen.device.clone()).or_insert(old);
-                save_undo(&s.local.join("hinh-nen-cu.json"), &st.undo);
+                save_undo(&s.local.join("previous-wallpapers.json"), &st.undo);
             }
             if (s.wall_io)(&screen, Some(&path)).is_some() {
                 if let Some(slot) = s.st.lock().unwrap().current.get_mut(monitor) { *slot = Some(entry.id.clone()); }
@@ -377,7 +377,7 @@ fn fetch_tab(s: &Shared, tab: WallTab, count: usize, exclude: &HashSet<String>, 
         pool.retain(|e| if out.len() < count && !exclude.contains(&e.id) && !out.iter().any(|x| x.id == e.id) { out.push(e.clone()); false } else { true });
         s.st.lock().unwrap().pools[tab as usize] = pool;
     }
-    if out.is_empty() { cached_disk_entries(&s.local.join("hinh-nen"), tab, exclude, count) } else { out }
+    if out.is_empty() { cached_disk_entries(&s.local.join("wallpapers"), tab, exclude, count) } else { out }
 }
 
 fn cached_disk_entries(dir: &Path, tab: WallTab, exclude: &HashSet<String>, count: usize) -> Vec<Entry> {
@@ -694,7 +694,7 @@ mod tests {
         lib.look(Some(WallTab::Art.into()));
         assert_eq!(drain(&rx).unwrap().state, WallsState::Offline);
         // Mất mạng, đã từng đặt một bức.
-        fs::write(tmp.0.join("hinh-nen/art-93014.jpg"), b"img").unwrap();
+        fs::write(tmp.0.join("wallpapers/art-93014.jpg"), b"img").unwrap();
         lib.look(Some(WallTab::Art.into()));
         let saved = drain(&rx).unwrap();
         assert_eq!((saved.state, saved.list.len(), saved.list[0].title.as_str()), (WallsState::Ok, 1, "Núi Schroon sau cơn bão"));
@@ -723,7 +723,7 @@ mod tests {
         assert_eq!(*set.lock().unwrap(), ["art-125234"]);
 
         // Ảnh không còn biết tới: vẫn phải có tin trả lời để ô ảnh thôi báo đang tải.
-        lib.set(Some(0), "wh-khong-co".into());
+        lib.set(Some(0), "wh-missing".into());
         assert_eq!(drain(&rx).unwrap().busy, None);
     }
 

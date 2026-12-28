@@ -63,7 +63,7 @@ fn invalid_legacy_mailbox_never_promises_retry_or_locks_a_bad_address() {
     let ink = Ink::new().unwrap();
     let mut app = base_app(&ink);
     for (entry, retry) in [("invalid", false), ("a@example.org", true)] {
-        app.config.thu.hop = vec![entry.into()];
+        app.config.mail.accounts = vec![entry.into()];
         app.widgets.mail.report = Some(MailReport { boxes: vec![BoxReport {
             key: mail::entry_key(entry), email: entry.into(), provider: String::new(), webmail: None,
             unread: 0, total: 0, messages: vec![], status: BoxStatus::Error("test".into()), read_at: 0,
@@ -89,14 +89,14 @@ fn mail_widget_states_and_settings_draw_cleanly() {
     // 1. Thư chưa cài.
     let app_empty = base_app(&ink);
     let cx0 = Cx::new(&app_empty, 0, &ink);
-    let laid = look("the-thu-chua-cai", &ink, &view::card(&cx0, &Card::Widget(intern("thu"))));
+    let laid = look("card-mail-not-set-up", &ink, &view::card(&cx0, &Card::Widget(intern("mail"))));
     assert_eq!(laid.rect.w, 380.0);
-    let chip = look("cum-thu-chua-cai", &ink, &view::cluster(&cx0, Cluster::Widget(intern("thu"))));
+    let chip = look("chip-mail-not-set-up", &ink, &view::cluster(&cx0, Cluster::Widget(intern("mail"))));
     assert!(chip.rect.w > 40.0);
 
     // 2. Thư hết thư mới.
     let mut app_zero = base_app(&ink);
-    app_zero.config.thu.hop = vec!["an@gmail.com".into()];
+    app_zero.config.mail.accounts = vec!["an@gmail.com".into()];
     app_zero.on(
         10,
         Msg::Event(Event::Widget(Data::Mail(mail::Data::Report(Some(MailReport {
@@ -114,14 +114,14 @@ fn mail_widget_states_and_settings_draw_cleanly() {
         }))))),
     );
     let cx1 = Cx::new(&app_zero, 0, &ink);
-    let laid = look("the-thu-het-thu", &ink, &view::card(&cx1, &Card::Widget(intern("thu"))));
+    let laid = look("card-mail-no-mail", &ink, &view::card(&cx1, &Card::Widget(intern("mail"))));
     assert_eq!(laid.rect.w, 380.0);
-    let chip = look("cum-thu-het-thu", &ink, &view::cluster(&cx1, Cluster::Widget(intern("thu"))));
+    let chip = look("chip-mail-no-mail", &ink, &view::cluster(&cx1, Cluster::Widget(intern("mail"))));
     assert!(chip.rect.w > 40.0);
 
     // 3. Thư có nhiều hòm và có thư chưa đọc.
     let mut app_unread = base_app(&ink);
-    app_unread.config.thu.hop = vec!["an@gmail.com".into(), "an@congty.vn imap.congty.vn".into()];
+    app_unread.config.mail.accounts = vec!["an@gmail.com".into(), "an@congty.vn imap.congty.vn".into()];
     app_unread.on(
         20,
         Msg::Event(Event::Widget(Data::Mail(mail::Data::Report(Some(MailReport {
@@ -189,23 +189,23 @@ fn mail_widget_states_and_settings_draw_cleanly() {
         }))))),
     );
     let cx2 = Cx::new(&app_unread, 0, &ink);
-    let laid = look("the-thu-co-thu", &ink, &view::card(&cx2, &Card::Widget(intern("thu"))));
+    let laid = look("card-mail-with-mail", &ink, &view::card(&cx2, &Card::Widget(intern("mail"))));
     assert_eq!(laid.rect.w, 380.0);
-    let chip = look("cum-thu-co-thu", &ink, &view::cluster(&cx2, Cluster::Widget(intern("thu"))));
+    let chip = look("chip-mail-with-mail", &ink, &view::cluster(&cx2, Cluster::Widget(intern("mail"))));
     assert!(chip.rect.w > 40.0);
 
     // 4. Nhóm Thư trong Cài đặt (trang Lịch và thời tiết) + bước thêm + lỗi Outlook + trang Riêng tư.
-    app_unread.config.thanh.phai.push("thu".into());
+    app_unread.config.bar.right.push("mail".into());
     let s_clock = Settings { tab: Tab::Clock, ..Settings::default() };
     let f = pilune::frames::settings(&Cx::new(&app_unread, 0, &ink), &s_clock);
-    let laid = look("cai-dat-thu", &ink, &f.content.fill(f.fill));
+    let laid = look("settings-mail", &ink, &f.content.fill(f.fill));
     assert_eq!((laid.rect.w, laid.rect.h), view::settings::SIZE);
 
     mail_steps(&ink, &mut app_unread);
 
     let s_priv = Settings { tab: Tab::Privacy, ..Settings::default() };
     let f_priv = pilune::frames::settings(&Cx::new(&app_unread, 0, &ink), &s_priv);
-    let laid_priv = look("cai-dat-rieng-tu-thu", &ink, &f_priv.content.fill(f_priv.fill));
+    let laid_priv = look("settings-privacy-mail", &ink, &f_priv.content.fill(f_priv.fill));
     assert_eq!((laid_priv.rect.w, laid_priv.rect.h), view::settings::SIZE);
 }
 
@@ -218,34 +218,34 @@ fn mail_steps(ink: &Ink, app: &mut App) {
         pilune_core::lang::set_english(true);
         lang = "en";
     }
-    app.config.thu.google_client_id = Some("test".into());
-    app.config.thu.google_client_secret = Some("desktop".into());
+    app.config.mail.google_client_id = Some("test".into());
+    app.config.mail.google_client_secret = Some("desktop".into());
     app.widgets.mail.report.as_mut().unwrap().boxes[1].status = BoxStatus::AuthFailed;
     for (name, step, fields) in [
-        ("danh-sach", Step::List, 0),
-        ("chon", Step::Choose, 0),
+        ("list", Step::List, 0),
+        ("picked", Step::Choose, 0),
         ("google", Step::Web(Gmail), 0),
-        ("microsoft-tat", Step::Web(Outlook), 0),
+        ("microsoft-off", Step::Web(Outlook), 0),
         ("microsoft", Step::Web(Outlook), 0),
         ("gmail", Step::Form(Gmail), 2),
         ("icloud", Step::Form(ICloud), 2),
         ("yahoo", Step::Form(Yahoo), 2),
-        ("khac", Step::Form(Other), 2),
-        ("may-chu", Step::Form(Other), 3),
-        ("loi", Step::Form(Gmail), 2),
-        ("cho", Step::Web(Outlook), 0),
+        ("other", Step::Form(Other), 2),
+        ("server", Step::Form(Other), 3),
+        ("error", Step::Form(Gmail), 2),
+        ("wait", Step::Web(Outlook), 0),
         ("kiem-tra", Step::Form(Gmail), 0),
-        ("dang-nhap-lai", Step::Form(Gmail), 1),
+        ("sign-in-again", Step::Form(Gmail), 1),
     ] {
         let mut mail = Wizard { step, ..Default::default() };
-        app.config.thu.microsoft_client_id = Some(if name == "microsoft-tat" { "" } else { "test" }.into());
-        if name == "may-chu" { mail.host = Some("imap.example.com".into()); }
-        if matches!(name, "cho" | "kiem-tra") { mail.pending = Some(1); }
-        if matches!(name, "loi" | "dang-nhap-lai" | "may-chu") {
+        app.config.mail.microsoft_client_id = Some(if name == "microsoft-off" { "" } else { "test" }.into());
+        if name == "server" { mail.host = Some("imap.example.com".into()); }
+        if matches!(name, "wait" | "kiem-tra") { mail.pending = Some(1); }
+        if matches!(name, "error" | "sign-in-again" | "server") {
             mail.email = "an@example.com".into();
             mail.password.0 = "abcd efgh ijkl mnop".into();
-            if name == "dang-nhap-lai" { mail.original = Some(mail.email.clone()); }
-            else if name == "loi" {
+            if name == "sign-in-again" { mail.original = Some(mail.email.clone()); }
+            else if name == "error" {
                 mail.error = Some(pilune_core::t!("Sai địa chỉ hoặc mật khẩu. Hãy dùng mật khẩu ứng dụng.", "Check your email and use an app password, not the usual password."));
             }
         }
@@ -262,7 +262,7 @@ fn mail_steps(ink: &Ink, app: &mut App) {
             }
             node = accounts(&node).unwrap().bg(pilune_core::color::BLACK);
         }
-        let laid = look(&format!("thu-{lang}-{name}"), ink, &node);
+        let laid = look(&format!("mail-{lang}-{name}"), ink, &node);
         let tree = build(&node, &laid, (0., 0.), &Default::default());
         let mut buttons = 0;
         let mut inputs = vec![];
@@ -276,7 +276,7 @@ fn mail_steps(ink: &Ink, app: &mut App) {
             assert!(rect_contains(laid.rect, x, y), "{name}: {:?}", target.label);
             assert_eq!(at(&tree, x, y).map(|t| t.id), Some(target.id), "{name}: {:?}", target.label);
             if mail_button { buttons += 1; }
-            if name == "microsoft-tat" { assert!(!matches!(click, Some(Action::Settings(SettingsDo::Mail(M::Submit))))); }
+            if name == "microsoft-off" { assert!(!matches!(click, Some(Action::Settings(SettingsDo::Mail(M::Submit))))); }
         }
         assert!(buttons > 0);
         assert_eq!(inputs.len(), fields, "{name}");
@@ -295,9 +295,9 @@ fn chat_widget_draws_empty_and_grouped_messages() {
     let mut app_empty = base_app(&ink);
     app_empty.notices.clear();
     let cx0 = Cx::new(&app_empty, 0, &ink);
-    let laid = look("the-tin-nhan-trong", &ink, &view::card(&cx0, &Card::Widget(intern("tin_nhan"))));
+    let laid = look("card-chat-empty", &ink, &view::card(&cx0, &Card::Widget(intern("messages"))));
     assert_eq!(laid.rect.w, 380.0);
-    look("cum-tin-nhan-trong", &ink, &view::cluster(&cx0, Cluster::Widget(intern("tin_nhan"))));
+    look("chip-chat-empty", &ink, &view::cluster(&cx0, Cluster::Widget(intern("messages"))));
 
     // Có tin từ nhiều app chat (kèm icon thật mẫu từ bộ ảnh mẫu của test).
     let mut app = base_app(&ink);
@@ -357,9 +357,9 @@ fn chat_widget_draws_empty_and_grouped_messages() {
         },
     ];
     let cx = Cx::new(&app, 0, &ink);
-    let laid = look("the-tin-nhan", &ink, &view::card(&cx, &Card::Widget(intern("tin_nhan"))));
+    let laid = look("card-chat", &ink, &view::card(&cx, &Card::Widget(intern("messages"))));
     assert_eq!(laid.rect.w, 380.0);
-    let chip = look("cum-tin-nhan", &ink, &view::cluster(&cx, Cluster::Widget(intern("tin_nhan"))));
+    let chip = look("chip-chat", &ink, &view::cluster(&cx, Cluster::Widget(intern("messages"))));
     assert!(chip.rect.w > 40.0, "cụm tin_nhan quá hẹp: {}", chip.rect.w);
 }
 
@@ -370,29 +370,29 @@ fn quote_widget_draws_folk_and_author_cards_and_chips() {
 
     // Câu của ngày hôm nay.
     let cx0 = Cx::new(&app, 0, &ink);
-    let laid0 = look("the-cau-noi-hom-nay", &ink, &view::card(&cx0, &Card::Widget(intern("cau_noi"))));
+    let laid0 = look("card-quotes-today", &ink, &view::card(&cx0, &Card::Widget(intern("quote"))));
     assert_eq!(laid0.rect.w, 380.0);
-    let chip0 = look("cum-cau-noi-hom-nay", &ink, &view::cluster(&cx0, Cluster::Widget(intern("cau_noi"))));
+    let chip0 = look("chip-quotes-today", &ink, &view::cluster(&cx0, Cluster::Widget(intern("quote"))));
     assert!(chip0.rect.w > 40.0);
 
     // Chuyển qua các câu cho tới khi có cả mẫu ca dao và mẫu danh ngôn có tên tác giả để soi bằng mắt.
     let mut saw_folk = false;
     let mut saw_author = false;
     for step in 0..quote::all().len() {
-        let face = app.face("cau_noi").unwrap();
+        let face = app.face("quote").unwrap();
         let is_folk = face.chip.iter().any(|b| matches!(b, pilune_core::widget::Bit::Text(s, _) if s == "Ca dao" || s == "Tục ngữ"));
         if is_folk && !saw_folk {
             let cx = Cx::new(&app, 0, &ink);
-            let l = look("the-cau-noi-ca-dao", &ink, &view::card(&cx, &Card::Widget(intern("cau_noi"))));
+            let l = look("card-quotes-folk", &ink, &view::card(&cx, &Card::Widget(intern("quote"))));
             assert_eq!(l.rect.w, 380.0);
-            look("cum-cau-noi-ca-dao", &ink, &view::cluster(&cx, Cluster::Widget(intern("cau_noi"))));
+            look("chip-quotes-folk", &ink, &view::cluster(&cx, Cluster::Widget(intern("quote"))));
             saw_folk = true;
         }
         if !is_folk && !saw_author {
             let cx = Cx::new(&app, 0, &ink);
-            let l = look("the-cau-noi-danh-ngon", &ink, &view::card(&cx, &Card::Widget(intern("cau_noi"))));
+            let l = look("card-quotes-famous", &ink, &view::card(&cx, &Card::Widget(intern("quote"))));
             assert_eq!(l.rect.w, 380.0);
-            look("cum-cau-noi-danh-ngon", &ink, &view::cluster(&cx, Cluster::Widget(intern("cau_noi"))));
+            look("chip-quotes-famous", &ink, &view::cluster(&cx, Cluster::Widget(intern("quote"))));
             saw_author = true;
         }
         if saw_folk && saw_author {

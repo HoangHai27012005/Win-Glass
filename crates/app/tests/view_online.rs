@@ -40,9 +40,9 @@ fn look(name: &str, ink: &Ink, n: &Node<Action>) -> Laid {
 
 fn sample_online(ink: &Ink) -> App {
     let mut app = sample::app(&|name| sample_pic(ink, name));
-    app.config.thoi_tiet.noi = "Hà Nội".into();
-    app.config.thoi_tiet.vi_do = 21.0245;
-    app.config.thoi_tiet.kinh_do = 105.8412;
+    app.config.weather.place = "Hà Nội".into();
+    app.config.weather.latitude = 21.0245;
+    app.config.weather.longitude = 105.8412;
 
     // 14:00 ngày 24/12/2026 GMT+7 (NOW = 14:05 = 1_798_095_900).
     let base = sample::NOW - 5 * 60;
@@ -238,39 +238,39 @@ fn online_widget_cards_and_chips_fit_cleanly() {
     let mut app = sample_online(&ink);
 
     // Thời tiết: 3 trang con + cụm trên thanh.
-    for (tab, suffix) in [(0, "bay-gio"), (1, "tung-gio"), (2, "bay-ngay")] {
-        app.widgets.tab.insert("thoi_tiet", tab);
+    for (tab, suffix) in [(0, "now"), (1, "hourly"), (2, "seven-days")] {
+        app.widgets.tab.insert("weather", tab);
         let cx = Cx::new(&app, 0, &ink);
-        let laid = look(&format!("mang-thoi-tiet-{suffix}"), &ink, &view::card(&cx, &Card::Widget(intern("thoi_tiet"))));
+        let laid = look(&format!("network-weather-{suffix}"), &ink, &view::card(&cx, &Card::Widget(intern("weather"))));
         assert_eq!(laid.rect.w, 380.0);
         if tab == 0 {
-            let chip = look("cum-thoi-tiet", &ink, &view::cluster(&cx, Cluster::Widget(intern("thoi_tiet"))));
+            let chip = look("chip-weather", &ink, &view::cluster(&cx, Cluster::Widget(intern("weather"))));
             assert!(chip.rect.w > 40.0);
         }
     }
 
     // Không khí, mặt trời, tỷ giá, tin tức.
     for (id, file) in [
-        ("khong_khi", "khong-khi"),
-        ("mat_troi", "mat-troi"),
-        ("tien_te", "tien-te"),
-        ("tin_tuc", "tin-tuc"),
+        ("air_quality", "air"),
+        ("sun", "sun"),
+        ("currency", "currency"),
+        ("news", "news"),
     ] {
         let cx = Cx::new(&app, 0, &ink);
-        let laid = look(&format!("mang-{file}"), &ink, &view::card(&cx, &Card::Widget(intern(id))));
+        let laid = look(&format!("network-{file}"), &ink, &view::card(&cx, &Card::Widget(intern(id))));
         assert_eq!(laid.rect.w, 380.0, "{id}");
-        let chip = look(&format!("cum-{file}"), &ink, &view::cluster(&cx, Cluster::Widget(intern(id))));
+        let chip = look(&format!("chip-{file}"), &ink, &view::cluster(&cx, Cluster::Widget(intern(id))));
         assert!(chip.rect.w > 40.0, "{id}");
     }
 
     // Trạng thái chưa chọn thành phố và có kết quả tìm kiếm.
-    app.config.thoi_tiet.noi.clear();
+    app.config.weather.place.clear();
     app.widgets.online.city_hits = vec![
         CityHit { name: "Hà Nội".into(), region: "Hà Nội".into(), country: "Việt Nam".into(), lat: 21.0245, lon: 105.8412 },
         CityHit { name: "Thành phố Hồ Chí Minh".into(), region: "Hồ Chí Minh".into(), country: "Việt Nam".into(), lat: 10.8231, lon: 106.6297 },
         CityHit { name: "Đà Nẵng".into(), region: "".into(), country: "Việt Nam".into(), lat: 16.0544, lon: 108.2022 },
     ];
     let cx = Cx::new(&app, 0, &ink);
-    let picker = look("mang-chon-noi", &ink, &view::card(&cx, &Card::Widget(intern("thoi_tiet"))));
+    let picker = look("network-pick-place", &ink, &view::card(&cx, &Card::Widget(intern("weather"))));
     assert_eq!(picker.rect.w, 380.0);
 }

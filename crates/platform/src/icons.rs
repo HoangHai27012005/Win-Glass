@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn a_blank_page_is_not_an_app_icon() {
         let _com = ComGuard::init();
-        let file = std::env::temp_dir().join(format!("pilune-khong-loai-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("pilune-untyped-{}", std::process::id()));
         std::fs::write(&file, b"x").unwrap();
         let page = shell_item_icon(&file.to_string_lossy(), 48).unwrap();
         std::fs::remove_file(&file).unwrap();
@@ -904,7 +904,7 @@ mod tests {
 
     #[test]
     fn icon_of_missing_returns_none() {
-        assert!(icon_of("Pilune.KhongTonTai.AppId!App", 32).is_none());
+        assert!(icon_of("Pilune.DoesNotExist.AppId!App", 32).is_none());
         assert!(icon_of(r"c:\khong-ton-tai-pilune\khong-co.exe", 32).is_none());
     }
 
@@ -948,7 +948,7 @@ mod tests {
         ico.extend_from_slice(&[0u8; 24]); // compression..important
         ico.extend_from_slice(&[40, 160, 255, 255]); // 1 pixel BGRA đục
         ico.extend_from_slice(&[0, 0, 0, 0]); // AND mask = 0 (đục)
-        let ico_path = dir.join("mau.ico");
+        let ico_path = dir.join("sample.ico");
         std::fs::write(&ico_path, &ico).unwrap();
 
         let (ico_name, ico_pic) = import_custom_icon(&ico_path, &store).expect("nhập .ico phải đạt");
@@ -971,7 +971,7 @@ mod tests {
         assert!(load_custom_icon(&store, &exe_name, 48).is_some());
 
         // 4. Tạo .lnk tạm trỏ tới explorer.exe bằng IShellLinkW rồi nhập.
-        let lnk_path = dir.join("mau.lnk");
+        let lnk_path = dir.join("sample.lnk");
         {
             use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
             use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
@@ -991,15 +991,15 @@ mod tests {
         assert!(lnk_name.ends_with(".png") && has_visible_pixel(&lnk_pic.0.px));
 
         // 5. Từ chối đuôi lạ, file hỏng, file mất và tên file leo thư mục.
-        let txt_path = dir.join("khong-hop-le.txt");
+        let txt_path = dir.join("invalid.txt");
         std::fs::write(&txt_path, b"hello").unwrap();
         assert!(import_custom_icon(&txt_path, &store).is_err());
 
-        let corrupt_png = store.join("hong.png");
+        let corrupt_png = store.join("broken.png");
         std::fs::write(&corrupt_png, b"not a png").unwrap();
         assert!(import_custom_icon(&corrupt_png, &store).is_err());
-        assert!(load_custom_icon(&store, "hong.png", 48).is_none());
-        assert!(load_custom_icon(&store, "khong-ton-tai.png", 48).is_none());
+        assert!(load_custom_icon(&store, "broken.png", 48).is_none());
+        assert!(load_custom_icon(&store, "missing.png", 48).is_none());
         assert!(load_custom_icon(&store, r"..\mau.ico", 48).is_none());
         assert!(load_custom_icon(&store, "a/b.png", 48).is_none());
         assert!(load_custom_icon(&store, r"C:\Windows\explorer.exe", 48).is_none());

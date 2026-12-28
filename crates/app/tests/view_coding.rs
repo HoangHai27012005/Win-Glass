@@ -119,17 +119,17 @@ fn check_panel(ink: &Ink, app: &App, page: Page, name: &str, tol: Diff) -> Diff 
 }
 
 #[test]
-fn mockup_bang3_pages_match() {
+fn mockup_panel3_pages_match() {
     let ink = Ink::new().unwrap();
     let app = coding_app(&ink);
 
-    // Ảnh mẫu Đợt 3 chưa có thẻ Hôm nay: tắt `hom_nay` riêng khi đối chiếu ảnh mẫu cũ.
+    // Ảnh mẫu Đợt 3 chưa có thẻ Hôm nay: tắt `today` riêng khi đối chiếu ảnh mẫu cũ.
     let mut app_home = coding_app(&ink);
     // Ảnh mốc chỉ có trang chính, chưa có dải chấm lật trang.
-    app_home.config.pill.trang.clear();
-    app_home.config.pill.hom_nay = false;
+    app_home.config.pill.pages.clear();
+    app_home.config.pill.today = false;
     // Ảnh đối chiếu cũ dùng nền theo chủ đề.
-    app_home.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::Tat;
+    app_home.config.music.album_background = pilune_core::config::AlbumBackground::Off;
     check_panel(&ink, &app_home, Page::Home, "panel3-home", PANEL_TOL);
     check_panel(&ink, &app, Page::Ports, "panel3-ports", PANEL_TOL);
     check_panel(&ink, &app, Page::Sites, "panel3-sites", PANEL_TOL);
@@ -186,13 +186,13 @@ fn home_grid_visibility_packing_and_agent_setup() {
 
     // 3. Tắt cấu hình Kho tạm và Thời gian code, xoá Server và hạn mức -> các ô đó ẩn.
     let mut cfg = coding_app(&ink);
-    cfg.config.kho_tam.bat = false;
-    cfg.config.thoi_gian_code.bat = false;
+    cfg.config.clipboard.enabled = false;
+    cfg.config.coding_time.enabled = false;
     cfg.coding.sites.clear();
     cfg.quotas.clear();
     let (n_cfg, l_cfg, _) = render_panel(&ink, &cfg, Page::Home);
-    assert!(tile_rect(&n_cfg, &l_cfg, Page::Clips).is_none(), "kho_tam.bat=false phải ẩn ô Kho tạm");
-    assert!(tile_rect(&n_cfg, &l_cfg, Page::Code).is_none(), "thoi_gian_code.bat=false phải ẩn ô Thời gian code");
+    assert!(tile_rect(&n_cfg, &l_cfg, Page::Clips).is_none(), "clipboard.enabled=false phải ẩn ô Kho tạm");
+    assert!(tile_rect(&n_cfg, &l_cfg, Page::Code).is_none(), "coding_time.enabled=false phải ẩn ô Thời gian code");
     assert!(tile_rect(&n_cfg, &l_cfg, Page::Sites).is_none(), "sites trống phải ẩn ô Server");
     assert!(tile_rect(&n_cfg, &l_cfg, Page::Quota).is_none(), "quotas trống phải ẩn ô Hạn mức AI");
 

@@ -98,7 +98,7 @@ impl GitHubSource {
     pub fn login(&self) {
         let Some(state) = &self.state else { return };
         let (exe, weak) = (state.lock().unwrap().exe.clone(), Arc::downgrade(state));
-        let _ = thread::Builder::new().name("github-dang-nhap".into()).spawn(move || {
+        let _ = thread::Builder::new().name("github-sign-in".into()).spawn(move || {
             let done = std::process::Command::new(exe)
                 .args(["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"])
                 .creation_flags(CREATE_NEW_CONSOLE.0)

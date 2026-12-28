@@ -1,4 +1,4 @@
-//! `pilune --bar --khong-an-taskbar --check`: tự mở mọi trang và thẻ, đo bộ nhớ, in kết quả rồi thoát.
+//! `pilune --bar --keep-taskbar --check`: tự mở mọi trang và thẻ, đo bộ nhớ, in kết quả rồi thoát.
 //! Không lấy quyền gõ, không bấm gì của Windows.
 
 use pilune_core::{t, tf};
@@ -213,7 +213,7 @@ impl Check {
             s if s == 2 * places.len() + 18 => {
                 let opened = app.open.as_ref().is_some_and(|o| matches!(o.place, Place::Panel(_)) && !o.held);
                 // Pill đang có tin thì cố ý không bung ra.
-                if !opened && app.config.pill.mo_bang == OpenBy::ReChuot && !app.pill.is_news() {
+                if !opened && app.config.pill.open_by == OpenBy::Hover && !app.pill.is_news() {
                     self.failed.push(t!("trỏ vào pill nhưng bảng không mở", "Hovering did not open panel").into());
                 }
                 Some((Some(Action::PillLeave), 1_000))

@@ -137,7 +137,7 @@ fn has_word(haystack: &str, word: &str) -> bool {
 }
 
 pub fn face(app: &App, id: &str) -> Option<Face> {
-    if id != "tin_nhan" {
+    if id != "messages" {
         return None;
     }
     Some(chat_face(app))
@@ -270,7 +270,7 @@ mod tests {
         app.clock = Clock { unix: 1_798_182_300, year: 2026, month: 12, day: 25, weekday: 4, hour: 14, minute: 5 };
 
         // Không có tin nhắn nào.
-        let f0 = app.face("tin_nhan").unwrap();
+        let f0 = app.face("messages").unwrap();
         assert!(f0.card.iter().any(|b| matches!(b, Block::Note(s) if s == "Chưa có tin nào")));
 
         let zalo_icon = pic();
@@ -282,7 +282,7 @@ mod tests {
             notice(4, "Zalo", "VNG.Zalo", "Mẹ", "Tối về ăn cơm nhé", app.clock.unix - 300, Some(zalo_icon.clone())),
         ];
 
-        let f1 = app.face("tin_nhan").unwrap();
+        let f1 = app.face("messages").unwrap();
         // Trên thanh phải có icon thật của app có tin mới nhất (Zalo) và số tin (3).
         assert_eq!(f1.chip.first(), Some(&Bit::Glyph(Glyph::Pic(zalo_icon))));
         assert!(f1.chip.iter().any(|b| matches!(b, Bit::Number(n) if n == "3")));

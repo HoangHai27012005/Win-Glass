@@ -69,8 +69,8 @@ const PREVIEW_IMAGE_SIDE: u32 = 1200;
 const THUMB_SIDE: u32 = 64;
 const WM_CMD: u32 = WM_APP + 1;
 const CLASS_NAME: PCWSTR = w!("Pilune.ClipsHost");
-const PIN_FILE: &str = "kho_tam_ghim.bin";
-const DPAPI_ENTROPY: &[u8] = b"Pilune.KhoTam.v1";
+const PIN_FILE: &str = "pinned-clips.bin";
+const DPAPI_ENTROPY: &[u8] = b"Pilune.Clipboard.v1";
 static REGISTER_CLASS: Once = Once::new();
 
 enum Cmd {
@@ -97,7 +97,7 @@ impl Clips {
         let ((tx, rx), (ready_tx, ready_rx)) = (mpsc::channel(), mpsc::sync_channel(1));
         let pin_path = local_dir.join(PIN_FILE);
         let thread = thread::Builder::new()
-            .name("kho-tam".into())
+            .name("clipboard".into())
             .spawn(move || run_thread(rx, pin_path, emit, ready_tx))
             .ok();
         Self { tx, hwnd: ready_rx.recv().unwrap_or(0), thread }
@@ -589,7 +589,7 @@ fn dpapi_protect(plain: &[u8]) -> Option<Vec<u8>> {
     unsafe {
         CryptProtectData(
             &input,
-            w!("Pilune.KhoTam"),
+            w!("Pilune.Clipboard"),
             Some(&entropy),
             None,
             None,
@@ -1603,7 +1603,7 @@ mod tests {
     /// Chạy trong tiến trình con có trạm cửa sổ riêng, vì mỗi trạm có một clipboard: không đụng clipboard đang dùng.
     #[test]
     fn a_written_clip_can_be_pasted_until_someone_else_copies() {
-        const CHILD: &str = "PILUNE_THU_CLIPBOARD";
+        const CHILD: &str = "PILUNE_TEST_CLIPBOARD";
         if std::env::var_os(CHILD).is_none() {
             let name = "clips::tests::a_written_clip_can_be_pasted_until_someone_else_copies";
             let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1695,7 +1695,7 @@ mod tests {
         assert!(!is_private_clip(false, false, Some(1)) && !is_private_clip(false, false, None));
 
         let mut store = Store::default();
-        let secret = "mat-khau-bi-mat-998877";
+        let secret = "secret-password-998877";
         for (ex, ig, hist) in [(true, false, None), (false, true, None), (false, false, Some(0))] {
             let priv_flag = is_private_clip(ex, ig, hist);
             assert!(!store.ingest(Payload::Text(secret.into()), None, 10, priv_flag));
@@ -1767,8 +1767,8 @@ mod tests {
 
         // Giới hạn tối đa 50 mục ghim.
         for i in 0..55 {
-            assert!(reopened.push(Payload::Text(format!("ghim-{i}")), None, 100 + i));
-            let id = reopened.clips().iter().find(|c| c.line == format!("ghim-{i}")).unwrap().id;
+            assert!(reopened.push(Payload::Text(format!("pin-{i}")), None, 100 + i));
+            let id = reopened.clips().iter().find(|c| c.line == format!("pin-{i}")).unwrap().id;
             let res = reopened.toggle_pin(id);
             if i < 48 {
                 assert_eq!(res, Ok(true));
@@ -1795,7 +1795,7 @@ mod tests {
         fs::write(&path, b"").unwrap();
         assert!(matches!(load_pins(&path, &mut s), PinLoad::Blocked));
 
-        // File DPAPI hợp lệ nhưng bên trong là JSON hỏng: cách ly sang tên .hong rồi mới cho ghi mới.
+        // File DPAPI hợp lệ nhưng bên trong là JSON hỏng: cách ly sang tên .broken rồi mới cho ghi mới.
         let bad_json = dpapi_protect(b"{json hong").unwrap();
         fs::write(&path, &bad_json).unwrap();
         assert!(matches!(load_pins(&path, &mut s), PinLoad::Ready { loaded: 0, disk: None }));
@@ -1844,12 +1844,12 @@ mod tests {
     fn undo_restores_deleted_item_and_preview_caps_text_at_200kb_utf8_safe() {
         let mut store = Store::default();
         assert!(store.push(Payload::Text("một".into()), None, 1));
-        assert!(store.push(Payload::Text("hai".into()), None, 2));
-        let id_hai = store.clips()[0].id;
-        assert_eq!(store.remove(id_hai), Some(false));
+        assert!(store.push(Payload::Text("two".into()), None, 2));
+        let id_two = store.clips()[0].id;
+        assert_eq!(store.remove(id_two), Some(false));
         assert_eq!(store.clips().len(), 1);
         assert_eq!(store.undo_remove(), Some(false));
-        assert_eq!(store.clips()[0].id, id_hai);
+        assert_eq!(store.clips()[0].id, id_two);
 
         // Chữ tiếng Việt dài quá 200 KB: cắt đúng biên UTF-8 và đặt `cut = true`.
         let long_vi = "Tiếng Việt ".repeat(25_000);
@@ -1915,7 +1915,7 @@ mod tests {
 
     #[test]
     fn failed_clipboard_write_preserves_existing_clipboard() {
-        const CHILD: &str = "PILUNE_THU_CLIPBOARD_KEEP";
+        const CHILD: &str = "PILUNE_TEST_CLIPBOARD_KEEP";
         if std::env::var_os(CHILD).is_none() {
             let name = "clips::tests::failed_clipboard_write_preserves_existing_clipboard";
             let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1935,7 +1935,7 @@ mod tests {
         }
         let hwnd = create_clip_window().unwrap();
         let fmts = terminal_formats();
-        assert!(write_clipboard(hwnd, &fmts, &Payload::Text("mat-khau-rieng".into())).is_some());
+        assert!(write_clipboard(hwnd, &fmts, &Payload::Text("private-password".into())).is_some());
         // Định dạng PNG = 0 khiến ghi thất bại: clipboard cũ tuyệt đối không được bị xoá rỗng.
         let bad_fmts = Formats { png: 0, exclude: 0, ignore: 0, history: 0 };
         let res = write_clipboard(
@@ -1945,13 +1945,13 @@ mod tests {
         );
         assert!(res.is_none());
         let kept = read_clipboard(hwnd, &fmts).map(|(p, _)| p);
-        assert_eq!(kept, Some(Payload::Text("mat-khau-rieng".into())));
+        assert_eq!(kept, Some(Payload::Text("private-password".into())));
 
         // Ngay cả khi SetClipboardData lỗi sau EmptyClipboard, nội dung văn bản cũ vẫn được khôi phục.
-        let res2 = write_clipboard_with(hwnd, &fmts, &Payload::Text("moi".into()), |_, _| false);
+        let res2 = write_clipboard_with(hwnd, &fmts, &Payload::Text("new".into()), |_, _| false);
         assert!(res2.is_none());
         let kept2 = read_clipboard(hwnd, &fmts).map(|(p, _)| p);
-        assert_eq!(kept2, Some(Payload::Text("mat-khau-rieng".into())));
+        assert_eq!(kept2, Some(Payload::Text("private-password".into())));
 
         // SAFETY: Chỉ dùng trạm riêng của tiến trình con, giao quyền khối nhớ khi ghi thành công.
         let rtf = unsafe {
@@ -1972,8 +1972,8 @@ mod tests {
     #[test]
     fn v37_pin_backup_and_unpinned_drop() {
         let dir = TempDir::new("pin-retry");
-        let path = dir.0.join("ghim.bin");
-        let alt = dir.0.join("ghim.moi-1-2-3.bin");
+        let path = dir.0.join("pins.bin");
+        let alt = dir.0.join("pins.new-1-2-3.bin");
         let mut store = Store::default();
         store.push(Payload::Text("a".into()), None, 1);
         let id = store.clips()[0].id;
@@ -2001,7 +2001,7 @@ mod tests {
     #[test]
     fn undecryptable_pins_block_writes_without_overwriting() {
         let dir = TempDir::new("bad-pins");
-        let path = dir.0.join("ghim.bin");
+        let path = dir.0.join("pins.bin");
         fs::write(&path, b"not-a-valid-dpapi-blob").unwrap();
         let mut store = Store::default();
         assert!(matches!(load_pins(&path, &mut store), PinLoad::Blocked));
@@ -2016,7 +2016,7 @@ mod tests {
     #[test]
     fn concurrent_pin_change_on_disk_is_not_clobbered() {
         let dir = TempDir::new("race-pins");
-        let path = dir.0.join("ghim.bin");
+        let path = dir.0.join("pins.bin");
         let mut s1 = Store::default();
         assert!(s1.push(Payload::Text("pin-1".into()), None, 1));
         let id1 = s1.clips()[0].id;

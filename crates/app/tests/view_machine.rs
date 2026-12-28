@@ -56,7 +56,7 @@ fn sample_app(ink: &Ink) -> App {
             Drive { letter: "D:".into(), label: "Dữ liệu".into(), free: 624 * GB, total: 931 * GB, system: false },
         ])))),
     );
-    app.on(211_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("o_dia")))));
+    app.on(211_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("disks")))));
     app.on(
         212_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::DiskActivity(Some(DiskActivity {
@@ -171,16 +171,16 @@ fn look(name: &str, ink: &Ink, n: &Node<Action>) -> Laid {
 fn render_all_nine_machine_widgets_cleanly() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
-    let ids = ["mang", "ping", "o_dia", "thung_rac", "pin", "pin_thiet_bi", "may_chay", "thoi_gian_may", "nut_nhanh"];
+    let ids = ["network", "ping", "disks", "recycle_bin", "battery", "device_batteries", "uptime", "screen_time", "quick_commands"];
 
     {
         let cx = Cx::new(&app, 0, &ink);
         for id in ids {
             let card = view::card(&cx, &Card::Widget(id));
-            let laid = look(&format!("may-{id}"), &ink, &card);
+            let laid = look(&format!("machine-{id}"), &ink, &card);
             assert_eq!(laid.rect.w, 380.0, "{id}");
             let chip = view::cluster(&cx, Cluster::Widget(id));
-            let chip_laid = look(&format!("may-cum-{id}"), &ink, &chip);
+            let chip_laid = look(&format!("machine-chip-{id}"), &ink, &chip);
             assert!(chip_laid.rect.w > 36.0, "cụm {id} quá hẹp: {}", chip_laid.rect.w);
         }
     }
@@ -196,16 +196,16 @@ fn render_all_nine_machine_widgets_cleanly() {
     );
     {
         let cx = Cx::new(&app, 0, &ink);
-        let laid = look("may-mang-ngoai", &ink, &view::card(&cx, &Card::Widget("mang")));
+        let laid = look("machine-network-outside", &ink, &view::card(&cx, &Card::Widget("network")));
         assert_eq!(laid.rect.w, 380.0);
     }
 
     // Biến thể: thùng rác đang chờ xác nhận lần 2.
-    app.on(221_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("thung_rac")))));
+    app.on(221_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("recycle_bin")))));
     app.on(221_100, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
     {
         let cx = Cx::new(&app, 0, &ink);
-        let laid = look("may-thung-rac-xac-nhan", &ink, &view::card(&cx, &Card::Widget("thung_rac")));
+        let laid = look("machine-recycle-bin-confirm", &ink, &view::card(&cx, &Card::Widget("recycle_bin")));
         assert_eq!(laid.rect.w, 380.0);
     }
 
@@ -219,7 +219,7 @@ fn render_all_nine_machine_widgets_cleanly() {
     );
     {
         let cx = Cx::new(&app, 0, &ink);
-        let laid = look("may-pin-khong-co", &ink, &view::card(&cx, &Card::Widget("pin")));
+        let laid = look("machine-battery-missing", &ink, &view::card(&cx, &Card::Widget("battery")));
         assert_eq!(laid.rect.w, 380.0);
     }
 }

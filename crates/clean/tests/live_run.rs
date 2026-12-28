@@ -33,10 +33,10 @@ fn close_reaches_the_window() {
         .unwrap();
         let (id, pid) = ((hwnd.0 as usize).to_string(), std::process::id().to_string());
 
-        assert!(!helper(&["--dong", &id, "8"]).success(), "PID không khớp thì phải từ chối");
-        assert!(!helper(&["--dong", &id, &pid]).success(), "cửa sổ ẩn thì phải từ chối");
+        assert!(!helper(&["--close", &id, "8"]).success(), "PID không khớp thì phải từ chối");
+        assert!(!helper(&["--close", &id, &pid]).success(), "cửa sổ ẩn thì phải từ chối");
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        assert!(helper(&["--dong", &id, &pid]).success(), "trợ thủ không làm được việc");
+        assert!(helper(&["--close", &id, &pid]).success(), "trợ thủ không làm được việc");
 
         let mut msg = MSG::default();
         assert!(
@@ -56,11 +56,11 @@ fn helper_denied_on_private_desktop() {
         },
         core::{HSTRING, PWSTR},
     };
-    if std::env::var_os("PILUNE_TEST_QUYEN").is_none() {
+    if std::env::var_os("PILUNE_TEST_ELEVATED").is_none() {
         assert!(
             Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "helper_denied_on_private_desktop"])
-                .env("PILUNE_TEST_QUYEN", "1")
+                .env("PILUNE_TEST_ELEVATED", "1")
                 .env("__COMPAT_LAYER", "RunAsInvoker")
                 .status()
                 .unwrap()
@@ -70,7 +70,7 @@ fn helper_denied_on_private_desktop() {
     }
     assert_eq!(std::env::var("__COMPAT_LAYER").unwrap(), "RunAsInvoker");
     let exe = HSTRING::from(env!("CARGO_BIN_EXE_pilune-clean"));
-    let mut cmd: Vec<_> = "pilune-clean.exe --quyen\0".encode_utf16().collect();
+    let mut cmd: Vec<_> = "pilune-clean.exe --serve\0".encode_utf16().collect();
     let mut name: Vec<_> = format!("PilunePhim{}\0", std::process::id())
         .encode_utf16()
         .collect();

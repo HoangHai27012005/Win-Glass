@@ -720,11 +720,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pilune-dev-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let tmp = TempDir(dir);
-        let (deep, sub, bare) = (tmp.0.join("du-an-web/src/pages"), tmp.0.join("api-server/crates/api"), tmp.0.join("khong-co-gi/sub"));
+        let (deep, sub, bare) = (tmp.0.join("web-app/src/pages"), tmp.0.join("api-server/crates/api"), tmp.0.join("nothing-here/sub"));
         for d in [&deep, &sub, &bare] { fs::create_dir_all(d).unwrap(); }
-        fs::write(tmp.0.join("du-an-web/package.json"), "{}").unwrap();
+        fs::write(tmp.0.join("web-app/package.json"), "{}").unwrap();
         fs::write(tmp.0.join("api-server/Cargo.toml"), "[package]").unwrap();
-        assert_eq!((find_project_place(&deep).as_str(), find_project_place(&sub).as_str(), find_project_place(&bare).as_str()), ("du-an-web", "api-server", ""));
+        assert_eq!((find_project_place(&deep).as_str(), find_project_place(&sub).as_str(), find_project_place(&bare).as_str()), ("web-app", "api-server", ""));
     }
 
     #[test]

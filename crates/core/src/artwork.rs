@@ -911,26 +911,26 @@ mod tests {
     }
 
     #[test]
-    fn config_nhac_defaults_and_backward_compat() {
-        let old = parse("[nhac]\nloi = false\n").unwrap();
-        assert!(!old.nhac.loi);
-        assert!(old.nhac.bia_dong);
-        assert_eq!(old.nhac.nen_nhac, crate::config::AlbumBackground::CaBang);
-        assert_eq!(old.nhac.do_net, CoverQuality::Vua);
+    fn config_music_defaults() {
+        let old = parse("[music]\nlyrics = false\n").unwrap();
+        assert!(!old.music.lyrics);
+        assert!(old.music.motion_cover);
+        assert_eq!(old.music.album_background, crate::config::AlbumBackground::WholePanel);
+        assert_eq!(old.music.cover_quality, CoverQuality::Medium);
 
         let def = parse(DEFAULT).unwrap();
-        assert_eq!(def.nhac, Config::default().nhac);
-        assert!(DEFAULT.contains("bia_dong = true"));
-        assert!(DEFAULT.contains(r#"nen_nhac = "ca_bang""#));
-        assert!(DEFAULT.contains("do_net = \"vua\""));
+        assert_eq!(def.music, Config::default().music);
+        assert!(DEFAULT.contains("motion_cover = true"));
+        assert!(DEFAULT.contains(r#"album_background = "whole_panel""#));
+        assert!(DEFAULT.contains("cover_quality = \"medium\""));
 
-        let custom = parse("[nhac]\nbia_dong = false\nnen_nhac = false\ndo_net = \"net\"\n").unwrap();
-        assert!(!custom.nhac.bia_dong);
-        assert_eq!(custom.nhac.nen_nhac, crate::config::AlbumBackground::Tat);
-        assert_eq!(custom.nhac.do_net, CoverQuality::Net);
-        assert_eq!(CoverQuality::TietKiem.height(), 360);
-        assert_eq!(CoverQuality::Vua.height(), 486);
-        assert_eq!(CoverQuality::Net.height(), 768);
+        let custom = parse("[music]\nmotion_cover = false\nalbum_background = false\ncover_quality = \"sharp\"\n").unwrap();
+        assert!(!custom.music.motion_cover);
+        assert_eq!(custom.music.album_background, crate::config::AlbumBackground::Off);
+        assert_eq!(custom.music.cover_quality, CoverQuality::Sharp);
+        assert_eq!(CoverQuality::Saver.height(), 360);
+        assert_eq!(CoverQuality::Medium.height(), 486);
+        assert_eq!(CoverQuality::Sharp.height(), 768);
     }
 
     #[test]
@@ -1101,7 +1101,7 @@ clip_486-.mp4
     fn same_album_keeps_pending_download_and_ready_surface() {
         let mut state = ArtworkState::default();
         let key = |album: &str, title: &str| {
-            art_key(&media("A", album, title, true), CoverQuality::Vua).unwrap()
+            art_key(&media("A", album, title, true), CoverQuality::Medium).unwrap()
         };
         let a = key("Album", "Một");
         let b = key("Album", "Hai");
@@ -1112,7 +1112,7 @@ clip_486-.mp4
         assert_eq!(state.sync(Some(b.clone())), None);
         for other in [
             ArtKey { artist: "B".into(), ..b.clone() },
-            ArtKey { quality: CoverQuality::Net, ..b },
+            ArtKey { quality: CoverQuality::Sharp, ..b },
             key("", "Một"),
             key("", "Hai"),
         ] {
@@ -1129,7 +1129,7 @@ clip_486-.mp4
             w: side, h: side, px: vec![0; side as usize * side as usize * 4],
         }));
         let mut song = media("A", "Album", "Một", true);
-        let key = art_key(&song, CoverQuality::Vua).unwrap();
+        let key = art_key(&song, CoverQuality::Medium).unwrap();
         let small = pic(64);
         let sharp = pic(196);
         song.cover = Some(small.clone());
@@ -1151,7 +1151,7 @@ clip_486-.mp4
     fn app_respects_power_saver_reduced_motion_fullscreen_and_toggle() {
         let mut app = App::new(Config::default(), Saved::default());
         let m = media("The Weeknd", "Dawn FM", "Sacrifice", true);
-        let key = art_key(&m, CoverQuality::Vua).unwrap();
+        let key = art_key(&m, CoverQuality::Medium).unwrap();
 
         let fx = app.on(1_000, Msg::Event(Event::Media(Some(m.clone()))));
         assert!(fx.contains(&Effect::FetchArtwork(Some(key.clone()))));
@@ -1177,7 +1177,7 @@ clip_486-.mp4
 
         // Tắt cấu hình -> không trả đường dẫn.
         let mut cfg = app.config.clone();
-        cfg.nhac.bia_dong = false;
+        cfg.music.motion_cover = false;
         app.on(2_400, Msg::Event(Event::Config(Box::new(cfg))));
         assert_eq!(app.current_artwork(), None);
     }

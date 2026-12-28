@@ -32,7 +32,7 @@ pub enum Event {
     Saved(Box<Saved>),
     Monitors(Vec<MonitorInfo>),
     Theme(MonitorId, Theme),
-    /// Danh sách chủ đề riêng đọc từ `%APPDATA%\Pilune\chu-de.toml`.
+    /// Danh sách chủ đề riêng đọc từ `%APPDATA%\Pilune\themes.toml`.
     CustomThemes(Vec<crate::look::CustomTheme>),
     /// Windows tắt hiệu ứng động.
     ReducedMotion(bool),
@@ -208,7 +208,7 @@ pub enum Card {
     Tray,
     /// Danh sách cửa sổ của một app, theo `AppEntry::id`.
     Windows(String),
-    /// Hàng app của một nhóm trên thanh, theo chỉ mục trong `config.ung_dung.nhom`.
+    /// Hàng app của một nhóm trên thanh, theo chỉ mục trong `config.ung_dung.groups`.
     Group(usize),
     /// Control Center.
     Control(ControlPage),
@@ -691,7 +691,7 @@ pub enum Effect {
     PickAppIcon(String),
     /// Mở app theo `AppEntry::id`. Đang chạy rồi thì mở thêm cửa sổ.
     Launch(String),
-    /// Start của Windows, dùng khi `phim_win` tắt.
+    /// Start của Windows, dùng khi `win_key` tắt.
     OpenStart,
     /// Đọc lại dự án và file gần đây.
     LoadStart,

@@ -421,7 +421,7 @@ impl Watch {
         let stdout = child.stdout.take().unwrap();
         self.child = Some(child);
         let data = self.data.clone();
-        std::thread::Builder::new().name("chi-tiet-may".into()).spawn(move || {
+        std::thread::Builder::new().name("machine-details".into()).spawn(move || {
             for line in io::BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Ok(value) = serde_json::from_str(&line) {
                     let first = std::mem::replace(&mut *data.lock().unwrap(), value).is_null();

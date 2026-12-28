@@ -11,7 +11,7 @@ use crate::widget::{Block, Button, Face, Glyph, Line};
 /// Số điểm ảnh tối thiểu khi kéo mới coi là kéo chọn vùng thay vì bấm chọn cửa sổ.
 const DRAG_THRESHOLD_PX: i32 = 4;
 
-/// Tổ hợp phím do người dùng đặt trong `[chup] phim`.
+/// Tổ hợp phím do người dùng đặt trong `[screenshot] shortcut`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcut {
     pub ctrl: bool,
@@ -1407,7 +1407,7 @@ mod tests {
         assert!(fx.contains(&Effect::Snap(Ask::Start)));
 
         // Đổi sang dung = "windows": dùng công cụ của Windows như cũ.
-        app.config.chup.dung = SnapTool::Windows;
+        app.config.screenshot.tool = SnapTool::Windows;
         let fx = app.on(50, Msg::Do(0, Action::Sys(Sys::Screenshot)));
         assert!(fx.contains(&Effect::Sys(Sys::Screenshot)));
         assert!(!fx.contains(&Effect::Snap(Ask::Start)));
@@ -1422,8 +1422,8 @@ mod tests {
         let fx = app.on(80, Msg::Do(0, Action::PillClick));
         assert!(fx.contains(&Effect::Snap(Ask::Reopen(r"C:\tmp\a.png".into()))));
 
-        // Mở thẻ "chup" nạp lịch sử đúng lúc mở (không đọc lúc rảnh).
-        let fx = app.on(90, Msg::Do(0, Action::Open(Place::Card(Card::Widget("chup")))));
+        // Mở thẻ "screenshot" nạp lịch sử đúng lúc mở (không đọc lúc rảnh).
+        let fx = app.on(90, Msg::Do(0, Action::Open(Place::Card(Card::Widget("screenshot")))));
         assert!(fx.contains(&Effect::Snap(Ask::LoadHistory)));
     }
 

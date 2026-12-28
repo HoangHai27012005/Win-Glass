@@ -976,9 +976,9 @@ impl Keys {
         }
         // Kênh có sẵn chỗ, nên gửi từ hook không phải cấp phát.
         let (tx, rx) = mpsc::sync_channel(64);
-        let dispatch = thread::Builder::new().name("phim-gui".into()).spawn(move || rx.into_iter().for_each(on))?;
+        let dispatch = thread::Builder::new().name("keys-send".into()).spawn(move || rx.into_iter().for_each(on))?;
         let (ready, start) = mpsc::sync_channel(1);
-        let hook = thread::Builder::new().name("phim".into()).spawn(move || {
+        let hook = thread::Builder::new().name("keys".into()).spawn(move || {
             let mut msg = MSG::default();
             // SAFETY: tạo hàng đợi trước khi báo sẵn sàng, msg còn sống trên luồng này.
             let id = unsafe {

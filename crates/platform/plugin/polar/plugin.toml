@@ -1,87 +1,87 @@
-ten = "Polar"
-mo_ta = "Doanh thu, đơn hàng và doanh thu định kỳ"
-nhom = "Bán hàng"
+name = "Polar"
+description = "Doanh thu, đơn hàng và doanh thu định kỳ"
+group = "Bán hàng"
 icon = "k-receipt"
-nhip = 600
-trang_khoa = "https://polar.sh/dashboard"
-huong_dan = "https://polar.sh/docs/integrate/oat"
+interval = 600
+key_page = "https://polar.sh/dashboard"
+guide = "https://polar.sh/docs/integrate/oat"
 
-[[buoc]]
-chu = "Chọn tổ chức rồi mở Settings → Access Tokens."
+[[step]]
+text = "Chọn tổ chức rồi mở Settings → Access Tokens."
 link = "https://polar.sh/dashboard"
 
-[[buoc]]
-chu = "Chỉ chọn metrics:read và orders:read."
+[[step]]
+text = "Chỉ chọn metrics:read và orders:read."
 
-[[buoc]]
-chu = "Tạo khoá rồi chép dòng Organization access token."
+[[step]]
+text = "Tạo khoá rồi chép dòng Organization access token."
 
-[[o]]
-khoa = "khoa"
-ten = "Khoá tổ chức"
-goi_y = "polar_oat_…"
-giai_thich = "Chép khoá mới trong Access Tokens."
-bi_mat = true
+[[field]]
+key = "key"
+label = "Khoá tổ chức"
+placeholder = "polar_oat_…"
+help = "Chép khoá mới trong Access Tokens."
+secret = true
 
-[[o]]
-khoa = "mui_gio"
-ten = "Múi giờ báo cáo"
-goi_y = "Asia/Ho_Chi_Minh"
-giai_thich = "Dùng tên vùng và thành phố, ví dụ Asia/Tokyo."
-mac_dinh = "Asia/Ho_Chi_Minh"
+[[field]]
+key = "timezone"
+label = "Múi giờ báo cáo"
+placeholder = "Asia/Ho_Chi_Minh"
+help = "Dùng tên vùng và thành phố, ví dụ Asia/Tokyo."
+default = "Asia/Ho_Chi_Minh"
 
-[[hoi]]
-ten = "so"
-url = "https://api.polar.sh/v1/metrics/?start_date={nay|lui:29|iso:ngay}&end_date={nay|iso:ngay}&interval=day&timezone={o.mui_gio}"
-dau = { Authorization = "Bearer {o.khoa}" }
+[[request]]
+name = "stats"
+url = "https://api.polar.sh/v1/metrics/?start_date={now|days_ago:29|iso:date}&end_date={now|iso:date}&interval=day&timezone={field.timezone}"
+headers = { Authorization = "Bearer {field.key}" }
 
-[[hoi]]
-ten = "don"
+[[request]]
+name = "orders"
 url = "https://api.polar.sh/v1/orders/?limit=4&sorting=-created_at"
-dau = { Authorization = "Bearer {o.khoa}" }
-cho_loi = true
+headers = { Authorization = "Bearer {field.key}" }
+allow_error = true
 
-[thanh]
-manh = [
-  { so = "{so.periods[-1].revenue|xu:USD}" },
-  { mo = "{so.periods[-1].orders|so} đơn" },
-  { duong = "so.periods[-14:].revenue", mau = "nhan" },
+[bar]
+pieces = [
+  { number = "{stats.periods[-1].revenue|cents:USD}" },
+  { dim = "{stats.periods[-1].orders|number} đơn" },
+  { line = "stats.periods[-14:].revenue", color = "accent" },
 ]
 
-[[the]]
-loai = "so_lon"
+[[card]]
+kind = "big_number"
 icon = "k-receipt"
-gia_tri = "{so.periods[-1].revenue|xu:USD}"
-don_vi = "hôm nay"
-ghi_chu = "{so.periods[-1].orders|so} đơn"
+value = "{stats.periods[-1].revenue|cents:USD}"
+unit = "hôm nay"
+note = "{stats.periods[-1].orders|number} đơn"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{so.periods[-7:].revenue|cong|xu:USD}", nhan = "7 ngày", ghi_chu = "{so.periods[-7:].orders|cong|so} đơn" },
-  { gia_tri = "{so.periods.revenue|cong|xu:USD}", nhan = "30 ngày", ghi_chu = "{so.periods.orders|cong|so} đơn" },
-  { gia_tri = "{so.periods[-1].monthly_recurring_revenue|xu:USD}", nhan = "Mỗi tháng", ghi_chu = "{so.periods[-1].active_subscriptions|so} thuê bao" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{stats.periods[-7:].revenue|sum|cents:USD}", label = "7 ngày", note = "{stats.periods[-7:].orders|sum|number} đơn" },
+  { value = "{stats.periods.revenue|sum|cents:USD}", label = "30 ngày", note = "{stats.periods.orders|sum|number} đơn" },
+  { value = "{stats.periods[-1].monthly_recurring_revenue|cents:USD}", label = "Mỗi tháng", note = "{stats.periods[-1].active_subscriptions|number} thuê bao" },
 ]
 
-[[the]]
-loai = "bieu_do"
-diem = "so.periods.revenue"
-cot = true
-nhan = ["{nay|lui:29|ngay}", "{nay|lui:15|ngay}", "Hôm nay"]
+[[card]]
+kind = "chart"
+points = "stats.periods.revenue"
+columns = true
+labels = ["{now|days_ago:29|date}", "{now|days_ago:15|date}", "Hôm nay"]
 
-[[the]]
-loai = "ten_phan"
-ten = "Mới nhất"
-neu = "{don.items[0].id}"
+[[card]]
+kind = "heading"
+name = "Mới nhất"
+when = "{orders.items[0].id}"
 
-[[the]]
-loai = "dong"
-lap = "don.items"
-toi_da = 4
-tieu_de = "{product.name|hoac:Đơn hàng|cat:40}"
-phu = "{customer.name|hoac:Khách} · {created_at|luc}"
-gia_tri = "{total_amount|xu:=muc.currency}"
+[[card]]
+kind = "rows"
+repeat = "orders.items"
+limit = 4
+title = "{product.name|or:Đơn hàng|truncate:40}"
+subtitle = "{customer.name|or:Khách} · {created_at|ago}"
+value = "{total_amount|cents:=item.currency}"
 
-[[the]]
-loai = "nut"
-muc = [{ ten = "Mở Polar", url = "https://polar.sh/dashboard", chinh = true }]
+[[card]]
+kind = "buttons"
+items = [{ name = "Mở Polar", url = "https://polar.sh/dashboard", primary = true }]

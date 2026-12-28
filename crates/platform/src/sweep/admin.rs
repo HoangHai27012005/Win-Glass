@@ -120,7 +120,7 @@ impl Link {
         let mut f = server(&id)?;
         let process = crate::clean::launch(
             &crate::clean::helper().ok()?,
-            &format!("--don-may {id} {}", std::process::id()),
+            &format!("--clean {id} {}", std::process::id()),
         )
         .ok()?;
         let start = Instant::now();

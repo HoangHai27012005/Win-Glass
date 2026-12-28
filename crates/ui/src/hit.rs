@@ -528,7 +528,7 @@ mod tests {
     fn hit_returns_deepest_interactive_node() {
         let ink = Ink::new().unwrap();
         let tree = row([
-            Node::new(Kind::Space).size(40.0, 40.0).button("con", "child"),
+            Node::new(Kind::Space).size(40.0, 40.0).button("child", "child"),
         ])
         .pad(10.0, 10.0, 10.0, 10.0)
         .button("cha", "parent");
@@ -567,7 +567,7 @@ mod tests {
     fn hit_expands_small_target_to_at_least_28px() {
         let ink = Ink::new().unwrap();
         let tree = row([
-            Node::new(Kind::Space).size(12.0, 12.0).button("nho", "small"),
+            Node::new(Kind::Space).size(12.0, 12.0).button("small", "small"),
         ])
         .pad(20.0, 20.0, 20.0, 20.0);
         let laid = layout(&ink, &tree, 200.0, 200.0);

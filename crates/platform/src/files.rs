@@ -81,29 +81,29 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(path, bytes, None)
 }
 
-/// Khoá theo file đích và ghi nguyên tử an toàn (dùng cho các file cấu hình phụ như `chu-de.toml`).
+/// Khoá theo file đích và ghi nguyên tử an toàn (dùng cho các file cấu hình phụ như `themes.toml`).
 pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let _lock = lock_store(path)?;
     write_atomic(path, bytes)
 }
 
-/// Di chuyển file hỏng sang tên sao lưu không ghi đè bất kỳ bản `.hong` nào đã có trước đó.
+/// Di chuyển file hỏng sang tên sao lưu không ghi đè bất kỳ bản `.broken` nào đã có trước đó.
 pub(crate) fn quarantine_unique(path: &Path) -> io::Result<PathBuf> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("du-lieu");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("data");
     let ext = path.extension().and_then(|s| s.to_str());
     let src_w = wide_nul(path);
     for attempt in 0..128 {
         let name = if attempt == 0 {
             match ext {
-                Some(e) => format!("{stem}.hong.{e}"),
-                None => format!("{stem}.hong"),
+                Some(e) => format!("{stem}.broken.{e}"),
+                None => format!("{stem}.broken"),
             }
         } else {
             let (ms, pid, seq) = unique_stamp();
             match ext {
-                Some(e) => format!("{stem}.hong-{ms}-{pid}-{seq}.{e}"),
-                None => format!("{stem}.hong-{ms}-{pid}-{seq}"),
+                Some(e) => format!("{stem}.broken-{ms}-{pid}-{seq}.{e}"),
+                None => format!("{stem}.broken-{ms}-{pid}-{seq}"),
             }
         };
         let dst = dir.join(name);
@@ -198,23 +198,23 @@ fn local(id: &str) -> String {
 fn parse(text: &str) -> Result<Config, String> {
     let mut config = config::parse(text)?;
     for id in config
-        .ung_dung
-        .ghim
+        .apps
+        .pinned
         .iter_mut()
-        .chain(&mut config.start.ghim)
+        .chain(&mut config.start.pinned)
         .flatten()
-        .chain(&mut config.ung_dung.thu_tu)
-        .chain(&mut config.ung_dung.an)
+        .chain(&mut config.apps.order)
+        .chain(&mut config.apps.hidden)
     {
         *id = local(id);
     }
-    for id in &mut config.start.an {
+    for id in &mut config.start.hidden {
         *id = local(id);
     }
-    if !config.ung_dung.icon.is_empty() {
-        config.ung_dung.icon = config
-            .ung_dung
-            .icon
+    if !config.apps.icons.is_empty() {
+        config.apps.icons = config
+            .apps
+            .icons
             .into_iter()
             .map(|(k, v)| (local(&k), v))
             .collect();
@@ -283,14 +283,14 @@ impl Files {
         let (tx, rx) = mpsc::channel();
         let out = data.clone();
         let initial = saved.clone();
-        let writer = thread::Builder::new().name("ghi-trang-thai".into()).spawn(move || {
+        let writer = thread::Builder::new().name("write-state".into()).spawn(move || {
             write_state(out, state, initial, state_writable, rx)
         }).expect("Không tạo được luồng ghi-trang-thai");
         let stop = Arc::new(signal().expect("Không tạo được tín hiệu dừng"));
         let end = stop.clone();
         let input = data.clone();
         let (started, ready) = mpsc::channel();
-        let watcher = thread::Builder::new().name("doi-cau-hinh".into()).spawn(move || {
+        let watcher = thread::Builder::new().name("config-change".into()).spawn(move || {
             if let Err(e) = watch(&input, &roaming, &end, started) {
                 input.log("config", &e.to_string());
             }
@@ -362,7 +362,7 @@ impl Files {
         }
         let edits = self.edits.clone();
         let output = self.data.clone();
-        queue.writer = Some(thread::Builder::new().name("ghi-cau-hinh".into()).spawn(move || {
+        queue.writer = Some(thread::Builder::new().name("write-config".into()).spawn(move || {
             let mut changed = false;
             loop {
                 let mut queue = edits.lock().unwrap();
@@ -586,10 +586,10 @@ impl Shared {
             let old_bytes = fs::read(&self.path)
                 .map_err(|e| tf!("Không đọc được bản cấu hình cũ để sao lưu: {e}", "Could not read settings for backup: {e}"))?;
             let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
-            let default_backup = dir.join("config.truoc-khi-nhap.toml");
+            let default_backup = dir.join("config.before-import.toml");
             let try_default = source.is_none_or(|src|!same_file_id(src, &default_backup));
             let (backup_path, mut backup_file) =
-                create_unique_backup(dir, "config.truoc-khi-nhap", "toml", try_default)
+                create_unique_backup(dir, "config.before-import", "toml", try_default)
                     .map_err(|e| tf!("Không tạo được file sao lưu bản cũ: {e}", "Could not create backup: {e}"))?;
             let backup_res = (|| -> io::Result<()> {
                 backup_file.write_all(&old_bytes)?;
@@ -727,7 +727,7 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -
 
 pub(crate) fn backups(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else { return vec![] };
-    let prefix = format!("{}.moi-", path.file_stem().unwrap_or_default().to_string_lossy());
+    let prefix = format!("{}.new-", path.file_stem().unwrap_or_default().to_string_lossy());
     let mut paths: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| {
         let p = entry.path();
         let suffix = p.file_stem()?.to_str()?.strip_prefix(&prefix)?;
@@ -765,7 +765,7 @@ fn read_state(path: &Path) -> io::Result<Saved> {
 pub(crate) fn separate_store(path: &Path, emit: &Emit) -> io::Result<PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("json");
-    let (new, _) = create_unique_backup(path.parent().unwrap_or(Path::new(".")), &format!("{stem}.moi"), ext, false)?;
+    let (new, _) = create_unique_backup(path.parent().unwrap_or(Path::new(".")), &format!("{stem}.new"), ext, false)?;
     emit(Event::Say(tf!("Không đọc được {stem}, ghi riêng vào {}", "Could not read {stem}, saved to {}", new.file_name().unwrap_or_default().to_string_lossy())));
     Ok(new)
 }
@@ -1032,12 +1032,12 @@ mod tests {
         assert!(matches!(next(&rx),Event::Config(c) if c.t3code.enabled));
         quiet(&rx);
         let tmp = p.with_extension("new");
-        fs::write(&tmp, "# giữ\n[pill]\ndang='notch'").unwrap();
+        fs::write(&tmp, "# giữ\n[pill]\nshape='notch'").unwrap();
         fs::rename(tmp, p).unwrap();
-        assert!(matches!(next(&rx),Event::Config(c) if c.pill.dang==config::Shape::Notch));
+        assert!(matches!(next(&rx),Event::Config(c) if c.pill.shape==config::Shape::Notch));
         f.data.edit(|_| Edit::AutoClean(true));
         let text = fs::read_to_string(p).unwrap();
-        assert!(text.contains("# giữ") && config::parse(&text).unwrap().don_ram.tu_don);
+        assert!(text.contains("# giữ") && config::parse(&text).unwrap().ram.auto);
         quiet(&rx);
     }
     #[test]
@@ -1049,16 +1049,16 @@ mod tests {
         f.data.edit(|_| Edit::PinnedApps(ids.clone()));
         let text = fs::read_to_string(f.config_path()).unwrap();
         assert!(!text.to_lowercase().contains(&home) && text.contains("%LOCALAPPDATA%"), "{text}");
-        assert_eq!(parse(&text).unwrap().ung_dung.ghim, Some(ids.clone()));
+        assert_eq!(parse(&text).unwrap().apps.pinned, Some(ids.clone()));
         f.data.edit(|_| Edit::AppOrder(ids.clone()));
         f.data.edit(|_| Edit::HiddenApps(vec![ids[0].clone()]));
         f.data.edit(|_| Edit::AppIcon(ids[0].clone(), Some("abc.png".into())));
         let text = fs::read_to_string(f.config_path()).unwrap();
         assert!(!text.to_lowercase().contains(&home), "{text}");
         let cfg = parse(&text).unwrap();
-        assert_eq!(cfg.ung_dung.thu_tu, ids);
-        assert_eq!(cfg.ung_dung.an, vec![ids[0].clone()]);
-        assert_eq!(cfg.ung_dung.icon.get(&ids[0]).map(String::as_str), Some("abc.png"));
+        assert_eq!(cfg.apps.order, ids);
+        assert_eq!(cfg.apps.hidden, vec![ids[0].clone()]);
+        assert_eq!(cfg.apps.icons.get(&ids[0]).map(String::as_str), Some("abc.png"));
         // Bản đang giữ trùng với file, nên không báo như người dùng vừa sửa.
         quiet(&rx);
     }
@@ -1095,7 +1095,7 @@ mod tests {
         fs::write(&p, "{").unwrap();
         let (f, _, mut s, _) = dir.open();
         assert_eq!(s, Saved::default());
-        assert_eq!(fs::read(dir.0.join("state.hong.json")).unwrap(), b"{");
+        assert_eq!(fs::read(dir.0.join("state.broken.json")).unwrap(), b"{");
         s.todos.push(Todo {
             id: 1,
             text: String::new(),
@@ -1126,7 +1126,7 @@ mod tests {
         let dir = Temp::new();
         let (f, _, _, rx) = dir.open();
         for i in 0..20 {
-            f.edit(&Edit::Put("start".into(), "alt_tre".into(), config::Value::Int(i)));
+            f.edit(&Edit::Put("start".into(), "alt_tab_delay".into(), config::Value::Int(i)));
             f.edit(&Edit::AutoClean(i % 2 == 0));
         }
         f.edit(&Edit::AutoClean(true));
@@ -1137,7 +1137,7 @@ mod tests {
             }
         }
         let last = last.expect("phải báo cấu hình mới");
-        assert_eq!((last.start.alt_tre, last.don_ram.tu_don), (19, true));
+        assert_eq!((last.start.alt_tab_delay, last.ram.auto), (19, true));
         assert_eq!(last, parse(&fs::read_to_string(f.config_path()).unwrap()).unwrap());
     }
 
@@ -1147,7 +1147,7 @@ mod tests {
         let (f, _, _, rx) = dir.open();
         fs::write(f.config_path(), "[t3code]\nenabled=true").unwrap();
         f.data.edit(|_| Edit::AutoClean(true));
-        assert!(matches!(next(&rx),Event::Config(c) if c.t3code.enabled && c.don_ram.tu_don));
+        assert!(matches!(next(&rx),Event::Config(c) if c.t3code.enabled && c.ram.auto));
         quiet(&rx);
     }
     #[test]
@@ -1202,10 +1202,10 @@ mod tests {
     fn reset_preserves_previous_config(){
         let dir=Temp::new();
         let (f,_,_,_rx)=dir.open();
-        let old="[lich]\nam_lich=false\n";
+        let old="[calendar]\nlunar=false\n";
         fs::write(f.config_path(),old).unwrap();
-        assert!(f.resetter()().unwrap().lich.am_lich);
-        assert_eq!(fs::read_to_string(f.config_path().with_file_name("config.truoc-khi-nhap.toml")).unwrap(),old);
+        assert!(f.resetter()().unwrap().calendar.lunar);
+        assert_eq!(fs::read_to_string(f.config_path().with_file_name("config.before-import.toml")).unwrap(),old);
     }
 
     #[test]
@@ -1213,46 +1213,46 @@ mod tests {
         let dir = Temp::new();
         let (f, _, _, rx) = dir.open();
         let original = "\
-[giao_dien]
-co = \"lon\"
+[appearance]
+size = \"large\"
 
-[thu]
-hop = [\"an@gmail.com\"]
+[mail]
+accounts = [\"an@gmail.com\"]
 
-[hinh_nen]
-thu_muc = \"D:\\\\Anh\\\\Nen\"
+[wallpaper]
+folder = \"D:\\\\Anh\\\\Nen\"
 ";
         fs::write(f.config_path(), original).unwrap();
-        assert!(matches!(next(&rx), Event::Config(c) if c.giao_dien.co == config::UiSize::Lon));
+        assert!(matches!(next(&rx), Event::Config(c) if c.appearance.size == config::UiSize::Large));
 
         // 1. Xuất ra file `.pilune`: bỏ email và đường dẫn riêng, giữ cài đặt chung.
-        let exported_path = dir.0.join("may-moi.pilune");
+        let exported_path = dir.0.join("new-computer.pilune");
         let report = f.export_to(&exported_path).expect("xuất phải thành công");
         let exported_text = fs::read_to_string(&exported_path).unwrap();
         assert!(!exported_text.contains("gmail.com"));
         assert!(!exported_text.contains("D:\\Anh\\Nen"));
-        assert_eq!(config::parse(&exported_text).unwrap().giao_dien.co, config::UiSize::Lon);
+        assert_eq!(config::parse(&exported_text).unwrap().appearance.size, config::UiSize::Large);
         assert!(report.stripped.len() >= 2, "{:?}", report.stripped);
 
         // 2. File nhập lỗi -> từ chối, không sửa config.toml và không tạo bản sao lưu.
-        let bad_path = dir.0.join("hong.pilune");
-        fs::write(&bad_path, "[giao_dien]\nco = \"sai_co\"\n").unwrap();
+        let bad_path = dir.0.join("broken.pilune");
+        fs::write(&bad_path, "[appearance]\nsize = \"sai_co\"\n").unwrap();
         let err = f.import_from(&bad_path).unwrap_err();
         assert!(err.contains("dòng"), "{err}");
-        let backup_path = f.config_path().with_file_name("config.truoc-khi-nhap.toml");
+        let backup_path = f.config_path().with_file_name("config.before-import.toml");
         assert!(!backup_path.exists(), "file lỗi không được ghi đè hay sao lưu");
         assert_eq!(fs::read_to_string(f.config_path()).unwrap(), original);
 
-        // 3. File nhập hợp lệ -> giữ bản cũ thành config.truoc-khi-nhap.toml và áp dụng ngay.
-        let good_path = dir.0.join("nhap.pilune");
-        let incoming = "[giao_dien]\nco = \"rat_lon\"\nkinh = true\n";
+        // 3. File nhập hợp lệ -> giữ bản cũ thành config.before-import.toml và áp dụng ngay.
+        let good_path = dir.0.join("import.pilune");
+        let incoming = "[appearance]\nsize = \"extra_large\"\nglass = true\n";
         fs::write(&good_path, incoming).unwrap();
         let cfg = f.import_from(&good_path).expect("nhập hợp lệ phải thành công");
-        assert_eq!(cfg.giao_dien.co, config::UiSize::RatLon);
-        assert!(cfg.giao_dien.kinh);
+        assert_eq!(cfg.appearance.size, config::UiSize::ExtraLarge);
+        assert!(cfg.appearance.glass);
         assert_eq!(fs::read_to_string(&backup_path).unwrap(), original, "phải giữ đúng bản cũ");
         assert_eq!(fs::read_to_string(f.config_path()).unwrap(), incoming);
-        assert!(matches!(next(&rx), Event::Config(c) if c.giao_dien.co == config::UiSize::RatLon && c.giao_dien.kinh));
+        assert!(matches!(next(&rx), Event::Config(c) if c.appearance.size == config::UiSize::ExtraLarge && c.appearance.glass));
     }
 
     #[test]
@@ -1288,7 +1288,7 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
         assert_eq!(loaded, Saved::default());
         drop(lock);
         let mut replacement = Saved::default();
-        replacement.todos.push(Todo { id: 2, text: "moi".into(), done: false });
+        replacement.todos.push(Todo { id: 2, text: "new".into(), done: false });
         f.save(&replacement);
         drop(f);
         let on_disk: Saved = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
@@ -1307,7 +1307,7 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
         drop(f);
         drop(lock);
         assert_eq!(fs::read(p).unwrap(), b"old");
-        let alt = fs::read_dir(&dir.0).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("state.moi-")).unwrap();
+        let alt = fs::read_dir(&dir.0).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("state.new-")).unwrap();
         assert_eq!(read_json::<Saved>(&alt.path()).unwrap(), saved);
         assert_eq!(dir.open().2.todos, saved.todos);
         assert_eq!(rx.try_iter().filter(|e| matches!(e, Event::Say(_))).count(), 1);
@@ -1317,7 +1317,7 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
     fn corrupt_state_quarantine_keeps_prior_backup() {
         let dir = Temp::new();
         let p = dir.0.join("state.json");
-        let prior = dir.0.join("state.hong.json");
+        let prior = dir.0.join("state.broken.json");
         fs::write(&prior, b"old-backup").unwrap();
         fs::write(&p, b"{broken").unwrap();
         let (_f, _, _, _) = dir.open();
@@ -1327,7 +1327,7 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
             .flatten()
             .any(|e| {
                 let n = e.file_name().to_string_lossy().into_owned();
-                n.starts_with("state.hong-") && n.ends_with(".json") && fs::read(e.path()).ok().as_deref() == Some(b"{broken")
+                n.starts_with("state.broken-") && n.ends_with(".json") && fs::read(e.path()).ok().as_deref() == Some(b"{broken")
             });
         assert!(has_new_backup, "bản hỏng mới phải được cách ly dưới tên duy nhất");
     }
@@ -1354,19 +1354,19 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
     fn import_from_backup_does_not_overwrite_source_or_prior_backup() {
         let dir = Temp::new();
         let (f, _, _, _) = dir.open();
-        let backup = f.config_path().with_file_name("config.truoc-khi-nhap.toml");
-        let wanted = "[giao_dien]\nco = \"nho\"\n";
+        let backup = f.config_path().with_file_name("config.before-import.toml");
+        let wanted = "[appearance]\nsize = \"small\"\n";
         fs::write(&backup, wanted).unwrap();
-        fs::write(f.config_path(), "[giao_dien]\nco = \"lon\"\n").unwrap();
+        fs::write(f.config_path(), "[appearance]\nsize = \"large\"\n").unwrap();
         let cfg = f.import_from(&backup).expect("nhập từ bản sao phải đạt");
-        assert_eq!(cfg.giao_dien.co, config::UiSize::Nho);
+        assert_eq!(cfg.appearance.size, config::UiSize::Small);
         assert_eq!(fs::read_to_string(&backup).unwrap(), wanted, "không được ghi đè chính file nguồn đang nhập");
         let has_unique_backup = fs::read_dir(f.config_path().parent().unwrap())
             .unwrap()
             .flatten()
             .any(|e| {
                 let n = e.file_name().to_string_lossy().into_owned();
-                n.starts_with("config.truoc-khi-nhap-") && n.ends_with(".toml")
+                n.starts_with("config.before-import-") && n.ends_with(".toml")
             });
         assert!(has_unique_backup, "bản cũ phải được lưu dưới tên sao lưu duy nhất");
     }
@@ -1397,6 +1397,6 @@ thu_muc = \"D:\\\\Anh\\\\Nen\"
         drop(guard);
         drop(f);
         let cfg = parse(&fs::read_to_string(dir.0.join("roam/config.toml")).unwrap()).unwrap();
-        assert!(cfg.don_ram.tu_don && cfg.t3code.enabled);
+        assert!(cfg.ram.auto && cfg.t3code.enabled);
     }
 }

@@ -1005,7 +1005,7 @@ fn hidden_window(r: RECT) -> Result<HWND, BarErr> {
 }
 
 /// Đối số để `pilune.exe` chạy làm tiến trình giữ chỗ.
-pub const KEEP_ARG: &str = "--giu-cho";
+pub const KEEP_ARG: &str = "--hold-space";
 
 /// Tiến trình phụ giữ chỗ: mỗi dòng ở stdin là một việc, trả một dòng ở stdout. Đầu kia đóng ống thì bỏ hết chỗ và thoát.
 ///
@@ -1036,7 +1036,7 @@ pub fn keep_places() {
         drop(tx);
         wake();
     };
-    if thread::Builder::new().name("doc-viec".into()).spawn(read).is_err() {
+    if thread::Builder::new().name("read-todos".into()).spawn(read).is_err() {
         return;
     }
     let mut held: Vec<(u32, Held)> = vec![];
@@ -1072,15 +1072,15 @@ fn keep(line: &str, held: &mut Vec<(u32, Held)>) -> Result<HWND, BarErr> {
     let n: Vec<i32> = words.map_while(|w| w.parse().ok()).collect();
     let at = |id: i32, held: &[(u32, Held)]| held.iter().position(|h| h.0 == id as u32);
     match (what, n.as_slice()) {
-        ("bo", &[id]) => {
+        ("clear", &[id]) => {
             held.retain(|h| h.0 != id as u32);
             Ok(HWND::default())
         }
-        ("dat" | "lai", &[id, left, top, right, bottom, height]) => {
+        ("set" | "again", &[id, left, top, right, bottom, height]) => {
             let monitor = RECT { left, top, right, bottom };
             let i = match at(id, held) {
                 Some(i) => {
-                    if what == "lai" {
+                    if what == "again" {
                         held[i].1.register_again()?;
                     }
                     held[i].1.place(monitor, height)?;
@@ -1125,7 +1125,7 @@ impl Keeper {
         };
         let (tx, rx) = mpsc::channel();
         let read = move || io::BufReader::new(hear).lines().map_while(Result::ok).all(|line| tx.send(line).is_ok());
-        thread::Builder::new().name("giu-cho".into()).spawn(read)?;
+        thread::Builder::new().name("reserve".into()).spawn(read)?;
         self.child = Some((child, tell, rx));
         Ok(())
     }
@@ -1235,7 +1235,7 @@ impl Bar {
     }
 
     fn ensure_registered(&mut self) -> Result<(), BarErr> {
-        self.tell("lai")
+        self.tell("again")
     }
 
     fn resize(&mut self, height: i32) -> Result<(), BarErr> {
@@ -1244,7 +1244,7 @@ impl Bar {
     }
 
     fn position(&mut self) -> Result<(), BarErr> {
-        self.tell("dat")
+        self.tell("set")
     }
 }
 

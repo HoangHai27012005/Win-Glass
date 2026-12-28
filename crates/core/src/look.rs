@@ -6,13 +6,13 @@ use crate::color::{Color, MUTED, WHITE, hex, hsl_to_color, rgb_to_hsl};
 use crate::config::Config;
 
 /// Mã chủ đề mặc định (lấy theo hình nền từng màn hình).
-pub const WALLPAPER_ID: &str = "hinh_nen";
+pub const WALLPAPER_ID: &str = "wallpaper";
 /// Mã chủ đề đen tuyền cho màn OLED.
-pub const OLED_ID: &str = "den_tuyen";
+pub const OLED_ID: &str = "pure_black";
 /// Tiền tố cho chủ đề lấy từ Kho chủ đề nhúng sẵn.
-pub const CATALOG_PREFIX: &str = "kho:";
-/// Tiền tố cho chủ đề người dùng tự lưu trong `chu-de.toml`.
-pub const CUSTOM_PREFIX: &str = "rieng:";
+pub const CATALOG_PREFIX: &str = "store:";
+/// Tiền tố cho chủ đề người dùng tự lưu trong `themes.toml`.
+pub const CUSTOM_PREFIX: &str = "custom:";
 /// Tiền tố mã chia sẻ phiên bản 1.
 pub const SHARE_PREFIX: &str = "pilune-1:";
 /// Giới hạn độ dài mã chia sẻ dán vào để chống dữ liệu rác.
@@ -27,67 +27,67 @@ static CATALOG_BIN: &[u8] = include_bytes!("theme-catalog.bin");
 pub enum Material {
     /// Lấy tông màu từ hình nền (tương đương Mica). Mặc định.
     #[default]
-    TheoHinhNen,
+    Wallpaper,
     /// Lấy tông màu từ hình nền, nhiều sắc hơn (tương đương Mica Alt).
-    HinhNenDam,
+    WallpaperVivid,
     /// Kính mờ làm mờ trực tiếp nền phía sau (tương đương Acrylic).
-    KinhMo,
+    FrostedGlass,
     /// Đúng màu của chủ đề, không lấy gì từ hình nền, nhẹ nhất.
-    MauDon,
+    Solid,
     /// Chừa chỗ cho Việc 27 (Kính lỏng, chỉ dùng GPU). Nhận được từ cấu hình nhưng chưa hiện trong danh sách.
-    KinhLong,
+    LiquidGlass,
 }
 
 impl Material {
     /// Bốn lựa chọn hiện trong Cài đặt → Giao diện (chưa hiện `KinhLong`).
-    pub const VISIBLE: [Self; 4] = [Self::TheoHinhNen, Self::HinhNenDam, Self::KinhMo, Self::MauDon];
+    pub const VISIBLE: [Self; 4] = [Self::Wallpaper, Self::WallpaperVivid, Self::FrostedGlass, Self::Solid];
 
     pub const fn key(self) -> &'static str {
         match self {
-            Self::TheoHinhNen => "theo_hinh_nen",
-            Self::HinhNenDam => "hinh_nen_dam",
-            Self::KinhMo => "kinh_mo",
-            Self::MauDon => "mau_don",
-            Self::KinhLong => "kinh_long",
+            Self::Wallpaper => "wallpaper",
+            Self::WallpaperVivid => "wallpaper_vivid",
+            Self::FrostedGlass => "frosted_glass",
+            Self::Solid => "solid",
+            Self::LiquidGlass => "liquid_glass",
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::TheoHinhNen => crate::t!("Theo hình nền", "Wallpaper"),
-            Self::HinhNenDam => crate::t!("Theo hình nền, đậm màu", "Vivid wallpaper"),
-            Self::KinhMo => crate::t!("Kính mờ", "Frosted glass"),
-            Self::MauDon => crate::t!("Màu đơn", "Solid"),
-            Self::KinhLong => crate::t!("Kính lỏng", "Liquid glass"),
+            Self::Wallpaper => crate::t!("Theo hình nền", "Wallpaper"),
+            Self::WallpaperVivid => crate::t!("Theo hình nền, đậm màu", "Vivid wallpaper"),
+            Self::FrostedGlass => crate::t!("Kính mờ", "Frosted glass"),
+            Self::Solid => crate::t!("Màu đơn", "Solid"),
+            Self::LiquidGlass => crate::t!("Kính lỏng", "Liquid glass"),
         }
     }
 
     pub fn about(self) -> &'static str {
         match self {
-            Self::TheoHinhNen => crate::t!("Lấy tông màu nhẹ từ hình nền từng màn hình, hài hoà và nhẹ máy.", "Use a subtle tint from each wallpaper with low CPU use."),
-            Self::HinhNenDam => crate::t!("Lấy tông màu từ hình nền với sắc độ đậm và rõ hơn.", "Use richer colors from the wallpaper."),
-            Self::KinhMo => crate::t!("Làm mờ trực tiếp những gì ở phía sau thanh, bảng, thẻ và Start.", "Blur the background of the bar, panels, cards and Start."),
-            Self::MauDon => crate::t!("Giữ đúng màu của chủ đề, không pha hình nền và nhẹ nhất.", "Use the theme color. Lowest resource use."),
-            Self::KinhLong => crate::t!("Bẻ cong và làm mờ nền phía sau bằng GPU (sắp ra mắt).", "Bend and blur with the GPU (coming soon)."),
+            Self::Wallpaper => crate::t!("Lấy tông màu nhẹ từ hình nền từng màn hình, hài hoà và nhẹ máy.", "Use a subtle tint from each wallpaper with low CPU use."),
+            Self::WallpaperVivid => crate::t!("Lấy tông màu từ hình nền với sắc độ đậm và rõ hơn.", "Use richer colors from the wallpaper."),
+            Self::FrostedGlass => crate::t!("Làm mờ trực tiếp những gì ở phía sau thanh, bảng, thẻ và Start.", "Blur the background of the bar, panels, cards and Start."),
+            Self::Solid => crate::t!("Giữ đúng màu của chủ đề, không pha hình nền và nhẹ nhất.", "Use the theme color. Lowest resource use."),
+            Self::LiquidGlass => crate::t!("Bẻ cong và làm mờ nền phía sau bằng GPU (sắp ra mắt).", "Bend and blur with the GPU (coming soon)."),
         }
     }
 
     const fn to_u8(self) -> u8 {
         match self {
-            Self::TheoHinhNen => 0,
-            Self::HinhNenDam => 1,
-            Self::KinhMo => 2,
-            Self::MauDon => 3,
-            Self::KinhLong => 4,
+            Self::Wallpaper => 0,
+            Self::WallpaperVivid => 1,
+            Self::FrostedGlass => 2,
+            Self::Solid => 3,
+            Self::LiquidGlass => 4,
         }
     }
 
     const fn from_u8(v: u8) -> Option<Self> {
         match v {
-            0 => Some(Self::TheoHinhNen),
-            1 => Some(Self::HinhNenDam),
-            2 => Some(Self::KinhMo),
-            3 => Some(Self::MauDon),
+            0 => Some(Self::Wallpaper),
+            1 => Some(Self::WallpaperVivid),
+            2 => Some(Self::FrostedGlass),
+            3 => Some(Self::Solid),
             _ => None,
         }
     }
@@ -97,53 +97,53 @@ impl Material {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Corners {
-    VuongVan,
+    Square,
     #[default]
-    Vua,
-    Tron,
+    Medium,
+    Round,
 }
 
 impl Corners {
-    pub const ALL: [Self; 3] = [Self::VuongVan, Self::Vua, Self::Tron];
+    pub const ALL: [Self; 3] = [Self::Square, Self::Medium, Self::Round];
 
     pub const fn key(self) -> &'static str {
         match self {
-            Self::VuongVan => "vuong_van",
-            Self::Vua => "vua",
-            Self::Tron => "tron",
+            Self::Square => "square",
+            Self::Medium => "medium",
+            Self::Round => "round",
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::VuongVan => crate::t!("Vuông vắn", "Square"),
-            Self::Vua => crate::t!("Vừa", "Medium"),
-            Self::Tron => crate::t!("Tròn", "Round"),
+            Self::Square => crate::t!("Vuông vắn", "Square"),
+            Self::Medium => crate::t!("Vừa", "Medium"),
+            Self::Round => crate::t!("Tròn", "Round"),
         }
     }
 
     /// Hệ số nhân bán kính góc ở chỗ dựng khung. Hình tròn và viên thuốc luôn giữ tròn.
     pub const fn factor(self) -> f32 {
         match self {
-            Self::VuongVan => 0.42,
-            Self::Vua => 1.0,
-            Self::Tron => 1.35,
+            Self::Square => 0.42,
+            Self::Medium => 1.0,
+            Self::Round => 1.35,
         }
     }
 
     const fn to_u8(self) -> u8 {
         match self {
-            Self::Vua => 0,
-            Self::VuongVan => 1,
-            Self::Tron => 2,
+            Self::Medium => 0,
+            Self::Square => 1,
+            Self::Round => 2,
         }
     }
 
     const fn from_u8(v: u8) -> Option<Self> {
         match v {
-            0 => Some(Self::Vua),
-            1 => Some(Self::VuongVan),
-            2 => Some(Self::Tron),
+            0 => Some(Self::Medium),
+            1 => Some(Self::Square),
+            2 => Some(Self::Round),
             _ => None,
         }
     }
@@ -333,7 +333,7 @@ pub struct CatalogEntry {
     pub accent: Color,
 }
 
-/// Chủ đề riêng do người dùng lưu trong `%APPDATA%\Pilune\chu-de.toml`.
+/// Chủ đề riêng do người dùng lưu trong `%APPDATA%\Pilune\themes.toml`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomTheme {
     pub id: String,
@@ -371,20 +371,20 @@ impl Default for Look {
             deep: None,
             accent: None,
             accent_override: None,
-            material: Material::TheoHinhNen,
+            material: Material::Wallpaper,
             glass: GlassTune::default(),
-            corners: Corners::Vua,
+            corners: Corners::Medium,
             thin_border: false,
         }
     }
 }
 
 impl Look {
-    /// Ghép cấu hình `[giao_dien]`, `[mau] nhan` và danh sách chủ đề riêng thành `Look`.
-    /// Không cấp phát toàn bộ Kho chủ đề: nếu đang dùng bộ `kho:<id>` thì chỉ quét thẳng slice tĩnh để lấy một mục.
+    /// Ghép cấu hình `[appearance]`, `[color] accent` và danh sách chủ đề riêng thành `Look`.
+    /// Không cấp phát toàn bộ Kho chủ đề: nếu đang dùng bộ `store:<id>` thì chỉ quét thẳng slice tĩnh để lấy một mục.
     pub fn resolve(cfg: &Config, custom: &[CustomTheme]) -> Self {
-        let g = &cfg.giao_dien;
-        let id = if g.chu_de.trim().is_empty() { WALLPAPER_ID } else { g.chu_de.trim() };
+        let g = &cfg.appearance;
+        let id = if g.theme.trim().is_empty() { WALLPAPER_ID } else { g.theme.trim() };
         let (wallpaper_base, oled_pure, mut top, mut deep, accent) = if id == WALLPAPER_ID {
             (true, false, None, None, None)
         } else if let Some(p) = preset(id) {
@@ -400,35 +400,35 @@ impl Look {
         } else {
             (true, false, None, None, None)
         };
-        if let Some(c) = hex(&g.nen_tren) {
+        if let Some(c) = hex(&g.background_top) {
             top = Some(c);
         }
-        if let Some(c) = hex(&g.nen_duoi) {
+        if let Some(c) = hex(&g.background_bottom) {
             deep = Some(c);
         }
-        let accent_override = hex(&cfg.mau.nhan);
-        let material = if g.chat_lieu == Material::TheoHinhNen && g.kinh {
-            Material::KinhMo
+        let accent_override = hex(&cfg.color.accent);
+        let material = if g.material == Material::Wallpaper && g.glass {
+            Material::FrostedGlass
         } else {
-            g.chat_lieu
+            g.material
         };
         let glass = GlassTune {
-            blur: g.kinh_mo.min(100),
-            opacity: g.kinh_phu.min(100),
-            tint: g.kinh_dam.min(100),
+            blur: g.glass_blur.min(100),
+            opacity: g.glass_tint.min(100),
+            tint: g.glass_saturation.min(100),
         };
         Self {
             id: id.into(),
             wallpaper_base: wallpaper_base && top.is_none() && deep.is_none(),
-            oled_pure: oled_pure && hex(&g.nen_tren).is_none() && hex(&g.nen_duoi).is_none(),
+            oled_pure: oled_pure && hex(&g.background_top).is_none() && hex(&g.background_bottom).is_none(),
             top,
             deep,
             accent,
             accent_override,
             material,
             glass,
-            corners: g.bo_goc,
-            thin_border: g.vien_manh,
+            corners: g.corners,
+            thin_border: g.thin_border,
         }
     }
 
@@ -439,8 +439,8 @@ impl Look {
             && self.deep.is_none()
             && self.accent.is_none()
             && self.accent_override.is_none()
-            && self.material == Material::TheoHinhNen
-            && self.corners == Corners::Vua
+            && self.material == Material::Wallpaper
+            && self.corners == Corners::Medium
             && !self.thin_border
     }
 
@@ -450,7 +450,7 @@ impl Look {
             top: self.top,
             deep: self.deep,
             accent: self.accent_override.or(self.accent),
-            material: if self.material == Material::KinhLong { Material::KinhMo } else { self.material },
+            material: if self.material == Material::LiquidGlass { Material::FrostedGlass } else { self.material },
             glass: self.glass,
             corners: self.corners,
             thin_border: self.thin_border,
@@ -760,7 +760,7 @@ pub fn encode_share(s: &ShareLook) -> String {
     flags |= (s.corners.to_u8() & 0x03) << 4;
 
     let mat = match s.material {
-        Material::KinhLong => Material::KinhMo.to_u8(),
+        Material::LiquidGlass => Material::FrostedGlass.to_u8(),
         m => m.to_u8(),
     };
     let rgb = |c: Option<Color>| c.map_or([0, 0, 0], |c| [c.r, c.g, c.b]);
@@ -852,27 +852,27 @@ pub fn decode_share(input: &str) -> Result<ShareLook, String> {
     })
 }
 
-// ---- Chủ đề riêng (`%APPDATA%\Pilune\chu-de.toml`) ----
+// ---- Chủ đề riêng (`%APPDATA%\Pilune\themes.toml`) ----
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct CustomFile {
-    chu_de: Vec<CustomRow>,
+    themes: Vec<CustomRow>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct CustomRow {
     id: String,
-    ten: String,
-    nen_tren: String,
-    nen_duoi: String,
-    nhan: String,
-    bo_goc: Corners,
-    vien_manh: bool,
+    name: String,
+    background_top: String,
+    background_bottom: String,
+    accent: String,
+    corners: Corners,
+    thin_border: bool,
 }
 
-/// Đọc danh sách chủ đề riêng từ nội dung `chu-de.toml`. File hỏng thì trả rỗng, không làm sập app.
+/// Đọc danh sách chủ đề riêng từ nội dung `themes.toml`. File hỏng thì trả rỗng, không làm sập app.
 pub fn parse_custom_themes(text: &str) -> Vec<CustomTheme> {
     let src = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Ok(file) = toml_edit::de::from_str::<CustomFile>(src) else {
@@ -880,50 +880,50 @@ pub fn parse_custom_themes(text: &str) -> Vec<CustomTheme> {
     };
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for r in file.chu_de {
+    for r in file.themes {
         let id = r.id.trim().to_string();
-        let name = r.ten.trim().to_string();
+        let name = r.name.trim().to_string();
         if id.is_empty() || name.is_empty() || !seen.insert(id.clone()) {
             continue;
         }
         out.push(CustomTheme {
             id,
             name,
-            top: hex(&r.nen_tren),
-            deep: hex(&r.nen_duoi),
-            accent: hex(&r.nhan),
-            corners: r.bo_goc,
-            thin_border: r.vien_manh,
+            top: hex(&r.background_top),
+            deep: hex(&r.background_bottom),
+            accent: hex(&r.accent),
+            corners: r.corners,
+            thin_border: r.thin_border,
         });
     }
     out
 }
 
-/// Ghi danh sách chủ đề riêng ra chuỗi TOML gọn để lưu `%APPDATA%\Pilune\chu-de.toml`.
+/// Ghi danh sách chủ đề riêng ra chuỗi TOML gọn để lưu `%APPDATA%\Pilune\themes.toml`.
 pub fn format_custom_themes(list: &[CustomTheme]) -> String {
     let mut doc = toml_edit::DocumentMut::new();
     let mut arr = toml_edit::ArrayOfTables::new();
     for t in list {
         let mut tbl = toml_edit::Table::new();
         tbl.insert("id", toml_edit::value(t.id.as_str()));
-        tbl.insert("ten", toml_edit::value(t.name.as_str()));
+        tbl.insert("name", toml_edit::value(t.name.as_str()));
         if let Some(c) = t.top {
-            tbl.insert("nen_tren", toml_edit::value(hex_string(c)));
+            tbl.insert("background_top", toml_edit::value(hex_string(c)));
         }
         if let Some(c) = t.deep {
-            tbl.insert("nen_duoi", toml_edit::value(hex_string(c)));
+            tbl.insert("background_bottom", toml_edit::value(hex_string(c)));
         }
         if let Some(c) = t.accent {
-            tbl.insert("nhan", toml_edit::value(hex_string(c)));
+            tbl.insert("accent", toml_edit::value(hex_string(c)));
         }
-        tbl.insert("bo_goc", toml_edit::value(t.corners.key()));
-        tbl.insert("vien_manh", toml_edit::value(t.thin_border));
+        tbl.insert("corners", toml_edit::value(t.corners.key()));
+        tbl.insert("thin_border", toml_edit::value(t.thin_border));
         arr.push(tbl);
     }
     if !arr.is_empty() {
-        doc.insert("chu_de", toml_edit::Item::ArrayOfTables(arr));
+        doc.insert("themes", toml_edit::Item::ArrayOfTables(arr));
     }
-    format!("# Chủ đề riêng của Pilune (%APPDATA%\\Pilune\\chu-de.toml).\n{doc}")
+    format!("# Chủ đề riêng của Pilune (%APPDATA%\\Pilune\\themes.toml).\n{doc}")
 }
 
 /// Tạo mã duy nhất (chỉ ASCII thường và gạch nối) cho chủ đề riêng mới.
@@ -944,7 +944,7 @@ pub fn unique_custom_id(name: &str, existing: &[CustomTheme]) -> String {
         }
     }
     let base = slug.trim_matches('-');
-    let base = if base.is_empty() { "chu-de" } else { base };
+    let base = if base.is_empty() { "themes" } else { base };
     if !existing.iter().any(|t| t.id == base) {
         return base.into();
     }
@@ -1037,27 +1037,27 @@ mod tests {
                 top: None,
                 deep: None,
                 accent: None,
-                material: Material::TheoHinhNen,
+                material: Material::Wallpaper,
                 glass: GlassTune::default(),
-                corners: Corners::Vua,
+                corners: Corners::Medium,
                 thin_border: false,
             },
             ShareLook {
                 top: Some(Color::rgb(0x152633)),
                 deep: Some(Color::rgb(0x0e1a24)),
                 accent: Some(Color::rgb(0x3dd6c6)),
-                material: Material::KinhMo,
+                material: Material::FrostedGlass,
                 glass: GlassTune { blur: 80, opacity: 55, tint: 70 },
-                corners: Corners::Tron,
+                corners: Corners::Round,
                 thin_border: true,
             },
             ShareLook {
                 top: Some(Color::rgb(0x000000)),
                 deep: Some(Color::rgb(0x000000)),
                 accent: Some(Color::rgb(0xff5c8a)),
-                material: Material::MauDon,
+                material: Material::Solid,
                 glass: GlassTune { blur: 0, opacity: 100, tint: 0 },
-                corners: Corners::VuongVan,
+                corners: Corners::Square,
                 thin_border: false,
             },
         ];
@@ -1101,21 +1101,21 @@ mod tests {
     fn custom_themes_roundtrip_and_bad_toml_never_panics() {
         let list = vec![
             CustomTheme {
-                id: "dem-am".into(),
+                id: "warm-night".into(),
                 name: "Đêm ấm".into(),
                 top: Some(Color::rgb(0x2b2521)),
                 deep: Some(Color::rgb(0x1b1714)),
                 accent: Some(Color::rgb(0xe08a5a)),
-                corners: Corners::Tron,
+                corners: Corners::Round,
                 thin_border: true,
             },
             CustomTheme {
-                id: "toi-gian".into(),
+                id: "minimal".into(),
                 name: "Tối giản".into(),
                 top: None,
                 deep: None,
                 accent: Some(Color::rgb(0x7faef5)),
-                corners: Corners::VuongVan,
+                corners: Corners::Square,
                 thin_border: false,
             },
         ];

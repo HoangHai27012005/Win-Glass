@@ -96,9 +96,9 @@ fn switch_language_and_search() {
     use crate::{data::Clock, fmt, settings, widget};
     for english in [true, false] {
         set_english(english);
-        assert_eq!(widget::find("kho_tam").unwrap().name, if english { "Clipboard" } else { "Kho tạm" });
+        assert_eq!(widget::find("clipboard").unwrap().name, if english { "Clipboard" } else { "Kho tạm" });
         for q in ["Clipboard", "Kho tạm"] {
-            assert!(settings::search(q).iter().any(|i| i.id == "kho_tam"));
+            assert!(settings::search(q).iter().any(|i| i.id == "clipboard"));
         }
         let clock = Clock { weekday: 0, month: 12, day: 26, ..Default::default() };
         let src = crate::search::Source {
@@ -106,7 +106,7 @@ fn switch_language_and_search() {
         };
         use crate::search::{Found, Setting, find};
         for q in ["Clipboard", "kho tam"] {
-            assert!(find(q, &src).contains(&Found::Widget("kho_tam")));
+            assert!(find(q, &src).contains(&Found::Widget("clipboard")));
         }
         for q in ["Free up RAM", "Dọn RAM"] {
             assert!(find(q, &src).contains(&Found::Setting(Setting::CleanRam)));
@@ -121,8 +121,8 @@ fn switch_language_and_search() {
         }
         let mut app = crate::app::App::new(Default::default(), Default::default());
         app.clock = clock;
-        app.config.dong_ho.thu = true;
-        app.config.dong_ho.ngay = crate::config::DateStyle::Chu;
+        app.config.clock.weekday = true;
+        app.config.clock.date = crate::config::DateStyle::Text;
         assert_eq!(app.bar_date(), if english { "Mon, Dec 26" } else { "T2 26 thg 12" });
         assert_eq!(fmt::group_thousands("1234567"), if english { "1,234,567" } else { "1.234.567" });
         let amount = if english { "1.234" } else { "1,234" };

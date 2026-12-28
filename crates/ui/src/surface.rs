@@ -671,8 +671,8 @@ mod tests {
     fn backdrop_keeps_contrast_above_4_5_even_on_pure_white_and_pure_black_cover() {
         let ink = Ink::new().unwrap();
         for (name, pic) in [
-            ("trang_tinh", solid_pic(255, 255, 255)),
-            ("den_tinh", solid_pic(0, 0, 0)),
+            ("solid_white", solid_pic(255, 255, 255)),
+            ("solid_black", solid_pic(0, 0, 0)),
         ] {
             let bg_node: Node<()> = stack([
                 Node::new(Kind::Space).size(438.0, 135.0).bg(Color::rgb(0x161820)),

@@ -290,10 +290,10 @@ pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec
     for (index, (setting, name, words)) in SETTINGS.iter().enumerate() {
         add(SETTINGS.vi[index].1, SETTINGS.en[index].1, name, words, 3.0, &|| Found::Setting(*setting));
     }
-    for (index, i) in widget::ALL.iter().enumerate().filter(|(_, i)| i.id != "ung_dung") {
+    for (index, i) in widget::ALL.iter().enumerate().filter(|(_, i)| i.id != "apps") {
         let aliases = match i.id {
-            "don_may" => "don o dia file rac",
-            "sap_xep" => "sap xep file don downloads don tai xuong don man hinh nen don desktop",
+            "cleanup" => "don o dia file rac",
+            "file_sort" => "sap xep file don downloads don tai xuong don man hinh nen don desktop",
             _ => "",
         };
         add(widget::ALL.vi[index].name, widget::ALL.en[index].name, i.name, aliases, 2.0, &|| Found::Widget(i.id));
@@ -709,13 +709,13 @@ mod tests {
         assert_eq!(find1("âm lượng"), Found::Setting(Setting::Sound));
         assert_eq!(find1("wifi"), Found::Setting(Setting::Wifi));
         for q in ["dọn máy","don may","dọn ổ đĩa","don o dia","file rác","file rac"] {
-            assert_eq!(find1(q),Found::Widget("don_may"));
+            assert_eq!(find1(q),Found::Widget("cleanup"));
         }
         for q in ["sắp xếp", "sap xep", "dọn downloads", "don downloads", "dọn màn hình nền", "don man hinh nen"] {
-            assert_eq!(find1(q), Found::Widget("sap_xep"), "{q}");
+            assert_eq!(find1(q), Found::Widget("file_sort"), "{q}");
         }
-        assert_eq!(find1("doi don vi"), Found::Widget("doi_don_vi"));
-        assert_eq!(find1("lịch"), Found::Widget("lich"));
+        assert_eq!(find1("doi don vi"), Found::Widget("unit_converter"));
+        assert_eq!(find1("lịch"), Found::Widget("calendar"));
     }
 
     #[test]
@@ -737,10 +737,10 @@ mod tests {
     #[test]
     fn engine_prefix_uses_custom_or_builtin_and_keeps_default() {
         let mut c = crate::config::StartConfig::default();
-        c.cong_cu.push("vd Ví dụ https://example.org/?q={}".into());
+        c.search_engines.push("vd Ví dụ https://example.org/?q={}".into());
         assert_eq!(c.web_target("!vd bánh mì"), ("https://example.org/?q={}", "bánh mì"));
         assert_eq!(c.web_target("!k a").0, "https://kagi.com/search?q={}");
-        assert_eq!(c.web_target("bánh mì"), (c.web.as_str(), "bánh mì"));
+        assert_eq!(c.web_target("bánh mì"), (c.web_search.as_str(), "bánh mì"));
         assert_eq!(c.web_target("!xxx a").1, "!xxx a");
         assert!(crate::config::engine("x X file:///{}").is_none());
     }

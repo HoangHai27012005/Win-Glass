@@ -189,7 +189,7 @@ fn read(path: &Path) -> io::Result<Option<String>> {
 
 pub(super) fn update(path: &Path, tool: &str, exe: &str, on: Option<bool>) -> io::Result<bool> {
     let old = read(path)?;
-    let backup = path.with_extension("json.pilune-cu");
+    let backup = path.with_extension("json.pilune-old");
     let mut s = old.clone().unwrap_or_default();
     if s.trim().is_empty() {
         if on != Some(true) {

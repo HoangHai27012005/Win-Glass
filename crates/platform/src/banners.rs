@@ -486,23 +486,23 @@ mod tests {
 
     #[test]
     fn hides_known_apps_and_puts_every_value_back() {
-        let b = Box_::new("banner-tra");
-        for (id, v) in [("bat", 1), ("tu-tat", 0), ("doi-y", 1), ("chua-co", 5)] {
+        let b = Box_::new("banner-restore");
+        for (id, v) in [("on", 1), ("user-off", 0), ("changed", 1), ("absent", 5)] {
             write(&b.0, id, Some(v));
         }
-        write(&b.0, "chua-co", None);
+        write(&b.0, "absent", None);
         let mut on = b.open(&[]);
         on.hide_known();
         assert!(
-            ["bat", "tu-tat", "doi-y", "chua-co"]
+            ["on", "user-off", "changed", "absent"]
                 .iter()
                 .all(|id| b.get(id) == Some(0))
         );
         // Người dùng bật lại trong Cài đặt Windows giữa chừng.
-        write(&b.0, "doi-y", Some(7));
+        write(&b.0, "changed", Some(7));
         drop(on);
         assert_eq!(
-            ["bat", "tu-tat", "doi-y", "chua-co"].map(|id| b.get(id)),
+            ["on", "user-off", "changed", "absent"].map(|id| b.get(id)),
             [Some(1), Some(0), Some(7), None]
         );
         assert!(!b.1.exists());
@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn crash_keeps_the_first_values() {
-        let b = Box_::new("banner-su-co");
+        let b = Box_::new("banner-crash");
         write(&b.0, "app", Some(1));
         let mut first = b.open(&[]);
         first.hide_known();
@@ -524,7 +524,7 @@ mod tests {
 
     #[test]
     fn muted_apps_and_alarms_keep_their_banner() {
-        let b = Box_::new("banner-bo-qua");
+        let b = Box_::new("banner-skip");
         let mut on = b.open(&["Zalo", "id.slack"]);
         // Lúc khởi động mới biết mã, chưa biết tên.
         on.hide(

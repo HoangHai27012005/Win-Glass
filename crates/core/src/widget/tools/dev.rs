@@ -50,7 +50,7 @@ fn copy(s: String) -> Action {
 }
 
 pub fn face(app: &App) -> Face {
-    let tab = app.tab("do_nghe").min(TAB_COUNT - 1);
+    let tab = app.tab("dev_tools").min(TAB_COUNT - 1);
     let tabs: [&str; TAB_COUNT] = ["JSON", "Base64", "URL", crate::t!("Băm", "Hash"), "UUID", crate::t!("Giờ Unix", "Unix time"), crate::t!("Hệ cơ số", "Bases"), crate::t!("Chữ", "Text"), "JWT"];
     let choices: Vec<Choice> = tabs
         .iter()
@@ -58,7 +58,7 @@ pub fn face(app: &App) -> Face {
         .map(|(i, label)| Choice {
             label: (*label).into(),
             on: i == tab,
-            action: Action::Widget(WidgetDo::Tab("do_nghe", i)),
+            action: Action::Widget(WidgetDo::Tab("dev_tools", i)),
         })
         .collect();
     let input = app.widgets.tools.dev.inputs[tab].as_str();

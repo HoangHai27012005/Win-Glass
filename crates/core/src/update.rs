@@ -101,7 +101,7 @@ mod tests {
         let sha = "ab".repeat(32);
         let reply = |tag: &str, name: &str, url: &str, size: u64, digest: &str| {
             serde_json::json!({ "tag_name": tag, "assets": [
-                { "name": "nguon.zip" },
+                { "name": "source.zip" },
                 { "name": name, "browser_download_url": url, "size": size, "digest": digest },
             ]})
             .to_string()
@@ -114,11 +114,11 @@ mod tests {
         );
         for bad in [
             reply("v0.2.0", ASSET, "https://example.com/Pilune-Setup.exe", 9, &digest),
-            reply("v0.2.0", "khac.exe", &good, 9, &digest),
+            reply("v0.2.0", "other.exe", &good, 9, &digest),
             reply("v0.2.0", ASSET, &good, 0, &digest),
             reply("v0.2.0", ASSET, &good, MAX_SIZE + 1, &digest),
             reply("v0.2.0", ASSET, &good, 9, "sha256:12"),
-            reply("ban-moi", ASSET, &good, 9, &digest),
+            reply("new-version", ASSET, &good, 9, &digest),
             "{}".into(),
             "không phải json".into(),
         ] {

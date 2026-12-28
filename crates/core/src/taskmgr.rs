@@ -2809,7 +2809,7 @@ impl App {
             }
             other => {
                 let prev_mode = self.taskmgr.as_ref().map(|tm| tm.watch_mode(self.away));
-                let web = self.config.start.web.clone();
+                let web = self.config.start.web_search.clone();
                 if let Some(tm) = &mut self.taskmgr {
                     tm.on_do(now, &web, other, fx);
                 }
@@ -3374,12 +3374,12 @@ mod tests {
 
     #[test]
     fn config_ctrl_shift_esc_defaults_true_and_preserves_old_configs() {
-        assert!(Config::default().phim.ctrl_shift_esc);
-        assert!(crate::config::parse("").unwrap().phim.ctrl_shift_esc);
-        assert!(crate::config::parse("[phim]\nwin_a = false\n").unwrap().phim.ctrl_shift_esc);
-        assert!(crate::config::parse(crate::config::DEFAULT).unwrap().phim.ctrl_shift_esc);
+        assert!(Config::default().keys.ctrl_shift_esc);
+        assert!(crate::config::parse("").unwrap().keys.ctrl_shift_esc);
+        assert!(crate::config::parse("[keys]\nwin_a = false\n").unwrap().keys.ctrl_shift_esc);
+        assert!(crate::config::parse(crate::config::DEFAULT).unwrap().keys.ctrl_shift_esc);
         assert!(crate::config::DEFAULT.contains("ctrl_shift_esc = true"));
-        assert!(!crate::config::parse("[phim]\nctrl_shift_esc = false\n").unwrap().phim.ctrl_shift_esc);
+        assert!(!crate::config::parse("[keys]\nctrl_shift_esc = false\n").unwrap().keys.ctrl_shift_esc);
     }
 
     #[test]
@@ -3589,7 +3589,7 @@ mod tests {
         assert!(tm.startup_confirm.is_none());
         let ask = Do::StartupDelete(tm.startup.iter().map(|s| s.id.clone()).collect());
         for cancel in [
-            Do::Escape, Do::StartupDeleteCancel, Do::StartupQuery("cu".into()),
+            Do::Escape, Do::StartupDeleteCancel, Do::StartupQuery("old".into()),
             Do::StartupClearQuery, Do::StartupFilter(StartupFilter::Disabled), Do::Page(Page::Processes),
         ] {
             tm.on_do(186, "", ask.clone(), &mut fx);
@@ -3629,12 +3629,12 @@ mod tests {
     #[test]
     fn history_page_clear_works_even_when_window_closed_and_config_defaults_true() {
         let mut app = App::new(Config::default(), Saved::default());
-        assert!(app.config.tac_vu.lich_su);
-        assert!(crate::config::parse("").unwrap().tac_vu.lich_su);
-        assert!(crate::config::parse(crate::config::DEFAULT).unwrap().tac_vu.lich_su);
-        assert!(crate::config::DEFAULT.contains("[tac_vu]"));
-        assert!(crate::config::DEFAULT.contains("lich_su = true"));
-        assert!(!crate::config::parse("[tac_vu]\nlich_su = false\n").unwrap().tac_vu.lich_su);
+        assert!(app.config.task_manager.history);
+        assert!(crate::config::parse("").unwrap().task_manager.history);
+        assert!(crate::config::parse(crate::config::DEFAULT).unwrap().task_manager.history);
+        assert!(crate::config::DEFAULT.contains("[task_manager]"));
+        assert!(crate::config::DEFAULT.contains("history = true"));
+        assert!(!crate::config::parse("[task_manager]\nhistory = false\n").unwrap().task_manager.history);
 
         // Xoá lịch sử từ Cài đặt -> Riêng tư khi cửa sổ Trình quản lý tác vụ đang đóng vẫn phải phát Ask::ClearHistory.
         assert!(app.taskmgr.is_none());

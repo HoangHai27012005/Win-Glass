@@ -20,9 +20,9 @@ const MAX_CHART_POINTS: usize = 64;
 const MAX_DAYS: usize = 1_000;
 const SECRET_MASK: &str = "••••";
 
-/// Tối đa số trang cho một bước `[[hoi]]` có phân trang.
+/// Tối đa số trang cho một bước `[[request]]` có phân trang.
 pub const MAX_PAGES: usize = 10;
-/// Số ngày tối đa giữ lại cho mỗi mục `[[nho]]`.
+/// Số ngày tối đa giữ lại cho mỗi mục `[[remember]]`.
 pub const MAX_HISTORY_DAYS: usize = 90;
 
 /// Mốc thời gian hiện tại và độ lệch múi giờ của máy (giây, dương về phía đông UTC, ví dụ `+25200` cho UTC+7).
@@ -62,27 +62,27 @@ pub struct Spec {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetupStep {
-    pub chu: String,
+    pub text: String,
     pub link: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Login {
-    pub may_chu: String,
-    pub quyen: Vec<String>,
-    pub o: String,
+    pub server: String,
+    pub scopes: Vec<String>,
+    pub field: String,
     #[serde(default)]
-    pub tai_nguyen: String,
+    pub resource: String,
 }
 
 /// Chỉ rút mã ở đường dẫn đã biết. Không suy đoán từ miền lạ hoặc từ ô khoá.
 pub fn clean_input(id: &str, key: &str, raw: &str) -> String {
     let value = raw.trim();
-    if id == "x" && key == "ten" && let Some(name) = value.strip_prefix('@') {
+    if id == "x" && key == "username" && let Some(name) = value.strip_prefix('@') {
         return name.into();
     }
-    if matches!(id, "coin" | "dodo") && key == "tien" {
+    if matches!(id, "coin" | "dodo") && key == "currency" {
         return value.to_ascii_uppercase();
     }
     let Some(url) = value.strip_prefix("https://").or_else(|| value.strip_prefix("http://")) else {
@@ -94,27 +94,27 @@ pub fn clean_input(id: &str, key: &str, raw: &str) -> String {
     let first = |s: &str| s.split('/').next().unwrap_or("").to_owned();
     let part = |prefix| path.strip_prefix(prefix).map(first);
     let found = match (id, key, host) {
-        ("supabase", "du_an", "supabase.com") => part("dashboard/project/"),
-        ("supabase", "du_an", h) => h.strip_suffix(".supabase.co").filter(|s| !s.contains('.')).map(String::from),
-        ("youtube", "kenh", "youtube.com" | "m.youtube.com") if path.starts_with('@') => Some(first(path)),
-        ("leetcode", "ten", "leetcode.com") => part("u/"),
-        ("x", "ten", "x.com" | "twitter.com") if !path.contains('/') &&
+        ("supabase", "project", "supabase.com") => part("dashboard/project/"),
+        ("supabase", "project", h) => h.strip_suffix(".supabase.co").filter(|s| !s.contains('.')).map(String::from),
+        ("youtube", "channel", "youtube.com" | "m.youtube.com") if path.starts_with('@') => Some(first(path)),
+        ("leetcode", "username", "leetcode.com") => part("u/"),
+        ("x", "username", "x.com" | "twitter.com") if !path.contains('/') &&
             !matches!(path, "home" | "search" | "explore" | "settings" | "notifications" | "messages") => Some(path.into()),
-        ("sentry", "to_chuc", "sentry.io") => part("organizations/").or_else(|| part("settings/")),
-        ("sentry", "to_chuc", h) => h.strip_suffix(".sentry.io").filter(|s| !s.contains('.')).map(String::from),
-        ("shopify", "cua_hang", h) if h.ends_with(".myshopify.com") => Some(h.into()),
-        ("crates-io", "goi", "crates.io") => part("crates/"),
-        ("pypi", "goi", "pypi.org") => part("project/"),
-        ("npm", "goi", "npmjs.com") => path.strip_prefix("package/").map(|p| p.split("/v/").next().unwrap_or(p).into()),
-        ("coin", "ma", "coingecko.com") => path.split_once("/coins/").map(|(_, p)| first(p)),
-        ("search-console", "trang", "search.google.com") if path.starts_with("search-console/") || path == "search-console" => {
+        ("sentry", "org", "sentry.io") => part("organizations/").or_else(|| part("settings/")),
+        ("sentry", "org", h) => h.strip_suffix(".sentry.io").filter(|s| !s.contains('.')).map(String::from),
+        ("shopify", "shop", h) if h.ends_with(".myshopify.com") => Some(h.into()),
+        ("crates-io", "package", "crates.io") => part("crates/"),
+        ("pypi", "package", "pypi.org") => part("project/"),
+        ("npm", "package", "npmjs.com") => path.strip_prefix("package/").map(|p| p.split("/v/").next().unwrap_or(p).into()),
+        ("coin", "coin", "coingecko.com") => path.split_once("/coins/").map(|(_, p)| first(p)),
+        ("search-console", "site", "search.google.com") if path.starts_with("search-console/") || path == "search-console" => {
             url.split_once('?').and_then(|(_, query)| query.split('#').next())
                 .and_then(|query| query.split('&').find_map(|p| p.strip_prefix("resource_id=")))
                 .and_then(|s| crate::widget::tools::url_decode(s).ok())
                 .filter(|s| !s.contains(char::is_whitespace) && !s.contains(char::is_control)
                     && (s.starts_with("sc-domain:") || s.starts_with("https://") || s.starts_with("http://")))
         }
-        ("google-analytics", "ma", "analytics.google.com") => url.split('/').find_map(|s| {
+        ("google-analytics", "property", "analytics.google.com") => url.split('/').find_map(|s| {
             let (account, n) = s.split_once('p')?;
             if !account.is_empty() && !account.strip_prefix('a').is_some_and(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit())) {
                 return None;
@@ -146,11 +146,11 @@ pub struct KeepSpec {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HistoryPoint {
-    pub ngay: String,
-    pub so: f64,
+    pub date: String,
+    pub value: f64,
 }
 
-/// Lịch sử số liệu theo ngày của một plugin, lưu thành file JSON ở `%LOCALAPPDATA%\Pilune\plugin-nho\<tên>.json`.
+/// Lịch sử số liệu theo ngày của một plugin, lưu thành file JSON ở `%LOCALAPPDATA%\Pilune\plugin-history\<tên>.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct History {
     #[serde(default)]
@@ -225,73 +225,73 @@ pub enum IconRef<'a> {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct RawSpec {
-    ten: String,
-    mo_ta: String,
-    nhom: String,
+    name: String,
+    description: String,
+    group: String,
     icon: String,
-    nhip: Option<u64>,
-    huong_dan: String,
-    trang_khoa: Option<String>,
-    buoc: Vec<SetupStep>,
-    lenh: Vec<String>,
-    o: Vec<RawField>,
-    hoi: Vec<RawRequest>,
-    nho: Vec<RawKeep>,
+    interval: Option<u64>,
+    guide: String,
+    key_page: Option<String>,
+    step: Vec<SetupStep>,
+    command: Vec<String>,
+    field: Vec<RawField>,
+    request: Vec<RawRequest>,
+    remember: Vec<RawKeep>,
     google: Option<RawGoogle>,
-    dang_nhap: Option<Login>,
-    thanh: BarSpec,
-    the: Vec<BlockSpec>,
+    login: Option<Login>,
+    bar: BarSpec,
+    card: Vec<BlockSpec>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct RawGoogle {
-    khoa: String,
-    quyen: Vec<String>,
+    key: String,
+    scopes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct RawKeep {
-    ten: String,
-    gia_tri: String,
+    name: String,
+    value: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct RawField {
-    khoa: String,
-    ten: String,
-    goi_y: String,
-    giai_thich: String,
-    mac_dinh: String,
-    bi_mat: bool,
-    khong_bat_buoc: bool,
-    la_ten_mien: bool,
+    key: String,
+    label: String,
+    placeholder: String,
+    help: String,
+    default: String,
+    secret: bool,
+    optional: bool,
+    is_host: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct RawRequest {
     mcp: Option<String>,
-    cong_cu: String,
-    tham_so: Map<String, Value>,
-    ten: String,
+    tool: String,
+    arguments: Map<String, Value>,
+    name: String,
     url: String,
-    cach: String,
-    dau: BTreeMap<String, String>,
-    than: Option<String>,
-    neu: Option<String>,
-    cho_loi: bool,
-    mang: Option<String>,
-    con: Option<String>,
-    them: Option<String>,
+    method: String,
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+    when: Option<String>,
+    allow_error: bool,
+    items: Option<String>,
+    has_more: Option<String>,
+    next: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct BarSpec {
-    manh: Vec<BitSpec>,
+    pieces: Vec<BitSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -304,85 +304,85 @@ enum DirectBar {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct BitSpec {
-    neu: Option<String>,
-    so: Option<String>,
-    chu: Option<String>,
-    mo: Option<String>,
+    when: Option<String>,
+    number: Option<String>,
+    text: Option<String>,
+    dim: Option<String>,
     icon: Option<String>,
-    mau: Option<String>,
-    thanh: Option<ScalarInput>,
-    vong: Option<ScalarInput>,
-    duong: Option<SeriesInput>,
-    cot: Option<SeriesInput>,
-    cham: Option<StringOrList>,
+    color: Option<String>,
+    progress: Option<ScalarInput>,
+    ring: Option<ScalarInput>,
+    line: Option<SeriesInput>,
+    columns: Option<SeriesInput>,
+    dots: Option<StringOrList>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct BlockSpec {
-    loai: String,
-    neu: Option<String>,
+    kind: String,
+    when: Option<String>,
     // so_lon
-    gia_tri: Option<String>,
-    don_vi: Option<String>,
-    ghi_chu: Option<String>,
+    value: Option<String>,
+    unit: Option<String>,
+    note: Option<String>,
     icon: Option<String>,
-    vong: Option<ScalarInput>,
-    vong_chu: Option<String>,
-    vach: Option<ScalarInput>,
-    cung: Option<ScalarInput>,
+    ring: Option<ScalarInput>,
+    ring_text: Option<String>,
+    bars: Option<ScalarInput>,
+    arc: Option<ScalarInput>,
     // ten_phan / nut đơn
-    ten: Option<String>,
+    name: Option<String>,
     // ghi_chu
-    chu: Option<String>,
+    text: Option<String>,
     // dong (lặp hoặc đơn)
-    lap: Option<String>,
-    toi_da: Option<usize>,
-    tieu_de: Option<String>,
-    phu: Option<String>,
-    mau: Option<String>,
-    duong: Option<SeriesInput>,
-    thanh: Option<ScalarInput>,
-    thanh_duoi: Option<ScalarInput>,
-    bam: Option<String>,
-    chep: Option<String>,
-    mo: Option<BoolOrTemplate>,
+    repeat: Option<String>,
+    limit: Option<usize>,
+    title: Option<String>,
+    subtitle: Option<String>,
+    color: Option<String>,
+    line: Option<SeriesInput>,
+    progress: Option<ScalarInput>,
+    progress_below: Option<ScalarInput>,
+    link: Option<String>,
+    copy: Option<String>,
+    dim: Option<BoolOrTemplate>,
     // bieu_do
-    diem: Option<SeriesInput>,
-    cot: bool,
-    nhan: Option<StringOrList>,
+    points: Option<SeriesInput>,
+    columns: bool,
+    labels: Option<StringOrList>,
     // o_nhiet
-    ngay: Option<SeriesInput>,
+    days: Option<SeriesInput>,
     // nut đơn
     url: Option<String>,
-    chinh: bool,
+    primary: bool,
     // muc dùng chung cho o_nho, dong tĩnh, nut
-    muc: Vec<ItemSpec>,
+    items: Vec<ItemSpec>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct ItemSpec {
-    neu: Option<String>,
+    when: Option<String>,
     // o_nho
-    gia_tri: Option<String>,
-    nhan: Option<String>,
-    ghi_chu: Option<String>,
+    value: Option<String>,
+    label: Option<String>,
+    note: Option<String>,
     // dong tĩnh
-    tieu_de: Option<String>,
-    phu: Option<String>,
-    mau: Option<String>,
+    title: Option<String>,
+    subtitle: Option<String>,
+    color: Option<String>,
     icon: Option<String>,
-    duong: Option<SeriesInput>,
-    thanh: Option<ScalarInput>,
-    thanh_duoi: Option<ScalarInput>,
-    bam: Option<String>,
-    mo: Option<BoolOrTemplate>,
+    line: Option<SeriesInput>,
+    progress: Option<ScalarInput>,
+    progress_below: Option<ScalarInput>,
+    link: Option<String>,
+    dim: Option<BoolOrTemplate>,
     // nut
-    ten: Option<String>,
+    name: Option<String>,
     url: Option<String>,
-    chep: Option<String>,
-    chinh: bool,
+    copy: Option<String>,
+    primary: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -465,14 +465,14 @@ fn english_text(s: &str, table: &std::collections::HashMap<&str, &str>) -> Strin
         let filters: Vec<String> = inside
             .split('|')
             .map(|f| {
-                if let Some(pairs) = f.strip_prefix("doi:") {
+                if let Some(pairs) = f.strip_prefix("map:") {
                     let pairs: Vec<_> = pairs
                         .split(',')
                         .map(|p| p.split_once('=').map_or_else(|| p.to_string(), |(k, v)| format!("{k}={}", look(v))))
                         .collect();
-                    format!("doi:{}", pairs.join(","))
-                } else if let Some(v) = f.strip_prefix("hoac:") {
-                    format!("hoac:{}", look(v))
+                    format!("map:{}", pairs.join(","))
+                } else if let Some(v) = f.strip_prefix("or:") {
+                    format!("or:{}", look(v))
                 } else {
                     f.to_string()
                 }
@@ -491,83 +491,83 @@ impl Spec {
         let src = toml.strip_prefix('\u{feff}').unwrap_or(toml);
         let english = if crate::lang::english() { to_english(src) } else { None };
         let raw: RawSpec = toml_edit::de::from_str(english.as_deref().unwrap_or(src)).map_err(|_| crate::t!("plugin.toml không hợp lệ", "invalid plugin.toml").to_string())?;
-        let name = raw.ten.trim().to_string();
+        let name = raw.name.trim().to_string();
         if name.is_empty() {
             return Err(crate::t!("thiếu tên plugin", "missing plugin name").into());
         }
-        if raw.hoi.is_empty() && raw.lenh.is_empty() {
-            return Err(crate::t!("thiếu nguồn dữ liệu (hoi hoặc lenh)", "missing source (hoi or lenh)").into());
+        if raw.request.is_empty() && raw.command.is_empty() {
+            return Err(crate::t!("thiếu nguồn dữ liệu (request hoặc command)", "missing source (request or command)").into());
         }
-        if !raw.hoi.is_empty() && !raw.lenh.is_empty() {
-            return Err(crate::t!("chỉ chọn một trong hai: hoi hoặc lenh", "choose either hoi or lenh").into());
+        if !raw.request.is_empty() && !raw.command.is_empty() {
+            return Err(crate::t!("chỉ chọn một trong hai: request hoặc command", "choose either request or command").into());
         }
-        if !raw.lenh.is_empty() && raw.lenh[0].trim().is_empty() {
+        if !raw.command.is_empty() && raw.command[0].trim().is_empty() {
             return Err(crate::t!("lệnh chạy không hợp lệ", "invalid command").into());
         }
 
-        let mut fields = Vec::with_capacity(raw.o.len());
+        let mut fields = Vec::with_capacity(raw.field.len());
         let mut seen_keys = BTreeSet::new();
         let mut secret_keys = BTreeSet::new();
         let mut domain_keys = BTreeSet::new();
-        for f in raw.o {
-            let key = f.khoa.trim().to_string();
+        for f in raw.field {
+            let key = f.key.trim().to_string();
             if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
                 return Err(crate::t!("tên ô cấu hình không hợp lệ", "invalid setting name").into());
             }
             if !seen_keys.insert(key.clone()) {
                 return Err(crate::t!("trùng tên ô cấu hình", "duplicate setting name").into());
             }
-            if f.bi_mat && f.la_ten_mien {
+            if f.secret && f.is_host {
                 return Err(crate::t!("ô bí mật không được làm tên miền", "a secret cannot be a domain").into());
             }
-            if f.bi_mat {
+            if f.secret {
                 secret_keys.insert(key.clone());
             }
-            if f.la_ten_mien {
+            if f.is_host {
                 domain_keys.insert(key.clone());
             }
             fields.push(FieldSpec {
-                name: if f.ten.trim().is_empty() { key.clone() } else { f.ten.trim().to_string() },
+                name: if f.label.trim().is_empty() { key.clone() } else { f.label.trim().to_string() },
                 key,
-                hint: f.goi_y,
-                detail: f.giai_thich,
-                default: f.mac_dinh,
-                secret: f.bi_mat,
-                optional: f.khong_bat_buoc,
-                is_domain: f.la_ten_mien,
+                hint: f.placeholder,
+                detail: f.help,
+                default: f.default,
+                secret: f.secret,
+                optional: f.optional,
+                is_domain: f.is_host,
             });
         }
 
-        // Ô bí mật và {google.token} chỉ được xuất hiện trong dau, than và url của [[hoi]].
-        for arg in &raw.lenh {
+        // Ô bí mật và {google.token} chỉ được xuất hiện trong headers, body và url của [[request]].
+        for arg in &raw.command {
             if uses_any_secret(arg, &secret_keys) {
                 return Err(crate::t!("ô bí mật không được đặt trong lệnh", "secrets cannot appear in commands").into());
             }
         }
-        if bar_uses_secret(&raw.thanh, &secret_keys) || blocks_use_secret(&raw.the, &secret_keys) {
-            return Err(crate::t!("ô bí mật chỉ dùng được trong dau, than và url", "use secrets only in dau, than and url").into());
+        if bar_uses_secret(&raw.bar, &secret_keys) || blocks_use_secret(&raw.card, &secret_keys) {
+            return Err(crate::t!("ô bí mật chỉ dùng được trong headers, body và url", "use secrets only in headers, body and url").into());
         }
 
-        let login = raw.dang_nhap;
+        let login = raw.login;
         if let Some(l) = &login
-            && (!raw.lenh.is_empty() || raw.google.is_some() || !secret_keys.contains(&l.o)
-                || !fixed_https(&l.may_chu) || l.may_chu.contains('?')
-                || (!l.tai_nguyen.is_empty() && !fixed_https(&l.tai_nguyen))
-                || l.quyen.iter().any(|s| s.is_empty() || s.contains(char::is_whitespace) || s.contains(char::is_control)))
+            && (!raw.command.is_empty() || raw.google.is_some() || !secret_keys.contains(&l.field)
+                || !fixed_https(&l.server) || l.server.contains('?')
+                || (!l.resource.is_empty() && !fixed_https(&l.resource))
+                || l.scopes.iter().any(|s| s.is_empty() || s.contains(char::is_whitespace) || s.contains(char::is_control)))
         {
             return Err(crate::t!("đăng nhập cần ô bí mật và máy chủ HTTPS cố định", "sign-in needs a secret and a fixed HTTPS host").into());
         }
         let google = match raw.google {
             Some(g) => {
-                if !raw.lenh.is_empty() {
-                    return Err(crate::t!("đăng nhập Google chỉ dùng với hoi", "Google sign-in requires hoi").into());
+                if !raw.command.is_empty() {
+                    return Err(crate::t!("đăng nhập Google chỉ dùng với request", "Google sign-in requires request").into());
                 }
-                let key_field = g.khoa.trim().to_string();
+                let key_field = g.key.trim().to_string();
                 if key_field.is_empty() || !secret_keys.contains(&key_field) {
-                    return Err(crate::t!("ô khoá Google phải là một ô bi_mat = true", "Google key needs bi_mat = true").into());
+                    return Err(crate::t!("ô khoá Google phải là một ô secret = true", "Google key needs secret = true").into());
                 }
                 let scopes: Vec<String> = g
-                    .quyen
+                    .scopes
                     .into_iter()
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
@@ -582,34 +582,34 @@ impl Spec {
             None => None,
         };
 
-        let mut keeps = Vec::with_capacity(raw.nho.len());
+        let mut keeps = Vec::with_capacity(raw.remember.len());
         let mut seen_keeps = BTreeSet::new();
-        for k in raw.nho {
-            let kname = k.ten.trim().to_string();
+        for k in raw.remember {
+            let kname = k.name.trim().to_string();
             if kname.is_empty() || !kname.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
                 return Err(crate::t!("tên mục nhớ không hợp lệ", "invalid stored field name").into());
             }
             if !seen_keeps.insert(kname.clone()) {
                 return Err(crate::t!("trùng tên mục nhớ", "duplicate stored field").into());
             }
-            let val = k.gia_tri.trim().to_string();
+            let val = k.value.trim().to_string();
             if val.is_empty() {
-                return Err(crate::t!("mục nhớ thiếu gia_tri", "missing gia_tri").into());
+                return Err(crate::t!("mục nhớ thiếu value", "missing value").into());
             }
             if uses_any_secret(&val, &secret_keys) || expr_uses_secret(&val, &secret_keys) {
-                return Err(crate::t!("ô bí mật không được đặt trong nho", "secrets are not allowed in nho").into());
+                return Err(crate::t!("ô bí mật không được đặt trong remember", "secrets are not allowed in remember").into());
             }
             keeps.push(KeepSpec { name: kname, value: val });
         }
 
-        let mut requests = Vec::with_capacity(raw.hoi.len());
+        let mut requests = Vec::with_capacity(raw.request.len());
         let mut seen_req = BTreeSet::new();
-        for mut r in raw.hoi {
+        for mut r in raw.request {
             let mcp = if let Some(url) = r.mcp {
                 // Chỉ các cặp máy chủ và công cụ đã kiểm tra có quyền đọc.
                 if url != "https://datafa.st/api/mcp"
-                    || !matches!(r.cong_cu.as_str(), "datafast_analytics_overview" | "datafast_analytics_timeseries" | "datafast_websites_list")
-                    || r.mang.is_some() || google.is_some()
+                    || !matches!(r.tool.as_str(), "datafast_analytics_overview" | "datafast_analytics_timeseries" | "datafast_websites_list")
+                    || r.items.is_some() || google.is_some()
                 {
                     return Err(crate::t!("công cụ MCP chưa được phép đọc", "MCP tool not allowed to read").into());
                 }
@@ -622,15 +622,15 @@ impl Spec {
                     r.url = url.clone();
                 }
                 if let Some(l) = &login {
-                    r.dau.insert("Authorization".into(), format!("Bearer {{o.{}}}", l.o));
+                    r.headers.insert("Authorization".into(), format!("Bearer {{field.{}}}", l.field));
                 }
-                Some(McpCall { url, tool: r.cong_cu, args: r.tham_so, rest_fallback })
+                Some(McpCall { url, tool: r.tool, args: r.arguments, rest_fallback })
             } else {
                 None
             };
-            let rname = r.ten.trim().to_string();
+            let rname = r.name.trim().to_string();
             // Hai bước trùng tên thì mỗi lần chỉ được chạy một, nên cả hai phải có điều kiện.
-            if rname.is_empty() || (!seen_req.insert(rname.clone()) && r.neu.is_none()) {
+            if rname.is_empty() || (!seen_req.insert(rname.clone()) && r.when.is_none()) {
                 return Err(crate::t!("tên bước hỏi mạng không hợp lệ", "invalid request step name").into());
             }
             let host_rule = validate_url_template(&r.url, &domain_keys, &secret_keys)?;
@@ -643,16 +643,16 @@ impl Spec {
             {
                 return Err(crate::t!("chỉ gửi token Google tới Search Console hoặc Analytics", "only send Google tokens to Search Console or Analytics").into());
             }
-            let method = if r.cach.trim().is_empty() {
+            let method = if r.method.trim().is_empty() {
                 "GET".to_string()
             } else {
-                let m = r.cach.trim().to_ascii_uppercase();
+                let m = r.method.trim().to_ascii_uppercase();
                 if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD") {
                     return Err(crate::t!("phương thức HTTP không hỗ trợ", "unsupported HTTP method").into());
                 }
                 m
             };
-            for k in r.dau.keys() {
+            for k in r.headers.keys() {
                 if !is_valid_header_name(k) {
                     return Err(crate::t!("tên tiêu đề HTTP không hợp lệ", "invalid HTTP header name").into());
                 }
@@ -662,27 +662,27 @@ impl Spec {
                 name: rname,
                 url: r.url,
                 method,
-                headers: r.dau,
-                body: r.than,
-                cond: r.neu.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-                allow_error: r.cho_loi,
-                page_array: r.mang.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-                page_more: r.con.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-                page_append: r.them.filter(|s| !s.is_empty()),
+                headers: r.headers,
+                body: r.body,
+                cond: r.when.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                allow_error: r.allow_error,
+                page_array: r.items.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                page_more: r.has_more.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                page_append: r.next.filter(|s| !s.is_empty()),
                 host_rule,
             });
         }
 
-        for step in &raw.buoc {
-            if step.chu.trim().is_empty() || step.link.as_deref().is_some_and(|s| !fixed_https(s)) {
+        for step in &raw.step {
+            if step.text.trim().is_empty() || step.link.as_deref().is_some_and(|s| !fixed_https(s)) {
                 return Err(crate::t!("Bước hướng dẫn cần chữ và chỉ dùng liên kết HTTPS cố định", "Steps require text and fixed HTTPS links only").into());
             }
         }
-        if raw.trang_khoa.as_deref().is_some_and(|url| !fixed_https(url)) {
+        if raw.key_page.as_deref().is_some_and(|url| !fixed_https(url)) {
             return Err(crate::t!("trang lấy khoá phải là HTTPS cố định", "key page must use a fixed HTTPS URL").into());
         }
-        let help = if is_safe_action_url(raw.huong_dan.trim()) {
-            raw.huong_dan.trim().to_string()
+        let help = if is_safe_action_url(raw.guide.trim()) {
+            raw.guide.trim().to_string()
         } else {
             String::new()
         };
@@ -690,21 +690,21 @@ impl Spec {
         Ok(Self {
             id: id.to_string(),
             name,
-            about: raw.mo_ta.trim().to_string(),
-            group: raw.nhom.trim().to_string(),
+            about: raw.description.trim().to_string(),
+            group: raw.group.trim().to_string(),
             icon: raw.icon.trim().to_string(),
-            interval: raw.nhip.unwrap_or(DEFAULT_INTERVAL).max(MIN_INTERVAL),
+            interval: raw.interval.unwrap_or(DEFAULT_INTERVAL).max(MIN_INTERVAL),
             help,
-            key_page: raw.trang_khoa,
-            steps: raw.buoc,
-            command: raw.lenh,
+            key_page: raw.key_page,
+            steps: raw.step,
+            command: raw.command,
             requests,
             fields,
             keeps,
             google,
             login,
-            bar: raw.thanh,
-            card: raw.the,
+            bar: raw.bar,
+            card: raw.card,
         })
     }
 
@@ -735,7 +735,7 @@ impl Spec {
             }
         }
         if let Some(l) = &self.login
-            && let Ok((_, host, _)) = split_url_parts(&l.may_chu)
+            && let Ok((_, host, _)) = split_url_parts(&l.server)
             && !out.iter().any(|h| h.eq_ignore_ascii_case(host))
         {
             out.push(host.to_owned());
@@ -852,8 +852,8 @@ impl Spec {
             g.insert("token".into(), Value::String(tok.to_string()));
             root_map.insert("google".into(), Value::Object(g));
         }
-        root_map.insert("o".into(), Value::Object(all_fields));
-        root_map.insert("nay".into(), Value::from(now.unix));
+        root_map.insert("field".into(), Value::Object(all_fields));
+        root_map.insert("now".into(), Value::from(now.unix));
         root_map
     }
 
@@ -922,8 +922,8 @@ impl Spec {
             return Ok(None);
         };
         let mut root_map = self.request_root(prev, cfg, secrets, google_token, now);
-        root_map.insert("trang".into(), current_page.clone());
-        root_map.insert("trang_so".into(), Value::from(page_num as u64));
+        root_map.insert("page".into(), current_page.clone());
+        root_map.insert("page_number".into(), Value::from(page_num as u64));
         let root = Value::Object(root_map);
 
         let more = render_template(more_tpl, &root, None, now);
@@ -1012,20 +1012,20 @@ impl Spec {
             .into_iter()
             .map(|(k, v)| (k, Value::String(v)))
             .collect();
-        root_map.insert("o".into(), Value::Object(pub_fields));
-        root_map.insert("nay".into(), Value::from(now.unix));
+        root_map.insert("field".into(), Value::Object(pub_fields));
+        root_map.insert("now".into(), Value::from(now.unix));
         let root = Value::Object(root_map);
 
-        let cmd_obj = data.get("lenh").and_then(Value::as_object);
+        let cmd_obj = data.get("command").and_then(Value::as_object);
         let direct_bar = cmd_obj
-            .and_then(|m| m.get("thanh"))
+            .and_then(|m| m.get("bar"))
             .and_then(|v| serde_json::from_value::<DirectBar>(v.clone()).ok())
             .map(|d| match d {
-                DirectBar::List(manh) => BarSpec { manh },
+                DirectBar::List(pieces) => BarSpec { pieces },
                 DirectBar::Table(b) => b,
             });
         let direct_card = cmd_obj
-            .and_then(|m| m.get("the"))
+            .and_then(|m| m.get("card"))
             .and_then(|v| serde_json::from_value::<Vec<BlockSpec>>(v.clone()).ok());
 
         let chip = match &direct_bar {
@@ -1064,7 +1064,7 @@ impl Spec {
 }
 
 impl History {
-    /// Ghi lại số hôm nay cho từng mục `[[nho]]`. Đổi `sig` (đổi tài khoản/ô nhập) thì bỏ lịch sử cũ.
+    /// Ghi lại số hôm nay cho từng mục `[[remember]]`. Đổi `sig` (đổi tài khoản/ô nhập) thì bỏ lịch sử cũ.
     /// Trả về `true` nếu có thay đổi cần lưu xuống đĩa.
     pub fn record(
         &mut self,
@@ -1097,8 +1097,8 @@ impl History {
             .into_iter()
             .map(|(k, v)| (k, Value::String(v)))
             .collect();
-        root_map.insert("o".into(), Value::Object(pub_fields));
-        root_map.insert("nay".into(), Value::from(now.unix));
+        root_map.insert("field".into(), Value::Object(pub_fields));
+        root_map.insert("now".into(), Value::from(now.unix));
         let root = Value::Object(root_map);
 
         let today_day = (now.unix + now.tz).div_euclid(86_400);
@@ -1116,19 +1116,19 @@ impl History {
             });
             let Some(val) = val else { continue };
             let list = self.day.entry(k.name.clone()).or_default();
-            if let Some(existing) = list.iter_mut().find(|p| p.ngay == today) {
-                if (existing.so - val).abs() > f64::EPSILON {
-                    existing.so = val;
+            if let Some(existing) = list.iter_mut().find(|p| p.date == today) {
+                if (existing.value - val).abs() > f64::EPSILON {
+                    existing.value = val;
                     changed = true;
                 }
             } else {
-                list.push(HistoryPoint { ngay: today.clone(), so: val });
-                list.sort_by(|a, b| a.ngay.cmp(&b.ngay));
+                list.push(HistoryPoint { date: today.clone(), value: val });
+                list.sort_by(|a, b| a.date.cmp(&b.date));
                 changed = true;
             }
             let before = list.len();
             list.retain(|p| {
-                parse_iso_date_prefix(&p.ngay)
+                parse_iso_date_prefix(&p.date)
                     .is_some_and(|(py, pm, pd)| time::day_number(py, pm, pd) >= min_day)
             });
             if list.len() > MAX_HISTORY_DAYS {
@@ -1150,8 +1150,8 @@ impl History {
                 .iter()
                 .map(|p| {
                     let mut obj = Map::new();
-                    obj.insert("ngay".into(), Value::String(p.ngay.clone()));
-                    obj.insert("so".into(), number_value(p.so));
+                    obj.insert("date".into(), Value::String(p.date.clone()));
+                    obj.insert("value".into(), number_value(p.value));
                     Value::Object(obj)
                 })
                 .collect();
@@ -1232,11 +1232,11 @@ fn validate_url_template(
                 return Err(crate::t!("tên miền có ngoặc không khớp", "unmatched domain braces").into());
             };
             let expr = &authority[i + 1..i + 1 + rel_end];
-            let Some(key) = expr.strip_prefix("o.") else {
-                return Err(crate::t!("tên miền phải viết sẵn hoặc lấy từ ô la_ten_mien", "use a fixed domain or a la_ten_mien field").into());
+            let Some(key) = expr.strip_prefix("field.") else {
+                return Err(crate::t!("tên miền phải viết sẵn hoặc lấy từ ô is_host", "use a fixed domain or a is_host field").into());
             };
             if secret_keys.contains(key) || !domain_keys.contains(key) {
-                return Err(crate::t!("tên miền phải viết sẵn hoặc lấy từ ô la_ten_mien", "use a fixed domain or a la_ten_mien field").into());
+                return Err(crate::t!("tên miền phải viết sẵn hoặc lấy từ ô is_host", "use a fixed domain or a is_host field").into());
             }
             found = true;
             i += rel_end + 2;
@@ -1262,7 +1262,7 @@ fn expand_domain_template(template: &str, values: &BTreeMap<String, String>) -> 
             return String::new();
         };
         let expr = &after[..close];
-        let Some(key) = expr.strip_prefix("o.") else {
+        let Some(key) = expr.strip_prefix("field.") else {
             return String::new();
         };
         let Some(v) = values.get(key).filter(|v| !v.is_empty()) else {
@@ -1496,19 +1496,19 @@ fn expr_uses_secret(expr: &str, secrets: &BTreeSet<String>) -> bool {
     for part in clean.split('|') {
         let p = part.trim();
         let candidate = p
-            .strip_prefix("phan:")
-            .or_else(|| p.strip_prefix("tien:="))
-            .or_else(|| p.strip_prefix("xu:="))
-            .or_else(|| p.strip_prefix("chia:="))
-            .or_else(|| p.strip_prefix("tru:="))
-            .or_else(|| p.strip_prefix("cong_them:="))
-            .or_else(|| p.strip_prefix("nhan_voi:="))
+            .strip_prefix("of_max:")
+            .or_else(|| p.strip_prefix("money:="))
+            .or_else(|| p.strip_prefix("cents:="))
+            .or_else(|| p.strip_prefix("divide:="))
+            .or_else(|| p.strip_prefix("subtract:="))
+            .or_else(|| p.strip_prefix("add:="))
+            .or_else(|| p.strip_prefix("multiply:="))
             .unwrap_or(p)
             .trim();
         if candidate == "google" || candidate.starts_with("google.") || candidate.starts_with("google[") {
             return true;
         }
-        if let Some(rest) = candidate.strip_prefix("o.") {
+        if let Some(rest) = candidate.strip_prefix("field.") {
             let key = rest.split(['.', '[']).next().unwrap_or("");
             if secrets.contains(key) {
                 return true;
@@ -1543,65 +1543,65 @@ fn bool_uses_secret(opt: &Option<BoolOrTemplate>, secrets: &BTreeSet<String>) ->
 }
 
 fn bar_uses_secret(bar: &BarSpec, secrets: &BTreeSet<String>) -> bool {
-    bar.manh.iter().any(|b| {
-        opt_uses_secret(&b.neu, secrets)
-            || opt_uses_secret(&b.so, secrets)
-            || opt_uses_secret(&b.chu, secrets)
-            || opt_uses_secret(&b.mo, secrets)
+    bar.pieces.iter().any(|b| {
+        opt_uses_secret(&b.when, secrets)
+            || opt_uses_secret(&b.number, secrets)
+            || opt_uses_secret(&b.text, secrets)
+            || opt_uses_secret(&b.dim, secrets)
             || opt_uses_secret(&b.icon, secrets)
-            || opt_uses_secret(&b.mau, secrets)
-            || scalar_uses_secret(&b.thanh, secrets)
-            || scalar_uses_secret(&b.vong, secrets)
-            || series_uses_secret(&b.duong, secrets)
-            || series_uses_secret(&b.cot, secrets)
-            || list_uses_secret(&b.cham, secrets)
+            || opt_uses_secret(&b.color, secrets)
+            || scalar_uses_secret(&b.progress, secrets)
+            || scalar_uses_secret(&b.ring, secrets)
+            || series_uses_secret(&b.line, secrets)
+            || series_uses_secret(&b.columns, secrets)
+            || list_uses_secret(&b.dots, secrets)
     })
 }
 
 fn blocks_use_secret(blocks: &[BlockSpec], secrets: &BTreeSet<String>) -> bool {
     blocks.iter().any(|b| {
-        opt_uses_secret(&b.neu, secrets)
-            || opt_uses_secret(&b.gia_tri, secrets)
-            || opt_uses_secret(&b.don_vi, secrets)
-            || opt_uses_secret(&b.ghi_chu, secrets)
+        opt_uses_secret(&b.when, secrets)
+            || opt_uses_secret(&b.value, secrets)
+            || opt_uses_secret(&b.unit, secrets)
+            || opt_uses_secret(&b.note, secrets)
             || opt_uses_secret(&b.icon, secrets)
-            || scalar_uses_secret(&b.vong, secrets)
-            || opt_uses_secret(&b.vong_chu, secrets)
-            || scalar_uses_secret(&b.vach, secrets)
-            || scalar_uses_secret(&b.cung, secrets)
-            || opt_uses_secret(&b.ten, secrets)
-            || opt_uses_secret(&b.chu, secrets)
-            || opt_uses_secret(&b.lap, secrets)
-            || opt_uses_secret(&b.tieu_de, secrets)
-            || opt_uses_secret(&b.phu, secrets)
-            || opt_uses_secret(&b.mau, secrets)
-            || series_uses_secret(&b.duong, secrets)
-            || scalar_uses_secret(&b.thanh, secrets)
-            || scalar_uses_secret(&b.thanh_duoi, secrets)
-            || opt_uses_secret(&b.bam, secrets)
-            || opt_uses_secret(&b.chep, secrets)
-            || bool_uses_secret(&b.mo, secrets)
-            || series_uses_secret(&b.diem, secrets)
-            || list_uses_secret(&b.nhan, secrets)
-            || series_uses_secret(&b.ngay, secrets)
+            || scalar_uses_secret(&b.ring, secrets)
+            || opt_uses_secret(&b.ring_text, secrets)
+            || scalar_uses_secret(&b.bars, secrets)
+            || scalar_uses_secret(&b.arc, secrets)
+            || opt_uses_secret(&b.name, secrets)
+            || opt_uses_secret(&b.text, secrets)
+            || opt_uses_secret(&b.repeat, secrets)
+            || opt_uses_secret(&b.title, secrets)
+            || opt_uses_secret(&b.subtitle, secrets)
+            || opt_uses_secret(&b.color, secrets)
+            || series_uses_secret(&b.line, secrets)
+            || scalar_uses_secret(&b.progress, secrets)
+            || scalar_uses_secret(&b.progress_below, secrets)
+            || opt_uses_secret(&b.link, secrets)
+            || opt_uses_secret(&b.copy, secrets)
+            || bool_uses_secret(&b.dim, secrets)
+            || series_uses_secret(&b.points, secrets)
+            || list_uses_secret(&b.labels, secrets)
+            || series_uses_secret(&b.days, secrets)
             || opt_uses_secret(&b.url, secrets)
-            || b.muc.iter().any(|m| {
-                opt_uses_secret(&m.neu, secrets)
-                    || opt_uses_secret(&m.gia_tri, secrets)
-                    || opt_uses_secret(&m.nhan, secrets)
-                    || opt_uses_secret(&m.ghi_chu, secrets)
-                    || opt_uses_secret(&m.tieu_de, secrets)
-                    || opt_uses_secret(&m.phu, secrets)
-                    || opt_uses_secret(&m.mau, secrets)
+            || b.items.iter().any(|m| {
+                opt_uses_secret(&m.when, secrets)
+                    || opt_uses_secret(&m.value, secrets)
+                    || opt_uses_secret(&m.label, secrets)
+                    || opt_uses_secret(&m.note, secrets)
+                    || opt_uses_secret(&m.title, secrets)
+                    || opt_uses_secret(&m.subtitle, secrets)
+                    || opt_uses_secret(&m.color, secrets)
                     || opt_uses_secret(&m.icon, secrets)
-                    || series_uses_secret(&m.duong, secrets)
-                    || scalar_uses_secret(&m.thanh, secrets)
-                    || scalar_uses_secret(&m.thanh_duoi, secrets)
-                    || opt_uses_secret(&m.bam, secrets)
-                    || bool_uses_secret(&m.mo, secrets)
-                    || opt_uses_secret(&m.ten, secrets)
+                    || series_uses_secret(&m.line, secrets)
+                    || scalar_uses_secret(&m.progress, secrets)
+                    || scalar_uses_secret(&m.progress_below, secrets)
+                    || opt_uses_secret(&m.link, secrets)
+                    || bool_uses_secret(&m.dim, secrets)
+                    || opt_uses_secret(&m.name, secrets)
                     || opt_uses_secret(&m.url, secrets)
-                    || opt_uses_secret(&m.chep, secrets)
+                    || opt_uses_secret(&m.copy, secrets)
             })
     })
 }
@@ -1624,7 +1624,7 @@ fn scan_placeholders(tpl: &str, mut on_expr: impl FnMut(&str)) {
 }
 
 /// Chỉ coi `{...}` là chỗ mẫu khi ký tự ngay sau `{` là chữ cái ASCII hoặc `_` và không chứa `{`, `"`, xuống dòng.
-/// Nhờ vậy thân JSON như `{"query":"{o.q}"}` không bị cắt nhầm.
+/// Nhờ vậy thân JSON như `{"query":"{field.q}"}` không bị cắt nhầm.
 fn find_placeholder_end(tpl: &str, start: usize) -> Option<usize> {
     let bytes = tpl.as_bytes();
     let first = *bytes.get(start + 1)?;
@@ -1737,7 +1737,7 @@ fn eval_path(path: &str, root: &Value, item: Option<&Value>) -> Value {
         return Value::Null;
     }
     let (mut cur, start_at) = match (&steps[0], item) {
-        (Step::Key("muc"), Some(it)) => (it.clone(), 1),
+        (Step::Key("item"), Some(it)) => (it.clone(), 1),
         (Step::Key(k), Some(it @ Value::Object(map))) if map.contains_key(*k) => (it.clone(), 0),
         _ => (root.clone(), 0),
     };
@@ -1832,7 +1832,7 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
         None => (filter.trim(), None),
     };
     match name {
-        "hoac" => {
+        "or" => {
             let empty = match &val {
                 Value::Null => true,
                 Value::String(s) => s.trim().is_empty(),
@@ -1841,59 +1841,59 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
             };
             if empty { Value::String(arg.unwrap_or("").to_string()) } else { val }
         }
-        "cong" => match &val {
+        "sum" => match &val {
             Value::Array(arr) => {
                 let sum: f64 = arr.iter().filter_map(as_f64).sum();
                 number_value(sum)
             }
             _ => as_f64(&val).map_or(Value::Null, number_value),
         },
-        "dem" => match &val {
+        "count" => match &val {
             Value::Array(a) => Value::from(a.len() as u64),
             Value::Object(m) => Value::from(m.len() as u64),
             Value::String(s) => Value::from(s.chars().count() as u64),
             _ => Value::Null,
         },
-        "chia" => {
+        "divide" => {
             let Some(div) = resolve_number(arg, root, item).filter(|&d| d != 0.0) else {
                 return Value::Null;
             };
             as_f64(&val).map_or(Value::Null, |v| number_value(v / div))
         }
-        "tru" => {
+        "subtract" => {
             let Some(rhs) = resolve_number(arg, root, item) else { return Value::Null };
             as_f64(&val).map_or(Value::Null, |v| number_value(v - rhs))
         }
-        "cong_them" => {
+        "add" => {
             let Some(rhs) = resolve_number(arg, root, item) else { return Value::Null };
             as_f64(&val).map_or(Value::Null, |v| number_value(v + rhs))
         }
-        "nhan_voi" => {
+        "multiply" => {
             let Some(rhs) = resolve_number(arg, root, item) else { return Value::Null };
             as_f64(&val).map_or(Value::Null, |v| number_value(v * rhs))
         }
-        "phang" => match val {
+        "flatten" => match val {
             Value::Array(arr) => Value::Array(
                 arr.into_iter().flat_map(|v| if let Value::Array(in_) = v { in_ } else { vec![v] }).collect(),
             ),
             _ => Value::Null,
         },
-        "giay" => as_f64(&val).map_or(Value::Null, |v| {
+        "duration" => as_f64(&val).map_or(Value::Null, |v| {
             let (m, s) = (v as u64 / 60, v as u64 % 60);
             Value::String(format!("{m}:{s:02}"))
         }),
-        "dao" => match val {
+        "reverse" => match val {
             Value::Array(mut arr) => {
                 arr.reverse();
                 Value::Array(arr)
             }
             _ => Value::Null,
         },
-        "gon" => as_f64(&val).map_or(Value::Null, |v| {
+        "short" => as_f64(&val).map_or(Value::Null, |v| {
             let plus = if v > 0.0 && arg.is_some_and(|a| a.trim() == "+") { "+" } else { "" };
             Value::String(format!("{plus}{}", format_compact(v)))
         }),
-        "so" => {
+        "number" => {
             let Some(v) = as_f64(&val) else { return Value::Null };
             let raw = arg.map(str::trim).unwrap_or("");
             let (signed, dec) = match raw.strip_prefix('+') {
@@ -1907,23 +1907,23 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
             };
             Value::String(format!("{plus}{text}"))
         }
-        "tien" => {
+        "money" => {
             let Some(v) = as_f64(&val) else { return Value::Null };
             let code = resolve_currency(arg, root, item);
             Value::String(format_money(v, &code))
         }
-        "xu" => {
+        "cents" => {
             let Some(v) = as_f64(&val) else { return Value::Null };
             let code = resolve_currency(arg, root, item);
             let amt = if is_zero_decimal_currency(&code) { v } else { v / 100.0 };
             Value::String(format_money(amt, &code))
         }
-        "phan_tram" => {
+        "percent" => {
             let Some(v) = as_f64(&val) else { return Value::Null };
             let plus = if v > 0.0 && arg.is_some_and(|a| a.trim() == "+") { "+" } else { "" };
             Value::String(format!("{plus}{}%", trim_decimal(&format_vi(v, 1))))
         }
-        "hoa" => {
+        "upper" => {
             let s = value_to_text(&val);
             if s.is_empty() { Value::Null } else { Value::String(s.to_uppercase()) }
         }
@@ -1931,23 +1931,23 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
             let s = value_to_text(&val);
             if s.is_empty() { Value::Null } else { Value::String(percent_encode_strict(&s)) }
         }
-        "luc" => parse_timestamp(&val).map_or(Value::Null, |ts| Value::String(fmt::ago(ts, now.unix))),
-        "ngay" => parse_ymd(&val, now.tz).map_or(Value::Null, |(y, m, d)| {
-            let s = if arg.is_some_and(|a| a.trim() == "nam") {
+        "ago" => parse_timestamp(&val).map_or(Value::Null, |ts| Value::String(fmt::ago(ts, now.unix))),
+        "date" => parse_ymd(&val, now.tz).map_or(Value::Null, |(y, m, d)| {
+            let s = if arg.is_some_and(|a| a.trim() == "year") {
                 crate::t!(format!("{d}/{m}/{y}"), format!("{} {d}, {y}", fmt::month(m)))
             } else {
                 crate::t!(format!("{d}/{m}"), format!("{} {d}", fmt::month(m)))
             };
             Value::String(s)
         }),
-        "lui" => {
+        "days_ago" => {
             let Some(days) = arg.and_then(|a| a.trim().parse::<f64>().ok()).filter(|d| d.is_finite()) else {
                 return Value::Null;
             };
             parse_timestamp(&val).map_or(Value::Null, |ts| Value::from(ts - (days * 86_400.0).round() as i64))
         }
         "iso" => parse_timestamp(&val).map_or(Value::Null, |ts| {
-            let s = if arg.is_some_and(|a| a.trim() == "ngay") {
+            let s = if arg.is_some_and(|a| a.trim() == "date") {
                 let (y, m, d) = time::date_of((ts + now.tz).div_euclid(86_400));
                 format!("{y:04}-{m:02}-{d:02}")
             } else {
@@ -1958,15 +1958,15 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
             };
             Value::String(s)
         }),
-        "theo_ngay" => filter_by_day(&val, arg.unwrap_or(""), now),
-        "loc" => filter_items(val, arg.unwrap_or("")),
+        "by_day" => filter_by_day(&val, arg.unwrap_or(""), now),
+        "where" => filter_items(val, arg.unwrap_or("")),
         "json" => match val {
             Value::String(s) => serde_json::from_str::<Value>(&s).unwrap_or(Value::Null),
             other @ (Value::Object(_) | Value::Array(_)) => other,
             _ => Value::Null,
         },
-        "doi" => filter_map_value(val, arg.unwrap_or("")),
-        "phan" => {
+        "map" => filter_map_value(val, arg.unwrap_or("")),
+        "of_max" => {
             let Some(v) = as_f64(&val) else { return Value::Null };
             let path = arg.unwrap_or("").trim();
             if path.is_empty() {
@@ -1982,7 +1982,7 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
             let ratio = if max > 0.0 { (v / max).clamp(0.0, 1.0) } else { 0.0 };
             serde_json::Number::from_f64(ratio).map_or(Value::Null, Value::Number)
         }
-        "cat" => {
+        "truncate" => {
             let Some(n) = arg.and_then(|a| a.trim().parse::<usize>().ok()) else {
                 return val;
             };
@@ -2000,10 +2000,10 @@ fn apply_filter(val: Value, filter: &str, root: &Value, item: Option<&Value>, no
                 Value::String(format!("{}…", head.trim_end()))
             }
         }
-        "dau" => match as_f64(&val) {
-            Some(v) if v > 0.0 => Value::String("tot".into()),
-            Some(v) if v < 0.0 => Value::String("xau".into()),
-            Some(_) => Value::String("mo".into()),
+        "sign" => match as_f64(&val) {
+            Some(v) if v > 0.0 => Value::String("good".into()),
+            Some(v) if v < 0.0 => Value::String("bad".into()),
+            Some(_) => Value::String("muted".into()),
             None => Value::Null,
         },
         _ => val,
@@ -2303,8 +2303,8 @@ fn eval_opt_text(opt: &Option<String>, root: &Value, item: Option<&Value>, now: 
         .unwrap_or_default()
 }
 
-fn cond_ok(neu: &Option<String>, root: &Value, item: Option<&Value>, now: Now, interpolate: bool) -> bool {
-    match neu {
+fn cond_ok(when_tpl: &Option<String>, root: &Value, item: Option<&Value>, now: Now, interpolate: bool) -> bool {
+    match when_tpl {
         None => true,
         Some(expr) => !eval_text(expr, root, item, now, interpolate).trim().is_empty(),
     }
@@ -2388,11 +2388,11 @@ fn downsample(values: &[f64], max_len: usize) -> Vec<f64> {
 
 fn parse_tone(s: &str) -> Tone {
     match s.trim().to_ascii_lowercase().as_str() {
-        "tot" | "good" => Tone::Good,
-        "canh_bao" | "warn" => Tone::Warn,
-        "xau" | "bad" => Tone::Bad,
-        "nhan" | "accent" => Tone::Accent,
-        "mo" | "muted" => Tone::Muted,
+        "good" => Tone::Good,
+        "warn" => Tone::Warn,
+        "bad" => Tone::Bad,
+        "accent" => Tone::Accent,
+        "muted" => Tone::Muted,
         _ => Tone::Plain,
     }
 }
@@ -2410,22 +2410,22 @@ fn icon_glyph(name: &str) -> Option<Glyph> {
 
 fn render_bar(bar: &BarSpec, root: &Value, now: Now, interpolate: bool) -> Vec<Bit> {
     let mut out = Vec::new();
-    for b in &bar.manh {
-        if !cond_ok(&b.neu, root, None, now, interpolate) {
+    for b in &bar.pieces {
+        if !cond_ok(&b.when, root, None, now, interpolate) {
             continue;
         }
-        let tone = parse_tone(&eval_opt_text(&b.mau, root, None, now, interpolate));
-        if let Some(s) = &b.so {
+        let tone = parse_tone(&eval_opt_text(&b.color, root, None, now, interpolate));
+        if let Some(s) = &b.number {
             let v = eval_text(s, root, None, now, interpolate);
             if !v.trim().is_empty() {
                 out.push(Bit::Number(v));
             }
-        } else if let Some(s) = &b.chu {
+        } else if let Some(s) = &b.text {
             let v = eval_text(s, root, None, now, interpolate);
             if !v.trim().is_empty() {
                 out.push(Bit::Text(v, tone));
             }
-        } else if let Some(s) = &b.mo {
+        } else if let Some(s) = &b.dim {
             let v = eval_text(s, root, None, now, interpolate);
             if !v.trim().is_empty() {
                 out.push(Bit::Text(v, Tone::Muted));
@@ -2435,21 +2435,21 @@ fn render_bar(bar: &BarSpec, root: &Value, now: Now, interpolate: bool) -> Vec<B
             if let Some(g) = icon_glyph(&v) {
                 out.push(Bit::Glyph(g));
             }
-        } else if let Some(v) = b.thanh.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
+        } else if let Some(v) = b.progress.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
             out.push(Bit::Meter(v.clamp(0.0, 1.0)));
-        } else if let Some(v) = b.vong.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
+        } else if let Some(v) = b.ring.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
             out.push(Bit::Ring(v.clamp(0.0, 1.0)));
-        } else if let Some(series) = &b.duong {
+        } else if let Some(series) = &b.line {
             let pts = normalize_points(&eval_series(series, root, None, now, interpolate), false);
             if !pts.is_empty() {
                 out.push(Bit::Line(pts, tone));
             }
-        } else if let Some(series) = &b.cot {
+        } else if let Some(series) = &b.columns {
             let pts = normalize_points(&eval_series(series, root, None, now, interpolate), true);
             if !pts.is_empty() {
                 out.push(Bit::Bars(pts));
             }
-        } else if let Some(dots) = &b.cham {
+        } else if let Some(dots) = &b.dots {
             let tones = eval_tones(dots, root, now, interpolate);
             if !tones.is_empty() {
                 out.push(Bit::Dots(tones));
@@ -2481,14 +2481,14 @@ fn render_blocks(blocks: &[BlockSpec], root: &Value, now: Now, interpolate: bool
     let mut out = Vec::new();
     let mut has_main_btn = false;
     for b in blocks {
-        if !cond_ok(&b.neu, root, None, now, interpolate) {
+        if !cond_ok(&b.when, root, None, now, interpolate) {
             continue;
         }
-        match b.loai.trim() {
-            "so_lon" => {
-                let value = eval_opt_text(&b.gia_tri, root, None, now, interpolate);
-                let unit = eval_opt_text(&b.don_vi, root, None, now, interpolate);
-                let note = eval_opt_text(&b.ghi_chu, root, None, now, interpolate);
+        match b.kind.trim() {
+            "big_number" => {
+                let value = eval_opt_text(&b.value, root, None, now, interpolate);
+                let unit = eval_opt_text(&b.unit, root, None, now, interpolate);
+                let note = eval_opt_text(&b.note, root, None, now, interpolate);
                 if value.trim().is_empty() && note.trim().is_empty() {
                     continue;
                 }
@@ -2496,26 +2496,26 @@ fn render_blocks(blocks: &[BlockSpec], root: &Value, now: Now, interpolate: bool
                     && let Some(g) = icon_glyph(&eval_text(s, root, None, now, interpolate))
                 {
                     Mark::Glyph(g)
-                } else if let Some(v) = b.vong.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
-                    Mark::Ring(v.clamp(0.0, 1.0), eval_opt_text(&b.vong_chu, root, None, now, interpolate))
-                } else if let Some(v) = b.vach.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
+                } else if let Some(v) = b.ring.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
+                    Mark::Ring(v.clamp(0.0, 1.0), eval_opt_text(&b.ring_text, root, None, now, interpolate))
+                } else if let Some(v) = b.bars.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
                     Mark::Bars(v.round().clamp(0.0, 4.0) as u8)
-                } else if let Some(v) = b.cung.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
+                } else if let Some(v) = b.arc.as_ref().and_then(|x| eval_scalar(x, root, None, now, interpolate)) {
                     Mark::Arc(v.clamp(0.0, 1.0))
                 } else {
                     Mark::None
                 };
                 out.push(Block::Hero(Hero { mark, value, unit, note }));
             }
-            "o_nho" => {
+            "tiles" => {
                 let tiles: Vec<Tile> = b
-                    .muc
+                    .items
                     .iter()
-                    .filter(|m| cond_ok(&m.neu, root, None, now, interpolate))
+                    .filter(|m| cond_ok(&m.when, root, None, now, interpolate))
                     .filter_map(|m| {
-                        let value = eval_opt_text(&m.gia_tri, root, None, now, interpolate);
-                        let label = eval_opt_text(&m.nhan, root, None, now, interpolate);
-                        let note = eval_opt_text(&m.ghi_chu, root, None, now, interpolate);
+                        let value = eval_opt_text(&m.value, root, None, now, interpolate);
+                        let label = eval_opt_text(&m.label, root, None, now, interpolate);
+                        let note = eval_opt_text(&m.note, root, None, now, interpolate);
                         if value.trim().is_empty() && label.trim().is_empty() {
                             None
                         } else {
@@ -2527,16 +2527,16 @@ fn render_blocks(blocks: &[BlockSpec], root: &Value, now: Now, interpolate: bool
                     out.push(Block::Tiles(tiles));
                 }
             }
-            "ten_phan" => {
-                let title = eval_opt_text(&b.ten, root, None, now, interpolate);
+            "heading" => {
+                let title = eval_opt_text(&b.name, root, None, now, interpolate);
                 if !title.trim().is_empty() {
                     out.push(Block::Section(title));
                 }
             }
-            "dong" => {
+            "rows" => {
                 let mut lines = Vec::new();
-                if let Some(lap) = &b.lap {
-                    let limit = b.toi_da.unwrap_or(MAX_LINES).min(MAX_LINES);
+                if let Some(lap) = &b.repeat {
+                    let limit = b.limit.unwrap_or(MAX_LINES).min(MAX_LINES);
                     if let Value::Array(items) = eval_pipeline(strip_braces(lap), root, None, now) {
                         for it in items.into_iter().take(limit) {
                             if let Some(line) = build_line_from_block(b, root, Some(&it), now, interpolate) {
@@ -2544,10 +2544,10 @@ fn render_blocks(blocks: &[BlockSpec], root: &Value, now: Now, interpolate: bool
                             }
                         }
                     }
-                } else if !b.muc.is_empty() {
-                    let limit = b.toi_da.unwrap_or(MAX_LINES).min(MAX_LINES);
-                    for m in b.muc.iter().take(limit) {
-                        if cond_ok(&m.neu, root, None, now, interpolate)
+                } else if !b.items.is_empty() {
+                    let limit = b.limit.unwrap_or(MAX_LINES).min(MAX_LINES);
+                    for m in b.items.iter().take(limit) {
+                        if cond_ok(&m.when, root, None, now, interpolate)
                             && let Some(line) = build_line_from_item(m, root, now, interpolate)
                         {
                             lines.push(line);
@@ -2560,17 +2560,17 @@ fn render_blocks(blocks: &[BlockSpec], root: &Value, now: Now, interpolate: bool
                     out.push(Block::Lines(lines));
                 }
             }
-            "bieu_do" => {
+            "chart" => {
                 let raw_pts = b
-                    .diem
+                    .points
                     .as_ref()
                     .map(|s| eval_series(s, root, None, now, interpolate))
                     .unwrap_or_default();
-                let points = normalize_points(&raw_pts, b.cot);
+                let points = normalize_points(&raw_pts, b.columns);
                 if points.is_empty() {
                     continue;
                 }
-                let labels = match &b.nhan {
+                let labels = match &b.labels {
                     Some(StringOrList::Many(v)) => v.iter().map(|s| eval_text(s, root, None, now, interpolate)).collect(),
                     Some(StringOrList::One(s)) if interpolate => match eval_pipeline(strip_braces(s), root, None, now) {
                         Value::Array(arr) => arr.iter().map(value_to_text).collect(),
@@ -2582,11 +2582,11 @@ fn render_blocks(blocks: &[BlockSpec], root: &Value, now: Now, interpolate: bool
                     Some(StringOrList::One(s)) => vec![s.clone()],
                     None => vec![],
                 };
-                out.push(Block::Chart(Chart { points, bars: b.cot, labels, picked: None, actions: None }));
+                out.push(Block::Chart(Chart { points, bars: b.columns, labels, picked: None, actions: None }));
             }
-            "o_nhiet" => {
+            "heatmap" => {
                 let days: Vec<u32> = b
-                    .ngay
+                    .days
                     .as_ref()
                     .map(|s| eval_series(s, root, None, now, interpolate))
                     .unwrap_or_default()
@@ -2597,25 +2597,25 @@ fn render_blocks(blocks: &[BlockSpec], root: &Value, now: Now, interpolate: bool
                     out.push(Block::Heat(days));
                 }
             }
-            "ghi_chu" => {
-                let text = eval_opt_text(&b.chu, root, None, now, interpolate);
+            "note" => {
+                let text = eval_opt_text(&b.text, root, None, now, interpolate);
                 if !text.trim().is_empty() {
                     out.push(Block::Note(text));
                 }
             }
-            "nut" => {
+            "buttons" => {
                 let mut buttons = Vec::new();
-                if !b.muc.is_empty() {
-                    for m in &b.muc {
-                        if cond_ok(&m.neu, root, None, now, interpolate)
+                if !b.items.is_empty() {
+                    for m in &b.items {
+                        if cond_ok(&m.when, root, None, now, interpolate)
                             && let Some(btn) =
-                                build_button(&m.ten, &m.url, &m.chep, m.chinh, &mut has_main_btn, root, now, interpolate)
+                                build_button(&m.name, &m.url, &m.copy, m.primary, &mut has_main_btn, root, now, interpolate)
                         {
                             buttons.push(btn);
                         }
                     }
                 } else if let Some(btn) =
-                    build_button(&b.ten, &b.url, &b.chep, b.chinh, &mut has_main_btn, root, now, interpolate)
+                    build_button(&b.name, &b.url, &b.copy, b.primary, &mut has_main_btn, root, now, interpolate)
                 {
                     buttons.push(btn);
                 }
@@ -2631,16 +2631,16 @@ fn render_blocks(blocks: &[BlockSpec], root: &Value, now: Now, interpolate: bool
 
 #[allow(clippy::too_many_arguments)]
 fn build_button(
-    ten: &Option<String>,
+    name_tpl: &Option<String>,
     url: &Option<String>,
-    chep: &Option<String>,
+    copy_tpl: &Option<String>,
     want_main: bool,
     has_main_btn: &mut bool,
     root: &Value,
     now: Now,
     interpolate: bool,
 ) -> Option<Button> {
-    let label = eval_opt_text(ten, root, None, now, interpolate);
+    let label = eval_opt_text(name_tpl, root, None, now, interpolate);
     if label.trim().is_empty() {
         return None;
     }
@@ -2648,7 +2648,7 @@ fn build_button(
         let expanded = eval_text(u, root, None, now, interpolate);
         let trimmed = expanded.trim();
         is_safe_action_url(trimmed).then(|| Action::Url(trimmed.to_string()))?
-    } else if let Some(c) = chep {
+    } else if let Some(c) = copy_tpl {
         let expanded = eval_text(c, root, None, now, interpolate);
         (!expanded.is_empty()).then_some(Action::Copy(expanded))?
     } else {
@@ -2663,54 +2663,54 @@ fn build_button(
 
 #[allow(clippy::too_many_arguments)]
 fn build_line(
-    tieu_de: &Option<String>,
-    phu: &Option<String>,
-    gia_tri: &Option<String>,
-    mau: &Option<String>,
+    title_tpl: &Option<String>,
+    subtitle_tpl: &Option<String>,
+    value_tpl: &Option<String>,
+    color_tpl: &Option<String>,
     icon: &Option<String>,
-    duong: &Option<SeriesInput>,
-    thanh: &Option<ScalarInput>,
-    thanh_duoi: &Option<ScalarInput>,
-    bam: &Option<String>,
-    chep: &Option<String>,
-    mo: &Option<BoolOrTemplate>,
+    line_tpl: &Option<SeriesInput>,
+    progress_tpl: &Option<ScalarInput>,
+    progress_below_tpl: &Option<ScalarInput>,
+    link_tpl: &Option<String>,
+    copy_tpl: &Option<String>,
+    dim_tpl: &Option<BoolOrTemplate>,
     root: &Value,
     item: Option<&Value>,
     now: Now,
     interpolate: bool,
 ) -> Option<Line> {
-    let title = eval_opt_text(tieu_de, root, item, now, interpolate);
-    let sub = eval_opt_text(phu, root, item, now, interpolate);
-    let value = eval_opt_text(gia_tri, root, item, now, interpolate);
+    let title = eval_opt_text(title_tpl, root, item, now, interpolate);
+    let sub = eval_opt_text(subtitle_tpl, root, item, now, interpolate);
+    let value = eval_opt_text(value_tpl, root, item, now, interpolate);
     if title.trim().is_empty() && value.trim().is_empty() {
         return None;
     }
-    let tone = parse_tone(&eval_opt_text(mau, root, item, now, interpolate));
+    let tone = parse_tone(&eval_opt_text(color_tpl, root, item, now, interpolate));
     let mark = icon
         .as_deref()
         .and_then(|s| icon_glyph(&eval_text(s, root, item, now, interpolate)));
-    let spark = duong
+    let spark = line_tpl
         .as_ref()
         .map(|s| normalize_points(&eval_series(s, root, item, now, interpolate), false))
         .unwrap_or_default();
-    let track = if let Some(v) = thanh_duoi.as_ref().and_then(|x| eval_scalar(x, root, item, now, interpolate)) {
+    let track = if let Some(v) = progress_below_tpl.as_ref().and_then(|x| eval_scalar(x, root, item, now, interpolate)) {
         Track::Under(v.clamp(0.0, 1.0))
-    } else if let Some(v) = thanh.as_ref().and_then(|x| eval_scalar(x, root, item, now, interpolate)) {
+    } else if let Some(v) = progress_tpl.as_ref().and_then(|x| eval_scalar(x, root, item, now, interpolate)) {
         Track::Side(v.clamp(0.0, 1.0))
     } else {
         Track::None
     };
-    let action = if let Some(u) = bam {
+    let action = if let Some(u) = link_tpl {
         let expanded = eval_text(u, root, item, now, interpolate);
         let trimmed = expanded.trim();
         is_safe_action_url(trimmed).then(|| Action::Url(trimmed.to_string()))
-    } else if let Some(c) = chep {
+    } else if let Some(c) = copy_tpl {
         let expanded = eval_text(c, root, item, now, interpolate);
         (!expanded.is_empty()).then_some(Action::Copy(expanded))
     } else {
         None
     };
-    let dim = match mo {
+    let dim = match dim_tpl {
         Some(BoolOrTemplate::Flag(f)) => *f,
         Some(BoolOrTemplate::Text(s)) => {
             let v = eval_text(s, root, item, now, interpolate);
@@ -2730,17 +2730,17 @@ fn build_line_from_block(
     interpolate: bool,
 ) -> Option<Line> {
     build_line(
-        &b.tieu_de,
-        &b.phu,
-        &b.gia_tri,
-        &b.mau,
+        &b.title,
+        &b.subtitle,
+        &b.value,
+        &b.color,
         &b.icon,
-        &b.duong,
-        &b.thanh,
-        &b.thanh_duoi,
-        &b.bam,
-        &b.chep,
-        &b.mo,
+        &b.line,
+        &b.progress,
+        &b.progress_below,
+        &b.link,
+        &b.copy,
+        &b.dim,
         root,
         item,
         now,
@@ -2750,17 +2750,17 @@ fn build_line_from_block(
 
 fn build_line_from_item(m: &ItemSpec, root: &Value, now: Now, interpolate: bool) -> Option<Line> {
     build_line(
-        &m.tieu_de,
-        &m.phu,
-        &m.gia_tri,
-        &m.mau,
+        &m.title,
+        &m.subtitle,
+        &m.value,
+        &m.color,
         &m.icon,
-        &m.duong,
-        &m.thanh,
-        &m.thanh_duoi,
-        &m.bam,
-        &m.chep,
-        &m.mo,
+        &m.line,
+        &m.progress,
+        &m.progress_below,
+        &m.link,
+        &m.copy,
+        &m.dim,
         root,
         None,
         now,
@@ -2781,25 +2781,25 @@ mod tests {
 
     #[test]
     fn steps_and_pasted_fields() {
-        let src = "ten='A'\nlenh=['demo']\n";
+        let src = "name='A'\ncommand=['demo']\n";
         assert!(Spec::parse("a", src).unwrap().steps.is_empty());
-        for bad in ["http://example.org", "https://{o.key}", "file:///tmp", "https://a@b.test"] {
-            assert!(Spec::parse("a", &format!("{src}[[buoc]]\nchu='A'\nlink='{bad}'")).is_err());
+        for bad in ["http://example.org", "https://{field.key}", "file:///tmp", "https://a@b.test"] {
+            assert!(Spec::parse("a", &format!("{src}[[step]]\ntext='A'\nlink='{bad}'")).is_err());
         }
         for (id, key, input, want) in [
-            ("supabase", "du_an", " https://supabase.com/dashboard/project/ref/editor\r\n", "ref"),
-            ("supabase", "du_an", "https://ref.supabase.co", "ref"),
-            ("youtube", "kenh", "https://www.youtube.com/@demo/videos?x=1", "@demo"),
-            ("google-analytics", "ma", "https://analytics.google.com/analytics/web/#/p1234/reports", "1234"),
-            ("google-analytics", "ma", "https://analytics.google.com/analytics/web/#/a12p345/reports", "345"),
-            ("search-console", "trang", "https://search.google.com/search-console?resource_id=sc-domain%3Aexample.org", "sc-domain:example.org"),
-            ("search-console", "trang", "https://search.google.com/search-console/users?resource_id=https%3A%2F%2Fexample.org%2F&x=1", "https://example.org/"),
-            ("x", "ten", " @demo ", "demo"),
-            ("npm", "goi", "https://www.npmjs.com/package/@org/name", "@org/name"),
-            ("leetcode", "ten", "https://leetcode.com/u/test/", "test"),
-            ("sentry", "to_chuc", "https://team.sentry.io/issues", "team"),
-            ("youtube", "kenh", "https://example.org/@demo", "https://example.org/@demo"),
-            ("youtube", "khoa", "  key \r\n", "key"),
+            ("supabase", "project", " https://supabase.com/dashboard/project/ref/editor\r\n", "ref"),
+            ("supabase", "project", "https://ref.supabase.co", "ref"),
+            ("youtube", "channel", "https://www.youtube.com/@demo/videos?x=1", "@demo"),
+            ("google-analytics", "property", "https://analytics.google.com/analytics/web/#/p1234/reports", "1234"),
+            ("google-analytics", "property", "https://analytics.google.com/analytics/web/#/a12p345/reports", "345"),
+            ("search-console", "site", "https://search.google.com/search-console?resource_id=sc-domain%3Aexample.org", "sc-domain:example.org"),
+            ("search-console", "site", "https://search.google.com/search-console/users?resource_id=https%3A%2F%2Fexample.org%2F&x=1", "https://example.org/"),
+            ("x", "username", " @demo ", "demo"),
+            ("npm", "package", "https://www.npmjs.com/package/@org/name", "@org/name"),
+            ("leetcode", "username", "https://leetcode.com/u/test/", "test"),
+            ("sentry", "org", "https://team.sentry.io/issues", "team"),
+            ("youtube", "channel", "https://example.org/@demo", "https://example.org/@demo"),
+            ("youtube", "key", "  key \r\n", "key"),
         ] { assert_eq!(clean_input(id, key, input), want); }
     }
 
@@ -2821,8 +2821,8 @@ mod tests {
     #[test]
     fn template_paths_and_filters() {
         let root = json!({
-            "nay": NOW_UNIX,
-            "tuan": {
+            "now": NOW_UNIX,
+            "week": {
                 "downloads": [
                     {"day": "2026-12-18", "downloads": 100},
                     {"day": "2026-12-19", "downloads": 200},
@@ -2834,56 +2834,56 @@ mod tests {
                     {"day": "2026-12-25", "downloads": 800}
                 ]
             },
-            "so": {
-                "nghin": 1_234,
-                "trieu": 3_420_000,
-                "ty": 5_000_000_000u64,
-                "xu": 1250,
-                "am": -0.84,
-                "duong": 2.34,
-                "khong": 0.0,
-                "lon": 64000,
-                "nho": 12.5
+            "stats": {
+                "thousand": 1_234,
+                "million": 3_420_000,
+                "billion": 5_000_000_000u64,
+                "cents": 1250,
+                "negative": -0.84,
+                "positive": 2.34,
+                "zero": 0.0,
+                "large": 64000,
+                "small": 12.5
             },
-            "chu": "btc",
-            "gio_iso": "2026-12-25T09:55:00Z",
-            "gio_unix": NOW_UNIX - 300,
-            "rong": ""
+            "letters": "btc",
+            "time_iso": "2026-12-25T09:55:00Z",
+            "time_unix": NOW_UNIX - 300,
+            "empty": ""
         });
 
-        assert_eq!(render_template("{tuan.downloads[-7:].downloads|cong}", &root, None, NOW), "3500");
-        assert_eq!(render_template("{tuan.downloads[-7:].downloads|cong|gon}", &root, None, NOW), "3,5 N");
-        assert_eq!(render_template("{tuan.downloads[0:2].downloads|cong}", &root, None, NOW), "300");
-        assert_eq!(render_template("{tuan.downloads[-1].day|ngay}", &root, None, NOW), "25/12");
-        assert_eq!(render_template("{tuan.downloads|dem}", &root, None, NOW), "8");
-        assert_eq!(render_template("{so.nghin|gon}", &root, None, NOW), "1,2 N");
-        assert_eq!(render_template("{so.trieu|gon}", &root, None, NOW), "3,4 Tr");
-        assert_eq!(render_template("{so.ty|gon}", &root, None, NOW), "5 T");
-        assert_eq!(render_template("{so.nghin|so}", &root, None, NOW), "1.234");
-        assert_eq!(render_template("{so.nho|so:2}", &root, None, NOW), "12,50");
-        assert_eq!(render_template("{so.xu|chia:100|tien:USD}", &root, None, NOW), "$12,50");
-        assert_eq!(render_template("{so.lon|tien:USD}", &root, None, NOW), "$64.000");
-        assert_eq!(render_template("{so.am|phan_tram}", &root, None, NOW), "-0,8%");
-        assert_eq!(render_template("{so.duong|phan_tram}", &root, None, NOW), "2,3%");
-        assert_eq!(render_template("{chu|hoa}", &root, None, NOW), "BTC");
-        assert_eq!(render_template("{gio_iso|luc}", &root, None, NOW), "5 phút trước");
-        assert_eq!(render_template("{gio_unix|luc}", &root, None, NOW), "5 phút trước");
-        assert_eq!(render_template("{khong_ton_tai|hoac:chưa có}", &root, None, NOW), "chưa có");
-        assert_eq!(render_template("{rong|hoac:trống}", &root, None, NOW), "trống");
-        assert_eq!(render_template("{so.duong|dau}", &root, None, NOW), "tot");
-        assert_eq!(render_template("{so.am|dau}", &root, None, NOW), "xau");
-        assert_eq!(render_template("{so.khong|dau}", &root, None, NOW), "mo");
+        assert_eq!(render_template("{week.downloads[-7:].downloads|sum}", &root, None, NOW), "3500");
+        assert_eq!(render_template("{week.downloads[-7:].downloads|sum|short}", &root, None, NOW), "3,5 N");
+        assert_eq!(render_template("{week.downloads[0:2].downloads|sum}", &root, None, NOW), "300");
+        assert_eq!(render_template("{week.downloads[-1].day|date}", &root, None, NOW), "25/12");
+        assert_eq!(render_template("{week.downloads|count}", &root, None, NOW), "8");
+        assert_eq!(render_template("{stats.thousand|short}", &root, None, NOW), "1,2 N");
+        assert_eq!(render_template("{stats.million|short}", &root, None, NOW), "3,4 Tr");
+        assert_eq!(render_template("{stats.billion|short}", &root, None, NOW), "5 T");
+        assert_eq!(render_template("{stats.thousand|number}", &root, None, NOW), "1.234");
+        assert_eq!(render_template("{stats.small|number:2}", &root, None, NOW), "12,50");
+        assert_eq!(render_template("{stats.cents|divide:100|money:USD}", &root, None, NOW), "$12,50");
+        assert_eq!(render_template("{stats.large|money:USD}", &root, None, NOW), "$64.000");
+        assert_eq!(render_template("{stats.negative|percent}", &root, None, NOW), "-0,8%");
+        assert_eq!(render_template("{stats.positive|percent}", &root, None, NOW), "2,3%");
+        assert_eq!(render_template("{letters|upper}", &root, None, NOW), "BTC");
+        assert_eq!(render_template("{time_iso|ago}", &root, None, NOW), "5 phút trước");
+        assert_eq!(render_template("{time_unix|ago}", &root, None, NOW), "5 phút trước");
+        assert_eq!(render_template("{does_not_exist|or:chưa có}", &root, None, NOW), "chưa có");
+        assert_eq!(render_template("{empty|or:trống}", &root, None, NOW), "trống");
+        assert_eq!(render_template("{stats.positive|sign}", &root, None, NOW), "good");
+        assert_eq!(render_template("{stats.negative|sign}", &root, None, NOW), "bad");
+        assert_eq!(render_template("{stats.zero|sign}", &root, None, NOW), "muted");
         // Thiếu dữ liệu ra chuỗi rỗng, không sập.
-        assert_eq!(render_template("{a.b[99].c|cong|gon}", &root, None, NOW), "");
+        assert_eq!(render_template("{a.b[99].c|sum|short}", &root, None, NOW), "");
         // JSON body giữ nguyên dấu ngoặc nhọn ngoài chỗ mẫu.
-        assert_eq!(render_template(r#"{"query":"{chu|hoa}"}"#, &root, None, NOW), r#"{"query":"BTC"}"#);
+        assert_eq!(render_template(r#"{"query":"{letters|upper}"}"#, &root, None, NOW), r#"{"query":"BTC"}"#);
     }
 
     #[test]
     fn service_filters_time_grouping_filtering_mapping_money_and_truncate() {
         let root = json!({
-            "nay": NOW_VN.unix,
-            "thu": {
+            "now": NOW_VN.unix,
+            "emails": {
                 "data": [
                     {"currency": "usd", "amount": 1250, "status": "succeeded", "created": NOW_VN.unix - 3_600},
                     {"currency": "usd", "amount": 2500, "status": "paid", "created": NOW_VN.unix - 86_400},
@@ -2891,7 +2891,7 @@ mod tests {
                     {"currency": "vnd", "amount": 50000, "status": "paid", "created": NOW_VN.unix - 172_800}
                 ]
             },
-            "don": [
+            "orders": [
                 {"attributes": {"created_at": "2026-12-25T20:00:00Z", "total": 100, "state": "open"}},
                 {"attributes": {"created_at": "2026-12-25T21:00:00Z", "total": 250, "state": "open"}},
                 {"attributes": {"created_at": "2026-12-24T20:00:00Z", "total": 50, "state": "closed"}}
@@ -2911,73 +2911,73 @@ mod tests {
             "vnd_cur": "vnd"
         });
 
-        // 1. {nay}, lui, iso, iso:ngay (theo giờ máy UTC+7).
-        assert_eq!(render_template("{nay}", &root, None, NOW_VN), NOW_VN.unix.to_string());
-        assert_eq!(render_template("{nay|lui:30}", &root, None, NOW_VN), (NOW_VN.unix - 30 * 86_400).to_string());
-        assert_eq!(render_template("{nay|iso}", &root, None, NOW_VN), "2026-12-25T22:00:00Z");
-        assert_eq!(render_template("{nay|iso:ngay}", &root, None, NOW_VN), "2026-12-26");
-        assert_eq!(render_template("{nay|lui:1|iso:ngay}", &root, None, NOW_VN), "2026-12-25");
+        // 1. {now}, days_ago, iso, iso:date (theo giờ máy UTC+7).
+        assert_eq!(render_template("{now}", &root, None, NOW_VN), NOW_VN.unix.to_string());
+        assert_eq!(render_template("{now|days_ago:30}", &root, None, NOW_VN), (NOW_VN.unix - 30 * 86_400).to_string());
+        assert_eq!(render_template("{now|iso}", &root, None, NOW_VN), "2026-12-25T22:00:00Z");
+        assert_eq!(render_template("{now|iso:date}", &root, None, NOW_VN), "2026-12-26");
+        assert_eq!(render_template("{now|days_ago:1|iso:date}", &root, None, NOW_VN), "2026-12-25");
 
-        // 2. theo_ngay: nhiều tầng, bỏ trống khoá số thì đếm, và trên đối tượng sau |json.
+        // 2. by_day: nhiều tầng, bỏ trống khoá số thì đếm, và trên đối tượng sau |json.
         assert_eq!(
-            eval_pipeline("don|theo_ngay:attributes.created_at:attributes.total:3", &root, None, NOW_VN),
+            eval_pipeline("orders|by_day:attributes.created_at:attributes.total:3", &root, None, NOW_VN),
             json!([0, 50, 350])
         );
         assert_eq!(
-            eval_pipeline("don|theo_ngay:attributes.created_at::3", &root, None, NOW_VN),
+            eval_pipeline("orders|by_day:attributes.created_at::3", &root, None, NOW_VN),
             json!([0, 1, 2])
         );
         assert_eq!(
-            eval_pipeline("lc.cal|json|theo_ngay:::4", &root, None, NOW_VN),
+            eval_pipeline("lc.cal|json|by_day:::4", &root, None, NOW_VN),
             json!([0, 3, 2, 5])
         );
 
-        // 3. loc (= nhiều giá trị và !=), json, doi (có *=), phan, cat.
-        assert_eq!(render_template("{thu.data|loc:status=paid/succeeded|dem}", &root, None, NOW_VN), "3");
-        assert_eq!(render_template("{don|loc:attributes.state!=closed/draft|dem}", &root, None, NOW_VN), "2");
+        // 3. where (= nhiều giá trị và !=), json, map (có *=), of_max, truncate.
+        assert_eq!(render_template("{emails.data|where:status=paid/succeeded|count}", &root, None, NOW_VN), "3");
+        assert_eq!(render_template("{orders|where:attributes.state!=closed/draft|count}", &root, None, NOW_VN), "2");
         assert_eq!(
-            render_template("{status|doi:none=tot,minor=canh_bao,major=xau}", &root, None, NOW_VN),
-            "xau"
+            render_template("{status|map:none=good,minor=warn,major=bad}", &root, None, NOW_VN),
+            "bad"
         );
         assert_eq!(
-            render_template("{status_other|doi:none=tot,minor=canh_bao,*=xau}", &root, None, NOW_VN),
-            "xau"
+            render_template("{status_other|map:none=good,minor=warn,*=bad}", &root, None, NOW_VN),
+            "bad"
         );
         assert_eq!(
-            render_template("{count|phan:top.count}", &root, Some(&json!({"count": 50})), NOW_VN),
+            render_template("{count|of_max:top.count}", &root, Some(&json!({"count": 50})), NOW_VN),
             "0.25"
         );
-        let cut = render_template("{title|cat:20}", &root, None, NOW_VN);
+        let cut = render_template("{title|truncate:20}", &root, None, NOW_VN);
         assert!(cut.ends_with('…') && cut.chars().count() <= 20, "{cut}");
-        assert_eq!(render_template("{status|cat:20}", &root, None, NOW_VN), "major");
+        assert_eq!(render_template("{status|truncate:20}", &root, None, NOW_VN), "major");
 
         // 4. tien:=... và xu:... / xu:=... (chia 100 trừ tiền không có số lẻ như VND, JPY, CLP).
-        assert_eq!(render_template("{thu.data[0].amount|xu:=thu.data[0].currency}", &root, None, NOW_VN), "$12,50");
-        assert_eq!(render_template("{thu.data[3].amount|xu:=thu.data[3].currency}", &root, None, NOW_VN), "50.000 ₫");
-        assert_eq!(render_template("{thu.data[3].amount|tien:=vnd_cur}", &root, None, NOW_VN), "50.000 ₫");
-        assert_eq!(render_template("{jpy_amt|xu:JPY}", &root, None, NOW_VN), "¥1.500");
-        assert_eq!(render_template("{clp_amt|xu:CLP}", &root, None, NOW_VN), "4.200 CLP");
+        assert_eq!(render_template("{emails.data[0].amount|cents:=emails.data[0].currency}", &root, None, NOW_VN), "$12,50");
+        assert_eq!(render_template("{emails.data[3].amount|cents:=emails.data[3].currency}", &root, None, NOW_VN), "50.000 ₫");
+        assert_eq!(render_template("{emails.data[3].amount|money:=vnd_cur}", &root, None, NOW_VN), "50.000 ₫");
+        assert_eq!(render_template("{jpy_amt|cents:JPY}", &root, None, NOW_VN), "¥1.500");
+        assert_eq!(render_template("{clp_amt|cents:CLP}", &root, None, NOW_VN), "4.200 CLP");
     }
 
     #[test]
     fn pagination_builds_next_pages_merges_arrays_and_caps_at_ten() {
         let toml = r#"
-ten = "Stripe"
-[[o]]
-khoa = "key"
-ten = "Khoá"
-bi_mat = true
+name = "Stripe"
+[[field]]
+key = "key"
+label = "Khoá"
+secret = true
 
-[[hoi]]
-ten = "thu"
-url = "https://api.stripe.com/v1/charges?created[gte]={nay|lui:30}&limit=100"
-dau = { Authorization = "Bearer {o.key}" }
-mang = "data"
-con = "{trang.has_more}"
-them = "&starting_after={trang.data[-1].id}&page={trang_so}"
+[[request]]
+name = "emails"
+url = "https://api.stripe.com/v1/charges?created[gte]={now|days_ago:30}&limit=100"
+headers = { Authorization = "Bearer {field.key}" }
+items = "data"
+has_more = "{page.has_more}"
+next = "&starting_after={page.data[-1].id}&page={page_number}"
 
-[thanh]
-manh = [{ so = "{thu.data|dem}" }]
+[bar]
+pieces = [{ number = "{emails.data|count}" }]
 "#;
         let spec = Spec::parse("stripe", toml).unwrap();
         let secrets = BTreeMap::from([("key".into(), "sk_test_123".into())]);
@@ -3017,93 +3017,93 @@ manh = [{ so = "{thu.data|dem}" }]
     #[test]
     fn renders_all_block_types_and_hides_empty_conditionals() {
         let toml = r#"
-ten = "Thử"
-mo_ta = "Kiểm thử mọi khối"
-nhom = "Viết code"
+name = "Thử"
+description = "Kiểm thử mọi khối"
+group = "Viết code"
 icon = "i-node"
-nhip = 10
+interval = 10
 
-[[o]]
-khoa = "goi"
-ten = "Gói"
-mac_dinh = "react"
+[[field]]
+key = "package"
+label = "Gói"
+default = "react"
 
-[[hoi]]
-ten = "d"
-url = "https://api.example.com/{o.goi}"
+[[request]]
+name = "d"
+url = "https://api.example.com/{field.package}"
 
-[thanh]
-manh = [
-  { so = "{d.tong|gon}" },
-  { mo = "{o.goi}" },
-  { chu = "{d.doi|phan_tram}", mau = "{d.doi|dau}" },
-  { duong = "d.diem", mau = "{d.doi|dau}" },
+[bar]
+pieces = [
+  { number = "{d.total|short}" },
+  { dim = "{field.package}" },
+  { text = "{d.change|percent}", color = "{d.change|sign}" },
+  { line = "d.points", color = "{d.change|sign}" },
 ]
 
-[[the]]
-loai = "so_lon"
-gia_tri = "{d.tong|gon}"
-don_vi = "lượt"
-ghi_chu = "gói {o.goi}"
+[[card]]
+kind = "big_number"
+value = "{d.total|short}"
+unit = "lượt"
+note = "gói {field.package}"
 icon = "i-node"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{d.hom_nay|so}", nhan = "Hôm nay", ghi_chu = "mới" },
-  { gia_tri = "{d.tong|gon}", nhan = "Tổng" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{d.today|number}", label = "Hôm nay", note = "mới" },
+  { value = "{d.total|short}", label = "Tổng" },
 ]
 
-[[the]]
-loai = "ten_phan"
-ten = "Xu hướng"
+[[card]]
+kind = "heading"
+name = "Xu hướng"
 
-[[the]]
-loai = "bieu_do"
-diem = "d.diem"
-cot = true
-nhan = ["T2", "T3", "T4"]
+[[card]]
+kind = "chart"
+points = "d.points"
+columns = true
+labels = ["T2", "T3", "T4"]
 
-[[the]]
-loai = "bieu_do"
-diem = "d.diem"
-cot = false
+[[card]]
+kind = "chart"
+points = "d.points"
+columns = false
 
-[[the]]
-loai = "dong"
-lap = "d.muc"
-toi_da = 2
-tieu_de = "{ten}"
-phu = "{ma|hoa}"
-gia_tri = "{gia|tien:USD}"
-mau = "{doi|dau}"
-duong = "duong"
-thanh_duoi = "{gia|phan:d.muc.gia}"
-bam = "https://example.com/{ma}"
+[[card]]
+kind = "rows"
+repeat = "d.items"
+limit = 2
+title = "{name}"
+subtitle = "{symbol|upper}"
+value = "{price|money:USD}"
+color = "{change|sign}"
+line = "trend"
+progress_below = "{price|of_max:d.items.price}"
+link = "https://example.com/{symbol}"
 
-[[the]]
-loai = "o_nhiet"
-ngay = "d.nhiet"
+[[card]]
+kind = "heatmap"
+days = "d.heat"
 
-[[the]]
-loai = "ghi_chu"
-chu = "{d.an}"
-neu = "{d.an}"
+[[card]]
+kind = "note"
+text = "{d.hidden}"
+when = "{d.hidden}"
 
-[[the]]
-loai = "ghi_chu"
-chu = "Ghi chú hiện"
-neu = "{o.goi}"
+[[card]]
+kind = "note"
+text = "Ghi chú hiện"
+when = "{field.package}"
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở trang", url = "https://example.com/{o.goi}", chinh = true },
-  { ten = "Chép lệnh", chep = "npm i {o.goi}" },
-  { ten = "Độc hại", url = "javascript:alert(1)" },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở trang", url = "https://example.com/{field.package}", primary = true },
+  { name = "Chép lệnh", copy = "npm i {field.package}" },
+  { name = "Độc hại", url = "javascript:alert(1)" },
 ]
 "#;
-        let spec = Spec::parse("thu", toml).expect("phải đọc được plugin.toml");
+        let spec = Spec::parse("emails", toml).expect("phải đọc được plugin.toml");
         assert_eq!(spec.interval, 30, "nhịp tối thiểu 30 giây");
         assert_eq!(spec.icon_ref(), IconRef::Builtin("i-node"));
 
@@ -3111,16 +3111,16 @@ muc = [
         data.insert(
             "d".into(),
             json!({
-                "tong": 1_500_000,
-                "hom_nay": 42_000,
-                "doi": 3.2,
-                "diem": [10, 20, 40],
-                "nhiet": [0, 2, 5],
-                "an": "",
-                "muc": [
-                    {"ten": "Một", "ma": "a", "gia": 100.0, "doi": 1.5, "duong": [10, 20]},
-                    {"ten": "Hai", "ma": "b", "gia": 50.0, "doi": -2.0, "duong": [20, 10]},
-                    {"ten": "Ba", "ma": "c", "gia": 10.0, "doi": 0.0, "duong": [1, 1]}
+                "total": 1_500_000,
+                "today": 42_000,
+                "change": 3.2,
+                "points": [10, 20, 40],
+                "heat": [0, 2, 5],
+                "hidden": "",
+                "items": [
+                    {"name": "Một", "symbol": "a", "price": 100.0, "change": 1.5, "trend": [10, 20]},
+                    {"name": "Hai", "symbol": "b", "price": 50.0, "change": -2.0, "trend": [20, 10]},
+                    {"name": "Ba", "symbol": "c", "price": 10.0, "change": 0.0, "trend": [1, 1]}
                 ]
             }),
         );
@@ -3161,20 +3161,20 @@ muc = [
     }
 
     #[test]
-    fn command_json_direct_the_and_thanh_and_env() {
+    fn command_json_fills_card_bar_and_env() {
         let toml = r#"
-ten = "Script"
-lenh = ["python", "main.py"]
+name = "Script"
+command = ["python", "main.py"]
 
-[[o]]
-khoa = "api_key"
-ten = "Khoá"
-bi_mat = true
+[[field]]
+key = "api_key"
+label = "Khoá"
+secret = true
 
-[[o]]
-khoa = "ten"
-ten = "Tên"
-mac_dinh = "pilune"
+[[field]]
+key = "username"
+label = "Tên"
+default = "pilune"
 "#;
         let spec = Spec::parse("script", toml).unwrap();
         assert_eq!(spec.command_display(), "python main.py");
@@ -3182,17 +3182,17 @@ mac_dinh = "pilune"
         let secrets = BTreeMap::from([("api_key".into(), "s3cr3t".into())]);
         let env = spec.env_vars(&cfg, &secrets);
         assert!(env.contains(&("PILUNE_API_KEY".into(), "s3cr3t".into())));
-        assert!(env.contains(&("PILUNE_TEN".into(), "pilune".into())));
+        assert!(env.contains(&("PILUNE_USERNAME".into(), "pilune".into())));
 
         let mut data = Map::new();
         data.insert(
-            "lenh".into(),
+            "command".into(),
             json!({
-                "thanh": [{ "so": "42" }, { "mo": "mục" }],
-                "the": [
-                    { "loai": "so_lon", "gia_tri": "42", "ghi_chu": "giữ nguyên {ngoặc}" },
-                    { "loai": "bieu_do", "diem": [5, 10], "cot": true },
-                    { "loai": "nut", "muc": [{ "ten": "Chép", "chep": "abc" }, { "ten": "Lạ", "url": "file:///C:/x" }] }
+                "bar": [{ "number": "42" }, { "dim": "mục" }],
+                "card": [
+                    { "kind": "big_number", "value": "42", "note": "giữ nguyên {ngoặc}" },
+                    { "kind": "chart", "points": [5, 10], "columns": true },
+                    { "kind": "buttons", "items": [{ "name": "Chép", "copy": "abc" }, { "name": "Lạ", "url": "file:///C:/x" }] }
                 ]
             }),
         );
@@ -3207,31 +3207,31 @@ mac_dinh = "pilune"
     #[test]
     fn sequential_requests_and_missing_data_never_panic() {
         let toml = r#"
-ten = "Chuỗi"
-[[hoi]]
-ten = "mot"
+name = "Chuỗi"
+[[request]]
+name = "first"
 url = "https://api.example.com/user"
-[[hoi]]
-ten = "hai"
-url = "https://api.example.com/org/{mot.org_id}"
-cach = "POST"
-than = '{"org":"{mot.org_id}"}'
-[thanh]
-manh = [{ so = "{hai.count|gon}" }]
-[[the]]
-loai = "so_lon"
-gia_tri = "{hai.count|gon}"
-[[the]]
-loai = "bieu_do"
-diem = "hai.missing"
-[[the]]
-loai = "dong"
-lap = "hai.missing"
-tieu_de = "{x}"
+[[request]]
+name = "second"
+url = "https://api.example.com/org/{first.org_id}"
+method = "POST"
+body = '{"org":"{first.org_id}"}'
+[bar]
+pieces = [{ number = "{second.count|short}" }]
+[[card]]
+kind = "big_number"
+value = "{second.count|short}"
+[[card]]
+kind = "chart"
+points = "second.missing"
+[[card]]
+kind = "rows"
+repeat = "second.missing"
+title = "{x}"
 "#;
         let spec = Spec::parse("chuoi", toml).unwrap();
         let mut prev = Map::new();
-        prev.insert("mot".into(), json!({"org_id": "team-1"}));
+        prev.insert("first".into(), json!({"org_id": "team-1"}));
         let req2 = spec.prepare_request(1, &prev, &BTreeMap::new(), &BTreeMap::new(), NOW).unwrap().unwrap();
         assert_eq!(req2.method, "POST");
         assert_eq!(req2.url, "https://api.example.com/org/team-1");
@@ -3246,41 +3246,41 @@ tieu_de = "{x}"
     #[test]
     fn security_rules_enforce_https_fixed_host_and_secret_isolation() {
         let bad_http = r#"
-ten = "X"
-[[hoi]]
-ten = "a"
+name = "X"
+[[request]]
+name = "a"
 url = "http://api.example.com/v1"
 "#;
         assert!(Spec::parse("x", bad_http).is_err());
 
         let ok_local = r#"
-ten = "Local"
-[[hoi]]
-ten = "a"
+name = "Local"
+[[request]]
+name = "a"
 url = "http://localhost:8080/status"
 "#;
         assert!(Spec::parse("local", ok_local).is_ok());
 
         let dyn_host = r#"
-ten = "Dyn"
-[[o]]
-khoa = "host"
-ten = "Máy chủ"
-[[hoi]]
-ten = "a"
-url = "https://{o.host}/api"
+name = "Dyn"
+[[field]]
+key = "host"
+label = "Máy chủ"
+[[request]]
+name = "a"
+url = "https://{field.host}/api"
 "#;
         assert!(Spec::parse("dyn", dyn_host).is_err());
 
         let ok_domain = r#"
-ten = "SelfHost"
-[[o]]
-khoa = "host"
-ten = "Máy chủ"
-la_ten_mien = true
-[[hoi]]
-ten = "a"
-url = "https://{o.host}/api/stats"
+name = "SelfHost"
+[[field]]
+key = "host"
+label = "Máy chủ"
+is_host = true
+[[request]]
+name = "a"
+url = "https://{field.host}/api/stats"
 "#;
         let spec = Spec::parse("sh", ok_domain).unwrap();
         let good_cfg = BTreeMap::from([("host".into(), "plausible.my.dev".into())]);
@@ -3291,42 +3291,42 @@ url = "https://{o.host}/api/stats"
         assert!(spec.prepare_request(0, &Map::new(), &evil_cfg, &BTreeMap::new(), NOW).is_err());
 
         let secret_in_ui = r#"
-ten = "Leak"
-[[o]]
-khoa = "tok"
-ten = "Token"
-bi_mat = true
-[[hoi]]
-ten = "a"
+name = "Leak"
+[[field]]
+key = "tok"
+label = "Token"
+secret = true
+[[request]]
+name = "a"
 url = "https://api.example.com/me"
-dau = { Authorization = "Bearer {o.tok}" }
-[thanh]
-manh = [{ chu = "{o.tok}" }]
+headers = { Authorization = "Bearer {field.tok}" }
+[bar]
+pieces = [{ text = "{field.tok}" }]
 "#;
         assert!(Spec::parse("leak", secret_in_ui).is_err());
 
         let secret_in_cmd = r#"
-ten = "LeakCmd"
-lenh = ["python", "main.py", "{o.tok}"]
-[[o]]
-khoa = "tok"
-ten = "Token"
-bi_mat = true
+name = "LeakCmd"
+command = ["python", "main.py", "{field.tok}"]
+[[field]]
+key = "tok"
+label = "Token"
+secret = true
 "#;
         assert!(Spec::parse("leakcmd", secret_in_cmd).is_err());
 
         let ok_secret = r#"
-ten = "Auth"
-[[o]]
-khoa = "tok"
-ten = "Token"
-bi_mat = true
-[[hoi]]
-ten = "a"
+name = "Auth"
+[[field]]
+key = "tok"
+label = "Token"
+secret = true
+[[request]]
+name = "a"
 url = "https://api.example.com/me"
-dau = { Authorization = "Bearer {o.tok}" }
-[thanh]
-manh = [{ chu = "{a.user}" }]
+headers = { Authorization = "Bearer {field.tok}" }
+[bar]
+pieces = [{ text = "{a.user}" }]
 "#;
         let spec = Spec::parse("auth", ok_secret).unwrap();
         let secrets = BTreeMap::from([("tok".into(), "sk-live-secret-9999".into())]);
@@ -3367,9 +3367,9 @@ manh = [{ chu = "{a.user}" }]
     }
 
     #[test]
-    fn reverse_arithmetic_numeric_strings_and_request_neu_cho_loi() {
+    fn reverse_arithmetic_numeric_strings_and_allow_error_requests() {
         let root = json!({
-            "gia": [
+            "price": [
                 {"close": "345.67"},
                 {"close": "340.00"},
                 {"close": "330.50"}
@@ -3378,48 +3378,48 @@ manh = [{ chu = "{a.user}" }]
             "step": "2.5"
         });
         assert_eq!(
-            eval_pipeline("gia.close|dao", &root, None, NOW),
+            eval_pipeline("price.close|reverse", &root, None, NOW),
             json!(["330.50", "340.00", "345.67"])
         );
-        assert_eq!(render_template("{gia[0].close|tru:=gia[-1].close|so:2}", &root, None, NOW), "15,17");
-        assert_eq!(render_template("{base|cong_them:9.5|so}", &root, None, NOW), "110");
-        assert_eq!(render_template("{base|cong_them:=step|so}", &root, None, NOW), "103");
-        assert_eq!(render_template("{base|nhan_voi:2|so}", &root, None, NOW), "201");
-        assert_eq!(render_template("{base|nhan_voi:=step|so:2}", &root, None, NOW), "251,25");
-        assert_eq!(render_template("{base|chia:=step|so:1}", &root, None, NOW), "40,2");
+        assert_eq!(render_template("{price[0].close|subtract:=price[-1].close|number:2}", &root, None, NOW), "15,17");
+        assert_eq!(render_template("{base|add:9.5|number}", &root, None, NOW), "110");
+        assert_eq!(render_template("{base|add:=step|number}", &root, None, NOW), "103");
+        assert_eq!(render_template("{base|multiply:2|number}", &root, None, NOW), "201");
+        assert_eq!(render_template("{base|multiply:=step|number:2}", &root, None, NOW), "251,25");
+        assert_eq!(render_template("{base|divide:=step|number:1}", &root, None, NOW), "40,2");
 
         let toml = r#"
-ten = "Twelve"
-[[o]]
-khoa = "ma1"
-ten = "Mã 1"
-mac_dinh = "AAPL"
-[[o]]
-khoa = "ma2"
-ten = "Mã 2"
-khong_bat_buoc = true
-[[hoi]]
-ten = "a"
-url = "https://api.twelvedata.com/time_series?symbol={o.ma1}"
-[[hoi]]
-ten = "b"
-url = "https://api.twelvedata.com/time_series?symbol={o.ma2}"
-neu = "{o.ma2}"
-cho_loi = true
-[[the]]
-loai = "bieu_do"
-diem = "a.values.close|dao"
-cot = false
+name = "Twelve"
+[[field]]
+key = "ma1"
+label = "Mã 1"
+default = "AAPL"
+[[field]]
+key = "symbol2"
+label = "Mã 2"
+optional = true
+[[request]]
+name = "a"
+url = "https://api.twelvedata.com/time_series?symbol={field.ma1}"
+[[request]]
+name = "b"
+url = "https://api.twelvedata.com/time_series?symbol={field.symbol2}"
+when = "{field.symbol2}"
+allow_error = true
+[[card]]
+kind = "chart"
+points = "a.values.close|reverse"
+columns = false
 "#;
         let spec = Spec::parse("twelve", toml).unwrap();
         assert!(!spec.requests[0].allow_error);
         assert!(spec.requests[1].allow_error);
-        // ma2 trống -> bước 2 trả Ok(None) (bỏ qua, không lỗi).
+        // symbol2 trống -> bước 2 trả Ok(None) (bỏ qua, không lỗi).
         assert!(spec.prepare_request(1, &Map::new(), &BTreeMap::new(), &BTreeMap::new(), NOW).unwrap().is_none());
-        let cfg = BTreeMap::from([("ma2".into(), "MSFT".into())]);
+        let cfg = BTreeMap::from([("symbol2".into(), "MSFT".into())]);
         assert!(spec.prepare_request(1, &Map::new(), &cfg, &BTreeMap::new(), NOW).unwrap().is_some());
 
-        // Mảng chuỗi số vẽ được biểu đồ đường sau |dao.
+        // Mảng chuỗi số vẽ được biểu đồ đường sau |reverse.
         let mut data = Map::new();
         data.insert("a".into(), json!({"values": [{"close": "40.0"}, {"close": "20.0"}, {"close": "10.0"}]}));
         let face = spec.render(&data, &BTreeMap::new(), NOW);
@@ -3428,43 +3428,43 @@ cot = false
 
     #[test]
     fn daily_history_records_overwrites_trims_90_days_and_resets_on_input_change() {
-        // Ô bí mật không được đưa vào [[nho]].
+        // Ô bí mật không được đưa vào [[remember]].
         let bad = r#"
-ten = "X"
-[[o]]
-khoa = "khoa"
-bi_mat = true
-[[hoi]]
-ten = "u"
+name = "X"
+[[field]]
+key = "key"
+secret = true
+[[request]]
+name = "u"
 url = "https://api.x.com/2/users/by/username/a"
-dau = { Authorization = "Bearer {o.khoa}" }
-[[nho]]
-ten = "theo_doi"
-gia_tri = "{o.khoa}"
+headers = { Authorization = "Bearer {field.key}" }
+[[remember]]
+name = "followers"
+value = "{field.key}"
 "#;
         assert!(Spec::parse("x-bad", bad).is_err());
 
         let toml = r#"
-ten = "X"
-[[hoi]]
-ten = "u"
+name = "X"
+[[request]]
+name = "u"
 url = "https://api.x.com/2/users/by/username/a"
-[[nho]]
-ten = "theo_doi"
-gia_tri = "{u.followers}"
-[thanh]
-manh = [
-  { so = "{u.followers|gon}" },
-  { chu = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|so:+}", mau = "{nho.theo_doi[-1].so|tru:=nho.theo_doi[0].so|dau}", neu = "{nho.theo_doi[1].ngay}" },
+[[remember]]
+name = "followers"
+value = "{u.followers}"
+[bar]
+pieces = [
+  { number = "{u.followers|short}" },
+  { text = "{remember.followers[-1].value|subtract:=remember.followers[0].value|number:+}", color = "{remember.followers[-1].value|subtract:=remember.followers[0].value|sign}", when = "{remember.followers[1].date}" },
 ]
-[[the]]
-loai = "bieu_do"
-diem = "nho.theo_doi.so"
-nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
+[[card]]
+kind = "chart"
+points = "remember.followers.value"
+labels = ["{remember.followers[0].date|date}", "Hôm nay"]
 "#;
         let spec = Spec::parse("x", toml).unwrap();
         assert_eq!(spec.keeps.len(), 1);
-        assert_eq!(spec.keeps[0].name, "theo_doi");
+        assert_eq!(spec.keeps[0].name, "followers");
 
         let mut hist = History::default();
         let cfg = BTreeMap::new();
@@ -3473,13 +3473,13 @@ nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
         let mut d1 = Map::new();
         d1.insert("u".into(), json!({"followers": 100}));
         assert!(hist.record(&spec, &d1, &cfg, 111, NOW));
-        assert_eq!(hist.day["theo_doi"].len(), 1);
-        assert_eq!(hist.day["theo_doi"][0].so, 100.0);
+        assert_eq!(hist.day["followers"].len(), 1);
+        assert_eq!(hist.day["followers"][0].value, 100.0);
 
         d1.insert("u".into(), json!({"followers": 120}));
         assert!(hist.record(&spec, &d1, &cfg, 111, Now { unix: NOW.unix + 3_600, tz: 0 }));
-        assert_eq!(hist.day["theo_doi"].len(), 1);
-        assert_eq!(hist.day["theo_doi"][0].so, 120.0);
+        assert_eq!(hist.day["followers"].len(), 1);
+        assert_eq!(hist.day["followers"][0].value, 120.0);
         // Giá trị không đổi trong ngày thì không cần ghi lại.
         assert!(!hist.record(&spec, &d1, &cfg, 111, Now { unix: NOW.unix + 7_200, tz: 0 }));
 
@@ -3488,12 +3488,12 @@ nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
         let mut d2 = Map::new();
         d2.insert("u".into(), json!({"followers": 170}));
         assert!(hist.record(&spec, &d2, &cfg, 111, day2));
-        assert_eq!(hist.day["theo_doi"].len(), 2);
-        assert_eq!(hist.day["theo_doi"][0].ngay, "2026-12-25");
-        assert_eq!(hist.day["theo_doi"][1].ngay, "2026-12-26");
+        assert_eq!(hist.day["followers"].len(), 2);
+        assert_eq!(hist.day["followers"][0].date, "2026-12-25");
+        assert_eq!(hist.day["followers"][1].date, "2026-12-26");
 
-        // Dựng giao diện dùng `nho.theo_doi` để tính chênh lệch và vẽ biểu đồ.
-        d2.insert("nho".into(), hist.to_value());
+        // Dựng giao diện dùng `remember.followers` để tính chênh lệch và vẽ biểu đồ.
+        d2.insert("remember".into(), hist.to_value());
         let face = spec.render(&d2, &cfg, day2);
         assert_eq!(face.chip[1], Bit::Text("+50".into(), Tone::Good));
         assert!(matches!(&face.card[0], Block::Chart(c) if c.points == [0.0, 1.0] && c.labels == ["25/12", "Hôm nay"]));
@@ -3505,40 +3505,40 @@ nhan = ["{nho.theo_doi[0].ngay|ngay}", "Hôm nay"]
             d.insert("u".into(), json!({"followers": 1000 + i}));
             hist90.record(&spec, &d, &cfg, 111, Now::utc(NOW.unix + i * 86_400));
         }
-        assert_eq!(hist90.day["theo_doi"].len(), MAX_HISTORY_DAYS);
-        assert_eq!(hist90.day["theo_doi"].first().unwrap().so, 1005.0);
-        assert_eq!(hist90.day["theo_doi"].last().unwrap().so, 1094.0);
+        assert_eq!(hist90.day["followers"].len(), MAX_HISTORY_DAYS);
+        assert_eq!(hist90.day["followers"].first().unwrap().value, 1005.0);
+        assert_eq!(hist90.day["followers"].last().unwrap().value, 1094.0);
 
         // Đổi tài khoản (sig khác) -> bỏ toàn bộ lịch sử cũ.
         let mut d_new = Map::new();
         d_new.insert("u".into(), json!({"followers": 50}));
         assert!(hist90.record(&spec, &d_new, &cfg, 222, Now::utc(NOW.unix + 95 * 86_400)));
         assert_eq!(hist90.sig, 222);
-        assert_eq!(hist90.day["theo_doi"].len(), 1);
-        assert_eq!(hist90.day["theo_doi"][0].so, 50.0);
+        assert_eq!(hist90.day["followers"].len(), 1);
+        assert_eq!(hist90.day["followers"][0].value, 50.0);
     }
 
     #[test]
     fn oauth_requires_fixed_https_and_secret() {
         let src = r#"
-ten = "Ví dụ"
-[[o]]
-khoa = "k"
-bi_mat = true
-[dang_nhap]
-may_chu = "https://example.org"
-quyen = ["read"]
-o = "k"
-[[hoi]]
-ten = "so"
+name = "Ví dụ"
+[[field]]
+key = "k"
+secret = true
+[login]
+server = "https://example.org"
+scopes = ["read"]
+field = "k"
+[[request]]
+name = "stats"
 url = "https://api.example.org/"
-dau = { Authorization = "Bearer {o.k}" }
+headers = { Authorization = "Bearer {field.k}" }
 "#;
         assert!(Spec::parse("demo", src).is_ok());
-        for bad in ["http://localhost", "https://{o.k}", "https://host/?a={o.k}"] {
+        for bad in ["http://localhost", "https://{field.k}", "https://host/?a={field.k}"] {
             assert!(Spec::parse("demo", &src.replace("https://example.org", bad)).is_err());
         }
-        assert!(Spec::parse("demo", &src.replace("bi_mat = true", "bi_mat = false")).is_err());
+        assert!(Spec::parse("demo", &src.replace("secret = true", "secret = false")).is_err());
         assert!(Spec::parse("demo", &src.replace("https://api.example.org/", "http://localhost/")).is_err());
     }
 
@@ -3546,81 +3546,81 @@ dau = { Authorization = "Bearer {o.k}" }
     fn google_service_account_spec_isolates_token_and_url_filter_encodes_segment() {
         // Ô khoá Google phải là ô bí mật.
         let non_secret = r#"
-ten = "GSC"
-[[o]]
-khoa = "khoa_json"
+name = "GSC"
+[[field]]
+key = "key_json"
 [google]
-khoa = "khoa_json"
-quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
-[[hoi]]
-ten = "t"
+key = "key_json"
+scopes = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[request]]
+name = "t"
 url = "https://searchconsole.googleapis.com/webmasters/v3/sites/a/searchAnalytics/query"
 "#;
         assert!(Spec::parse("gsc-bad", non_secret).is_err());
 
-        // Không được đưa {google.token} lên thanh, thẻ hay [[nho]].
+        // Không được đưa {google.token} lên thanh, thẻ hay [[remember]].
         let leak_bar = r#"
-ten = "GSC"
-[[o]]
-khoa = "khoa_json"
-bi_mat = true
+name = "GSC"
+[[field]]
+key = "key_json"
+secret = true
 [google]
-khoa = "khoa_json"
-quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
-[[hoi]]
-ten = "t"
+key = "key_json"
+scopes = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[request]]
+name = "t"
 url = "https://searchconsole.googleapis.com/webmasters/v3/sites/a/searchAnalytics/query"
-[thanh]
-manh = [{ chu = "{google.token}" }]
+[bar]
+pieces = [{ text = "{google.token}" }]
 "#;
         assert!(Spec::parse("gsc-leak", leak_bar).is_err());
 
         let leak_keep = r#"
-ten = "GSC"
-[[o]]
-khoa = "khoa_json"
-bi_mat = true
+name = "GSC"
+[[field]]
+key = "key_json"
+secret = true
 [google]
-khoa = "khoa_json"
-quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
-[[hoi]]
-ten = "t"
+key = "key_json"
+scopes = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[request]]
+name = "t"
 url = "https://searchconsole.googleapis.com/webmasters/v3/sites/a/searchAnalytics/query"
-[[nho]]
-ten = "x"
-gia_tri = "{google.token}"
+[[remember]]
+name = "x"
+value = "{google.token}"
 "#;
         assert!(Spec::parse("gsc-leak-keep", leak_keep).is_err());
 
         let ok = r#"
-ten = "Search Console"
-[[o]]
-khoa = "khoa_json"
-bi_mat = true
-[[o]]
-khoa = "trang"
+name = "Search Console"
+[[field]]
+key = "key_json"
+secret = true
+[[field]]
+key = "site"
 [google]
-khoa = "khoa_json"
-quyen = ["https://www.googleapis.com/auth/webmasters.readonly"]
-[[hoi]]
-ten = "tong"
-cach = "POST"
-url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{o.trang|url}/searchAnalytics/query"
-dau = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
-than = '{"startDate":"2026-12-01","endDate":"2026-12-25"}'
-[thanh]
-manh = [{ so = "{tong.rows[0].clicks|so}" }]
-[[the]]
-loai = "bieu_do"
-diem = "ga.rows.metricValues.value|phang"
-[[the]]
-loai = "nut"
-muc = [{ ten = "Mở", url = "https://search.google.com/search-console?resource_id={o.trang|url}" }]
+key = "key_json"
+scopes = ["https://www.googleapis.com/auth/webmasters.readonly"]
+[[request]]
+name = "totals"
+method = "POST"
+url = "https://searchconsole.googleapis.com/webmasters/v3/sites/{field.site|url}/searchAnalytics/query"
+headers = { Authorization = "Bearer {google.token}", Content-Type = "application/json" }
+body = '{"startDate":"2026-12-01","endDate":"2026-12-25"}'
+[bar]
+pieces = [{ number = "{totals.rows[0].clicks|number}" }]
+[[card]]
+kind = "chart"
+points = "ga.rows.metricValues.value|flatten"
+[[card]]
+kind = "buttons"
+items = [{ name = "Mở", url = "https://search.google.com/search-console?resource_id={field.site|url}" }]
 "#;
         assert!(Spec::parse("other", &ok.replace("searchconsole.googleapis.com", "example.org")).is_err());
         let spec = Spec::parse("search-console", ok).unwrap();
         let g = spec.google.as_ref().expect("phải có cấu hình google");
-        assert_eq!(g.key_field, "khoa_json");
+        assert_eq!(g.key_field, "key_json");
         let private = BTreeMap::from([(g.key_field.clone(), "private-json".to_string())]);
         assert!(!spec.env_vars(&BTreeMap::new(), &private).iter().any(|(_, v)| v == "private-json"));
         let root = spec.request_root(&Map::new(), &BTreeMap::new(), &private, None, NOW);
@@ -3630,7 +3630,7 @@ muc = [{ ten = "Mở", url = "https://search.google.com/search-console?resource_
         assert!(hosts.iter().any(|h| h == "searchconsole.googleapis.com"));
         assert!(hosts.iter().any(|h| h == "oauth2.googleapis.com"));
 
-        let cfg = BTreeMap::from([("trang".into(), "https://example.com/".into())]);
+        let cfg = BTreeMap::from([("site".into(), "https://example.com/".into())]);
         let req = spec
             .prepare_request_with_google(0, &Map::new(), &cfg, &BTreeMap::new(), Some("ya29.tok_secret"), NOW)
             .unwrap()
@@ -3645,7 +3645,7 @@ muc = [{ ten = "Mở", url = "https://search.google.com/search-console?resource_
         // Kiểm tra lọc url trong nút và chiếu khoá qua mảng lồng nhau cho GA4.
         let mut data = Map::new();
         data.insert("google".into(), json!({"token": "ya29.tok_secret"}));
-        data.insert("tong".into(), json!({"rows": [{"clicks": 42}]}));
+        data.insert("totals".into(), json!({"rows": [{"clicks": 42}]}));
         data.insert(
             "ga".into(),
             json!({"rows": [

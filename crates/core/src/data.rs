@@ -263,7 +263,7 @@ impl Tool {
             Tool::Codex => "codex",
             Tool::Antigravity => "antigravity",
             Tool::OpenCode => "opencode",
-            Tool::Other => "khac",
+            Tool::Other => "other",
         }
     }
 }

@@ -145,7 +145,7 @@ fn make_plugin(id: &str, entries: &[(&str, &str)], state: PluginState) -> Plugin
         command: spec.command_display(),
         fields,
         steps: spec.steps.clone(),
-        login: spec.login.as_ref().map(|l| (l.o.clone(), pilune_core::widget::LoginState::Ready)),
+        login: spec.login.as_ref().map(|l| (l.field.clone(), pilune_core::widget::LoginState::Ready)),
         key_page: spec.key_page.clone(),
         help: spec.help.clone(),
         state,
@@ -167,7 +167,7 @@ fn app(ink: &Ink) -> App {
     let coin = coin_json();
     app.widgets.plugins.push(make_plugin(
         "npm",
-        &[("tuan", &npm_week), ("goi", NPM_PACKAGE_JSON)],
+        &[("week", &npm_week), ("subscriptions", NPM_PACKAGE_JSON)],
         PluginState::Ok(NOW_UNIX - 120),
     ));
     app.widgets.plugins.push(make_plugin(
@@ -177,7 +177,7 @@ fn app(ink: &Ink) -> App {
     ));
     app.widgets.plugins.push(make_plugin(
         "coin",
-        &[("gia", &coin)],
+        &[("price", &coin)],
         PluginState::Ok(NOW_UNIX - 60),
     ));
     app
@@ -215,12 +215,12 @@ fn bundled_plugins_render_chips_and_cards_cleanly() {
     for id in ["npm", "crates-io", "coin"] {
         let wid = intern(id);
         let card = view::card(&cx, &Card::Widget(wid));
-        let laid = look(&format!("the-plugin-{id}"), &ink, &card);
+        let laid = look(&format!("card-plugin-{id}"), &ink, &card);
         assert_eq!(laid.rect.w, 380.0, "{id}");
         assert!(laid.rect.h > 180.0, "{id}: thẻ quá thấp {:?}", laid.rect);
 
         let chip = view::cluster(&cx, Cluster::Widget(wid));
-        let chip_laid = look(&format!("cum-plugin-{id}"), &ink, &chip);
+        let chip_laid = look(&format!("chip-plugin-{id}"), &ink, &chip);
         assert!(chip_laid.rect.w > 60.0, "{id}: cụm quá hẹp {:?}", chip_laid.rect);
     }
 }
@@ -232,13 +232,13 @@ fn plugin_setup_and_failed_states_draw_cleanly_with_builtin_icon() {
     app.clock = Clock { unix: NOW_UNIX, year: 2026, month: 12, day: 25, weekday: 4, hour: 17, minute: 0 };
     app.widgets.plugins.push(make_plugin("npm", &[], PluginState::NeedsSetup));
     let coin = coin_json();
-    let mut failed = make_plugin("coin", &[("gia", &coin)], PluginState::Ok(NOW_UNIX - 60));
+    let mut failed = make_plugin("coin", &[("price", &coin)], PluginState::Ok(NOW_UNIX - 60));
     failed.state = PluginState::Failed(pilune_core::t!("Đã hỏi quá nhiều lần, hãy thử lại sau", "Too many requests. Try again later").into());
     app.widgets.plugins.push(failed);
     let cx = Cx::new(&app, 0, &ink);
-    look("cum-plugin-npm-setup", &ink, &view::cluster(&cx, Cluster::Widget(intern("npm"))));
-    look("the-plugin-npm-setup", &ink, &view::card(&cx, &Card::Widget(intern("npm"))));
-    look("the-plugin-coin-loi", &ink, &view::card(&cx, &Card::Widget(intern("coin"))));
+    look("chip-plugin-npm-setup", &ink, &view::cluster(&cx, Cluster::Widget(intern("npm"))));
+    look("card-plugin-npm-setup", &ink, &view::card(&cx, &Card::Widget(intern("npm"))));
+    look("card-plugin-coin-error", &ink, &view::card(&cx, &Card::Widget(intern("coin"))));
 }
 
 #[test]
@@ -248,13 +248,13 @@ fn account_settings() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     for (name, state, key) in [
-        ("chua", LoginState::Ready, false),
-        ("cho", LoginState::Waiting, false),
-        ("xong", LoginState::Connected, false),
-        ("khoa", LoginState::Ready, true),
+        ("locked", LoginState::Ready, false),
+        ("wait", LoginState::Waiting, false),
+        ("done", LoginState::Connected, false),
+        ("key", LoginState::Ready, true),
     ] {
         let mut dub = make_plugin("dub", &[], PluginState::Off);
-        dub.login = Some(("khoa".into(), state));
+        dub.login = Some(("key".into(), state));
         app.widgets.plugins = vec![dub];
         let s = Settings { tab: Tab::Plugins, plugin: Some("dub"), show_key: key, ..Settings::default() };
         let frame = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
@@ -318,27 +318,27 @@ fn setup_pages() {
         }
     }
     s.plugin = Some("stripe");
-    s.editing = Some(Slot::Secret("stripe", "khoa".into()));
+    s.editing = Some(Slot::Secret("stripe", "key".into()));
     s.text = "rk_live_fake_secret".into();
-    render(&app, "nhap-khoa", &s);
-    s.stage_field("khoa", "rk_live_fake_secret");
+    render(&app, "enter-key", &s);
+    s.stage_field("key", "rk_live_fake_secret");
     s.plugin_form.result = Some(Err(pilune_core::t!("Thiếu quyền đọc, hãy kiểm tra quyền đã chọn", "Read access denied. Check the permissions").into()));
-    render(&app, "loi", &s);
+    render(&app, "error", &s);
     s.plugin_form.result = Some(Ok(pilune_core::t!("850 USD · 12 đơn", "$850 · 12 orders").into()));
     s.plugin_form.draft.clear();
     let stripe = app.widgets.plugins.iter_mut().find(|p| p.id == "stripe").unwrap();
     stripe.fields[0].value = "••••••••".into();
-    render(&app, "thanh-cong", &s);
+    render(&app, "success", &s);
     for (name, state) in [
-        ("cho", pilune_core::widget::LoginState::Waiting),
-        ("ket-noi", pilune_core::widget::LoginState::Connected),
-        ("dang-xuat", pilune_core::widget::LoginState::SigningOut),
-        ("phien-may", pilune_core::widget::LoginState::Local { tool: "vercel", connected: false }),
-        ("da-noi", pilune_core::widget::LoginState::Local { tool: "vercel", connected: true }),
+        ("wait", pilune_core::widget::LoginState::Waiting),
+        ("connections", pilune_core::widget::LoginState::Connected),
+        ("sign-out", pilune_core::widget::LoginState::SigningOut),
+        ("machine-session", pilune_core::widget::LoginState::Local { tool: "vercel", connected: false }),
+        ("connected", pilune_core::widget::LoginState::Local { tool: "vercel", connected: true }),
     ] {
-        let id = if name == "phien-may" || name == "da-noi" { "vercel" } else { "dub" };
+        let id = if name == "machine-session" || name == "connected" { "vercel" } else { "dub" };
         let p = app.widgets.plugins.iter_mut().find(|p| p.id == id).unwrap();
-        p.login = Some(("khoa".into(), state));
+        p.login = Some(("key".into(), state));
         let s = Settings { tab: Tab::Plugins, plugin: Some(id), ..Settings::default() };
         render(&app, name, &s);
     }
@@ -354,7 +354,7 @@ fn old_check_cannot_clear_a_new_draft_when_reopening_the_same_plugin() {
     let run = |app: &mut App, action| app.on(10, Msg::Do(0, Action::Settings(action)));
     let check = |app: &mut App, channel| {
         run(app, Do::Plugin(Some("youtube")));
-        app.settings.as_mut().unwrap().stage_field("kenh", channel);
+        app.settings.as_mut().unwrap().stage_field("channel", channel);
         run(app, Do::CheckPlugin);
         app.settings.as_ref().unwrap().plugin_form.checking.unwrap()
     };
@@ -364,7 +364,7 @@ fn old_check_cannot_clear_a_new_draft_when_reopening_the_same_plugin() {
     app.on(11, Msg::Event(Event::PluginChecked("youtube", old, Default::default(), Ok("42".into()))));
     let form = &app.settings.as_ref().unwrap().plugin_form;
     assert_eq!(form.checking, Some(new));
-    assert_eq!(form.draft["kenh"], "@two");
+    assert_eq!(form.draft["channel"], "@two");
 }
 
 #[test]
@@ -385,9 +385,9 @@ fn setup_click_and_failed_check_keep_the_draft_private() {
     app.on(1, Msg::Do(0, open));
     assert_eq!(app.settings.as_ref().unwrap().tab, Tab::Plugins);
     let run = |app: &mut App, action| app.on(2, Msg::Do(0, Action::Settings(action)));
-    run(&mut app, Do::Edit(Some(Slot::Secret("youtube", "khoa".into()))));
+    run(&mut app, Do::Edit(Some(Slot::Secret("youtube", "key".into()))));
     run(&mut app, Do::Typing("  demo-key\r\n".into()));
-    run(&mut app, Do::Edit(Some(Slot::Text("plugin.youtube".into(), "kenh".into()))));
+    run(&mut app, Do::Edit(Some(Slot::Text("plugin.youtube".into(), "channel".into()))));
     run(&mut app, Do::Typing("https://youtube.com/@demo/videos".into()));
     let fx = run(&mut app, Do::CheckPlugin);
     assert!(!fx.iter().any(|f| matches!(f, Effect::EditConfig(_))));
@@ -395,12 +395,12 @@ fn setup_click_and_failed_check_keep_the_draft_private() {
         Effect::Settings(Ask::CheckPlugin(c)) => Some(c),
         _ => None,
     }).unwrap();
-    assert_eq!(req.secrets["khoa"], "demo-key");
-    assert_eq!(req.public["kenh"], "@demo");
-    assert!(!req.public.contains_key("khoa"));
+    assert_eq!(req.secrets["key"], "demo-key");
+    assert_eq!(req.public["channel"], "@demo");
+    assert!(!req.public.contains_key("key"));
     let fx = app.on(3, Msg::Event(Event::PluginChecked(req.id, req.turn, req.public.clone(), Err("error".into()))));
     assert!(!fx.iter().any(|f| matches!(f, Effect::EditConfig(_))));
-    assert_eq!(app.settings.as_ref().unwrap().plugin_form.draft["khoa"], "demo-key");
+    assert_eq!(app.settings.as_ref().unwrap().plugin_form.draft["key"], "demo-key");
     run(&mut app, Do::CheckPlugin);
     let next = app.settings.as_ref().unwrap().plugin_form.checking.unwrap();
     let fx = app.on(4, Msg::Event(Event::PluginChecked(req.id, next, req.public.clone(), Ok("42".into()))));
@@ -412,7 +412,7 @@ fn setup_click_and_failed_check_keep_the_draft_private() {
     custom.id = "demo";
     app.widgets.plugins.push(custom.clone());
     run(&mut app, Do::Plugin(Some("demo")));
-    app.settings.as_mut().unwrap().stage_field("khoa", "draft");
+    app.settings.as_mut().unwrap().stage_field("key", "draft");
     custom.fields[0].secret = false;
     app.on(5, Msg::Event(Event::Plugins(vec![custom])));
     assert!(app.settings.as_ref().unwrap().plugin_form.draft.is_empty());

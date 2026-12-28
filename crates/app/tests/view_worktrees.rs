@@ -34,11 +34,11 @@ fn sessions_and_trees() {
         });
     }
     for (page, name) in [
-        (Page::Agents, "phien-agent"),
-        (Page::Project, "phien-worktree"),
-        (Page::Project, "phien-don"),
+        (Page::Agents, "session-agent"),
+        (Page::Project, "session-worktree"),
+        (Page::Project, "session-cleanup"),
     ] {
-        if name == "phien-don" {
+        if name == "session-cleanup" {
             app.trees.confirm = app
                 .trees
                 .rows

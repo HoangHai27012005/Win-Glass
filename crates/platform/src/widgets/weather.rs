@@ -126,11 +126,11 @@ impl Drop for Weather {
 impl Weather {
     pub fn start(ctx: &Ctx) -> Self {
         let cache_path = ctx.local.join("weather.json");
-        let cfg = ctx.config.thoi_tiet.clone();
+        let cfg = ctx.config.weather.clone();
         let mut cached = None;
         let mut last_ok = 0;
 
-        if !cfg.noi.trim().is_empty()
+        if !cfg.place.trim().is_empty()
             && let Some(c) = load_json::<WeatherReport>(&cache_path)
             && same_place(&c, &cfg)
         {
@@ -154,7 +154,7 @@ impl Weather {
             }
             let due = {
                 let st = s.inner.lock().unwrap();
-                !st.cfg.noi.trim().is_empty() && (st.dirty || st.retry.due(unix_now()))
+                !st.cfg.place.trim().is_empty() && (st.dirty || st.retry.due(unix_now()))
             };
             if due {
                 fetch_aside(&s);
@@ -171,7 +171,7 @@ impl Source for Weather {
         }
         let stale = {
             let st = self.shared.inner.lock().unwrap();
-            !st.cfg.noi.trim().is_empty()
+            !st.cfg.place.trim().is_empty()
                 && st
                     .cached
                     .as_ref()
@@ -183,14 +183,14 @@ impl Source for Weather {
     }
 
     fn config(&mut self, config: &Config) {
-        let next = &config.thoi_tiet;
+        let next = &config.weather;
         let should_fetch = {
             let mut st = self.shared.inner.lock().unwrap();
             if st.cfg == *next {
                 return;
             }
             st.cfg = next.clone();
-            if next.noi.trim().is_empty() {
+            if next.place.trim().is_empty() {
                 st.cached = None;
                 st.dirty = false;
                 st.retry.reset();
@@ -212,7 +212,7 @@ impl Source for Weather {
 }
 
 fn same_place(rep: &WeatherReport, cfg: &WeatherConfig) -> bool {
-    (rep.lat - cfg.vi_do).abs() < 0.01 && (rep.lon - cfg.kinh_do).abs() < 0.01
+    (rep.lat - cfg.latitude).abs() < 0.01 && (rep.lon - cfg.longitude).abs() < 0.01
 }
 
 fn fetch_aside(shared: &Arc<Shared>) {
@@ -228,7 +228,7 @@ fn fetch_aside(shared: &Arc<Shared>) {
             }
             let (cfg, prev) = {
                 let mut st = s.inner.lock().unwrap();
-                if st.cfg.noi.trim().is_empty() {
+                if st.cfg.place.trim().is_empty() {
                     st.dirty = false;
                     return;
                 }
@@ -273,12 +273,12 @@ fn fetch_aside(shared: &Arc<Shared>) {
 }
 
 fn same_place_cfg(a: &WeatherConfig, b: &WeatherConfig) -> bool {
-    a.noi == b.noi && (a.vi_do - b.vi_do).abs() < 1e-6 && (a.kinh_do - b.kinh_do).abs() < 1e-6
+    a.place == b.place && (a.latitude - b.latitude).abs() < 1e-6 && (a.longitude - b.longitude).abs() < 1e-6
 }
 
 fn fetch_weather(cfg: &WeatherConfig, prev: Option<WeatherReport>) -> (Option<WeatherReport>, Option<String>, bool) {
-    let lat = cfg.vi_do;
-    let lon = cfg.kinh_do;
+    let lat = cfg.latitude;
+    let lon = cfg.longitude;
     let forecast_url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&timezone=auto\
          &current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,\
@@ -717,7 +717,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pilune-weather-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let cfg = Config {
-            thoi_tiet: WeatherConfig { noi: "Hà Nội".into(), vi_do: 21.0245, kinh_do: 105.8412 },
+            weather: WeatherConfig { place: "Hà Nội".into(), latitude: 21.0245, longitude: 105.8412 },
             ..Default::default()
         };
         let rep = WeatherReport {
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     #[ignore = "gọi mạng thật tới Open-Meteo bằng toạ độ Hà Nội"]
     fn live_open_meteo_smoke() {
-        let cfg = WeatherConfig { noi: "Hà Nội".into(), vi_do: 21.0285, kinh_do: 105.8542 };
+        let cfg = WeatherConfig { place: "Hà Nội".into(), latitude: 21.0285, longitude: 105.8542 };
         let (rep, err, ok) = fetch_weather(&cfg, None);
         assert!(ok);
         assert!(err.is_none(), "{err:?}");

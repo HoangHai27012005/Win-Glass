@@ -52,7 +52,7 @@ impl Drop for News {
 impl News {
     pub fn start(ctx: &Ctx) -> Self {
         let cache_path = ctx.local.join("news.json");
-        let urls = ctx.config.tin.nguon.clone();
+        let urls = ctx.config.news.sources.clone();
         let mut cached = None;
         let mut last_ok = 0;
 
@@ -92,7 +92,7 @@ impl News {
 
 impl Source for News {
     fn config(&mut self, config: &Config) {
-        let next = &config.tin.nguon;
+        let next = &config.news.sources;
         let should_fetch = {
             let mut st = self.shared.inner.lock().unwrap();
             if st.urls == *next {
@@ -871,7 +871,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pilune-news-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cfg = Config {
-            tin: pilune_core::config::NewsConfig { nguon: vec![format!("http://127.0.0.1:{port}/rss.xml")] },
+            news: pilune_core::config::NewsConfig { sources: vec![format!("http://127.0.0.1:{port}/rss.xml")] },
             ..Default::default()
         };
         let (tx, rx) = mpsc::channel();

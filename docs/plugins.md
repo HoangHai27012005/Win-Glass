@@ -61,41 +61,41 @@ A plugin is a folder with one `plugin.toml` in `%APPDATA%\Pilune\plugin\<name>\`
 This one shows weekly npm downloads:
 
 ```toml
-ten = "npm"                          # name
-mo_ta = "Weekly downloads"           # description
-nhom = "Viết code"                   # group in Settings
-icon = "k-data-trending"             # built-in icon, or a PNG in the folder
-nhip = 3600                          # seconds between reads, at least 30
+name = "npm"
+description = "Weekly downloads"
+group = "Viết code"       # group in Settings
+icon = "k-data-trending"  # built-in icon, or a PNG in the folder
+interval = 3600           # seconds between reads, at least 30
 
-[[buoc]]                             # optional, repeat in display order
-chu = "Find the package on npm."
+[[step]]                  # optional, repeat in display order
+text = "Find the package on npm."
 link = "https://www.npmjs.com/search?q=react"
 
-[[buoc]]
-chu = "Paste the link or package name."
+[[step]]
+text = "Paste the link or package name."
 
-[[o]]                                # a field the user fills in
-khoa = "goi"
-ten = "Package"
-goi_y = "react"
-giai_thich = "Include the @scope if present."
-mac_dinh = "react"
+[[field]]                 # a field the user fills in
+key = "package"
+label = "Package"
+placeholder = "react"
+help = "Include the @scope if present."
+default = "react"
 
-[[hoi]]                              # a request; later ones can use earlier results
-ten = "tuan"
-url = "https://api.npmjs.org/downloads/range/last-month/{o.goi}"
+[[request]]               # a request; later ones can use earlier results
+name = "week"
+url = "https://api.npmjs.org/downloads/range/last-month/{field.package}"
 
-[thanh]                              # what the bar shows
-manh = [{ so = "{tuan.downloads[-7:].downloads|cong|gon}" }, { mo = "week" }]
+[bar]                     # what the bar shows
+pieces = [{ number = "{week.downloads[-7:].downloads|sum|short}" }, { dim = "week" }]
 
-[[the]]                              # blocks in the card, top to bottom
-loai = "so_lon"
-gia_tri = "{tuan.downloads[-7:].downloads|cong|gon}"
-don_vi = "downloads this week"
+[[card]]                  # blocks in the card, top to bottom
+kind = "big_number"
+value = "{week.downloads[-7:].downloads|sum|short}"
+unit = "downloads this week"
 
-[[the]]
-loai = "bieu_do"
-diem = "tuan.downloads.downloads"
+[[card]]
+kind = "chart"
+points = "week.downloads.downloads"
 ```
 
 Open Settings → Plugins → **Open plugins folder**, add the folder, press **Reload**, then add the plugin to the bar.
@@ -104,14 +104,14 @@ Open Settings → Plugins → **Open plugins folder**, add the folder, press **R
 
 | Key | Meaning |
 |---|---|
-| `[[buoc]]` | One short sentence in `chu`, optionally a fixed HTTPS `link`. Older plugins can keep using `trang_khoa` and `huong_dan`. |
-| `[[o]]` | Input field. Use `ten` for the label, `goi_y` for a safe example and `giai_thich` for where to find it. `bi_mat = true` stores it in Windows Credential Manager. |
-| `[[hoi]]` | HTTP request. `cach` is the method, `dau` the headers, `than` the body. |
-| `lenh = ["python", "main.py"]` | Run a command instead of `[[hoi]]`. It prints JSON to stdout within 20 seconds. |
-| `[thanh] manh` | Bar pieces: `so` number, `chu` text, `mo` dim text, `duong` line, `cot` columns, `vong` ring, `cham` dots. |
-| `[[the]] loai` | Card block: `so_lon` big number, `dong` rows, `bieu_do` chart, `o_nhiet` heat map, `nut` buttons, `ghi_chu` note. |
+| `[[step]]` | One short sentence in `text`, optionally a fixed HTTPS `link`. A plugin without steps can set `key_page` and `guide` instead. |
+| `[[field]]` | Input field. Use `label` for its name, `placeholder` for a safe example and `help` for where to find it. `secret = true` stores it in Windows Credential Manager. |
+| `[[request]]` | HTTP request with `url`, `method`, `headers` and `body`. |
+| `command = ["python", "main.py"]` | Run a command instead of `[[request]]`. It prints JSON to stdout within 20 seconds. |
+| `[bar] pieces` | Bar pieces: `number`, `text`, `dim`, `line`, `columns`, `ring`, `dots`. |
+| `[[card]] kind` | Card block: `big_number`, `rows`, `chart`, `heatmap`, `buttons`, `note`. |
 
-Values use `{path|filter|filter}`. Common filters are `cong` (sum), `dem` (count), `gon` (short number), `tien:USD` (money), `phan_tram` (percent) and `luc` (relative time).
+Values use `{path|filter|filter}`. Common filters are `sum`, `count`, `short` (short number), `money:USD`, `percent` and `ago` (relative time).
 
 Requests may only use HTTPS or localhost, and only domains written in the file. Secrets never appear on the bar, in cards or in logs.
 

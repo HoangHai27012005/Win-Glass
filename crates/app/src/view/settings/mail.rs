@@ -22,7 +22,7 @@ fn notice(message: &str) -> N {
 
 pub(super) fn accounts(cx: &Cx, s: &Settings) -> N {
     let mut rows = Vec::new();
-    for entry in &cx.app.config.thu.hop {
+    for entry in &cx.app.config.mail.accounts {
         let key = mail::entry_key(entry);
         let report = cx.app.widgets.mail.report.as_ref().and_then(|r| r.boxes.iter().find(|b| b.key == key));
         let (name, address, valid) = match mail::parse_box(entry) {
@@ -37,7 +37,7 @@ pub(super) fn accounts(cx: &Cx, s: &Settings) -> N {
             }
             Some(BoxStatus::Error(_) | BoxStatus::Stale) => (t!("Đang thử lại", "Retrying"), true),
             Some(BoxStatus::Ok) => (t!("Đang chạy", "Connected"), false),
-            None if cx.app.side_of("thu").is_none() => (t!("Đã lưu", "Saved"), true),
+            None if cx.app.side_of("mail").is_none() => (t!("Đã lưu", "Saved"), true),
             None => (t!("Đang kiểm tra", "Checking"), false),
         };
         let mut items = vec![
@@ -230,10 +230,10 @@ pub(super) fn wizard(cx: &Cx, s: &Settings) -> Vec<N> {
                 ),
             ]),
             Step::Web(p) => {
-                if p == Gmail && cx.app.config.thu.google().is_none() {
+                if p == Gmail && cx.app.config.mail.google().is_none() {
                     let label = t!("Dùng mật khẩu ứng dụng", "Use an app password");
                     rows.push(line(vec![button(label, action(Mail::Fallback))]));
-                } else if p == Outlook && cx.app.config.thu.microsoft().is_none() {
+                } else if p == Outlook && cx.app.config.mail.microsoft().is_none() {
                     rows.push(
                         line(vec![text(
                             t!(

@@ -20,26 +20,26 @@ pub const MAX_HISTORY_DAYS: i64 = 90;
 const DAY_SECS: i64 = 86_400;
 
 const HEADER_COMMENT: &str = "\
-# Luật sắp xếp file của Pilune. Có thể sửa bằng tay.
-# Luật nằm trên thắng luật nằm dưới. File không khớp luật nào thì ở yên.
+# Pilune's rules for sorting files. You can edit them by hand.
+# A rule wins over the ones below it. A file that matches no rule stays where it is.
 #
-# Trong mỗi [[thu_muc.luat]]:
-#   ten       = \"Tên luật\"
-#   bat       = true                # false để tắt tạm
-#   bat_ky    = false               # true = khớp một điều kiện là đủ; false = khớp tất cả
-#   loai      = [\"tai_lieu\"]        # tai_lieu, anh, video, nhac, nen, bo_cai, ma_nguon
-#   ten_chua  = [\"hóa đơn\"]         # tên có chứa một trong các từ (bỏ dấu, không phân biệt hoa thường)
-#   ten_dau   = [\"IMG_\"]            # tên bắt đầu bằng
-#   ten_cuoi  = [\".pdf\"]            # tên kết thúc bằng
-#   ten_la    = [\"README.md\"]       # tên khớp đúng nguyên văn
-#   cu_hon    = 30                  # cũ hơn N ngày (tính từ lúc tới thư mục hoặc sửa cuối, lấy cái muộn hơn)
-#   moi_hon   = 7                   # mới hơn N ngày
-#   lon_hon   = 10485760            # lớn hơn N byte (hoặc chuỗi như \"10 MB\", \"500 KB\")
-#   nho_hon   = 1048576             # nhỏ hơn N byte
-#   tu_trang  = [\"github.com\"]      # tên miền tải file (Zone.Identifier), khớp cả tên miền con
-#   khong     = [{ ten_dau = [\"nháp\"] }] # điều kiện phủ định
-#   den       = \"Tài liệu/{năm}\"    # thư mục đích (hỗ trợ {năm}, {tháng}, {ngày})
-#   thung_rac = true                # chuyển vào Thùng rác thay cho `den`
+# In each [[folder.rule]]:
+#   name          = \"Rule name\"
+#   enabled       = true                        # false pauses it
+#   any           = false                       # true: one condition is enough, false: all must match
+#   type          = [\"document\"]                # document, image, video, music, archive, installer, code
+#   name_contains = [\"invoice\"]                 # any of these words, ignoring accents and case
+#   name_starts   = [\"IMG_\"]
+#   name_ends     = [\".pdf\"]
+#   name_is       = [\"README.md\"]
+#   older_than    = 30                          # days since it arrived or was last changed, whichever is later
+#   newer_than    = 7                           # days
+#   larger_than   = 10485760                    # bytes, or text such as \"10 MB\" or \"500 KB\"
+#   smaller_than  = 1048576
+#   from_site     = [\"github.com\"]              # where it was downloaded from, subdomains too
+#   not           = [{ name_starts = [\"draft\"] }] # conditions that must not match
+#   to            = \"Documents/{year}\"          # destination folder, with {year}, {month} and {day}
+#   recycle_bin   = true                        # send it to the Recycle Bin, instead of to
 
 ";
 
@@ -103,25 +103,25 @@ impl Kind {
 
     pub const fn key(self) -> &'static str {
         match self {
-            Kind::Document => "tai_lieu",
-            Kind::Image => "anh",
+            Kind::Document => "document",
+            Kind::Image => "image",
             Kind::Video => "video",
-            Kind::Music => "nhac",
-            Kind::Archive => "nen",
-            Kind::Installer => "bo_cai",
-            Kind::Code => "ma_nguon",
+            Kind::Music => "music",
+            Kind::Archive => "archive",
+            Kind::Installer => "installer",
+            Kind::Code => "code",
         }
     }
 
     pub fn from_key(s: &str) -> Option<Self> {
         match bare(s.trim()).as_str() {
-            "tai_lieu" | "tai lieu" | "document" | "documents" => Some(Kind::Document),
-            "anh" | "image" | "images" => Some(Kind::Image),
+            "document" | "tai lieu" | "documents" => Some(Kind::Document),
+            "image" | "anh" | "images" => Some(Kind::Image),
             "video" | "videos" => Some(Kind::Video),
-            "nhac" | "music" | "audio" => Some(Kind::Music),
-            "nen" | "file nen" | "file_nen" | "archive" | "archives" => Some(Kind::Archive),
-            "bo_cai" | "bo cai" | "installer" | "installers" => Some(Kind::Installer),
-            "ma_nguon" | "ma nguon" | "code" => Some(Kind::Code),
+            "music" | "nhac" | "audio" => Some(Kind::Music),
+            "archive" | "nen" | "file nen" | "archives" => Some(Kind::Archive),
+            "installer" | "bo cai" | "installers" => Some(Kind::Installer),
+            "code" | "ma nguon" => Some(Kind::Code),
             _ => None,
         }
     }
@@ -195,7 +195,7 @@ pub enum Preset {
     ByMonth,
 }
 
-/// Một luật hoặc đoạn cấu hình viết sai trong `sap-xep.toml`, bị tắt nhưng giữ nguyên chữ.
+/// Một luật hoặc đoạn cấu hình viết sai trong `sort.toml`, bị tắt nhưng giữ nguyên chữ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokenRule {
     pub folder: Option<usize>,
@@ -1020,7 +1020,7 @@ pub fn preset_by_month() -> Vec<Rule> {
         on: true,
         any: false,
         when: vec![],
-        to: To::Folder("{năm}-{tháng}".into()),
+        to: To::Folder("{year}-{month}".into()),
     }]
 }
 
@@ -1033,7 +1033,7 @@ pub fn preset_rules(preset: Preset) -> Vec<Rule> {
 
 // ---- Tiện ích tên, ngày, glob và đường dẫn ----
 
-/// Tách `ten.pdf` thành `("ten", ".pdf")`. File không có đuôi trả `(name, "")`.
+/// Tách `name.pdf` thành `("ten", ".pdf")`. File không có đuôi trả `(name, "")`.
 pub fn split_ext(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
@@ -1169,16 +1169,16 @@ fn drive_letter_prefix(s: &str) -> Option<char> {
 }
 
 fn has_date_placeholder(seg: &str) -> bool {
-    seg.contains("{năm}") || seg.contains("{tháng}") || seg.contains("{ngày}")
+    seg.contains("{year}") || seg.contains("{month}") || seg.contains("{day}")
 }
 
 fn expand_placeholders(seg: &str, (y, m, d): (i32, u8, u8)) -> String {
     if !has_date_placeholder(seg) {
         return seg.to_string();
     }
-    seg.replace("{năm}", &format!("{y:04}"))
-        .replace("{tháng}", &format!("{m:02}"))
-        .replace("{ngày}", &format!("{d:02}"))
+    seg.replace("{year}", &format!("{y:04}"))
+        .replace("{month}", &format!("{m:02}"))
+        .replace("{day}", &format!("{d:02}"))
 }
 
 /// Chuẩn hoá và kiểm tra chuỗi `To::Folder` (tương đối hoặc tuyệt đối).
@@ -1226,7 +1226,7 @@ struct ResolvedDest {
     dir: String,
     /// Nhãn nhóm đích (tương đối nếu trong thư mục nguồn, đầy đủ nếu ở ngoài).
     group: String,
-    /// Phần tĩnh đứng trước `{năm}`/`{tháng}`/`{ngày}` nếu nằm ngoài thư mục người dùng.
+    /// Phần tĩnh đứng trước `{year}`/`{month}`/`{day}` nếu nằm ngoài thư mục người dùng.
     outside_base: Option<String>,
 }
 
@@ -1916,7 +1916,7 @@ fn make_item_id(source: &str, dest: &str) -> String {
     format!("{h:016x}")
 }
 
-// ---- Đọc và ghi `%APPDATA%\Pilune\sap-xep.toml` ----
+// ---- Đọc và ghi `%APPDATA%\Pilune\sort.toml` ----
 
 fn line_of(src: &str, byte_offset: usize) -> usize {
     let end = byte_offset.min(src.len());
@@ -1968,8 +1968,8 @@ where
     let mut out = Vec::new();
     for (k, v) in entries {
         match k {
-            "loai" => {
-                let raw = parse_str_list(v, "loai")?;
+            "type" => {
+                let raw = parse_str_list(v, "type")?;
                 let mut ks = Vec::with_capacity(raw.len());
                 for s in raw {
                     let kind = Kind::from_key(&s).ok_or_else(|| crate::tf!("Loại file không hợp lệ: {s}", "Invalid file type: {s}"))?;
@@ -1977,49 +1977,49 @@ where
                 }
                 out.push(Cond::Kind(ks));
             }
-            "ten_chua" => out.push(Cond::Name(Match::Has, parse_str_list(v, "ten_chua")?)),
-            "ten_dau" => out.push(Cond::Name(Match::Starts, parse_str_list(v, "ten_dau")?)),
-            "ten_cuoi" => out.push(Cond::Name(Match::Ends, parse_str_list(v, "ten_cuoi")?)),
-            "ten_la" => out.push(Cond::Name(Match::Is, parse_str_list(v, "ten_la")?)),
-            "cu_hon" => {
-                let n = v.as_integer().ok_or(crate::t!("Trường `cu_hon` phải là số ngày nguyên", "`cu_hon` must be whole days"))?;
-                let d = u32::try_from(n).map_err(|_| crate::t!("Số ngày `cu_hon` không hợp lệ", "Invalid `cu_hon` days"))?;
+            "name_contains" => out.push(Cond::Name(Match::Has, parse_str_list(v, "name_contains")?)),
+            "name_starts" => out.push(Cond::Name(Match::Starts, parse_str_list(v, "name_starts")?)),
+            "name_ends" => out.push(Cond::Name(Match::Ends, parse_str_list(v, "name_ends")?)),
+            "name_is" => out.push(Cond::Name(Match::Is, parse_str_list(v, "name_is")?)),
+            "older_than" => {
+                let n = v.as_integer().ok_or(crate::t!("Trường `older_than` phải là số ngày nguyên", "`older_than` must be whole days"))?;
+                let d = u32::try_from(n).map_err(|_| crate::t!("Số ngày `older_than` không hợp lệ", "Invalid `older_than` days"))?;
                 out.push(Cond::Older(d));
             }
-            "moi_hon" => {
-                let n = v.as_integer().ok_or(crate::t!("Trường `moi_hon` phải là số ngày nguyên", "`moi_hon` must be whole days"))?;
-                let d = u32::try_from(n).map_err(|_| crate::t!("Số ngày `moi_hon` không hợp lệ", "Invalid `moi_hon` days"))?;
+            "newer_than" => {
+                let n = v.as_integer().ok_or(crate::t!("Trường `newer_than` phải là số ngày nguyên", "`newer_than` must be whole days"))?;
+                let d = u32::try_from(n).map_err(|_| crate::t!("Số ngày `newer_than` không hợp lệ", "Invalid `newer_than` days"))?;
                 out.push(Cond::Newer(d));
             }
-            "lon_hon" => out.push(Cond::Larger(parse_size_item(v)?)),
-            "nho_hon" => out.push(Cond::Smaller(parse_size_item(v)?)),
-            "tu_trang" => out.push(Cond::From(parse_str_list(v, "tu_trang")?)),
-            "khong" => {
+            "larger_than" => out.push(Cond::Larger(parse_size_item(v)?)),
+            "smaller_than" => out.push(Cond::Smaller(parse_size_item(v)?)),
+            "from_site" => out.push(Cond::From(parse_str_list(v, "from_site")?)),
+            "not" => {
                 if let Some(arr) = v.as_array() {
                     for elem in arr {
                         let tbl = elem
                             .as_inline_table()
-                            .ok_or(crate::t!("Mỗi phần tử trong `khong` phải là bảng điều kiện `{ ... }`", "Each `khong` item must be a condition table"))?;
+                            .ok_or(crate::t!("Mỗi phần tử trong `not` phải là bảng điều kiện `{ ... }`", "Each `not` item must be a condition table"))?;
                         let sub = parse_cond_inline(tbl)?;
                         if sub.len() != 1 {
-                            return Err(crate::t!("Mỗi mục trong `khong` phải chứa đúng một điều kiện", "Each `khong` item needs one condition").into());
+                            return Err(crate::t!("Mỗi mục trong `not` phải chứa đúng một điều kiện", "Each `not` item needs one condition").into());
                         }
                         out.push(Cond::Not(Box::new(sub.into_iter().next().unwrap())));
                     }
                 } else if let Some(tbl) = v.as_inline_table() {
                     let sub = parse_cond_inline(tbl)?;
                     if sub.len() != 1 {
-                        return Err(crate::t!("Trường `khong` phải chứa đúng một điều kiện", "`khong` needs one condition").into());
+                        return Err(crate::t!("Trường `not` phải chứa đúng một điều kiện", "`not` needs one condition").into());
                     }
                     out.push(Cond::Not(Box::new(sub.into_iter().next().unwrap())));
                 } else if let Some(tbl) = v.as_table() {
                     let sub = parse_cond_table(tbl.iter())?;
                     if sub.len() != 1 {
-                        return Err(crate::t!("Trường `khong` phải chứa đúng một điều kiện", "`khong` needs one condition").into());
+                        return Err(crate::t!("Trường `not` phải chứa đúng một điều kiện", "`not` needs one condition").into());
                     }
                     out.push(Cond::Not(Box::new(sub.into_iter().next().unwrap())));
                 } else {
-                    return Err(crate::t!("Trường `khong` phải là bảng hoặc danh sách bảng điều kiện", "`khong` must be a table or table list").into());
+                    return Err(crate::t!("Trường `not` phải là bảng hoặc danh sách bảng điều kiện", "`not` must be a table or table list").into());
                 }
             }
             other => return Err(crate::tf!("Không nhận ra khóa điều kiện `{other}`", "Unknown condition key `{other}`")),
@@ -2047,20 +2047,20 @@ fn parse_rule_table(tbl: &Table) -> Result<Rule, String> {
 
     for (k, v) in tbl.iter() {
         match k {
-            "ten" => name = v.as_str().ok_or(crate::t!("Trường `ten` phải là chuỗi", "`ten` must be a string"))?.to_string(),
-            "bat" => on = v.as_bool().ok_or(crate::t!("Trường `bat` phải là true/false", "`bat` must be true/false"))?,
-            "bat_ky" => any = v.as_bool().ok_or(crate::t!("Trường `bat_ky` phải là true/false", "`bat_ky` must be true/false"))?,
-            "den" => {
-                let raw = v.as_str().ok_or(crate::t!("Trường `den` phải là chuỗi đường dẫn", "`den` must be a path string"))?;
+            "name" => name = v.as_str().ok_or(crate::t!("Trường `name` phải là chuỗi", "`name` must be a string"))?.to_string(),
+            "enabled" => on = v.as_bool().ok_or(crate::t!("Trường `enabled` phải là true/false", "`enabled` must be true/false"))?,
+            "any" => any = v.as_bool().ok_or(crate::t!("Trường `any` phải là true/false", "`any` must be true/false"))?,
+            "to" => {
+                let raw = v.as_str().ok_or(crate::t!("Trường `to` phải là chuỗi đường dẫn", "`to` must be a path string"))?;
                 to_folder = Some(validate_dest_template(raw)?);
             }
-            "thung_rac" => to_trash = v.as_bool().ok_or(crate::t!("Trường `thung_rac` phải là true/false", "`thung_rac` must be true/false"))?,
-            "dieu_kien" => {
-                let arr = v.as_array().ok_or(crate::t!("Trường `dieu_kien` phải là danh sách bảng", "`dieu_kien` must be a table list"))?;
+            "recycle_bin" => to_trash = v.as_bool().ok_or(crate::t!("Trường `recycle_bin` phải là true/false", "`recycle_bin` must be true/false"))?,
+            "when" => {
+                let arr = v.as_array().ok_or(crate::t!("Trường `when` phải là danh sách bảng", "`when` must be a table list"))?;
                 for elem in arr {
                     let sub = elem
                         .as_inline_table()
-                        .ok_or(crate::t!("Mỗi phần tử `dieu_kien` phải là bảng `{ ... }`", "Each `dieu_kien` item must be a table"))?;
+                        .ok_or(crate::t!("Mỗi phần tử `when` phải là bảng `{ ... }`", "Each `when` item must be a table"))?;
                     when.extend(parse_cond_inline(sub)?);
                 }
             }
@@ -2070,8 +2070,8 @@ fn parse_rule_table(tbl: &Table) -> Result<Rule, String> {
     when.extend(parse_cond_table(flat_conds)?);
 
     let to = match (to_folder, to_trash) {
-        (Some(_), true) => return Err(crate::t!("Không thể đặt cả `den` và `thung_rac = true` cùng lúc", "Cannot combine `den` and `thung_rac = true`").into()),
-        (None, false) => return Err(crate::t!("Luật thiếu đích `den` hoặc `thung_rac = true`", "Missing `den` or `thung_rac = true`").into()),
+        (Some(_), true) => return Err(crate::t!("Không thể đặt cả `to` và `recycle_bin = true` cùng lúc", "Cannot combine `to` and `recycle_bin = true`").into()),
+        (None, false) => return Err(crate::t!("Luật thiếu đích `to` hoặc `recycle_bin = true`", "Missing `to` or `recycle_bin = true`").into()),
         (Some(dir), false) => To::Folder(dir),
         (None, true) => To::Trash,
     };
@@ -2084,7 +2084,7 @@ fn parse_rule_table(tbl: &Table) -> Result<Rule, String> {
     Ok(Rule { name, on, any, when, to })
 }
 
-/// Đọc `sap-xep.toml`. Luật viết sai được ghi vào `SortConfig::broken` (tắt và giữ nguyên chữ), các luật khác vẫn chạy.
+/// Đọc `sort.toml`. Luật viết sai được ghi vào `SortConfig::broken` (tắt và giữ nguyên chữ), các luật khác vẫn chạy.
 pub fn parse_toml(src: &str) -> SortConfig {
     let clean = src.strip_prefix('\u{feff}').unwrap_or(src);
     let doc = match clean.parse::<DocumentMut>() {
@@ -2105,8 +2105,8 @@ pub fn parse_toml(src: &str) -> SortConfig {
     };
 
     let mut cfg = SortConfig::default();
-    if let Some(item) = doc.get("khong_dung_toi") {
-        match parse_str_list(item, "khong_dung_toi") {
+    if let Some(item) = doc.get("never_touch") {
+        match parse_str_list(item, "never_touch") {
             Ok(list) => cfg.ignore = list,
             Err(reason) => cfg.broken.push(BrokenRule {
                 folder: None,
@@ -2117,42 +2117,42 @@ pub fn parse_toml(src: &str) -> SortConfig {
         }
     }
 
-    if let Some(folders_item) = doc.get("thu_muc") {
+    if let Some(folders_item) = doc.get("folder") {
         let Some(folders) = folders_item.as_array_of_tables() else {
             cfg.broken.push(BrokenRule {
                 folder: None,
                 line: folders_item.span().map(|r| line_of(clean, r.start)).unwrap_or(1),
-                reason: crate::t!("Mục `thu_muc` phải là danh sách bảng `[[thu_muc]]`", "Use a `[[thu_muc]]` table list").into(),
+                reason: crate::t!("Mục `folder` phải là danh sách bảng `[[folder]]`", "Use a `[[folder]]` table list").into(),
                 raw: folders_item.to_string(),
             });
             return cfg;
         };
 
         for f_tbl in folders.iter() {
-            let path = match f_tbl.get("duong_dan").and_then(Item::as_str) {
+            let path = match f_tbl.get("path").and_then(Item::as_str) {
                 Some(p) if !p.trim().is_empty() => normalize_path(p),
                 _ => {
                     let line = f_tbl.span().map(|r| line_of(clean, r.start)).unwrap_or(1);
                     cfg.broken.push(BrokenRule {
                         folder: None,
                         line,
-                        reason: crate::t!("Thư mục thiếu `duong_dan` hợp lệ", "Missing valid `duong_dan`").into(),
-                        raw: format!("[[thu_muc]]\n{}", f_tbl),
+                        reason: crate::t!("Thư mục thiếu `path` hợp lệ", "Missing valid `path`").into(),
+                        raw: format!("[[folder]]\n{}", f_tbl),
                     });
                     continue;
                 }
             };
-            let watch = f_tbl.get("theo_doi").and_then(Item::as_bool).unwrap_or(false);
+            let watch = f_tbl.get("watch").and_then(Item::as_bool).unwrap_or(false);
             let folder_idx = cfg.folders.len();
             let mut rules = Vec::new();
-            if let Some(luat_item) = f_tbl.get("luat") {
-                if let Some(luat_arr) = luat_item.as_array_of_tables() {
-                    for r_tbl in luat_arr.iter() {
+            if let Some(rule_item) = f_tbl.get("rule") {
+                if let Some(rule_arr) = rule_item.as_array_of_tables() {
+                    for r_tbl in rule_arr.iter() {
                         match parse_rule_table(r_tbl) {
                             Ok(rule) => rules.push(rule),
                             Err(reason) => {
                                 let line = r_tbl.span().map(|r| line_of(clean, r.start)).unwrap_or(1);
-                                let raw = format!("[[thu_muc.luat]]\n{}", r_tbl.to_string().trim());
+                                let raw = format!("[[folder.rule]]\n{}", r_tbl.to_string().trim());
                                 cfg.broken.push(BrokenRule {
                                     folder: Some(folder_idx),
                                     line,
@@ -2163,12 +2163,12 @@ pub fn parse_toml(src: &str) -> SortConfig {
                         }
                     }
                 } else {
-                    let line = luat_item.span().map(|r| line_of(clean, r.start)).unwrap_or(1);
+                    let line = rule_item.span().map(|r| line_of(clean, r.start)).unwrap_or(1);
                     cfg.broken.push(BrokenRule {
                         folder: Some(folder_idx),
                         line,
-                        reason: crate::t!("Mục `luat` phải là danh sách `[[thu_muc.luat]]`", "Use a `[[thu_muc.luat]]` table list").into(),
-                        raw: luat_item.to_string(),
+                        reason: crate::t!("Mục `rule` phải là danh sách `[[folder.rule]]`", "Use a `[[folder.rule]]` table list").into(),
+                        raw: rule_item.to_string(),
                     });
                 }
             }
@@ -2207,37 +2207,37 @@ fn cond_to_inline(c: &Cond) -> InlineTable {
     match c {
         Cond::Kind(ks) => {
             let keys: Vec<String> = ks.iter().map(|k| k.key().to_string()).collect();
-            t.insert("loai", str_array_val(&keys));
+            t.insert("type", str_array_val(&keys));
         }
         Cond::Name(Match::Has, ws) => {
-            t.insert("ten_chua", str_array_val(ws));
+            t.insert("name_contains", str_array_val(ws));
         }
         Cond::Name(Match::Starts, ws) => {
-            t.insert("ten_dau", str_array_val(ws));
+            t.insert("name_starts", str_array_val(ws));
         }
         Cond::Name(Match::Ends, ws) => {
-            t.insert("ten_cuoi", str_array_val(ws));
+            t.insert("name_ends", str_array_val(ws));
         }
         Cond::Name(Match::Is, ws) => {
-            t.insert("ten_la", str_array_val(ws));
+            t.insert("name_is", str_array_val(ws));
         }
         Cond::Older(d) => {
-            t.insert("cu_hon", Value::from(i64::from(*d)));
+            t.insert("older_than", Value::from(i64::from(*d)));
         }
         Cond::Newer(d) => {
-            t.insert("moi_hon", Value::from(i64::from(*d)));
+            t.insert("newer_than", Value::from(i64::from(*d)));
         }
         Cond::Larger(b) => {
-            t.insert("lon_hon", size_to_val(*b));
+            t.insert("larger_than", size_to_val(*b));
         }
         Cond::Smaller(b) => {
-            t.insert("nho_hon", size_to_val(*b));
+            t.insert("smaller_than", size_to_val(*b));
         }
         Cond::From(sites) => {
-            t.insert("tu_trang", str_array_val(sites));
+            t.insert("from_site", str_array_val(sites));
         }
         Cond::Not(inner) => {
-            t.insert("khong", Value::InlineTable(cond_to_inline(inner)));
+            t.insert("not", Value::InlineTable(cond_to_inline(inner)));
         }
     }
     t
@@ -2253,10 +2253,10 @@ fn size_to_val(bytes: u64) -> Value {
 
 fn format_rule_toml(rule: &Rule) -> String {
     let mut t = Table::new();
-    t["ten"] = toml_edit::value(rule.name.as_str());
-    t["bat"] = toml_edit::value(rule.on);
+    t["name"] = toml_edit::value(rule.name.as_str());
+    t["enabled"] = toml_edit::value(rule.on);
     if rule.any {
-        t["bat_ky"] = toml_edit::value(true);
+        t["any"] = toml_edit::value(true);
     }
 
     // Dùng khóa phẳng khi không có điều kiện trùng loại (trừ nhiều mục `khong` được gộp thành mảng).
@@ -2272,52 +2272,52 @@ fn format_rule_toml(rule: &Rule) -> String {
             match c {
                 Cond::Kind(ks) => {
                     let keys: Vec<String> = ks.iter().map(|k| k.key().to_string()).collect();
-                    t["loai"] = Item::Value(str_array_val(&keys));
+                    t["type"] = Item::Value(str_array_val(&keys));
                 }
-                Cond::Name(Match::Has, ws) => t["ten_chua"] = Item::Value(str_array_val(ws)),
-                Cond::Name(Match::Starts, ws) => t["ten_dau"] = Item::Value(str_array_val(ws)),
-                Cond::Name(Match::Ends, ws) => t["ten_cuoi"] = Item::Value(str_array_val(ws)),
-                Cond::Name(Match::Is, ws) => t["ten_la"] = Item::Value(str_array_val(ws)),
-                Cond::Older(d) => t["cu_hon"] = toml_edit::value(i64::from(*d)),
-                Cond::Newer(d) => t["moi_hon"] = toml_edit::value(i64::from(*d)),
-                Cond::Larger(b) => t["lon_hon"] = Item::Value(size_to_val(*b)),
-                Cond::Smaller(b) => t["nho_hon"] = Item::Value(size_to_val(*b)),
-                Cond::From(sites) => t["tu_trang"] = Item::Value(str_array_val(sites)),
+                Cond::Name(Match::Has, ws) => t["name_contains"] = Item::Value(str_array_val(ws)),
+                Cond::Name(Match::Starts, ws) => t["name_starts"] = Item::Value(str_array_val(ws)),
+                Cond::Name(Match::Ends, ws) => t["name_ends"] = Item::Value(str_array_val(ws)),
+                Cond::Name(Match::Is, ws) => t["name_is"] = Item::Value(str_array_val(ws)),
+                Cond::Older(d) => t["older_than"] = toml_edit::value(i64::from(*d)),
+                Cond::Newer(d) => t["newer_than"] = toml_edit::value(i64::from(*d)),
+                Cond::Larger(b) => t["larger_than"] = Item::Value(size_to_val(*b)),
+                Cond::Smaller(b) => t["smaller_than"] = Item::Value(size_to_val(*b)),
+                Cond::From(sites) => t["from_site"] = Item::Value(str_array_val(sites)),
                 Cond::Not(inner) => nots.push(Value::InlineTable(cond_to_inline(inner))),
             }
         }
         if !nots.is_empty() {
-            t["khong"] = Item::Value(Value::Array(nots));
+            t["not"] = Item::Value(Value::Array(nots));
         }
     } else {
         let mut arr = Array::new();
         for c in &rule.when {
             arr.push(Value::InlineTable(cond_to_inline(c)));
         }
-        t["dieu_kien"] = Item::Value(Value::Array(arr));
+        t["when"] = Item::Value(Value::Array(arr));
     }
 
     match &rule.to {
-        To::Folder(dir) => t["den"] = toml_edit::value(dir.as_str()),
-        To::Trash => t["thung_rac"] = toml_edit::value(true),
+        To::Folder(dir) => t["to"] = toml_edit::value(dir.as_str()),
+        To::Trash => t["recycle_bin"] = toml_edit::value(true),
     }
 
-    format!("[[thu_muc.luat]]\n{}", t)
+    format!("[[folder.rule]]\n{}", t)
 }
 
-/// Xuất cấu hình ra chuỗi `sap-xep.toml` có ghi chú tiếng Việt và giữ nguyên các luật sai đã ghi nhận.
+/// Xuất cấu hình ra chuỗi `sort.toml` có ghi chú tiếng Việt và giữ nguyên các luật sai đã ghi nhận.
 pub fn format_toml(cfg: &SortConfig) -> String {
     let mut out = String::from(HEADER_COMMENT);
     let mut head = DocumentMut::new();
-    head["khong_dung_toi"] = Item::Value(str_array_val(&cfg.ignore));
+    head["never_touch"] = Item::Value(str_array_val(&cfg.ignore));
     out.push_str(&head.to_string());
 
     for (idx, folder) in cfg.folders.iter().enumerate() {
         out.push('\n');
         let mut ft = Table::new();
-        ft["duong_dan"] = toml_edit::value(folder.path.as_str());
-        ft["theo_doi"] = toml_edit::value(folder.watch);
-        out.push_str("[[thu_muc]]\n");
+        ft["path"] = toml_edit::value(folder.path.as_str());
+        ft["watch"] = toml_edit::value(folder.watch);
+        out.push_str("[[folder]]\n");
         out.push_str(&ft.to_string());
 
         for rule in &folder.rules {
@@ -2831,8 +2831,8 @@ impl App {
                 self.sort.notices = notices;
                 self.sort.busy = false;
                 self.sort.progress.clear();
-                if self.widgets.wanted.0.contains(&"sap_xep")
-                    || self.widgets.wanted.1 == Some("sap_xep")
+                if self.widgets.wanted.0.contains(&"file_sort")
+                    || self.widgets.wanted.1 == Some("file_sort")
                     || self.settings.as_ref().is_some_and(|s| s.tab == settings::Tab::Sort)
                 {
                     self.sort_count(fx);
@@ -3844,7 +3844,7 @@ mod tests {
         ] {
             assert!(validate_dest_template(bad).is_err(), "{bad:?}");
         }
-        for good in ["Tài liệu", "Ảnh/{năm}/{tháng}", "{năm}-{tháng}-{ngày}", r"D:\Kho\{năm}", r"~\Pictures"] {
+        for good in ["Tài liệu", "Ảnh/{year}/{month}", "{year}-{month}-{day}", r"D:\Kho\{year}", r"~\Pictures"] {
             assert!(validate_dest_template(good).is_ok(), "{good:?}");
         }
 
@@ -3854,14 +3854,14 @@ mod tests {
                 on: true,
                 any: false,
                 when: vec![Cond::Kind(vec![Kind::Image])],
-                to: To::Folder("{năm}/{tháng}-{ngày}".into()),
+                to: To::Folder("{year}/{month}-{day}".into()),
             },
             Rule {
                 name: "Ổ ngoài".into(),
                 on: true,
                 any: false,
                 when: vec![Cond::Kind(vec![Kind::Video])],
-                to: To::Folder(r"D:\KhoVideo\{năm}".into()),
+                to: To::Folder(r"D:\KhoVideo\{year}".into()),
             },
         ];
         let f = folder(rules);
@@ -3992,7 +3992,7 @@ mod tests {
         assert_eq!(by_kind.len(), 6);
         let by_month = preset_by_month();
         assert_eq!(by_month.len(), 1);
-        assert_eq!(by_month[0].to, To::Folder("{năm}-{tháng}".into()));
+        assert_eq!(by_month[0].to, To::Folder("{year}-{month}".into()));
 
         let ex = explain(&by_kind, &entry("nhac.mp3"), NOW);
         assert_eq!(ex.matched, Some(3));
@@ -4021,7 +4021,7 @@ mod tests {
                             Cond::From(vec!["github.com".into()]),
                             Cond::Not(Box::new(Cond::Name(Match::Starts, vec!["nháp".into()]))),
                         ],
-                        to: To::Folder("Kế toán\\{năm}".into()),
+                        to: To::Folder("Kế toán\\{year}".into()),
                     },
                     Rule {
                         name: "Bỏ rác".into(),
@@ -4041,17 +4041,17 @@ mod tests {
 
         // Chèn một luật viết sai: các luật khác vẫn đọc, luật sai bị tắt và giữ nguyên chữ.
         let with_broken = format!(
-            "{text}\n[[thu_muc.luat]]\nten = \"Luật hỏng\"\nloai = [\"khong_co_loai_nay\"]\nden = \"../thoat\"\n"
+            "{text}\n[[folder.rule]]\nname = \"Luật hỏng\"\ntype = [\"no_such_type\"]\nto = \"../thoat\"\n"
         );
         let parsed = parse_toml(&with_broken);
         assert_eq!(parsed.folders.len(), 1);
         assert_eq!(parsed.folders[0].rules.len(), 2);
         assert_eq!(parsed.broken.len(), 1);
         assert_eq!(parsed.broken[0].folder, Some(0));
-        assert!(parsed.broken[0].raw.contains("khong_co_loai_nay"));
+        assert!(parsed.broken[0].raw.contains("no_such_type"));
         // Lưu lại không làm mất chữ của luật hỏng.
         let saved = format_toml(&parsed);
-        assert!(saved.contains("khong_co_loai_nay"));
+        assert!(saved.contains("no_such_type"));
     }
 
     #[test]
@@ -4277,7 +4277,7 @@ mod tests {
                 Cond::Name(Match::Has, vec!["hoá đơn".into(), "invoice".into()]),
                 Cond::Older(30),
             ],
-            to: To::Folder("Tài liệu/{năm}".into()),
+            to: To::Folder("Tài liệu/{year}".into()),
         };
         let sum = rule_summary(&rule);
         assert!(sum.contains("hoá đơn, invoice"), "{sum}");
@@ -4376,13 +4376,13 @@ mod tests {
             icons: HashMap::new(),
         })));
 
-        // Tạo luật mới: Tên có chứa "hoá đơn, invoice" -> Kế toán/{năm}.
+        // Tạo luật mới: Tên có chứa "hoá đơn, invoice" -> Kế toán/{year}.
         app.on(30, Msg::Do(0, Action::Sort(Do::EditRule { folder: 0, index: None })));
         app.on(31, Msg::Do(0, Action::Sort(Do::EditorName("Hoá đơn".into()))));
         app.on(32, Msg::Do(0, Action::Sort(Do::EditorCondField(0, CondField::Name))));
         app.on(33, Msg::Do(0, Action::Sort(Do::EditorCondValue(0, "hoá đơn, invoice".into()))));
         app.on(34, Msg::Do(0, Action::Sort(Do::EditorDestText("Kế toán/".into()))));
-        app.on(35, Msg::Do(0, Action::Sort(Do::EditorInsertToken("{năm}"))));
+        app.on(35, Msg::Do(0, Action::Sort(Do::EditorInsertToken("{year}"))));
         let live = app.sort.live_preview(NOW);
         assert_eq!(live.matches.len(), 4, "phải khớp đúng 4 file hoá đơn/invoice: {live:?}");
         assert!(live.matches[0].to_display.contains("Kế toán\\2026"));

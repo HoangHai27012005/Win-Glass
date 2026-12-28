@@ -53,13 +53,13 @@ pub enum Do {
 /// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
-        "doi_don_vi" => Some(units::face(app)),
-        "nhac_loi" => Some(Face { chip: vec![], card: vec![Block::Buttons(vec![
+        "unit_converter" => Some(units::face(app)),
+        "teleprompter" => Some(Face { chip: vec![], card: vec![Block::Buttons(vec![
             super::Button::new(crate::t!("Mở nhắc lời", "Open teleprompter"), Action::Prompt),
         ])] }),
-        "ghi_chu" => Some(notes_face(app)),
-        "mau_sac" => Some(color::face(app)),
-        "do_nghe" => Some(dev::face(app)),
+        "notes" => Some(notes_face(app)),
+        "color_picker" => Some(color::face(app)),
+        "dev_tools" => Some(dev::face(app)),
         _ => None,
     }
 }
@@ -103,7 +103,7 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
             }
         }
         Do::DevInput(raw) => {
-            let tab = app.tab("do_nghe").min(dev::TAB_COUNT - 1);
+            let tab = app.tab("dev_tools").min(dev::TAB_COUNT - 1);
             app.widgets.tools.dev.inputs[tab] = raw;
         }
         Do::NewUuid => dev::generate_uuids(app),
@@ -125,7 +125,7 @@ pub(crate) fn color(app: &mut App, now: Ms, picked: Option<Color>, fx: &mut Vec<
     copy_and_say(app, now, hex.clone(), crate::tf!("Đã chép {hex}", "Copied {hex}"), fx);
 }
 
-/// Xoá phần tạm trong RAM khi đóng thẻ `do_nghe`.
+/// Xoá phần tạm trong RAM khi đóng thẻ `dev_tools`.
 pub(crate) fn closed(app: &mut App) {
     let now = app.now;
     app.widgets.tools.dev.clear(now);
@@ -222,7 +222,7 @@ mod tests {
         assert!(app.saved.widgets.tools.notes[0].starts_with("Ghi chú 104"));
 
         // Trên thanh chỉ hiện dòng đầu của ghi chú mới nhất.
-        let f = app.face("ghi_chu").unwrap();
+        let f = app.face("notes").unwrap();
         assert_eq!(f.chip, vec![Bit::Text("Ghi chú 104".into(), Tone::Plain)]);
 
         // Bấm chép và xoá.
@@ -256,7 +256,7 @@ mod tests {
         assert!(fx.iter().any(|e| matches!(e, Effect::Save(_))));
         assert_eq!(app.pill, Pill::Said("Đã chép #4aa8ff".into()));
 
-        let f = app.face("mau_sac").unwrap();
+        let f = app.face("color_picker").unwrap();
         assert_eq!(f.chip, vec![Bit::Glyph(Glyph::Swatch(blue)), Bit::Text("#4aa8ff".into(), Tone::Plain)]);
 
         // Huỷ lấy màu (None) không đổi gì.
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn dev_tools_input_is_cleared_when_card_closes_and_not_saved() {
         let mut app = mk_app();
-        app.on(10, Msg::Do(0, Action::Open(Place::Card(Card::Widget("do_nghe")))));
+        app.on(10, Msg::Do(0, Action::Open(Place::Card(Card::Widget("dev_tools")))));
         let fx = app.on(20, Msg::Do(0, Action::Widget(WidgetDo::Tools(Do::DevInput(r#"{"a":1}"#.into())))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Save(_))));
         assert_eq!(app.widgets.tools.dev.inputs[0], r#"{"a":1}"#);
@@ -295,6 +295,6 @@ mod tests {
         assert_ne!(v4_a, v4_b);
         assert_ne!(v7_a, v7_b);
         // Phần trên thanh của do_nghe chỉ có icon (chip trống).
-        assert!(app.face("do_nghe").unwrap().chip.is_empty());
+        assert!(app.face("dev_tools").unwrap().chip.is_empty());
     }
 }

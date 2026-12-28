@@ -1267,8 +1267,8 @@ fn editor(cx: &Cx, ed: &RuleEditor) -> Vec<N> {
             .gap(6.),
         );
         let mut tokens = vec![
-            small_button("{năm}", act(Do::EditorInsertToken("{năm}"))),
-            small_button("{tháng}", act(Do::EditorInsertToken("{tháng}"))),
+            small_button(t!("Năm", "Year"), act(Do::EditorInsertToken("{year}"))),
+            small_button(t!("Tháng", "Month"), act(Do::EditorInsertToken("{month}"))),
         ];
         let prefix = ed.dest.to_lowercase();
         for d in s

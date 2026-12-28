@@ -1,5 +1,5 @@
 //! Tải bìa album động thẳng từ Apple (`itunes.apple.com`, `music.apple.com`, `mvod.itunes.apple.com`),
-//! lưu đệm tối đa 200 MB tại `%LOCALAPPDATA%\Pilune\bia-dong`, và phát ngoài tiến trình qua `pilune.exe --bia-dong`.
+//! lưu đệm tối đa 200 MB tại `%LOCALAPPDATA%\Pilune\motion-cover`, và phát ngoài tiến trình qua `pilune.exe --motion-cover`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -790,7 +790,7 @@ mod tests {
     #[test]
     fn storefront_uses_all_fields_once_and_negative_expires_after_seven_days() {
         let mut key = ArtKey {
-            title: "ひかり".into(), artist: "Band".into(), album: "Live".into(), quality: CoverQuality::Vua,
+            title: "ひかり".into(), artist: "Band".into(), album: "Live".into(), quality: CoverQuality::Medium,
         };
         assert_eq!(country_list(Some("vn"), &key), ["vn", "jp", "us"]);
         assert_eq!(country_list(Some("jp"), &key), ["jp", "us"]);
@@ -853,7 +853,7 @@ mod tests {
                 }
             });
             let key = ArtKey {
-                artist: "Band".into(), album: "Album".into(), title: "Title".into(), quality: CoverQuality::Vua,
+                artist: "Band".into(), album: "Album".into(), title: "Title".into(), quality: CoverQuality::Medium,
             };
             let dir = TempDir::new("alternate");
             let lock = Mutex::new(());
@@ -990,19 +990,19 @@ mod tests {
             artist: "Skipped".into(),
             album: "SkippedAlbum".into(),
             title: "T0".into(),
-            quality: CoverQuality::Vua,
+            quality: CoverQuality::Medium,
         };
         let k_slow = ArtKey {
             artist: "Slow".into(),
             album: "SlowAlbum".into(),
             title: "T1".into(),
-            quality: CoverQuality::Vua,
+            quality: CoverQuality::Medium,
         };
         let k_fast = ArtKey {
             artist: "Fast".into(),
             album: "FastAlbum".into(),
             title: "T2".into(),
-            quality: CoverQuality::Vua,
+            quality: CoverQuality::Medium,
         };
         // Đổi bài liên tục trong cửa sổ chờ: `Skipped` không bao giờ chạm mạng.
         src.fetch(Some(k_skip));
@@ -1112,7 +1112,7 @@ mod tests {
             artist: "BadFile".into(),
             album: "Fake".into(),
             title: "T".into(),
-            quality: CoverQuality::Vua,
+            quality: CoverQuality::Medium,
         };
         assert!(matches!(
             fetch_from_apple(&dir.0, &k_bad, &net, &lock, || false, |_, _| {}, || {}, None),
@@ -1124,7 +1124,7 @@ mod tests {
             artist: "BigFile".into(),
             album: "Huge".into(),
             title: "T".into(),
-            quality: CoverQuality::Vua,
+            quality: CoverQuality::Medium,
         };
         assert!(matches!(
             fetch_from_apple(&dir.0, &k_big, &net, &lock, || false, |_, _| {}, || {}, None),
@@ -1136,7 +1136,7 @@ mod tests {
             artist: "NoAnim".into(),
             album: "Plain".into(),
             title: "T".into(),
-            quality: CoverQuality::Vua,
+            quality: CoverQuality::Medium,
         };
         assert!(matches!(
             fetch_from_apple(&dir.0, &k_no, &net, &lock, || false, |_, _| {}, || {}, None),
@@ -1160,7 +1160,7 @@ mod tests {
             artist: "The Weeknd".into(),
             album: "Dawn FM".into(),
             title: "Sacrifice".into(),
-            quality: CoverQuality::Vua,
+            quality: CoverQuality::Medium,
         };
         match fetch_from_apple(&dir.0, &key, &net, &lock, || false, |_, _| {}, || {}, None) {
             FetchOutcome::Found(path) => {
@@ -1215,7 +1215,7 @@ mod tests {
             if only.is_some_and(|idx| idx != i) { continue; }
             let key = ArtKey {
                 artist: artist.into(), album: album.into(), title: title.into(),
-                quality: CoverQuality::Vua,
+                quality: CoverQuality::Medium,
             };
             for cached in [false, true] {
                 let start = Instant::now();

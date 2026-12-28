@@ -332,7 +332,7 @@ impl<'a> Flow<'a> {
             return None;
         }
         #[cfg(not(test))]
-        let raw = crate::secrets::get("dang-nhap", self.key)?;
+        let raw = crate::secrets::get("login", self.key)?;
         #[cfg(test)]
         let raw = {
             let _ = self.key;
@@ -348,7 +348,7 @@ impl<'a> Flow<'a> {
     fn write(&self, raw: &str) -> Result<()> {
         #[cfg(not(test))]
         {
-            crate::secrets::set("dang-nhap", self.key, raw)
+            crate::secrets::set("login", self.key, raw)
                 .map_err(|_| t!("Không cập nhật được thông tin đăng nhập trên Windows", "Could not update Windows credentials"))
         }
         #[cfg(test)]
@@ -519,7 +519,7 @@ impl<'a> Flow<'a> {
         let uri = match self.fixed {
             Some(c) if c.localhost => format!("http://localhost:{}/", addr.port()),
             Some(_) => format!("http://{addr}/"),
-            None => format!("http://{addr}/xong"),
+            None => format!("http://{addr}/done"),
         };
         if let Some(id) = self.desktop {
             s.id = id.into();
@@ -631,9 +631,9 @@ mod tests {
     fn callback_checks_origin_state_and_denial() {
         let parse = |host: &str, q: &str| {
             callback(
-                &format!("GET /xong?{q} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+                &format!("GET /done?{q} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
                 "local",
-                "/xong",
+                "/done",
                 "ok",
                 "https://issuer",
             )
@@ -804,12 +804,12 @@ mod tests {
             assert_eq!(q["code_challenge"].len(), 43);
             let host = q["redirect_uri"]
                 .trim_start_matches("http://")
-                .trim_end_matches("/xong")
+                .trim_end_matches("/done")
                 .to_owned();
             let mut socket = TcpStream::connect(&host).unwrap();
             write!(
                 socket,
-                "GET /xong?state={}&code=test HTTP/1.1\r\nHost: {host}\r\n\r\n",
+                "GET /done?state={}&code=test HTTP/1.1\r\nHost: {host}\r\n\r\n",
                 q["state"]
             )
             .unwrap();

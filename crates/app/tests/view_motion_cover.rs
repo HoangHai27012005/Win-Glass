@@ -69,7 +69,7 @@ fn neon_cover_pic() -> Pic {
 
 fn base_app(ink: &Ink, title: &str, artist: &str, cover: Pic) -> App {
     let mut app = sample::coding(&|n| sample_pic(ink, n));
-    app.config.pill.o = ["nhac", "agent", "han_muc", "hen_gio", "viec"].map(String::from).into();
+    app.config.pill.tiles = ["music", "agent", "quota", "timer", "todos"].map(String::from).into();
     app.media = Some(Media {
         title: title.into(),
         artist: artist.into(),
@@ -116,16 +116,16 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     // 1. Bìa tĩnh (mặc định khi chưa có bìa động).
     let app_static = base_app(&ink, "Out of Time", "The Weeknd", neon.clone());
     let n_static = view::panel(&Cx::new(&app_static, 0, &ink), Page::Home);
-    let (l_static, _) = draw("bia-tinh", &ink, &n_static, 438.0, 900.0);
-    check_panel_invariants("bia-tinh", &n_static, &l_static);
+    let (l_static, _) = draw("cover-still", &ink, &n_static, 438.0, 900.0);
+    check_panel_invariants("cover-still", &n_static, &l_static);
 
     // 2. Bìa động + có nền mờ ô Nhạc: chiều cao bảng phải khớp hệt bìa tĩnh (không nhảy cỡ).
     let surf_neon = Surface::cover(1, None).with_preview(Some(neon.clone()));
     let mut cx_anim = Cx::new(&app_static, 0, &ink);
     cx_anim.art = Some(&surf_neon);
     let n_anim_bg = view::panel(&cx_anim, Page::Home);
-    let (l_anim_bg, _) = draw("bia-dong-co-nen", &ink, &n_anim_bg, 438.0, 900.0);
-    check_panel_invariants("bia-dong-co-nen", &n_anim_bg, &l_anim_bg);
+    let (l_anim_bg, _) = draw("motion-cover-with-background", &ink, &n_anim_bg, 438.0, 900.0);
+    check_panel_invariants("motion-cover-with-background", &n_anim_bg, &l_anim_bg);
     assert!(
         (l_static.rect.h - l_anim_bg.rect.h).abs() < 0.01,
         "bìa động không được làm nhảy cỡ bảng: tĩnh={} động={}",
@@ -135,12 +135,12 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
 
     // 3. Bìa động + tắt nền ô Nhạc (`nen_nhac = false`).
     let mut app_no_bg = base_app(&ink, "Out of Time", "The Weeknd", neon.clone());
-    app_no_bg.config.nhac.nen_nhac = pilune_core::config::AlbumBackground::Tat;
+    app_no_bg.config.music.album_background = pilune_core::config::AlbumBackground::Off;
     let mut cx_no_bg = Cx::new(&app_no_bg, 0, &ink);
     cx_no_bg.art = Some(&surf_neon);
     let n_no_bg = view::panel(&cx_no_bg, Page::Home);
-    let (l_no_bg, _) = draw("bia-dong-khong-nen", &ink, &n_no_bg, 438.0, 900.0);
-    check_panel_invariants("bia-dong-khong-nen", &n_no_bg, &l_no_bg);
+    let (l_no_bg, _) = draw("motion-cover-no-background", &ink, &n_no_bg, 438.0, 900.0);
+    check_panel_invariants("motion-cover-no-background", &n_no_bg, &l_no_bg);
     assert!((l_static.rect.h - l_no_bg.rect.h).abs() < 0.01);
 
     // 4. Bìa rất sáng (trắng tinh `#FFFFFF`) với nền mờ: chữ trắng và chữ xám vẫn đạt tương phản >= 4,5:1.
@@ -152,8 +152,8 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     let mut cx_bright = Cx::new(&app_bright, 0, &ink);
     cx_bright.art = Some(&surf_white);
     let n_bright = view::panel(&cx_bright, Page::Home);
-    let (l_bright, _) = draw("bia-rat-sang", &ink, &n_bright, 438.0, 900.0);
-    check_panel_invariants("bia-rat-sang", &n_bright, &l_bright);
+    let (l_bright, _) = draw("cover-very-bright", &ink, &n_bright, 438.0, 900.0);
+    check_panel_invariants("cover-very-bright", &n_bright, &l_bright);
 
     // Kiểm tra tương phản vùng sau chữ trên nền bìa trắng tinh (tách lớp quầng toàn bảng 438×135 để đo màu nền thật).
     let bg_only = pilune_ui::node::stack([
@@ -205,8 +205,8 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     let mut cx_dark = Cx::new(&app_dark, 0, &ink);
     cx_dark.art = Some(&surf_dark);
     let n_dark = view::panel(&cx_dark, Page::Home);
-    let (l_dark, _) = draw("bia-rat-toi", &ink, &n_dark, 438.0, 900.0);
-    check_panel_invariants("bia-rat-toi", &n_dark, &l_dark);
+    let (l_dark, _) = draw("cover-very-dark", &ink, &n_dark, 438.0, 900.0);
+    check_panel_invariants("cover-very-dark", &n_dark, &l_dark);
 
     // 6. Tên bài và tên ca sĩ rất dài (tiếng Việt có dấu): tự cắt bằng dấu ba chấm, không đè nút điều khiển.
     let app_long = base_app(
@@ -218,14 +218,14 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     let mut cx_long = Cx::new(&app_long, 0, &ink);
     cx_long.art = Some(&surf_neon);
     let n_long = view::panel(&cx_long, Page::Home);
-    let (l_long, _) = draw("ten-bai-dai", &ink, &n_long, 438.0, 900.0);
-    check_panel_invariants("ten-bai-dai", &n_long, &l_long);
+    let (l_long, _) = draw("long-song-name", &ink, &n_long, 438.0, 900.0);
+    check_panel_invariants("long-song-name", &n_long, &l_long);
 
     // 7. Cài đặt -> Nhạc và lời và Riêng tư (có dòng Apple và nút xoá bộ nhớ đệm).
     let mut app_set = base_app(&ink, "Out of Time", "The Weeknd", neon);
     app_set.on(10, Msg::Do(0, Action::Settings(Do::Open(Tab::Music))));
     let n_set_pill = view::settings::settings(&Cx::new(&app_set, 0, &ink), app_set.settings.as_ref().unwrap());
-    let (l_set_pill, _) = draw("cai-nhac-bia-dong", &ink, &n_set_pill, 1200.0, 2000.0);
+    let (l_set_pill, _) = draw("settings-music-motion-cover", &ink, &n_set_pill, 1200.0, 2000.0);
     let bad_pill = covered(&n_set_pill, &l_set_pill);
     assert!(bad_pill.is_empty(), "Cài đặt Pill có nút bị che: {bad_pill:?}");
 
@@ -234,7 +234,7 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
 
     app_set.on(30, Msg::Do(0, Action::Settings(Do::Open(Tab::Privacy))));
     let n_priv = view::settings::settings(&Cx::new(&app_set, 0, &ink), app_set.settings.as_ref().unwrap());
-    let (l_priv, _) = draw("cai-rieng-tu-bia-dong", &ink, &n_priv, 1200.0, 2000.0);
+    let (l_priv, _) = draw("settings-privacy-motion-cover", &ink, &n_priv, 1200.0, 2000.0);
     let bad_priv = covered(&n_priv, &l_priv);
     assert!(bad_priv.is_empty(), "Cài đặt Riêng tư có nút bị che: {bad_priv:?}");
 
@@ -261,7 +261,7 @@ fn still_is_square_and_yields_only_when_video_is_ready() {
     let mut app = base_app(&ink, "Thềm nhà", "Vòm Xanh", pilune_ui::sample_pic(&ink, "cover"));
     let video = Surface::cover(9, None).with_portrait(true);
     for (playing, ready, enabled) in [(true, false, true), (false, false, true), (true, true, true), (true, false, false)] {
-        app.config.nhac.bia_dong = enabled;
+        app.config.music.motion_cover = enabled;
         app.media.as_mut().unwrap().playing = playing;
         for page in [Page::Home, Page::Lyrics] {
             let cx = Cx { art: ready.then_some(&video), ..Cx::new(&app, 0, &ink) };
@@ -296,19 +296,19 @@ fn full_home_art() {
     let px = (0..200 * 200).flat_map(|i| if i % 200 < 60 { [255, 255, 255, 255] } else { [40, 20, 20, 255] }).collect();
     let half_white = Pic(std::sync::Arc::new(pilune_core::data::Bitmap { w: 200, h: 200, px }));
     for (name, pic) in [
-        ("trang", solid_pic(255, 255, 255)),
-        ("den", solid_pic(0, 0, 0)),
+        ("white", solid_pic(255, 255, 255)),
+        ("black", solid_pic(0, 0, 0)),
         ("mau", neon_cover_pic()),
-        ("tranh", pilune_ui::sample_pic(&ink, "cover")),
-        ("tranh-hai", pilune_ui::sample_pic(&ink, "bierstadt-small")),
-        ("nua-trang", half_white),
+        ("art", pilune_ui::sample_pic(&ink, "cover")),
+        ("art-two", pilune_ui::sample_pic(&ink, "bierstadt-small")),
+        ("half-page", half_white),
     ] {
         let mut app = base_app(&ink, "Out of Time", "The Weeknd", pic.clone());
         let art = Surface::cover(9, None).with_preview(Some(pic)).with_portrait(true);
-        for shape in [Shape::Noi, Shape::Notch] {
-            for edge in [Edge::Tren, Edge::Duoi] {
-                app.config.pill.dang = shape;
-                app.config.thanh.vi_tri = edge;
+        for shape in [Shape::Floating, Shape::Notch] {
+            for edge in [Edge::Top, Edge::Bottom] {
+                app.config.pill.shape = shape;
+                app.config.bar.position = edge;
                 let mut cx = Cx::new(&app, 0, &ink);
                 cx.art = Some(&art);
                 let mut n = view::panel(&cx, Page::Home);

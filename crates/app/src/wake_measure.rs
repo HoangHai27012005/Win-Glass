@@ -17,7 +17,7 @@ fn fixture() -> App {
 #[test]
 fn sample_updates_only_the_machine_at_the_same_width() {
     let mut app = fixture();
-    app.config.may_tinh.hien = vec!["cpu".into()];
+    app.config.machine.show = vec!["cpu".into()];
     app.sample.cpu = 11;
     let ui = Ui::new().unwrap();
     let win = Win::new(&ui, false, |_| {}).unwrap();
@@ -38,7 +38,7 @@ fn sample_updates_only_the_machine_at_the_same_width() {
 fn lyrics_yield_to_another_deadline() {
     use pilune_core::lyrics;
     let mut app = fixture();
-    app.config.nhac.loi = true;
+    app.config.music.lyrics = true;
     let mut media = app.media.take().unwrap();
     media.position = 0;
     let key = lyrics::track_key(&media).unwrap();
@@ -51,7 +51,7 @@ fn lyrics_yield_to_another_deadline() {
         )),
     );
     let first = QuietBatch::begin(&app).unwrap();
-    app.config.dong_ho.giay = true;
+    app.config.clock.seconds = true;
     let both = QuietBatch::begin(&app).unwrap();
     let fx = app.on(1000, Msg::Event(Event::Wake));
     assert_eq!(first.lyric_only(&app, &fx), Some(true));

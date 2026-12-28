@@ -36,8 +36,8 @@ fn base_app(ink: &Ink) -> App {
 
 fn populated_app(ink: &Ink) -> App {
     let mut app = base_app(ink);
-    app.config.lich.nguon = vec!["Công việc".into(), "Cá nhân".into()];
-    app.config.gio_the_gioi.noi = vec!["San Francisco".into(), "London".into(), "Tokyo".into(), "New York".into()];
+    app.config.calendar.sources = vec!["Công việc".into(), "Cá nhân".into()];
+    app.config.world_clock.places = vec!["San Francisco".into(), "London".into(), "Tokyo".into(), "New York".into()];
 
     let today = day_number(2026, 12, 25);
     let events = vec![
@@ -112,7 +112,7 @@ fn populated_app(ink: &Ink) -> App {
     app.on(25, Msg::Do(0, Action::Widget(Do::Time(time::Do::PickCity(1)))));
 
     // Nghỉ mắt: chu kỳ 50 phút, bắt đầu lúc t=1_000, tới t=961_000 đã qua 16 phút (còn 34 phút).
-    app.config.thanh.phai.push("nghi".into());
+    app.config.bar.right.push("breaks".into());
     app.on(1_000, Msg::Do(0, Action::Widget(Do::Time(time::Do::BreakEvery(50)))));
 
     // Bấm giờ đang chạy 12:37,6 với 3 vòng (bắt đầu lúc t=203_400, hiện tại t=961_000).
@@ -172,7 +172,7 @@ fn privacy_and_history(){
     let mut app=base_app(&ink);
     app.snap_history.push(pilune_core::snap::HistoryItem{path:"demo.png".into(),name:"Bài thuyết trình.png".into(),w:1920,h:1080,at:NOW-60,thumb:None});
     let cx=Cx::new(&app,0,&ink);
-    look("history",&ink,&view::card(&cx,&Card::Widget(intern("chup"))));
+    look("history",&ink,&view::card(&cx,&Card::Widget(intern("screenshot"))));
     use pilune_core::settings::{Do,Tab};
     app.on(1,Msg::Do(0,Action::Settings(Do::Open(Tab::Privacy))));
     app.on(2,Msg::Do(0,Action::Settings(Do::Reset(Some(false)))));
@@ -200,40 +200,40 @@ fn time_and_calendar_widgets_draw_cleanly() {
     // Lịch chưa nối nguồn nào: hiện nút mở Cài đặt và cụm "25/12 · 17/11 âm".
     let empty = base_app(&ink);
     let cx_empty = Cx::new(&empty, 0, &ink);
-    let laid_empty = look("the-lich-trong", &ink, &view::card(&cx_empty, &Card::Widget(intern("lich"))));
+    let laid_empty = look("card-calendar-empty", &ink, &view::card(&cx_empty, &Card::Widget(intern("calendar"))));
     assert_eq!(laid_empty.rect.w, 380.0);
-    look("cum-lich-trong", &ink, &view::cluster(&cx_empty, Cluster::Widget(intern("lich"))));
+    look("chip-calendar-empty", &ink, &view::cluster(&cx_empty, Cluster::Widget(intern("calendar"))));
 
     // Đủ dữ liệu mẫu cho cả 6 tiện ích + pill nhắc lịch.
     let mut app = populated_app(&ink);
     let cx = Cx::new(&app, 0, &ink);
     look("resize",&ink,&view::panel(&cx,pilune_core::msg::Page::Image));
-    for id in ["lich", "gio_the_gioi", "bam_gio", "dem_nguoc", "nghi", "mat_trang"] {
+    for id in ["calendar", "world_clock", "stopwatch", "countdown", "breaks", "moon"] {
         let card = view::card(&cx, &Card::Widget(intern(id)));
-        let laid = look(&format!("the-{id}"), &ink, &card);
+        let laid = look(&format!("card-{id}"), &ink, &card);
         assert_eq!(laid.rect.w, 380.0, "{id}");
         let chip = view::cluster(&cx, Cluster::Widget(intern(id)));
-        let chip_laid = look(&format!("cum-{id}"), &ink, &chip);
+        let chip_laid = look(&format!("chip-{id}"), &ink, &chip);
         assert!(chip_laid.rect.w > 40.0, "cụm {id} quá hẹp: {}", chip_laid.rect.w);
     }
 
     // Pill nhắc lịch (dáng nổi và dáng notch).
     assert!(matches!(app.pill, Pill::Calendar(_)), "pill phải hiện nhắc lịch: {:?}", app.pill);
-    let p_float = look("pill-lich-noi", &ink, &view::pill(&cx));
+    let p_float = look("pill-calendar-floating", &ink, &view::pill(&cx));
     assert!(p_float.rect.w <= 440.0, "pill nổi vượt 440 px: {}", p_float.rect.w);
 
-    app.config.pill.dang = Shape::Notch;
+    app.config.pill.shape = Shape::Notch;
     let cx_notch = Cx::new(&app, 0, &ink);
-    let p_notch = look("pill-lich-notch", &ink, &view::pill(&cx_notch));
+    let p_notch = look("pill-calendar-notch", &ink, &view::pill(&cx_notch));
     assert!(p_notch.rect.w <= 440.0, "pill notch vượt 440 px: {}", p_notch.rect.w);
 
     // Tên sự kiện rất dài vẫn giữ được phần "12 phút nữa" trong giới hạn 440 px.
-    app.config.pill.dang = Shape::Noi;
+    app.config.pill.shape = Shape::Floating;
     app.pill = Pill::Calendar(pilune_core::app::CalendarPill {
         title: "Họp tổng kết dự án quý 4 với toàn bộ nhóm sản phẩm và thiết kế".into(),
         starts_at: NOW + 12 * 60,
     });
     let cx_long = Cx::new(&app, 0, &ink);
-    let p_long = look("pill-lich-dai", &ink, &view::pill(&cx_long));
+    let p_long = look("pill-calendar-long", &ink, &view::pill(&cx_long));
     assert!(p_long.rect.w <= 440.0, "pill dài vượt 440 px: {}", p_long.rect.w);
 }

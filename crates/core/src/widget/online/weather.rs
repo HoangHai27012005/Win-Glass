@@ -145,8 +145,8 @@ fn day_title(day_unix: Unix, today_day: i64, utc_offset: i32) -> &'static str {
 fn read_note(app: &App, rep: &WeatherReport, city: Option<&str>) -> String {
     let at = fmt::reset(&app.clock, rep.read_at);
     match (city, rep.stale) {
-        (Some(noi), true) => crate::tf!("{noi} · mất mạng, đọc lúc {at}", "{noi} · offline, as of {at}"),
-        (Some(noi), false) => crate::tf!("{noi} · đọc lúc {at}", "{noi} · as of {at}"),
+        (Some(place), true) => crate::tf!("{place} · mất mạng, đọc lúc {at}", "{place} · offline, as of {at}"),
+        (Some(place), false) => crate::tf!("{place} · đọc lúc {at}", "{place} · as of {at}"),
         (None, true) => crate::tf!("Mất mạng · giữ số đọc lúc {at}", "Offline · as of {at}"),
         (None, false) => crate::tf!("Đọc lúc {at}", "As of {at}"),
     }
@@ -214,7 +214,7 @@ fn city_picker_card(app: &App, has_city: bool) -> Vec<Block> {
 
 fn missing_face(app: &App, empty_chip: &str) -> Face {
     let st = &app.widgets.online;
-    let has_city = !app.config.thoi_tiet.noi.trim().is_empty();
+    let has_city = !app.config.weather.place.trim().is_empty();
     if !has_city || st.picking_city {
         return Face {
             chip: vec![Bit::Text(empty_chip.into(), Tone::Muted)],
@@ -229,14 +229,14 @@ fn missing_face(app: &App, empty_chip: &str) -> Face {
     }
     Face {
         chip: vec![Bit::Text(crate::t!("Đang đọc", "Loading").into(), Tone::Muted)],
-        card: vec![Block::Note(crate::tf!("Đang tải dữ liệu cho {}…", "Loading data for {}…", app.config.thoi_tiet.noi)), change_city_button()],
+        card: vec![Block::Note(crate::tf!("Đang tải dữ liệu cho {}…", "Loading data for {}…", app.config.weather.place)), change_city_button()],
     }
 }
 
 pub fn weather_face(app: &App) -> Face {
     let st = &app.widgets.online;
-    let noi = app.config.thoi_tiet.noi.trim();
-    if noi.is_empty() || st.picking_city {
+    let place = app.config.weather.place.trim();
+    if place.is_empty() || st.picking_city {
         return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     }
     let Some(rep) = &st.weather else {
@@ -247,31 +247,31 @@ pub fn weather_face(app: &App) -> Face {
     };
 
     let chip = vec![Bit::Glyph(Glyph::Icon(wmo_icon(fc.code, fc.is_day))), Bit::Number(fmt_deg(fc.temp))];
-    let tab = app.tab("thoi_tiet").min(2);
+    let tab = app.tab("weather").min(2);
     let tabs = [crate::t!("Bây giờ", "Now"), crate::t!("Từng giờ", "Hourly"), crate::t!("Bảy ngày", "7 days")]
         .iter()
         .enumerate()
         .map(|(i, label)| Choice {
             label: (*label).into(),
             on: i == tab,
-            action: Action::Widget(WidgetDo::Tab(intern("thoi_tiet"), i)),
+            action: Action::Widget(WidgetDo::Tab(intern("weather"), i)),
         })
         .collect();
 
     let mut card = vec![Block::Choices(tabs)];
     match tab {
-        0 => weather_now(&mut card, noi, rep, fc),
+        0 => weather_now(&mut card, place, rep, fc),
         1 => weather_hourly(&mut card, rep, fc),
         _ => weather_daily(&mut card, rep, fc),
     }
-    card.push(Block::Note(read_note(app, rep, (tab != 0).then_some(noi))));
+    card.push(Block::Note(read_note(app, rep, (tab != 0).then_some(place))));
     card.push(change_city_button());
     Face { chip, card }
 }
 
-fn weather_now(card: &mut Vec<Block>, noi: &str, rep: &WeatherReport, fc: &Forecast) {
+fn weather_now(card: &mut Vec<Block>, place: &str, rep: &WeatherReport, fc: &Forecast) {
     card.push(Block::Hero(
-        Hero::new(fmt_deg(fc.temp), format!("{noi} · {}", wmo_label(fc.code)))
+        Hero::new(fmt_deg(fc.temp), format!("{place} · {}", wmo_label(fc.code)))
             .mark(Mark::Glyph(Glyph::Icon(wmo_icon(fc.code, fc.is_day)))),
     ));
 
@@ -377,8 +377,8 @@ fn weather_daily(card: &mut Vec<Block>, rep: &WeatherReport, fc: &Forecast) {
 
 pub fn air_face(app: &App) -> Face {
     let st = &app.widgets.online;
-    let noi = app.config.thoi_tiet.noi.trim();
-    if noi.is_empty() || st.picking_city {
+    let place = app.config.weather.place.trim();
+    if place.is_empty() || st.picking_city {
         return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     }
     let Some(rep) = &st.weather else {
@@ -392,7 +392,7 @@ pub fn air_face(app: &App) -> Face {
     let chip = vec![Bit::Text("AQI".into(), Tone::Muted), Bit::Number(air.us_aqi.to_string()), Bit::Text(level.into(), tone)];
     let mut card = vec![
         Block::Hero(
-            Hero::new(air.us_aqi.to_string(), format!("{level} · {noi}"))
+            Hero::new(air.us_aqi.to_string(), format!("{level} · {place}"))
                 .unit("US AQI")
                 .mark(Mark::Arc((f32::from(air.us_aqi) / 300.0).clamp(0.0, 1.0))),
         ),
@@ -437,8 +437,8 @@ fn air_pollutants(air: &AirQuality) -> Vec<Line> {
 
 pub fn sun_face(app: &App) -> Face {
     let st = &app.widgets.online;
-    let noi = app.config.thoi_tiet.noi.trim();
-    if noi.is_empty() || st.picking_city {
+    let place = app.config.weather.place.trim();
+    if place.is_empty() || st.picking_city {
         return missing_face(app, crate::t!("Chọn nơi", "Set location"));
     }
     let Some(rep) = &st.weather else {
@@ -507,7 +507,7 @@ pub fn sun_face(app: &App) -> Face {
             Tile::new(day_text, crate::t!("Ban ngày", "Daylight")),
         ]),
         Block::Lines(lines),
-        Block::Note(read_note(app, rep, Some(noi))),
+        Block::Note(read_note(app, rep, Some(place))),
         change_city_button(),
     ];
     Face { chip, card }
@@ -599,17 +599,17 @@ mod tests {
         assert!(f2.card.iter().any(|b| matches!(b, Block::Lines(l) if l.len() == 2)));
 
         let fx = app.on(3, Msg::Do(0, Action::Widget(Do::Online(online::Do::CityPick(0)))));
-        assert!(fx.contains(&Effect::EditConfig(Edit::Put("thoi_tiet".into(), "noi".into(), Value::Text("Hà Nội".into())))));
-        assert!(fx.contains(&Effect::EditConfig(Edit::Put("thoi_tiet".into(), "vi_do".into(), Value::Number(21.0245)))));
-        assert!(fx.contains(&Effect::EditConfig(Edit::Put("thoi_tiet".into(), "kinh_do".into(), Value::Number(105.8412)))));
+        assert!(fx.contains(&Effect::EditConfig(Edit::Put("weather".into(), "place".into(), Value::Text("Hà Nội".into())))));
+        assert!(fx.contains(&Effect::EditConfig(Edit::Put("weather".into(), "latitude".into(), Value::Number(21.0245)))));
+        assert!(fx.contains(&Effect::EditConfig(Edit::Put("weather".into(), "longitude".into(), Value::Number(105.8412)))));
     }
 
     #[test]
     fn weather_air_sun_faces_render_all_required_blocks() {
         let mut app = test_app();
-        app.config.thoi_tiet.noi = "Hà Nội".into();
-        app.config.thoi_tiet.vi_do = 21.0245;
-        app.config.thoi_tiet.kinh_do = 105.8412;
+        app.config.weather.place = "Hà Nội".into();
+        app.config.weather.latitude = 21.0245;
+        app.config.weather.longitude = 105.8412;
         let base = 1_798_095_600;
         let hourly = (0..24)
             .map(|i| HourWeather {
@@ -677,12 +677,12 @@ mod tests {
         assert!(f0.card.iter().any(|b| matches!(b, Block::Buttons(btns) if btns.iter().any(|b| b.label == "Đổi nơi"))));
 
         // Tab 1: Từng giờ
-        app.widgets.tab.insert("thoi_tiet", 1);
+        app.widgets.tab.insert("weather", 1);
         let f1 = weather_face(&app);
         assert_eq!(f1.card.iter().filter(|b| matches!(b, Block::Chart(_))).count(), 2);
 
         // Tab 2: Bảy ngày
-        app.widgets.tab.insert("thoi_tiet", 2);
+        app.widgets.tab.insert("weather", 2);
         let f2 = weather_face(&app);
         assert!(f2.card.iter().any(|b| matches!(b, Block::Lines(l) if l.len() == 7 && matches!(l[0].track, Track::Span(..)))));
 

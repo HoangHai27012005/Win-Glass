@@ -85,7 +85,7 @@ impl<'a> Cx<'a> {
 
     /// Dáng Notch: thanh dính liền mép màn hình, ở dưới thì là hình lật lại của ở trên.
     pub fn notch(&self) -> bool {
-        self.app.config.pill.dang == Shape::Notch
+        self.app.config.pill.shape == Shape::Notch
     }
 
     pub fn below(&self) -> bool {

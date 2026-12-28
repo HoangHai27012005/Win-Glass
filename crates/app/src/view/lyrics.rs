@@ -12,7 +12,7 @@ use pilune_ui::node::{
 
 pub(super) fn animating(cx: &Cx) -> bool {
     let app = cx.app;
-    app.config.thanh.truot != 0
+    app.config.bar.slide != 0
         && !app.reduced_motion
         && !app.away
         && !app.fullscreen.get(cx.monitor).copied().unwrap_or(false)
@@ -28,7 +28,7 @@ fn header(cx: &Cx, w: f32) -> Node<Action> {
         else { super::panel::page_title(cx, cx.app.page_index()) };
     let mut heading: Vec<_> = back.into_iter().collect();
     heading.push(ellipsis(title, 20., 650).grow());
-    if cx.app.config.nhac.loi && cx.app.media.as_ref().and_then(track_key)
+    if cx.app.config.music.lyrics && cx.app.media.as_ref().and_then(track_key)
         .is_some_and(|k| matches!(cx.app.lyrics.get(&k), Some(Some(_)))) {
         heading.push(text("LRCLIB", 12., 600).color(MUTED));
     }
@@ -51,11 +51,11 @@ pub fn lyrics(cx: &Cx, w: f32, max_h: f32) -> Node<Action> {
     let app = cx.app;
     let key = app.media.as_ref().and_then(track_key);
     let cached = key.as_ref().and_then(|k| app.lyrics.get(k));
-    let ready = app.config.nhac.loi && matches!(cached, Some(Some(l)) if !l.lines.is_empty());
+    let ready = app.config.music.lyrics && matches!(cached, Some(Some(l)) if !l.lines.is_empty());
     let h = max_h.min(if ready { 510. } else if app.media.is_some() { 278. } else { 170. });
     let header = header(cx, w);
     let room = (h - layout(cx.ink, &header, w, h).rect.h).max(0.);
-    let body = if !app.config.nhac.loi {
+    let body = if !app.config.music.lyrics {
         status(t!("Đã tắt lời bài hát", "Lyrics are off"), Some((t!("Bật lời", "Enable lyrics"), Do::Enable)))
     } else if let Some(m) = &app.media
         && let Some(key) = key
@@ -110,7 +110,7 @@ fn footer(cx: &Cx, plain: bool) -> Option<Node<Action>> {
 fn verses(cx: &Cx, lyr: &Lyrics, pos: u64, id: u64, w: f32, h: f32) -> Node<Action> {
     let app = cx.app;
     let m = app.media.as_ref().unwrap();
-    let animated = app.config.thanh.truot != 0 && !app.reduced_motion;
+    let animated = app.config.bar.slide != 0 && !app.reduced_motion;
     let moving = m.playing && animating(cx);
     let time = pos.saturating_add(if moving { LEAD } else { 0 });
     let active = lyr.lines.partition_point(|l| l.at <= time).checked_sub(1);

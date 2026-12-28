@@ -1,8 +1,8 @@
-{"rong":292,"cao":34,"phan":[
-{"lop":"pill","x":0,"y":0,"w":292,"h":34,"chuyen":"linear-gradient(rgb(45, 28, 18), rgb(0, 0, 0) 210px)","bo":"17px"},
-{"lop":"v","x":0.22,"y":0,"w":291.56,"h":34},
-{"lop":"s","x":0.22,"y":0,"w":291.56,"h":34},
-{"lop":"c i-antigravity","x":14.22,"y":9,"w":16,"h":16},
-{"lop":"span","x":39.22,"y":7.94,"w":89.36,"h":18.13,"chu":"Neon đã xong","co":14.5,"dam":600,"mau":"rgb(255, 255, 255)"},
-{"lop":"g","x":137.58,"y":7.94,"w":140.2,"h":18.13,"chu":"Viết test cho giỏ hàng","co":14.5,"dam":500,"mau":"rgba(255, 255, 255, 0.7)"}
+{"width":292,"height":34,"parts":[
+{"class":"pill","x":0,"y":0,"w":292,"h":34,"gradient":"linear-gradient(rgb(45, 28, 18), rgb(0, 0, 0) 210px)","radius":"17px"},
+{"class":"v","x":0.22,"y":0,"w":291.56,"h":34},
+{"class":"s","x":0.22,"y":0,"w":291.56,"h":34},
+{"class":"c i-antigravity","x":14.22,"y":9,"w":16,"h":16},
+{"class":"span","x":39.22,"y":7.94,"w":89.36,"h":18.13,"text":"Neon đã xong","size":14.5,"weight":600,"color":"rgb(255, 255, 255)"},
+{"class":"g","x":137.58,"y":7.94,"w":140.2,"h":18.13,"text":"Viết test cho giỏ hàng","size":14.5,"weight":500,"color":"rgba(255, 255, 255, 0.7)"}
 ]}

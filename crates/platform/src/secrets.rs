@@ -110,14 +110,14 @@ mod tests {
     #[test]
     fn keeps_replaces_and_removes() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let owner = format!("kiem-thu-{}", std::process::id());
-        assert_eq!(get(&owner, "khoa"), None);
-        set(&owner, "khoa", "một").unwrap();
-        assert_eq!(get(&owner, "khoa").as_deref(), Some("một"));
-        set(&owner, "khoa", "hai").unwrap();
-        assert_eq!(get(&owner, "khoa").as_deref(), Some("hai"));
-        set(&owner, "khoa", "").unwrap();
-        assert_eq!(get(&owner, "khoa"), None);
-        set(&owner, "khoa", "").unwrap();
+        let owner = format!("test-{}", std::process::id());
+        assert_eq!(get(&owner, "key"), None);
+        set(&owner, "key", "một").unwrap();
+        assert_eq!(get(&owner, "key").as_deref(), Some("một"));
+        set(&owner, "key", "two").unwrap();
+        assert_eq!(get(&owner, "key").as_deref(), Some("two"));
+        set(&owner, "key", "").unwrap();
+        assert_eq!(get(&owner, "key"), None);
+        set(&owner, "key", "").unwrap();
     }
 }

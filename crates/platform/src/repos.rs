@@ -390,7 +390,7 @@ fn trigger_commits(weak: &Weak<Mutex<State>>) {
         st.repos.iter().map(|r| PathBuf::from(&r.path)).collect()
     };
     let weak = Arc::downgrade(&arc);
-    let spawned = thread::Builder::new().name("dem-commit".into()).spawn(move || {
+    let spawned = thread::Builder::new().name("count-commits".into()).spawn(move || {
         let cancel = || weak.strong_count() == 0;
         let days = find_in_path("git", &["exe"]).map(|git| commit_days(&git, &repos, &cancel));
         let Some(arc) = weak.upgrade() else { return };
@@ -1091,7 +1091,7 @@ fn run_hidden_inner(
     let stdout = child.stdout.take()?;
     let stderr_reader = child.stderr.take().and_then(|err| {
         thread::Builder::new()
-            .name("git-loi".into())
+            .name("git-errors".into())
             .spawn(move || {
                 let mut buf = Vec::new();
                 let _ = err.take(MAX_STDERR_BYTES).read_to_end(&mut buf);
@@ -1101,7 +1101,7 @@ fn run_hidden_inner(
     });
     let (tx, rx) = mpsc::sync_channel(1);
     let reader = thread::Builder::new()
-        .name("git-doc".into())
+        .name("git-read".into())
         .spawn(move || {
             let mut buf = Vec::new();
             let res = stdout
@@ -1686,40 +1686,40 @@ mod tests {
         let root = &tmp.0;
 
         // Cấp 1: repo thường và worktree (file .git).
-        let r1 = root.join("du-an-1");
+        let r1 = root.join("project-1");
         make_fake_repo(&r1);
-        let wt = root.join("nhanh-phu");
+        let wt = root.join("side-branch");
         make_fake_worktree(&wt, &r1.join(".git"));
 
         // Cấp 2: repo nằm trong thư mục nhóm.
-        let r2 = root.join("nhom").join("du-an-2");
+        let r2 = root.join("group").join("project-2");
         make_fake_repo(&r2);
 
         // Cấp 3: quá sâu, phải bỏ qua.
-        let r3 = root.join("nhom").join("sau").join("du-an-3");
+        let r3 = root.join("group").join("deep").join("project-3");
         make_fake_repo(&r3);
 
         // Không phải repo.
-        fs::create_dir_all(root.join("khong-phai-repo")).unwrap();
+        fs::create_dir_all(root.join("not-a-repo")).unwrap();
 
-        let found = scan_folders(&[root.clone(), root.join("khong-ton-tai")]);
+        let found = scan_folders(&[root.clone(), root.join("missing")]);
         let names: Vec<String> = found
             .iter()
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .collect();
 
-        assert!(names.contains(&"du-an-1".to_string()), "thiếu repo cấp 1");
-        assert!(names.contains(&"nhanh-phu".to_string()), "thiếu worktree cấp 1");
-        assert!(names.contains(&"du-an-2".to_string()), "thiếu repo cấp 2");
-        assert!(!names.contains(&"du-an-3".to_string()), "không được quét quá 2 cấp");
-        assert!(!names.contains(&"khong-phai-repo".to_string()));
+        assert!(names.contains(&"project-1".to_string()), "thiếu repo cấp 1");
+        assert!(names.contains(&"side-branch".to_string()), "thiếu worktree cấp 1");
+        assert!(names.contains(&"project-2".to_string()), "thiếu repo cấp 2");
+        assert!(!names.contains(&"project-3".to_string()), "không được quét quá 2 cấp");
+        assert!(!names.contains(&"not-a-repo".to_string()));
         assert_eq!(names.len(), 3);
     }
 
     #[test]
     fn finds_worktrees_and_calls_them_by_the_main_repo() {
         let tmp = TempDir::new("worktree");
-        let (main, work, gone) = (tmp.0.join("du-an"), tmp.0.join("cay/sua-loi"), tmp.0.join("cay/da-xoa"));
+        let (main, work, gone) = (tmp.0.join("projects"), tmp.0.join("trees/bug-fix"), tmp.0.join("trees/deleted"));
         make_fake_repo(&main);
         for dir in [&work, &gone] {
             let book = main.join(".git/worktrees").join(dir.file_name().unwrap());
@@ -1727,11 +1727,11 @@ mod tests {
             // git ghi đường dẫn bằng dấu `/` và xuống dòng ở cuối.
             fs::write(book.join("gitdir"), format!("{}/.git\n", dir.display().to_string().replace('\\', "/"))).unwrap();
         }
-        make_fake_worktree(&work, &main.join(".git/worktrees/sua-loi"));
+        make_fake_worktree(&work, &main.join(".git/worktrees/bug-fix"));
 
         let found: Vec<_> = linked_worktrees(&main).iter().map(|p| normalize_repo_path(p)).collect();
         assert_eq!(found, [normalize_repo_path(&work)], "worktree đã xoá thư mục thì bỏ qua");
-        assert_eq!(main_repo_name(&work).as_deref(), Some("du-an"));
+        assert_eq!(main_repo_name(&work).as_deref(), Some("projects"));
         assert_eq!(main_repo_name(&main), None);
     }
 
@@ -1786,7 +1786,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
     #[test]
     fn slow_git_is_skipped() {
         let tmp = TempDir::new("slow-git");
-        let repo = tmp.0.join("repo-cham");
+        let repo = tmp.0.join("slow-repo");
         make_fake_repo(&repo);
 
         // Script giả lập git chạy treo quá hạn mức.
@@ -1813,7 +1813,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         let tmp = TempDir::new("vscode");
         let local_repo = tmp.0.join("du an viet");
         make_fake_repo(&local_repo);
-        let non_repo = tmp.0.join("thu-muc-thuong");
+        let non_repo = tmp.0.join("plain-folder");
         fs::create_dir_all(&non_repo).unwrap();
 
         let db_path = tmp.0.join("state.vscdb");
@@ -1949,7 +1949,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
     #[test]
     fn refresh_throttles_within_five_seconds() {
         let tmp = TempDir::new("throttle");
-        let r1 = tmp.0.join("du-an-a");
+        let r1 = tmp.0.join("project-a");
         make_fake_repo(&r1);
 
         let worker = Worker::start();
@@ -2075,7 +2075,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
     fn reads_real_repo_unborn_rename_binary_and_vietnamese() {
         let Some(git) = find_in_path("git", &["exe"]) else { return };
         let tmp = TempDir::new("real-changes");
-        let repo = tmp.0.join("du-an-that");
+        let repo = tmp.0.join("real-project");
         init_real_repo(&git, &repo);
 
         // 1. Repo chưa có commit nào: file chưa theo dõi có dấu, file đã stage, file nhị phân.
@@ -2113,7 +2113,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         fs::write(repo.join("nhị phân.dat"), [0u8, 255, 1, 2]).unwrap();
         git_ok(&git, &repo, &["add", "nhị phân.dat"]);
         fs::write(repo.join("chưa theo dõi.txt"), "x\ny\nz\nw").unwrap();
-        fs::write(repo.join("qua-lon.txt"), vec![b'a'; 1024 * 1024 + 10]).unwrap();
+        fs::write(repo.join("too-big.txt"), vec![b'a'; 1024 * 1024 + 10]).unwrap();
 
         let after = read_project_at(&git, &repo, true, None).expect("phải đọc được thay đổi");
         assert_eq!(after.repo.dirty, 4);
@@ -2130,8 +2130,8 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
             Some(pilune_core::data::Change { path: "chưa theo dõi.txt".into(), added: 4, removed: 0 })
         );
         assert_eq!(
-            find_c(&after, "qua-lon.txt"),
-            Some(pilune_core::data::Change { path: "qua-lon.txt".into(), added: 0, removed: 0 })
+            find_c(&after, "too-big.txt"),
+            Some(pilune_core::data::Change { path: "too-big.txt".into(), added: 0, removed: 0 })
         );
         clear_readonly(&tmp.0);
     }
@@ -2140,8 +2140,8 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
     fn selects_most_recently_modified_project() {
         let Some(git) = find_in_path("git", &["exe"]) else { return };
         let tmp = TempDir::new("pick-active");
-        let r1 = tmp.0.join("du-an-cu");
-        let r2 = tmp.0.join("du-an-moi");
+        let r1 = tmp.0.join("old-project");
+        let r2 = tmp.0.join("new-project");
         init_real_repo(&git, &r1);
         init_real_repo(&git, &r2);
         fs::write(r1.join("a.txt"), "1\n").unwrap();
@@ -2153,17 +2153,17 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         git_ok(&git, &r2, &["commit", "-m", "c2"]);
 
         let list = vec![
-            Repo { path: r1.to_string_lossy().into_owned(), name: "du-an-cu".into(), branch: String::new(), dirty: 0, ahead: 0, used: 0 },
-            Repo { path: r2.to_string_lossy().into_owned(), name: "du-an-moi".into(), branch: String::new(), dirty: 0, ahead: 0, used: 0 },
+            Repo { path: r1.to_string_lossy().into_owned(), name: "old-project".into(), branch: String::new(), dirty: 0, ahead: 0, used: 0 },
+            Repo { path: r2.to_string_lossy().into_owned(), name: "new-project".into(), branch: String::new(), dirty: 0, ahead: 0, used: 0 },
         ];
         let p = pick_active_project(&git, &list, false, None).expect("phải chọn được dự án");
-        assert_eq!(p.repo.name, "du-an-moi");
+        assert_eq!(p.repo.name, "new-project");
 
-        // Sửa file chưa commit trong `du-an-cu`: phải chuyển sang `du-an-cu`.
+        // Sửa file chưa commit trong `old-project`: phải chuyển sang `old-project`.
         thread::sleep(Duration::from_millis(40));
         fs::write(r1.join("a.txt"), "1\nsua\n").unwrap();
         let p = pick_active_project(&git, &list, true, None).expect("phải chuyển sang dự án vừa sửa");
-        assert_eq!(p.repo.name, "du-an-cu");
+        assert_eq!(p.repo.name, "old-project");
         assert_eq!(p.changes.len(), 1);
         assert_eq!(p.changes[0].path, "a.txt");
         clear_readonly(&tmp.0);
@@ -2180,7 +2180,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
 
     #[test]
     fn between_full_scans_only_the_active_and_touched_repos_are_read() {
-        let tmp = TempDir::new("quet-gon");
+        let tmp = TempDir::new("light-scan");
         let repos: Vec<Repo> = ["a", "b", "c"].iter().map(|n| {
             let dir = tmp.0.join(n);
             make_fake_repo(&dir);
@@ -2238,7 +2238,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
     fn startup_and_look_emit_project_then_changes() {
         let Some(git) = find_in_path("git", &["exe"]) else { return };
         let tmp = TempDir::new("look-e2e");
-        let repo = tmp.0.join("du-an-look");
+        let repo = tmp.0.join("project-look");
         init_real_repo(&git, &repo);
         fs::write(repo.join("hello.rs"), "fn main() {}\n").unwrap();
 
@@ -2256,7 +2256,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         let mut saw_project = false;
         for _ in 0..2 {
             if let Ok(Event::Project(Some(p))) = rx.recv_timeout(Duration::from_secs(5)) {
-                assert_eq!(p.repo.name, "du-an-look");
+                assert_eq!(p.repo.name, "project-look");
                 assert_eq!(p.repo.dirty, 1);
                 assert!(p.changes.is_empty());
                 saw_project = true;
@@ -2276,8 +2276,8 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
     #[test]
     fn commits_are_counted_once_per_store_for_this_user_only() {
         let Some(git) = find_in_path("git", &["exe"]) else { return };
-        let tmp = TempDir::new("dem-commit");
-        let (repo, tree) = (tmp.0.join("kho"), tmp.0.join("cay"));
+        let tmp = TempDir::new("count-commits");
+        let (repo, tree) = (tmp.0.join("repo"), tmp.0.join("tree"));
         init_real_repo(&git, &repo);
         let commit = |dir: &Path, who: &str, when: &str| {
             let date = format!("--date={when}");
@@ -2287,13 +2287,13 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
         commit(&repo, "nguoi-khac@example.com", "now");
         commit(&repo, "test@example.com", "2 days ago");
         // Nhánh khác, chưa gộp, trong một worktree của cùng kho.
-        git_ok(&git, &repo, &["worktree", "add", "-b", "khac", tree.to_str().unwrap()]);
+        git_ok(&git, &repo, &["worktree", "add", "-b", "other", tree.to_str().unwrap()]);
         commit(&tree, "test@example.com", "now");
 
-        let days = commit_days(&git, &[repo.clone(), tree, tmp.0.join("khong-co")], &|| false);
+        let days = commit_days(&git, &[repo.clone(), tree, tmp.0.join("missing")], &|| false);
         assert_eq!(days.days.len(), COMMIT_DAYS);
         assert_eq!(days.days[COMMIT_DAYS - 3..], [1, 0, 2]);
-        assert_eq!(days.top[&days.last_day.unwrap()], [("kho".into(), 2)]);
+        assert_eq!(days.top[&days.last_day.unwrap()], [("repo".into(), 2)]);
         clear_readonly(&tmp.0);
     }
 
@@ -2301,7 +2301,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs\0\
     fn unreadable_repo_returns_none_cleanly() {
         let Some(git) = find_in_path("git", &["exe"]) else { return };
         let tmp = TempDir::new("broken-repo");
-        let bad = tmp.0.join("hong");
+        let bad = tmp.0.join("broken");
         make_fake_repo(&bad);
         assert!(read_project_at(&git, &bad, true, None).is_none());
     }

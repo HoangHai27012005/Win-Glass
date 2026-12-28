@@ -161,7 +161,7 @@ impl Mixer {
         let cache = self.cache.clone();
         let last = self.last.clone();
         if std::thread::Builder::new()
-            .name("am-thanh".into())
+            .name("sound".into())
             .spawn(move || {
                 // SAFETY: Luồng mới tự quản COM, mọi đối tượng được thả trước CoUninitialize.
                 unsafe {

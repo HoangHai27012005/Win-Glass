@@ -1,4 +1,4 @@
-//! Ảnh kiểm tra và kiểm chứng bố cục cho Đợt 6 Việc 10 (tiện ích Tải xuống `tai_xuong`):
+//! Ảnh kiểm tra và kiểm chứng bố cục cho Đợt 6 Việc 10 (tiện ích Tải xuống `downloads`):
 //! - thẻ có ba lượt ở ba trạng thái (đang tải, tạm dừng có nhãn hyperdownload, đã xong)
 //! - thẻ trống (có sẵn gợi ý liên kết từ clipboard trong ô gõ)
 //! - cụm trên thanh (icon và phần trăm khi có lượt tải; tự ẩn khi không có lượt tải).
@@ -96,16 +96,16 @@ fn base_app(ink: &Ink) -> App {
 #[test]
 fn downloads_card_three_states_empty_and_bar_cluster_render_cleanly() {
     let ink = Ink::new().unwrap();
-    let id = intern("tai_xuong");
+    let id = intern("downloads");
 
-    // 1. Thẻ trống (chưa có lượt tải) và thanh tự ẩn cụm `tai_xuong`.
+    // 1. Thẻ trống (chưa có lượt tải) và thanh tự ẩn cụm `downloads`.
     let mut empty_app = base_app(&ink);
-    empty_app.config.thanh.phai.push("tai_xuong".into());
+    empty_app.config.bar.right.push("downloads".into());
     empty_app.widgets.downloads.draft = "https://releases.ubuntu.com/24.04/ubuntu.iso".into();
     empty_app.widgets.downloads.draft_turn = 1;
     let cx_empty = Cx::new(&empty_app, 0, &ink);
     let empty_card = view::card(&cx_empty, &Card::Widget(id));
-    let laid_empty = look("tai-xuong-the-trong", &ink, &empty_card, 500.0, 1200.0);
+    let laid_empty = look("downloads-card-empty", &ink, &empty_card, 500.0, 1200.0);
     assert_eq!(laid_empty.rect.w, 380.0);
     let empty_txt = collect_text(&empty_card);
     assert!(empty_txt.contains("Chưa có lượt tải nào"), "{empty_txt}");
@@ -114,12 +114,12 @@ fn downloads_card_three_states_empty_and_bar_cluster_render_cleanly() {
     let bar_empty = view::bar(&cx_empty, 1920.0, 220.0);
     assert!(
         !bar_empty.iter().any(|(c, _)| *c == Cluster::Widget(id)),
-        "không có lượt tải thì cụm tai_xuong phải ẩn trên thanh"
+        "không có lượt tải thì cụm downloads phải ẩn trên thanh"
     );
 
     // 2. Thẻ có ba lượt ở ba trạng thái (đang tải, tạm dừng qua hyperdownload, đã xong) và cụm trên thanh.
     let mut app = base_app(&ink);
-    app.config.thanh.phai.push("tai_xuong".into());
+    app.config.bar.right.push("downloads".into());
     app.widgets.downloads.hyper_running = true;
     app.widgets.downloads.items = vec![
         Item {
@@ -165,7 +165,7 @@ fn downloads_card_three_states_empty_and_bar_cluster_render_cleanly() {
 
     let cx = Cx::new(&app, 0, &ink);
     let card = view::card(&cx, &Card::Widget(id));
-    let laid_card = look("tai-xuong-ba-trang-thai", &ink, &card, 500.0, 1200.0);
+    let laid_card = look("downloads-three-states", &ink, &card, 500.0, 1200.0);
     assert_eq!(laid_card.rect.w, 380.0);
     let txt = collect_text(&card);
     assert!(txt.contains("ubuntu-24.04.1-desktop-amd64.iso"), "{txt}");
@@ -178,10 +178,10 @@ fn downloads_card_three_states_empty_and_bar_cluster_render_cleanly() {
     let bar_active = view::bar(&cx, 1920.0, 220.0);
     assert!(
         bar_active.iter().any(|(c, _)| *c == Cluster::Widget(id)),
-        "có lượt tải thì cụm tai_xuong phải hiện trên thanh"
+        "có lượt tải thì cụm downloads phải hiện trên thanh"
     );
     let cluster = view::cluster(&cx, Cluster::Widget(id));
-    let laid_cluster = look("tai-xuong-cum-thanh", &ink, &cluster, 400.0, 100.0);
+    let laid_cluster = look("downloads-bar-cluster", &ink, &cluster, 400.0, 100.0);
     assert!(laid_cluster.rect.w > 50.0 && laid_cluster.rect.h == 34.0);
     let cluster_txt = collect_text(&cluster);
     assert!(cluster_txt.replace(' ', "").contains("47%"), "{cluster_txt}");

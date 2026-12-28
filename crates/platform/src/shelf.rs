@@ -1,4 +1,4 @@
-//! Lưu trữ `%LOCALAPPDATA%\Pilune\ke.json`, đọc thông tin và icon thật của file trên Kệ file.
+//! Lưu trữ `%LOCALAPPDATA%\Pilune\shelf.json`, đọc thông tin và icon thật của file trên Kệ file.
 
 use pilune_core::t;
 use std::collections::HashMap;
@@ -465,10 +465,10 @@ mod tests {
     #[test]
     fn shelf_persists_loads_icons_detects_missing_and_clears() {
         let dir = TempDir::new();
-        let store = dir.0.join("ke.json");
-        let file_a = dir.0.join("tai-lieu.txt");
+        let store = dir.0.join("shelf.json");
+        let file_a = dir.0.join("document.txt");
         fs::write(&file_a, b"xin chao pilune").unwrap();
-        let missing = dir.0.join("da-xoa.pdf");
+        let missing = dir.0.join("deleted.pdf");
         let path_a = file_a.to_string_lossy().into_owned();
         let path_missing = missing.to_string_lossy().into_owned();
 
@@ -484,11 +484,11 @@ mod tests {
         shelf.add(vec![path_a.clone(), path_missing.clone()]);
         let items = recv_shelf(&rx);
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].name, "tai-lieu.txt");
+        assert_eq!(items[0].name, "document.txt");
         assert!(items[0].exists);
         assert_eq!(items[0].size, Some(15));
         assert!(items[0].icon.is_some(), "file thật phải lấy được icon");
-        assert_eq!(items[1].name, "da-xoa.pdf");
+        assert_eq!(items[1].name, "deleted.pdf");
         assert!(!items[1].exists);
         assert_eq!(items[1].size, None);
 
@@ -499,7 +499,7 @@ mod tests {
         assert!(!refreshed[0].exists);
         assert_eq!(refreshed[0].size, None);
 
-        // Khởi tạo lại Shelf từ cùng file ke.json -> khôi phục đủ danh sách đường dẫn.
+        // Khởi tạo lại Shelf từ cùng file shelf.json -> khôi phục đủ danh sách đường dẫn.
         let shelf2 = Shelf::start(&worker, store.clone(), emit);
         let loaded = recv_shelf(&rx);
         assert_eq!(loaded.len(), 2);
@@ -524,8 +524,8 @@ mod tests {
     #[test]
     fn v37_shelf_backup() {
         let dir = TempDir::new();
-        let store = dir.0.join("ke.json");
-        let alt = dir.0.join("ke.moi-1-2-3.json");
+        let store = dir.0.join("shelf.json");
+        let alt = dir.0.join("shelf.new-1-2-3.json");
         fs::write(&store, br#"["a","b"]"#).unwrap();
         fs::write(&alt, br#"["B","c"]"#).unwrap();
         assert_eq!(read_shelf(&store).unwrap(), ["B", "c", "a"]);
@@ -537,7 +537,7 @@ mod tests {
     fn v37_refresh_unlocks_shelf() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = TempDir::new();
-        let path = dir.0.join("ke.json");
+        let path = dir.0.join("shelf.json");
         let paths = vec![dir.0.join("a.txt")];
         fs::write(&path, serde_json::to_vec(&paths).unwrap()).unwrap();
         let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
@@ -554,8 +554,8 @@ mod tests {
     fn locked_shelf_at_start_is_not_overwritten() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = TempDir::new();
-        let store = dir.0.join("ke.json");
-        let original = vec![dir.0.join("giu-lai.txt").to_string_lossy().into_owned()];
+        let store = dir.0.join("shelf.json");
+        let original = vec![dir.0.join("keep.txt").to_string_lossy().into_owned()];
         fs::write(&store, serde_json::to_vec(&original).unwrap()).unwrap();
 
         let lock = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&store).unwrap();
@@ -566,7 +566,7 @@ mod tests {
         });
         let shelf = Shelf::start(&worker, store.clone(), emit);
         drop(lock);
-        shelf.add(vec![dir.0.join("moi.txt").to_string_lossy().into_owned()]);
+        shelf.add(vec![dir.0.join("new.txt").to_string_lossy().into_owned()]);
         drop(shelf);
         let (done, wait) = mpsc::channel();
         worker.run(move || _ = done.send(()));
@@ -579,8 +579,8 @@ mod tests {
     #[test]
     fn shelf_drop_flushes_pending_save_while_worker_busy() {
         let dir = TempDir::new();
-        let store = dir.0.join("ke.json");
-        let file_a = dir.0.join("vua-them.txt");
+        let store = dir.0.join("shelf.json");
+        let file_a = dir.0.join("just-added.txt");
         fs::write(&file_a, b"ok").unwrap();
         let path_a = file_a.to_string_lossy().into_owned();
 

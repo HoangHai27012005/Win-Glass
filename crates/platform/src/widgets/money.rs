@@ -51,9 +51,9 @@ impl Drop for Money {
 impl Money {
     pub fn start(ctx: &Ctx) -> Self {
         let cache_path = ctx.local.join("money.json");
-        let cfg = ctx.config.tien_te.clone();
-        let base_upper = sanitize_code(&cfg.tu, "usd").to_ascii_uppercase();
-        let target_upper = sanitize_code(&cfg.sang, "vnd").to_ascii_uppercase();
+        let cfg = ctx.config.currency.clone();
+        let base_upper = sanitize_code(&cfg.from, "usd").to_ascii_uppercase();
+        let target_upper = sanitize_code(&cfg.to, "vnd").to_ascii_uppercase();
 
         let mut cached = None;
         let mut last_ok = 0;
@@ -95,7 +95,7 @@ impl Money {
 
 impl Source for Money {
     fn config(&mut self, config: &Config) {
-        let next = &config.tien_te;
+        let next = &config.currency;
         let should_fetch = {
             let mut st = self.shared.inner.lock().unwrap();
             if st.cfg == *next {
@@ -139,9 +139,9 @@ fn fetch_aside(shared: &Arc<Shared>) {
                 (st.cfg.clone(), st.cached.clone())
             };
 
-            let base = sanitize_code(&cfg.tu, "usd");
+            let base = sanitize_code(&cfg.from, "usd");
             let base_upper = base.to_ascii_uppercase();
-            let target_upper = sanitize_code(&cfg.sang, "vnd").to_ascii_uppercase();
+            let target_upper = sanitize_code(&cfg.to, "vnd").to_ascii_uppercase();
             let keep = keep_codes(&base_upper, &target_upper);
             let prev = prev.filter(|p| p.base == base_upper);
 

@@ -1,77 +1,77 @@
-ten = "Tiền số"
-mo_ta = "Giá, biến động 24 giờ và đường 7 ngày từ CoinGecko"
-nhom = "Trên mạng"
+name = "Tiền số"
+description = "Giá, biến động 24 giờ và đường 7 ngày từ CoinGecko"
+group = "Trên mạng"
 icon = "k-coin-multiple"
-nhip = 300
+interval = 300
 
-[[buoc]]
-chu = "Mở một đồng trên CoinGecko."
+[[step]]
+text = "Mở một đồng trên CoinGecko."
 link = "https://www.coingecko.com/en/coins/bitcoin"
 
-[[buoc]]
-chu = "Dán liên kết hoặc điền nhiều mã cách nhau bằng dấu phẩy."
+[[step]]
+text = "Dán liên kết hoặc điền nhiều mã cách nhau bằng dấu phẩy."
 
-[[o]]
-khoa = "ma"
-ten = "Các đồng"
-goi_y = "bitcoin,ethereum,solana"
-giai_thich = "Lấy tên sau /coins/ trên CoinGecko."
-mac_dinh = "bitcoin,ethereum,solana"
+[[field]]
+key = "coin"
+label = "Các đồng"
+placeholder = "bitcoin,ethereum,solana"
+help = "Lấy tên sau /coins/ trên CoinGecko."
+default = "bitcoin,ethereum,solana"
 
-[[o]]
-khoa = "tien"
-ten = "Đơn vị tiền"
-goi_y = "VND"
-giai_thich = "Dùng mã tiền, ví dụ VND hoặc USD."
-mac_dinh = "VND"
+[[field]]
+key = "currency"
+label = "Đơn vị tiền"
+placeholder = "VND"
+help = "Dùng mã tiền, ví dụ VND hoặc USD."
+default = "VND"
 
-[[hoi]]
-ten = "gia"
-url = "https://api.coingecko.com/api/v3/coins/markets?vs_currency={o.tien}&ids={o.ma}&sparkline=true&price_change_percentage=24h"
+[[request]]
+name = "price"
+url = "https://api.coingecko.com/api/v3/coins/markets?vs_currency={field.currency}&ids={field.coin}&sparkline=true&price_change_percentage=24h"
 
-[thanh]
-manh = [
-  { so = "{gia[0].current_price|tien:=o.tien}" },
-  { chu = "{gia[0].price_change_percentage_24h|phan_tram:+}", mau = "{gia[0].price_change_percentage_24h|dau}" },
+[bar]
+pieces = [
+  { number = "{price[0].current_price|money:=field.currency}" },
+  { text = "{price[0].price_change_percentage_24h|percent:+}", color = "{price[0].price_change_percentage_24h|sign}" },
 ]
 
-[[the]]
-loai = "so_lon"
-gia_tri = "{gia[0].current_price|tien:=o.tien}"
-don_vi = "{gia[0].symbol|hoa}"
-ghi_chu = "{gia[0].name} · 24h {gia[0].price_change_percentage_24h|phan_tram:+}"
+[[card]]
+kind = "big_number"
+value = "{price[0].current_price|money:=field.currency}"
+unit = "{price[0].symbol|upper}"
+note = "{price[0].name} · 24h {price[0].price_change_percentage_24h|percent:+}"
 
-[[the]]
-loai = "o_nho"
-muc = [
-  { gia_tri = "{gia[0].high_24h|tien:=o.tien}", nhan = "Cao 24h" },
-  { gia_tri = "{gia[0].low_24h|tien:=o.tien}", nhan = "Thấp 24h" },
-  { gia_tri = "{gia[0].market_cap|gon}", nhan = "Vốn hoá" },
+[[card]]
+kind = "tiles"
+items = [
+  { value = "{price[0].high_24h|money:=field.currency}", label = "Cao 24h" },
+  { value = "{price[0].low_24h|money:=field.currency}", label = "Thấp 24h" },
+  { value = "{price[0].market_cap|short}", label = "Vốn hoá" },
 ]
 
-[[the]]
-loai = "bieu_do"
-diem = "gia[0].sparkline_in_7d.price"
-cot = false
-nhan = ["7 ngày", "Hôm nay"]
+[[card]]
+kind = "chart"
+points = "price[0].sparkline_in_7d.price"
+columns = false
+labels = ["7 ngày", "Hôm nay"]
 
-[[the]]
-loai = "ten_phan"
-ten = "Thị trường"
+[[card]]
+kind = "heading"
+name = "Thị trường"
 
-[[the]]
-loai = "dong"
-lap = "gia"
-toi_da = 6
-tieu_de = "{name}"
-phu = "{symbol|hoa} · {price_change_percentage_24h|phan_tram:+}"
-gia_tri = "{current_price|tien:=o.tien}"
-mau = "{price_change_percentage_24h|dau}"
-duong = "sparkline_in_7d.price"
-bam = "https://www.coingecko.com/en/coins/{id}"
+[[card]]
+kind = "rows"
+repeat = "price"
+limit = 6
+title = "{name}"
+subtitle = "{symbol|upper} · {price_change_percentage_24h|percent:+}"
+value = "{current_price|money:=field.currency}"
+color = "{price_change_percentage_24h|sign}"
+line = "sparkline_in_7d.price"
+link = "https://www.coingecko.com/en/coins/{id}"
 
-[[the]]
-loai = "nut"
-muc = [
-  { ten = "Mở CoinGecko", url = "https://www.coingecko.com", chinh = true },
+[[card]]
+kind = "buttons"
+items = [
+  { name = "Mở CoinGecko", url = "https://www.coingecko.com", primary = true },
 ]

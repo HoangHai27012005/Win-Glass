@@ -420,7 +420,7 @@ pub fn serve(run: impl Fn(Ask) -> bool + Send + 'static) -> io::Result<()> {
     // Việc chạy lần lượt ở luồng riêng, vì dọn RAM có thể mất nhiều giây mà nhịp phím thì không được chờ.
     let (jobs, queue) = mpsc::sync_channel::<Ask>(8);
     let out = file.try_clone()?;
-    thread::Builder::new().name("viec-quyen".into()).spawn(move || {
+    thread::Builder::new().name("admin-work".into()).spawn(move || {
         let mut cleaned: Option<(Instant, Vec<u8>)> = None;
         for ask in queue {
             // Vừa dọn xong đúng các vùng đó thì coi như đã dọn, để không ai gọi dồn làm máy khựng.
@@ -752,7 +752,7 @@ impl Client {
             hot,
             status,
         };
-        thread::Builder::new().name("quyen".into()).spawn(move || {
+        thread::Builder::new().name("admin".into()).spawn(move || {
             // SAFETY: Tạo hàng đợi tin trước khi báo sẵn sàng.
             let id = unsafe {
                 let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
@@ -1001,7 +1001,7 @@ mod tests {
     #[test]
     fn own_pipe_disconnect() {
         let sid = crate::hooks::pipe::user().unwrap();
-        let path = crate::hooks::pipe::test_name("phim");
+        let path = crate::hooks::pipe::test_name("keys");
         let mut server = pipe(&sid, &path).unwrap();
         assert!(pipe(&sid, &path).is_err());
         use std::os::windows::fs::OpenOptionsExt;
@@ -1045,7 +1045,7 @@ mod tests {
     #[test]
     fn client_talks_until_told_to_stop() {
         use std::os::windows::fs::OpenOptionsExt;
-        let path = crate::hooks::pipe::test_name("phim-noi");
+        let path = crate::hooks::pipe::test_name("keys-link");
         let mut server = pipe(&crate::hooks::pipe::user().unwrap(), &path).unwrap();
         let file = File::options().read(true).write(true).custom_flags(FILE_FLAG_OVERLAPPED.0).open(&path).unwrap();
         // SAFETY: Đổi cách đọc của đầu nối vừa mở, giống `connect`.

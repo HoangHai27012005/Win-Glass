@@ -1774,7 +1774,7 @@ impl TaskMgr {
                     let emit = self.emit.clone();
                     let eco = self.eco.clone();
                     st.running = thread::Builder::new()
-                        .name("trinh-tac-vu".into())
+                        .name("task-manager".into())
                         .spawn(move || run_watch(ctrl, emit, eco))
                         .is_ok();
                 } else {

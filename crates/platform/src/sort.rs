@@ -55,7 +55,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// Khởi tạo phiên sắp xếp file: đọc `sap-xep.toml`, kiểm tra sổ dở dang, chỉ bật luồng theo dõi nếu có thư mục bật `watch`.
+    /// Khởi tạo phiên sắp xếp file: đọc `sort.toml`, kiểm tra sổ dở dang, chỉ bật luồng theo dõi nếu có thư mục bật `watch`.
     pub fn start(config_path: PathBuf, journal_dir: PathBuf, emit: Emit) -> Self {
         let mut session = Self {
             config_path,
@@ -374,7 +374,7 @@ impl Session {
         let trash = self.trash.clone();
         let prot = self.prot.clone();
         let pace = self.pace;
-        let thread = std::thread::Builder::new().name("sap-xep".into()).spawn(move || {
+        let thread = std::thread::Builder::new().name("sort".into()).spawn(move || {
             let mut active = None;
             while let Ok(mut next) = rx.recv() {
                 drop(active.take());
@@ -441,7 +441,7 @@ fn load_config(path: &Path) -> SortConfig {
             broken: vec![BrokenRule {
                 folder: None,
                 line: 0,
-                reason: tf!("Không đọc được sap-xep.toml: {e}", "Cannot read sap-xep.toml: {e}"),
+                reason: tf!("Không đọc được sort.toml: {e}", "Cannot read sort.toml: {e}"),
                 raw: String::new(),
             }],
         },

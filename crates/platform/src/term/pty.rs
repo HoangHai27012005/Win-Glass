@@ -143,7 +143,7 @@ impl Pty {
             let process = OwnedHandle::from_raw_handle(pi.hProcess.0);
             let console = std::sync::Arc::new(std::sync::Mutex::new(Some(console)));
             let end = console.clone();
-            std::thread::Builder::new().name("pty-cho".into()).spawn(move || {
+            std::thread::Builder::new().name("pty-wait".into()).spawn(move || {
                 WaitForSingleObject(HANDLE(process.as_raw_handle()), INFINITE);
                 let owned = end.lock().unwrap().take();
                 drop(owned);
