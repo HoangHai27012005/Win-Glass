@@ -3622,6 +3622,14 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
     }
 
+    /// Where the pointer is, if frame `id` is the topmost one under it.
+    pub fn pointer_on(&self, id: Key) -> Option<RectF> {
+        let st = self.inner.state.borrow();
+        let (x, y) = st.pointer;
+        let f = self.inner.find_frame_at(&st, x, y).filter(|f| st.hovered_frame == Some(id) && f.frame.id == id)?;
+        Some(RectF { x, w: 0.0, ..f.frame.rect })
+    }
+
     /// Chỗ đích của nút hoặc khung, tính từ `origin` (không phải vị trí đang trượt qua).
     pub fn rect_of(&self, id: Key) -> Option<RectF> {
         let st = self.inner.state.borrow();

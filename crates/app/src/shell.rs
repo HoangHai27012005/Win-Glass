@@ -2031,7 +2031,10 @@ impl Shell {
             }
             Place::Card(card) => cluster(frames::home(card)),
             Place::Menu(Menu::StartApp(id)) => m.pill.rect_of(Key::at("start-app", id)),
-            Place::Menu(Menu::Windows) => key(Key::of("app-start")),
+            // Opened from an empty part of the bar, the menu comes out where the pointer is.
+            Place::Menu(Menu::Windows) => frames::BAR_SPACE.iter()
+                .find_map(|id| m.bar.pointer_on(Key::of(id)))
+                .or_else(|| key(Key::of("app-start"))),
             Place::Menu(Menu::Cluster(id)) => cluster(Cluster::of(id)),
             Place::Menu(Menu::StatusIcon(_)) => cluster(Cluster::Status),
             Place::Menu(Menu::Tray(id)) => {

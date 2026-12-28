@@ -9,7 +9,7 @@ use pilune_core::data::{
     Agent, AgentState, AppEntry, AppWindow, Bitmap, Net, Pic, Saved, Timer, TimerKind, Tool,
     TrayIcon, Volume,
 };
-use pilune_core::msg::{Action, Card, Event, Msg, Page, Place};
+use pilune_core::msg::{Action, Card, Event, Menu, Msg, Page, Place};
 use pilune_core::sample;
 use pilune_ui::node::{Fill, Icon, Key, Kind, Motion, Node, Shape as UiShape, row, stack};
 use pilune_ui::{Diff, Ink, Laid, compare_with, layout, paint, sample_pic, save_png};
@@ -551,6 +551,10 @@ fn bar_blank_samples() {
             let (frames, _) = pilune::frames::bar(&cx, 1920.);
             assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Double, Action::BlankBar(false)))), double != Khong);
             assert_eq!(frames.iter().any(|f| f.content.on.contains(&(Gesture::Middle, Action::BlankBar(true)))), middle != Khong);
+            let menu = (Gesture::Right, Action::Open(Place::Menu(Menu::Windows)));
+            let blank = &frames[0];
+            assert!(blank.content.on.contains(&menu), "right-click works on empty bar space");
+            assert_eq!((blank.rect.x, blank.rect.y, blank.rect.w), (0., 0., 1920.));
         }
         let s = Settings { tab: Tab::Look, advanced: true, blank_menu: (name == "desktop").then_some(false), ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
@@ -1460,7 +1464,6 @@ fn attention_uses_amber_tile_and_long_amber_bar_without_corner_dot() {
 
 #[test]
 fn tray_arrow_points_at_the_panel_and_menus_have_no_blank_icons() {
-    use pilune_core::msg::Menu;
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
     for (edge, want, other) in [(Edge::Tren, "f-chevron-down", "f-chevron-up"), (Edge::Duoi, "f-chevron-up", "f-chevron-down")] {
@@ -1526,7 +1529,6 @@ fn notch_at_the_bottom_edge() {
 #[test]
 fn disabled_menu_items_show_dimmed_icon_and_text() {
     use pilune_core::color::{MUTED, WHITE};
-    use pilune_core::msg::Menu;
     use pilune_core::widget::intern;
 
     let ink = Ink::new().unwrap();

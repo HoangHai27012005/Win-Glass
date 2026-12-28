@@ -155,9 +155,13 @@ fn edge_strip(cx: &Cx, screen_w: f32, tucked: bool) -> Frame<Action> {
     frame(Key::of("bar-edge"), at_edge(cx, RectF { x: 0.0, y: 0.0, w: screen_w, h }), area)
 }
 
+/// The frames that hold the empty parts of the bar: floating, notch and auto-hiding.
+pub const BAR_SPACE: [&str; 3] = ["bar-space", "notch-band", "bar-edge"];
+
 fn blank_area(cx: &Cx, mut n: Node<Action>) -> Node<Action> {
     use pilune_core::config::BlankAction;
     let bar = &cx.app.config.thanh;
+    n = n.on(Gesture::Right, Action::Open(Place::Menu(Menu::Windows)));
     if bar.bam_doi != BlankAction::Khong {
         n = n.on(Gesture::Double, Action::BlankBar(false));
     }
@@ -246,9 +250,10 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         frames.push(edge_strip(cx, screen_w, tucked));
     }
     let bar = &cx.app.config.thanh;
-    if !hides && !cx.notch() && (bar.lan_chuot || bar.bam_doi != Default::default() || bar.bam_giua != Default::default()) {
-        let rect = at_edge(cx, RectF { x: 0., y: cx.bar_gap(), w: screen_w, h: cx.app.bar_height() });
-        frames.push(frame(Key::of("bar-space"), rect, blank_area(cx, row([]).size(rect.w, rect.h))));
+    if !hides && !cx.notch() {
+        // Up to the screen edge, so a pointer pushed against it still lands here.
+        let rect = at_edge(cx, RectF { x: 0., y: 0., w: screen_w, h: cx.bar_gap() + cx.app.bar_height() });
+        frames.push(frame(Key::of(BAR_SPACE[0]), rect, blank_area(cx, row([]).size(rect.w, rect.h))));
     }
     if cx.notch() && !tucked {
         let mut band = blank_area(cx, view::notch_bar(cx, screen_w));

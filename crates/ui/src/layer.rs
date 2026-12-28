@@ -14,7 +14,7 @@ use windows::UI::Composition::{
     CompositionBorderMode, CompositionDrawingSurface, CompositionEllipseGeometry, CompositionObject,
     CompositionGeometricClip, CompositionPropertySet, CompositionRoundedRectangleGeometry,
     CompositionStretch, CompositionStrokeCap, CompositionSurfaceBrush, Compositor, ContainerVisual,
-    ScalarKeyFrameAnimation, ShapeVisual, SpriteVisual, Visual,
+    KeyFrameAnimation, ScalarKeyFrameAnimation, ShapeVisual, SpriteVisual, Visual,
 };
 use windows::core::{Interface, h};
 
@@ -642,18 +642,23 @@ pub(crate) fn start_scalar_fade(
 /// Đổi ngay một thuộc tính có thể đang chuyển động. Lò xo của Composition còn chạy ngầm một hai giây sau khi mắt thấy
 /// đã đứng yên, và trong lúc đó `Set…` bị bỏ qua, kể cả sau `StopAnimation`: chữ số kẹt ở chỗ cũ, đè lên nhau.
 /// Chỉ một chuyển động mới mới thay được chuyển động cũ, nên đi tới đích trong 1 ms.
+///
+/// It must also *start* at the target. An animation shows its first keyframe for a whole screen frame, and without one
+/// that is the old value: a mouse that reports faster than the screen refreshes restarted it every time, so a dragged
+/// item stood still for up to 0.8 s and then leapt.
 pub(crate) trait Jump: Copy {
-    fn start(self, comp: &Compositor, on: &CompositionObject, prop: &windows::core::HSTRING) -> windows::core::Result<()>;
+    fn anim(self, comp: &Compositor) -> windows::core::Result<KeyFrameAnimation>;
 }
 
 macro_rules! jump {
     ($value:ty, $create:ident) => {
         impl Jump for $value {
-            fn start(self, comp: &Compositor, on: &CompositionObject, prop: &windows::core::HSTRING) -> windows::core::Result<()> {
+            fn anim(self, comp: &Compositor) -> windows::core::Result<KeyFrameAnimation> {
                 let anim = comp.$create()?;
                 anim.SetDuration(ticks_ms(1))?;
+                anim.InsertKeyFrame(0.0, self)?;
                 anim.InsertKeyFrame(1.0, self)?;
-                on.StartAnimation(prop, &anim)
+                anim.cast()
             }
         }
     };
@@ -668,7 +673,7 @@ pub(crate) fn jump_to(
     prop: &windows::core::HSTRING,
     value: impl Jump,
 ) -> windows::core::Result<()> {
-    value.start(comp, &on.cast()?, prop)
+    on.cast::<CompositionObject>()?.StartAnimation(prop, &value.anim(comp)?)
 }
 
 struct OwnedSurface {
@@ -3096,6 +3101,13 @@ mod tests {
     use crate::node::*;
     use crate::paint::Ink;
     use pilune_core::color::{OK, WARN, WHITE};
+
+    #[test]
+    fn a_jump_shows_the_new_value_from_its_first_frame() {
+        let ui = crate::win::Ui::new().unwrap();
+        // One keyframe would mean it starts from the old value.
+        assert_eq!(Vector3::zero().anim(ui.compositor()).unwrap().KeyFrameCount().unwrap(), 2);
+    }
 
     #[test]
     fn page_turn_offsets_only_the_backdrop_and_never_stretches_the_cover() {
