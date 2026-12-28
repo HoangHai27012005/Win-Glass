@@ -12,7 +12,7 @@ $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
     # Không để đường dẫn máy dựng, có tên người dùng Windows, nằm trong file chạy.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=pilune") -join [char]0x1f
+    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=pilune", "--remap-path-prefix=$(rustc --print sysroot)=rust") -join [char]0x1f
 
     Write-Host '1/2 Dựng bản release pilune và pilune-clean...'
     cargo build --release -j 3 -p pilune -p pilune-clean
