@@ -31,7 +31,7 @@ macro_rules! t {
         let label = pilune_core::t!($vi, $en);
         INDEX.with_borrow_mut(|index| {
             if let Some(index) = index {
-                index.insert(label, pilune_core::t!($en, $vi));
+                index.insert(label, if pilune_core::lang::english() { $vi } else { $en });
             }
         });
         label
@@ -2239,19 +2239,27 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
             t!("Thanh và pill", "Bar and pill"),
             vec![
                 shapes(cx),
-                setting(
-                    t!("Ngôn ngữ", "Language"),
-                    t!("Theo Windows thì chọn theo danh sách ngôn ngữ của máy", "Windows follows your PC's language list"),
-                    segments(
-                        cx,
-                        "ngon-ngu",
-                        &[
+                {
+                    let main = setting(
+                        t!("Ngôn ngữ", "Language"),
+                        t!("Theo Windows thì chọn theo danh sách ngôn ngữ của máy", "Windows follows your PC's language list"),
+                        segments(cx, "ngon-ngu", &[
                             language("Windows", Language::Auto, "auto"),
                             language("Tiếng Việt", Language::Vi, "vi"),
                             language("English", Language::En, "en"),
-                        ],
-                    ),
-                ),
+                        ]),
+                    );
+                    let extra = pilune_core::lang::LANGUAGES;
+                    if extra.is_empty() {
+                        main
+                    } else {
+                        let rows = extra.iter().enumerate().map(|(i, &(code, name))| {
+                            let option = language(name, Language::Other(i as u8 + 2), code);
+                            setting("", "", segments(cx, code, &[option]))
+                        });
+                        col(std::iter::once(main).chain(rows).collect::<Vec<_>>())
+                    }
+                },
                 setting(
                     t!("Vị trí thanh", "Bar position"),
                     "",
@@ -4126,7 +4134,7 @@ fn terminal_pictures() {
         let cx = Cx::new(&app, 0, &ink);
         let node = terminal(&cx, &Settings::default()).pad(20., 16., 20., 0.).bg(cx.theme().deep).color(WHITE);
         let laid = layout(&ink, &node, W + 40., 900.);
-        let lang = t!("vi", "en");
+        let lang = if en { "en" } else { "vi" };
         save_png(&paint(&ink, &node, &laid, 1.), &std::path::Path::new(&dir).join(format!("settings-{lang}.png"))).unwrap();
         // Cuộn khung nội dung đến nhóm Terminal, giữ nguyên đầu trang và thanh bên.
         fn shift(node: &mut pilune_ui::Laid, dy: f32) {
@@ -4179,7 +4187,7 @@ fn focus_pictures() {
         }
         let draw = |node: N, name: &str| {
             let l = layout(&ink, &node, 920., 1000.);
-            let lang = t!("vi", "en");
+            let lang = if en { "en" } else { "vi" };
             save_png(&paint(&ink, &node, &l, 1.), &dir.join(format!("{name}-{lang}.png"))).unwrap();
         };
         let cx = Cx::new(&app, 0, &ink);

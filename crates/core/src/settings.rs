@@ -1648,7 +1648,9 @@ pub fn search(query: &str) -> Vec<&'static Info> {
             };
             let vi = score(&widget::ALL.vi[index], false);
             let en = score(&widget::ALL.en[index], true);
-            Some((vi.into_iter().chain(en).max_by(f32::total_cmp)?, i))
+            let translated = (crate::lang::active() > 1)
+                .then(|| fits(query, i.name, &format!("{} {}", i.about, i.group.name()))).flatten();
+            Some((vi.into_iter().chain(en).chain(translated).max_by(f32::total_cmp)?, i))
         })
         .collect();
     hits.sort_by(|a, b| b.0.total_cmp(&a.0));

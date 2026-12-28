@@ -451,7 +451,11 @@ fn result(cx: &Cx, i: usize, f: &Found, w: f32) -> Node<Action> {
             let image = page
                 .and_then(|p| cx.app.start.icons.get(p.icon_key()))
                 .map_or_else(|| blank(26.0, 26.0), |p| pic(p, 26.0, 26.0));
-            line(image, page.map_or("", |p| t!(p.vi, p.en)), page.map_or("", |p| t!(p.en, if p.kind == WinKind::Tool { "Windows tools" } else { "Windows settings" })))
+            let kind = page.map_or("", |p| match p.kind {
+                WinKind::Tool => t!(p.en, "Windows tools"),
+                WinKind::Settings => t!(p.en, "Windows settings"),
+            });
+            line(image, page.map_or("", |p| p.name()), kind)
         }
         Found::Widget(id) => {
             let image = match cx.app.widgets.plugins.iter().find(|p| p.id == *id) {
@@ -653,7 +657,7 @@ fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
                 Some(WinKind::Tool) => t!("Công cụ Windows", "Windows tools"),
                 _ => t!("Cài đặt Windows", "Windows settings"),
             };
-            (image, page.map_or("", |p| t!(p.vi, p.en)).to_string(), kind)
+            (image, page.map_or("", |p| p.name()).to_string(), kind)
         }
         Found::Setting(s) => {
             let name = SETTINGS.iter().find(|x| x.0 == *s).map_or("", |x| x.1);

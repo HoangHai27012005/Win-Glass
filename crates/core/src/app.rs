@@ -30,8 +30,11 @@ const BAR_SETTLE_MS: Ms = 160;
 const BAR_HIDE_MS: Ms = 700;
 /// Vừa đổi cài đặt của thanh thì cho thấy chừng này.
 const BAR_LOOK_MS: Ms = 2_500;
-const COPY_FAILED: &str = "Chưa chép được, bấm lại";
-const COPY_FAILED_EN: &str = "Copy failed, try again";
+
+fn copy_failed<T>(label: impl FnOnce(&'static str, &'static str) -> T) -> T {
+    label("Chưa chép được, bấm lại", "Copy failed, try again")
+}
+
 const HOVER_CLOSE_MS: Ms = 500;
 /// Kéo thanh tua thì chờ tay dừng chừng này rồi mới báo app nhạc, để nhạc không giật theo từng điểm ảnh.
 const SEEK_DELAY_MS: Ms = 150;
@@ -1946,7 +1949,7 @@ impl App {
                 self.state.pill.show_said(now, if shown { crate::t!("Đã chép mã", "Code copied") } else { crate::t!("Đã chép", "Copied") }.into(), FEEDBACK_MS);
             }
             Event::Copied(_, false) => {
-                self.state.pill.show_said(now, crate::t!(COPY_FAILED, COPY_FAILED_EN).into(), FEEDBACK_MS);
+                self.state.pill.show_said(now, copy_failed(crate::lang::label).into(), FEEDBACK_MS);
             }
             Event::ConfigError(msg) => {
                 // Phần sau dấu hai chấm là lời của bộ đọc TOML, bằng tiếng Anh. Pill chỉ cần chỗ sai.
@@ -2374,7 +2377,9 @@ impl App {
                 if self.sort_pill_click(now, fx) {
                     return;
                 }
-                let retry = matches!(&self.pill, Pill::Said(s) if s == COPY_FAILED || s == COPY_FAILED_EN) && self.state.pill.code().is_some();
+                let retry = matches!(&self.pill, Pill::Said(s)
+                    if copy_failed(|vi, en| s == vi || s == en || s == crate::lang::label(vi, en)))
+                    && self.state.pill.code().is_some();
                 if !self.panel_open() && (self.pill.is_news() || retry) && self.pill_visible_on(mon) {
                     // Mã còn trên pill tới khi chép xong, để bấm lại được nếu app khác đang giữ clipboard.
                     if let Some(code) = self.state.pill.code() {
