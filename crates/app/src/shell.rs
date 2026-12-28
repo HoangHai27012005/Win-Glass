@@ -833,12 +833,8 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
 }
 
 fn apply_language(config: &Config) {
-    use pilune_core::{config::Language, lang};
-    lang::set_english(match config.appearance.language {
-        Language::Auto => !pilune_platform::system::speaks_vietnamese(),
-        Language::Vi => false,
-        Language::En => true,
-    });
+    use pilune_core::lang;
+    lang::select(config.appearance.language, || !pilune_platform::system::speaks_vietnamese());
 }
 
 /// Phím trợ thủ quyền quản trị vừa báo.

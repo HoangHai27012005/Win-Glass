@@ -432,14 +432,27 @@ impl CoverQuality {
 }
 
 /// Ngôn ngữ giao diện, xem [`crate::lang`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
     /// Tiếng Việt khi Windows có tiếng Việt trong danh sách ngôn ngữ, còn lại là tiếng Anh.
     #[default]
     Auto,
     Vi,
     En,
+    Other(u8),
+}
+
+impl<'de> serde::Deserialize<'de> for Language {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        Ok(match code.as_str() {
+            "auto" => Self::Auto,
+            "vi" => Self::Vi,
+            "en" => Self::En,
+            _ => crate::lang::LANGUAGES.iter().position(|pair| pair.0 == code)
+                .map_or(Self::En, |i| Self::Other(i as u8 + 2)),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
