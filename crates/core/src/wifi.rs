@@ -187,7 +187,7 @@ impl App {
             Tried::Joined => {}
             Tried::WrongKey => (j.ask, j.error) = (true, Some(crate::t!("Sai mật khẩu, gõ lại", "Wrong password, try again"))),
             Tried::Restricted => j.error = Some(crate::t!("Windows không cho sửa hồ sơ mạng", "Windows blocked profile changes")),
-            Tried::Failed => j.error = Some(crate::t!("Không kết nối được. Thử trong Cài đặt Wi-Fi", "Connection failed. Try Wi-Fi settings")),
+            Tried::Failed => j.error = Some(crate::t!("Chưa nối được. Xem lại mật khẩu hoặc sóng", "Could not connect. Check password or signal")),
         }
         if how == Tried::Joined || !seen {
             ui.joining = None;

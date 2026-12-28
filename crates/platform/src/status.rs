@@ -1528,6 +1528,21 @@ pub(crate) fn wifi_profile(id: &windows::core::GUID) -> Option<windows::Networki
     })
 }
 
+/// Whether this PC has a Wi-Fi card, even when the WLAN service is stopped.
+pub(crate) fn has_wifi_card() -> bool {
+    let mut table = std::ptr::null_mut();
+    // SAFETY: Windows allocates the table with NumEntries rows. It is freed after the last read.
+    unsafe {
+        if GetIfTable2(&mut table) != ERROR_SUCCESS || table.is_null() {
+            return false;
+        }
+        let rows = std::slice::from_raw_parts(std::ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>(), (*table).NumEntries as usize);
+        let found = rows.iter().any(|r| r.Type == IF_TYPE_IEEE80211);
+        FreeMibTable(table.cast());
+        found
+    }
+}
+
 fn query_net() -> Net {
     let (has_ethernet, has_wifi_iface) = scan_ip_adapters();
     if has_ethernet {

@@ -527,7 +527,7 @@ fn emit_if_changed<T: PartialEq + Clone>(last: &mut Option<T>, value: T, emit: i
     true
 }
 
-use crate::status::{wifi_profile, wlan_ok};
+use crate::status::{has_wifi_card, wifi_profile, wlan_ok};
 use std::cell::Cell;
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SERVICE_DISABLED, ERROR_SERVICE_NOT_ACTIVE};
 
@@ -542,6 +542,8 @@ impl WlanErrors {
         let issue = match code {
             c if c == ERROR_ACCESS_DENIED.0 && matches!(api, "WlanGetAvailableNetworkList2" | "WlanQueryInterface(current)" | "WlanScan" | "WlanGetNetworkBssList") => WifiIssue::Location,
             c if c == ERROR_SERVICE_NOT_ACTIVE.0 || c == ERROR_SERVICE_DISABLED.0 => WifiIssue::Service,
+            // A scan or signal query can fail for a moment, and the network list is still good.
+            _ if matches!(api, "WlanQueryInterface(current)" | "WlanScan" | "WlanGetNetworkBssList") => return false,
             _ => WifiIssue::Unavailable,
         };
         if issue != WifiIssue::Unavailable || self.issue.get().is_none() { self.issue.set(Some(issue)); }
@@ -669,7 +671,8 @@ fn read_wifi(wifi_on: Option<bool>, sample: Option<&mut Sample>) -> Option<Wifi>
     let unavailable = |issue| Some(Wifi { issue: Some(issue), ..Default::default() });
     let client = match Wlan::open() {
         Ok(client) => client,
-        Err(issue) => return unavailable(issue),
+        // The WLAN service is often stopped on PCs without Wi-Fi. That is not a fault to report.
+        Err(issue) => return unavailable(if has_wifi_card() { issue } else { WifiIssue::NoAdapter }),
     };
     let Some(a) = client.adapter() else {
         return unavailable(client.1.issue.get().unwrap_or(WifiIssue::NoAdapter));
@@ -1294,6 +1297,15 @@ mod tests {
             let errors = WlanErrors::default();
             assert!(!errors.check(api, rc));
             assert_eq!(errors.issue.get(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_brief_scan_failure_is_not_shown() {
+        for api in ["WlanScan", "WlanGetNetworkBssList", "WlanQueryInterface(current)"] {
+            let errors = WlanErrors::default();
+            assert!(!errors.check(api, 170));
+            assert_eq!(errors.issue.get(), None, "{api}");
         }
     }
 
