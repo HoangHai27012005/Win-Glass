@@ -559,7 +559,7 @@ fn desktop(s: &Scene, pic: &dyn Fn(&str) -> Pic) {
 
     app.open = None;
     app.widgets.plugins = pilune_platform::plugins::BUNDLED.iter().filter(|(id, _)| !LIVE_PLUGINS[..4].contains(id)).map(|(id, _)| plugin(id)).collect();
-    for tab in Tab::ALL {
+    for tab in Tab::ALL.into_iter().chain([Tab::Hello]) {
         s.save(&format!("s-{tab:?}"), vec![frames::settings(&Cx::new(&app, 0, s.ink), &Settings { tab, ..Settings::default() })]);
     }
 }

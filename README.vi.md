@@ -220,7 +220,7 @@ Mọi đoạn động dưới đây là giao diện do chính Pilune vẽ ra. G�
 
 <img src="docs/media/settings.webp" width="100%" alt="Đi qua các mục Cài đặt và tìm “hide bar”">
 
-- Mười một mục đặt tên theo lời thường ngày, ô tìm hiểu cả những câu như “ẩn thanh”.
+- Trang Tổng quan có hình màn hình thu nhỏ: bấm vào phần nào là tới chỗ chỉnh phần đó. Ô tìm hiểu cả những câu như “ẩn thanh”.
 - Mục đã đổi có dấu riêng. Đặt lại một trang rồi hoàn tác được, hoặc đặt lại tất cả sau khi sao lưu.
 - Xuất và nhập file `.pilune`, không kèm địa chỉ thư, đường dẫn riêng hay khoá.
 - Có bản mới thì tải ở nền và cài khi Pilune mở lần sau. Tắt được trong Cài đặt → Giới thiệu.

@@ -812,7 +812,7 @@ fn footer(cx: &Cx) -> Node<Action> {
             .h(Len::Px(36.0))
             .gap(4.0)
             .radius(11.0)
-            .button(t!("Cài đặt Pilune", "Pilune settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
+            .button(t!("Cài đặt Pilune", "Pilune settings"), Action::Settings(settings::Do::Open(settings::Tab::Hello))),
         row([text(question, 14.0, 600).color(WARN)]).grow().justify(Align::End),
         button("f-settings", t!("Cài đặt", "Settings"), Sys::Settings),
         button("f-lock-closed", t!("Khóa", "Lock"), Sys::Lock),

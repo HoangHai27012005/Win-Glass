@@ -54,8 +54,8 @@ fn english_views_and_bilingual_search() {
         for (query, tab, vi, en) in [
             ("Kính mờ", Tab::Look, "Kính mờ", "Frosted glass"),
             ("Frosted glass", Tab::Look, "Kính mờ", "Frosted glass"),
-            ("Chiều cao thanh", Tab::Look, "Chiều cao thanh", "Bar height"),
-            ("Bar height", Tab::Look, "Chiều cao thanh", "Bar height"),
+            ("Chiều cao thanh", Tab::Bar, "Chiều cao thanh", "Bar height"),
+            ("Bar height", Tab::Bar, "Chiều cao thanh", "Bar height"),
             ("Lịch sử tác vụ", Tab::Privacy, "Ghi lịch sử tác vụ", "Record task history"),
             ("Record task history", Tab::Privacy, "Ghi lịch sử tác vụ", "Record task history"),
         ] {

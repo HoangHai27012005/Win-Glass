@@ -172,7 +172,7 @@ fn wheel_on_bar() {
         }
     }
     if let Some(dir) = folder {
-        let s = Settings { tab: Tab::Bar, ..Settings::default() };
+        let s = Settings { tab: Tab::Bar, arrange: true, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let laid = layout(&ink, &node, 1200., 900.);
@@ -188,11 +188,11 @@ fn smart_bar_settings() {
     let mut app = sample_app(&ink);
 
     // Trang Thanh và tiện ích trở lại như trước: không còn phần chỉnh thanh chen vào Kho tiện ích.
-    let bar_page = pilune::frames::settings(&Cx::new(&app, 0, &ink), &Settings { tab: Tab::Bar, ..Settings::default() });
+    let bar_page = pilune::frames::settings(&Cx::new(&app, 0, &ink), &Settings { tab: Tab::Bar, arrange: true, ..Settings::default() });
     let bar_text = collect_text(&bar_page.content);
     for moved in [
         "Thao tác trên thanh",
-        "Kích thước và tự ẩn",
+        "Vị trí và kích cỡ",
         "Chuột trên thanh",
         "Tự ẩn thanh",
         "Chiều cao thanh",
@@ -217,8 +217,8 @@ fn smart_bar_settings() {
     ] {
         let hits = view::settings::search_index_hits(&cx, query);
         assert!(
-            hits.contains(&(Tab::Look, query.into())),
-            "tìm `{query}` phải dẫn sang Tab::Look, nhận: {hits:?}"
+            hits.contains(&(Tab::Bar, query.into())),
+            "tìm `{query}` phải dẫn sang Tab::Bar, nhận: {hits:?}"
         );
     }
 
@@ -230,19 +230,19 @@ fn smart_bar_settings() {
         app.config.bar.auto_hide = mode;
         app.config.bar.slide = speed;
         app.config.bar.reveal_delay = delay;
-        let s = Settings { tab: Tab::Look, advanced: true, ..Settings::default() };
+        let s = Settings { tab: Tab::Bar, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let txt = collect_text(&node);
-        let pos_bar = txt.find("Góc phải hiện desktop").expect("phải có nhóm Thanh");
-        let pos_size = txt.find("Kích thước và tự ẩn").expect("phải có nhóm Kích thước và tự ẩn");
+        let pos_bar = txt.find("Khi app toàn màn hình").expect("phải có nhóm Tự ẩn");
+        let pos_size = txt.find("Vị trí và kích cỡ").expect("phải có nhóm Vị trí và kích cỡ");
         let pos_mouse = txt.find("Chuột trên thanh").expect("phải có nhóm Chuột trên thanh");
-        let pos_motion = txt.find("Chuyển động").expect("phải có nhóm Chuyển động");
-        assert!(pos_size < pos_bar && pos_bar < pos_mouse && pos_mouse < pos_motion, "sai thứ tự nhóm trên trang Giao diện");
+        let pos_motion = txt.find("Khoảng cách và tốc độ").expect("phải có nhóm Khoảng cách và tốc độ");
+        assert!(pos_size < pos_bar && pos_bar < pos_mouse && pos_mouse < pos_motion, "sai thứ tự nhóm trên trang Thanh");
         assert!(txt.contains("Tự ẩn thanh") && txt.contains("Bấm đôi vào chỗ trống") && txt.contains("Lăn chuột chỉnh âm lượng"));
         if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
             let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
-            save_png(&paint_settings_from(&ink, f, "Kích thước và tự ẩn"), &std::path::PathBuf::from(dir).join(format!("02-{name}.png"))).unwrap();
+            save_png(&paint_settings_from(&ink, f, "Vị trí và kích cỡ"), &std::path::PathBuf::from(dir).join(format!("02-{name}.png"))).unwrap();
         }
     }
 }
@@ -283,9 +283,9 @@ fn bar_size_matrix() {
             use pilune_core::settings::{Settings, Tab};
             let dir = std::path::PathBuf::from(dir);
             save_png(&render_bar(&ink, &app, 1280.), &dir.join(format!("03-{name}.png"))).unwrap();
-            let s = Settings { tab: Tab::Look, ..Settings::default() };
+            let s = Settings { tab: Tab::Bar, ..Settings::default() };
             let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
-            save_png(&paint_settings_from(&ink, f, "Kích thước và tự ẩn"), &dir.join(format!("03-{name}-page.png"))).unwrap();
+            save_png(&paint_settings_from(&ink, f, "Vị trí và kích cỡ"), &dir.join(format!("03-{name}-page.png"))).unwrap();
         }
     }
 }
@@ -556,7 +556,7 @@ fn bar_blank_samples() {
             assert!(blank.content.on.contains(&menu), "right-click works on empty bar space");
             assert_eq!((blank.rect.x, blank.rect.y, blank.rect.w), (0., 0., 1920.));
         }
-        let s = Settings { tab: Tab::Look, advanced: true, blank_menu: (name == "desktop").then_some(false), ..Settings::default() };
+        let s = Settings { tab: Tab::Bar, blank_menu: (name == "desktop").then_some(false), ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let txt = collect_text(&node);
@@ -1505,11 +1505,11 @@ fn notch_at_the_bottom_edge() {
             save(&format!("{name}-{shape:?}"), &stack(layers).size(1920.0, h), 1920.0, h);
         }
     }
-    for (place_of, name) in [(Edge::Top, "pick-style-top"), (Edge::Bottom, "pick-style-bottom")] {
+    for (place_of, name) in [(Edge::Top, "settings-overview-notch-top"), (Edge::Bottom, "settings-overview-notch-bottom")] {
         let mut app = sample_app(&ink);
         app.config.pill.shape = Shape::Notch;
         app.config.bar.position = place_of;
-        let s = Settings { tab: Tab::Look, ..Settings::default() };
+        let s = Settings { tab: Tab::Hello, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         save(name, &f.content.fill(f.fill), view::settings::SIZE.0, view::settings::SIZE.1);
     }

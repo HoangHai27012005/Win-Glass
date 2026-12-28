@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Settings opens on an Overview page: click a part of the miniature screen, or pick what you want to change, to go straight to its settings.
+- Everything about the bar is on one page, split into Style and Widgets. Theme and text keeps only colors, text size, language and motion.
+- Every settings page says in one line what it covers.
+
 ## 0.1.1 (2026-12-28)
 
 - Settings has a Pill and notch page with the shape, position and hiding options first. Open it from the side list, by right-clicking the pill, by clicking the pill in the bar layout, or by searching for "notch".

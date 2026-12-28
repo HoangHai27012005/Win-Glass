@@ -1248,7 +1248,7 @@ fn quick_actions_face(app: &App) -> Face {
             Button::new(crate::t!("Trình quản lý tác vụ", "Task manager"), Action::Sys(Sys::TaskManager)),
             Button::new(crate::t!("Tải về", "Downloads"), Action::Widget(super::Do::Machine(Do::OpenDownloads))),
             Button::new(crate::t!("Cài đặt Windows", "Windows settings"), Action::Sys(Sys::Settings)),
-            Button::new(crate::t!("Cài đặt Pilune", "Pilune settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
+            Button::new(crate::t!("Cài đặt Pilune", "Pilune settings"), Action::Settings(settings::Do::Open(settings::Tab::Hello))),
         ])],
     };
     if !own.is_empty() {
@@ -1996,7 +1996,7 @@ mod tests {
         assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::Lock)));
         assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::TaskManager)));
         assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::Settings)));
-        assert!(btns.iter().any(|b| b.action == Action::Settings(settings::Do::Open(settings::Tab::Bar))));
+        assert!(btns.iter().any(|b| b.action == Action::Settings(settings::Do::Open(settings::Tab::Hello))));
 
         for (action, expected) in [
             (Do::ShowDesktop, Ask::ShowDesktop),

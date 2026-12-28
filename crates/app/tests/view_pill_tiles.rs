@@ -162,7 +162,7 @@ fn the_pill_page_arranges_tiles_and_the_store_leaves_them_out() {
     run(&mut app, Do::Pick(Some(intern("agent"))));
     assert!(!page("settings-pill-agent", &ink, &app).1.contains(&"Hiện trên thanh".to_string()));
 
-    run(&mut app, Do::Open(Tab::Bar));
+    run(&mut app, Do::Widgets);
     run(&mut app, Do::Advanced);
     let store = |app: &App, name: &str| {
         let (_, names) = page(name, &ink, app);
@@ -183,7 +183,7 @@ fn the_pill_page_arranges_tiles_and_the_store_leaves_them_out() {
 
 /// Cuộn trang Thanh và tiện ích thì chỉ danh sách tiện ích chạy, tên kho, ô tìm và các nhóm đứng yên.
 #[test]
-fn the_store_heading_stays_put_and_bar_placement_lives_in_look() {
+fn the_store_heading_stays_put_and_bar_placement_lives_in_bar_style() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     let scrolled = |app: &App, name: &str| {
@@ -210,7 +210,7 @@ fn the_store_heading_stays_put_and_bar_placement_lives_in_look() {
         walk(page, l, &mut |n, _| text(n, &mut inside));
         (all, inside, l.rect)
     };
-    run(&mut app, Do::Open(Tab::Bar));
+    run(&mut app, Do::Widgets);
     let (all, inside, area) = scrolled(&app, "settings-store-pin");
     for fixed in ["Kho tiện ích", "Tất cả", "Viết code"] {
         assert!(all.iter().any(|t| t == fixed), "thiếu {fixed}");
@@ -223,14 +223,13 @@ fn the_store_heading_stays_put_and_bar_placement_lives_in_look() {
     let (all, inside, _) = scrolled(&app, "settings-store-pin-search");
     assert!(all.iter().any(|t| t == "Kho tiện ích") && !inside.iter().any(|t| t == "Kho tiện ích"));
 
-    run(&mut app, Do::Open(Tab::Look));
-    run(&mut app, Do::Advanced);
-    let (_, inside, _) = scrolled(&app, "settings-appearance");
+    run(&mut app, Do::Open(Tab::Bar));
+    let (_, inside, _) = scrolled(&app, "settings-bar-style");
     assert!(!inside.iter().any(|t| t == "Hiện trên màn hình phụ"));
     app.monitors = [0, 1920].map(|x| MonitorInfo {
         rect: Rect { x, y: 0, w: 1920, h: 1080 }, scale: 1., hz: 60,
     }).to_vec();
-    let (_, inside, _) = scrolled(&app, "settings-appearance-two-screens");
+    let (_, inside, _) = scrolled(&app, "settings-bar-style-two-screens");
     for moved in ["Vị trí thanh", "Hiện trên màn hình phụ", "Khi app toàn màn hình"] {
         assert!(inside.iter().any(|t| t == moved), "thiếu {moved}");
     }
@@ -446,7 +445,7 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     assert!(hits.contains(&(Tab::Music, "Lời bài hát".into())), "{hits:?}");
     run(&mut behavior, Do::Jump { tab: Tab::Music, row: "Lời bài hát".into() });
     assert_eq!(behavior.settings.as_ref().unwrap().tab, Tab::Music);
-    assert!(!behavior.settings.as_ref().unwrap().pill_tiles);
+    assert!(!behavior.settings.as_ref().unwrap().arrange);
 
     // 6. Cửa sổ thấp 500 px: hai cột co theo, không tràn ra ngoài 500 px.
     let mut low = full_16_tiles_app(&ink);

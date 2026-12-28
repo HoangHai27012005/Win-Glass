@@ -660,7 +660,7 @@ mod tests {
         assert_eq!(wakes(&fx), Some(Some(800)), "phải đánh thức đúng mốc giây kế của bài hát");
 
         // Chuyển sang "Kiểu dáng": dừng đọc nguồn chỉ dùng cho pill giả lập.
-        let fx = app.on(200, Msg::Do(0, Action::Settings(Do::PillTiles(false))));
+        let fx = app.on(200, Msg::Do(0, Action::Settings(Do::Arrange(false))));
         assert_eq!(wanted(&fx), Some(false));
     }
 }

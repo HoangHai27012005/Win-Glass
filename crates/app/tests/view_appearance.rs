@@ -778,7 +778,7 @@ fn status_cluster_works_in_corner_left_and_right_with_clamped_popups_and_menu() 
         assert!(!menu_texts.iter().any(|s| s == "Bỏ khỏi thanh"), "{tag}: không được cho bỏ cụm trạng thái");
 
         // Mô hình thanh trong Cài đặt phải cho kéo cụm trạng thái ở mọi vị trí.
-        let sf = frames::settings(&cx, &Settings { tab: Tab::Bar, ..Settings::default() });
+        let sf = frames::settings(&cx, &Settings { tab: Tab::Bar, arrange: true, ..Settings::default() });
         let laid = layout(&ink, &sf.content, sf.rect.w, sf.rect.h);
         let mut status_draggable = false;
         walk(&sf.content, &laid, &mut |n, _| {
@@ -1170,7 +1170,7 @@ fn the_pill_can_sit_on_the_other_edge_from_the_bar() {
     };
     app.config.pill.edge = PillEdge::Bar;
     assert!(view::settings::search_index_hits(&Cx::new(&app, 0, &ink), "Tự ẩn thanh")
-        .contains(&(Tab::Look, "Tự ẩn thanh".into())));
+        .contains(&(Tab::Bar, "Tự ẩn thanh".into())));
     assert!(!says(&app, "Luôn hiện khi đang phát nhạc"));
     app.config.bar.auto_hide = pilune_core::config::AutoHide::Always;
     assert!(says(&app, "Luôn hiện khi đang phát nhạc"));

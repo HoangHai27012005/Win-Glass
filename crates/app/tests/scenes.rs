@@ -401,5 +401,5 @@ fn every_scene_is_reached_by_real_clicks() {
         s.shot(&format!("theme-{name}"), &look);
         s.save(&format!("look-{name}"), vec![frames::settings(&Cx::new(&look, 0, &ink), &Settings { tab: Tab::Look, ..Settings::default() })]);
     }
-    s.save("widgets", vec![frames::settings(&Cx::new(&look, 0, &ink), &Settings { tab: Tab::Bar, ..Settings::default() })]);
+    s.save("widgets", vec![frames::settings(&Cx::new(&look, 0, &ink), &Settings { tab: Tab::Bar, arrange: true, ..Settings::default() })]);
 }

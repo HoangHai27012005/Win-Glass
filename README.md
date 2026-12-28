@@ -220,7 +220,7 @@ Every animation below is Pilune drawing its own interface. Almost everything can
 
 <img src="docs/media/settings.webp" width="100%" alt="Moving through Settings and searching for “hide bar”">
 
-- Eleven sections in everyday words, and a search that understands phrases such as “hide bar”.
+- An overview with a small picture of your screen: click a part to change it. The search understands phrases such as “hide bar”.
 - Changed settings are marked. Reset one page and undo it, or reset everything with a backup.
 - Export and import a `.pilune` file, without addresses, private paths or secrets.
 - New versions download in the background and install the next time Pilune opens. Turn this off in Settings → About.
