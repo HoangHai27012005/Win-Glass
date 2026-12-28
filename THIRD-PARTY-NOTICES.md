@@ -6,6 +6,10 @@ Everything that ships inside `pilune.exe` and `pilune-clean.exe`. Mockup artwork
 - **Icons of other apps** are not part of the program. Pilune reads them from the apps or from Windows while running.
 - **Fonts and interface icons**: full license texts are at the end of this file.
 
+## Device protocols
+
+- Logitech product IDs, HID++ addressing, version query, battery registers, charge states and approximate levels follow [Solaar](https://github.com/pwr-Solaar/Solaar/tree/master/lib/logitech_receiver) (descriptors.py, device.py, base.py, hidpp10.py, hidpp10_constants.py, hidpp20.py and common.py). Copyright 2012–2013 Daniel Pavel and 2014–2024 Solaar Contributors. GPL-2.0-or-later, used under GPL-3.0-or-later.
+
 ## Rust libraries
 
 Generated from `cargo metadata --format-version 1 --locked` for the whole workspace, including build dependencies and other platforms. Versions with the same name and license are listed once. SQLite inside `libsqlite3-sys` is in the public domain.

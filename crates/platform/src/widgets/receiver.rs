@@ -129,10 +129,16 @@ enum Talk {
     Sonix,
     /// HID++ của Logitech: một đầu thu có tới sáu thiết bị.
     Logitech,
+    LogitechDirect,
+    UnifyingShort,
+}
+
+fn direct_logitech(pid: u16) -> bool {
+    matches!(pid, 0xC08A | 0xC094 | 0xB012 | 0xB019 | 0xB020 | 0xB023 | 0xB342 | 0xB350 | 0xB35B)
 }
 
 fn known(vid: u16, pid: u16) -> bool {
-    matches!((vid, pid), (0x373B | 0x3554 | 0x3710, _) | (0x0C45, 0xFEFE | 0xFDFD) | (0x05AC, 0x024F) | (0x046D, 0xC500..=0xC5FF))
+    matches!((vid, pid), (0x373B | 0x3554 | 0x3710, _) | (0x0C45, 0xFEFE | 0xFDFD) | (0x05AC, 0x024F) | (0x046D, 0xC500..=0xC5FF)) || (vid == 0x046D && direct_logitech(pid))
 }
 
 fn talk(vid: u16, shape: Shape) -> Option<Talk> {
@@ -206,11 +212,18 @@ fn scan(mut old: Vec<Dongle>) -> Vec<Dongle> {
             continue;
         }
         let Some(shape) = hid::shape(&path) else { continue };
-        let Some(talk) = talk(vid, shape) else { continue };
+        let talk = match (vid, pid, shape) {
+            (0x046D, 0xC52B, Shape { page: 0xFF00, usage: 1, input: 7, output: 7 }) => Talk::UnifyingShort,
+            _ => match talk(vid, shape) {
+                Some(Talk::Logitech) if direct_logitech(pid) => Talk::LogitechDirect,
+                Some(talk) => talk,
+                None => continue,
+            },
+        };
         let guess = match talk {
             Talk::Compx => Some(DeviceKind::Mouse),
             Talk::Sonix => Some(DeviceKind::Keyboard),
-            Talk::Logitech => None,
+            Talk::Logitech | Talk::LogitechDirect | Talk::UnifyingShort => None,
         };
         let devices = guess.map(|guess| hid::identity(vid, pid, guess)).into_iter();
         out.push(Dongle {
@@ -258,9 +271,20 @@ impl Dongle {
         let level = match self.talk {
             Talk::Compx => port.ask(&compx_request(), ANSWER, compx_level),
             Talk::Sonix => port.ask(&sonix_request(), ANSWER, |f| sonix_level(f).map(|p| (p, false))),
-            Talk::Logitech => {
+            Talk::UnifyingShort => {
+                self.devices = (1..=6).filter_map(|slot| legacy_device(slot, |request| {
+                    port.ask(&request, ANSWER, |f| {
+                        if f.len() != 7 || f[..2] != request[..2] { return None; }
+                        if f[2..5] == [0x8F, request[2], request[3]] { return Some(Err(f[5])); }
+                        (f[2..4] == request[2..4]).then(|| Ok([f[4], f[5], f[6]]))
+                    })
+                })).collect();
+                // A receiver with only modern peripherals should not trigger rapid retries.
+                return true;
+            }
+            Talk::Logitech | Talk::LogitechDirect => {
                 let mut any = false;
-                for slot in 1..=6 {
+                for slot in if self.talk == Talk::LogitechDirect { 255..=255 } else { 1..=6 } {
                     let found = logitech_device(|index, func, params| {
                         port.ask(&logitech_request(slot, index, func, params), ANSWER, |f| {
                             logitech_answer(f, slot, index, func)
@@ -333,6 +357,27 @@ fn steady(recent: &mut Vec<(Instant, u8)>, now: Instant, percent: u8) -> u8 {
 /// Số nhận ra câu trả lời của mình giữa câu trả lời cho phần mềm khác.
 const SOFTWARE: u8 = 0x0B;
 
+// HID++ 1.0 rejects the protocol version query with INVALID_SUB_ID_COMMAND.
+// Only then read the charge register, falling back to coarse levels on older devices.
+fn legacy_device(slot: u8, mut ask: impl FnMut([u8; 7]) -> Option<Result<[u8; 3], u8>>) -> Option<DeviceBattery> {
+    if ask([0x10, slot, 0, 0x10 | SOFTWARE, 0, 0, 0xA5])? != Err(1) {
+        return None;
+    }
+    let mut read = |reg| ask([0x10, slot, 0x81, reg, 0, 0, 0])?.ok();
+    let (percent, charging) = match read(0x0D) {
+        Some([p @ 0..=100, _, status]) if matches!(status & 0xF0, 0x30 | 0x50 | 0x90) => (p, status & 0xF0 == 0x50),
+        _ => {
+            let [level, state, _] = read(7)?;
+            let estimate = match level { 1 => 5, 3 => 20, 5 => 50, 7 => 90, _ => return None };
+            (estimate, state & 0x23 == 0x21)
+        }
+    };
+    Some(DeviceBattery {
+        id: String::new(), name: format!("Logitech Unifying #{slot}"), kind: DeviceKind::Other,
+        percent: Some(percent), charging,
+    })
+}
+
 fn logitech_request(slot: u8, index: u8, func: u8, params: [u8; 3]) -> [u8; 20] {
     let mut f = [0; 20];
     f[..4].copy_from_slice(&[0x11, slot, index, func << 4 | SOFTWARE]);
@@ -343,7 +388,7 @@ fn logitech_request(slot: u8, index: u8, func: u8, params: [u8; 3]) -> [u8; 20] 
 /// `Some(None)` là thiết bị báo lỗi, không cần chờ thêm.
 fn logitech_answer(f: &[u8], slot: u8, index: u8, func: u8) -> Option<Option<[u8; 16]>> {
     let call = func << 4 | SOFTWARE;
-    if f.len() != 20 || f[1] != slot {
+    if f.len() != 20 || f[0] != 0x11 || (f[1] != slot && !(slot == 255 && f[1] == 0)) {
         return None;
     }
     if f[2..5] == [0xFF, index, call] {
@@ -398,11 +443,11 @@ fn logitech_level(feature: u16, r: [u8; 16]) -> Option<(Option<u8>, bool)> {
     let percent = |p: u8| (1..=100).contains(&p).then_some(p);
     match feature {
         // Pin hợp nhất: phần trăm, mức chữ, trạng thái (1, 2 đang sạc, 3 đầy).
-        0x1004 => Some((percent(r[0]), matches!(r[2], 1..=3))),
+        0x1004 => Some((percent(r[0]), matches!(r[2], 1 | 2 | 4))),
         // Đời cũ: phần trăm, mức kế, trạng thái (1, 2, 4 đang sạc, 3 đầy).
-        0x1000 => Some((percent(r[0]).or((r[2] == 3).then_some(100)), matches!(r[2], 1..=4))),
+        0x1000 => Some((percent(r[0]).or((r[2] == 3).then_some(100)), matches!(r[2], 1 | 2 | 4))),
         // Chỉ báo điện áp.
-        0x1001 => Some((Some(li_ion_percent(u16::from_be_bytes([r[0], r[1]]))), r[2] & 0x80 != 0)),
+        0x1001 => Some((Some(li_ion_percent(u16::from_be_bytes([r[0], r[1]]))), r[2] & 0x83 == 0x80)),
         _ => None,
     }
 }
@@ -502,8 +547,33 @@ mod tests {
         let d = logitech_device(fake_mouse).unwrap();
         assert_eq!(d, DeviceBattery { id: String::new(), name: "Logitech G304 Lightspeed".into(), kind: DeviceKind::Mouse, percent: Some(64), level: None, charging: true });
         assert_eq!(logitech_device(|_, _, _| None), None, "ô trống");
-        assert_eq!(logitech_level(0x1000, [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Some((Some(100), true)));
+        assert_eq!(logitech_level(0x1000, [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Some((Some(100), false)));
         assert_eq!([4300, 4186, 3835, 3500, 3000].map(li_ion_percent), [100, 100, 55, 0, 0]);
+    }
+
+    #[test]
+    fn full_or_faulted_batteries_do_not_show_a_bolt() {
+        for feature in [0x1000, 0x1004, 0x1001] {
+            let mut reply = [0; 16];
+            for state in [0, 1, 2, 3, 4, 5, 6, 0x80, 0x81, 0x82, 0x83] {
+                reply[2] = state;
+                let expected = if feature == 0x1001 { state == 0x80 } else { matches!(state, 1 | 2 | 4) };
+                assert_eq!(logitech_level(feature, reply).unwrap().1, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_reads_only_after_version_confirmation() {
+        assert!(legacy_device(2, |q| { assert_eq!(q[2], 0); Some(Ok([2, 0, 0xA5])) }).is_none());
+        for (status, charging) in [(0x30, false), (0x51, true), (0x90, false)] {
+            let d = legacy_device(2, |q| match q {
+                [0x10, 2, 0, 0x1B, 0, 0, 0xA5] => Some(Err(1)),
+                [0x10, 2, 0x81, 13, 0, 0, 0] => Some(Ok([72, 0, status])),
+                _ => panic!(),
+            }).unwrap();
+            assert_eq!((d.percent, d.charging), (Some(72), charging));
+        }
     }
 
     #[test]

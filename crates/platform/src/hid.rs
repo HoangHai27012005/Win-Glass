@@ -82,7 +82,9 @@ fn ids(path: &str) -> Option<(u16, u16)> {
         let at = path.find(tag)? + tag.len();
         u16::from_str_radix(path.get(at..at + 4)?, 16).ok()
     };
-    Some((hex("vid_")?, hex("pid_")?))
+    // Bluetooth HID paths encode the vendor ID source before the four VID digits.
+    let vid = hex("vid&0002").or_else(|| hex("vid&0001")).or_else(|| hex("vid_"))?;
+    Some((vid, hex("pid_").or_else(|| hex("pid&"))?))
 }
 
 fn open(path: &str, access: u32) -> Result<Owned> {
@@ -289,6 +291,7 @@ mod tests {
     #[test]
     fn ids_come_from_the_path() {
         assert_eq!(ids(r"\\?\hid#vid_373b&pid_11fe&mi_01&col05#8&8e7bc29&0&0004#{4d1e55b2}"), Some((0x373B, 0x11FE)));
+        assert_eq!(ids("hid#vid&0002046d&pid&b023"), Some((0x046D, 0xB023)));
         assert_eq!(ids(r"USB\VID_0C45&PID_8006\5&1"), Some((0x0C45, 0x8006)));
         assert_eq!(ids(r"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}&dev_1"), None);
         assert_eq!(ids(r"\\?\hid#vid_37"), None);
