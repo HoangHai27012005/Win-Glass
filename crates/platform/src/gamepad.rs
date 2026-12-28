@@ -414,10 +414,10 @@ fn assign_xinput_readings(pads: &mut [DetectedPad], slots: &[(bool, Option<Readi
         if pad.reading.has_value() || (pad.vid == VID_VALVE && pad.pid == PID_STEAM_VIRTUAL) {
             continue;
         }
-        if pad.xinput_slot.is_some() || (pad.vid == VID_MICROSOFT && pad.wireless) {
-            if let Some(r) = remaining.next() {
-                pad.reading = pad.reading.merge(r);
-            }
+        if (pad.xinput_slot.is_some() || (pad.vid == VID_MICROSOFT && pad.wireless))
+            && let Some(r) = remaining.next()
+        {
+            pad.reading = pad.reading.merge(r);
         }
     }
 }
@@ -664,11 +664,10 @@ fn parse_hid_report(vid: u16, pid: u16, bluetooth: bool, frame: &[u8]) -> HidRep
 }
 
 fn is_minimal_bt_report(vid: u16, bluetooth: bool, frame: &[u8]) -> bool {
-    match (vid, bluetooth, frame.first().copied()) {
-        (VID_SONY, true, Some(0x01)) => true,
-        (VID_NINTENDO, _, Some(0x3F | 0x81)) => true,
-        _ => false,
-    }
+    matches!(
+        (vid, bluetooth, frame.first().copied()),
+        (VID_SONY, true, Some(0x01)) | (VID_NINTENDO, _, Some(0x3F | 0x81))
+    )
 }
 
 // ---- Read-only HID access & PnP metadata ----

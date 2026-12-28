@@ -468,8 +468,6 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
     let mode = c.power.mode;
     let batteries = batteries(cx);
     let mut known: Vec<_> = batteries.iter().filter(|d| d.has_reading()).collect();
-    // Chỗ có hạn nên thiết bị sắp hết pin đứng trước, chỉ sau pin của máy.
-    known.sort_by_key(|d| (d.id != "system", d.charging || !d.is_low()));
     let w = if mode.is_some() && !known.is_empty() { HALF } else { FULL };
 
     let mode = mode.map(|now| {
@@ -487,6 +485,10 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
     let battery = (!known.is_empty()).then(|| {
         let title = if cx.app.battery.is_some() { t!("Pin", "Battery") } else { t!("Pin thiết bị", "Devices") };
         let limit = if w == HALF { 3 } else { 6 };
+        // Không đủ chỗ thì thiết bị sắp hết pin đứng trước, chỉ sau pin của máy.
+        if known.len() > limit {
+            known.sort_by_key(|d| (d.id != "system", d.charging || !d.is_low()));
+        }
         let left = batteries.len().saturating_sub(limit.min(known.len()));
         let right = match (left, cx.app.battery, c.power.left) {
             (1.., _, _) => format!("+{left}"),
