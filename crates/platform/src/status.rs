@@ -1530,6 +1530,7 @@ pub(crate) fn wifi_profile(id: &windows::core::GUID) -> Option<windows::Networki
 
 /// Whether this PC has a Wi-Fi card, even when the WLAN service is stopped.
 pub(crate) fn has_wifi_card() -> bool {
+    use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2};
     let mut table = std::ptr::null_mut();
     // SAFETY: Windows allocates the table with NumEntries rows. It is freed after the last read.
     unsafe {

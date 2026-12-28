@@ -66,7 +66,7 @@ impl Descriptor {
         if !self.has_level() { return None; }
         let product = self.product();
         let name = if product.is_empty() {
-            pilune_core::t!("Thi?t b? HID", "HID device").into()
+            pilune_core::t!("Thiết bị HID", "HID device").into()
         } else {
             product
         };
