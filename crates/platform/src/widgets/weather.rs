@@ -104,6 +104,14 @@ struct Inner {
     dirty: bool,
 }
 
+impl Inner {
+    fn refresh_on_open(&self, now: Unix) -> bool {
+        !self.cfg.place.trim().is_empty()
+            && (self.retry.fails == 0 || self.retry.due(now))
+            && self.cached.as_ref().is_none_or(|c| now.saturating_sub(c.read_at) >= OPEN_STALE_SECS)
+    }
+}
+
 struct Shared {
     inner: Mutex<Inner>,
     busy: Arc<AtomicBool>,
@@ -169,14 +177,7 @@ impl Source for Weather {
         if !on || self.shared.dead.load(Ordering::Acquire) {
             return;
         }
-        let stale = {
-            let st = self.shared.inner.lock().unwrap();
-            !st.cfg.place.trim().is_empty()
-                && st
-                    .cached
-                    .as_ref()
-                    .is_none_or(|c| unix_now().saturating_sub(c.read_at) >= OPEN_STALE_SECS)
-        };
+        let stale = self.shared.inner.lock().unwrap().refresh_on_open(unix_now());
         if stale {
             fetch_aside(&self.shared);
         }
@@ -708,6 +709,23 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].name, "Hà Nội");
         assert_eq!(hits[1].region, "");
+    }
+
+    #[test]
+    fn reopening_offline_respects_retry_delay() {
+        let mut st = Inner {
+            cfg: WeatherConfig { place: "Hanoi".into(), latitude: 21.0, longitude: 105.8 },
+            cached: None,
+            retry: Retry::new(INTERVAL_SECS, 0),
+            dirty: false,
+        };
+        assert!(st.refresh_on_open(1000));
+        st.retry.fail(1000);
+        assert_eq!((1001..1060).filter(|&t| st.refresh_on_open(t)).count(), 0);
+        assert!(st.refresh_on_open(1060));
+        st.retry.fail(1060);
+        assert!(!st.refresh_on_open(1179));
+        assert!(st.refresh_on_open(1180));
     }
 
     #[test]
