@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The space of a bar or pill moved to the other edge is released again.
+- The Sleep button works on PCs with Modern Standby, and the power buttons stay in place while asking to confirm.
 - A bolt marks mice, keyboards and headphones that are charging.
 - Vietnamese typing apps keep their own tray icon, and a newly installed one appears on the bar by itself.
 
