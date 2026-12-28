@@ -12,7 +12,7 @@
 ![Rust](https://img.shields.io/badge/Rust-stable-b7410e)
 [![Good first issues](https://img.shields.io/github/issues/JunnDung/pilune/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
-[Trang web](https://junndung.github.io/pilune-web/vi/) · [Cài đặt](#cài-đặt) · [Tính năng](#tính-năng) · [Đóng góp](CONTRIBUTING.md) · [Plugin](docs/plugins.md) · [English](README.md)
+[Trang web](https://junndung.github.io/pilune/vi/) · [Cài đặt](#cài-đặt) · [Tính năng](#tính-năng) · [Đóng góp](CONTRIBUTING.md) · [Plugin](docs/plugins.md) · [English](README.md)
 
 </div>
 

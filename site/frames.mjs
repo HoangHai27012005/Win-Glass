@@ -9,23 +9,28 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(fileURLToPath(import.meta.url), '../..'), dir = process.argv[2], out = join(root, 'site/demo'), stills = join(root, 'site/stills');
 if (!dir) throw new Error('Missing the frames folder');
+const each = (name, from, to, step = 1, digits = 2) => Object.fromEntries(Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => String(from + i * step).padStart(digits, '0')).map(n => [name + n, `f-${name}-${n}`]));
 const SCENES = {
   rest: 'f-rest', notice: 'f-notice', volume: 'f-p-volume', headset: 'f-p-headset', download: 'f-p-download', agent: 'f-p-agent', focus: 'f-focus-pill-6',
-  home: 'f-home', reply: 'f-reply-26', start: 'f-start', calc: 'f-calc-09', control: 'f-control', clips: 'f-clips', github: 'f-github',
-  tasks: 'f-rest+tm-procs@230,96', terminal: 'f-rest+term-35',
+  home: 'f-home', start: 'f-start', control: 'f-control', clips: 'f-clips', fix: 'f-clips-fix', night: 'f-night',
+  project: 'f-cardproject', github: 'f-github', quota: 'f-cardquota', machine: 'f-machine',
+  ...each('reply', 0, 26, 2), ...each('calc', 0, 9), ...each('vol', 50, 80, 6), clips0: 'f-clips-q0', clips1: 'f-clips-q1', clips2: 'f-clips-q2',
+  tasks: 'f-rest+tm-procs@230,96', perf: 'f-rest+tm-perf-0@230,96', history: 'f-rest+tm-history@230,96',
   agapanthus: 'f-wall-agapanthus', bierstadt: 'f-wall-bierstadt', pourville: 'f-wall-pourville', tide: 'f-look-deep-tide', vampire: 'f-look-vampire', glacier: 'f-look-glacier', sage: 'f-look-sage',
 };
+const HITS = ['Start', 'Pill', 'Status', 'Git', 'GitHub', 'AI usage', 'CPU'];
 rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true }); mkdirSync(stills, { recursive: true });
-const files = new Map(), scenes = {};
+const files = new Map(), scenes = {}, hits = {};
 for (const [name, spec] of Object.entries(SCENES)) scenes[name] = spec.split('+').flatMap(part => {
   const [file, at] = part.split('@'), [dx, dy] = (at || '0,0').split(',').map(Number);
   return JSON.parse(readFileSync(join(dir, `${file}.json`), 'utf8')).map(f => {
+    for (const [label, ...box] of f.hits) if (HITS.includes(label) && f.rect[3] < 60) (hits[name] ??= {})[label] = box.map(Math.round);
     const png = readFileSync(join(dir, f.file)), hash = createHash('sha1').update(png).digest('hex').slice(0, 10); files.set(hash, png);
     const [x, y, w, h] = f.rect.map(v => Math.round(v * 10) / 10), floating = part !== spec && part !== 'f-rest';
     return { i: floating ? 'window' : f.id.slice(0, 6), f: hash, r: [x + dx, y + dy, w, h], q: file.startsWith('tm-') ? 12 : f.radius, ...(floating ? { z: 1 } : {}) };
   });
 });
-writeFileSync(join(out, 'scenes.json'), JSON.stringify(scenes));
+writeFileSync(join(out, 'scenes.json'), JSON.stringify({ scenes, hits }));
 
 const browser = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean)
   .flatMap(d => [join(d, 'Google/Chrome/Application/chrome.exe'), join(d, 'Microsoft/Edge/Application/msedge.exe')]).find(existsSync);

@@ -45,11 +45,11 @@ node tools/readme-film.mjs $env:PILUNE_SCENES           # animations, scripted i
 
 ## Website
 
-The [website](https://junndung.github.io/pilune-web/) takes its feature text from the README files. After changing them, build it into `dist/site`:
+The [website](https://junndung.github.io/pilune/) takes its feature text from the README files. After changing them, build it into `dist/site`:
 
 ```powershell
 npm install --prefix site
-node site/build.mjs https://junndung.github.io/pilune-web/
+node site/build.mjs https://junndung.github.io/pilune/
 ```
 
 ## Conventions

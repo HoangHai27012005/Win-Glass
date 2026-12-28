@@ -17,7 +17,7 @@ const link = (href, from, up) => {
   if (/^(https?:|mailto:|#)/.test(href)) return href;
   const [path, hash] = href.split('#'), file = posix.normalize(posix.join(posix.dirname(from), path)), tail = hash ? `#${hash}` : '';
   if (DOCS[file]) return `${up}docs/${slugOf(file)}.html${tail}`;
-  if (file === 'README.md') return `${up}index.html${tail}`; if (file === 'README.vi.md') return `${up}vi/index.html${tail}`;
+  if (file === 'README.md') return tail ? `${REPO}${tail}` : `${up}index.html`; if (file === 'README.vi.md') return `${REPO}/blob/main/README.vi.md${tail}`;
   if (file.startsWith('docs/media/')) return `${up}media/${posix.basename(file)}`;
   return `${REPO}/blob/main/${file}${tail}`;
 };
@@ -39,15 +39,17 @@ const picture = (tag, up) => {
   return `<picture>${STILLS.has(f) ? `<source media="(prefers-reduced-motion: reduce)" srcset="${up}stills/${f}">` : ''}<img src="${up}media/${f}" width="${w}" height="${h}" alt="${alt}" loading="lazy" decoding="async"></picture>`;
 };
 
+const DOWNLOAD = REPO + '/releases/latest/download/Pilune-Setup.exe', logo = (up, n) => `<img src="${up}pilune.svg" width="${n}" height="${n}" alt="">`;
 const shell = ({ lang, title, description, up, path, other, body, page, t }) => `<!doctype html>
 <html lang="${lang}">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${esc(title)}</title><meta name="description" content="${esc(description)}">
-<meta name="theme-color" content="#0d0a08"><meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0f2128"><meta name="color-scheme" content="dark">
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}"><meta property="og:type" content="website">
-${base === '/' ? '' : `<link rel="canonical" href="${base}${path}"><meta property="og:url" content="${base}${path}"><meta property="og:image" content="${base}card.png"><meta name="twitter:card" content="summary_large_image">${other ? `<link rel="alternate" hreflang="${lang === 'en' ? 'vi' : 'en'}" href="${base}${lang === 'en' ? 'vi/' : ''}">` : ''}`}
+${base === '/' ? '' : `<link rel="canonical" href="${base}${path}"><meta property="og:url" content="${base}${path}"><meta property="og:image" content="${base}card.png"><meta name="twitter:card" content="summary_large_image">${other ? `<link rel="alternate" hreflang="en" href="${base}${path.replace('vi/', '')}"><link rel="alternate" hreflang="vi" href="${base}vi/${path.replace('vi/', '')}">` : ''}`}
 <link rel="icon" href="${up}pilune.svg" type="image/svg+xml">
+${page === 'landing' ? `<link rel="preload" href="${up}cole.webp" as="image" fetchpriority="high"><link rel="preload" href="${up}demo/scenes.json" as="fetch" crossorigin>` : ''}
 <link rel="preload" href="${up}hanken-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${up}style.css"><script type="module" src="${up}site.js"></script>
 </head>
@@ -57,45 +59,39 @@ ${body}
 </body>
 </html>
 `;
-const footer = (t, up) => `<footer><img src="${up}pilune.svg" width="28" height="28" alt=""><p>Pilune · GPL-3.0-or-later</p><nav aria-label="Footer"><a href="${up}docs/plugins.html">${t.docs}</a><a href="${up}docs/privacy.html">Privacy</a><a href="${up}docs/security.html">Security</a><a href="${up}docs/changelog.html">Changelog</a><a class="repo" href="${REPO}">${t.github}</a></nav></footer>`;
+// The site's own bar sits at the bottom, because Pilune's bar is at the top.
+const dock = (t, up, home, other, here) => `<nav class="dock" aria-label="Pilune"><a class="brand" href="${home}" aria-label="Pilune">${logo(up, 26)}<span>Pilune</span></a><a href="${home}features.html"${here === 'features' ? ' aria-current="page"' : ''}>${t.features}</a><a class="wide" href="${up}docs/plugins.html"${here === 'docs' ? ' aria-current="page"' : ''}>${t.docs}</a><a href="${REPO}">${t.github}</a>${other}<a class="button" href="${DOWNLOAD}">${t.download}</a></nav>`;
+const footer = (t, up, other = '') => `<footer>${logo(up, 28)}<p>Pilune · GPL-3.0-or-later</p><nav aria-label="Footer"><a href="${up}docs/privacy.html">Privacy</a><a href="${up}docs/security.html">Security</a><a href="${up}docs/changelog.html">Changelog</a><a href="${up}docs/contributing.html">Contributing</a>${other}</nav></footer>`;
+const still = (f, alt, up) => picture(`<img src="docs/media/${f}.webp" alt="${esc(alt)}">`, up);
 
 rmSync(out, { recursive: true, force: true }); mkdirSync(join(out, 'vi'), { recursive: true }); mkdirSync(join(out, 'docs'));
 for (const [lang, file] of [['en', 'README.md'], ['vi', 'README.vi.md']]) {
-  const t = TEXT[lang], up = lang === 'en' ? '' : '../', md = read(file), top = parts(md, 2), html = s => markdown(s, file, up);
-  const area = md.slice(md.indexOf(`\n## ${top[1].title}`), md.indexOf(`\n## ${top[2].title}`)), chapters = parts(area, 3);
-  const feature = (f, tab) => {
-    const images = [...f.body.matchAll(/<img [^>]+>/g)].map(m => picture(m[0], up)), rest = f.body.replace(/<img [^>]+>/g, '').trim();
-    return `<article class="feature" id="${slug(f.title)}"${tab ? ` role="tabpanel" aria-labelledby="tab-${slug(f.title)}"` : ''}>${images.length ? `<div class="shots n${images.length}">${images.join('')}</div>` : ''}<div class="words"><h3>${f.title}</h3>${html(rest)}</div></article>`;
-  };
-  const sections = chapters.slice(0, 7).map((c, i) => {
-    const text = area.slice(area.indexOf(`\n### ${c.title}`)), next = chapters[i + 1], list = parts(next ? text.slice(0, text.indexOf(`\n### ${next.title}`)) : text, 4), tabs = list.length > 2;
-    return `<section class="chapter c${i + 1}" id="${slug(c.title)}" data-name="${esc(c.title)}"><header><h2>${c.title}</h2><p>${t.intros[i]}</p></header>${tabs ? `<div class="tabs" role="tablist" aria-label="${esc(c.title)}">${list.map(f => `<button role="tab" id="tab-${slug(f.title)}" aria-controls="${slug(f.title)}">${f.title}</button>`).join('')}</div>` : ''}<div class="${tabs ? 'panels' : 'pair'}">${list.map(f => feature(f, tabs)).join('')}</div></section>`;
-  });
-  const names = chapters.slice(0, 7).map(c => c.title), about = chapters[7], [install, build, , license] = top.slice(2);
-  const chips = Object.entries(t.scenes).map(([k, v]) => `<button data-scene="${k}">${v}</button>`).join('');
-  const body = `<header class="bar"><a class="brand" href="${up}${lang === 'en' ? '' : 'vi/'}"><img src="${up}pilune.svg" width="24" height="24" alt="">Pilune</a>
-<div class="island"><button class="pill" aria-expanded="false" aria-controls="menu"><span class="now">${t.menu}</span></button><nav id="menu" aria-label="${t.menu}">${names.map(n => `<a href="#${slug(n)}">${n}</a>`).join('')}<a href="#get">${t.install[0]}</a></nav></div>
-<nav class="links" aria-label="Pilune"><a href="${up}docs/plugins.html">${t.docs}</a><a class="repo" href="${REPO}">${t.github}</a><a href="${lang === 'en' ? 'vi/' : '../'}" lang="${lang === 'en' ? 'vi' : 'en'}">${t.other}</a></nav></header>
-<main id="main">
-<section class="hero"><div class="glow" aria-hidden="true"></div>
-<div class="intro"><h1>${t.h1}</h1><div><p>${t.lead}</p><div class="act"><a class="button get" href="${REPO}/releases/latest">${t.download}</a><span class="soon" hidden>${t.soon}</span><button class="quiet watch">${t.film} <small>${t.filmMeta}</small></button></div></div></div>
-<div class="demo"><div class="stage" role="img" aria-label="${t.stage}"><div class="desk"></div></div>
-<div class="controls"><p>${t.demo}</p><div class="chips">${chips}</div><div class="looks" hidden></div><button class="playing" data-play="${t.play}" data-pause="${t.pause}">${t.pause}</button></div></div></section>
-<section class="light"><h2>${t.whyHead}</h2><table><thead><tr><th>${t.process}</th><th>${t.memory}</th><th>${t.cpu}</th></tr></thead><tbody><tr><td><img src="${up}pilune.svg" width="28" height="28" alt="">pilune.exe</td><td>45–47 MB <small>${t.after}</small></td><td>${lang === 'en' ? '0.27%' : '0,27%'}</td></tr></tbody></table><div>${html(top[0].body)}</div></section>
-${sections.join('\n')}
-<section class="get-it" id="get" data-name="${t.install[0]}"><div><h2>${t.install[0]}</h2><ul>${t.install.slice(1).map(x => `<li>${x}</li>`).join('')}</ul><div class="act"><a class="button get" href="${REPO}/releases/latest">${t.download}</a><span class="soon" hidden>${t.soon}</span></div><p class="note">${t.signed}</p><p class="note">${t.young}</p></div>
-<div><h3>${t.restoreHead}</h3><p>${t.restore}</p><div class="code"><pre tabindex="0"><code>&amp; "$env:LOCALAPPDATA\\Programs\\Pilune\\pilune.exe" --restore</code></pre><button data-done="${t.copied}">${t.copy}</button></div></div></section>
-<section class="help"><h2>${t.help}</h2><p>${t.helpText}</p><ul class="repo">${t.helpLinks.map(([a, b]) => `<li><a href="${REPO}/${b}">${a}</a></li>`).join('')}</ul><p class="closed" hidden>${t.closed}</p><a href="${up}docs/contributing.html">${t.contributing}</a></section>
-<section class="fine"><details id="${slug(build.title)}"><summary>${t.build}</summary>${html(build.body)}</details><details><summary>${t.about}</summary>${html(about.body)}</details><details><summary>${t.license}</summary>${html(license.body)}</details></section>
+  const t = TEXT[lang], up = lang === 'en' ? '' : '../', dir = lang === 'en' ? '' : 'vi/', link2 = page => `<a class="wide" href="${lang === 'en' ? 'vi/' : '../'}${page}" lang="${lang === 'en' ? 'vi' : 'en'}">${t.other}</a>`;
+  const landing = `<main id="main">
+<section class="story" style="--n:${t.beats.length}"><div class="screen"><div class="walls" aria-hidden="true"><i class="wall on" style="background-image:url(${up}cole.webp)"></i></div><div class="desk" aria-hidden="true"></div><div class="hits" data-labels="${esc(JSON.stringify(t.hits))}"></div><div class="shade" aria-hidden="true"></div>
+<div class="say hero on"><h1>${t.h1}</h1><p>${t.lead}</p><div class="act"><a class="button" href="${DOWNLOAD}">${t.get}</a><button class="plain watch">${t.film}</button></div><p class="hint">${t.hint}</p></div>
+${t.beats.map(([h, p], i) => `<div class="say"><h2>${h}</h2><p>${p}</p>${i === t.beats.length - 1 ? `<div class="looks" role="group" aria-label="${t.looks}"></div>` : ''}</div>`).join('\n')}
+</div></section>
+<section class="music"><div><h2>${t.musicHead}</h2><p>${t.music}</p><small>${t.musicNote}</small></div>${still('lyrics', t.music, up)}</section>
+<section class="more"><h2>${t.stripHead}</h2><div class="strip" tabindex="0">${t.strip.map(([f, h, p]) => `<figure>${still(f, h, up)}<figcaption><b>${h}</b> ${p}</figcaption></figure>`).join('')}</div></section>
+<section class="widgets"><div class="top"><h2>${t.widgetsHead}</h2><div><p>${t.widgets}</p><p><a href="features.html#${slug(lang === 'en' ? 'All 48 widgets' : 'Đủ 48 tiện ích')}">${t.widgetsLink}</a> <a href="${up}docs/plugins.html">${t.pluginLink}</a></p></div></div><div class="roll" tabindex="0"><div>${['widgets-time', 'widgets-work', 'widgets-pc', 'widgets-code', 'planning'].map(f => still(f, t.widgetsHead, up)).join('')}</div></div></section>
+<section class="light"><h2>${t.lightHead}</h2><div class="row"><div><span>${t.light[0]}</span><b>${logo(up, 44)}pilune.exe</b></div><div><span>${t.light[1]}</span><b>45–47 MB</b><span>${t.after}</span></div><div><span>${t.light[2]}</span><b>${t.cpu}</b></div></div><p>${t.light2}</p></section>
+<section class="get" id="get"><div class="sheet"><div><h2>${t.getHead}</h2><p class="facts">${t.facts.join('<br>')}</p><div class="act"><a class="button" href="${DOWNLOAD}">${t.get}</a><a class="plain" href="${REPO}/releases">${t.notes}</a></div><small>${t.signed}</small></div>
+<div><h3>${t.backHead}</h3><p>${t.back}</p><div class="code"><pre tabindex="0"><code>&amp; "$env:LOCALAPPDATA\\Programs\\Pilune\\pilune.exe" --restore</code></pre><button data-done="${t.copied}">${t.copy}</button></div></div></div></section>
+<section class="help"><h2>${t.helpHead}</h2><ul>${t.help.map(([a, b]) => `<li><a href="${b}">${a}</a></li>`).join('')}</ul><small>${t.credit}</small></section>
 </main>
-<dialog class="film" aria-label="${t.film}"><video controls playsinline preload="none" src="${up}media/pilune.mp4"></video><form method="dialog"><button aria-label="${lang === 'en' ? 'Close' : 'Đóng'}">×</button></form></dialog>
-${footer(t, up)}`;
-  writeFileSync(join(out, lang === 'en' ? 'index.html' : 'vi/index.html'), shell({ lang, title: t.title, description: t.description, up, path: lang === 'en' ? '' : 'vi/', other: true, body, page: 'landing', t }));
+<dialog class="film" aria-label="${t.film}"><video controls playsinline preload="none" src="${up}media/pilune.mp4"></video><form method="dialog"><button aria-label="${t.close}">×</button></form></dialog>
+${dock(t, up, './', link2(''))}${footer(t, up, link2(''))}`;
+  writeFileSync(join(out, dir, 'index.html'), shell({ lang, title: t.title, description: t.description, up, path: dir, other: true, body: landing, page: 'landing', t }));
+
+  const md = read(file), top = parts(md, 2), html = s => markdown(s, file, up), chapters = md.slice(md.indexOf(`\n## ${top[1].title}`), md.indexOf(`\n## ${top[2].title}`)).split(/^### /m).slice(1, 8).map(c => ({ title: c.slice(0, c.indexOf('\n')), list: parts(c, 4) }));
+  const feature = f => { const images = [...f.body.matchAll(/<img [^>]+>/g)].map(m => picture(m[0], up)); return `<article id="${slug(f.title)}"><h3>${f.title}</h3>${images.length ? `<div class="shots">${images.join('')}</div>` : ''}<div class="words">${html(f.body.replace(/<img [^>]+>/g, '').trim())}</div></article>`; };
+  const body = `<main id="main"><header><h1>${t.featuresTitle}</h1><p>${t.featuresLead}</p><nav aria-label="${t.jump}">${chapters.map(c => `<p><b>${c.title}</b> ${c.list.map(f => `<a href="#${slug(f.title)}">${f.title}</a>`).join(' ')}</p>`).join('')}</nav></header>${chapters.map(c => `<section id="${slug(c.title)}"><h2>${c.title}</h2>${c.list.map(feature).join('')}</section>`).join('')}</main>${dock(t, up, './', link2('features.html'), 'features')}${footer(t, up, link2('features.html'))}`;
+  writeFileSync(join(out, dir, 'features.html'), shell({ lang, title: `${t.featuresTitle} · Pilune`, description: t.description, up, path: `${dir}features.html`, other: true, body, page: 'features', t }));
 }
 for (const [file, name] of Object.entries(DOCS)) {
   const t = TEXT.en, up = '../', md = read(file), heads = [...md.replace(/```[\s\S]*?```/g, '').matchAll(/^## (.+)$/gm)].map(m => m[1]);
-  const body = `<header class="bar"><a class="brand" href="${up}"><img src="${up}pilune.svg" width="24" height="24" alt="">Pilune</a><nav class="links" aria-label="Pilune"><a href="${up}">${t.home}</a><a class="repo" href="${REPO}">${t.github}</a></nav></header>
-<div class="docs"><nav aria-label="${t.docs}">${Object.entries(DOCS).map(([f, n]) => `<a href="${slugOf(f)}.html"${f === file ? ' aria-current="page"' : ''}>${n}</a>${f === file && heads.length > 1 ? `<div>${heads.map(h => `<a href="#${slug(h)}">${h.replace(/`/g, '')}</a>`).join('')}</div>` : ''}`).join('')}</nav><main id="main">${markdown(md, file, up)}</main></div>${footer(t, up)}`;
+  const body = `<div class="docs"><nav aria-label="${t.docs}">${Object.entries(DOCS).map(([f, n]) => `<a href="${slugOf(f)}.html"${f === file ? ' aria-current="page"' : ''}>${n}</a>${f === file && heads.length > 1 ? `<div>${heads.map(h => `<a href="#${slug(h)}">${h.replace(/`/g, '')}</a>`).join('')}</div>` : ''}`).join('')}</nav><main id="main">${markdown(md, file, up)}</main></div>${dock(t, up, up, '', 'docs')}${footer(t, up)}`;
   writeFileSync(join(out, `docs/${slugOf(file)}.html`), shell({ lang: 'en', title: `${name} · Pilune`, description: `${name} for Pilune, a taskbar replacement for Windows 11.`, up, path: `docs/${slugOf(file)}.html`, body, page: 'doc', t }));
 }
 const used = f => f.endsWith('.webp') || f === 'pilune.mp4';
