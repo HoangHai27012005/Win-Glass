@@ -277,7 +277,7 @@ impl Files {
             emit,
         });
         let state = data.local.join("state.json");
-        let loaded = read_state(&state);
+        let loaded = read_state(&state, &*data.emit);
         let state_writable = loaded.is_ok();
         let saved = loaded.unwrap_or_default();
         let (tx, rx) = mpsc::channel();
@@ -711,12 +711,14 @@ fn replace(path: &Path, bytes: &[u8], expected: Option<&str>) -> io::Result<()> 
     result
 }
 
-pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path, emit: &dyn Fn(Event)) -> io::Result<T> {
     match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(value) => Ok(value),
             Err(_) => {
-                quarantine_unique(path)?;
+                let backup = quarantine_unique(path)?;
+                let name = backup.file_name().unwrap_or_default().to_string_lossy();
+                emit(Event::Say(tf!("Đã lưu dữ liệu hỏng vào {name}", "Damaged data saved as {name}")));
                 Ok(T::default())
             }
         },
@@ -740,9 +742,9 @@ pub(crate) fn backups(path: &Path) -> Vec<PathBuf> {
 }
 
 pub(crate) fn read_merged<T: serde::de::DeserializeOwned + Default + serde::Serialize>(
-    path: &Path, merge: impl Fn(T, T) -> T,
+    path: &Path, emit: &dyn Fn(Event), merge: impl Fn(T, T) -> T,
 ) -> io::Result<T> {
-    let mut value = read_json(path)?;
+    let mut value = read_json(path, emit)?;
     for alt in backups(path) {
         let Ok(extra) = fs::read(&alt).and_then(|b| serde_json::from_slice(&b).map_err(io::Error::other)) else { continue };
         value = merge(value, extra);
@@ -752,8 +754,8 @@ pub(crate) fn read_merged<T: serde::de::DeserializeOwned + Default + serde::Seri
     Ok(value)
 }
 
-fn read_state(path: &Path) -> io::Result<Saved> {
-    let mut saved = read_merged(path, |old, mut new: Saved| {
+fn read_state(path: &Path, emit: &dyn Fn(Event)) -> io::Result<Saved> {
+    let mut saved = read_merged(path, emit, |old, mut new: Saved| {
         new.recover(old);
         new.recovered = false;
         new
@@ -788,7 +790,7 @@ fn write_state(
         let before = pending.clone();
         let attempt = (|| -> io::Result<()> {
             if !*writable {
-                match read_state(&path) {
+                match read_state(&path, &*data.emit) {
                     Ok(old) => {
                         (data.emit)(Event::Recovered(Box::new(old.clone())));
                         recovered = Some(old);
@@ -1017,6 +1019,18 @@ mod tests {
         eprintln!("Mở sáu kho {:?}", start.elapsed());
         std::hint::black_box(&files);
         thread::sleep(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn startup_reports_quarantined_state() {
+        for bytes in [b"".as_slice(), b"{"] {
+            let dir = Temp::new();
+            fs::write(dir.0.join("state.json"), bytes).unwrap();
+            let (_files, _, saved, rx) = dir.open();
+            assert_eq!(saved, Saved::default());
+            assert_eq!(fs::read(dir.0.join("state.broken.json")).unwrap(), bytes);
+            assert!(matches!(rx.try_recv(), Ok(Event::Say(msg)) if msg.contains("state.broken.json")));
+        }
     }
 
     #[test]
@@ -1308,7 +1322,7 @@ folder = \"D:\\\\Anh\\\\Nen\"
         drop(lock);
         assert_eq!(fs::read(p).unwrap(), b"old");
         let alt = fs::read_dir(&dir.0).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("state.new-")).unwrap();
-        assert_eq!(read_json::<Saved>(&alt.path()).unwrap(), saved);
+        assert_eq!(read_json::<Saved>(&alt.path(), &|_| {}).unwrap(), saved);
         assert_eq!(dir.open().2.todos, saved.todos);
         assert_eq!(rx.try_iter().filter(|e| matches!(e, Event::Say(_))).count(), 1);
     }
