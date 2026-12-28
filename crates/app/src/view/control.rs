@@ -576,7 +576,7 @@ fn actions(cx: &Cx) -> Node<Action> {
         let warn = sure && what == Sys::ShutDown;
         col([
             row([icon(image, 20.0).color(if warn { WARN } else { WHITE })]).justify(Align::Center),
-            row([text(name, 12.0, 600).color(if warn { WARN } else { MUTED })]).justify(Align::Center),
+            row([text(name, if warn { 11.0 } else { 12.0 }, 600).color(if warn { WARN } else { MUTED })]).justify(Align::Center),
         ])
         .size(FULL / 6.0, 50.0)
         .gap(5.0)
