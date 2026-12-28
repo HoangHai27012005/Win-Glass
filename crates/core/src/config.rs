@@ -1630,7 +1630,6 @@ extra = []
 [sites]
 # Servers to watch, asked once a minute. For example:
 # server = [{ name = \"api\", url = \"https://api.example.com/health\" }]
-server = []
 
 [clipboard]
 # Keeps the last 30 copies in RAM. Pinned ones (up to 50 texts) are saved encrypted on this computer.
@@ -2083,6 +2082,25 @@ fn u8_array(items: &[u8]) -> toml_edit::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uncommented_examples_load_together() {
+        let mut text = String::new();
+        for line in DEFAULT.lines() {
+            let example = line.strip_prefix("# ").filter(|s| {
+                s.starts_with("[[") || s.split_once(" = ").is_some_and(|(key, _)| !key.contains(' '))
+            });
+            text.push_str(example.unwrap_or(line));
+            text.push('\n');
+        }
+        let cfg = parse(&text).unwrap();
+        assert_eq!(cfg.pill.pages[0].id, "lyrics");
+        assert_eq!(cfg.pill.pages[1].tiles, ["machine", "network", "disks"]);
+        assert_eq!(cfg.apps.pinned, Some(vec![]));
+        assert_eq!(cfg.start.pinned, Some(vec![]));
+        assert_eq!(cfg.tray.pinned, Some(vec![]));
+        assert_eq!(cfg.sites.server[0].name, "api");
+    }
 
     #[test]
     fn ram_quiet_windows_defaults_false_and_keeps_old_config_valid() {
