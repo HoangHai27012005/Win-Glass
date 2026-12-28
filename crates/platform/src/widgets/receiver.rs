@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use pilune_core::data::DeviceKind;
 use pilune_core::msg::{Emit, Event};
 use pilune_core::widget::Data as WidgetData;
-use pilune_core::widget::machine::{Data, DeviceBattery};
+use pilune_core::widget::machine::{BatteryLevel, Data, DeviceBattery};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_NOTIFY_ACTION, CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
     CM_Register_Notification, CM_Unregister_Notification, CR_SUCCESS, HCMNOTIFICATION,
@@ -393,17 +393,23 @@ fn legacy_device(slot: u8, mut ask: impl FnMut([u8; 7]) -> Option<Result<[u8; 3]
         return None;
     }
     let mut read = |reg| ask([0x10, slot, 0x81, reg, 0, 0, 0])?.ok();
-    let (percent, charging) = match read(0x0D) {
-        Some([p @ 0..=100, _, status]) if matches!(status & 0xF0, 0x30 | 0x50 | 0x90) => (p, status & 0xF0 == 0x50),
+    let (percent, level, charging) = match read(0x0D) {
+        Some([p @ 0..=100, _, status]) if matches!(status & 0xF0, 0x30 | 0x50 | 0x90) => (Some(p), None, status & 0xF0 == 0x50),
         _ => {
             let [level, state, _] = read(7)?;
-            let estimate = match level { 1 => 5, 3 => 20, 5 => 50, 7 => 90, _ => return None };
-            (estimate, state & 0x23 == 0x21)
+            let band = match level {
+                1 => BatteryLevel::Empty,
+                3 => BatteryLevel::Low,
+                5 => BatteryLevel::Medium,
+                7 => BatteryLevel::Full,
+                _ => return None,
+            };
+            (None, Some(band), state & 0x23 == 0x21)
         }
     };
     Some(DeviceBattery {
         id: String::new(), name: format!("Logitech Unifying #{slot}"), kind: DeviceKind::Other,
-        percent: Some(percent), level: None, charging,
+        percent, level, charging,
     })
 }
 
@@ -464,23 +470,30 @@ fn logitech_device(mut call: impl FnMut(u8, u8, [u8; 3]) -> Option<[u8; 16]>) ->
         }
     }
     let name = hid::model(&name).map_or(t!("Thiết bị Logitech", "Logitech device").into(), |m| format!("Logitech {m}"));
-    let (percent, charging) = level.unwrap_or((None, false));
-    Some(DeviceBattery { id: String::new(), name, kind, percent, level: None, charging })
+    let (percent, level, charging) = level.unwrap_or_default();
+    Some(DeviceBattery { id: String::new(), name, kind, percent, level, charging })
 }
 
-fn logitech_level(feature: u16, r: [u8; 16]) -> Option<(Option<u8>, bool)> {
+fn logitech_level(feature: u16, r: [u8; 16]) -> Option<(Option<u8>, Option<BatteryLevel>, bool)> {
     let percent = |p: u8| (1..=100).contains(&p).then_some(p);
     match feature {
         // Unified battery may expose only a coarse level flag.
         0x1004 => {
-            let estimate = match r[1] { 1 => Some(5), 2 => Some(20), 4 => Some(50), 8 => Some(90), _ => None };
-            let level = percent(r[0]).or((r[2] == 3).then_some(100)).or(estimate);
-            Some((level, matches!(r[2], 1 | 2 | 4)))
+            let percent = percent(r[0]);
+            let band = match (percent, r[1], r[2]) {
+                (Some(_), _, _) => None,
+                (_, _, 3) | (_, 8, _) => Some(BatteryLevel::Full),
+                (_, 4, _) => Some(BatteryLevel::Medium),
+                (_, 2, _) => Some(BatteryLevel::Low),
+                (_, 1, _) => Some(BatteryLevel::Empty),
+                _ => None,
+            };
+            Some((percent, band, matches!(r[2], 1 | 2 | 4)))
         }
         // Đời cũ: phần trăm, mức kế, trạng thái (1, 2, 4 đang sạc, 3 đầy).
-        0x1000 => Some((percent(r[0]).or((r[2] == 3).then_some(100)), matches!(r[2], 1 | 2 | 4))),
+        0x1000 => Some((percent(r[0]).or((r[2] == 3).then_some(100)), None, matches!(r[2], 1 | 2 | 4))),
         // Chỉ báo điện áp.
-        0x1001 => Some((Some(li_ion_percent(u16::from_be_bytes([r[0], r[1]]))), r[2] & 0x83 == 0x80)),
+        0x1001 => Some((Some(li_ion_percent(u16::from_be_bytes([r[0], r[1]]))), None, r[2] & 0x83 == 0x80)),
         _ => None,
     }
 }
@@ -604,7 +617,7 @@ mod tests {
         let d = logitech_device(fake_mouse).unwrap();
         assert_eq!(d, DeviceBattery { id: String::new(), name: "Logitech G304 Lightspeed".into(), kind: DeviceKind::Mouse, percent: Some(64), level: None, charging: true });
         assert_eq!(logitech_device(|_, _, _| None), None, "ô trống");
-        assert_eq!(logitech_level(0x1000, [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Some((Some(100), false)));
+        assert_eq!(logitech_level(0x1000, [0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Some((Some(100), None, false)));
         assert_eq!([4300, 4186, 3835, 3500, 3000].map(li_ion_percent), [100, 100, 55, 0, 0]);
     }
 
@@ -615,8 +628,27 @@ mod tests {
             for state in [0, 1, 2, 3, 4, 5, 6, 0x80, 0x81, 0x82, 0x83] {
                 reply[2] = state;
                 let expected = if feature == 0x1001 { state == 0x80 } else { matches!(state, 1 | 2 | 4) };
-                assert_eq!(logitech_level(feature, reply).unwrap().1, expected);
+                assert_eq!(logitech_level(feature, reply).unwrap().2, expected);
             }
+        }
+    }
+
+    #[test]
+    fn coarse_levels_are_never_displayed_as_percentages() {
+        use BatteryLevel::*;
+        for (flag, code, expected) in [(1, 1, Empty), (2, 3, Low), (4, 5, Medium), (8, 7, Full)] {
+            let mut data = [0; 16];
+            data[1] = flag;
+            assert_eq!(logitech_level(0x1004, data), Some((None, Some(expected), false)));
+            data[0] = 42;
+            assert_eq!(logitech_level(0x1004, data), Some((Some(42), None, false)));
+            let d = legacy_device(1, |q| match q[3] {
+                0x1B => Some(Err(1)),
+                13 => Some(Err(2)),
+                7 => Some(Ok([code, 0x21, 0])),
+                _ => panic!(),
+            }).unwrap();
+            assert_eq!((d.percent, d.level, d.charging), (None, Some(expected), true));
         }
     }
 

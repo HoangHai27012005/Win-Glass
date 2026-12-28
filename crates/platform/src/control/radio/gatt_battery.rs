@@ -139,6 +139,7 @@ mod tests {
             id: "a".into(),
             name: "Mouse".into(),
             percent: None,
+            level: None,
             charging: false,
             kind: DeviceKind::Mouse,
         }];
