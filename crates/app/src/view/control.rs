@@ -1,7 +1,7 @@
 //! Control Center và các trang con.
 
 use pilune_core::{t, tf};
-use pilune_core::color::{BLACK, Color, MUTED, TILE, WARN, WHITE};
+use pilune_core::color::{BLACK, Color, MUTED, OK, TILE, WARN, WHITE};
 use pilune_core::control::Awake;
 use pilune_core::data::{BtDevice, DeviceKind, Display, Layout, Net, PowerMode, Secret, Wifi, WifiAbout, WifiNet};
 use pilune_core::fmt;
@@ -452,7 +452,7 @@ fn batteries_page(cx: &Cx) -> Vec<Node<Action>> {
         out.push(row([
             icon(device_icon(d.kind), 20.0),
             ellipsis(&d.name, 14.0, 600).grow().tip(&d.name),
-            text(battery_status(&d), 13.0, 600).color(color),
+            row(d.charging.then(|| icon("f-flash", 14.0).color(OK)).into_iter().chain([text(battery_status(&d), 13.0, 600).color(color)]).collect::<Vec<_>>()).gap(5.0),
         ]).gap(10.0).h(Len::Px(46.0)).key(Key::at("battery-line", &d.id), Motion::Slide));
     }
     out
@@ -525,7 +525,10 @@ fn battery_ring(cx: &Cx, d: &DeviceBattery, v: u8) -> Node<Action> {
     .key(Key::at("control-battery", &d.id), Motion::Value);
     col([
         stack([ring, row([icon(image, 16.0)]).center().size(40.0, 40.0)]).size(40.0, 40.0),
-        row([text(format!("{v}%"), 12.0, 600)]).justify(Align::Center).pad(0.0, 1.0, 0.0, 0.0),
+        row(d.charging.then(|| icon("f-flash", 11.0).color(OK)).into_iter().chain([text(format!("{v}%"), 12.0, 600)]).collect::<Vec<_>>())
+            .gap(1.0)
+            .justify(Align::Center)
+            .pad(0.0, 1.0, 0.0, 0.0),
     ])
     .w(Len::Px(40.0))
     .tip(format!("{} · {}", d.name, battery_status(d)))

@@ -890,9 +890,13 @@ fn device_batteries_face(app: &App) -> Face {
     // Trên thanh chỉ có hai thiết bị yếu pin nhất, tên để trong thẻ: cụm rộng quá chỗ trống thì thanh ẩn cả cụm.
     let mut chip: Vec<Bit> = list
         .iter()
-        .filter_map(|(d, _)| Some((d.kind, d.percent?)))
+        .filter_map(|(d, _)| Some((d, d.percent?)))
         .take(2)
-        .flat_map(|(kind, p)| [Bit::Glyph(Glyph::Icon(device_icon(kind))), Bit::Number(format!("{p}%"))])
+        .flat_map(|(d, p)| {
+            [Bit::Glyph(Glyph::Icon(device_icon(d.kind))), Bit::Number(format!("{p}%"))]
+                .into_iter()
+                .chain(d.charging.then_some(Bit::Glyph(CHARGING)))
+        })
         .collect();
     if chip.is_empty() {
         chip = vec![Bit::Glyph(Glyph::Icon(device_icon(first.kind))), Bit::Text((*unknown).into(), Tone::Muted)];
@@ -911,8 +915,7 @@ fn device_batteries_face(app: &App) -> Face {
                 16..=30 => Tone::Warn,
                 _ => Tone::Plain,
             };
-            let value = if d.charging { crate::tf!("đang sạc, {percent}%", "charging, {percent}%") } else { format!("{percent}%") };
-            Line::new(&d.name, value).mark(mark).tone(tone).track(Track::Under((f32::from(percent) / 100.0).clamp(0.0, 1.0)))
+            Line::new(&d.name, format!("{percent}%")).mark(mark).badge(d.charging.then_some(CHARGING)).tone(tone).track(Track::Under((f32::from(percent) / 100.0).clamp(0.0, 1.0)))
         })
         .collect();
 
@@ -925,6 +928,9 @@ fn device_batteries_face(app: &App) -> Face {
     card.push(settings);
     Face { chip, card }
 }
+
+/// Thiết bị đang sạc.
+const CHARGING: Glyph = Glyph::Icon("f-flash");
 
 pub fn device_icon(kind: DeviceKind) -> &'static str {
     match kind {
@@ -1565,7 +1571,9 @@ mod tests {
 
         let charging = DeviceBattery { charging: true, ..device("Chuột", DeviceKind::Mouse, Some(9)) };
         machine(&mut app, Data::ReceiverBatteries(vec![charging]));
-        assert!(format!("{:?}", face(&app, "device_batteries").unwrap().card).contains("đang sạc, 9%"));
+        let f = face(&app, "device_batteries").unwrap();
+        assert_eq!(f.chip, [Bit::Glyph(Glyph::Icon("f-mouse")), Bit::Number("9%".into()), Bit::Glyph(CHARGING)]);
+        assert!(matches!(&f.card[0], Block::Lines(l) if l[0].badge == Some(CHARGING) && l[0].tone == Tone::Good));
     }
 
     #[test]
