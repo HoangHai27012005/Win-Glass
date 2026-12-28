@@ -144,14 +144,19 @@ pub fn diagnostics() -> String {
     }).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join("\r\n")
 }
 
-pub fn shape(path: &str) -> Option<Shape> {
-    let caps = Descriptor::open(path)?.caps;
-    Some(Shape {
+mod battery;
+pub use battery::read_battery;
+
+pub fn inspect(path: &str) -> Option<(Shape, Option<(DeviceKind, String)>)> {
+    let descriptor = Descriptor::open(path)?;
+    let caps = descriptor.caps;
+    let shape = Shape {
         page: caps.UsagePage,
         usage: caps.Usage,
         input: caps.InputReportByteLength,
         output: caps.OutputReportByteLength,
-    })
+    };
+    Some((shape, descriptor.battery_identity()))
 }
 
 /// Một nhóm khung đang mở để hỏi đáp.
@@ -331,6 +336,30 @@ mod tests {
         assert_eq!(clean_product(" MX Keys "), "MX Keys");
         for bad in [r"USB\VID_046D\secret", "mouse\nserial", "/private"] {
             assert!(clean_product(bad).is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "local descriptor scan benchmark"]
+    fn descriptor_scan_cost() {
+        use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
+        let cycles = || {
+            let mut n = 0;
+            // SAFETY: The pseudo-handle is valid for this thread.
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n).unwrap() };
+            n
+        };
+        for all in [false, true] {
+            let mut samples = vec![];
+            for _ in 0..21 {
+                let start = cycles();
+                for (path, _, _) in list(|vid, pid| all || matches!((vid, pid), (0x373B | 0x3554 | 0x3710, _) | (0x0C45, 0xFEFE | 0xFDFD) | (0x05AC, 0x024F) | (0x046D, 0xC500..=0xC5FF))) {
+                    if let Some(d) = Descriptor::open(&path) && all { std::hint::black_box(d.has_level()); }
+                }
+                samples.push(cycles() - start);
+            }
+            samples.sort_unstable();
+            println!("scan all={all} cycles median={} p90={}", samples[10], samples[18]);
         }
     }
 

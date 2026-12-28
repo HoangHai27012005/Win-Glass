@@ -8,6 +8,8 @@ Everything that ships inside `pilune.exe` and `pilune-clean.exe`. Mockup artwork
 
 ## Device protocols
 
+- Standard HID usage identifiers follow the [USB-IF HID Usage Tables 1.5](https://www.usb.org/sites/default/files/hut1_5.pdf), Generic Device Controls and Battery System pages. Windows HID parser bindings come from the windows crate listed below.
+
 - Logitech product IDs, HID++ addressing, version query, battery registers, charge states and approximate levels follow [Solaar](https://github.com/pwr-Solaar/Solaar/tree/master/lib/logitech_receiver) (descriptors.py, device.py, base.py, hidpp10.py, hidpp10_constants.py, hidpp20.py and common.py). Copyright 2012–2013 Daniel Pavel and 2014–2024 Solaar Contributors. GPL-2.0-or-later, used under GPL-3.0-or-later.
 
 ## Rust libraries

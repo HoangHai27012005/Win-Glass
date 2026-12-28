@@ -131,6 +131,7 @@ enum Talk {
     Logitech,
     LogitechDirect,
     UnifyingShort,
+    Standard,
 }
 
 fn direct_logitech(pid: u16) -> bool {
@@ -210,31 +211,32 @@ fn run(rx: &Receiver<Job>, emit: &Emit) {
 /// Các đầu thu đang cắm. Cái nào còn đó thì giữ nguyên số đã đọc.
 fn scan(mut old: Vec<Dongle>) -> Vec<Dongle> {
     let mut out = Vec::new();
-    for (path, vid, pid) in hid::list(known) {
+    for (path, vid, pid) in hid::list(|_, _| true) {
         if let Some(i) = old.iter().position(|d| d.path == path) {
             out.push(old.swap_remove(i));
             continue;
         }
-        let Some(shape) = hid::shape(&path) else { continue };
+        let Some((shape, battery)) = hid::inspect(&path) else { continue };
         let talk = match (vid, pid, shape) {
             (0x046D, 0xC52B, Shape { page: 0xFF00, usage: 1, input: 7, output: 7 }) => Talk::UnifyingShort,
-            _ => match talk(vid, shape) {
+            _ => match known(vid, pid).then(|| talk(vid, shape)).flatten() {
                 Some(Talk::Logitech) if direct_logitech(pid) => Talk::LogitechDirect,
                 Some(talk) => talk,
+                None if battery.is_some() => Talk::Standard,
                 None => continue,
             },
         };
         let guess = match talk {
             Talk::Compx => Some(DeviceKind::Mouse),
             Talk::Sonix => Some(DeviceKind::Keyboard),
-            Talk::Logitech | Talk::LogitechDirect | Talk::UnifyingShort => None,
+            Talk::Logitech | Talk::LogitechDirect | Talk::UnifyingShort | Talk::Standard => None,
         };
-        let devices = guess.map(|guess| hid::identity(vid, pid, guess)).into_iter();
+        let devices = if talk == Talk::Standard { battery } else { guess.map(|guess| hid::identity(vid, pid, guess)) };
         out.push(Dongle {
             path,
             input: shape.input,
             talk,
-            devices: devices.map(|(kind, name)| DeviceBattery { id: String::new(), name, kind, percent: None, level: None, charging: false }).collect(),
+            devices: devices.into_iter().map(|(kind, name)| DeviceBattery { id: String::new(), name, kind, percent: None, level: None, charging: false }).collect(),
             read_at: None,
             recent: vec![],
             due: Instant::now(),
@@ -246,7 +248,7 @@ fn scan(mut old: Vec<Dongle>) -> Vec<Dongle> {
 /// Chuột cắm dây sạc hiện thành thiết bị thứ hai cùng tên: chỉ giữ số mới nhất.
 fn merged(dongles: &[Dongle]) -> Vec<DeviceBattery> {
     let mut out: Vec<(Option<Instant>, &DeviceBattery)> = Vec::new();
-    for (at, d) in dongles.iter().flat_map(|d| d.devices.iter().map(move |b| (d.read_at, b))) {
+    for (at, d) in dongles.iter().flat_map(|d| d.devices.iter().filter(move |b| d.talk != Talk::Standard || b.percent.is_some()).map(move |b| (d.read_at, b))) {
         match out.iter_mut().find(|(_, o)| o.name == d.name && o.kind == d.kind) {
             Some(same) if at > same.0 => *same = (at, d),
             Some(_) => {}
@@ -262,17 +264,26 @@ fn merged(dongles: &[Dongle]) -> Vec<DeviceBattery> {
 
 impl Dongle {
     fn ask(&mut self) {
-        let answered = Port::open(&self.path, self.input).is_some_and(|port| self.read(&port));
+        let answered = if self.talk == Talk::Standard {
+            let level = hid::read_battery(&self.path);
+            let d = &mut self.devices[0];
+            d.percent = level.map(|l| l.0);
+            d.charging = level.is_some_and(|l| l.1);
+            level.is_some()
+        } else {
+            Port::open(&self.path, self.input).is_some_and(|port| self.read(&port))
+        };
         let now = Instant::now();
         if answered {
             self.read_at = Some(now);
         }
         let settled = self.talk != Talk::Sonix || self.recent.len() >= SAG_READS;
-        self.due = now + if answered && settled { FRESH } else { RETRY };
+        self.due = now + if (answered && settled) || self.talk == Talk::Standard { FRESH } else { RETRY };
     }
 
     fn read(&mut self, port: &Port) -> bool {
         let level = match self.talk {
+            Talk::Standard => unreachable!(),
             Talk::Compx => port.ask(&compx_request(), ANSWER, compx_level),
             Talk::Sonix => port.ask(&sonix_request(), ANSWER, |f| sonix_level(f).map(|p| (p, false))),
             Talk::UnifyingShort => {
@@ -378,7 +389,7 @@ fn legacy_device(slot: u8, mut ask: impl FnMut([u8; 7]) -> Option<Result<[u8; 3]
     };
     Some(DeviceBattery {
         id: String::new(), name: format!("Logitech Unifying #{slot}"), kind: DeviceKind::Other,
-        percent: Some(percent), charging,
+        percent: Some(percent), level: None, charging,
     })
 }
 
@@ -610,6 +621,7 @@ mod tests {
 
     /// Hỏi thiết bị thật nếu máy có: danh sách phải về ngay cả khi mọi thứ đang ngủ.
     #[test]
+    #[ignore = "sends battery queries to connected hardware"]
     fn real_receivers_are_listed_right_after_start() {
         let (tx, rx) = mpsc::channel();
         let (stop, jobs) = mpsc::channel();
