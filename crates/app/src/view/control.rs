@@ -622,7 +622,7 @@ fn wifi(cx: &Cx) -> Vec<Node<Action>> {
         .map(|_| switch(cx, t!("Bật Wi-Fi", "Turn on Wi-Fi"), on, Action::Set(Set::Wifi(!on))));
     let tools = toggle.map(|switch| row([
         super::icon_button("f-add", 16., t!("Kết nối mạng ẩn trong Windows", "Join a hidden network in Windows"), Action::Sys(Sys::SettingsWifi)),
-        super::icon_button("f-list", 16., t!("Quản lý và quên mạng đã lưu", "Manage and forget known networks"), Action::Sys(Sys::SettingsKnownNetworks)),
+        super::icon_button("f-settings", 16., t!("Quản lý và quên mạng đã lưu", "Manage and forget known networks"), Action::Sys(Sys::SettingsKnownNetworks)),
         switch,
     ]).gap(8.));
     let mut out = vec![back("Wi-Fi", tools)];
@@ -637,7 +637,7 @@ fn wifi(cx: &Cx) -> Vec<Node<Action>> {
     if let Some(issue) = issue {
         let (reason, label, target) = match issue {
             WifiIssue::Location => (
-                t!("Cần quyền Vị trí để xem các mạng Wi-Fi gần đây.", "Allow location access to see nearby Wi-Fi networks."),
+                t!("Cần quyền Vị trí để xem mạng Wi-Fi xung quanh.", "Allow location access to see nearby Wi-Fi networks."),
                 t!("Mở cài đặt Vị trí", "Open location settings"), Sys::SettingsLocation),
             WifiIssue::Service => (t!("Dịch vụ WLAN AutoConfig chưa chạy.", "WLAN AutoConfig is not running."),
                 t!("Cài đặt Wi-Fi", "Wi-Fi settings"), Sys::SettingsWifi),

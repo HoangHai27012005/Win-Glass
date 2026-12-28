@@ -1439,7 +1439,7 @@ impl NetWatcher {
                 {
                     RawHandle::from_handle(wlan_h)
                 } else {
-                    let _ = WlanCloseHandle(wlan_h, None);
+                    wlan_ok("WlanCloseHandle", WlanCloseHandle(wlan_h, None));
                     RawHandle::INVALID
                 }
             } else {
@@ -1471,7 +1471,7 @@ impl Drop for NetWatcher {
             self.wlan_handle = RawHandle::INVALID;
             // SAFETY: Gỡ thông báo và đóng handle WLAN; không giữ khoá nào mà callback dùng.
             unsafe {
-                let _ = WlanRegisterNotification(
+                wlan_ok("WlanRegisterNotification", WlanRegisterNotification(
                     h,
                     WLAN_NOTIFICATION_SOURCE_NONE,
                     true,
@@ -1479,8 +1479,8 @@ impl Drop for NetWatcher {
                     None,
                     None,
                     None,
-                );
-                let _ = WlanCloseHandle(h, None);
+                ));
+                wlan_ok("WlanCloseHandle", WlanCloseHandle(h, None));
             }
         }
         if self.route_handle.is_valid() {
@@ -1652,7 +1652,7 @@ fn query_wlan_signal() -> Option<u32> {
             }
             WlanFreeMemory(list_ptr.cast());
         }
-        let _ = WlanCloseHandle(client, None);
+        wlan_ok("WlanCloseHandle", WlanCloseHandle(client, None));
     }
     best
 }
@@ -3266,6 +3266,21 @@ pub(crate) fn lang_code_from_locale(locale: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wifi_log_contains_only_api_and_code_once() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        set_wlan_logger(move |api, code| {
+            if api == "WlanFake" { tx.send((api.to_owned(), code.to_owned())).unwrap(); }
+        });
+        for code in [0, 10001, 10001, 10002] {
+            assert_eq!(wlan_ok("WlanFake", code), code == 0);
+        }
+        *WLAN_LOG.lock().unwrap() = None;
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [
+            ("WlanFake".into(), "10001".into()), ("WlanFake".into(), "10002".into()),
+        ]);
+    }
 
     #[test]
     fn dragging_sets_only_the_newest_level() {

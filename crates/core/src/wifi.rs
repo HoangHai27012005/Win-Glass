@@ -160,11 +160,10 @@ impl App {
         let c = &mut self.control;
         let name = |w: &Option<Wifi>| w.as_ref().and_then(|w| w.name.clone());
         let changed = wifi.as_ref().and_then(|w| w.adapter) != c.wifi.as_ref().and_then(|w| w.adapter);
-        if changed { c.wifi_ui.joining = None; }
-        if changed || name(&wifi) != name(&c.wifi) || !wifi.as_ref().and_then(|w| w.about.as_ref()).is_some_and(|a| a.saved) {
+        if changed || name(&wifi) != name(&c.wifi) || wifi.as_ref().and_then(|w| w.about.as_ref()).is_none_or(|a| !a.saved) {
             c.wifi_ui.key = KeyView::Hidden;
         }
-        if wifi.as_ref().is_none_or(|w| w.issue.is_some()) && !c.wifi_ui.joining.as_ref().is_some_and(|j| j.busy) {
+        if (changed || wifi.as_ref().is_none_or(|w| w.issue.is_some())) && c.wifi_ui.joining.as_ref().is_none_or(|j| !j.busy) {
             c.wifi_ui.joining = None;
         }
         // Lượt quét sóng thỉnh thoảng sót một mạng. Đang gõ mật khẩu cho nó thì giữ dòng lại.

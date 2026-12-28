@@ -553,7 +553,7 @@ pub(super) struct Wlan(pub HANDLE, WlanErrors);
 impl Drop for Wlan {
     fn drop(&mut self) {
         // SAFETY: Handle do WlanOpenHandle cấp, chỉ đóng một lần.
-        unsafe { WlanCloseHandle(self.0, None); }
+        unsafe { wlan_ok("WlanCloseHandle", WlanCloseHandle(self.0, None)); }
     }
 }
 impl Wlan {
@@ -680,10 +680,12 @@ fn read_wifi(wifi_on: Option<bool>, sample: Option<&mut Sample>) -> Option<Wifi>
     let mut current = connection(connected, link);
     if let Some(wifi) = &mut current && wifi.name.is_none() {
         wifi.name = wifi_profile(&id).and_then(|p| p.WlanConnectionProfileDetails().ok()?.GetConnectedSsid().ok())
-            .map(|s| s.to_string()).filter(|s| !s.is_empty());
+            .map(|s| s.to_string_lossy()).filter(|s| !s.is_empty());
     }
     let Some(sample) = sample else {
-        return current.or_else(|| wifi_on.is_none().then(Wifi::default));
+        let mut wifi = current.or_else(|| wifi_on.is_none().then(Wifi::default))?;
+        wifi.adapter = Some(id.to_u128());
+        return Some(wifi);
     };
     let mut wifi = current.unwrap_or_default();
     wifi.adapter = Some(id.to_u128());
