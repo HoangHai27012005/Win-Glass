@@ -3235,7 +3235,16 @@ impl Shell {
                 });
             }
             Effect::KeepAwake(on) => system::keep_awake(on),
-            Effect::Sys(what) => self.aside("system", move || system::run(what)),
+            Effect::Sys(what) => {
+                let emit = self.emit.clone();
+                self.aside("system", move || {
+                    let result = system::run(what);
+                    if result.is_err() && what == pilune_core::msg::Sys::Sleep {
+                        emit(Event::SleepFailed);
+                    }
+                    result
+                });
+            }
             Effect::SetVolume(v) => status::set_volume(v),
             Effect::TrayClick(id, click, at) => {
                 if let Some(tray) = &self.src.tray {

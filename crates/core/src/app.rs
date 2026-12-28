@@ -2178,6 +2178,9 @@ impl App {
                     tm.on_data(now, data, fx);
                 }
             }
+            Event::SleepFailed => {
+                self.state.pill.show_said(now, crate::t!("Không thể đưa máy vào chế độ ngủ", "Could not put this PC to sleep").into(), ERROR_MS);
+            }
             Event::CleanFailed => {
                 self.cleaning = CleanState::Idle;
                 self.state.pill.show_said(now, crate::t!("Không dọn được RAM", "Could not free up RAM").into(), ERROR_MS);
@@ -6757,6 +6760,13 @@ mod tests {
         assert_eq!(app.coding.clip_ui.undo.as_ref().unwrap().line, "a");
         app.on(200, Msg::Event(Event::ClipUndoRestored(None)));
         assert!(app.coding.clip_ui.undo.is_none());
+    }
+
+    #[test]
+    fn sleep_failure_is_visible() {
+        let mut app = mk_app();
+        app.on(100, Msg::Event(Event::SleepFailed));
+        assert_eq!(app.pill, Pill::Said("Không thể đưa máy vào chế độ ngủ".into()));
     }
 
     #[test]
