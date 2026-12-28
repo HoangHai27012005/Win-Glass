@@ -87,8 +87,17 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         at: NOW - minutes * 60,
     };
 
+    // Mặc định thật chỉ có app. Ảnh mẫu bày nhiều ô để soi đủ giao diện.
+    let list = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
+    let mut config = Config::default();
+    config.bar.left = list(&["wallpaper", "project", "machine", "quota"]);
+    config.bar.right = list(&["apps", "github"]);
+    config.pill.tiles = list(&[
+        "music", "weather", "agent", "project", "quota", "timer", "focus", "todos", "notifications", "dev_ports",
+        "clipboard", "shelf", "layouts", "coding_time", "server", "calendar",
+    ]);
     let mut app = App::new(
-        Config::default(),
+        config,
         Saved {
             focus: None,
             recovered: false,

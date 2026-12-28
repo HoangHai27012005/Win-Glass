@@ -1482,9 +1482,13 @@ fn notch_at_the_bottom_edge() {
         let laid = layout(&ink, node, w, h);
         save_png(&paint(&ink, node, &laid, 1.0), &std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
     };
-    for (place, h, name) in [(None, 90.0, "notch-bottom"), (Some(Page::Home), 620.0, "notch-bottom-panel")] {
+    for (place, h, name) in [(None, 90.0, "notch-bottom"), (Some(Page::Home), 620.0, "notch-bottom-panel"), (None, 90.0, "first-run"), (Some(Page::Home), 620.0, "first-run-panel")] {
         for shape in [Shape::Floating, Shape::Notch] {
             let mut app = sample_app(&ink);
+            if name.starts_with("first-run") {
+                app.config = Default::default();
+                app.keyboard = Some("JA".into());
+            }
             app.config.pill.shape = shape;
             app.config.bar.position = Edge::Bottom;
             app.open = place.map(|p| Open { monitor: 0, place: Place::Panel(p), held: true });

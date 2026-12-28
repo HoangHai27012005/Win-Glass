@@ -4316,6 +4316,7 @@ fn perf_minute() {
 #[test]
 fn perf_sample() {
     let mut app = App::new(Config::default(), Default::default());
+    app.config.bar.left.push("machine".into());
     app.config.machine.show = vec!["cpu".into()];
     let mut frames = 0;
     for i in 1..=30 {

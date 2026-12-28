@@ -90,19 +90,19 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetKeyboardLayoutList, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
-    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_LWIN,
+    GetKeyboardLayout, GetKeyboardLayoutList, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_LWIN, VK_SPACE,
 };
 use windows::Win32::UI::Shell::SHLoadIndirectString;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow,
-    EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow,
+    EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_OWNER, GUITHREADINFO, GWL_EXSTYLE, GetForegroundWindow, GetGUIThreadInfo, GetWindow,
     GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, KillTimer, PBT_APMPOWERSTATUSCHANGE,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PostMessageW,
     RegisterClassW, SPI_GETCLIENTAREAANIMATION, SPI_SETDESKWALLPAPER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCoalescableTimer, SetTimer, SystemParametersInfoW,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_INPUTLANGCHANGE,
-    WM_INPUTLANGCHANGEREQUEST, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
+    WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
@@ -116,6 +116,9 @@ const PILUNE_VOLUME_CTX: GUID = GUID::from_u128(0x7c8e_5a3d_91b4_4f20_a83c_51e6_
 const HOST_CLASS: PCWSTR = w!("Pilune.StatusHost");
 const TIMER_CLOCK: usize = 1;
 const TIMER_WALLPAPER: usize = 2;
+const TIMER_KEYBOARD: usize = 3;
+const KEYBOARD_REREAD_MS: u32 = 80;
+const KEYBOARD_REREADS: u8 = 5;
 const WALLPAPER_DEBOUNCE_MS: u32 = 300;
 const CLOCK_COALESCE_MS: u32 = 500;
 const WM_APP_AUDIO_REBIND: u32 = WM_APP + 1;
@@ -219,6 +222,8 @@ struct HostInner {
 
 thread_local! {
     static HOST: RefCell<Option<HostInner>> = const { RefCell::new(None) };
+    /// Còn đọc lại bàn phím bao nhiêu lần sau khi Windows báo đổi.
+    static KEYBOARD_READS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 fn ensure_host_hwnd() -> Option<HWND> {
@@ -568,6 +573,18 @@ unsafe extern "system" fn host_wnd_proc(
                         emit(Event::Clock(clock));
                     }
                 }
+                return LRESULT(0);
+            }
+            if wparam.0 == TIMER_KEYBOARD {
+                let left = KEYBOARD_READS.get().saturating_sub(1);
+                KEYBOARD_READS.set(left);
+                if left == 0 {
+                    // SAFETY: Gỡ hẹn giờ của chính cửa sổ này.
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_KEYBOARD);
+                    }
+                }
+                reread_keyboard();
                 return LRESULT(0);
             }
             if wparam.0 == TIMER_WALLPAPER {
@@ -2779,7 +2796,10 @@ fn read_keyboard(tid_hint: Option<u32>) -> Option<String> {
     let tid = tid_hint.unwrap_or_else(|| {
         // SAFETY: Lấy luồng của cửa sổ đang ở trên cùng để biết đúng ngôn ngữ đang gõ.
         unsafe {
-            let fg = GetForegroundWindow();
+            // App UWP gõ chữ ở cửa sổ con thuộc luồng khác với cửa sổ khung.
+            let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            let _ = GetGUIThreadInfo(0, &mut gui);
+            let fg = if gui.hwndFocus.0.is_null() { GetForegroundWindow() } else { gui.hwndFocus };
             if fg.0.is_null() {
                 0
             } else {
@@ -3111,9 +3131,20 @@ fn key_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-/// Đọc lại bàn phím đang dùng. Gọi trên luồng giao diện khi Windows báo vừa đổi ngôn ngữ.
+/// Windows báo vừa đổi ngôn ngữ trước khi app đang gõ đổi xong, nên đọc lại thêm vài lần sau đó.
 pub(crate) fn keyboard_changed() {
     sync_fg_hook_on_ui_thread();
+    reread_keyboard();
+    if let Some(hwnd) = HOST.with(|c| c.borrow().as_ref().map(|h| h.hwnd)) {
+        KEYBOARD_READS.set(KEYBOARD_REREADS);
+        // SAFETY: `hwnd` là cửa sổ của chính luồng này, hẹn giờ trùng mã thì đặt lại từ đầu.
+        unsafe {
+            let _ = SetTimer(Some(hwnd), TIMER_KEYBOARD, KEYBOARD_REREAD_MS, None);
+        }
+    }
+}
+
+fn reread_keyboard() {
     let slots = HOST.with(|c| {
         c.borrow()
             .as_ref()
@@ -3128,19 +3159,17 @@ pub(crate) fn keyboard_changed() {
     }
 }
 
-/// Đổi cửa sổ đang gõ sang bàn phím kế tiếp trong danh sách của Windows.
+/// Đổi sang bàn phím kế tiếp bằng `Win+Space`, để Windows tự đổi cho mọi app kể cả bộ gõ tiếng Nhật.
 pub fn next_keyboard() {
-    let mut list = [HKL::default(); 32];
-    // SAFETY: `list` là mảng cục bộ, Windows ghi không quá độ dài của nó. Cửa sổ đang gõ chỉ nhận tin, không chờ trả lời.
+    let batch = [
+        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
+        key_input(VK_SPACE, KEYBD_EVENT_FLAGS(0)),
+        key_input(VK_SPACE, KEYEVENTF_KEYUP),
+        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+    ];
+    // SAFETY: Mảng 4 phần tử INPUT hợp lệ suốt lời gọi đồng bộ SendInput.
     unsafe {
-        let n = GetKeyboardLayoutList(Some(&mut list)).clamp(0, 32) as usize;
-        let front = GetForegroundWindow();
-        let now = GetKeyboardLayout(GetWindowThreadProcessId(front, None));
-        let at = list[..n].iter().position(|k| *k == now).map_or(0, |i| i + 1);
-        if n > 1 && !front.0.is_null() {
-            let next = LPARAM(list[at % n].0 as isize);
-            let _ = PostMessageW(Some(front), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), next);
-        }
+        let _ = SendInput(&batch, size_of::<INPUT>() as i32);
     }
 }
 

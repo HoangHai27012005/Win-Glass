@@ -1722,7 +1722,10 @@ mod tests {
     }
 
     fn app() -> App {
-        App::new(Config::default(), Saved::default())
+        let mut config = Config::default();
+        config.bar.left = ["wallpaper", "project", "machine", "quota"].map(String::from).into();
+        config.bar.right = ["apps", "github"].map(String::from).into();
+        App::new(config, Saved::default())
     }
 
     #[test]
