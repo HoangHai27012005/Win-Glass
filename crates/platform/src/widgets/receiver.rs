@@ -163,6 +163,10 @@ struct Dongle {
     due: Instant,
 }
 
+pub(super) fn device_info(emit: &Emit) {
+    emit(Event::Widget(WidgetData::Machine(Data::DeviceInfo(hid::diagnostics()))));
+}
+
 fn run(rx: &Receiver<Job>, emit: &Emit) {
     let mut dongles = scan(Vec::new());
     let mut sent = None;

@@ -144,6 +144,10 @@ impl Widgets {
         match what {
             Ask::Downloads(a) => self.dl.ask(a),
             Ask::Machine(a) => match a {
+                MachineAsk::DeviceInfo => {
+                    let emit = self.ctx.emit.clone();
+                    self.ctx.worker.slow(move || receiver::device_info(&emit));
+                }
                 MachineAsk::PublicIp => traffic::lookup_public_ip(&self.ctx.worker, self.ctx.emit.clone()),
                 MachineAsk::OpenBin => bin::open(),
                 MachineAsk::EmptyBin(snapshot) => bin::empty(snapshot, &self.ctx.worker, self.ctx.emit.clone()),

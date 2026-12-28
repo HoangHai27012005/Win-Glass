@@ -257,12 +257,14 @@ pub enum Data {
     Battery(BatteryDetail),
     BtBatteries(Vec<DeviceBattery>),
     ReceiverBatteries(Vec<DeviceBattery>),
+    DeviceInfo(String),
     About(AboutInfo),
 }
 
 /// Việc người dùng làm trong thẻ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Do {
+    CopyDeviceInfo,
     LookupPublicIp,
     OpenBin,
     EmptyBin,
@@ -278,6 +280,7 @@ pub enum Do {
 /// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
+    DeviceInfo,
     PublicIp,
     OpenBin,
     EmptyBin(std::sync::Arc<Vec<Vec<u8>>>),
@@ -313,9 +316,12 @@ pub fn face(app: &App, id: &str) -> Option<Face> {
     }
 }
 
-pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) {
+pub(crate) fn event(app: &mut App, _now: Ms, data: Data, fx: &mut Vec<Effect>) {
     let st = &mut app.widgets.machine;
     match data {
+        Data::DeviceInfo(text) => {
+            if !text.is_empty() { fx.push(Effect::Copy(text)); }
+        }
         Data::Net(sample) => {
             push_capped(&mut st.down_history, sample.down, NET_HISTORY);
             push_capped(&mut st.up_history, sample.up, NET_HISTORY);
@@ -362,6 +368,7 @@ pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) 
 
 pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
     match what {
+        Do::CopyDeviceInfo => fx.push(Effect::Widget(super::Ask::Machine(Ask::DeviceInfo))),
         Do::LookupPublicIp => {
             if app.widgets.machine.public_ip == PublicIpState::Loading {
                 return;
@@ -952,13 +959,17 @@ fn device_batteries_face(app: &App) -> Face {
     list.sort_by_key(|(d, _)| (d.sort_rank(), d.name.to_lowercase()));
 
     let settings = Block::Buttons(vec![Button::new(crate::t!("Cài đặt Bluetooth", "Bluetooth settings"), Action::Sys(Sys::SettingsBluetooth))]);
+    let copy = Block::Buttons(vec![Button::new(
+        crate::t!("Chép thông tin thiết bị", "Copy device information"),
+        Action::Widget(super::Do::Machine(Do::CopyDeviceInfo)),
+    )]);
     let Some((first, unknown)) = list.first() else {
         let reading = bluetooth.is_none() || receivers.is_none();
         let (chip, note) = match reading {
             true => ("…", crate::t!("Đang đọc pin thiết bị…", "Reading batteries…")),
             false => (crate::t!("không có", "none"), crate::t!("Chưa có thiết bị nào báo pin.", "No devices reporting battery levels.")),
         };
-        return Face { chip: vec![Bit::Text(chip.into(), Tone::Muted)], card: vec![Block::Note(note.into()), settings] };
+        return Face { chip: vec![Bit::Text(chip.into(), Tone::Muted)], card: vec![Block::Note(note.into()), settings, copy] };
     };
 
     let level_tone = |lvl: BatteryLevel, charging: bool| match lvl {
@@ -1023,6 +1034,7 @@ fn device_batteries_face(app: &App) -> Face {
         card.push(Block::Note(crate::t!("Một số thiết bị không báo pin cho Windows.", "Some devices do not report battery levels to Windows.").into()));
     }
     card.push(settings);
+    card.push(copy);
     Face { chip, card }
 }
 
@@ -1616,6 +1628,20 @@ mod tests {
         assert_eq!(list[0].percent, Some(0));
         assert!(list[0].charging);
         assert_eq!(list[1].percent, None);
+    }
+
+    #[test]
+    fn device_info_is_available_even_without_battery_readings() {
+        let mut app = app_with_bar(&["device_batteries"]);
+        let action = Action::Widget(widget::Do::Machine(Do::CopyDeviceInfo));
+        assert!(face(&app, "device_batteries").unwrap().card.iter().any(|block|
+            matches!(block, Block::Buttons(buttons) if buttons.iter().any(|b| b.action == action))));
+        assert!(app.on(1, Msg::Do(0, action)).contains(&Effect::Widget(widget::Ask::Machine(Ask::DeviceInfo))));
+        let mut fx = vec![];
+        event(&mut app, 2, Data::DeviceInfo(String::new()), &mut fx);
+        assert!(fx.is_empty());
+        event(&mut app, 3, Data::DeviceInfo("VID=046D".into()), &mut fx);
+        assert_eq!(fx, [Effect::Copy("VID=046D".into())]);
     }
 
     #[test]

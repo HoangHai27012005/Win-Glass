@@ -93,22 +93,60 @@ fn open(path: &str, access: u32) -> Result<Owned> {
     unsafe { CreateFileW(&HSTRING::from(path), access, share, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None) }.map(Owned)
 }
 
-/// Đọc hình dạng khung mà không cần quyền đọc hay ghi, nên không chạm tới phím hay chuột.
-pub fn shape(path: &str) -> Option<Shape> {
-    let file = open(path, 0).ok()?;
-    let mut data = PHIDP_PREPARSED_DATA::default();
-    // SAFETY: `file` đang mở; Windows cấp `data`, trả lại ngay bên dưới.
-    if unsafe { HidD_GetPreparsedData(file.0, &mut data) } == 0 {
-        return None;
+struct Descriptor {
+    file: Owned,
+    data: PHIDP_PREPARSED_DATA,
+    caps: HIDP_CAPS,
+}
+
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // SAFETY: The descriptor owns this allocation until the file closes.
+        unsafe { let _ = HidD_FreePreparsedData(self.data); }
     }
-    let mut caps = HIDP_CAPS::default();
-    // SAFETY: `data` vừa được cấp và chỉ trả lại một lần.
-    let ok = unsafe {
-        let status = HidP_GetCaps(data, &mut caps);
-        let _ = HidD_FreePreparsedData(data);
-        status == HIDP_STATUS_SUCCESS
-    };
-    ok.then_some(Shape {
+}
+
+impl Descriptor {
+    fn open(path: &str) -> Option<Self> {
+        let file = open(path, 0).ok()?;
+        let mut data = PHIDP_PREPARSED_DATA::default();
+        // SAFETY: The handle stays alive through Drop, including on a failed caps query.
+        if unsafe { HidD_GetPreparsedData(file.0, &mut data) } == 0 { return None; }
+        let mut desc = Self { file, data, caps: HIDP_CAPS::default() };
+        // SAFETY: Windows initialized data and caps has the expected size.
+        (unsafe { HidP_GetCaps(data, &mut desc.caps) } == HIDP_STATUS_SUCCESS).then_some(desc)
+    }
+
+    fn product(&self) -> String {
+        use windows::Win32::Devices::HumanInterfaceDevice::HidD_GetProductString;
+        let mut buf = [0u16; 128];
+        // SAFETY: The buffer size is in bytes. Never query the serial number.
+        if unsafe { HidD_GetProductString(self.file.0, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32) } == 0 {
+            return String::new();
+        }
+        clean_product(&String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())]))
+    }
+}
+
+fn clean_product(name: &str) -> String {
+    if name.contains(['/', '\\', ':']) || name.chars().any(char::is_control) {
+        return String::new();
+    }
+    name.trim().to_owned()
+}
+
+pub fn diagnostics() -> String {
+    list(|_, _| true).into_iter().filter_map(|(path, vid, pid)| {
+        let d = Descriptor::open(&path)?;
+        let c = &d.caps;
+        Some(format!("VID={vid:04X} PID={pid:04X} product={:?} page={:04X} usage={:04X} input={} output={} feature={}",
+            d.product(), c.UsagePage, c.Usage, c.InputReportByteLength, c.OutputReportByteLength, c.FeatureReportByteLength))
+    }).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join("\r\n")
+}
+
+pub fn shape(path: &str) -> Option<Shape> {
+    let caps = Descriptor::open(path)?.caps;
+    Some(Shape {
         page: caps.UsagePage,
         usage: caps.Usage,
         input: caps.InputReportByteLength,
@@ -286,6 +324,14 @@ mod tests {
 
     fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn diagnostics_reject_paths_and_extra_lines() {
+        assert_eq!(clean_product(" MX Keys "), "MX Keys");
+        for bad in [r"USB\VID_046D\secret", "mouse\nserial", "/private"] {
+            assert!(clean_product(bad).is_empty());
+        }
     }
 
     #[test]
