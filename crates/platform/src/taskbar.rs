@@ -22,6 +22,7 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_CLASS_ALREADY_EXISTS, FILETIME, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT,
     WAIT_ABANDONED, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
@@ -47,10 +48,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW,
     EnumWindows, GetClassNameW, GetShellWindow, GetWindowRect, GetWindowThreadProcessId, HWND_BROADCAST,
-    IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
+    IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, QS_ALLINPUT,
     RegisterClassW, RegisterWindowMessageW, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
     SWP_HIDEWINDOW, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendNotifyMessageW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+    ShowWindow, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE,
     WM_DISPLAYCHANGE, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
@@ -654,6 +655,110 @@ fn find_occupying_app(
     window_app_name(hwnd)
 }
 
+/// Vùng làm việc đúng của màn hình này khi phần chừa ở mép không có thanh nào của Pilune hay của app khác, `None` nếu
+/// không có gì thừa. `held` là mép trên và mép dưới Pilune đang giữ.
+fn without_leftovers(monitor: RECT, work: RECT, held: [bool; 2], occupied: impl Fn(bool) -> bool) -> Option<RECT> {
+    let mut fixed = work;
+    if work.top > monitor.top && !held[0] && !occupied(false) {
+        fixed.top = monitor.top;
+    }
+    if work.bottom < monitor.bottom && !held[1] && !occupied(true) {
+        fixed.bottom = monitor.bottom;
+    }
+    (fixed != work).then_some(fixed)
+}
+
+/// Có thanh nào đang hiện trong dải giữa mép màn hình và `work` không. Thanh do bản Pilune cũ bỏ lại thì đóng luôn.
+fn strip_in_use(monitor: RECT, work: RECT, below: bool, own: &[HWND]) -> bool {
+    struct Search<'a> {
+        monitor: RECT,
+        work_top: i32,
+        below: bool,
+        own: &'a [HWND],
+        used: bool,
+    }
+    unsafe extern "system" fn inspect(h: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: lparam trỏ tới Search trên stack của strip_in_use().
+        let s = unsafe { &mut *(lparam.0 as *mut Search<'_>) };
+        let mut r = RECT::default();
+        // SAFETY: Chỉ đọc khung cửa sổ từ handle do EnumWindows cung cấp.
+        if s.own.contains(&h) || unsafe { GetWindowRect(h, &mut r) }.is_err() {
+            return BOOL(1);
+        }
+        if s.below {
+            r = flip(r, s.monitor);
+        }
+        if top_strip_score(r, s.monitor, s.work_top).is_none() {
+            return BOOL(1);
+        }
+        let mut class = [0u16; 64];
+        let (mut pid, mut cloaked) = (0u32, 0u32);
+        // SAFETY: Mọi bộ đệm nằm trên stack và đúng kích thước đã khai.
+        let len = unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
+            GetClassNameW(h, &mut class) as usize
+        };
+        // SAFETY: Tên lớp là chuỗi tĩnh kết thúc bằng NUL.
+        if class[..len] == *unsafe { BAR_CLASS.as_wide() } {
+            // SAFETY: Chỉ gửi tin đóng, không chờ trả lời.
+            let _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        } else if taskbar(h) || visible(h) && cloaked == 0 && pid != std::process::id() {
+            s.used = true;
+        }
+        BOOL(1)
+    }
+    let work_top = if below { flip(work, monitor).top } else { work.top };
+    let mut search = Search { monitor, work_top, below, own, used: false };
+    // SAFETY: search sống suốt lời gọi đồng bộ EnumWindows.
+    let _ = unsafe { EnumWindows(Some(inspect), LPARAM((&raw mut search) as isize)) };
+    search.used
+}
+
+/// Vùng làm việc cần đặt lại vì còn chừa chỗ cho thanh đã đi khỏi.
+fn leftovers(ms: &[MONITORINFO], bars: &[Bar]) -> Vec<RECT> {
+    let own = own_hwnds(bars);
+    ms.iter()
+        .filter_map(|m| {
+            let held = [false, true].map(|below| bars.iter().any(|b| b.monitor == m.rcMonitor && b.below() == below));
+            without_leftovers(m.rcMonitor, m.rcWork, held, |below| strip_in_use(m.rcMonitor, m.rcWork, below, &own))
+        })
+        .collect()
+}
+
+/// Bản trước tắt ngang có thể để lại chỗ trống ở mép trên. Dọn trước khi chép vùng làm việc, nếu không lần nào trả lại
+/// taskbar cũng trả luôn cả chỗ trống đó. Mép dưới thì taskbar của Windows đang ở đấy.
+fn monitors_without_old_strips() -> Result<Vec<MONITORINFO>, String> {
+    let ms = monitors()?;
+    let old: Vec<RECT> = ms
+        .iter()
+        .filter_map(|m| {
+            without_leftovers(m.rcMonitor, m.rcWork, [false, true], |below| strip_in_use(m.rcMonitor, m.rcWork, below, &[]))
+        })
+        .collect();
+    if old.is_empty() {
+        return Ok(ms);
+    }
+    for area in old {
+        set_work_area(area)?;
+    }
+    thread::sleep(Duration::from_millis(100));
+    monitors()
+}
+
+fn set_work_area(mut area: RECT) -> Result<(), String> {
+    // SAFETY: area nằm trên stack và còn sống suốt lời gọi SPI_SETWORKAREA.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            Some((&raw mut area).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .map_err(|e| format!("SPI_SETWORKAREA: {e}"))
+}
+
 fn detect_conflict(ms: &[MONITORINFO], bars: &[HWND], own: &[HWND]) -> Option<String> {
     for m in ms {
         let auto_hwnd = foreign_autohide_top(m.rcMonitor, bars, own);
@@ -751,18 +856,9 @@ fn restore_once(original: &TaskbarState, stats: &mut Recovery) -> Result<(), Str
         Areas::Wait => return Err("layout".into()),
         Areas::Ready => {}
         Areas::Set(areas) => {
-            for mut area in areas {
+            for area in areas {
                 stats.spi_calls += 1;
-                // SAFETY: area nằm trên màn hình tương ứng và còn sống suốt lời gọi SPI_SETWORKAREA.
-                unsafe {
-                    SystemParametersInfoW(
-                        SPI_SETWORKAREA,
-                        0,
-                        Some((&raw mut area).cast()),
-                        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-                    )
-                    .map_err(|e| format!("SPI_SETWORKAREA: {e}"))?;
-                }
+                set_work_area(area)?;
                 stats.changed = true;
             }
         }
@@ -961,6 +1057,7 @@ impl Held {
     /// Đăng ký lại sau khi Explorer mở lại: gọi ABM_NEW trực tiếp, chỉ ABM_REMOVE khi bị từ chối vì đã đăng ký sẵn.
     fn register_again(&mut self) -> Result<(), BarErr> {
         if shell(ABM_NEW, &mut self.data) == 0 {
+            self.data.rc = RECT::default();
             shell(ABM_REMOVE, &mut self.data);
             if shell(ABM_NEW, &mut self.data) == 0 {
                 return Err(BarErr::Failed(t!("ABM_NEW thất bại", "ABM_NEW failed").into()));
@@ -972,8 +1069,18 @@ impl Held {
     /// Đặt vào mép và chiều cao này. Đổi ngay tại chỗ chứ không bỏ rồi đăng ký lại, vì giữa hai việc đó Explorer trả
     /// vùng làm việc về hết màn hình và mọi cửa sổ phóng to tràn xuống dưới thanh.
     fn place(&mut self, monitor: RECT, height: i32) -> Result<(), BarErr> {
+        let left_edge = self.monitor != monitor || (self.height < 0) != (height < 0);
         (self.monitor, self.height) = (monitor, height);
         self.data.uEdge = if height < 0 { ABE_BOTTOM } else { ABE_TOP };
+        let placed = self.ask_for(monitor, height);
+        if left_edge && placed.is_err() {
+            // Mép mới chưa nhận thì Explorer vẫn giữ chỗ ở mép cũ, nơi không còn thanh nào.
+            self.register_again()?;
+        }
+        placed
+    }
+
+    fn ask_for(&mut self, monitor: RECT, height: i32) -> Result<(), BarErr> {
         let mut d = APPBARDATA { rc: strip(monitor, height), ..self.data };
         shell(ABM_QUERYPOS, &mut d);
         if !at_edge(d.rc, monitor, height) {
@@ -1437,6 +1544,29 @@ impl Wanted {
     }
 }
 
+/// Explorer áp dụng từng mép một và có thể trễ, nên chỗ thừa phải còn đó một lúc mới dọn.
+const LEFTOVER_WAIT: Duration = Duration::from_millis(1_500);
+
+/// Chỗ trống do thanh đã đi khỏi để lại, và số lần đã dọn từ lần đổi chỗ gần nhất.
+#[derive(Default)]
+struct Leftover {
+    since: Option<Instant>,
+    cleaned: u8,
+}
+
+impl Leftover {
+    /// Tới lúc dọn chưa. Dọn vài lần không được thì thôi, để không giằng co với app khác.
+    fn clean_now(&mut self, found: bool, now: Instant) -> bool {
+        if !found || self.cleaned >= 3 {
+            self.since = None;
+            return false;
+        }
+        let ready = now.duration_since(*self.since.get_or_insert(now)) >= LEFTOVER_WAIT - Duration::from_millis(100);
+        self.cleaned += u8::from(ready);
+        ready
+    }
+}
+
 enum ExitMode {
     LocalDrop,
     ParentExited,
@@ -1521,7 +1651,7 @@ fn run_hidden_thread(
         return;
     }
 
-    let ms = match monitors() {
+    let ms = match monitors_without_old_strips() {
         Ok(m) => m,
         Err(e) => {
             let _ = ready_tx.send(Err(e));
@@ -1610,6 +1740,8 @@ fn run_hidden_thread(
     let mut recent = Vec::new();
     let mut early_attempted = false;
     let mut busy_reported: Option<String> = None;
+    let mut leftover = Leftover::default();
+    RECHECK.set(Some(Instant::now() + LEFTOVER_WAIT));
 
     if ready_tx.send(Ok(())).is_err() {
         drop(hook);
@@ -1663,6 +1795,8 @@ fn run_hidden_thread(
             Wake::Update => {
                 let next = pending.lock().ok().and_then(|mut g| g.take());
                 if let Some((screens, heights)) = next {
+                    leftover = Leftover::default();
+                    RECHECK.set(Some(Instant::now() + LEFTOVER_WAIT));
                     let mut w = Wanted { screens, heights, tries: RETRIES };
                     w.apply(&keeper, &mut bars, &emit, &mut busy_reported);
                     wanted = Some(w);
@@ -1788,6 +1922,15 @@ fn run_hidden_thread(
             }
             if !any_conflict {
                 busy_reported = None;
+            }
+            let areas = leftovers(&cur_ms, &bars);
+            if leftover.clean_now(!areas.is_empty(), Instant::now()) {
+                for area in areas {
+                    let _ = set_work_area(area);
+                }
+            }
+            if leftover.since.is_some() {
+                RECHECK.set(Some(Instant::now() + LEFTOVER_WAIT));
             }
         }
     };
@@ -2324,6 +2467,75 @@ mod tests {
         assert!(occupied(m, work, false));
         assert!(occupied(m, m, true));
         assert_eq!(strip(m, 48).bottom, -352);
+    }
+
+    #[test]
+    fn space_nobody_uses_is_given_back() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let stuck = RECT { top: 60, bottom: 1032, ..screen };
+        let fix = |held, used: [bool; 2]| without_leftovers(screen, stuck, held, |below| used[usize::from(below)]);
+        assert_eq!(fix([false, true], [false, false]), Some(RECT { top: 0, ..stuck }), "thanh đã xuống dưới");
+        assert_eq!(fix([true, false], [false, false]), Some(RECT { bottom: 1080, ..stuck }), "thanh đã lên trên");
+        assert_eq!(fix([false, true], [true, false]), None, "thanh của app khác đang ở đó");
+        assert_eq!(fix([true, true], [false, false]), None);
+        assert_eq!(without_leftovers(screen, screen, [false, false], |_| false), None);
+    }
+
+    #[test]
+    fn leftover_space_is_cleaned_after_a_wait_and_only_a_few_times() {
+        let start = Instant::now();
+        let at = |n: u32| start + LEFTOVER_WAIT * n;
+        let mut l = Leftover::default();
+        assert!(!l.clean_now(true, at(0)));
+        assert!(!l.clean_now(false, at(1)) && l.since.is_none(), "Explorer tự trả thì thôi");
+        assert!(!l.clean_now(true, at(2)));
+        assert_eq!((3..10).filter(|n| l.clean_now(true, at(*n))).count(), 3);
+        assert!(l.since.is_none(), "hết lượt thì không hẹn giờ nữa");
+    }
+
+    /// Màn hình phụ còn chừa vài điểm ảnh mà không có thanh nào ở đó.
+    #[test]
+    #[ignore = "đổi vùng làm việc thật của màn hình phụ"]
+    fn stuck_space_is_given_back_on_a_real_screen() {
+        screens::ensure_dpi_aware();
+        let work = || monitors().unwrap().into_iter().find(|m| m.rcMonitor.left != 0).expect("cần màn hình phụ");
+        let screen = work().rcMonitor;
+        assert_eq!(work().rcWork, screen);
+        set_work_area(strip(screen, 4 + screen.top - screen.bottom)).unwrap();
+        assert_eq!(work().rcWork.top, screen.top + 4);
+        for area in leftovers(&[work()], &[]) {
+            set_work_area(area).unwrap();
+        }
+        thread::sleep(Duration::from_millis(1_000));
+        assert_eq!(work().rcWork, screen);
+    }
+
+    /// Mép mới bị chiếm thì mép cũ vẫn phải được trả.
+    #[test]
+    #[ignore = "đổi vùng làm việc thật của màn hình phụ"]
+    fn a_bar_that_cannot_move_still_frees_its_old_edge() {
+        screens::ensure_dpi_aware();
+        ensure_bar_class().unwrap();
+        let work = || monitors().unwrap().into_iter().find(|m| m.rcMonitor.left != 0).expect("cần màn hình phụ");
+        let screen = work().rcMonitor;
+        let settle = || {
+            let end = Instant::now() + Duration::from_millis(1_200);
+            while Instant::now() < end {
+                let _ = pump_messages();
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let other = Held::new(screen, -4).ok().expect("chừa được mép dưới");
+        let mut bar = Held::new(screen, 4).ok().expect("chừa được mép trên");
+        settle();
+        println!("trước {:?}", work().rcWork);
+        let moved = bar.place(screen, -4);
+        settle();
+        println!("sau, bị chiếm: {} {:?}", matches!(moved, Err(BarErr::Occupied)), work().rcWork);
+        let top = work().rcWork.top;
+        drop((bar, other));
+        settle();
+        assert_eq!((top, work().rcWork), (screen.top, screen));
     }
 
     /// Chừa một dải vài điểm ảnh ở màn hình phụ rồi đổi cỡ và đổi mép tại chỗ. Cửa sổ phóng to bên đó nhích theo.

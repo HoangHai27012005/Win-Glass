@@ -5,6 +5,7 @@
 - The bar starts simple: Start, your apps and the status icons. Projects, PC usage, AI usage, GitHub and the wallpaper button are still in Settings > Bar > Widgets. If you never changed the old layout, you get the simple one too.
 - The main panel starts with everyday tiles only. The coding ones are in Settings > Pill and notch.
 - Clicking the input language on the bar switches it in every app, including Japanese and other input methods, and the label no longer lags one language behind.
+- Moving the bar to the bottom gives the space at the top back even when something else still sits at the bottom, and space left behind by a bar that is gone is cleaned up.
 - Settings opens on an Overview page: click a part of the miniature screen, or pick what you want to change, to go straight to its settings.
 - Everything about the bar is on one page, split into Style and Widgets. Theme and text keeps only colors, text size, language and motion.
 - Every settings page says in one line what it covers.
