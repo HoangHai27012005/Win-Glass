@@ -1072,23 +1072,6 @@ fn watch_headset_devices(
     Ok(watcher)
 }
 
-fn controller_batteries() -> Vec<DeviceBattery> {
-    let Ok(pads) = Pad::RawGameControllers() else { return vec![] };
-    pads.into_iter().filter_map(|pad| {
-        let id = pad.NonRoamableId().ok()?.to_string_lossy();
-        let name = pad.DisplayName().unwrap_or_default().to_string_lossy();
-        let report = pad.TryGetBatteryReport().ok();
-        let percent = report.as_ref().and_then(|r| {
-            let full = i64::from(r.FullChargeCapacityInMilliwattHours().ok()?.Value().ok()?);
-            let left = i64::from(r.RemainingCapacityInMilliwattHours().ok()?.Value().ok()?);
-            (full > 0 && (0..=full).contains(&left)).then(|| ((left * 100 + full / 2) / full) as u8)
-        });
-        let charging = report.is_some_and(|r| r.Status() == Ok(windows::System::Power::BatteryStatus::Charging));
-        let name = if name.is_empty() { pilune_core::t!("Tay cầm", "Controller").into() } else { name };
-        Some(DeviceBattery { id: format!("pad:{id}"), name, kind: DeviceKind::Gamepad, percent, level: None, charging })
-    }).collect()
-}
-
 /// Mức pin Windows ghi trên nút PnP của thiết bị vừa nối. Chỉ hỏi một lần, để không phải theo dõi nút PnP suốt ngày.
 fn saved_level(container: &str) -> Option<u8> {
     let keys: Vec<HSTRING> = ["System.Devices.ContainerId", BATTERY, LIFE].map(HSTRING::from).into();
@@ -1100,7 +1083,7 @@ fn saved_level(container: &str) -> Option<u8> {
     })
 }
 
-fn connected_batteries(devices: &[Info], paired: &[BtDevice]) -> Vec<DeviceBattery> {
+fn connected_batteries(devices: &[Info], paired: &[BtDevice], pads: &mut crate::gamepad::Reader) -> Vec<DeviceBattery> {
     let mut list: Vec<_> = paired.iter().filter(|d| d.connected).map(|d| DeviceBattery {
         id: d.id.clone(), name: d.name.clone(), kind: d.kind, percent: d.battery, level: None, charging: false,
     }).collect();
@@ -1135,7 +1118,7 @@ fn connected_batteries(devices: &[Info], paired: &[BtDevice]) -> Vec<DeviceBatte
         };
         list.push(DeviceBattery { id, name, kind, percent: Some(percent), level: None, charging });
     }
-    list.extend(controller_batteries());
+    pads.merge_into(&mut list);
     list
 }
 
@@ -1160,6 +1143,8 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
     }
     let mut added = None;
     let mut removed = None;
+    let mut hid_watch = None;
+    let mut pads = crate::gamepad::Reader::new();
     if levels {
         let connected = HSTRING::from("System.Devices.Connected:=System.StructuredQueryType.Boolean#True");
         if let Ok(w) = watch_headset_devices(connected, DeviceInformationKind::DeviceContainer, &tx_shared, true) {
@@ -1178,7 +1163,15 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
         };
         added = Pad::RawGameControllerAdded(&notify()).ok();
         removed = Pad::RawGameControllerRemoved(&notify()).ok();
-        if watchers.is_empty() { report(controller_batteries()); }
+        let tx_hid = Arc::downgrade(&tx_shared);
+        hid_watch = crate::gamepad::watch_hid(move || {
+            if let Some(tx) = tx_hid.upgrade() { let _ = tx.send(HeadsetJob::Controller); }
+        });
+        if watchers.is_empty() {
+            let mut list = Vec::new();
+            pads.merge_into(&mut list);
+            report(list);
+        }
     }
 
     let mut devices: Vec<Info> = Vec::new();
@@ -1190,7 +1183,14 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
     let mut flush_at: Option<Instant> = None;
 
     loop {
-        let msg = match (pending == 0 && dirty).then_some(flush_at).flatten() {
+        let next_at = [
+            (pending == 0 && dirty).then_some(flush_at).flatten(),
+            (levels && pending == 0).then(|| pads.next_poll()).flatten(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        let msg = match next_at {
             Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(job) => Some(job),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -1211,6 +1211,7 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
                     flush_at.get_or_insert(now);
                 }
                 HeadsetJob::Controller => {
+                    pads.on_hotplug();
                     dirty = true;
                     flush_at = Some(now + HEADSET_BATCH);
                 }
@@ -1252,13 +1253,16 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
                     }
                 },
             }
+        } else if levels && pending == 0 && !dirty && pads.next_poll().is_some_and(|at| now >= at) {
+            dirty = true;
+            flush_at = Some(now);
         }
         if pending == 0 && dirty && flush_at.is_some_and(|at| Instant::now() >= at) {
             dirty = false;
             flush_at = None;
             let list = build_bluetooth(&devices, ControlPage::Bluetooth);
             if levels {
-                let mut on = connected_batteries(&devices, &list);
+                let mut on = connected_batteries(&devices, &list, &mut pads);
                 gatt.fill(&mut on, &tx_shared);
                 emit_if_changed(&mut reported, on, report);
             } else {
@@ -1270,6 +1274,7 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
         }
     }
 
+    drop(hid_watch);
     if let Some(token) = added { let _ = Pad::RemoveRawGameControllerAdded(token); }
     if let Some(token) = removed { let _ = Pad::RemoveRawGameControllerRemoved(token); }
     for w in watchers {

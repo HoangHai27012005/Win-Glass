@@ -46,14 +46,15 @@ impl Fallback {
     ) {
         let missing = |d: &DeviceBattery| {
             d.percent.is_none()
-                && d.level.is_none()
-                && matches!(
-                    d.kind,
+                && match d.kind {
+                    // XInput only knows four levels, so a paired gamepad still asks for its percentage.
+                    DeviceKind::Gamepad => !d.id.starts_with("pad:"),
                     DeviceKind::Mouse
-                        | DeviceKind::Keyboard
-                        | DeviceKind::Headphones
-                        | DeviceKind::Other
-                )
+                    | DeviceKind::Keyboard
+                    | DeviceKind::Headphones
+                    | DeviceKind::Other => d.level.is_none(),
+                    _ => false,
+                }
         };
         self.cache.retain(|id, (at, _)| {
             at.elapsed() < Duration::from_secs(300)
@@ -63,6 +64,9 @@ impl Fallback {
         for d in connected.iter_mut().filter(|d| missing(d)) {
             if let Some((_, level)) = self.cache.get(&d.id) {
                 d.percent = *level;
+                if level.is_some() {
+                    d.level = None;
+                }
             } else if !self.busy {
                 pending.insert(d.id.clone(), None);
                 self.cache.insert(d.id.clone(), (Instant::now(), None));
@@ -214,5 +218,28 @@ mod tests {
         fallback.fill(&mut list, &tx);
         assert_eq!(list[0].percent, Some(60));
         assert!(fallback.cache.is_empty());
+    }
+
+    #[test]
+    fn a_paired_gamepad_trades_its_xinput_level_for_a_percentage() {
+        use pilune_core::widget::machine::BatteryLevel;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut fallback = Fallback::default();
+        fallback
+            .cache
+            .insert("a".into(), (Instant::now(), Some(72)));
+        let pad = |id: &str| DeviceBattery {
+            id: id.into(),
+            name: "Xbox Wireless Controller".into(),
+            percent: None,
+            level: Some(BatteryLevel::Medium),
+            charging: false,
+            kind: DeviceKind::Gamepad,
+        };
+        let mut list = [pad("a"), pad("pad:usb")];
+        fallback.fill(&mut list, &tx);
+        assert_eq!((list[0].percent, list[0].level), (Some(72), None));
+        assert_eq!(list[1].level, Some(BatteryLevel::Medium));
+        assert!(!fallback.busy, "a pad without a container has nothing to ask");
     }
 }

@@ -924,7 +924,7 @@ pub fn device_batteries(app: &App) -> Vec<DeviceBattery> {
         let normalized = d.name.trim();
         let duplicate = list.iter_mut().find(|old| {
             (!d.id.is_empty() && d.id == old.id)
-                || ((d.id.starts_with("hid:") || d.id.starts_with("pad:"))
+                || (d.id.starts_with("hid:")
                     && !old.id.starts_with("hid:") && !old.id.starts_with("pad:")
                     && (old.kind == d.kind || old.kind == DeviceKind::Other)
                     && !normalized.is_empty() && old.name.trim().eq_ignore_ascii_case(normalized))
@@ -1741,14 +1741,22 @@ mod tests {
         assert_eq!(lines[1].badge, Some(CHARGING));
         assert!(!format!("{:?}", f.card).contains("không báo pin"));
 
-        // An exact percentage overrides a discrete level when two sources merge.
+        // An exact percentage overrides a discrete level when two sources share the same container ID.
         machine(&mut app, Data::BtBatteries(vec![
             DeviceBattery { percent: Some(80), ..xbox.clone() },
-            DeviceBattery { id: "pad:xbox".into(), ..xbox },
+            xbox.clone(),
         ]));
         let merged = device_batteries(&app);
         assert_eq!(merged.len(), 1);
         assert_eq!((merged[0].percent, merged[0].level), (Some(80), None));
+
+        // Two distinct gamepads with the same display name stay separate rows.
+        machine(&mut app, Data::BtBatteries(vec![
+            DeviceBattery { id: "11111111-0000-0000-0000-000000000001".into(), name: "DualSense".into(), kind: DeviceKind::Gamepad, percent: Some(85), level: None, charging: false },
+            DeviceBattery { id: "pad:usb-2".into(), name: "DualSense".into(), kind: DeviceKind::Gamepad, percent: Some(45), level: None, charging: true },
+        ]));
+        let two = device_batteries(&app);
+        assert_eq!(two.len(), 2);
     }
 
     #[test]
