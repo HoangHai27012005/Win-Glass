@@ -2120,8 +2120,7 @@ impl App {
                 self.keyboard = k;
             }
             Event::Tray(list) => {
-                self.state.raw_tray = list;
-                self.rebuild_tray();
+                self.update_tray(list);
                 if let Some(Open { place: Place::Menu(Menu::Tray(id)), .. }) = &self.open
                     && !self.tray_pinned.iter().chain(&self.tray_hidden).any(|t| t.id == *id)
                 {
@@ -4107,6 +4106,25 @@ impl App {
 
     pub fn tray_name<'a>(&'a self, key: &'a str) -> &'a str {
         self.state.raw_tray.iter().find(|t| t.key == key && !t.app.is_empty()).map_or(key, |t| &t.app)
+    }
+
+    fn update_tray(&mut self, list: Vec<TrayIcon>) {
+        let old = std::mem::replace(&mut self.state.raw_tray, list);
+        let current = &self.state.raw_tray;
+        // Only membership, keys and order affect placement. Config edits rebuild separately.
+        if old.is_empty() || old.len() != current.len()
+            || old.iter().zip(current).any(|(a, b)| a.id != b.id || a.key != b.key)
+        {
+            self.rebuild_tray();
+            return;
+        }
+        for (before, next) in old.iter().zip(current) {
+            if before != next
+                && let Some(icon) = self.tray_pinned.iter_mut().chain(&mut self.tray_hidden).find(|t| t.id == next.id)
+            {
+                *icon = next.clone();
+            }
+        }
     }
 
     fn rebuild_tray(&mut self) {
@@ -6533,6 +6551,34 @@ mod tests {
     }
 
     // ---- Khay ----
+
+    #[test]
+    fn tray_updates_content_immediately_and_rebuilds_on_key_or_order_changes() {
+        let mut app = App::new(Config::default(), Default::default());
+        app.config.tray.pinned = Some(vec!["pin".into()]);
+        app.config.tray.hidden = vec!["excluded".into()];
+        let mut list = vec![mk_tray(1, "pin"), mk_tray(2, "other"), mk_tray(3, "excluded")];
+        app.on(1, Msg::Event(Event::Tray(list.clone())));
+        app.tray_picked = Some(0);
+        list[0].tip = "new".into();
+        list[1].can_kill = false;
+        list[2].app = "updated".into();
+        app.on(2, Msg::Event(Event::Tray(list.clone())));
+        assert_eq!(app.tray_pinned, [list[0].clone()]);
+        assert_eq!(app.tray_hidden, [list[1].clone()]);
+        assert_eq!(app.tray_name("excluded"), "updated");
+        assert_eq!(app.tray_picked, Some(0));
+        list[0].key = "other".into();
+        app.on(3, Msg::Event(Event::Tray(list.clone())));
+        assert!(app.tray_pinned.is_empty());
+        assert_eq!(app.tray_hidden, list[..2]);
+        list.swap(0, 1);
+        app.on(4, Msg::Event(Event::Tray(list.clone())));
+        assert_eq!(app.tray_hidden, list[..2]);
+        app.on(5, Msg::Event(Event::Tray(vec![])));
+        assert!(app.tray_hidden.is_empty());
+        assert_eq!(app.tray_picked, None);
+    }
 
     #[test]
     fn tray_hide_is_reversible_for_pinned_and_overflow() {
