@@ -185,7 +185,7 @@ fn batteries_and_bluetooth_in_both_languages() {
         assert!(!card_words.contains(&t!("không báo pin", "no reading").to_owned()));
 
         let cc_main = draw(&pad_app, ControlPage::Main, "gamepad-control-main");
-        for want in [t!("Pin thiết bị", "Devices"), t!("Thấp", "Low"), t!("Vừa", "Mid"), "45%", "+1"] {
+        for want in [t!("Pin thiết bị", "Devices"), t!("Thấp", "Low"), "45%", "+1"] {
             assert!(cc_main.contains(&want.to_owned()), "missing {want} in {cc_main:?}");
         }
 

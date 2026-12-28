@@ -467,7 +467,9 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
     let c = &cx.app.control;
     let mode = c.power.mode;
     let batteries = batteries(cx);
-    let known: Vec<_> = batteries.iter().filter(|d| d.has_reading()).collect();
+    let mut known: Vec<_> = batteries.iter().filter(|d| d.has_reading()).collect();
+    // Chỗ có hạn nên thiết bị sắp hết pin đứng trước, chỉ sau pin của máy.
+    known.sort_by_key(|d| (d.id != "system", d.charging || !d.is_low()));
     let w = if mode.is_some() && !known.is_empty() { HALF } else { FULL };
 
     let mode = mode.map(|now| {
