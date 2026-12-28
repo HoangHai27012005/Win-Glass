@@ -139,16 +139,19 @@ fn direct_logitech(pid: u16) -> bool {
     matches!(pid, 0xC08A | 0xC094 | 0xB012 | 0xB019 | 0xB020 | 0xB023 | 0xB342 | 0xB350 | 0xB35B)
 }
 
-fn known(vid: u16, pid: u16) -> bool {
-    matches!((vid, pid), (0x373B | 0x3554 | 0x3710, _) | (0x0C45, 0xFEFE | 0xFDFD) | (0x05AC, 0x024F) | (0x046D, 0xC500..=0xC5FF)) || (vid == 0x046D && direct_logitech(pid))
-}
-
-fn talk(vid: u16, shape: Shape) -> Option<Talk> {
-    match (vid, shape) {
-        (0x373B | 0x3554 | 0x3710, Shape { page: 0xFF02, usage: 2, input: 17, output: 17 }) => Some(Talk::Compx),
-        (0x0C45 | 0x05AC, Shape { page: 0xFF60, usage: 0x61, input: 33, output: 33 }) => Some(Talk::Sonix),
-        (0x046D, Shape { page: 0xFF00, usage: 2, input: 20, output: 20 }) => Some(Talk::Logitech),
-        (0x046D, Shape { page: 0xFF43, usage: 0x0302, input: 20, output: 20 }) => Some(Talk::Logitech),
+fn talk(vid: u16, pid: u16, shape: Shape) -> Option<Talk> {
+    match (vid, pid, shape) {
+        (0x373B | 0x3554 | 0x3710, _, Shape { page: 0xFF02, usage: 2, input: 17, output: 17 }) => Some(Talk::Compx),
+        (0x0C45, 0xFEFE | 0xFDFD, Shape { page: 0xFF60, usage: 0x61, input: 33, output: 33 })
+        | (0x05AC, 0x024F, Shape { page: 0xFF60, usage: 0x61, input: 33, output: 33 }) => Some(Talk::Sonix),
+        (0x03F0, 0x0696 | 0x018B, Shape { page: 0xFF90, usage: 0x0303, input: 20, output: 52 }) => Some(Talk::CloudII),
+        (0x046D, 0xC52B, Shape { page: 0xFF00, usage: 1, input: 7, output: 7 }) => Some(Talk::UnifyingShort),
+        (0x046D, _, Shape { page: 0xFF00, usage: 2, input: 20, output: 20 })
+        | (0x046D, _, Shape { page: 0xFF43, usage: 0x0302, input: 20, output: 20 }) => match pid {
+            0xC500..=0xC5FF => Some(Talk::Logitech),
+            _ if direct_logitech(pid) => Some(Talk::LogitechDirect),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -218,16 +221,7 @@ fn scan(mut old: Vec<Dongle>) -> Vec<Dongle> {
             continue;
         }
         let Some((shape, battery)) = hid::inspect(&path) else { continue };
-        let talk = match (vid, pid, shape) {
-            (0x03F0, 0x0696 | 0x018B, Shape { page: 0xFF90, usage: 0x0303, input: 20, output: 52 }) => Talk::CloudII,
-            (0x046D, 0xC52B, Shape { page: 0xFF00, usage: 1, input: 7, output: 7 }) => Talk::UnifyingShort,
-            _ => match known(vid, pid).then(|| talk(vid, shape)).flatten() {
-                Some(Talk::Logitech) if direct_logitech(pid) => Talk::LogitechDirect,
-                Some(talk) => talk,
-                None if battery.is_some() => Talk::Standard,
-                None => continue,
-            },
-        };
+        let Some(talk) = talk(vid, pid, shape).or(battery.as_ref().map(|_| Talk::Standard)) else { continue };
         let devices = match talk {
             Talk::Compx => Some(hid::identity(vid, pid, DeviceKind::Mouse)),
             Talk::Sonix => Some(hid::identity(vid, pid, DeviceKind::Keyboard)),
@@ -279,6 +273,8 @@ impl Dongle {
         let now = Instant::now();
         if answered {
             self.read_at = Some(now);
+        } else {
+            for device in &mut self.devices { device.charging = false; }
         }
         let settled = self.talk != Talk::Sonix || self.recent.len() >= SAG_READS;
         self.due = now + if (answered && settled) || self.talk == Talk::Standard { FRESH } else { RETRY };
@@ -306,6 +302,7 @@ impl Dongle {
                 return true;
             }
             Talk::Logitech | Talk::LogitechDirect => {
+                for device in &mut self.devices { device.charging = false; }
                 let mut any = false;
                 for slot in if self.talk == Talk::LogitechDirect { 255..=255 } else { 1..=6 } {
                     let found = logitech_device(|index, func, params| {
@@ -474,8 +471,12 @@ fn logitech_device(mut call: impl FnMut(u8, u8, [u8; 3]) -> Option<[u8; 16]>) ->
 fn logitech_level(feature: u16, r: [u8; 16]) -> Option<(Option<u8>, bool)> {
     let percent = |p: u8| (1..=100).contains(&p).then_some(p);
     match feature {
-        // Pin hợp nhất: phần trăm, mức chữ, trạng thái (1, 2 đang sạc, 3 đầy).
-        0x1004 => Some((percent(r[0]), matches!(r[2], 1 | 2 | 4))),
+        // Unified battery may expose only a coarse level flag.
+        0x1004 => {
+            let estimate = match r[1] { 1 => Some(5), 2 => Some(20), 4 => Some(50), 8 => Some(90), _ => None };
+            let level = percent(r[0]).or((r[2] == 3).then_some(100)).or(estimate);
+            Some((level, matches!(r[2], 1 | 2 | 4)))
+        }
         // Đời cũ: phần trăm, mức kế, trạng thái (1, 2, 4 đang sạc, 3 đầy).
         0x1000 => Some((percent(r[0]).or((r[2] == 3).then_some(100)), matches!(r[2], 1 | 2 | 4))),
         // Chỉ báo điện áp.
@@ -564,12 +565,19 @@ mod tests {
     #[test]
     fn only_the_battery_collection_is_asked() {
         let s = |page, usage, input, output| Shape { page, usage, input, output };
-        assert_eq!(talk(0x373B, s(0xFF02, 2, 17, 17)), Some(Talk::Compx));
-        assert_eq!(talk(0x373B, s(0xFF06, 2, 49, 49)), None);
-        assert_eq!(talk(0x0C45, s(0xFF60, 0x61, 33, 33)), Some(Talk::Sonix));
-        assert_eq!(talk(0x0C45, s(0xFF60, 0x61, 65, 65)), None);
-        assert_eq!(talk(0x046D, s(0xFF00, 2, 20, 20)), Some(Talk::Logitech));
-        assert!(!known(0x0C45, 0x6366) && !known(0x046D, 0x0825), "không mở webcam");
+        assert_eq!(talk(0x373B, 0x11FE, s(0xFF02, 2, 17, 17)), Some(Talk::Compx));
+        assert_eq!(talk(0x373B, 0x11FE, s(0xFF06, 2, 49, 49)), None);
+        assert_eq!(talk(0x0C45, 0xFEFE, s(0xFF60, 0x61, 33, 33)), Some(Talk::Sonix));
+        assert_eq!(talk(0x0C45, 0xFEFE, s(0xFF60, 0x61, 65, 65)), None);
+        assert_eq!(talk(0x046D, 0xC52B, s(0xFF00, 2, 20, 20)), Some(Talk::Logitech));
+        assert_eq!(talk(0x046D, 0xC52B, s(0xFF00, 1, 7, 7)), Some(Talk::UnifyingShort));
+        assert_eq!(talk(0x046D, 0xB023, s(0xFF43, 0x0302, 20, 20)), Some(Talk::LogitechDirect));
+        assert_eq!(talk(0x046D, 0xC08A, s(0xFF00, 2, 20, 20)), Some(Talk::LogitechDirect));
+        assert_eq!(talk(0x046D, 0x0825, s(0xFF00, 2, 20, 20)), None);
+        assert_eq!(talk(0x0C45, 0x6366, s(0xFF60, 0x61, 33, 33)), None);
+        assert_eq!(talk(0x03F0, 0x0696, s(0xFF90, 0x303, 20, 52)), Some(Talk::CloudII));
+        assert_eq!(talk(0x03F0, 0x0696, s(0xFF90, 0x303, 20, 53)), None);
+        assert_eq!(talk(0x03F0, 0x0697, s(0xFF90, 0x303, 20, 52)), None);
     }
 
     /// Một con chuột HID++ 2.0 giả: tên ở mục 3, pin hợp nhất ở mục 6.
@@ -631,6 +639,10 @@ mod tests {
         f[..5].copy_from_slice(&[0x11, 2, 6, 0x1B, 64]);
         assert_eq!(logitech_answer(&f, 2, 6, 1).unwrap().unwrap()[0], 64);
         assert_eq!(logitech_answer(&f, 1, 6, 1), None);
+        f[1] = 0;
+        assert!(logitech_answer(&f, 255, 6, 1).is_some());
+        f[0] = 0x10;
+        assert_eq!(logitech_answer(&f, 255, 6, 1), None);
         assert_eq!(logitech_answer(&f, 2, 6, 0), None);
         f[..5].copy_from_slice(&[0x11, 2, 0xFF, 6, 0x1B]);
         assert_eq!(logitech_answer(&f, 2, 6, 1), Some(None));
@@ -655,7 +667,6 @@ mod tests {
 
     /// Hỏi thiết bị thật nếu máy có: danh sách phải về ngay cả khi mọi thứ đang ngủ.
     #[test]
-    #[ignore = "sends battery queries to connected hardware"]
     fn real_receivers_are_listed_right_after_start() {
         let (tx, rx) = mpsc::channel();
         let (stop, jobs) = mpsc::channel();

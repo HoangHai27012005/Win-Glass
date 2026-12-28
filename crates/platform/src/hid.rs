@@ -65,7 +65,11 @@ pub fn list(wanted: impl Fn(u16, u16) -> bool) -> Vec<(String, u16, u16)> {
     }
     strings(&buf)
         .into_iter()
-        .filter_map(|path| ids(&path).map(|(vid, pid)| (path, vid, pid)))
+        .map(|path| {
+            // Collections without IDs can still advertise standard battery fields.
+            let (vid, pid) = ids(&path).unwrap_or_default();
+            (path, vid, pid)
+        })
         .filter(|(_, vid, pid)| wanted(*vid, *pid))
         .collect()
 }
@@ -83,7 +87,7 @@ fn ids(path: &str) -> Option<(u16, u16)> {
         u16::from_str_radix(path.get(at..at + 4)?, 16).ok()
     };
     // Bluetooth HID paths encode the vendor ID source before the four VID digits.
-    let vid = hex("vid&0002").or_else(|| hex("vid&0001")).or_else(|| hex("vid_"))?;
+    let vid = hex("vid&0002").or_else(|| hex("vid_"))?;
     Some((vid, hex("pid_").or_else(|| hex("pid&"))?))
 }
 
@@ -117,6 +121,13 @@ impl Descriptor {
         (unsafe { HidP_GetCaps(data, &mut desc.caps) } == HIDP_STATUS_SUCCESS).then_some(desc)
     }
 
+    fn attributes(&self) -> Option<(u16, u16)> {
+        use windows::Win32::Devices::HumanInterfaceDevice::{HIDD_ATTRIBUTES, HidD_GetAttributes};
+        let mut attrs = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..Default::default() };
+        // SAFETY: The open collection and sized output buffer remain valid for this call.
+        (unsafe { HidD_GetAttributes(self.file.0, &mut attrs) } != 0).then_some((attrs.VendorID, attrs.ProductID))
+    }
+
     fn product(&self) -> String {
         use windows::Win32::Devices::HumanInterfaceDevice::HidD_GetProductString;
         let mut buf = [0u16; 128];
@@ -138,6 +149,7 @@ fn clean_product(name: &str) -> String {
 pub fn diagnostics() -> String {
     list(|_, _| true).into_iter().filter_map(|(path, vid, pid)| {
         let d = Descriptor::open(&path)?;
+        let (vid, pid) = d.attributes().unwrap_or((vid, pid));
         let c = &d.caps;
         Some(format!("VID={vid:04X} PID={pid:04X} product={:?} page={:04X} usage={:04X} input={} output={} feature={}",
             d.product(), c.UsagePage, c.Usage, c.InputReportByteLength, c.OutputReportByteLength, c.FeatureReportByteLength))
