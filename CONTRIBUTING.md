@@ -43,6 +43,15 @@ node tools/readme-stills.mjs $env:PILUNE_SCENES            # stills and lyrics
 node tools/readme-film.mjs $env:PILUNE_SCENES           # animations, scripted in tools/readme-film-scenes.mjs
 ```
 
+## Website
+
+The [website](https://junndung.github.io/pilune-web/) takes its feature text from the README files. After changing them, build it into `dist/site`:
+
+```powershell
+npm install --prefix site
+node site/build.mjs https://junndung.github.io/pilune-web/
+```
+
 ## Conventions
 
 - Keep one topic per pull request. Leave unrelated code alone.
