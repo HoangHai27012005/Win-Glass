@@ -245,17 +245,28 @@ pub enum Tool {
     Claude,
     Codex,
     Antigravity,
+    Cursor,
     OpenCode,
     Other,
 }
 
 impl Tool {
+    /// Các nền tảng AI hiển thị trong bộ chuyển đổi Hạn mức AI trên Màn hình chính.
+    pub const PROVIDERS: [Self; 5] = [
+        Self::Antigravity,
+        Self::Cursor,
+        Self::Claude,
+        Self::Codex,
+        Self::OpenCode,
+    ];
+
     /// Tên trong file cấu hình.
     pub fn key(self) -> &'static str {
         match self {
             Tool::Claude => "claude",
             Tool::Codex => "codex",
             Tool::Antigravity => "antigravity",
+            Tool::Cursor => "cursor",
             Tool::OpenCode => "opencode",
             Tool::Other => "other",
         }
@@ -1115,6 +1126,10 @@ pub struct Saved {
     pub timer: Option<Timer>,
     pub todos: Vec<Todo>,
     pub quotas: Vec<Quota>,
+    /// Nền tảng AI đang chọn hiển thị trên thẻ Hạn mức AI của Màn hình chính.
+    pub quota_tool: Option<Tool>,
+    /// Slot tài khoản đang hoạt động cho từng nền tảng (`Tool::key() -> account`).
+    pub active_quota_account: std::collections::BTreeMap<String, String>,
     pub cleaned: Option<Cleaned>,
     /// App và dự án hay mở, để xếp kết quả tìm. Không lưu từ khoá đã gõ.
     pub uses: Vec<Use>,
@@ -1170,6 +1185,12 @@ impl Saved {
             } else {
                 self.quotas.push(q);
             }
+        }
+        if self.quota_tool.is_none() {
+            self.quota_tool = old.quota_tool;
+        }
+        for (k, v) in old.active_quota_account {
+            self.active_quota_account.entry(k).or_insert(v);
         }
         fn merge_apps(apps: &mut Vec<(String, u32)>, old: Vec<(String, u32)>) {
             for (name, seconds) in old {

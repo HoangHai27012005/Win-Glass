@@ -207,6 +207,9 @@ pub(crate) fn find(name: &str) -> Option<PathBuf> {
             return Some(path);
         }
     }
+    if let Some(path) = default_binary_path(name) {
+        return Some(path);
+    }
     for dir in env::split_paths(&env::var_os("PATH")?).filter(|d| d.is_absolute()) {
         for ext in ["exe", "cmd"] {
             let path = dir.join(format!("{name}.{ext}"));
@@ -216,6 +219,44 @@ pub(crate) fn find(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn default_binary_path(name: &str) -> Option<PathBuf> {
+    let local = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let roaming = env::var_os("APPDATA").map(PathBuf::from);
+    let home = env::home_dir();
+    let candidates: Vec<PathBuf> = match name {
+        "agy" => [
+            local.as_ref().map(|d| d.join("agy/bin/agy.exe")),
+            home.as_ref().map(|d| d.join(".local/bin/agy.exe")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        "claude" => [
+            home.as_ref().map(|d| d.join(".local/bin/claude.exe")),
+            roaming.as_ref().map(|d| d.join("npm/claude.cmd")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        "codex" => [
+            roaming.as_ref().map(|d| d.join("npm/codex.cmd")),
+            home.as_ref().map(|d| d.join(".local/bin/codex.exe")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        "opencode" => [
+            home.as_ref().map(|d| d.join(".local/bin/opencode.exe")),
+            roaming.as_ref().map(|d| d.join("npm/opencode.cmd")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        _ => Vec::new(),
+    };
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn scan_sessions(dir: &Path, latest: &mut Option<(SystemTime, PathBuf)>) {
@@ -307,7 +348,21 @@ fn native(tool: Tool, path: Option<&Path>, old: &[Quota], now: Unix) -> Vec<Quot
             invoke(path, &["app-server"], CODEX).map(|s| quota::codex(&s, now))
         }
         Tool::Antigravity => {
-            invoke(path, &["usage", "--json"], "").map(|s| quota::antigravity(&s, now))
+            invoke(path, &["usage", "--json"], "").map(|s| {
+                let mut res = quota::antigravity(&s, now);
+                if let Ok(rows) = &mut res
+                    && rows.iter().any(|q| q.account.trim().is_empty())
+                    && let Some(status) = invoke(path, &["login", "--status"], "")
+                    && let Some(account) = quota::extract_account_hint(&status)
+                {
+                    for q in rows.iter_mut() {
+                        if q.account.trim().is_empty() {
+                            q.account = account.clone();
+                        }
+                    }
+                }
+                res
+            })
         }
         _ => return vec![],
     };
@@ -336,8 +391,11 @@ fn failed(tool: Tool, old: &[Quota], state: QuotaState, source: QuotaSource) -> 
 }
 
 fn due(tool: Tool, why: Why, age: Unix) -> bool {
+    if why == Why::Manual {
+        return true;
+    }
     if tool == Tool::Antigravity {
-        why == Why::CardOpened && age > 600
+        (why == Why::CardOpened && age > 600) || (why == Why::Idle && age >= 900)
     } else {
         age >= 300
     }
@@ -353,6 +411,7 @@ pub struct Quotas {
 struct State {
     use_t3: bool,
     known: Vec<Quota>,
+    active_hints: std::collections::BTreeMap<String, String>,
     emit: Emit,
     last: std::collections::HashMap<Tool, Instant>,
     t3_last: Option<Instant>,
@@ -365,10 +424,18 @@ impl Quotas {
             state: Arc::new(Mutex::new(State {
                 use_t3,
                 known,
+                active_hints: Default::default(),
                 emit,
                 last: Default::default(),
                 t3_last: None,
             })),
+        }
+    }
+
+    pub fn sync(&self, known: &[Quota], active_hints: &std::collections::BTreeMap<String, String>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.known = known.to_vec();
+            state.active_hints = active_hints.clone();
         }
     }
 
@@ -391,9 +458,11 @@ fn now() -> Unix {
 
 impl State {
     fn send(&mut self, tool: Tool, rows: Vec<Quota>) {
+        let hint = self.active_hints.get(tool.key()).map(String::as_str);
+        let merged = quota::merge_tool_accounts(&self.known, tool, rows, hint);
         self.known.retain(|q| q.tool != tool);
-        self.known.extend_from_slice(&rows);
-        (self.emit)(Event::Quota(tool, rows));
+        self.known.extend_from_slice(&merged);
+        (self.emit)(Event::Quota(tool, merged));
     }
 
     fn refresh(&mut self, why: Why) {
@@ -497,9 +566,9 @@ fn t3_offline(output: &str) -> bool {
         || message.contains("t3 code is not running")
 }
 
-/// Đang tiết kiệm pin, khoá máy hay xem toàn màn hình thì không tự hỏi. Người dùng tự mở thẻ thì vẫn hỏi.
+/// Đang tiết kiệm pin, khoá máy hay xem toàn màn hình thì không tự hỏi. Người dùng tự mở thẻ hoặc bấm làm mới thì vẫn hỏi.
 fn blocked(why: Why) -> bool {
-    if why == Why::CardOpened {
+    if matches!(why, Why::CardOpened | Why::Manual) {
         return false;
     }
     let mut status = SYSTEM_POWER_STATUS::default();

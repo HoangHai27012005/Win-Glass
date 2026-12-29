@@ -187,6 +187,7 @@ pub fn tool_icon(tool: Tool) -> &'static str {
         Tool::Claude => "i-claude",
         Tool::Codex => "i-codex",
         Tool::Antigravity => "i-antigravity",
+        Tool::Cursor => "i-cursor",
         Tool::OpenCode => "i-opencode",
         Tool::Other => "f-bot",
     }

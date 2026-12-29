@@ -1089,7 +1089,11 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
         o.monitor == cx.monitor
             && matches!(
                 o.place,
-                Place::Folder(_) | Place::Drawer | Place::WidgetPicker | Place::HomeSettings
+                Place::Folder(_)
+                    | Place::Drawer
+                    | Place::WidgetPicker
+                    | Place::HomeSettings
+                    | Place::HomeQuota
             )
     });
     let safe_top = g.safe_top;

@@ -2226,7 +2226,8 @@ impl Shell {
             | Place::Drawer
             | Place::WidgetPicker
             | Place::HomeSettings
-            | Place::HomeMenu => None,
+            | Place::HomeMenu
+            | Place::HomeQuota => None,
         };
         found.unwrap_or(m.pill_rect)
     }
@@ -2741,7 +2742,14 @@ impl Shell {
         let joining = self.app.control.wifi_ui.joining.as_ref().filter(|j| j.ask);
         let now = joining
             .map(|j| j.name.clone())
-            .or_else(|| self.app.group_rename.as_ref().map(|(i, _, t)| format!("group-rename:{i}:{t}")));
+            .or_else(|| self.app.group_rename.as_ref().map(|(i, _, t)| format!("group-rename:{i}:{t}")))
+            .or_else(|| {
+                self.app
+                    .home
+                    .quota_renaming
+                    .as_ref()
+                    .map(|t| format!("quota-rename:{t}:{}", self.app.home.quota_refill))
+            });
         if now != self.asking {
             if now.is_some() {
                 self.pop.focus();
@@ -3502,7 +3510,10 @@ impl Shell {
             Effect::InvokeNotice(n,index,values) => self.src.notices.invoke(*n,index,values),
             Effect::OpenNotice(id) => self.src.notices.open(id),
             Effect::CloseNotice(id) => self.src.notices.close(id),
-            Effect::RefreshQuota(why) => self.src.quotas.refresh(why),
+            Effect::RefreshQuota(why) => {
+                self.src.quotas.sync(&self.app.quotas, &self.app.saved.active_quota_account);
+                self.src.quotas.refresh(why);
+            }
             Effect::WatchDetail(tab) => self.src.machine.watch(tab),
             Effect::Procs(ask) => match ask {
                 procs::Ask::Watch(on) => self.src.procs.watch(on),

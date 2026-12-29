@@ -1,9 +1,11 @@
 //! Full-screen Home overlays: Folder modal, Widget picker sheet, and Home settings sheet.
 
-use pilune_core::color::{BAD, BLACK, Color, MUTED, WHITE};
-use pilune_core::data::{Installed, WallTab};
+use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, WARN, WHITE};
+use pilune_core::data::{Installed, Quota, QuotaKind, QuotaState, QuotaWindow, Tool, WallTab};
+use pilune_core::fmt;
 use pilune_core::home::{Do, FolderStyle, HomeMenuTarget, HomeState, HomeWidgetKind, WidgetCategory};
 use pilune_core::msg::{Action, Card, ControlPage, Nav, Page, Place, Sys, Verb};
+use pilune_core::quota;
 use pilune_core::search;
 use pilune_core::settings;
 use pilune_core::{t, tf};
@@ -27,7 +29,12 @@ const FOLDER_CELL_GAP: f32 = 12.0;
 pub fn is_fullscreen_place(p: &Place) -> bool {
     matches!(
         p,
-        Place::Folder(_) | Place::Drawer | Place::WidgetPicker | Place::HomeSettings | Place::HomeMenu
+        Place::Folder(_)
+            | Place::Drawer
+            | Place::WidgetPicker
+            | Place::HomeSettings
+            | Place::HomeMenu
+            | Place::HomeQuota
     )
 }
 
@@ -154,7 +161,7 @@ fn widget_detail_action(kind: HomeWidgetKind) -> Option<Action> {
         HomeWidgetKind::NotesCard => Some(Action::Open(Place::Card(Card::Widget("notes")))),
         HomeWidgetKind::FocusCard => Some(Action::Open(Place::Panel(Page::Focus))),
         HomeWidgetKind::MusicCard => Some(Action::Open(Place::Panel(Page::Home))),
-        HomeWidgetKind::QuotaCard => Some(Action::Open(Place::Card(Card::Quota))),
+        HomeWidgetKind::QuotaCard => Some(Action::Open(Place::HomeQuota)),
         HomeWidgetKind::SystemCard => Some(Action::Sys(Sys::TaskManager)),
         HomeWidgetKind::VolumeCard => Some(Action::Open(Place::Card(Card::Control(ControlPage::Sound)))),
         HomeWidgetKind::ClipboardCard => Some(Action::Open(Place::Panel(Page::Clips))),
@@ -1215,4 +1222,408 @@ fn settings_chevron_row(label: &str, w: f32, action: Action) -> Node<Action> {
     .hover(WHITE.alpha(0.08))
     .align(Align::Center)
     .button(label, action)
+}
+
+// ---- Local AI Quota Overlay ----
+
+fn quota_label_type(s: String) -> Action {
+    Action::Home(Do::QuotaType(s))
+}
+
+fn quota_label_submit(_: String) -> Action {
+    Action::Home(Do::QuotaCommitLabel)
+}
+
+fn quota_label_nav(n: Nav) -> Option<Action> {
+    match n {
+        Nav::Enter { .. } => Some(Action::Home(Do::QuotaCommitLabel)),
+        _ => None,
+    }
+}
+
+fn quota_provider_label(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Antigravity => "Antigravity",
+        Tool::Cursor => "Cursor",
+        Tool::Claude => "Claude",
+        Tool::Codex => "Codex",
+        Tool::OpenCode => "OpenCode",
+        Tool::Other => t!("Khác", "Other"),
+    }
+}
+
+/// Full-screen dimmed backdrop + centered Liquid Glass sheet for single-provider multi-account AI quota.
+pub fn home_quota_sheet(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
+    let (safe_top, safe_bottom) = safe_bounds(cx);
+    let sheet_w = 520.0_f32.min((screen_w - 48.0).max(280.0));
+    let pad_x = 22.0;
+    let pad_y = 18.0;
+    let inner_w = sheet_w - 2.0 * pad_x;
+    let max_h = (screen_h - safe_top - safe_bottom - 48.0).max(260.0);
+    let accent = cx.theme().accent;
+    let tool = cx.app.saved.quota_tool.unwrap_or(Tool::Antigravity);
+    let accounts: Vec<&Quota> = cx.app.quotas.iter().filter(|q| q.tool == tool).collect();
+    let active_slot = cx.app.saved.active_quota_account.get(tool.key()).map(String::as_str);
+    let now = cx.app.unix();
+
+    let refresh_btn = row([
+        icon("f-arrow-clockwise", 14.0).color(WHITE),
+        text(t!("Làm mới", "Refresh"), 12.5, 600).color(WHITE),
+    ])
+    .h(Len::Px(32.0))
+    .pad(11.0, 0.0, 11.0, 0.0)
+    .gap(6.0)
+    .radius(16.0)
+    .bg(WHITE.alpha(0.10))
+    .hover(WHITE.alpha(0.18))
+    .center()
+    .button(t!("Làm mới hạn mức AI", "Refresh AI quota"), Action::Home(Do::QuotaRefresh));
+
+    let head = row([
+        icon("f-sparkle", 18.0).color(cx.theme().accent_light),
+        ellipsis(t!("Hạn mức AI trên máy", "Local AI Quota"), 18.0, 600).color(WHITE).grow(),
+        refresh_btn,
+        close_button(WHITE.alpha(0.18), WHITE),
+    ])
+    .w(Len::Px(inner_w))
+    .h(Len::Px(36.0))
+    .gap(8.0)
+    .align(Align::Center);
+
+    // Dải tab chọn nền tảng (mỗi lần chỉ hiển thị 1 nền tảng).
+    let tab_gap = 6.0;
+    let tabs: Vec<Node<Action>> = Tool::PROVIDERS
+        .into_iter()
+        .map(|p| {
+            let selected = p == tool;
+            let fg = if selected { ink_on(accent) } else { WHITE };
+            let bg = if selected { accent } else { WHITE.alpha(0.08) };
+            let hv = if selected { cx.theme().accent_light } else { WHITE.alpha(0.16) };
+            row([
+                super::tool_logo(p, 14.0),
+                ellipsis(quota_provider_label(p), 12.0, 600).color(fg),
+            ])
+            .grow()
+            .h(Len::Px(32.0))
+            .pad(6.0, 0.0, 6.0, 0.0)
+            .gap(5.0)
+            .radius(16.0)
+            .bg(bg)
+            .hover(hv)
+            .center()
+            .button(quota_provider_label(p), Action::Home(Do::QuotaSelectTool(p)))
+        })
+        .collect();
+    let tab_bar = row(tabs)
+        .w(Len::Px(inner_w))
+        .h(Len::Px(34.0))
+        .gap(tab_gap)
+        .align(Align::Center);
+
+    // Thanh công cụ tài khoản / ô nhập tên slot tài khoản.
+    let toolbar = if let Some(target) = cx.app.home.quota_renaming.as_deref() {
+        let hint = if target == "+new" {
+            t!("Tên slot tài khoản (ví dụ: Chính, Công việc…)", "Account label (e.g. Main, Work…)")
+        } else {
+            t!("Tên mới cho tài khoản", "New account label")
+        };
+        let input = Node::new(Kind::Input {
+            hint: hint.into(),
+            style: TextStyle::new(13.5, 500),
+            make: quota_label_submit,
+            live: Some(Live {
+                value: cx.app.home.quota_draft.clone(),
+                turn: cx.app.home.quota_refill,
+                typed: quota_label_type,
+                nav: quota_label_nav,
+            }),
+            secret: false,
+        })
+        .key(Key::of("home-quota-input"), Motion::Slide)
+        .grow()
+        .h(Len::Px(34.0))
+        .align(Align::Center);
+        let input_box = row([input])
+            .grow()
+            .h(Len::Px(36.0))
+            .pad(12.0, 0.0, 12.0, 0.0)
+            .bg(WHITE.alpha(0.10))
+            .radius(12.0)
+            .align(Align::Center);
+        let save_btn = row([text(t!("Lưu", "Save"), 12.5, 600).color(ink_on(accent))])
+            .h(Len::Px(32.0))
+            .pad(12.0, 0.0, 12.0, 0.0)
+            .bg(accent)
+            .hover(cx.theme().accent_light)
+            .radius(12.0)
+            .center()
+            .button(t!("Lưu tên tài khoản", "Save account label"), Action::Home(Do::QuotaCommitLabel));
+        let cancel_btn = row([text(t!("Hủy", "Cancel"), 12.5, 600).color(WHITE)])
+            .h(Len::Px(32.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .bg(WHITE.alpha(0.10))
+            .hover(WHITE.alpha(0.18))
+            .radius(12.0)
+            .center()
+            .button(t!("Hủy", "Cancel"), Action::Home(Do::QuotaCancelLabel));
+        row([input_box, save_btn, cancel_btn])
+            .w(Len::Px(inner_w))
+            .h(Len::Px(38.0))
+            .gap(8.0)
+            .align(Align::Center)
+    } else {
+        let count_lbl = if accounts.is_empty() {
+            tf!("{}: chưa có tài khoản", "{}: no accounts saved", quota_provider_label(tool))
+        } else {
+            tf!("{} tài khoản đã lưu trên máy", "{} account(s) saved locally", accounts.len())
+        };
+        let add_btn = row([
+            icon("f-add", 13.0).color(ink_on(accent)),
+            text(t!("Thêm / Đặt tên TK", "Add / Label account"), 12.0, 600).color(ink_on(accent)),
+        ])
+        .h(Len::Px(30.0))
+        .pad(10.0, 0.0, 10.0, 0.0)
+        .gap(5.0)
+        .bg(accent)
+        .hover(cx.theme().accent_light)
+        .radius(15.0)
+        .center()
+        .button(
+            t!("Thêm hoặc đặt tên tài khoản", "Add or label account"),
+            Action::Home(Do::QuotaStartLabel("+new".into())),
+        );
+        row([
+            ellipsis(count_lbl, 12.5, 500).color(MUTED).grow(),
+            add_btn,
+        ])
+        .w(Len::Px(inner_w))
+        .h(Len::Px(34.0))
+        .gap(8.0)
+        .align(Align::Center)
+    };
+
+    let list_col = if accounts.is_empty() {
+        let detail = match tool {
+            Tool::Cursor | Tool::OpenCode => t!(
+                "Hiện chưa có lệnh CLI chính thức để đọc hạn mức cục bộ. Bạn vẫn có thể thêm slot ghi chú hoặc chờ bản cập nhật tiếp theo.",
+                "No official local CLI quota source is available yet. You can still add label slots or wait for a future update."
+            ),
+            Tool::Antigravity => t!(
+                "Đảm bảo đã đăng nhập trên Antigravity App rồi bấm “Làm mới” để đọc hạn mức bằng agy CLI. Khi đổi tài khoản khác, Win Glass sẽ giữ lại tài khoản cũ để bạn so sánh.",
+                "Make sure you are signed in to Antigravity App, then click “Refresh” to query usage via the official agy CLI. When switching accounts, previous accounts stay saved locally."
+            ),
+            _ => t!(
+                "Chưa đọc được hạn mức. Hãy đăng nhập CLI tương ứng rồi bấm “Làm mới”.",
+                "No quota data yet. Sign in via the provider CLI and click “Refresh”."
+            ),
+        };
+        let style = TextStyle { lines: 4, line: 1.4, ..TextStyle::new(13.0, 500) };
+        col([
+            Node::new(Kind::Text(detail.into(), style)).color(MUTED).max_w(inner_w - 28.0),
+        ])
+        .w(Len::Px(inner_w))
+        .pad(14.0, 18.0, 14.0, 18.0)
+        .bg(WHITE.alpha(0.06))
+        .radius(16.0)
+    } else {
+        let cards: Vec<Node<Action>> = accounts
+            .iter()
+            .enumerate()
+            .map(|(i, q)| quota_account_card(cx, q, i, inner_w, now, active_slot))
+            .collect();
+        col(cards).w(Len::Px(inner_w)).gap(10.0)
+    };
+
+    let list_natural = layout(cx.ink, &list_col, inner_w, f32::INFINITY).rect.h;
+    let header_used = pad_y * 2.0 + 36.0 + 12.0 + 34.0 + 10.0 + 38.0 + 10.0;
+    let body_max_h = (max_h - header_used).max(120.0);
+    let body = if list_natural > body_max_h {
+        list_col
+            .size(inner_w, body_max_h)
+            .key(Key::of("home-quota-scroll"), Motion::Slide)
+            .scroll()
+    } else {
+        list_col
+    };
+
+    let content = col([
+        head,
+        blank(1.0, 12.0),
+        tab_bar,
+        blank(1.0, 10.0),
+        toolbar,
+        blank(1.0, 10.0),
+        body,
+    ])
+    .w(Len::Px(sheet_w))
+    .pad(pad_x, pad_y, pad_x, pad_y);
+
+    let sheet_h = layout(cx.ink, &content, sheet_w, f32::INFINITY).rect.h.min(max_h);
+    let rect = RectF {
+        x: (screen_w - sheet_w) * 0.5,
+        y: safe_top + ((screen_h - safe_top - safe_bottom - sheet_h) * 0.5).max(EDGE),
+        w: sheet_w,
+        h: sheet_h,
+    };
+
+    let sheet_frame = decorate(
+        cx,
+        make_frame(Key::of("home-quota-sheet"), rect, sheet_fill(cx), 24.0, Shadow::Large, content),
+        true,
+    );
+
+    vec![backdrop(cx, "home-quota-backdrop", screen_w, screen_h), sheet_frame]
+}
+
+fn quota_account_card(
+    cx: &Cx,
+    q: &Quota,
+    idx: usize,
+    w: f32,
+    now: i64,
+    active_slot: Option<&str>,
+) -> Node<Action> {
+    let display_name = if q.account.trim().is_empty() {
+        tf!("Tài khoản {}", "Account {}", idx + 1)
+    } else {
+        q.account.clone()
+    };
+    let is_active = q.state == QuotaState::Ok
+        || active_slot.is_some_and(|s| !q.account.is_empty() && s == q.account);
+    let (status_txt, status_col) = match q.state {
+        QuotaState::Ok => (t!("Đang dùng", "Active").to_string(), OK),
+        QuotaState::Stale if q.read_at > 0 => (
+            tf!("Đã lưu lúc {}", "Saved at {}", fmt::reset(&cx.app.clock, q.read_at)),
+            MUTED,
+        ),
+        QuotaState::Stale => (t!("Chờ đồng bộ", "Pending sync").to_string(), MUTED),
+        QuotaState::NotSignedIn => (t!("Chưa đăng nhập", "Signed out").to_string(), WARN),
+        QuotaState::Unreadable => (t!("Không đọc được", "Unavailable").to_string(), WARN),
+    };
+
+    let mut top_left = vec![
+        Node::new(Kind::Space).size(7.0, 7.0).bg(status_col).radius(3.5),
+        ellipsis(&display_name, 14.0, 600).color(WHITE).grow(),
+    ];
+    if let Some(plan) = q.plan.as_deref().filter(|p| !p.is_empty()) {
+        top_left.push(
+            row([text(plan, 11.0, 600).color(cx.theme().accent_light)])
+                .h(Len::Px(20.0))
+                .pad(7.0, 0.0, 7.0, 0.0)
+                .bg(cx.theme().accent_light.alpha(0.16))
+                .radius(8.0)
+                .center(),
+        );
+    }
+
+    let rename_btn = row([text(t!("Đặt tên", "Label"), 11.5, 600).color(WHITE)])
+        .h(Len::Px(28.0))
+        .pad(9.0, 0.0, 9.0, 0.0)
+        .bg(WHITE.alpha(0.09))
+        .hover(WHITE.alpha(0.18))
+        .radius(9.0)
+        .center()
+        .button(
+            t!("Đặt tên tài khoản", "Label account"),
+            Action::Home(Do::QuotaStartLabel(q.account.clone())),
+        );
+    let del_btn = row([icon("f-delete", 13.0).color(BAD)])
+        .size(28.0, 28.0)
+        .bg(BAD.alpha(0.14))
+        .hover(BAD.alpha(0.28))
+        .radius(9.0)
+        .center()
+        .button(
+            t!("Xóa tài khoản", "Remove account"),
+            Action::Home(Do::QuotaRemoveAccount(q.tool, q.account.clone())),
+        );
+
+    let mut actions = Vec::new();
+    if !is_active && !q.account.trim().is_empty() {
+        actions.push(
+            row([text(t!("Đang dùng TK này", "Set active"), 11.5, 600).color(WHITE)])
+                .h(Len::Px(28.0))
+                .pad(9.0, 0.0, 9.0, 0.0)
+                .bg(WHITE.alpha(0.09))
+                .hover(WHITE.alpha(0.18))
+                .radius(9.0)
+                .center()
+                .button(
+                    t!("Đặt làm tài khoản đang dùng", "Set as active account"),
+                    Action::Home(Do::QuotaActivateSlot(q.account.clone())),
+                ),
+        );
+    }
+    actions.push(rename_btn);
+    actions.push(del_btn);
+
+    let mut rows = vec![
+        row(top_left).w(Len::Fill(1.0)).gap(7.0).align(Align::Center),
+        row([
+            ellipsis(status_txt, 11.5, 500).color(status_col).grow(),
+            row(actions).gap(6.0).align(Align::Center),
+        ])
+        .w(Len::Fill(1.0))
+        .gap(8.0)
+        .align(Align::Center),
+    ];
+
+    let window_row = |label: &str, win: &QuotaWindow, is_five: bool| -> Node<Action> {
+        let used = quota::effective_used(win, now);
+        let left = 100u8.saturating_sub(used);
+        let reset_info = match (is_five, win.resets_at) {
+            (_, Some(at)) if now > 0 && at <= now => t!("đã làm mới", "reset").to_string(),
+            (true, Some(at)) => tf!("làm mới sau {}", "resets in {}", fmt::until(now, at)),
+            (false, Some(at)) => tf!("làm mới {}", "resets {}", fmt::reset(&cx.app.clock, at)),
+            (_, None) => String::new(),
+        };
+        let bar_col = super::home_widgets::bar_color(cx, f32::from(used));
+        col([
+            row([
+                text(label, 12.0, 600).color(WHITE),
+                text(tf!("Đã dùng {used}% (Còn {left}%)", "{used}% used ({left}% left)"), 11.5, 500)
+                    .color(MUTED)
+                    .grow(),
+                ellipsis(reset_info, 11.0, 500).color(MUTED),
+            ])
+            .w(Len::Fill(1.0))
+            .gap(8.0)
+            .align(Align::Center),
+            shape(
+                UiShape::Bar {
+                    value: f32::from(used) / 100.0,
+                    color: bar_col,
+                    track: WHITE.alpha(0.14),
+                },
+                Len::Fill(1.0),
+                Len::Px(6.0),
+            ),
+        ])
+        .w(Len::Fill(1.0))
+        .gap(4.0)
+    };
+
+    if let Some(w5) = q.windows.iter().find(|win| win.kind == QuotaKind::FiveHours) {
+        rows.push(window_row(t!("5 giờ", "5h"), w5, true));
+    }
+    if let Some(ww) = q.windows.iter().find(|win| win.kind == QuotaKind::Week) {
+        rows.push(window_row(t!("Tuần", "Week"), ww, false));
+    }
+    let cg5 = q.windows.iter().find(|win| win.kind == QuotaKind::ClaudeGptFiveHours).map(|win| quota::effective_used(win, now));
+    let cgw = q.windows.iter().find(|win| win.kind == QuotaKind::ClaudeGptWeek).map(|win| quota::effective_used(win, now));
+    if cg5.is_some() || cgw.is_some() {
+        let cg_txt = match (cg5, cgw) {
+            (Some(a), Some(b)) => tf!("Claude & GPT · 5h {a}% · Tuần {b}%", "Claude & GPT · 5h {a}% · Wk {b}%"),
+            (Some(a), None) => format!("Claude & GPT · 5h {a}%"),
+            (None, Some(b)) => tf!("Claude & GPT · Tuần {b}%", "Claude & GPT · Wk {b}%"),
+            (None, None) => String::new(),
+        };
+        rows.push(ellipsis(cg_txt, 11.5, 500).color(MUTED));
+    }
+
+    let inner = col(rows).w(Len::Px(w)).pad(14.0, 12.0, 14.0, 12.0).gap(7.0);
+    inner
+        .bg(WHITE.alpha(0.06))
+        .radius(16.0)
+        .opacity(if q.state == QuotaState::Stale { 0.88 } else { 1.0 })
 }

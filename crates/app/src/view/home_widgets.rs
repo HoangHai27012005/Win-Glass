@@ -131,6 +131,7 @@ fn tool_name(tool: Tool) -> &'static str {
         Tool::Claude => "Claude",
         Tool::Codex => "Codex",
         Tool::Antigravity => "Antigravity",
+        Tool::Cursor => "Cursor",
         Tool::OpenCode => "OpenCode",
         Tool::Other => t!("Khác", "Other"),
     }
@@ -833,55 +834,158 @@ fn calendar_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
 }
 
 fn quota_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
-    let header = row([
-        icon("f-sparkle", 16.0).color(cx.theme().accent_light),
-        ellipsis(t!("Hạn mức AI", "AI quota"), 14.0, 600).color(WHITE).grow(),
-    ])
-    .w(Len::Fill(1.0))
-    .gap(7.0)
-    .align(Align::Center);
+    use pilune_core::data::{QuotaKind, QuotaState};
+    use pilune_core::quota;
 
-    let rows: Vec<Node<Action>> = cx
-        .app
-        .quotas
-        .iter()
-        .take(3)
-        .map(|q| {
-            let pct = q.windows.first().map(|win| win.used).unwrap_or(0);
-            let label = if q.account.trim().is_empty() {
-                tool_name(q.tool).to_string()
-            } else {
-                format!("{} · {}", tool_name(q.tool), q.account)
-            };
-            let color = bar_color(cx, f32::from(pct));
-            col([
-                row([
-                    tool_logo(q.tool, 14.0),
-                    ellipsis(label, 12.0, 600).color(WHITE).grow(),
-                    text(format!("{pct}%"), 12.0, 600).color(WHITE),
-                ])
-                .w(Len::Fill(1.0))
-                .gap(6.0)
-                .align(Align::Center),
-                metric_bar(f32::from(pct) / 100.0, color, 5.0),
-            ])
-            .w(Len::Fill(1.0))
-            .gap(4.0)
-        })
-        .collect();
+    let tool = cx.app.saved.quota_tool.unwrap_or(Tool::Antigravity);
+    let accounts: Vec<_> = cx.app.quotas.iter().filter(|q| q.tool == tool).collect();
+    let count = accounts.len();
+    let pages = count.div_ceil(2).max(1);
+    let page = cx.app.home.quota_page.min(pages - 1);
+    let now = cx.app.unix();
 
-    let body = if rows.is_empty() {
-        empty_hint(t!("Chưa cấu hình tài khoản AI", "No AI accounts configured"))
-    } else {
-        col(rows).w(Len::Fill(1.0)).grow().gap(9.0).justify(Align::Center)
+    let nav_btn = |ic: &'static str, lbl: &'static str, step: i8| -> Node<Action> {
+        row([icon(ic, 13.0).color(WHITE)])
+            .size(28.0, 28.0)
+            .center()
+            .radius(14.0)
+            .bg(WHITE.alpha(0.08))
+            .hover(WHITE.alpha(0.18))
+            .button(lbl, Action::Home(Do::QuotaToolStep(step)))
     };
 
-    col([header, body])
+    let mut title_items = vec![
+        tool_logo(tool, 15.0),
+        ellipsis(tool_name(tool), 13.0, 600).color(WHITE),
+    ];
+    if count >= 2 {
+        title_items.push(
+            row([text(count.to_string(), 11.0, 700).color(cx.theme().accent_light)])
+                .h(Len::Px(18.0))
+                .pad(6.0, 0.0, 6.0, 0.0)
+                .bg(cx.theme().accent_light.alpha(0.18))
+                .radius(9.0)
+                .center(),
+        );
+    }
+    let header = row([
+        nav_btn("f-chevron-left", t!("Nền tảng AI trước", "Previous AI provider"), -1),
+        row(title_items).grow().gap(5.0).center(),
+        nav_btn("f-chevron-right", t!("Nền tảng AI tiếp", "Next AI provider"), 1),
+    ])
+    .w(Len::Fill(1.0))
+    .h(Len::Px(28.0))
+    .gap(4.0)
+    .align(Align::Center);
+
+    let body = if accounts.is_empty() {
+        let msg = match tool {
+            Tool::Cursor | Tool::OpenCode => t!(
+                "Chưa có nguồn CLI hạn mức",
+                "No local quota CLI source"
+            ),
+            _ => t!(
+                "Bấm để kiểm tra & thêm tài khoản",
+                "Click to check & manage accounts"
+            ),
+        };
+        empty_hint(msg)
+    } else {
+        let start = page * 2;
+        let rows: Vec<Node<Action>> = accounts
+            .iter()
+            .skip(start)
+            .take(2)
+            .enumerate()
+            .map(|(idx, q)| {
+                let name = if q.account.trim().is_empty() {
+                    q.plan
+                        .clone()
+                        .unwrap_or_else(|| tf!("Tài khoản {}", "Account {}", start + idx + 1))
+                } else {
+                    q.account.clone()
+                };
+                let dot_color = match q.state {
+                    QuotaState::Ok => OK,
+                    QuotaState::Stale => MUTED,
+                    QuotaState::NotSignedIn | QuotaState::Unreadable => WARN,
+                };
+                let w5 = q
+                    .windows
+                    .iter()
+                    .find(|win| win.kind == QuotaKind::FiveHours)
+                    .map(|win| quota::effective_used(win, now));
+                let ww = q
+                    .windows
+                    .iter()
+                    .find(|win| win.kind == QuotaKind::Week)
+                    .map(|win| quota::effective_used(win, now));
+                let summary = match (w5, ww) {
+                    (Some(u5), Some(uw)) => tf!("5h {u5}% · Tuần {uw}%", "5h {u5}% · Wk {uw}%"),
+                    (Some(u5), None) => format!("5h {u5}%"),
+                    (None, Some(uw)) => tf!("Tuần {uw}%", "Wk {uw}%"),
+                    (None, None) => match q.state {
+                        QuotaState::NotSignedIn => t!("Chưa đăng nhập", "Signed out").into(),
+                        QuotaState::Stale => t!("Chờ đồng bộ", "Pending").into(),
+                        _ => t!("Chưa có số", "No data").into(),
+                    },
+                };
+                let bars = match (w5, ww) {
+                    (Some(u5), Some(uw)) => row([
+                        metric_bar(f32::from(u5) / 100.0, bar_color(cx, f32::from(u5)), 5.0),
+                        metric_bar(f32::from(uw) / 100.0, bar_color(cx, f32::from(uw)), 5.0),
+                    ])
+                    .w(Len::Fill(1.0))
+                    .gap(6.0),
+                    (Some(u5), None) => metric_bar(f32::from(u5) / 100.0, bar_color(cx, f32::from(u5)), 5.0),
+                    (None, Some(uw)) => metric_bar(f32::from(uw) / 100.0, bar_color(cx, f32::from(uw)), 5.0),
+                    (None, None) => metric_bar(0.0, WHITE.alpha(0.18), 5.0),
+                };
+                col([
+                    row([
+                        Node::new(Kind::Space).size(6.0, 6.0).bg(dot_color).radius(3.0),
+                        ellipsis(name, 11.5, 600).color(WHITE).grow(),
+                    ])
+                    .w(Len::Fill(1.0))
+                    .gap(5.0)
+                    .align(Align::Center),
+                    ellipsis(summary, 11.0, 500).color(MUTED),
+                    bars,
+                ])
+                .w(Len::Fill(1.0))
+                .gap(3.0)
+                .opacity(if q.state == QuotaState::Stale { 0.80 } else { 1.0 })
+            })
+            .collect();
+        let mut kids = rows;
+        if pages > 1 {
+            let extra = count.saturating_sub(2);
+            kids.push(
+                row([
+                    ellipsis(
+                        tf!("Trang {}/{pages} · +{extra} TK", "Page {}/{pages} · +{extra}", page + 1),
+                        10.5,
+                        500,
+                    )
+                    .color(MUTED),
+                ])
+                .w(Len::Fill(1.0))
+                .justify(Align::Center),
+            );
+        }
+        col(kids).w(Len::Fill(1.0)).grow().gap(6.0).justify(Align::Center)
+    };
+
+    let body_btn = body
+        .w(Len::Fill(1.0))
+        .grow()
+        .button(t!("Mở chi tiết hạn mức AI", "Open AI quota details"), Action::Open(Place::HomeQuota));
+
+    col([header, body_btn])
         .size(w, h)
-        .pad(14.0, 12.0, 14.0, 12.0)
-        .gap(8.0)
+        .pad(10.0, 9.0, 10.0, 9.0)
+        .gap(5.0)
         .align(Align::Stretch)
-        .button(t!("Mở hạn mức AI", "Open AI quota"), Action::Open(Place::Card(Card::Quota)))
 }
 
 fn suggested_apps_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {

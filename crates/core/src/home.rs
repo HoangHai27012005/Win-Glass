@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{App, Open};
 use crate::config::Edit;
-use crate::data::{Installed, MonitorId, Ms, Pic};
-use crate::msg::{Action, Effect, Place, Set, Sys};
+use crate::data::{Installed, MonitorId, Ms, Pic, Quota, QuotaSource, QuotaState, Tool};
+use crate::msg::{Action, Effect, Place, Set, Sys, Why};
 use crate::pill::FEEDBACK_MS;
 use crate::search;
 use crate::t;
@@ -779,6 +779,10 @@ pub struct HomeState {
     pub drawer_searching: bool,
     pub context_menu: Option<HomeMenuTarget>,
     pub menu_at: Option<(f32, f32)>,
+    pub quota_page: usize,
+    pub quota_renaming: Option<String>,
+    pub quota_draft: String,
+    pub quota_refill: u32,
     pub page_dir: i8,
     pub color_cache: HashMap<String, (usize, ColorBucket)>,
     suggested_checked: bool,
@@ -1073,6 +1077,10 @@ impl HomeState {
             self.context_menu = None;
             self.menu_at = None;
         }
+        if matches!(prev, Place::HomeQuota) && !matches!(next, Some(Place::HomeQuota)) {
+            self.quota_renaming = None;
+            self.quota_draft.clear();
+        }
         if matches!(prev, Place::Drawer) && !matches!(next, Some(Place::Drawer)) {
             self.drawer_settings = false;
             self.drawer_menu = None;
@@ -1149,6 +1157,17 @@ pub enum Do {
     DrawerLaunchFirst,
     DrawerFocusSearch(bool),
     ScrollView(i32),
+    QuotaToolStep(i8),
+    QuotaSelectTool(Tool),
+    QuotaPageStep(i8),
+    QuotaRefresh,
+    QuotaStartLabel(String),
+    QuotaType(String),
+    QuotaBackspace,
+    QuotaCommitLabel,
+    QuotaCancelLabel,
+    QuotaActivateSlot(String),
+    QuotaRemoveAccount(Tool, String),
 }
 
 impl App {
@@ -1191,7 +1210,14 @@ impl App {
         }
         let opened_home_overlay = matches!(
             next,
-            Some(Place::Folder(_) | Place::Drawer | Place::WidgetPicker | Place::HomeSettings | Place::HomeMenu)
+            Some(
+                Place::Folder(_)
+                    | Place::Drawer
+                    | Place::WidgetPicker
+                    | Place::HomeSettings
+                    | Place::HomeMenu
+                    | Place::HomeQuota
+            )
         );
         if opened_home_overlay {
             if self.start.apps.is_empty() {
@@ -1255,6 +1281,14 @@ impl App {
                     return true;
                 }
                 self.home.drawer_searching = false;
+                self.set_open(None, fx);
+                true
+            }
+            Place::HomeQuota => {
+                if self.home.quota_renaming.take().is_some() {
+                    self.home.quota_draft.clear();
+                    return true;
+                }
                 self.set_open(None, fx);
                 true
             }
@@ -2121,6 +2155,172 @@ impl App {
             }
             Do::ScrollView(dy) => {
                 fx.push(Effect::ScrollPop(dy));
+            }
+            Do::QuotaToolStep(delta) => {
+                if delta == 0 {
+                    return;
+                }
+                let current = self.saved.quota_tool.unwrap_or(Tool::Antigravity);
+                let idx = Tool::PROVIDERS
+                    .iter()
+                    .position(|&t| t == current)
+                    .unwrap_or(0) as isize;
+                let len = Tool::PROVIDERS.len() as isize;
+                let next = (idx + isize::from(delta.signum())).rem_euclid(len) as usize;
+                self.saved.quota_tool = Some(Tool::PROVIDERS[next]);
+                self.home.quota_page = 0;
+                self.home.quota_renaming = None;
+                self.home.quota_draft.clear();
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Do::QuotaSelectTool(tool) => {
+                self.saved.quota_tool = Some(tool);
+                self.home.quota_page = 0;
+                self.home.quota_renaming = None;
+                self.home.quota_draft.clear();
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+            }
+            Do::QuotaPageStep(delta) => {
+                let tool = self.saved.quota_tool.unwrap_or(Tool::Antigravity);
+                let count = self.quotas.iter().filter(|q| q.tool == tool).count();
+                let pages = count.div_ceil(2).max(1);
+                let next = (self.home.quota_page as isize + isize::from(delta.signum()))
+                    .rem_euclid(pages as isize) as usize;
+                self.home.quota_page = next;
+            }
+            Do::QuotaRefresh => {
+                if !fx.contains(&Effect::RefreshQuota(Why::Manual)) {
+                    fx.push(Effect::RefreshQuota(Why::Manual));
+                }
+                self.home.show_toast(
+                    now,
+                    t!("Đang làm mới hạn mức AI…", "Refreshing AI quota…"),
+                    TOAST_MS,
+                );
+            }
+            Do::QuotaStartLabel(target) => {
+                let draft = if target == "+new" {
+                    String::new()
+                } else {
+                    target.clone()
+                };
+                self.home.quota_renaming = Some(target);
+                self.home.quota_draft = draft;
+                self.home.quota_refill = self.home.quota_refill.wrapping_add(1);
+            }
+            Do::QuotaType(text) => {
+                self.home.quota_draft = text;
+            }
+            Do::QuotaBackspace => {
+                self.home.quota_draft.pop();
+                self.home.quota_refill = self.home.quota_refill.wrapping_add(1);
+            }
+            Do::QuotaCancelLabel => {
+                self.home.quota_renaming = None;
+                self.home.quota_draft.clear();
+            }
+            Do::QuotaCommitLabel => {
+                let Some(target) = self.home.quota_renaming.take() else {
+                    return;
+                };
+                let label = self.home.quota_draft.trim().to_string();
+                self.home.quota_draft.clear();
+                if label.is_empty() {
+                    return;
+                }
+                let tool = self.saved.quota_tool.unwrap_or(Tool::Antigravity);
+                if target == "+new" {
+                    if let Some(q) = self.quotas.iter().find(|q| q.tool == tool && q.account == label) {
+                        let _ = q;
+                        self.saved
+                            .active_quota_account
+                            .insert(tool.key().into(), label.clone());
+                        self.home.show_toast(
+                            now,
+                            t!("Đã chọn slot tài khoản", "Account slot selected"),
+                            TOAST_MS,
+                        );
+                    } else {
+                        self.quotas.push(Quota {
+                            tool,
+                            account: label.clone(),
+                            plan: None,
+                            windows: Vec::new(),
+                            source: QuotaSource::Tool,
+                            state: QuotaState::Stale,
+                            read_at: 0,
+                        });
+                        self.saved
+                            .active_quota_account
+                            .insert(tool.key().into(), label);
+                        self.saved.quotas = self.quotas.clone();
+                    }
+                    fx.push(Effect::Save(Box::new(self.saved.clone())));
+                } else {
+                    let old_key = target;
+                    let mut changed = false;
+                    if let Some(q) = self
+                        .quotas
+                        .iter_mut()
+                        .find(|q| q.tool == tool && q.account == old_key)
+                    {
+                        q.account = label.clone();
+                        changed = true;
+                    }
+                    if self
+                        .saved
+                        .active_quota_account
+                        .get(tool.key())
+                        .is_some_and(|a| a == &old_key)
+                    {
+                        self.saved
+                            .active_quota_account
+                            .insert(tool.key().into(), label);
+                        changed = true;
+                    }
+                    if changed {
+                        self.saved.quotas = self.quotas.clone();
+                        fx.push(Effect::Save(Box::new(self.saved.clone())));
+                    }
+                }
+            }
+            Do::QuotaActivateSlot(account) => {
+                let tool = self.saved.quota_tool.unwrap_or(Tool::Antigravity);
+                self.saved
+                    .active_quota_account
+                    .insert(tool.key().into(), account.clone());
+                self.saved.quotas = self.quotas.clone();
+                fx.push(Effect::Save(Box::new(self.saved.clone())));
+                if !fx.contains(&Effect::RefreshQuota(Why::Manual)) {
+                    fx.push(Effect::RefreshQuota(Why::Manual));
+                }
+                self.home.show_toast(
+                    now,
+                    t!("Đã chọn tài khoản đang dùng", "Active account updated"),
+                    TOAST_MS,
+                );
+            }
+            Do::QuotaRemoveAccount(tool, account) => {
+                let before = self.quotas.len();
+                self.quotas
+                    .retain(|q| !(q.tool == tool && q.account == account));
+                if self.quotas.len() != before {
+                    if self
+                        .saved
+                        .active_quota_account
+                        .get(tool.key())
+                        .is_some_and(|a| a == &account)
+                    {
+                        self.saved.active_quota_account.remove(tool.key());
+                    }
+                    self.saved.quotas = self.quotas.clone();
+                    let remaining = self.quotas.iter().filter(|q| q.tool == tool).count();
+                    let pages = remaining.div_ceil(2).max(1);
+                    if self.home.quota_page >= pages {
+                        self.home.quota_page = pages - 1;
+                    }
+                    fx.push(Effect::Save(Box::new(self.saved.clone())));
+                }
             }
         }
     }

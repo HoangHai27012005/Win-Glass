@@ -19,6 +19,8 @@ fn tool_of(inst: &str) -> Tool {
         Tool::Codex
     } else if low.starts_with("antigravity") || low == "agy" {
         Tool::Antigravity
+    } else if low.starts_with("cursor") {
+        Tool::Cursor
     } else if low.starts_with("opencode") {
         Tool::OpenCode
     } else {
@@ -31,6 +33,7 @@ fn default_name(tool: Tool, inst: &str) -> String {
         Tool::Claude => "Claude".into(),
         Tool::Codex => "Codex".into(),
         Tool::Antigravity => "Antigravity".into(),
+        Tool::Cursor => "Cursor".into(),
         Tool::OpenCode => "OpenCode".into(),
         Tool::Other => {
             if inst.is_empty() {

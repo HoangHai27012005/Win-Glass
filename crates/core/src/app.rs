@@ -4464,15 +4464,25 @@ impl App {
     }
 
     fn on_quota(&mut self, tool: Tool, list: Vec<Quota>, fx: &mut Vec<Effect>) {
+        let hint = self.saved.active_quota_account.get(tool.key()).map(String::as_str);
+        let merged = crate::quota::merge_tool_accounts(&self.quotas, tool, list.clone(), hint);
+        if let Some(first_ok) = merged
+            .iter()
+            .find(|q| q.source == QuotaSource::Tool && q.state == QuotaState::Ok && !q.account.trim().is_empty())
+        {
+            self.saved
+                .active_quota_account
+                .insert(tool.key().into(), first_ok.account.clone());
+        }
         let pos = self.quotas.iter().position(|q| q.tool == tool);
         self.quotas.retain(|q| q.tool != tool);
         match pos {
             Some(idx) => {
-                for (offset, q) in list.iter().cloned().enumerate() {
+                for (offset, q) in merged.into_iter().enumerate() {
                     self.quotas.insert(idx + offset, q);
                 }
             }
-            None => self.quotas.extend(list.iter().cloned()),
+            None => self.quotas.extend(merged),
         }
 
         let now_unix = self.unix();
@@ -4685,7 +4695,13 @@ fn page_rank(open: &Option<Open>) -> u8 {
 }
 
 fn is_quota_open(open: &Option<Open>) -> bool {
-    matches!(open, Some(Open { place: Place::Card(Card::Quota) | Place::Panel(Page::Quota), .. }))
+    matches!(
+        open,
+        Some(Open {
+            place: Place::Card(Card::Quota) | Place::Panel(Page::Quota) | Place::HomeQuota,
+            ..
+        })
+    )
 }
 
 fn is_waiting(state: AgentState) -> bool {

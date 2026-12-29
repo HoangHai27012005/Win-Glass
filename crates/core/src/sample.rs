@@ -108,6 +108,8 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
                 todo(3, t!("Gia hạn tên miền", "Renew the domain"), true),
             ],
             quotas: vec![],
+            quota_tool: None,
+            active_quota_account: Default::default(),
             cleaned: Some(Cleaned {
                 at: NOW - 45 * 60,
                 freed: (12 * GB / 10) as i64,

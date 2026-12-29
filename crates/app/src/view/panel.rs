@@ -1083,6 +1083,7 @@ fn tool_name(tool: Tool) -> &'static str {
         Tool::Claude => "Claude",
         Tool::Codex => "Codex",
         Tool::Antigravity => "Antigravity",
+        Tool::Cursor => "Cursor",
         Tool::OpenCode => "OpenCode",
         Tool::Other => "AI",
     }

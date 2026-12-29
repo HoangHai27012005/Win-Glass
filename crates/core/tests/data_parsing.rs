@@ -3,7 +3,7 @@ use std::sync::Arc;
 use pilune_core::agents;
 use pilune_core::color::{self, Color};
 use pilune_core::config::{self, Config, Edit, OpenBy, Shape};
-use pilune_core::data::{Bitmap, Clock, Pic, QuotaKind, QuotaSource, QuotaState, Tool, Unix};
+use pilune_core::data::{Bitmap, Clock, Pic, Quota, QuotaKind, QuotaSource, QuotaState, QuotaWindow, Tool, Unix};
 use pilune_core::fmt;
 use pilune_core::quota;
 
@@ -379,6 +379,110 @@ fn quota_t3_many_accounts_without_email_and_split_claude_gpt() {
 
     let big = "?".repeat(5 * 1024 * 1024);
     assert_eq!(quota::t3(&big, NOW), Err(QuotaState::Unreadable));
+}
+
+#[test]
+fn quota_antigravity_extracts_account_and_skips_disabled_bucket() {
+    let raw = r#"{
+      "status": "SUCCESS",
+      "command": {
+        "name": "usage",
+        "data": {
+          "email": "alice@example.com",
+          "groups": [
+            {
+              "name": "Gemini Models",
+              "buckets": [
+                { "id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.89, "reset_time": "2026-12-30T08:49:21Z" },
+                { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.57, "reset_time": "2026-12-29T11:37:39Z" }
+              ]
+            },
+            {
+              "name": "Claude and GPT models",
+              "buckets": [
+                { "id": "3p-weekly", "window": "weekly", "remaining_fraction": 0, "reset_time": "2026-12-30T13:22:34Z" },
+                { "id": "3p-5h", "window": "5h", "disabled": true, "remaining_fraction": 1 }
+              ]
+            }
+          ]
+        }
+      }
+    }"#;
+    let qs = quota::antigravity(raw, NOW).unwrap();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(qs[0].account, "alice@example.com");
+    assert_eq!(qs[0].windows.len(), 3);
+    assert!(qs[0].windows.iter().all(|w| w.kind != QuotaKind::ClaudeGptFiveHours));
+    assert_eq!(qs[0].windows.iter().find(|w| w.kind == QuotaKind::ClaudeGptWeek).unwrap().used, 100);
+    assert_eq!(qs[0].windows.iter().find(|w| w.kind == QuotaKind::FiveHours).unwrap().used, 43);
+    assert_eq!(qs[0].windows.iter().find(|w| w.kind == QuotaKind::Week).unwrap().used, 11);
+}
+
+#[test]
+fn quota_account_hint_and_merge_multi_accounts() {
+    assert_eq!(
+        quota::extract_account_hint("Signed in as bob@example.com (Google OAuth)."),
+        Some("bob@example.com".into())
+    );
+    assert_eq!(quota::extract_account_hint("Not signed in."), None);
+
+    let win_a = vec![
+        QuotaWindow { kind: QuotaKind::FiveHours, used: 20, resets_at: Some(NOW + 3_600) },
+        QuotaWindow { kind: QuotaKind::Week, used: 35, resets_at: Some(NOW + 86_400) },
+    ];
+    let win_b = vec![
+        QuotaWindow { kind: QuotaKind::FiveHours, used: 65, resets_at: Some(NOW + 7_200) },
+        QuotaWindow { kind: QuotaKind::Week, used: 80, resets_at: Some(NOW + 172_800) },
+    ];
+    let acc_a = Quota {
+        tool: Tool::Antigravity,
+        account: "alice@example.com".into(),
+        plan: Some("Pro".into()),
+        windows: win_a,
+        source: QuotaSource::Tool,
+        state: QuotaState::Ok,
+        read_at: NOW,
+    };
+    let acc_b = Quota {
+        tool: Tool::Antigravity,
+        account: "bob@example.com".into(),
+        plan: Some("Ultra".into()),
+        windows: win_b,
+        source: QuotaSource::Tool,
+        state: QuotaState::Ok,
+        read_at: NOW + 60,
+    };
+
+    // Chuyển từ alice sang bob vẫn giữ alice ở trạng thái Stale kèm số liệu cũ.
+    let merged = quota::merge_tool_accounts(std::slice::from_ref(&acc_a), Tool::Antigravity, vec![acc_b.clone()], None);
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].account, "bob@example.com");
+    assert_eq!(merged[0].state, QuotaState::Ok);
+    assert_eq!(merged[1].account, "alice@example.com");
+    assert_eq!(merged[1].state, QuotaState::Stale);
+    assert_eq!(merged[1].windows[0].used, 20);
+
+    // Khi CLI không trả email nhưng lệch resets_at và plan so với slot active -> tự tạo nhãn mới.
+    let anon_c = Quota {
+        tool: Tool::Antigravity,
+        account: String::new(),
+        plan: Some("Team".into()),
+        windows: vec![QuotaWindow { kind: QuotaKind::Week, used: 10, resets_at: Some(NOW + 300_000) }],
+        source: QuotaSource::Tool,
+        state: QuotaState::Ok,
+        read_at: NOW + 120,
+    };
+    let merged2 = quota::merge_tool_accounts(&merged, Tool::Antigravity, vec![anon_c], Some("bob@example.com"));
+    assert_eq!(merged2.len(), 3);
+    assert!(!merged2[0].account.is_empty());
+    assert_ne!(merged2[0].account, "bob@example.com");
+    assert_ne!(merged2[0].account, "alice@example.com");
+
+    // effective_used trả 0% khi đã qua mốc reset.
+    let expired = QuotaWindow { kind: QuotaKind::FiveHours, used: 90, resets_at: Some(NOW - 1) };
+    assert_eq!(quota::effective_used(&expired, NOW), 0);
+    let active = QuotaWindow { kind: QuotaKind::FiveHours, used: 42, resets_at: Some(NOW + 100) };
+    assert_eq!(quota::effective_used(&active, NOW), 42);
 }
 
 // ---- Tên hiển thị agent ----

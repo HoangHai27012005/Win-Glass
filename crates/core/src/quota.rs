@@ -261,6 +261,9 @@ pub fn antigravity(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
         .or_else(|| data.get("tier"))
         .and_then(Value::as_str)
         .and_then(format_plan);
+    let account = extract_json_account(data)
+        .or_else(|| extract_json_account(&root))
+        .unwrap_or_default();
     let groups = data.get("groups").and_then(Value::as_array).ok_or(QuotaState::Unreadable)?;
 
     let mut windows = Vec::new();
@@ -272,6 +275,9 @@ pub fn antigravity(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
         let Some(buckets) = gmap.get("buckets").and_then(Value::as_array) else { continue };
         for bucket in buckets {
             let Some(bmap) = bucket.as_object() else { continue };
+            if bmap.get("disabled").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
             let id = bmap.get("id").and_then(Value::as_str).unwrap_or("");
             let id_low = id.to_ascii_lowercase();
             let third_party = is_third_party_window(id, gname);
@@ -311,13 +317,228 @@ pub fn antigravity(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
 
     Ok(vec![Quota {
         tool: Tool::Antigravity,
-        account: String::new(),
+        account,
         plan,
         windows,
         source: QuotaSource::Tool,
         state: QuotaState::Ok,
         read_at: now,
     }])
+}
+
+fn extract_json_account(obj: &impl JsonLookup) -> Option<String> {
+    for key in ["email", "account", "user", "username"] {
+        let Some(v) = obj.get_key(key) else { continue };
+        let candidate = match v {
+            Value::String(s) => Some(s.trim()),
+            Value::Object(m) => m
+                .get("email")
+                .or_else(|| m.get("name"))
+                .or_else(|| m.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim),
+            _ => None,
+        };
+        if let Some(s) = candidate
+            && !s.is_empty()
+        {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+trait JsonLookup {
+    fn get_key(&self, key: &str) -> Option<&Value>;
+}
+
+impl JsonLookup for serde_json::Map<String, Value> {
+    fn get_key(&self, key: &str) -> Option<&Value> {
+        self.get(key)
+    }
+}
+
+impl JsonLookup for Value {
+    fn get_key(&self, key: &str) -> Option<&Value> {
+        self.as_object()?.get(key)
+    }
+}
+
+/// Trích xuất email hoặc tên tài khoản từ output văn bản của `agy login --status`.
+/// Ví dụ: `"Signed in as alice@example.com (Google OAuth)."` -> `Some("alice@example.com")`.
+pub fn extract_account_hint(status_output: &str) -> Option<String> {
+    let trimmed = status_output.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for token in trimmed.split_whitespace() {
+        let clean = token.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | '.' | '"' | '\'' | '<' | '>' | '[' | ']'));
+        if let Some((local, domain)) = clean.split_once('@')
+            && !local.is_empty()
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+            && !domain.contains('@')
+        {
+            return Some(clean.to_string());
+        }
+    }
+    for line in trimmed.lines() {
+        let low = line.to_ascii_lowercase();
+        for marker in ["signed in as ", "logged in as ", "account:", "email:"] {
+            if let Some(pos) = low.find(marker) {
+                let rest = line[pos + marker.len()..].trim();
+                let value = rest
+                    .split(['(', ',', ';', '\t'])
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches(|c: char| matches!(c, '.' | '"' | '\'' | ':'));
+                if !value.is_empty() && value.len() <= 120 {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Phần trăm đã dùng có tính tới mốc reset: nếu đã qua `resets_at` thì coi như đã làm mới về `0%`.
+pub fn effective_used(w: &QuotaWindow, now: Unix) -> u8 {
+    if now > 0 && w.resets_at.is_some_and(|r| r <= now) {
+        0
+    } else {
+        w.used.min(100)
+    }
+}
+
+fn week_reset(q: &Quota) -> Option<Unix> {
+    q.windows
+        .iter()
+        .find(|w| w.kind == QuotaKind::Week)
+        .and_then(|w| w.resets_at)
+}
+
+fn same_account_fingerprint(a: &Quota, b: &Quota) -> bool {
+    if let (Some(pa), Some(pb)) = (a.plan.as_deref(), b.plan.as_deref())
+        && !pa.eq_ignore_ascii_case(pb)
+    {
+        return false;
+    }
+    match (week_reset(a), week_reset(b)) {
+        (Some(ra), Some(rb)) => ra.abs_diff(rb) <= 900,
+        _ => true,
+    }
+}
+
+fn next_slot_label(existing: &[Quota], incoming_used: &[String]) -> String {
+    let mut n = 1usize;
+    loop {
+        let candidate = crate::tf!("Tài khoản {n}", "Account {n}");
+        let taken = existing.iter().any(|q| q.account.eq_ignore_ascii_case(&candidate))
+            || incoming_used.iter().any(|s| s.eq_ignore_ascii_case(&candidate));
+        if !taken {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Gộp danh sách hạn mức mới của `tool` vào danh sách đã lưu để giữ nhiều tài khoản trên cùng một máy.
+///
+/// - Khi nguồn là `T3Code`, giữ nguyên cách thay thế trực tiếp của T3 Code.
+/// - Khi chưa có tên tài khoản nào (cũ, mới lẫn `active_hint`), thay thế trực tiếp như cũ.
+/// - Khi có tên tài khoản, tài khoản vừa đọc được (`Ok`) đứng đầu; các tài khoản đã lưu khác
+///   còn lại ở trạng thái `QuotaState::Stale` kèm số liệu cũ của chúng.
+pub fn merge_tool_accounts(
+    existing: &[Quota],
+    tool: Tool,
+    incoming: Vec<Quota>,
+    active_hint: Option<&str>,
+) -> Vec<Quota> {
+    let old_rows: Vec<&Quota> = existing.iter().filter(|q| q.tool == tool).collect();
+    if incoming.iter().any(|q| q.source == QuotaSource::T3Code) {
+        return incoming;
+    }
+    let hint = active_hint.map(str::trim).filter(|s| !s.is_empty());
+    let has_named = old_rows.iter().any(|q| !q.account.trim().is_empty())
+        || incoming.iter().any(|q| !q.account.trim().is_empty())
+        || hint.is_some();
+    if !has_named {
+        return incoming;
+    }
+
+    let old_owned: Vec<Quota> = old_rows.into_iter().cloned().collect();
+    let mut updated: Vec<Quota> = Vec::new();
+    let mut assigned_names: Vec<String> = Vec::new();
+
+    for mut q in incoming {
+        if q.state == QuotaState::Ok {
+            if q.account.trim().is_empty() {
+                if let Some(h) = hint {
+                    if let Some(prev) = old_owned.iter().find(|o| o.account == h) {
+                        if same_account_fingerprint(prev, &q) {
+                            q.account = h.to_string();
+                        } else if let Some(matched) = old_owned
+                            .iter()
+                            .find(|o| !o.account.trim().is_empty() && week_reset(o).is_some() && week_reset(&q).is_some() && same_account_fingerprint(o, &q))
+                        {
+                            q.account = matched.account.clone();
+                        } else {
+                            q.account = next_slot_label(&old_owned, &assigned_names);
+                        }
+                    } else {
+                        q.account = h.to_string();
+                    }
+                } else if let Some(matched) = old_owned
+                    .iter()
+                    .find(|o| !o.account.trim().is_empty() && week_reset(o).is_some() && week_reset(&q).is_some() && same_account_fingerprint(o, &q))
+                {
+                    q.account = matched.account.clone();
+                } else {
+                    q.account = next_slot_label(&old_owned, &assigned_names);
+                }
+            }
+            assigned_names.push(q.account.clone());
+            updated.push(q);
+        } else {
+            // Lỗi khi đang có nhiều tài khoản đã lưu: không xoá lịch sử các tài khoản khác.
+            if old_owned.is_empty() {
+                updated.push(q);
+            } else {
+                let target_idx = if !q.account.trim().is_empty() {
+                    old_owned.iter().position(|o| o.account == q.account)
+                } else if let Some(h) = hint {
+                    old_owned.iter().position(|o| o.account == h)
+                } else {
+                    Some(0)
+                };
+                if let Some(idx) = target_idx {
+                    let mut row = old_owned[idx].clone();
+                    row.state = q.state;
+                    assigned_names.push(row.account.clone());
+                    updated.push(row);
+                }
+            }
+        }
+    }
+
+    if updated.is_empty() {
+        return old_owned;
+    }
+
+    for mut old in old_owned {
+        if old.account.trim().is_empty() {
+            continue;
+        }
+        if assigned_names.iter().any(|n| n == &old.account) {
+            continue;
+        }
+        old.state = QuotaState::Stale;
+        updated.push(old);
+    }
+
+    updated
 }
 
 /// Đọc kết quả `t3 usage limits`. Không đưa `email` hay tên cá nhân vào `Quota`.
@@ -430,6 +651,8 @@ fn tool_from_driver(driver: &str) -> Tool {
         Tool::Codex
     } else if low.starts_with("antigravity") || low == "agy" {
         Tool::Antigravity
+    } else if low.starts_with("cursor") {
+        Tool::Cursor
     } else if low.starts_with("opencode") {
         Tool::OpenCode
     } else {

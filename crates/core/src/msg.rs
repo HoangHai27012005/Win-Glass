@@ -177,6 +177,7 @@ pub enum Place {
     WidgetPicker,
     HomeSettings,
     HomeMenu,
+    HomeQuota,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -678,6 +679,7 @@ pub enum Why {
     AgentFinished,
     ResetPassed,
     Idle,
+    Manual,
 }
 
 #[derive(Clone, Debug, PartialEq)]

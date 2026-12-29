@@ -20,8 +20,8 @@ const FLOAT_H: f32 = 34.0;
 
 const CLUSTER_GAP: f32 = 6.0;
 /// Lề hai đầu của một cụm ở dáng Nổi.
-const PAD_X: f32 = 10.0;
-const APP_SLOT_W: f32 = 29.0;
+const PAD_X: f32 = 11.0;
+const APP_SLOT_W: f32 = 31.0;
 const TRAY_ICON_MAX: f32 = 17.0;
 /// Cụm app giữ được chừng này ô trước khi nhường chỗ cho các cụm khác cùng bên.
 const MIN_APP_SLOTS: usize = 12;
@@ -510,7 +510,7 @@ fn measure_still(cx: &Cx, c: Cluster, screen_w: f32, bar_h: f32) -> f32 {
 }
 
 fn apps_pad(cx: &Cx) -> f32 {
-    if cx.notch() { 2.5 } else { 5.5 }
+    if cx.notch() { 2.5 } else { 6.5 }
 }
 
 /// Giá trị cho [`Cx::pointer`] khi pill rộng `pill_w`.
@@ -576,7 +576,7 @@ fn indicator_pad(cx: &Cx) -> f32 {
 }
 
 fn slot_width(cx: &Cx) -> f32 {
-    (cx.app.bar_icon() + 7.).max(28.)
+    (cx.app.bar_icon() + 9.).max(28.)
 }
 
 pub(crate) fn dock_height(cx: &Cx) -> f32 {

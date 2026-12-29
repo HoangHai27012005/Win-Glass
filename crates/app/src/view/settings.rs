@@ -883,6 +883,7 @@ fn hello_tool_name(t: Tool) -> &'static str {
         Tool::Claude => "Claude Code",
         Tool::Codex => "Codex",
         Tool::Antigravity => "Antigravity",
+        Tool::Cursor => "Cursor",
         Tool::OpenCode => "OpenCode",
         Tool::Other => t!("Công cụ khác", "Other tools"),
     }

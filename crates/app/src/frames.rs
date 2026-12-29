@@ -508,6 +508,7 @@ pub fn pop_frames(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Vec<F
         Place::WidgetPicker => view::home_overlays::widget_picker(cx, screen_w, screen_h),
         Place::HomeSettings => view::home_overlays::home_settings_sheet(cx, screen_w, screen_h),
         Place::HomeMenu => view::home_overlays::home_context_menu(cx, screen_w, screen_h),
+        Place::HomeQuota => view::home_overlays::home_quota_sheet(cx, screen_w, screen_h),
         _ => pop(cx, place, screen_w, anchor).into_iter().collect(),
     }
 }
@@ -554,7 +555,8 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
         | Place::Drawer
         | Place::WidgetPicker
         | Place::HomeSettings
-        | Place::HomeMenu => return None,
+        | Place::HomeMenu
+        | Place::HomeQuota => return None,
     };
     let previewing = matches!(place, Place::Card(Card::Windows(id)) if !id.is_empty())
         || matches!(place, Place::Card(Card::Group(_)));

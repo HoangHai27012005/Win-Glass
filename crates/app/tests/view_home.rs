@@ -307,6 +307,7 @@ fn is_backdrop_frame(f: &Frame<Action>) -> bool {
             || id == Key::of("widget-picker-backdrop")
             || id == Key::of("home-settings-backdrop")
             || id == Key::of("home-menu-backdrop")
+            || id == Key::of("home-quota-backdrop")
             || id == Key::of("drawer-menu-backdrop")
     )
 }
@@ -1231,4 +1232,143 @@ fn home_config_roundtrip() {
     assert!(edited.contains("# home roundtrip"));
     let parsed = config::parse(&edited).unwrap();
     assert_eq!(parsed.home, custom);
+}
+
+#[test]
+fn quota_card_single_provider_switcher_and_dual_windows() {
+    use pilune_core::data::{Quota, QuotaKind, QuotaSource, QuotaState, QuotaWindow, Tool};
+
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ink = Ink::new().unwrap();
+    let mut app = make_home_app(&ink, 1920, 1080);
+    app.config.home.pages[0].items = vec![
+        HomeItem::Widget { id: "w-quota".into(), kind: HomeWidgetKind::QuotaCard },
+    ];
+    app.quotas = vec![
+        Quota {
+            tool: Tool::Antigravity,
+            account: "alice@example.com".into(),
+            plan: Some("Pro".into()),
+            windows: vec![
+                QuotaWindow { kind: QuotaKind::FiveHours, used: 43, resets_at: Some(sample::NOW + 3_600) },
+                QuotaWindow { kind: QuotaKind::Week, used: 11, resets_at: Some(sample::NOW + 86_400) },
+            ],
+            source: QuotaSource::Tool,
+            state: QuotaState::Ok,
+            read_at: sample::NOW,
+        },
+        Quota {
+            tool: Tool::Antigravity,
+            account: "bob@example.com".into(),
+            plan: Some("Ultra".into()),
+            windows: vec![
+                QuotaWindow { kind: QuotaKind::FiveHours, used: 72, resets_at: Some(sample::NOW + 7_200) },
+                QuotaWindow { kind: QuotaKind::Week, used: 55, resets_at: Some(sample::NOW + 172_800) },
+            ],
+            source: QuotaSource::Tool,
+            state: QuotaState::Stale,
+            read_at: sample::NOW - 1_200,
+        },
+        Quota {
+            tool: Tool::Claude,
+            account: "claude-main".into(),
+            plan: Some("Max".into()),
+            windows: vec![
+                QuotaWindow { kind: QuotaKind::FiveHours, used: 15, resets_at: Some(sample::NOW + 3_600) },
+            ],
+            source: QuotaSource::Tool,
+            state: QuotaState::Ok,
+            read_at: sample::NOW,
+        },
+    ];
+
+    // Mặc định chỉ hiện Antigravity (không lẫn Claude) với chi tiết 5h & Tuần.
+    for (sw, sh) in [(1366.0, 768.0), (1920.0, 1080.0)] {
+        app.monitors[0].rect = Rect { x: 0, y: 0, w: sw as i32, h: sh as i32 };
+        let hs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+        check_frames_geometry(&ink, &hs, sw, sh, "quota_card");
+        let qf = hs
+            .iter()
+            .find(|f| f.id == Key::at("home-widget", "w-quota"))
+            .expect("missing quota widget frame");
+        let txt = collect_texts(std::slice::from_ref(qf), &ink).join(" | ");
+        assert!(txt.contains("Antigravity"), "{sw}x{sh}: {txt}");
+        assert!(!txt.contains("claude-main"), "{sw}x{sh} must show one provider at a time: {txt}");
+        assert!(txt.contains("alice@example.com") && txt.contains("43%") && txt.contains("11%"), "{txt}");
+        assert!(txt.contains("bob@example.com") && txt.contains("72%") && txt.contains("55%"), "{txt}");
+    }
+
+    // Bấm › chuyển sang Cursor -> không còn tài khoản Antigravity.
+    app.on(100, Msg::Do(0, Action::Home(Do::QuotaToolStep(1))));
+    assert_eq!(app.saved.quota_tool, Some(Tool::Cursor));
+    let hs = frames::home_screen(&Cx::new(&app, 0, &ink), 1920.0, 1080.0);
+    let qf = hs.iter().find(|f| f.id == Key::at("home-widget", "w-quota")).unwrap();
+    let txt = collect_texts(std::slice::from_ref(qf), &ink).join(" | ");
+    assert!(txt.contains("Cursor") && !txt.contains("alice@example.com"), "{txt}");
+
+    // Bấm › lần nữa chuyển sang Claude -> chỉ hiện claude-main.
+    app.on(110, Msg::Do(0, Action::Home(Do::QuotaToolStep(1))));
+    assert_eq!(app.saved.quota_tool, Some(Tool::Claude));
+    let hs = frames::home_screen(&Cx::new(&app, 0, &ink), 1920.0, 1080.0);
+    let qf = hs.iter().find(|f| f.id == Key::at("home-widget", "w-quota")).unwrap();
+    let txt = collect_texts(std::slice::from_ref(qf), &ink).join(" | ");
+    assert!(txt.contains("Claude") && txt.contains("claude-main"), "{txt}");
+    assert!(!txt.contains("alice@example.com"), "{txt}");
+}
+
+#[test]
+fn home_quota_overlay_manages_accounts_and_bilingual() {
+    use pilune_core::data::{Quota, QuotaKind, QuotaSource, QuotaState, QuotaWindow, Tool};
+    use pilune_core::msg::Why;
+
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ink = Ink::new().unwrap();
+    let mut app = make_home_app(&ink, 1366, 768);
+    app.quotas = vec![Quota {
+        tool: Tool::Antigravity,
+        account: "alice@example.com".into(),
+        plan: Some("Pro".into()),
+        windows: vec![
+            QuotaWindow { kind: QuotaKind::FiveHours, used: 30, resets_at: Some(sample::NOW + 3_600) },
+            QuotaWindow { kind: QuotaKind::Week, used: 20, resets_at: Some(sample::NOW + 86_400) },
+            QuotaWindow { kind: QuotaKind::ClaudeGptWeek, used: 88, resets_at: Some(sample::NOW + 86_400) },
+        ],
+        source: QuotaSource::Tool,
+        state: QuotaState::Ok,
+        read_at: sample::NOW,
+    }];
+
+    // Mở overlay Place::HomeQuota -> tạo RefreshQuota(CardOpened)
+    let fx = app.on(100, Msg::Do(0, Action::Open(Place::HomeQuota)));
+    assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::HomeQuota));
+    assert!(fx.iter().any(|e| matches!(e, pilune_core::msg::Effect::RefreshQuota(Why::CardOpened))));
+
+    // Nút Làm mới -> RefreshQuota(Manual)
+    let fx = app.on(110, Msg::Do(0, Action::Home(Do::QuotaRefresh)));
+    assert!(fx.iter().any(|e| matches!(e, pilune_core::msg::Effect::RefreshQuota(Why::Manual))));
+
+    // Thêm slot mới -> lưu vào quotas & active_quota_account
+    app.on(120, Msg::Do(0, Action::Home(Do::QuotaStartLabel("+new".into()))));
+    app.on(121, Msg::Do(0, Action::Home(Do::QuotaType("Cong viec".into()))));
+    app.on(122, Msg::Do(0, Action::Home(Do::QuotaCommitLabel)));
+    assert_eq!(app.quotas.len(), 2);
+    assert_eq!(app.saved.active_quota_account.get("antigravity").map(String::as_str), Some("Cong viec"));
+
+    // Kiểm tra hit target & song ngữ VI/EN
+    let anchor = RectF { x: 0.0, y: 0.0, w: 100.0, h: 34.0 };
+    for is_en in [false, true] {
+        lang::set_english(is_en);
+        let fs = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::HomeQuota, 1366.0, anchor);
+        assert!(fs.len() >= 2);
+        check_frames_geometry(&ink, &fs, 1366.0, 768.0, "home_quota_sheet");
+        let txt = collect_texts(&fs[1..], &ink).join(" | ");
+        assert!(txt.contains("Antigravity") && txt.contains("Cursor") && txt.contains("Claude"), "{txt}");
+        assert!(txt.contains("alice@example.com") && txt.contains("Cong viec"), "{txt}");
+    }
+    lang::set_english(false);
+
+    // Xóa slot
+    app.on(130, Msg::Do(0, Action::Home(Do::QuotaRemoveAccount(Tool::Antigravity, "Cong viec".into()))));
+    assert_eq!(app.quotas.len(), 1);
+    assert!(!app.saved.active_quota_account.contains_key("antigravity"));
 }
