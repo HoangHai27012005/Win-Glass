@@ -255,7 +255,18 @@ impl App {
         } else {
             let ports = self.side_of("dev_ports").is_some() || self.tile_visible("dev_ports");
             let walls = self.settings.as_ref().filter(|s| s.tab == crate::settings::Tab::Walls && s.find.trim().is_empty());
-            look(self.open.as_ref(), ports, self.tile_visible("project"), walls.map(|s| s.wall_ask()))
+            let mut look = look(self.open.as_ref(), ports, self.tile_visible("project"), walls.map(|s| s.wall_ask()));
+            if self.config.home.enabled {
+                for src in crate::home::HomeState::active_widget_sources(&self.config.home, self.home.page) {
+                    match src {
+                        "project" => look.project = true,
+                        "github" => look.github = true,
+                        "dev_ports" => look.ports = true,
+                        _ => {}
+                    }
+                }
+            }
+            look
         };
         if look != self.coding.private.look {
             if look.walls != self.coding.private.look.walls {

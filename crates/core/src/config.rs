@@ -31,6 +31,7 @@ pub struct Config {
     pub t3code: T3Config,
     pub apps: AppsConfig,
     pub start: StartConfig,
+    pub home: crate::home::HomeConfig,
     pub terminal: TerminalConfig,
     pub permissions: RightsConfig,
     pub keys: KeysConfig,
@@ -1294,6 +1295,7 @@ pub enum Edit {
     AppIcon(String, Option<String>),
     StartPins(Vec<String>),
     StartHidden(Vec<String>),
+    Home(crate::home::HomeConfig),
     Tray { pinned: Vec<String>, order: Vec<String> },
     CleanZones(Vec<u8>),
     AutoClean(bool),
@@ -1568,6 +1570,26 @@ alt_tab_delay = 0
 search_engines = []
 # Web search address. {} is what you typed.
 web_search = \"https://www.google.com/search?q={}\"
+
+[home]
+# Desktop home screen overlay.
+enabled = true
+# Hide native Windows desktop icons while Pilune Home is active.
+hide_desktop_icons = true
+show_search = true
+hide_labels = false
+auto_fill = true
+lock_layout = false
+default_page = 0
+# Page transition: \"slide\", \"fade\" or \"zoom\".
+transition = \"slide\"
+drawer_suggestions = true
+# Drawer background: \"auto\", \"dark\" or \"light\".
+drawer_bg = \"auto\"
+drawer_az = true
+drawer_auto_place = false
+drawer_auto_search = false
+drawer_group_color = false
 
 [permissions]
 # Shortcuts inside admin games, closing admin apps and deep RAM cleaning without asking again.
@@ -1846,6 +1868,57 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
         Edit::StartHidden(apps) => {
             let t = table_mut(&mut doc, "start")?;
             set_value(t, "hidden", str_array(apps));
+        }
+        Edit::Home(home) => {
+            let t = table_mut(&mut doc, "home")?;
+            set_value(t, "enabled", home.enabled.into());
+            set_value(t, "hide_desktop_icons", home.hide_desktop_icons.into());
+            set_value(t, "show_search", home.show_search.into());
+            set_value(t, "hide_labels", home.hide_labels.into());
+            set_value(t, "auto_fill", home.auto_fill.into());
+            set_value(t, "lock_layout", home.lock_layout.into());
+            set_value(t, "default_page", (home.default_page as i64).into());
+            set_value(t, "transition", home.transition.key_name().into());
+            set_value(t, "drawer_suggestions", home.drawer_suggestions.into());
+            set_value(t, "drawer_bg", home.drawer_bg.key_name().into());
+            set_value(t, "drawer_az", home.drawer_az.into());
+            set_value(t, "drawer_auto_place", home.drawer_auto_place.into());
+            set_value(t, "drawer_auto_search", home.drawer_auto_search.into());
+            set_value(t, "drawer_group_color", home.drawer_group_color.into());
+            t.remove("pages");
+            if !home.pages.is_empty() {
+                let mut tables = toml_edit::ArrayOfTables::new();
+                for page in &home.pages {
+                    let mut pt = toml_edit::Table::new();
+                    set_value(&mut pt, "id", page.id.as_str().into());
+                    let mut items = toml_edit::Array::new();
+                    for item in &page.items {
+                        let mut row = toml_edit::InlineTable::new();
+                        match item {
+                            crate::home::HomeItem::App { id } => {
+                                row.insert("type", "app".into());
+                                row.insert("id", id.as_str().into());
+                            }
+                            crate::home::HomeItem::Folder { id, name, style, apps } => {
+                                row.insert("type", "folder".into());
+                                row.insert("id", id.as_str().into());
+                                row.insert("name", name.as_str().into());
+                                row.insert("style", style.key_name().into());
+                                row.insert("apps", str_array(apps));
+                            }
+                            crate::home::HomeItem::Widget { id, kind } => {
+                                row.insert("type", "widget".into());
+                                row.insert("id", id.as_str().into());
+                                row.insert("kind", kind.key_name().into());
+                            }
+                        }
+                        items.push(row);
+                    }
+                    set_value(&mut pt, "items", toml_edit::Value::Array(items));
+                    tables.push(pt);
+                }
+                t.insert("pages", toml_edit::Item::ArrayOfTables(tables));
+            }
         }
         Edit::Tray { pinned, order } => {
             let t = table_mut(&mut doc, "tray")?;

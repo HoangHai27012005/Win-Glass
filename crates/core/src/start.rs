@@ -523,6 +523,10 @@ impl App {
         self.start.pinned = self.config.start.pinned.iter().flatten().filter(|id| known(id)).cloned().collect();
     }
 
+    pub(crate) fn load_start_icons(&mut self, ids: Vec<String>, fx: &mut Vec<Effect>) {
+        self.load_icons(ids, fx);
+    }
+
     fn load_icons(&mut self, ids: Vec<String>, fx: &mut Vec<Effect>) {
         let missing: Vec<String> = ids.into_iter().filter(|id| self.start.asked.insert(id.clone())).collect();
         if !missing.is_empty() {
@@ -554,8 +558,8 @@ impl App {
                 }
             }
             Event::Icons(list) => {
-                // Trả lời tới sau khi icon đã bị bỏ thì không giữ.
-                if self.start_open() || self.start.drop_icons_at.is_some() {
+                // Trả lời tới sau khi icon đã bị bỏ thì không giữ (giữ lại nếu Desktop Home đang bật).
+                if self.config.home.enabled || self.start_open() || self.start.drop_icons_at.is_some() {
                     self.start.icons.extend(list);
                 }
             }
@@ -614,7 +618,7 @@ impl App {
         s.find_at = None;
         s.turn += 1;
         let Some(monitor) = monitor else {
-            s.drop_icons_at = Some(self.now + ICONS_KEPT_MS);
+            s.drop_icons_at = (!self.config.home.enabled).then_some(self.now + ICONS_KEPT_MS);
             return;
         };
         s.drop_icons_at = None;
@@ -632,7 +636,7 @@ impl App {
         if s.find_at.take_if(|at| now >= *at).is_some() {
             fx.push(Effect::FindFiles(s.turn, s.query.trim().into()));
         }
-        if s.drop_icons_at.take_if(|at| now >= *at).is_some() {
+        if s.drop_icons_at.take_if(|at| now >= *at).is_some() && !self.config.home.enabled {
             s.icons = HashMap::new();
             s.asked = HashSet::new();
         }
@@ -678,6 +682,7 @@ mod tests {
     /// Tám app, bảy app ghim, ba dự án, hai file, một màn hình cao `h`.
     fn app(h: i32) -> App {
         let mut config = Config::default();
+        config.home.enabled = false;
         config.start.pinned = Some(["a1", "a2", "a3", "a4", "a5", "a6", "a7", "removed"].map(String::from).into());
         let mut app = App::new(config, Saved::default());
         let monitor = MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h }, scale: 1.0, hz: 60 };

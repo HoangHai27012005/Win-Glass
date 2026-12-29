@@ -107,8 +107,32 @@ pub struct Radio {
 }
 impl Radio {
     pub fn start(_worker: &Worker, emit: Emit) -> Self {
+        let memory: Arc<Mutex<Memory>> = Arc::default();
+        {
+            let mem = memory.clone();
+            let emit = emit.clone();
+            let _ = std::thread::Builder::new().name("pilune-radio-init".into()).spawn(move || {
+                let state = {
+                    let Some(_rt) = Runtime::init() else { return };
+                    states(&radios())
+                };
+                let send = {
+                    let mut m = mem.lock().unwrap();
+                    if m.airplane.changing || m.last_radios.is_some() {
+                        false
+                    } else {
+                        m.airplane.observe(state);
+                        m.last_radios = Some(state);
+                        true
+                    }
+                };
+                if send {
+                    emit(Event::Radios(state));
+                }
+            });
+        }
         let headsets = Some(HeadsetWatcher::start(emit.clone(), false));
-        Self { emit, tx: Arc::default(), memory: Arc::default(), headsets }
+        Self { emit, tx: Arc::default(), memory, headsets }
     }
     pub fn watch(&self, page: Option<ControlPage>) {
         let page = page.filter(|p| matches!(p, ControlPage::Main | ControlPage::Bluetooth | ControlPage::Wifi));

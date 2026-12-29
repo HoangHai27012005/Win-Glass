@@ -9,7 +9,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pilune_core::color::{Color, MUTED};
+use pilune_core::color::{Color, MUTED, WHITE};
 use pilune_core::data::{Bitmap, Pic};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::GENERIC_READ;
@@ -390,7 +390,7 @@ fn draw_kind<A>(
             let dots = live.as_ref().filter(|_| *secret).map(|l| "•".repeat(l.value.chars().count()));
             let (s, color) = match live {
                 Some(l) if !l.value.is_empty() => (dots.as_ref().unwrap_or(&l.value), color),
-                Some(_) => (hint, MUTED),
+                Some(_) => (hint, n.color.map_or(MUTED, |c| c.alpha(0.62))),
                 None => (hint, color),
             };
             draw_text_in(rt, s, *style, ir, n.justify, n.align, color);
@@ -1073,6 +1073,126 @@ fn draw_shape(ink: &Ink, rt: &ID2D1RenderTarget, shape: &Shape, r: RectF, radius
                 }
             }
         }
+        Shape::GlassRim {
+            width,
+            intensity,
+            accent,
+        } => {
+            if *width <= 0.0 || *intensity <= 0.0 {
+                return;
+            }
+            let k = intensity.clamp(0.0, 1.0);
+            let hw = *width * 0.5;
+            let most = ((r.h - *width) * 0.5).min((r.w - *width) * 0.5).max(0.0);
+            let rad = if radius > 0.0 { (radius - hw).clamp(0.0, most) } else { most };
+            let inner = RectF {
+                x: r.x + hw,
+                y: r.y + hw,
+                w: (r.w - *width).max(0.0),
+                h: (r.h - *width).max(0.0),
+            };
+            let rr = d2d_rrect(inner, rad);
+
+            // Pass 0: ánh sáng bề mặt kính chéo 145° mềm kiểu HyperOS 4.
+            let sheen_stops = [
+                D2D1_GRADIENT_STOP { position: 0.00, color: d2d_color(WHITE.alpha((0.12 * k).clamp(0.0, 0.15))) },
+                D2D1_GRADIENT_STOP {
+                    position: 0.22,
+                    color: d2d_color(Color { r: accent.r, g: accent.g, b: accent.b, a: (0.045 * k).clamp(0.0, 0.08) }),
+                },
+                D2D1_GRADIENT_STOP { position: 0.38, color: d2d_color(WHITE.alpha(0.0)) },
+                D2D1_GRADIENT_STOP { position: 0.78, color: d2d_color(WHITE.alpha(0.0)) },
+                D2D1_GRADIENT_STOP { position: 1.00, color: d2d_color(WHITE.alpha((0.025 * k).clamp(0.0, 0.04))) },
+            ];
+            // SAFETY: Tạo gradient chéo mềm và phủ lên hình chữ nhật bo góc trong phiên BeginDraw hợp lệ.
+            unsafe {
+                if let Ok(col) = rt.CreateGradientStopCollection(&sheen_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Vector2 { x: r.x, y: r.y },
+                        endPoint: Vector2 { x: r.x + r.w * 0.85, y: r.y + r.h },
+                    };
+                    if let Ok(sheen_brush) = rt.CreateLinearGradientBrush(&props, None, &col) {
+                        rt.FillRoundedRectangle(&rr, &sheen_brush);
+                    }
+                }
+            }
+
+            // Pass 1: viền nền mảnh đều giúp tách khối kính khỏi nền phía sau.
+            if let Some(base_brush) = solid_brush(rt, WHITE.alpha(0.16 + 0.14 * k)) {
+                // SAFETY: `rt` và `base_brush` hợp lệ trong phiên BeginDraw.
+                unsafe { rt.DrawRoundedRectangle(&rr, &base_brush, *width, None) };
+            }
+
+            // Pass 2: viền khúc xạ chéo specular 130° (sáng góc trên-trái, ấm nhẹ góc dưới-phải).
+            let rim_stops = [
+                D2D1_GRADIENT_STOP { position: 0.00, color: d2d_color(WHITE.alpha((0.72 * k).clamp(0.0, 0.92))) },
+                D2D1_GRADIENT_STOP {
+                    position: 0.18,
+                    color: d2d_color(Color { r: accent.r, g: accent.g, b: accent.b, a: (0.34 * k).clamp(0.0, 0.65) }),
+                },
+                D2D1_GRADIENT_STOP { position: 0.48, color: d2d_color(WHITE.alpha(0.03)) },
+                D2D1_GRADIENT_STOP { position: 0.82, color: d2d_color(WHITE.alpha(0.05)) },
+                D2D1_GRADIENT_STOP { position: 1.00, color: d2d_color(Color::rgb(0xffc698).alpha((0.26 * k).clamp(0.0, 0.50))) },
+            ];
+            // SAFETY: Tạo gradient tuyến tính chéo và vẽ viền bo góc trên `rt` hợp lệ.
+            unsafe {
+                if let Ok(col) = rt.CreateGradientStopCollection(&rim_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Vector2 { x: r.x, y: r.y },
+                        endPoint: Vector2 { x: r.x + r.w, y: r.y + r.h },
+                    };
+                    if let Ok(grad_brush) = rt.CreateLinearGradientBrush(&props, None, &col) {
+                        rt.DrawRoundedRectangle(&rr, &grad_brush, *width, None);
+                    }
+                }
+            }
+
+            // Pass 3: mép sáng vát trên kiểu HyperOS 4 (inner top bevel highlight) và phản quang đáy.
+            if r.w > 4.0 && r.h > 4.0 {
+                let inset = *width + 0.5;
+                let bv_w = (r.w - 2.0 * inset).max(0.0);
+                let bv_h = (r.h - 2.0 * inset).max(0.0);
+                if bv_w > 1.0 && bv_h > 1.0 {
+                    let bv_most = (bv_w * 0.5).min(bv_h * 0.5);
+                    let bv_rad = if radius > 0.0 { (radius - inset).clamp(0.0, bv_most) } else { bv_most };
+                    let bv_rect = RectF { x: r.x + inset, y: r.y + inset, w: bv_w, h: bv_h };
+                    let bv_stops = [
+                        D2D1_GRADIENT_STOP { position: 0.0, color: d2d_color(WHITE.alpha(0.42 * k)) },
+                        D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(WHITE.alpha(0.0)) },
+                    ];
+                    // SAFETY: Tạo gradient dọc cho vệt vát sáng trên và vẽ nét mảnh 1 px trên `rt` hợp lệ.
+                    unsafe {
+                        if let Ok(col) = rt.CreateGradientStopCollection(&bv_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                                startPoint: Vector2 { x: r.x, y: r.y },
+                                endPoint: Vector2 { x: r.x, y: r.y + (r.h * 0.38).max(4.0) },
+                            };
+                            if let Ok(bv_brush) = rt.CreateLinearGradientBrush(&props, None, &col) {
+                                rt.DrawRoundedRectangle(&d2d_rrect(bv_rect, bv_rad), &bv_brush, 1.0, None);
+                            }
+                        }
+                    }
+
+                    // Pass 4: phản quang caustic mảnh ở đáy trong.
+                    let bot_stops = [
+                        D2D1_GRADIENT_STOP { position: 0.0, color: d2d_color(WHITE.alpha(0.0)) },
+                        D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(WHITE.alpha(0.14 * k)) },
+                    ];
+                    // SAFETY: Tạo gradient dọc ngược cho vệt phản quang đáy trong và vẽ nét mảnh 1 px trên `rt` hợp lệ.
+                    unsafe {
+                        if let Ok(col) = rt.CreateGradientStopCollection(&bot_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                                startPoint: Vector2 { x: r.x, y: r.y + r.h * 0.72 },
+                                endPoint: Vector2 { x: r.x, y: r.y + r.h },
+                            };
+                            if let Ok(bot_brush) = rt.CreateLinearGradientBrush(&props, None, &col) {
+                                rt.DrawRoundedRectangle(&d2d_rrect(bv_rect, bv_rad), &bot_brush, 1.0, None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1492,6 +1612,41 @@ mod tests {
         assert!(!is_lit(4, 33) && !is_lit(212, 33), "Shape::Edge không được tràn ra ngoài khung");
         assert!((7..12).any(|x| is_lit(x, 33)), "Shape::Edge phải vẽ cạnh dọc bên trái");
         assert!((204..209).any(|x| is_lit(x, 33)), "Shape::Edge phải vẽ cạnh dọc bên phải");
+    }
+
+    #[test]
+    fn glass_rim_renders_specular_border_inside_bounds() {
+        let ink = Ink::new().unwrap();
+        let scene: Node<()> = row([shape(
+            Shape::GlassRim {
+                width: 1.5,
+                intensity: 0.85,
+                accent: Color::rgb(0x56b9ff),
+            },
+            Len::Px(160.0),
+            Len::Px(48.0),
+        )
+        .radius(18.0)])
+        .pad(8.0, 8.0, 8.0, 8.0);
+        let l = layout(&ink, &scene, 190.0, 72.0);
+        let b = paint(&ink, &scene, &l, 1.0);
+        let alpha = |x: u32, y: u32| b.px[((y * b.w + x) * 4 + 3) as usize];
+        let lum = |x: u32, y: u32| {
+            let i = ((y * b.w + x) * 4) as usize;
+            u32::from(b.px[i]) + u32::from(b.px[i + 1]) + u32::from(b.px[i + 2])
+        };
+
+        // Không tràn ra ngoài vùng đệm.
+        assert_eq!(alpha(2, 32), 0, "GlassRim không được vẽ ngoài mép trái");
+        assert_eq!(alpha(174, 32), 0, "GlassRim không được vẽ ngoài mép phải");
+        // Vùng trung tâm giữ hoàn toàn trong suốt.
+        assert_eq!(alpha(88, 32), 0, "GlassRim phải để trống vùng giữa");
+        // Mép trên sáng rõ (pass bevel + specular).
+        assert!((7..12).any(|y| lum(40, y) > 40), "GlassRim phải sáng rõ ở cạnh trên");
+        // Mép trên sáng hơn mép dưới (đúng hướng chiếu sáng trên-trái).
+        let top_peak = (7..12).map(|y| lum(40, y)).max().unwrap_or(0);
+        let bot_peak = (52..58).map(|y| lum(40, y)).max().unwrap_or(0);
+        assert!(top_peak > bot_peak, "mép trên ({top_peak}) phải sáng hơn mép dưới ({bot_peak})");
     }
 
     #[test]

@@ -557,7 +557,7 @@ pub fn covered<A: Clone>(node: &Node<A>, laid: &Laid) -> Vec<String> {
             layers.push(Seen { name: n.label.clone().unwrap_or(what.clone()), rect: RectF::default() });
         }
         // Vòng số liệu và viền rỗng ở giữa nên không che gì.
-        let hollow = own && matches!(n.kind, Kind::Shape(Shape::Ring { .. } | Shape::Edge { .. }));
+        let hollow = own && matches!(n.kind, Kind::Shape(Shape::Ring { .. } | Shape::Edge { .. } | Shape::GlassRim { .. }));
         if draws && n.opacity > 0.0 && !hollow {
             // Lớp đã gặp sau lớp chứa nút này thì nằm trên nút này.
             let above = layers.iter().skip(owner + 1).find(|s| rect_intersect(s.rect, rect).is_some());

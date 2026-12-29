@@ -49,6 +49,7 @@ fn main() -> ExitCode {
     }
     if has("--restore") {
         pilune_platform::procs::restore_quiet_windows();
+        pilune_platform::desktop_icons::restore();
         let done = taskbar::restore();
         // Sau khi thanh đã dừng, để nó không tắt lại banner.
         pilune_platform::banners::restore();

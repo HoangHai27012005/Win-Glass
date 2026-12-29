@@ -33,6 +33,8 @@ pub struct PowerPlan {
 }
 impl PowerPlan {
     pub fn start(worker: &Worker, emit: Emit) -> Self {
+        let emit_init = emit.clone();
+        worker.run(move || emit_init(Event::Power(read())));
         Self { worker: worker.clone(), emit, poll: Mutex::new(None) }
     }
     pub fn watch(&self, page: Option<ControlPage>) {
@@ -92,6 +94,8 @@ impl PowerPlan {
                 }
                 Set::Night(on) => {
                     night(Some(on));
+                    emit(Event::Power(read()));
+                    return;
                 }
                 _ => return,
             }

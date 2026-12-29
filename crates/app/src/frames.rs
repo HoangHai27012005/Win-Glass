@@ -1,8 +1,9 @@
 //! Đặt thanh, pill, bảng, thẻ và menu vào màn hình. Hàm thuần: cùng trạng thái thì ra cùng danh sách khung.
 
 use pilune_core::t;
-use pilune_core::color::{BLACK, Color, WHITE, adjust_chroma};
+use pilune_core::color::{BLACK, Color, WHITE, adjust_chroma, mix_color};
 use pilune_core::config::Config;
+use pilune_core::look::Material;
 use pilune_core::msg::{Action, Card, Menu, Place};
 use pilune_core::settings;
 use pilune_ui::node::{Fill, Gesture, Key, Kind, Len, Motion, Node, Shape as UiShape, row, shape, stack};
@@ -75,24 +76,45 @@ pub fn glass_fill(cx: &Cx, fill: Fill) -> Fill {
     }
     let t = cx.theme();
     let tune = t.surface.glass;
-    let base_a = tune.wash_alpha();
     let chroma = tune.chroma_scale();
     let tone = |c: Color| {
         if (chroma - 1.0).abs() < 0.01 { c } else { adjust_chroma(c, chroma) }
     };
     let top_c = tone(t.top);
     let deep_c = tone(t.deep);
-    let tint = match fill {
-        Fill::Down(_) => Fill::Down(vec![
-            (0.0, top_c.alpha((base_a + 0.06).min(0.95))),
-            (210.0, deep_c.alpha(base_a)),
-        ]),
-        Fill::Fade(_) => Fill::Fade(vec![
-            (0.0, top_c.alpha((base_a + 0.04).min(0.95))),
-            (1.0, deep_c.alpha(base_a)),
-        ]),
-        Fill::Color(_) | Fill::Pic(_) => Fill::Color(deep_c.alpha(base_a)),
-        Fill::Glass(_) => return fill,
+    let tint = if t.surface.material == Material::LiquidGlass {
+        let base_a = tune.liquid_wash_alpha();
+        let spec = tune.liquid_specular();
+        let top_sheen = mix_color(top_c, WHITE, 0.16 + 0.10 * spec);
+        let top_a = (base_a * 0.72 + 0.06 * spec).min(0.65);
+        let bot_a = (base_a + 0.10).min(0.75);
+        match fill {
+            Fill::Down(_) => Fill::Down(vec![
+                (0.0, top_sheen.alpha(top_a)),
+                (85.0, top_c.alpha(base_a)),
+                (210.0, deep_c.alpha(bot_a)),
+            ]),
+            Fill::Fade(_) | Fill::Color(_) | Fill::Pic(_) => Fill::Fade(vec![
+                (0.0, top_sheen.alpha(top_a)),
+                (0.42, top_c.alpha(base_a)),
+                (1.0, deep_c.alpha(bot_a)),
+            ]),
+            Fill::Glass(_) => return fill,
+        }
+    } else {
+        let base_a = tune.wash_alpha();
+        match fill {
+            Fill::Down(_) => Fill::Down(vec![
+                (0.0, top_c.alpha((base_a + 0.06).min(0.95))),
+                (210.0, deep_c.alpha(base_a)),
+            ]),
+            Fill::Fade(_) => Fill::Fade(vec![
+                (0.0, top_c.alpha((base_a + 0.04).min(0.95))),
+                (1.0, deep_c.alpha(base_a)),
+            ]),
+            Fill::Color(_) | Fill::Pic(_) => Fill::Color(deep_c.alpha(base_a)),
+            Fill::Glass(_) => return fill,
+        }
     };
     Fill::Glass(Box::new(tint))
 }
@@ -119,7 +141,7 @@ fn scale_node_radii(n: &mut Node<Action>, l: &Laid, factor: f32) {
 }
 
 /// Áp hệ số bo góc chung và viền mảnh 1 px tại một điểm duy nhất khi dựng khung.
-fn decorate(cx: &Cx, mut f: Frame<Action>, allow_border: bool) -> Frame<Action> {
+pub(crate) fn decorate(cx: &Cx, mut f: Frame<Action>, allow_border: bool) -> Frame<Action> {
     let s = cx.theme().surface;
     let factor = s.corners.factor();
     if (factor - 1.0).abs() >= 0.001 {
@@ -127,15 +149,29 @@ fn decorate(cx: &Cx, mut f: Frame<Action>, allow_border: bool) -> Frame<Action> 
         let laid = layout(cx.ink, &f.content, f.rect.w, f.rect.h);
         scale_node_radii(&mut f.content, &laid, factor);
     }
-    if allow_border && s.thin_border && !is_clear(&f.fill) {
+    if allow_border && !is_clear(&f.fill) {
         let edge_r = f.radius[0].max(f.radius[2]);
-        let border = shape(
-            UiShape::Edge { width: 1.0, value: 1.0, color: WHITE.alpha(0.14) },
-            Len::Px(f.rect.w),
-            Len::Px(f.rect.h),
-        )
-        .radius(edge_r);
-        f.content = stack([f.content, border]).size(f.rect.w, f.rect.h);
+        if s.material == Material::LiquidGlass {
+            let rim = shape(
+                UiShape::GlassRim {
+                    width: 1.25,
+                    intensity: s.glass.liquid_specular(),
+                    accent: cx.theme().accent_light,
+                },
+                Len::Px(f.rect.w),
+                Len::Px(f.rect.h),
+            )
+            .radius(edge_r);
+            f.content = stack([f.content, rim]).size(f.rect.w, f.rect.h);
+        } else if s.thin_border {
+            let border = shape(
+                UiShape::Edge { width: 1.0, value: 1.0, color: WHITE.alpha(0.14) },
+                Len::Px(f.rect.w),
+                Len::Px(f.rect.h),
+            )
+            .radius(edge_r);
+            f.content = stack([f.content, border]).size(f.rect.w, f.rect.h);
+        }
     }
     f
 }
@@ -458,6 +494,24 @@ pub fn same_spot(a: &Place, b: &Place) -> bool {
     }
 }
 
+/// Các khung của cửa sổ Màn hình chính (desktop home layer).
+pub fn home_screen(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
+    view::home::home_frames(cx, screen_w, screen_h)
+}
+
+/// Các khung của cửa sổ pop, gồm cả thẻ/menu neo vào thanh và các overlay toàn màn hình.
+pub fn pop_frames(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Vec<Frame<Action>> {
+    let screen_h = cx.screen_h();
+    match place {
+        Place::Folder(id) => view::home_overlays::folder_overlay(cx, id, screen_w, screen_h),
+        Place::Drawer => view::drawer::drawer_overlay(cx, screen_w, screen_h),
+        Place::WidgetPicker => view::home_overlays::widget_picker(cx, screen_w, screen_h),
+        Place::HomeSettings => view::home_overlays::home_settings_sheet(cx, screen_w, screen_h),
+        Place::HomeMenu => view::home_overlays::home_context_menu(cx, screen_w, screen_h),
+        _ => pop(cx, place, screen_w, anchor).into_iter().collect(),
+    }
+}
+
 /// Khung của thẻ hoặc menu, chảy ra từ `anchor` và nằm trọn trong màn hình.
 pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame<Action>> {
     // Pill và thanh ở hai mép khác nhau thì thẻ đi theo thứ nó chảy ra.
@@ -493,7 +547,14 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
             };
             ("menu", view::menu(cx, m).key(key, Motion::Slide), false)
         }
-        Place::Panel(_) | Place::Chat | Place::Start => return None,
+        Place::Panel(_)
+        | Place::Chat
+        | Place::Start
+        | Place::Folder(_)
+        | Place::Drawer
+        | Place::WidgetPicker
+        | Place::HomeSettings
+        | Place::HomeMenu => return None,
     };
     let previewing = matches!(place, Place::Card(Card::Windows(id)) if !id.is_empty())
         || matches!(place, Place::Card(Card::Group(_)));
@@ -511,7 +572,8 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
             view::dock_height(cx) + cx.bar_gap()
         }
         _ => cx.app.bar_height() + 8. + cx.bar_gap(),
-    };
+    }
+    .clamp(EDGE, (cx.screen_h() - EDGE - size.h).max(EDGE));
     let rect = RectF { x, y, w: size.w, h: size.h };
     let in_start = matches!(place, Place::Menu(Menu::StartApp(_)));
     Some(decorate(

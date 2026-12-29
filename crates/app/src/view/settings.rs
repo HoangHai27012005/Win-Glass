@@ -1827,11 +1827,19 @@ fn material_group(cx: &Cx, s: &Settings) -> N {
     }
 
     if matches!(mat, Material::FrostedGlass | Material::LiquidGlass) {
+        let is_liquid = mat == Material::LiquidGlass;
         rows.extend(cx.app.glass_block.map(glass_help));
         rows.push(
             line(vec![
                 row([icon("f-sparkle", 16.0).color(accent)]).size(22.0, 22.0).center(),
-                words(t!("Tuỳ chỉnh kính mờ", "Adjust frosted glass"), t!("Thay đổi hiển thị ngay trên thanh, bảng, thẻ và Start", "Preview live on the bar, panels, cards and Start")),
+                words(
+                    if is_liquid {
+                        t!("Tuỳ chỉnh kính lỏng", "Adjust liquid glass")
+                    } else {
+                        t!("Tuỳ chỉnh kính mờ", "Adjust frosted glass")
+                    },
+                    t!("Thay đổi hiển thị ngay trên thanh, bảng, thẻ và Start", "Preview live on the bar, panels, cards and Start"),
+                ),
                 button(t!("Về mặc định", "Reset"), act(Do::ResetGlass)),
             ])
             .h(Len::Px(52.0)),
@@ -1843,9 +1851,26 @@ fn material_group(cx: &Cx, s: &Settings) -> N {
             glass_slider(t!("Độ phủ màu", "Opacity"), g.glass_tint, 1, accent),
         ));
         rows.push(setting(
-            t!("Độ đậm màu", "Tint"),
-            t!("Độ rực sắc màu chủ đề pha lên lớp kính", "Theme color intensity on glass"),
-            glass_slider(t!("Độ đậm màu", "Tint"), g.glass_saturation, 2, accent),
+            if is_liquid {
+                t!("Độ khúc xạ & sắc", "Refraction & tint")
+            } else {
+                t!("Độ đậm màu", "Tint")
+            },
+            if is_liquid {
+                t!("Độ rực sắc nền và độ sáng viền khúc xạ kính lỏng", "Backdrop vividness and specular rim glow")
+            } else {
+                t!("Độ rực sắc màu chủ đề pha lên lớp kính", "Theme color intensity on glass")
+            },
+            glass_slider(
+                if is_liquid {
+                    t!("Độ khúc xạ & sắc", "Refraction & tint")
+                } else {
+                    t!("Độ đậm màu", "Tint")
+                },
+                g.glass_saturation,
+                2,
+                accent,
+            ),
         ));
     }
     group(t!("Chất liệu nền", "Background"), rows)

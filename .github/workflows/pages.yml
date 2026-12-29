@@ -2,7 +2,7 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ["site/**", "docs/**", "*.md", ".github/workflows/pages.yml"]
+    paths: ["site/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
       - run: npm install --prefix site --no-audit --no-fund --ignore-scripts
-      - run: node site/build.mjs https://junndung.github.io/pilune/
+      - run: node site/build.mjs https://hoanghai27012005.github.io/Win-Glass/
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: dist/site

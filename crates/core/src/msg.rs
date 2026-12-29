@@ -172,6 +172,11 @@ pub enum Place {
     /// Thẻ chảy ra từ cụm.
     Card(Card),
     Menu(Menu),
+    Folder(String),
+    Drawer,
+    WidgetPicker,
+    HomeSettings,
+    HomeMenu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -569,6 +574,7 @@ pub enum Action {
     Sort(crate::sort::Do),
     Widget(widget::Do),
     Settings(settings::Do),
+    Home(crate::home::Do),
 
     /// Đang kéo file qua pill (`true`) hoặc rời đi (`false`).
     ShelfDrag(bool),
@@ -772,6 +778,7 @@ pub enum Effect {
     Media(MediaKey),
     /// Nhảy tới chỗ này của bài đang phát.
     Seek(Ms),
+    ScrollPop(i32),
     /// Đọc mật khẩu của mạng Wi-Fi đang nối. Trả lời bằng [`Event::WifiKey`].
     WifiKey,
     /// Chép mã đăng nhập hoặc mật khẩu: không vào lịch sử clipboard. Trả lời bằng [`Event::Copied`].
@@ -799,6 +806,7 @@ pub enum Effect {
     OpenConfig,
     OpenLicenses,
     ShowTaskbar,
+    DesktopIcons(bool),
     SetAutostart(bool),
     CheckUpdate,
     InstallUpdate,

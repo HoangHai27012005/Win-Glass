@@ -7,7 +7,7 @@ import { Marked } from 'marked';
 import TEXT from './text.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), out = join(root, 'dist/site'), base = (process.argv[2] || '').replace(/\/?$/, '/');
-const REPO = 'https://github.com/JunnDung/pilune', read = f => readFileSync(join(root, f), 'utf8').replace(/\r/g, '');
+const REPO = 'https://github.com/HoangHai27012005/Win-Glass', read = f => readFileSync(join(root, f), 'utf8').replace(/\r/g, '');
 const DOCS = { 'docs/plugins.md': 'Plugins', 'docs/plugin-reference.md': 'Plugin reference', 'docs/mail-sign-in.md': 'Mail sign-in', 'docs/architecture.md': 'Architecture', 'CONTRIBUTING.md': 'Contributing', 'PRIVACY.md': 'Privacy', 'SECURITY.md': 'Security', 'CHANGELOG.md': 'Changelog' };
 const slugOf = f => posix.basename(f, '.md').toLowerCase(), slug = t => t.toLowerCase().replace(/<[^>]+>|`/g, '').replace(/&\w+;/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().replace(/\s/g, '-');
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');

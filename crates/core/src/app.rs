@@ -344,6 +344,7 @@ pub struct App {
 
     pub chat: crate::ask::Chat,
     pub start: Start,
+    pub home: crate::home::HomeState,
     /// Đang giữ Alt để chọn cửa sổ.
     pub switch: Option<Switch>,
     pub control: Control,
@@ -546,6 +547,7 @@ impl App {
             cleaning: CleanState::Idle,
             chat: Default::default(),
             start: Start::default(),
+            home: crate::home::HomeState::default(),
             switch: None,
             control: Control::default(),
             coding: Coding::default(),
@@ -702,7 +704,19 @@ impl App {
                         self.set_open(None, &mut fx);
                     }
                 }
+                let prev_home_enabled = self.config.home.enabled;
+                let prev_hide_icons = self.config.home.hide_desktop_icons;
                 self.on_config(now, *cfg);
+                if self.config.home.enabled != prev_home_enabled || self.config.home.hide_desktop_icons != prev_hide_icons {
+                    if self.config.home.enabled {
+                        fx.push(Effect::DesktopIcons(self.config.home.hide_desktop_icons));
+                        self.home_sync_startup(&mut fx);
+                    } else if prev_home_enabled {
+                        fx.push(Effect::DesktopIcons(false));
+                    }
+                } else {
+                    self.home_sync_startup(&mut fx);
+                }
                 self.sync_open_group(&mut fx);
                 self.advance_timers(now, &mut fx);
             }
@@ -1220,6 +1234,7 @@ impl App {
 
         self.dock_tick(now, fx);
         self.start_tick(now, fx);
+        self.home.tick(now);
         self.control_tick(now, fx);
         self.coding_tick(now, fx);
         self.widgets_tick(now, fx);
@@ -1380,6 +1395,7 @@ impl App {
         for at in [
             self.dock_wake(),
             self.start_wake(),
+            self.home.toast.as_ref().map(|t| t.1),
             self.control_wake(),
             self.coding_wake(),
             self.sweep.until,
@@ -1701,6 +1717,9 @@ impl App {
             self.set_open(None, fx);
         }
         self.clear_hidden_hover(|m| m >= count);
+        if count > 0 {
+            self.home_sync_startup(fx);
+        }
     }
 
     // Khi thanh biến mất, Windows không còn báo chuột rời pill.
@@ -1832,9 +1851,47 @@ impl App {
             | Event::Config(_)
             | Event::Monitors(_) => {}
             Event::Installed(_) => {
+                let prev_ids: std::collections::HashSet<String> = if self.start.apps.is_empty() {
+                    std::collections::HashSet::new()
+                } else {
+                    self.start.apps.iter().map(|a| a.id.clone()).collect()
+                };
                 self.start_event(ev, fx);
                 self.rebuild_apps();
                 self.sync_open_group(fx);
+                if self.config.home.enabled {
+                    self.home.ensure_seeded(&mut self.config.home, &self.start.apps, self.start.pinned.as_slice());
+                    if self.config.home.drawer_auto_place
+                        && !self.config.home.lock_layout
+                        && !prev_ids.is_empty()
+                    {
+                        let mut existing: std::collections::HashSet<String> =
+                            crate::home::HomeState::collect_app_ids(&self.config.home).into_iter().collect();
+                        let mut added = false;
+                        if self.config.home.pages.is_empty() {
+                            self.config.home.pages.push(crate::home::HomePage {
+                                id: "page-1".into(),
+                                items: Vec::new(),
+                            });
+                        }
+                        if let Some(last) = self.config.home.pages.last_mut() {
+                            for app in &self.start.apps {
+                                if !app.loose && !prev_ids.contains(&app.id) && existing.insert(app.id.clone()) {
+                                    last.items.push(crate::home::HomeItem::App { id: app.id.clone() });
+                                    added = true;
+                                }
+                            }
+                        }
+                        if added {
+                            fx.push(Effect::EditConfig(Edit::Home(self.config.home.clone())));
+                        }
+                    }
+                    let mut ids = crate::home::HomeState::collect_app_ids(&self.config.home);
+                    if matches!(self.open, Some(Open { place: Place::Drawer, .. })) {
+                        ids.extend(self.start.apps.iter().map(|a| a.id.clone()));
+                    }
+                    self.home_load_missing_icons(ids, fx);
+                }
             }
             Event::Repos(_) | Event::Recent(_) | Event::Files(..) => {
                 self.start_event(ev, fx);
@@ -2477,6 +2534,9 @@ impl App {
                 if self.start_back(fx) {
                     return;
                 }
+                if self.home_back(fx) {
+                    return;
+                }
                 if self.group_rename.take().is_some() {
                     return;
                 }
@@ -2520,10 +2580,18 @@ impl App {
                 };
                 match entry.windows.as_slice() {
                     [] => {
+                        let unix = self.unix();
+                        crate::search::remember(&mut self.saved.uses, &entry.id, unix);
+                        self.unsaved = true;
                         self.set_open(None, fx);
                         fx.push(Effect::Launch(entry.id));
                     }
                     [w] => {
+                        if !w.active {
+                            let unix = self.unix();
+                            crate::search::remember(&mut self.saved.uses, &entry.id, unix);
+                            self.unsaved = true;
+                        }
                         self.set_open(None, fx);
                         self.toggle_window(w, fx);
                     }
@@ -2559,6 +2627,9 @@ impl App {
             }
             Action::AppNew(id) => {
                 self.state.app_cycle = None;
+                let unix = self.unix();
+                crate::search::remember(&mut self.saved.uses, &id, unix);
+                self.unsaved = true;
                 self.set_open(None, fx);
                 fx.push(Effect::Launch(id));
             }
@@ -3213,6 +3284,7 @@ impl App {
                 }
             }
             Action::TaskMgr(what) => self.taskmgr_do(now, mon, what, fx),
+            Action::Home(what) => self.home_do(now, mon, what, fx),
             Action::OpenLicenses => fx.push(Effect::OpenLicenses),
             Action::CheckUpdate => fx.push(Effect::CheckUpdate),
             Action::InstallUpdate => fx.push(Effect::InstallUpdate),
@@ -3382,6 +3454,7 @@ impl App {
             }
         }
         self.start_moved(before.as_ref(), fx);
+        self.home_moved(before.as_ref(), fx);
         self.control_moved(before.as_ref(), fx);
     }
 

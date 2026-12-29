@@ -159,6 +159,8 @@ pub enum Shape {
     /// Viền chạy quanh nút, vẽ `value` phần chu vi, bắt đầu từ giữa cạnh trên. Hai đầu tròn như pill, trừ khi nút có
     /// [`Node::radius`].
     Edge { width: f32, value: f32, color: Color },
+    /// Viền khúc xạ specular kiểu kính lỏng (sáng mép trên-trái, ánh sắc lạnh/ấm nhẹ).
+    GlassRim { width: f32, intensity: f32, accent: Color },
 }
 
 // Nội dung văn bản và ô nhập có thể là mã ghép đôi hoặc mật khẩu.
@@ -912,6 +914,7 @@ fn scale_shape(shape: Shape, k: f32) -> Shape {
         Shape::Bar { value, color, track } => Shape::Bar { value, color, track },
         Shape::Line { points, width, color, area } => Shape::Line { points, width: width * k, color, area },
         Shape::Edge { width, value, color } => Shape::Edge { width: width * k, value, color },
+        Shape::GlassRim { width, intensity, accent } => Shape::GlassRim { width: width * k, intensity, accent },
     }
 }
 

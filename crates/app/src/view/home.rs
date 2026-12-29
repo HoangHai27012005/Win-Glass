@@ -1,0 +1,1128 @@
+//! Desktop Home Screen canvas: responsive grid, folders, widgets, edit mode, dock, and page chrome.
+
+use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WHITE, mix_color};
+use pilune_core::data::WallTab;
+use pilune_core::home::{Do, FolderStyle, HomeItem, HomeMenuTarget, HomeWidgetKind, TransitionEffect};
+use pilune_core::msg::{Action, Card, Place};
+use pilune_core::{t, tf};
+use pilune_ui::node::{
+    Align, Fill, Gesture, Key, Kind, Len, Node, Shape as UiShape, col, icon, pic, row, shape,
+    space, stack, text,
+};
+use pilune_ui::{Frame, RectF, Shadow};
+
+use crate::frames;
+
+use super::home_widgets::{self, ink_on};
+use super::{Cx, ellipsis};
+
+const CLEAR: Fill = Fill::Color(BLACK.alpha(0.0));
+const DOCK_H: f32 = 68.0;
+const DOCK_BOTTOM_MARGIN: f32 = 14.0;
+const SEARCH_W: f32 = 210.0;
+const SEARCH_H: f32 = 38.0;
+const DOTS_H: f32 = 34.0;
+const EDIT_TOOLBAR_H: f32 = 86.0;
+const FALLBACK_COLORS: [u32; 7] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEF4444, 0x06B6D4, 0xEC4899];
+
+#[derive(Clone, Copy, Debug)]
+struct GridSpec {
+    cols: usize,
+    rows: usize,
+    cell_w: f32,
+    cell_h: f32,
+    gap: f32,
+    pad_x: f32,
+    pad_top: f32,
+    show_dock: bool,
+    dock_y: f32,
+    dots_y: f32,
+    search_y: f32,
+    safe_top: f32,
+    safe_bottom: f32,
+}
+
+impl GridSpec {
+    fn compute(cx: &Cx, screen_w: f32, screen_h: f32, editing: bool) -> Self {
+        let bar_h = frames::bar_strip(&cx.app.config).abs();
+        let below = cx.below();
+        let (mut safe_top, mut safe_bottom) = if below { (0.0, bar_h) } else { (bar_h, 0.0) };
+        if cx.apart() && cx.app.config.pill.reserve_space {
+            let pill_h = cx.app.config.bar_height_reserved();
+            if cx.app.config.pill_below() {
+                safe_bottom += pill_h;
+            } else {
+                safe_top += pill_h;
+            }
+        }
+        let show_dock = !below;
+        let show_search = cx.app.config.home.show_search;
+
+        let dock_y = screen_h - safe_bottom - DOCK_BOTTOM_MARGIN - DOCK_H;
+        let bottom_anchor = if show_dock {
+            dock_y - 10.0
+        } else {
+            screen_h - safe_bottom - 12.0
+        };
+        let dots_y = bottom_anchor - DOTS_H;
+        let search_y = dots_y - if show_search { SEARCH_H + 8.0 } else { 0.0 };
+
+        let top_chrome = if editing { 70.0 } else { 12.0 };
+        let bottom_chrome = if editing {
+            166.0
+        } else if show_dock && show_search {
+            172.0
+        } else if show_dock {
+            128.0
+        } else if show_search {
+            92.0
+        } else {
+            48.0
+        };
+
+        let (cols, rows, base_cw, base_ch, base_gap) = if screen_w < 1600.0 {
+            (10usize, 5usize, 112.0_f32, 98.0_f32, 12.0_f32)
+        } else if screen_w < 2200.0 {
+            (12usize, 6usize, 132.0_f32, 122.0_f32, 16.0_f32)
+        } else {
+            (14usize, 7usize, 148.0_f32, 152.0_f32, 18.0_f32)
+        };
+
+        let avail_w = (screen_w - 48.0).max(400.0);
+        let avail_h = (screen_h - safe_top - safe_bottom - top_chrome - bottom_chrome - 8.0).max(260.0);
+        let max_cw = (avail_w - base_gap * (cols as f32 - 1.0)) / cols as f32;
+        let max_ch = (avail_h - base_gap * (rows as f32 - 1.0)) / rows as f32;
+
+        let cell_w = base_cw.min(max_cw).max(64.0);
+        let cell_h = base_ch.min(max_ch).max(60.0);
+        let grid_w = cols as f32 * cell_w + (cols - 1) as f32 * base_gap;
+        let grid_h = rows as f32 * cell_h + (rows - 1) as f32 * base_gap;
+
+        let pad_x = ((screen_w - grid_w) * 0.5).max(16.0);
+        let pad_top = safe_top + top_chrome + ((avail_h - grid_h) * 0.35).max(0.0);
+
+        Self {
+            cols,
+            rows,
+            cell_w,
+            cell_h,
+            gap: base_gap,
+            pad_x,
+            pad_top,
+            show_dock,
+            dock_y,
+            dots_y,
+            search_y,
+            safe_top,
+            safe_bottom,
+        }
+    }
+
+    fn slot_rect(&self, c: usize, r: usize, span_c: usize, span_r: usize) -> RectF {
+        RectF {
+            x: self.pad_x + c as f32 * (self.cell_w + self.gap),
+            y: self.pad_top + r as f32 * (self.cell_h + self.gap),
+            w: span_c as f32 * self.cell_w + span_c.saturating_sub(1) as f32 * self.gap,
+            h: span_r as f32 * self.cell_h + span_r.saturating_sub(1) as f32 * self.gap,
+        }
+    }
+}
+
+fn make_frame(id: Key, rect: RectF, radius: [f32; 4], fill: Fill, shadow: Shadow, content: Node<Action>) -> Frame<Action> {
+    Frame {
+        id,
+        rect,
+        radius,
+        fill,
+        shadow,
+        opacity: 1.0,
+        from: None,
+        into: None,
+        content,
+        enter: None,
+        leave: None,
+    }
+}
+
+fn fallback_color(id: &str) -> Color {
+    let h = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |acc, b| (acc ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    Color::rgb(FALLBACK_COLORS[(h as usize) % FALLBACK_COLORS.len()])
+}
+
+fn app_initial(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>())
+        .unwrap_or_else(|| "?".into())
+}
+
+/// Renders an app icon wrapped in a liquid-glass squircle bezel (shared by Home, overlays, widgets, and Drawer).
+pub(crate) fn glass_app_tile(cx: &Cx, id: &str, size: f32) -> Node<Action> {
+    let name = cx.app.app_display_name(id);
+    glass_app_tile_named(cx, id, &name, size)
+}
+
+/// Same as [`glass_app_tile`] when the caller already resolved the display name.
+pub(crate) fn glass_app_tile_named(cx: &Cx, id: &str, name: &str, size: f32) -> Node<Action> {
+    let outer_r = (size * 0.285).round().clamp(8.0, 18.0);
+    if size < 30.0 {
+        let mini_r = (size * 0.25).clamp(3.0, 8.0);
+        if let Some(p) = cx.app.app_icon(id) {
+            return pic(p, size, size).radius(mini_r);
+        }
+        let bg = fallback_color(id).alpha(0.92);
+        let font_sz = (size * 0.44).clamp(7.0, 14.0);
+        return row([text(app_initial(name), font_sz, 700).color(ink_on(bg))])
+            .size(size, size)
+            .bg(bg)
+            .radius(mini_r)
+            .center();
+    }
+
+    let inner_sz = (size * 0.74).round();
+    let inner_r = (inner_sz * 0.24).round();
+    let inner = if let Some(p) = cx.app.app_icon(id) {
+        pic(p, inner_sz, inner_sz).radius(inner_r)
+    } else {
+        let bg = fallback_color(id).alpha(0.92);
+        let font_sz = (inner_sz * 0.44).clamp(10.0, 24.0);
+        row([text(app_initial(name), font_sz, 700).color(ink_on(bg))])
+            .size(inner_sz, inner_sz)
+            .bg(bg)
+            .radius(inner_r)
+            .center()
+    };
+
+    let t = cx.theme();
+    let bezel_fill = Fill::Fade(vec![
+        (0.0, mix_color(t.top, WHITE, 0.18).alpha(0.58)),
+        (0.42, t.top.alpha(0.46)),
+        (1.0, t.deep.alpha(0.68)),
+    ]);
+    let rim = shape(
+        UiShape::GlassRim {
+            width: 1.15,
+            intensity: t.surface.glass.liquid_specular().max(0.65),
+            accent: t.accent_light,
+        },
+        Len::Px(size),
+        Len::Px(size),
+    )
+    .radius(outer_r);
+
+    stack([
+        Node::new(Kind::Space).size(size, size).fill(bezel_fill).radius(outer_r),
+        row([inner]).size(size, size).center(),
+        rim,
+    ])
+    .size(size, size)
+}
+
+fn label_pill(label: &str, max_w: f32) -> Node<Action> {
+    row([ellipsis(label, 12.0, 500).color(WHITE).max_w((max_w - 12.0).max(24.0))])
+        .pad(6.0, 2.0, 6.0, 2.0)
+        .bg(BLACK.alpha(0.60))
+        .radius(8.0)
+        .center()
+}
+
+fn occ_free(occ: &[bool], cols: usize, rows: usize, c: usize, r: usize, sc: usize, sr: usize) -> bool {
+    if c + sc > cols || r + sr > rows {
+        return false;
+    }
+    for rr in r..r + sr {
+        for cc in c..c + sc {
+            if occ[rr * cols + cc] {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn occ_mark(occ: &mut [bool], cols: usize, c: usize, r: usize, sc: usize, sr: usize) {
+    for rr in r..r + sr {
+        for cc in c..c + sc {
+            occ[rr * cols + cc] = true;
+        }
+    }
+}
+
+fn first_free(occ: &[bool], cols: usize, rows: usize, sc: usize, sr: usize) -> Option<(usize, usize)> {
+    for r in 0..rows {
+        for c in 0..cols {
+            if occ_free(occ, cols, rows, c, r, sc, sr) {
+                return Some((c, r));
+            }
+        }
+    }
+    None
+}
+
+fn first_free_from(occ: &[bool], cols: usize, rows: usize, start_r: usize, sc: usize, sr: usize) -> Option<(usize, usize)> {
+    for r in start_r.min(rows)..rows {
+        for c in 0..cols {
+            if occ_free(occ, cols, rows, c, r, sc, sr) {
+                return Some((c, r));
+            }
+        }
+    }
+    first_free(occ, cols, rows, sc, sr)
+}
+
+fn transition_from(effect: TransitionEffect, dir: i8, rect: RectF) -> RectF {
+    match effect {
+        TransitionEffect::Slide => RectF {
+            x: rect.x + if dir > 0 { 96.0 } else { -96.0 },
+            ..rect
+        },
+        TransitionEffect::Zoom => RectF {
+            x: rect.x + rect.w * 0.08,
+            y: rect.y + rect.h * 0.08,
+            w: rect.w * 0.84,
+            h: rect.h * 0.84,
+        },
+        TransitionEffect::Fade => RectF { y: rect.y + 8.0, ..rect },
+    }
+}
+
+fn wheel_page(delta: i32) -> Action {
+    Action::Home(Do::PageStep(if delta < 0 { 1 } else { -1 }))
+}
+
+fn widget_radius(kind: HomeWidgetKind) -> f32 {
+    if kind.is_quick_toggle() {
+        20.0
+    } else if kind.span() == (2, 1) {
+        22.0
+    } else {
+        26.0
+    }
+}
+
+fn base_glass_fill(cx: &Cx) -> Fill {
+    frames::glass_fill(cx, Fill::Color(cx.theme().deep.alpha(0.72)))
+}
+
+fn edit_overlay_controls(
+    cx: &Cx,
+    item: &HomeItem,
+    w: f32,
+    h: f32,
+) -> Vec<Node<Action>> {
+    let locked = cx.app.config.home.lock_layout;
+    let item_id = item.item_id().to_string();
+    let mut overlays = Vec::new();
+
+    // Top-left remove badge (28x28).
+    let remove_btn = row([
+        row([icon("f-subtract", 12.0).color(WHITE)])
+            .size(22.0, 22.0)
+            .bg(if locked { BAD.alpha(0.45) } else { BAD })
+            .radius(11.0)
+            .center(),
+    ])
+    .size(28.0, 28.0)
+    .center()
+    .opacity(if locked { 0.55 } else { 1.0 })
+    .button(t!("Gỡ mục", "Remove item"), Action::Home(Do::RemoveItem(item_id.clone())));
+
+    overlays.push(
+        row([remove_btn])
+            .size(w, h)
+            .pad(2.0, 2.0, 2.0, 2.0)
+            .justify(Align::Start)
+            .align(Align::Start),
+    );
+
+    // Top-right multi-select checkbox for apps (28x28).
+    if item.is_app() {
+        let selected = cx.app.home.selected.iter().any(|x| x == &item_id);
+        let accent = cx.theme().accent;
+        let check_inner = if selected {
+            row([icon("f-checkmark", 12.0).color(ink_on(accent))])
+                .size(22.0, 22.0)
+                .bg(accent)
+                .radius(11.0)
+                .center()
+        } else {
+            stack([
+                row([])
+                    .size(22.0, 22.0)
+                    .bg(BLACK.alpha(0.50))
+                    .radius(11.0),
+                shape(
+                    UiShape::Edge { width: 1.5, value: 1.0, color: WHITE.alpha(0.55) },
+                    Len::Px(22.0),
+                    Len::Px(22.0),
+                )
+                .radius(11.0),
+            ])
+            .size(22.0, 22.0)
+        };
+        let check_btn = row([check_inner])
+            .size(28.0, 28.0)
+            .center()
+            .button(
+                if selected { t!("Bỏ chọn ứng dụng", "Deselect app") } else { t!("Chọn ứng dụng", "Select app") },
+                Action::Home(Do::ToggleSelect(item_id.clone())),
+            );
+        overlays.push(
+            row([check_btn])
+                .size(w, h)
+                .pad(2.0, 2.0, 2.0, 2.0)
+                .justify(Align::End)
+                .align(Align::Start),
+        );
+    }
+
+    // Folder resize pill (>= 64x28).
+    if let HomeItem::Folder { id, style, .. } = item {
+        let next_tag = match style {
+            FolderStyle::Large => "2×2",
+            FolderStyle::Compact => "1×1",
+        };
+        let pill = row([
+            icon("f-scale-fill", 12.0).color(WHITE),
+            text(next_tag, 11.5, 600).color(WHITE),
+        ])
+        .w(Len::Px(68.0))
+        .h(Len::Px(28.0))
+        .gap(5.0)
+        .bg(BLACK.alpha(0.68))
+        .hover(BLACK.alpha(0.82))
+        .radius(14.0)
+        .center()
+        .button(t!("Đổi cỡ thư mục", "Resize folder"), Action::Home(Do::ToggleFolderStyle(id.clone())));
+
+        overlays.push(
+            row([pill])
+                .size(w, h)
+                .pad(4.0, 4.0, 4.0, 8.0)
+                .justify(Align::Center)
+                .align(Align::End),
+        );
+    }
+
+    overlays
+}
+
+fn app_node(cx: &Cx, id: &str, w: f32, h: f32, hide_labels: bool) -> Node<Action> {
+    let name = cx.app.app_display_name(id);
+    let icon_sz = 56.0_f32.min(w - 8.0).min(h - if hide_labels { 8.0 } else { 28.0 }).max(32.0);
+    let mut kids = vec![glass_app_tile_named(cx, id, &name, icon_sz)];
+    if !hide_labels {
+        kids.push(label_pill(&name, w));
+    }
+    col(kids)
+        .size(w, h)
+        .gap(6.0)
+        .center()
+        .button(name, Action::AppOpen(id.to_string()))
+        .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::App(id.to_string()))))
+}
+
+fn compact_folder_node(cx: &Cx, fid: &str, name: &str, apps: &[String], w: f32, h: f32, hide_labels: bool) -> Node<Action> {
+    let box_sz = 56.0_f32.min(w - 8.0).min(h - if hide_labels { 8.0 } else { 28.0 }).max(40.0);
+    let mini_sz = 12.0_f32;
+    let mini_gap = 3.0_f32;
+    let mut rows_3x3 = Vec::new();
+    for r in 0..3 {
+        let mut cells = Vec::new();
+        for c in 0..3 {
+            let idx = r * 3 + c;
+            if let Some(app_id) = apps.get(idx) {
+                cells.push(glass_app_tile(cx, app_id, mini_sz));
+            } else {
+                cells.push(Node::new(Kind::Space).size(mini_sz, mini_sz));
+            }
+        }
+        rows_3x3.push(row(cells).gap(mini_gap));
+    }
+    let card = col(rows_3x3)
+        .size(box_sz, box_sz)
+        .bg(WHITE.alpha(0.14))
+        .hover(WHITE.alpha(0.22))
+        .radius(16.0)
+        .gap(mini_gap)
+        .center();
+
+    let mut kids = vec![card];
+    if !hide_labels {
+        kids.push(label_pill(name, w));
+    }
+    col(kids)
+        .size(w, h)
+        .gap(6.0)
+        .center()
+        .button(tf!("Mở thư mục {name}", "Open folder {name}"), Action::Home(Do::OpenFolder(fid.to_string())))
+        .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(fid.to_string()))))
+}
+
+fn large_folder_frames(
+    cx: &Cx,
+    fid: &str,
+    name: &str,
+    apps: &[String],
+    rect: RectF,
+    item: &HomeItem,
+) -> Vec<Frame<Action>> {
+    let hide_labels = cx.app.config.home.hide_labels;
+    let editing = cx.app.home.editing;
+    let label_h = if hide_labels { 0.0 } else { 28.0 };
+    let body_h = (rect.h - label_h).max(80.0);
+    let pad_b = if editing { 34.0 } else { 12.0 };
+    let many = apps.len() > 4;
+    let cols_n = if many { 3 } else { 2 };
+    let icon_sz = if many {
+        ((rect.w - 48.0) / 3.0).min((body_h - 12.0 - pad_b - 12.0) / 2.0).clamp(32.0, 44.0)
+    } else {
+        40.0_f32.min((rect.w - 42.0) / 2.0).min((body_h - 12.0 - pad_b - 12.0) / 2.0).max(32.0)
+    };
+    let rad = (icon_sz * 0.285).round().clamp(8.0, 12.0);
+
+    let direct_count = if many { 5.min(apps.len()) } else { apps.len().min(4) };
+    let mut slots: Vec<Node<Action>> = Vec::with_capacity(if many { 6 } else { 4 });
+
+    for app_id in apps.iter().take(direct_count) {
+        let aname = cx.app.app_display_name(app_id);
+        let btn = row([glass_app_tile_named(cx, app_id, &aname, icon_sz)])
+            .size(icon_sz.max(28.0), icon_sz.max(28.0))
+            .center()
+            .button(aname, Action::AppOpen(app_id.clone()))
+            .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::App(app_id.clone()))));
+        slots.push(btn);
+    }
+
+    if many {
+        let extra = apps.len().saturating_sub(5);
+        let expand = row([text(format!("+{extra}"), 13.0, 700).color(WHITE)])
+            .size(icon_sz.max(28.0), icon_sz.max(28.0))
+            .bg(TILE)
+            .hover(WHITE.alpha(0.18))
+            .radius(rad)
+            .center()
+            .button(tf!("Mở thư mục {name}", "Open folder {name}"), Action::Home(Do::OpenFolder(fid.to_string())));
+        slots.push(expand);
+    } else {
+        while slots.len() < 4 {
+            slots.push(Node::new(Kind::Space).size(icon_sz, icon_sz));
+        }
+    }
+
+    let mut grid_rows = Vec::new();
+    for chunk in slots.chunks(cols_n) {
+        grid_rows.push(row(chunk.to_vec()).gap(12.0).justify(Align::Center));
+    }
+
+    let bg_click = col(grid_rows)
+        .size(rect.w, body_h)
+        .pad(14.0, 12.0, 14.0, pad_b)
+        .gap(12.0)
+        .center()
+        .button(tf!("Mở thư mục {name}", "Open folder {name}"), Action::Home(Do::OpenFolder(fid.to_string())))
+        .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(fid.to_string()))));
+
+    let mut layers = vec![bg_click];
+    if editing {
+        layers.extend(edit_overlay_controls(cx, item, rect.w, body_h));
+    }
+    let body_rect = RectF { h: body_h, ..rect };
+    let body = stack(layers).size(rect.w, body_h);
+    let body_frame = frames::decorate(
+        cx,
+        make_frame(
+            Key::at("home-folder", fid),
+            body_rect,
+            [26.0; 4],
+            base_glass_fill(cx),
+            Shadow::Small,
+            body,
+        ),
+        true,
+    );
+
+    if hide_labels {
+        return vec![body_frame];
+    }
+
+    let label_rect = RectF {
+        x: rect.x,
+        y: rect.y + body_h,
+        w: rect.w,
+        h: label_h,
+    };
+    let title_btn = row([label_pill(name, rect.w)])
+        .size(rect.w, label_h)
+        .center()
+        .button(tf!("Mở thư mục {name}", "Open folder {name}"), Action::Home(Do::OpenFolder(fid.to_string())))
+        .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(fid.to_string()))));
+    let label_frame = make_frame(
+        Key::at("home-folder-lbl", fid),
+        label_rect,
+        [0.0; 4],
+        CLEAR,
+        Shadow::None,
+        title_btn,
+    );
+    vec![body_frame, label_frame]
+}
+
+fn dock_apps(cx: &Cx) -> Vec<String> {
+    let top_bar_pinned: Vec<&str> = cx
+        .app
+        .config
+        .apps
+        .pinned
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut out = Vec::new();
+    for id in cx.app.recommended_apps(6) {
+        if out.len() >= 6 {
+            break;
+        }
+        if !top_bar_pinned.contains(&id.as_str()) && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if out.len() < 6 {
+        for a in cx.app.start.apps.iter().filter(|a| !a.loose) {
+            if out.len() >= 6 {
+                break;
+            }
+            if !top_bar_pinned.contains(&a.id.as_str()) && !out.contains(&a.id) {
+                out.push(a.id.clone());
+            }
+        }
+    }
+    out
+}
+
+fn edit_top_bar(cx: &Cx, screen_w: f32, safe_top: f32, page_count: usize, page_idx: usize) -> Frame<Action> {
+    let accent = cx.theme().accent;
+    let add_page = row([
+        icon("f-add", 15.0).color(WHITE),
+        text(t!("Trang", "Page"), 13.0, 600).color(WHITE),
+    ])
+    .h(Len::Px(32.0))
+    .pad(12.0, 0.0, 12.0, 0.0)
+    .gap(6.0)
+    .bg(TILE)
+    .hover(WHITE.alpha(0.18))
+    .radius(16.0)
+    .center()
+    .button(t!("Thêm trang", "Add page"), Action::Home(Do::AddPage));
+
+    let mut kids = vec![add_page];
+    if page_count > 1 {
+        let remove_page = row([
+            icon("f-delete", 14.0).color(WHITE),
+            text(t!("Xóa", "Delete"), 13.0, 600).color(WHITE),
+        ])
+        .h(Len::Px(32.0))
+        .pad(11.0, 0.0, 11.0, 0.0)
+        .gap(5.0)
+        .bg(BAD.alpha(0.75))
+        .hover(BAD)
+        .radius(16.0)
+        .center()
+        .button(t!("Xóa trang hiện tại", "Delete current page"), Action::Home(Do::RemovePage(page_idx)));
+        kids.push(remove_page);
+    }
+
+    let done_btn = row([text(t!("Hoàn tất", "Done"), 13.0, 600).color(ink_on(accent))])
+        .h(Len::Px(32.0))
+        .pad(16.0, 0.0, 16.0, 0.0)
+        .bg(accent)
+        .hover(cx.theme().accent_light)
+        .radius(16.0)
+        .center()
+        .button(t!("Hoàn tất chỉnh sửa", "Done editing"), Action::Home(Do::ToggleEdit(false)));
+    kids.push(done_btn);
+
+    let bar_w = (if page_count > 1 { 326.0_f32 } else { 240.0_f32 }).min((screen_w - 32.0).max(200.0));
+    let bar_h = 46.0;
+    let rect = RectF {
+        x: (screen_w - bar_w - 20.0).max(16.0),
+        y: safe_top + 14.0,
+        w: bar_w,
+        h: bar_h,
+    };
+    let content = row(kids)
+        .size(bar_w, bar_h)
+        .pad(8.0, 0.0, 8.0, 0.0)
+        .gap(8.0)
+        .center();
+    let f = make_frame(Key::of("home-edit-topbar"), rect, [23.0; 4], base_glass_fill(cx), Shadow::Small, content);
+    frames::decorate(cx, f, true)
+}
+
+fn selection_bar(cx: &Cx, screen_w: f32, y: f32) -> Frame<Action> {
+    let count = cx.app.home.selected.len();
+    let can_group = count >= 2;
+    let accent = cx.theme().accent;
+
+    let group_btn = row([
+        icon("f-folder", 15.0).color(if can_group { ink_on(accent) } else { MUTED }),
+        text(t!("Gộp thư mục", "Group folder"), 13.0, 600).color(if can_group { ink_on(accent) } else { MUTED }),
+    ])
+    .h(Len::Px(32.0))
+    .pad(12.0, 0.0, 12.0, 0.0)
+    .gap(6.0)
+    .bg(if can_group { accent } else { WHITE.alpha(0.08) })
+    .hover(if can_group { cx.theme().accent_light } else { WHITE.alpha(0.08) })
+    .radius(16.0)
+    .opacity(if can_group { 1.0 } else { 0.55 })
+    .center()
+    .button(t!("Gộp thành thư mục", "Group into folder"), Action::Home(Do::GroupSelected));
+
+    let del_btn = row([
+        icon("f-delete", 15.0).color(WHITE),
+        text(t!("Xóa", "Remove"), 13.0, 600).color(WHITE),
+    ])
+    .h(Len::Px(32.0))
+    .pad(12.0, 0.0, 12.0, 0.0)
+    .gap(6.0)
+    .bg(BAD.alpha(0.85))
+    .hover(BAD)
+    .radius(16.0)
+    .center()
+    .button(t!("Xóa các mục đã chọn", "Remove selected items"), Action::Home(Do::RemoveSelected));
+
+    let cancel_btn = row([text(t!("Hủy", "Cancel"), 13.0, 600).color(WHITE)])
+        .h(Len::Px(32.0))
+        .pad(12.0, 0.0, 12.0, 0.0)
+        .bg(TILE)
+        .hover(WHITE.alpha(0.18))
+        .radius(16.0)
+        .center()
+        .button(t!("Bỏ chọn tất cả", "Clear selection"), Action::Home(Do::ClearSelect));
+
+    let bar_w = 390.0_f32.min(screen_w - 32.0);
+    let bar_h = 46.0;
+    let rect = RectF { x: (screen_w - bar_w) * 0.5, y, w: bar_w, h: bar_h };
+    let content = row([
+        text(format!("{count}"), 13.0, 700).color(WHITE),
+        group_btn,
+        del_btn,
+        cancel_btn,
+    ])
+    .size(bar_w, bar_h)
+    .pad(12.0, 0.0, 12.0, 0.0)
+    .gap(8.0)
+    .center();
+    let f = make_frame(Key::of("home-select-bar"), rect, [23.0; 4], base_glass_fill(cx), Shadow::Small, content);
+    frames::decorate(cx, f, true)
+}
+
+fn edit_bottom_toolbar(cx: &Cx, screen_w: f32, y: f32) -> Frame<Action> {
+    let tool_btn = |icon_name: &'static str, label: &'static str, action: Action| -> Node<Action> {
+        col([
+            row([icon(icon_name, 22.0).color(WHITE)])
+                .size(56.0, 56.0)
+                .bg(WHITE.alpha(0.14))
+                .hover(WHITE.alpha(0.24))
+                .radius(28.0)
+                .center(),
+            ellipsis(label, 12.0, 600).color(WHITE),
+        ])
+        .w(Len::Px(84.0))
+        .gap(6.0)
+        .center()
+        .button(label, action)
+    };
+
+    let bar_w = 392.0_f32.min(screen_w - 32.0);
+    let bar_h = EDIT_TOOLBAR_H;
+    let rect = RectF { x: (screen_w - bar_w) * 0.5, y, w: bar_w, h: bar_h };
+    let content = row([
+        tool_btn(
+            "f-image",
+            t!("Hình nền", "Wallpaper"),
+            Action::Open(Place::Card(Card::Walls(WallTab::Art))),
+        ),
+        tool_btn(
+            "f-apps",
+            t!("Thêm app", "Add app"),
+            Action::Open(Place::Drawer),
+        ),
+        tool_btn(
+            "f-puzzle-piece",
+            t!("Tiện ích", "Widgets"),
+            Action::Open(Place::WidgetPicker),
+        ),
+        tool_btn(
+            "f-settings",
+            t!("Cài đặt", "Settings"),
+            Action::Open(Place::HomeSettings),
+        ),
+    ])
+    .size(bar_w, bar_h)
+    .pad(14.0, 4.0, 14.0, 4.0)
+    .gap(8.0)
+    .justify(Align::Between)
+    .align(Align::Center);
+
+    let f = make_frame(Key::of("home-edit-toolbar"), rect, [28.0; 4], base_glass_fill(cx), Shadow::Small, content);
+    frames::decorate(cx, f, true)
+}
+
+fn search_pill_frame(cx: &Cx, screen_w: f32, y: f32) -> Frame<Action> {
+    let rect = RectF {
+        x: (screen_w - SEARCH_W) * 0.5,
+        y,
+        w: SEARCH_W,
+        h: SEARCH_H,
+    };
+    let content = row([
+        icon("f-search", 15.0).color(WHITE.alpha(0.88)),
+        ellipsis(t!("Tìm kiếm...", "Search..."), 13.5, 500).color(WHITE.alpha(0.88)),
+    ])
+    .size(SEARCH_W, SEARCH_H)
+    .gap(8.0)
+    .center()
+    .hover(WHITE.alpha(0.10))
+    .radius(19.0)
+    .button(t!("Mở tìm kiếm", "Open search"), Action::Open(Place::Start));
+
+    let f = make_frame(Key::of("home-search-pill"), rect, [19.0; 4], base_glass_fill(cx), Shadow::Small, content);
+    frames::decorate(cx, f, true)
+}
+
+fn page_dots_frame(cx: &Cx, screen_w: f32, y: f32, total_pages: usize, active: usize, include_apps: bool) -> Frame<Action> {
+    let count = total_pages.max(1);
+    let nav_btn = |ic: &'static str, lbl: &'static str, action: Action| -> Node<Action> {
+        row([icon(ic, 14.0).color(WHITE.alpha(0.92))])
+            .size(30.0, 30.0)
+            .hover(WHITE.alpha(0.16))
+            .radius(15.0)
+            .center()
+            .button(lbl, action)
+    };
+    let mut kids: Vec<Node<Action>> = Vec::with_capacity(count + 6);
+    kids.push(nav_btn("f-chevron-left", t!("Trang trước", "Previous page"), Action::Home(Do::PageStep(-1))));
+    for i in 0..count {
+        let is_active = i == active;
+        let dot = Node::new(Kind::Space)
+            .size(if is_active { 16.0 } else { 7.0 }, 7.0)
+            .bg(if is_active { WHITE } else { WHITE.alpha(0.38) })
+            .radius(3.5);
+        kids.push(
+            row([dot])
+                .size(28.0, 28.0)
+                .center()
+                .button(tf!("Trang {}", "Page {}", i + 1), Action::Home(Do::Page(i))),
+        );
+    }
+    kids.push(nav_btn("f-chevron-right", t!("Trang sau", "Next page"), Action::Home(Do::PageStep(1))));
+    kids.push(Node::new(Kind::Space).size(1.0, 18.0).bg(WHITE.alpha(0.20)));
+    kids.push(nav_btn("f-chevron-up", t!("Mở Ngăn ứng dụng", "Open App drawer"), Action::Open(Place::Drawer)));
+    kids.push(nav_btn("f-chevron-down", t!("Mở Tìm kiếm", "Open Search"), Action::Open(Place::Start)));
+    if include_apps {
+        kids.push(nav_btn("f-apps", t!("Ngăn ứng dụng", "App drawer"), Action::Open(Place::Drawer)));
+    }
+    let gap = 2.0_f32;
+    let raw_w = 16.0
+        + (count as f32 * 28.0)
+        + ((4 + usize::from(include_apps)) as f32 * 30.0)
+        + 1.0
+        + (kids.len().saturating_sub(1) as f32 * gap);
+    let w = raw_w.min((screen_w - 48.0).max(160.0));
+    let rect = RectF { x: (screen_w - w) * 0.5, y, w, h: DOTS_H };
+    let content = row(kids).size(w, DOTS_H).pad(8.0, 0.0, 8.0, 0.0).gap(gap).center();
+    let f = make_frame(Key::of("home-page-dots"), rect, [17.0; 4], base_glass_fill(cx), Shadow::Small, content);
+    frames::decorate(cx, f, true)
+}
+
+fn dock_frame(cx: &Cx, screen_w: f32, y: f32) -> Frame<Action> {
+    let apps = dock_apps(cx);
+    let mut items: Vec<Node<Action>> = apps
+        .iter()
+        .map(|id| {
+            let name = cx.app.app_display_name(id);
+            row([glass_app_tile_named(cx, id, &name, 44.0)])
+                .size(48.0, 48.0)
+                .hover(WHITE.alpha(0.14))
+                .radius(14.0)
+                .center()
+                .button(name, Action::AppOpen(id.clone()))
+                .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::App(id.clone()))))
+        })
+        .collect();
+
+    let has_sep = !items.is_empty();
+    if has_sep {
+        items.push(
+            Node::new(Kind::Space)
+                .size(1.0, 32.0)
+                .bg(WHITE.alpha(0.22)),
+        );
+    }
+
+    items.push(
+        row([icon("f-apps", 22.0).color(WHITE)])
+            .size(48.0, 48.0)
+            .bg(WHITE.alpha(0.12))
+            .hover(WHITE.alpha(0.22))
+            .radius(14.0)
+            .center()
+            .button(t!("Ngăn ứng dụng", "App drawer"), Action::Open(Place::Drawer)),
+    );
+    items.push(
+        row([icon("f-puzzle-piece", 21.0).color(WHITE)])
+            .size(48.0, 48.0)
+            .bg(WHITE.alpha(0.12))
+            .hover(WHITE.alpha(0.22))
+            .radius(14.0)
+            .center()
+            .button(t!("Tiện ích", "Widgets"), Action::Open(Place::WidgetPicker)),
+    );
+
+    let btn_count = apps.len() + 2;
+    let sep_w = if has_sep { 1.0 } else { 0.0 };
+    let raw_w = 24.0 + btn_count as f32 * 48.0 + sep_w + (items.len().saturating_sub(1) as f32 * 8.0);
+    let dock_w = raw_w.min((screen_w - 32.0).max(120.0));
+    let rect = RectF {
+        x: (screen_w - dock_w) * 0.5,
+        y,
+        w: dock_w,
+        h: DOCK_H,
+    };
+    let content = row(items)
+        .size(dock_w, DOCK_H)
+        .pad(12.0, 0.0, 12.0, 0.0)
+        .gap(8.0)
+        .center();
+    let f = make_frame(Key::of("home-dock"), rect, [24.0; 4], base_glass_fill(cx), Shadow::Small, content);
+    frames::decorate(cx, f, true)
+}
+
+fn toast_frame(cx: &Cx, screen_w: f32, y: f32, msg: &str) -> Frame<Action> {
+    let w = (msg.chars().count() as f32 * 7.6 + 44.0).clamp(160.0, (screen_w - 48.0).max(160.0));
+    let h = 36.0;
+    let rect = RectF { x: (screen_w - w) * 0.5, y, w, h };
+    let content = row([
+        icon("f-info", 14.0).color(cx.theme().accent_light),
+        ellipsis(msg, 12.5, 600).color(WHITE).max_w(w - 46.0),
+    ])
+    .size(w, h)
+    .pad(14.0, 0.0, 14.0, 0.0)
+    .gap(8.0)
+    .center();
+    let f = make_frame(Key::of("home-toast"), rect, [18.0; 4], base_glass_fill(cx), Shadow::Small, content);
+    frames::decorate(cx, f, true)
+}
+
+/// Builds all frames for the desktop Home Screen canvas.
+pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
+    let cfg = &cx.app.config.home;
+    let st = &cx.app.home;
+    let editing = st.editing;
+    let page_count = cfg.pages.len().max(1);
+    let page_idx = st.page.min(page_count - 1);
+    let hide_labels = cfg.hide_labels;
+    let g = GridSpec::compute(cx, screen_w, screen_h, editing);
+
+    let mut out = Vec::new();
+
+    // Frame #0: full-screen transparent catch-all backdrop.
+    let mut backdrop = space()
+        .size(screen_w, screen_h)
+        .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Empty)))
+        .on(Gesture::Double, Action::Home(Do::ToggleEdit(!editing)))
+        .wheel(wheel_page);
+    if editing && !st.selected.is_empty() {
+        backdrop = backdrop.on(Gesture::Click, Action::Home(Do::ClearSelect));
+    }
+    out.push(make_frame(
+        Key::of("home-backdrop"),
+        RectF { x: 0.0, y: 0.0, w: screen_w, h: screen_h },
+        [0.0; 4],
+        CLEAR,
+        Shadow::None,
+        backdrop,
+    ));
+
+    let page_items: &[HomeItem] = cfg.pages.get(page_idx).map(|p| p.items.as_slice()).unwrap_or(&[]);
+    let page_has_clock = page_items
+        .iter()
+        .any(|it| matches!(it, HomeItem::Widget { kind: HomeWidgetKind::ClockLarge, .. }));
+    let page_has_weather = page_items
+        .iter()
+        .any(|it| matches!(it, HomeItem::Widget { kind: HomeWidgetKind::WeatherCard, .. }));
+    let slide_from = |r: RectF| (st.page_dir != 0).then(|| transition_from(cfg.transition, st.page_dir, r));
+
+    let mut occ = vec![false; g.cols * g.rows];
+    let mut min_app_row = 0usize;
+
+    // Page 0 Hero Header reserves (0, 0, 4, 2) unless a ClockLarge widget already occupies this page.
+    if page_idx == 0 && !page_has_clock {
+        let sc = 4.min(g.cols);
+        let sr = 2.min(g.rows);
+        occ_mark(&mut occ, g.cols, 0, 0, sc, sr);
+        min_app_row = min_app_row.max(sr);
+        let rect = g.slot_rect(0, 0, sc, sr);
+        let mut f = make_frame(
+            Key::of("home-hero"),
+            rect,
+            [24.0; 4],
+            CLEAR,
+            Shadow::None,
+            home_widgets::hero_header(cx, rect.w, rect.h, page_has_weather),
+        );
+        f.from = slide_from(rect);
+        out.push(frames::decorate(cx, f, false));
+    }
+
+    // Place page items: when auto_fill=false, lay out Widgets & Large Folders first, then 1x1 Apps below them.
+    let mut placed_items: Vec<(&HomeItem, RectF)> = Vec::with_capacity(page_items.len());
+    if cfg.auto_fill {
+        for item in page_items {
+            let (raw_c, raw_r) = item.span();
+            let sc = usize::from(raw_c).clamp(1, g.cols);
+            let sr = usize::from(raw_r).clamp(1, g.rows);
+            let Some((c, r)) = first_free(&occ, g.cols, g.rows, sc, sr) else {
+                continue;
+            };
+            occ_mark(&mut occ, g.cols, c, r, sc, sr);
+            placed_items.push((item, g.slot_rect(c, r, sc, sr)));
+        }
+    } else {
+        let is_big = |it: &HomeItem| !matches!(it, HomeItem::App { .. });
+        for item in page_items.iter().filter(|it| is_big(it)) {
+            let (raw_c, raw_r) = item.span();
+            let sc = usize::from(raw_c).clamp(1, g.cols);
+            let sr = usize::from(raw_r).clamp(1, g.rows);
+            let Some((c, r)) = first_free(&occ, g.cols, g.rows, sc, sr) else {
+                continue;
+            };
+            occ_mark(&mut occ, g.cols, c, r, sc, sr);
+            min_app_row = min_app_row.max(r + sr);
+            placed_items.push((item, g.slot_rect(c, r, sc, sr)));
+        }
+        let app_start = if min_app_row >= g.rows { 0 } else { min_app_row };
+        for item in page_items.iter().filter(|it| !is_big(it)) {
+            let (raw_c, raw_r) = item.span();
+            let sc = usize::from(raw_c).clamp(1, g.cols);
+            let sr = usize::from(raw_r).clamp(1, g.rows);
+            let Some((c, r)) = first_free_from(&occ, g.cols, g.rows, app_start, sc, sr) else {
+                continue;
+            };
+            occ_mark(&mut occ, g.cols, c, r, sc, sr);
+            placed_items.push((item, g.slot_rect(c, r, sc, sr)));
+        }
+    }
+
+    for (item, rect) in placed_items {
+        match item {
+            HomeItem::App { id } => {
+                let node = app_node(cx, id, rect.w, rect.h, hide_labels);
+                let content = if editing {
+                    let mut layers = vec![node];
+                    layers.extend(edit_overlay_controls(cx, item, rect.w, rect.h));
+                    stack(layers).size(rect.w, rect.h)
+                } else {
+                    node
+                };
+                let mut f = make_frame(Key::at("home-app", id), rect, [0.0; 4], CLEAR, Shadow::None, content);
+                f.from = slide_from(rect);
+                out.push(f);
+            }
+            HomeItem::Folder { id, name, style, apps } => match style {
+                FolderStyle::Large => {
+                    for mut f in large_folder_frames(cx, id, name, apps, rect, item) {
+                        f.from = slide_from(f.rect);
+                        out.push(f);
+                    }
+                }
+                FolderStyle::Compact => {
+                    let node = compact_folder_node(cx, id, name, apps, rect.w, rect.h, hide_labels);
+                    let content = if editing {
+                        let mut layers = vec![node];
+                        layers.extend(edit_overlay_controls(cx, item, rect.w, rect.h));
+                        stack(layers).size(rect.w, rect.h)
+                    } else {
+                        node
+                    };
+                    let mut f = make_frame(Key::at("home-folder", id), rect, [0.0; 4], CLEAR, Shadow::None, content);
+                    f.from = slide_from(rect);
+                    out.push(f);
+                }
+            },
+            HomeItem::Widget { id, kind } => {
+                let rad = widget_radius(*kind);
+                let inner = home_widgets::widget_content(cx, *kind, rect.w, rect.h)
+                    .on(
+                        Gesture::Right,
+                        Action::Home(Do::OpenContextMenu(HomeMenuTarget::Widget {
+                            id: id.clone(),
+                            kind: *kind,
+                        })),
+                    );
+                let content = if editing {
+                    let mut layers = vec![inner];
+                    layers.extend(edit_overlay_controls(cx, item, rect.w, rect.h));
+                    stack(layers).size(rect.w, rect.h)
+                } else {
+                    inner
+                };
+                let mut f = make_frame(
+                    Key::at("home-widget", id),
+                    rect,
+                    [rad; 4],
+                    base_glass_fill(cx),
+                    Shadow::Small,
+                    content,
+                );
+                f.from = slide_from(rect);
+                out.push(frames::decorate(cx, f, true));
+            }
+        }
+    }
+
+    // Mode-specific chrome (hide bottom chrome while a fullscreen overlay is open on this monitor).
+    let overlay_open = cx.app.open.as_ref().is_some_and(|o| {
+        o.monitor == cx.monitor
+            && matches!(
+                o.place,
+                Place::Folder(_) | Place::Drawer | Place::WidgetPicker | Place::HomeSettings
+            )
+    });
+    let safe_top = g.safe_top;
+    let toolbar_y = screen_h - g.safe_bottom - EDIT_TOOLBAR_H - 14.0;
+    let toast_y = if editing {
+        if !st.selected.is_empty() {
+            toolbar_y - 108.0
+        } else {
+            toolbar_y - 52.0
+        }
+    } else {
+        safe_top + 12.0
+    };
+
+    if editing {
+        out.push(edit_top_bar(cx, screen_w, safe_top, page_count, page_idx));
+        if !st.selected.is_empty() {
+            out.push(selection_bar(cx, screen_w, toolbar_y - 56.0));
+        }
+        out.push(edit_bottom_toolbar(cx, screen_w, toolbar_y));
+    } else if !overlay_open {
+        if cfg.show_search {
+            out.push(search_pill_frame(cx, screen_w, g.search_y));
+        }
+        out.push(page_dots_frame(cx, screen_w, g.dots_y, page_count, page_idx, !g.show_dock));
+        if g.show_dock {
+            out.push(dock_frame(cx, screen_w, g.dock_y));
+        }
+    }
+
+    if let Some((msg, _)) = &st.toast {
+        out.push(toast_frame(cx, screen_w, toast_y.max(safe_top + 12.0), msg));
+    }
+
+    out
+}

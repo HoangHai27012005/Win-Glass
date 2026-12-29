@@ -34,13 +34,13 @@ pub enum Material {
     FrostedGlass,
     /// Đúng màu của chủ đề, không lấy gì từ hình nền, nhẹ nhất.
     Solid,
-    /// Chừa chỗ cho Việc 27 (Kính lỏng, chỉ dùng GPU). Nhận được từ cấu hình nhưng chưa hiện trong danh sách.
+    /// Chất liệu Kính lỏng kiểu HyperOS 4 (GPU blur + saturation + viền khúc xạ specular).
     LiquidGlass,
 }
 
 impl Material {
-    /// Bốn lựa chọn hiện trong Cài đặt → Giao diện (chưa hiện `KinhLong`).
-    pub const VISIBLE: [Self; 4] = [Self::Wallpaper, Self::WallpaperVivid, Self::FrostedGlass, Self::Solid];
+    /// Năm lựa chọn hiện trong Cài đặt → Giao diện (bao gồm Kính lỏng).
+    pub const VISIBLE: [Self; 5] = [Self::Wallpaper, Self::WallpaperVivid, Self::FrostedGlass, Self::LiquidGlass, Self::Solid];
 
     pub const fn key(self) -> &'static str {
         match self {
@@ -68,7 +68,7 @@ impl Material {
             Self::WallpaperVivid => crate::t!("Lấy tông màu từ hình nền với sắc độ đậm và rõ hơn.", "Use richer colors from the wallpaper."),
             Self::FrostedGlass => crate::t!("Làm mờ trực tiếp những gì ở phía sau thanh, bảng, thẻ và Start.", "Blur the background of the bar, panels, cards and Start."),
             Self::Solid => crate::t!("Giữ đúng màu của chủ đề, không pha hình nền và nhẹ nhất.", "Use the theme color. Lowest resource use."),
-            Self::LiquidGlass => crate::t!("Bẻ cong và làm mờ nền phía sau bằng GPU (sắp ra mắt).", "Bend and blur with the GPU (coming soon)."),
+            Self::LiquidGlass => crate::t!("Kính lỏng trong suốt tăng sắc nền và viền khúc xạ sáng kiểu HyperOS 4 (GPU).", "Refractive liquid glass with vivid backdrop saturation and specular rim (GPU)."),
         }
     }
 
@@ -88,6 +88,7 @@ impl Material {
             1 => Some(Self::WallpaperVivid),
             2 => Some(Self::FrostedGlass),
             3 => Some(Self::Solid),
+            4 => Some(Self::LiquidGlass),
             _ => None,
         }
     }
@@ -182,6 +183,30 @@ impl GlassTune {
     /// Hệ số nhân độ bão hoà màu phủ trên kính (`0.0..=2.0`, `50` giữ nguyên).
     pub fn chroma_scale(self) -> f32 {
         f32::from(self.tint.min(100)) / 50.0
+    }
+
+    /// Độ lệch chuẩn Gaussian Blur (DIP) cho Kính lỏng (`8.0..=36.0`, mặc định 60 cho `24.8`).
+    pub fn liquid_blur_sigma(self) -> f32 {
+        let v = f32::from(self.blur.min(100)) / 100.0;
+        8.0 + v * 28.0
+    }
+
+    /// Độ đục lớp phủ màu trên Kính lỏng (`0.12..=0.46`, mặc định 65 cho `0.341`).
+    pub fn liquid_wash_alpha(self) -> f32 {
+        let v = f32::from(self.opacity.min(100)) / 100.0;
+        0.12 + v * 0.34
+    }
+
+    /// Hệ số bão hoà nền GPU cho Kính lỏng (`1.20..=2.40`, mặc định 50 cho `1.80`).
+    pub fn liquid_saturation(self) -> f32 {
+        let v = f32::from(self.tint.min(100)) / 100.0;
+        1.20 + v * 1.20
+    }
+
+    /// Cường độ viền khúc xạ specular cho Kính lỏng (`0.40..=1.0`, mặc định 50 cho `0.70`).
+    pub fn liquid_specular(self) -> f32 {
+        let v = f32::from(self.tint.min(100)) / 100.0;
+        0.40 + v * 0.60
     }
 }
 
@@ -450,7 +475,7 @@ impl Look {
             top: self.top,
             deep: self.deep,
             accent: self.accent_override.or(self.accent),
-            material: if self.material == Material::LiquidGlass { Material::FrostedGlass } else { self.material },
+            material: self.material,
             glass: self.glass,
             corners: self.corners,
             thin_border: self.thin_border,
@@ -759,10 +784,7 @@ pub fn encode_share(s: &ShareLook) -> String {
     }
     flags |= (s.corners.to_u8() & 0x03) << 4;
 
-    let mat = match s.material {
-        Material::LiquidGlass => Material::FrostedGlass.to_u8(),
-        m => m.to_u8(),
-    };
+    let mat = s.material.to_u8();
     let rgb = |c: Option<Color>| c.map_or([0, 0, 0], |c| [c.r, c.g, c.b]);
     let [tr, tg, tb] = rgb(s.top);
     let [dr, dg, db] = rgb(s.deep);
@@ -1052,6 +1074,15 @@ mod tests {
                 thin_border: true,
             },
             ShareLook {
+                top: Some(Color::rgb(0x101c30)),
+                deep: Some(Color::rgb(0x0a1322)),
+                accent: Some(Color::rgb(0x56b9ff)),
+                material: Material::LiquidGlass,
+                glass: GlassTune { blur: 60, opacity: 65, tint: 50 },
+                corners: Corners::Round,
+                thin_border: false,
+            },
+            ShareLook {
                 top: Some(Color::rgb(0x000000)),
                 deep: Some(Color::rgb(0x000000)),
                 accent: Some(Color::rgb(0xff5c8a)),
@@ -1122,5 +1153,29 @@ mod tests {
         let toml = format_custom_themes(&list);
         assert_eq!(parse_custom_themes(&toml), list);
         assert!(parse_custom_themes("not valid toml [[[").is_empty());
+    }
+
+    #[test]
+    fn liquid_glass_is_visible_and_tune_curves_stay_bounded() {
+        assert!(Material::VISIBLE.contains(&Material::LiquidGlass));
+        assert_eq!(Material::from_u8(Material::LiquidGlass.to_u8()), Some(Material::LiquidGlass));
+
+        let d = GlassTune::default();
+        assert!((d.liquid_blur_sigma() - 24.8).abs() < 0.01);
+        assert!((d.liquid_wash_alpha() - 0.341).abs() < 0.01);
+        assert!((d.liquid_saturation() - 1.80).abs() < 0.01);
+        assert!((d.liquid_specular() - 0.70).abs() < 0.01);
+
+        let lo = GlassTune { blur: 0, opacity: 0, tint: 0 };
+        assert!((lo.liquid_blur_sigma() - 8.0).abs() < 0.01);
+        assert!((lo.liquid_wash_alpha() - 0.12).abs() < 0.01);
+        assert!((lo.liquid_saturation() - 1.20).abs() < 0.01);
+        assert!((lo.liquid_specular() - 0.40).abs() < 0.01);
+
+        let hi = GlassTune { blur: 200, opacity: 200, tint: 200 };
+        assert!((hi.liquid_blur_sigma() - 36.0).abs() < 0.01);
+        assert!((hi.liquid_wash_alpha() - 0.46).abs() < 0.01);
+        assert!((hi.liquid_saturation() - 2.40).abs() < 0.01);
+        assert!((hi.liquid_specular() - 1.0).abs() < 0.01);
     }
 }

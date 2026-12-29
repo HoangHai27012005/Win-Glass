@@ -170,6 +170,7 @@ enum Item {
     Activated(Role),
     WantKeys(Role),
     TaskMgrFocusSearch,
+    FocusHome(MonitorId),
     ScreensChanged,
     DisplaySettled,
     OverlayReady,
@@ -214,12 +215,14 @@ struct Monitor {
     screen: Screen,
     bar: Win<Action>,
     pill: Win<Action>,
+    home: Win<Action>,
     clusters: Vec<(Cluster, RectF)>,
     pill_rect: RectF,
     bar_tucked: bool,
     pill_tucked: bool,
     bar_frames: Vec<Frame<Action>>,
     pill_frames: Vec<Frame<Action>>,
+    home_frames: Vec<Frame<Action>>,
     lyric_room: f32,
     fs_peek: EdgePeek,
     wait_for_display: bool,
@@ -271,6 +274,7 @@ struct Sources {
     downloads: Option<Downloads>,
     _idle: PollHandle,
     quiet: Option<QuietWindows>,
+    desktop_icons: pilune_platform::desktop_icons::DesktopIcons,
     hidden: Option<Hidden>,
 }
 
@@ -498,6 +502,11 @@ fn start(opt: Options) -> windows::core::Result<()> {
     pilune_ui::measure::startup("khay và phím");
     let t3 = config.t3code.enabled.then(|| T3::start(&worker, emit.clone())).flatten();
     let (cached, name) = ready.recv().unwrap_or_else(|_| (Catalog::cached(files.local()), desktop::display_name()));
+    if !opt.check && config.home.enabled && config.weather.place.trim().is_empty() {
+        config.weather.place = "Hà Nội".into();
+        config.weather.latitude = 21.0285;
+        config.weather.longitude = 105.8542;
+    }
     let src = Sources {
         admin: (opt.take_over && !opt.check && config.permissions.admin)
             .then(|| admin_keys(&queue, &config, hidden.is_some(), &ui_health))
@@ -558,6 +567,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         quiet: (!opt.check && config.ram.quiet_windows && hidden.is_some())
             .then(|| QuietWindows::start(platform_procs::quiet_state_path(files.local()))),
         update: Updater::start(&worker, config.updates.auto && !opt.check, emit.clone(), files.logger()),
+        desktop_icons: pilune_platform::desktop_icons::DesktopIcons::new(),
         hidden,
     };
     src.apps.watch_bounds(config.bar.auto_hide.smart());
@@ -594,6 +604,22 @@ fn start(opt: Options) -> windows::core::Result<()> {
     };
     if let Err(e) = pop.accept_files() {
         files.log("processes", &e.to_string());
+    }
+    {
+        let queue = queue.clone();
+        pop.raw_input(move |msg, wp, _| {
+            if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                if wp == usize::from(VK_PRIOR.0) {
+                    queue.push(Item::Msg(Msg::Do(MonitorId::MAX, Action::Home(pilune_core::home::Do::ScrollView(-420)))));
+                    return true;
+                }
+                if wp == usize::from(VK_NEXT.0) {
+                    queue.push(Item::Msg(Msg::Do(MonitorId::MAX, Action::Home(pilune_core::home::Do::ScrollView(420)))));
+                    return true;
+                }
+            }
+            false
+        });
     }
     let switch = {
         let queue = queue.clone();
@@ -688,6 +714,9 @@ fn start(opt: Options) -> windows::core::Result<()> {
         opt,
         check: opt.check.then(Check::new),
     };
+    if shell.app.config.home.enabled && !opt.check {
+        shell.src.desktop_icons.set_hidden(shell.app.config.home.hide_desktop_icons);
+    }
     let mut effects = Vec::new();
     shell.set_screens(screens, &mut effects)?;
     #[cfg(feature = "measure")]
@@ -726,26 +755,54 @@ fn v37_license_refresh() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn glass_blur_sigma(c: &Config) -> f32 {
+fn effective_material(c: &Config) -> pilune_core::look::Material {
+    use pilune_core::look::Material;
+    if c.appearance.material == Material::Wallpaper && c.appearance.glass {
+        Material::FrostedGlass
+    } else {
+        c.appearance.material
+    }
+}
+
+fn glass_tune(c: &Config) -> pilune_core::look::GlassTune {
     pilune_core::look::GlassTune {
         blur: c.appearance.glass_blur,
         opacity: c.appearance.glass_tint,
         tint: c.appearance.glass_saturation,
     }
-    .blur_sigma()
 }
 
-/// Áp độ đậm chữ, kiểu chuyển động, độ mờ kính mờ và hệ số cỡ giao diện vào `Ui`.
+fn glass_blur_sigma(c: &Config) -> f32 {
+    let tune = glass_tune(c);
+    if effective_material(c) == pilune_core::look::Material::LiquidGlass {
+        tune.liquid_blur_sigma()
+    } else {
+        tune.blur_sigma()
+    }
+}
+
+fn glass_saturation_factor(c: &Config) -> f32 {
+    if effective_material(c) == pilune_core::look::Material::LiquidGlass {
+        glass_tune(c).liquid_saturation()
+    } else {
+        1.0
+    }
+}
+
+/// Áp độ đậm chữ, kiểu chuyển động, độ mờ/bão hoà kính và hệ số cỡ giao diện vào `Ui`.
 fn apply_look_ui(ui: &Ui, c: &Config) {
     ui.set_ui_scale(c.appearance.size.factor());
     ui.set_weight_shift(c.appearance.font_weight.delta());
     ui.set_motion(c.appearance.motion == MotionFeel::Smooth, c.appearance.motion_speed.factor());
     ui.set_glass_blur(glass_blur_sigma(c));
+    ui.set_glass_saturation(glass_saturation_factor(c));
 }
 
-/// Đồng bộ độ mờ kính mờ với `Ui` sau mỗi đợt xử lý tin nhắn, xoá bộ nhớ đệm khung khi độ mờ thật sự đổi.
+/// Đồng bộ độ mờ và bão hoà kính với `Ui` sau mỗi đợt xử lý tin nhắn, xoá bộ nhớ đệm khung khi thông số đổi.
 fn sync_glass_blur_after_batch(ui: &Ui, c: &Config, clear_frames: impl FnOnce()) -> bool {
-    if !ui.set_glass_blur(glass_blur_sigma(c)) {
+    let blur_changed = ui.set_glass_blur(glass_blur_sigma(c));
+    let sat_changed = ui.set_glass_saturation(glass_saturation_factor(c));
+    if !(blur_changed || sat_changed) {
         return false;
     }
     clear_frames();
@@ -1148,6 +1205,11 @@ impl Shell {
                             win.focus();
                         }
                     }
+                    Item::FocusHome(i) => {
+                        if let Some(m) = self.monitors.get(i) {
+                            m.home.focus_desktop();
+                        }
+                    }
                     Item::ScreensChanged => {
                         self.screens_pending = true;
                         self.timer(TIMER_DISPLAY, Some(200));
@@ -1317,6 +1379,24 @@ impl Shell {
             Msg::Event(Event::ReducedMotion(on)) => {
                 self.ui.reduced_motion(*on);
             }
+            Msg::Do(m, Action::Home(
+                pilune_core::home::Do::OpenContextMenu(_) | pilune_core::home::Do::DrawerMenu(Some(_)),
+            )) => {
+                let mut p = POINT::default();
+                // SAFETY: `p` là vùng ghi hợp lệ cho `GetCursorPos`.
+                let ok = unsafe { GetCursorPos(&mut p).is_ok() };
+                self.app.home.menu_at = ok.then(|| {
+                    let info = self.monitors.get(*m).map(|mon| &mon.screen.info);
+                    if let Some(info) = info && info.scale > 0.0 {
+                        (
+                            (p.x - info.rect.x) as f32 / info.scale,
+                            (p.y - info.rect.y) as f32 / info.scale,
+                        )
+                    } else {
+                        (p.x as f32, p.y as f32)
+                    }
+                });
+            }
             Msg::Do(_, Action::TaskMgr(
                 taskmgr::Do::OpenContextMenu { .. } | taskmgr::Do::ConnContextMenu { .. } | taskmgr::Do::StartupContextMenu { .. },
             )) => {
@@ -1476,6 +1556,8 @@ impl Shell {
             }
             if self.app.config.appearance.font_weight != old.appearance.font_weight
                 || self.app.config.appearance.glass_blur != old.appearance.glass_blur
+                || self.app.config.appearance.glass_saturation != old.appearance.glass_saturation
+                || self.app.config.appearance.material != old.appearance.material
             {
                 self.clear_frames();
             }
@@ -1593,6 +1675,39 @@ impl Shell {
                 bar.drag_room(320.0);
                 let queue = self.queue.clone();
                 let pill = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
+                let queue = self.queue.clone();
+                let home = Win::desktop(&self.ui, move |x| queue.push(item(x, Role::Pill(i), i)))?;
+                {
+                    let queue = self.queue.clone();
+                    home.raw_input(move |msg, wp, _| match msg {
+                        WM_LBUTTONDOWN => {
+                            queue.push(Item::FocusHome(i));
+                            false
+                        }
+                        WM_KEYDOWN => {
+                            let act = if wp == usize::from(VK_LEFT.0) {
+                                Some(Action::Home(pilune_core::home::Do::PageStep(-1)))
+                            } else if wp == usize::from(VK_RIGHT.0) {
+                                Some(Action::Home(pilune_core::home::Do::PageStep(1)))
+                            } else if wp == usize::from(VK_UP.0) {
+                                Some(Action::Open(Place::Drawer))
+                            } else if wp == usize::from(VK_DOWN.0) {
+                                Some(Action::Open(Place::Start))
+                            } else if wp == usize::from(VK_ESCAPE.0) {
+                                Some(Action::Home(pilune_core::home::Do::ToggleEdit(false)))
+                            } else {
+                                None
+                            };
+                            if let Some(a) = act {
+                                queue.push(Item::Msg(Msg::Do(i, a)));
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    });
+                }
                 bar.drag_hover(true, drag_target);
                 if let Err(e) = bar.accept_files() {
                     self.files.log("drag-app", &e.to_string());
@@ -1604,12 +1719,14 @@ impl Shell {
                     screen: screen.clone(),
                     bar,
                     pill,
+                    home,
                     clusters: Vec::new(),
                     pill_rect: RectF::default(),
                     bar_tucked: false,
                     pill_tucked: false,
                     bar_frames: Vec::new(),
                     pill_frames: Vec::new(),
+                    home_frames: Vec::new(),
                     lyric_room: LYRIC_W,
                     fs_peek: EdgePeek::default(),
                     wait_for_display: false,
@@ -1618,13 +1735,14 @@ impl Shell {
             let m = &mut self.monitors[i];
             m.screen = screen.clone();
             let info = &screen.info;
-            for win in [&m.bar, &m.pill] {
+            for win in [&m.bar, &m.pill, &m.home] {
                 win.origin(info.rect.x, info.rect.y, info.scale);
             }
             self.pop_anchor = None;
             // Đổi tỉ lệ thì phải dựng lại dù cây giao diện không đổi.
             m.bar_frames.clear();
             m.pill_frames.clear();
+            m.home_frames.clear();
         }
         self.settings_frames.clear();
         self.app.monitor_keys = screens.iter().map(|s| s.key.clone()).collect();
@@ -1634,7 +1752,7 @@ impl Shell {
         self.src.control.screens(&screens);
         self.src.walls.screens(&screens);
         let mut own: Vec<isize> = [self.pop.hwnd(), self.switch.hwnd(), self.host].map(|h| h.0 as isize).into();
-        own.extend(self.monitors.iter().flat_map(|m| [m.bar.hwnd().0 as isize, m.pill.hwnd().0 as isize]));
+        own.extend(self.monitors.iter().flat_map(|m| [m.bar.hwnd().0 as isize, m.pill.hwnd().0 as isize, m.home.hwnd().0 as isize]));
         self.src.apps.own(&own);
         self.src.wallpaper.screens(&screens);
         self.term_config_changed();
@@ -1651,11 +1769,12 @@ impl Shell {
         for (m, screen) in self.monitors.iter_mut().zip(&screens) {
             m.screen = screen.clone();
             let info = &screen.info;
-            for win in [&m.bar, &m.pill] {
+            for win in [&m.bar, &m.pill, &m.home] {
                 win.origin(info.rect.x, info.rect.y, info.scale);
             }
             m.bar_frames.clear();
             m.pill_frames.clear();
+            m.home_frames.clear();
         }
         self.pop_anchor = None;
         self.pop_frames.clear();
@@ -1868,6 +1987,27 @@ impl Shell {
             if waiting_pill != Some(i) && !show(&m.pill, pill_on) && raise_pill(i, typing, self.typing) {
                 raise(&m.pill);
             }
+            let home_on = self.app.config.home.enabled && !self.app.fullscreen.get(i).copied().unwrap_or(false);
+            if home_on {
+                let info = &self.monitors[i].screen.info;
+                let (w, h) = (info.rect.w as f32 / info.scale, info.rect.h as f32 / info.scale);
+                let home = frames::home_screen(&self.cx(i), w, h);
+                let m = &mut self.monitors[i];
+                if m.home_frames != home {
+                    m.home_frames.clone_from(&home);
+                    m.home.set(home);
+                }
+                if !m.home.is_visible() {
+                    m.home.visible(true);
+                }
+            } else {
+                let m = &mut self.monitors[i];
+                if !m.home_frames.is_empty() {
+                    m.home.visible(false);
+                    m.home_frames.clear();
+                    m.home.set(Vec::new());
+                }
+            }
         }
         if !to_pop { self.render_pop(); }
         self.render_switch();
@@ -2078,7 +2218,15 @@ impl Shell {
                 let in_card = (self.pop_on == Some(i)).then(|| self.pop.rect_of(tray_key(*id))).flatten();
                 in_card.or_else(|| key(tray_key(*id))).or_else(|| key(ARROW)).or_else(|| cluster(Cluster::Status))
             }
-            Place::Menu(Menu::Pill) | Place::Panel(_) | Place::Chat | Place::Start => None,
+            Place::Menu(Menu::Pill)
+            | Place::Panel(_)
+            | Place::Chat
+            | Place::Start
+            | Place::Folder(_)
+            | Place::Drawer
+            | Place::WidgetPicker
+            | Place::HomeSettings
+            | Place::HomeMenu => None,
         };
         found.unwrap_or(m.pill_rect)
     }
@@ -2111,13 +2259,19 @@ impl Shell {
             self.pop_anchor = None;
         }
         let info = &self.monitors[i].screen.info;
-        self.pop.drag_hover(matches!(open.place, Place::Card(Card::Windows(_))), drag_target);
+        let is_fs = view::home_overlays::is_fullscreen_place(&open.place);
+        self.pop.drag_hover(!is_fs && matches!(open.place, Place::Card(Card::Windows(_))), drag_target);
         self.pop.origin(info.rect.x, info.rect.y, info.scale);
-        let kept = self.pop_anchor.take().filter(|(p, _)| frames::same_spot(p, &open.place));
-        let anchor = kept.map_or_else(|| self.anchor(i, &open.place), |(_, r)| r);
-        self.pop_anchor = Some((open.place.clone(), anchor));
-        let frame = frames::pop(&self.cx(i), &open.place, self.logical_width(i), anchor);
-        let frames: Vec<_> = frame.into_iter().collect();
+        let frames = if is_fs {
+            self.pop_anchor = None;
+            self.pop.takes_keys(true);
+            frames::pop_frames(&self.cx(i), &open.place, self.logical_width(i), RectF::default())
+        } else {
+            let kept = self.pop_anchor.take().filter(|(p, _)| frames::same_spot(p, &open.place));
+            let anchor = kept.map_or_else(|| self.anchor(i, &open.place), |(_, r)| r);
+            self.pop_anchor = Some((open.place.clone(), anchor));
+            frames::pop_frames(&self.cx(i), &open.place, self.logical_width(i), anchor)
+        };
         self.timer(TIMER_POP, None);
         if self.pop_frames != frames {
             self.pop_frames.clone_from(&frames);
@@ -2387,6 +2541,7 @@ impl Shell {
         for m in &self.monitors {
             out.push(m.bar.hwnd().0 as isize);
             out.push(m.pill.hwnd().0 as isize);
+            out.push(m.home.hwnd().0 as isize);
         }
         if let Some(s) = &self.settings {
             out.push(s.hwnd().0 as isize);
@@ -2876,6 +3031,7 @@ impl Shell {
                     | Effect::FetchArtwork(_)
                     | Effect::ForceKillApp(..)
                     | Effect::PickAppIcon(_)
+                    | Effect::DesktopIcons(_)
                     | Effect::Procs(procs::Ask::Kill { .. } | procs::Ask::Eco { .. })
                     | Effect::TaskMgr(
                         taskmgr::Ask::Kill(_)
@@ -3407,6 +3563,10 @@ impl Shell {
                 });
             }
             Effect::ShowTaskbar => self.toggle_taskbar(),
+            Effect::DesktopIcons(hide) => self.src.desktop_icons.set_hidden(hide),
+            Effect::ScrollPop(dy) => {
+                self.pop.scroll_by(dy as f32);
+            }
             Effect::SetAutostart(on) => {
                 let (emit, log) = (self.emit.clone(), self.files.logger());
                 self.worker.run(move || {
@@ -4496,6 +4656,23 @@ fn set_glass_blur_updates_ui_and_clears_frame_cache() {
     let _ = app.on(140, Msg::Do(0, Action::Settings(settings::Do::ResetGlass)));
     assert!(sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0));
     assert_eq!(cached_frames, 0);
+
+    // Chuyển sang Kính lỏng: cả blur sigma và saturation factor đều phải đổi và xoá bộ nhớ đệm khung.
+    cached_frames = 3;
+    let _ = app.on(160, Msg::Do(0, Action::Settings(settings::Do::SetMaterial(Material::LiquidGlass))));
+    assert!(sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0));
+    assert_eq!(cached_frames, 0);
+    assert!(!ui.set_glass_saturation(glass_saturation_factor(&app.config)));
+
+    // Đổi thanh thứ 3 (Độ khúc xạ & sắc) khi đang ở Kính lỏng phải cập nhật saturation và xoá khung.
+    cached_frames = 3;
+    let _ = app.on(
+        180,
+        Msg::Do(0, Action::Settings(settings::Do::SetGlass { blur: None, opacity: None, tint: Some(90) })),
+    );
+    assert!(sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0));
+    assert_eq!(cached_frames, 0);
+    assert!(!ui.set_glass_saturation(glass_saturation_factor(&app.config)));
 }
 
 #[test]

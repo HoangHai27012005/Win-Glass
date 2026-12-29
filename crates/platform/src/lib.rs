@@ -13,6 +13,7 @@ pub mod clean;
 pub mod clips;
 pub mod control;
 pub mod desktop;
+pub mod desktop_icons;
 pub mod dev;
 pub mod dl;
 pub mod downloads;

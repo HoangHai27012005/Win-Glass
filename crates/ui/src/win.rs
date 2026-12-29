@@ -34,9 +34,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_BORDER_MODE_HARD};
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1GaussianBlur, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED,
+    CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED,
     D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
-    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
+    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_SATURATION_PROP_SATURATION,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DeleteObject, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
@@ -91,9 +91,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HWND_BOTTOM, HWND_MESSAGE, HWND_TOPMOST,
+    IDC_ARROW, IDC_HAND, IDC_IBEAM,
     GetWindowRect, HTCAPTION, HTCLIENT, IsIconic, SM_REMOTESESSION, SW_MINIMIZE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
+    SET_WINDOW_POS_FLAGS, WINDOWPOS, WM_NCACTIVATE, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
     IsWindow, KillTimer, LoadCursorW, LoadIconW, SendMessageW, MA_NOACTIVATE, MSG, PostMessageW, RegisterClassExW,
     SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
@@ -418,22 +420,109 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
     }
 }
 
+/// Hiệu ứng bão hoà màu Direct2D bọc trong `IGraphicsEffect` / `IGraphicsEffectD2D1Interop`
+/// để tăng độ rực sắc nền phía sau Kính lỏng.
+#[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+struct SaturationEffect {
+    name: Mutex<HSTRING>,
+    saturation: f32,
+    source: AgileReference<IGraphicsEffectSource>,
+}
+
+impl IGraphicsEffectSource_Impl for SaturationEffect_Impl {}
+
+impl IGraphicsEffect_Impl for SaturationEffect_Impl {
+    fn Name(&self) -> windows::core::Result<HSTRING> {
+        Ok(self.name.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    fn SetName(&self, name: &HSTRING) -> windows::core::Result<()> {
+        *self.name.lock().unwrap_or_else(|e| e.into_inner()) = name.clone();
+        Ok(())
+    }
+}
+
+impl IGraphicsEffectD2D1Interop_Impl for SaturationEffect_Impl {
+    fn GetEffectId(&self) -> windows::core::Result<GUID> {
+        Ok(CLSID_D2D1Saturation)
+    }
+
+    fn GetNamedPropertyMapping(
+        &self,
+        name: &PCWSTR,
+        index: *mut u32,
+        mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING,
+    ) -> windows::core::Result<()> {
+        if name.is_null() || index.is_null() || mapping.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
+        // SAFETY: `name` là chuỗi UTF-16 kết thúc NUL do Composition truyền vào; `index` và `mapping` đã kiểm tra khác null.
+        let prop = unsafe { name.to_string() }.unwrap_or_default();
+        let idx = match prop.as_str() {
+            "Saturation" => D2D1_SATURATION_PROP_SATURATION.0 as u32,
+            _ => return Err(E_INVALIDARG.into()),
+        };
+        // SAFETY: Con trỏ đầu ra hợp lệ theo hợp đồng COM của `IGraphicsEffectD2D1Interop`.
+        unsafe {
+            *index = idx;
+            *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
+        }
+        Ok(())
+    }
+
+    fn GetPropertyCount(&self) -> windows::core::Result<u32> {
+        Ok(1)
+    }
+
+    fn GetProperty(&self, index: u32) -> windows::core::Result<IPropertyValue> {
+        match index {
+            0 => PropertyValue::CreateSingle(self.saturation.clamp(0.0, 3.0))?.cast(),
+            _ => Err(E_INVALIDARG.into()),
+        }
+    }
+
+    fn GetSource(&self, index: u32) -> windows::core::Result<IGraphicsEffectSource> {
+        if index == 0 {
+            self.source.resolve()
+        } else {
+            Err(E_INVALIDARG.into())
+        }
+    }
+
+    fn GetSourceCount(&self) -> windows::core::Result<u32> {
+        Ok(1)
+    }
+}
+
 struct GlassBrush {
     backdrop: CompositionBackdropBrush,
     brush: CompositionBrush,
 }
 
 impl GlassBrush {
-    fn create(comp: &Compositor, blur_amount: f32) -> windows::core::Result<Self> {
+    fn create(comp: &Compositor, blur_amount: f32, saturation: f32) -> windows::core::Result<Self> {
         let src_param = CompositionEffectSourceParameter::Create(h!("source"))?;
         let source: IGraphicsEffectSource = src_param.cast()?;
-        let effect: IGraphicsEffect = GaussianBlurEffect {
+        let blur_effect: IGraphicsEffect = GaussianBlurEffect {
             name: Mutex::new(HSTRING::from("PiluneGlassBlur")),
             blur_amount: blur_amount.clamp(1.0, 48.0),
             source: AgileReference::new(&source)?,
         }
         .into();
-        let factory = comp.CreateEffectFactory(&effect)?;
+        let factory = if (saturation - 1.0).abs() > 0.02 {
+            let blur_source: IGraphicsEffectSource = blur_effect.cast()?;
+            let sat_effect: IGraphicsEffect = SaturationEffect {
+                name: Mutex::new(HSTRING::from("PiluneGlassSat")),
+                saturation: saturation.clamp(0.0, 3.0),
+                source: AgileReference::new(&blur_source)?,
+            }
+            .into();
+            // Nếu driver GPU không nhận SaturationEffect thì lùi an toàn về blur thuần.
+            comp.CreateEffectFactory(&sat_effect)
+                .or_else(|_| comp.CreateEffectFactory(&blur_effect))?
+        } else {
+            comp.CreateEffectFactory(&blur_effect)?
+        };
         let effect_brush = factory.CreateBrush()?;
         let backdrop = comp.CreateHostBackdropBrush()?;
         effect_brush.SetSourceParameter(h!("source"), &backdrop)?;
@@ -456,6 +545,7 @@ pub struct Ui {
     ui_scale: Cell<f32>,
     glass: RefCell<Option<GlassBrush>>,
     glass_blur: Cell<f32>,
+    glass_saturation: Cell<f32>,
     glass_gen: Cell<u32>,
     glass_failed: Cell<bool>,
     trim_hwnd: HWND,
@@ -519,6 +609,7 @@ impl Ui {
             ui_scale: Cell::new(1.0),
             glass: RefCell::new(None),
             glass_blur: Cell::new(GLASS_BLUR_AMOUNT),
+            glass_saturation: Cell::new(1.0),
             glass_gen: Cell::new(0),
             glass_failed: Cell::new(false),
             trim_hwnd,
@@ -578,6 +669,20 @@ impl Ui {
         true
     }
 
+    /// Đổi hệ số bão hoà màu nền GPU của Kính lỏng (`1.0` giữ nguyên, `> 1.0` rực hơn). Chỉ dựng lại cọ khi đổi.
+    pub fn set_glass_saturation(&self, saturation: f32) -> bool {
+        #[cfg(feature = "measure")]
+        let _span = crate::measure::span("glass");
+        let saturation = if saturation.is_finite() { saturation.clamp(0.0, 3.0) } else { 1.0 };
+        if (self.glass_saturation.get() - saturation).abs() < 0.02 {
+            return false;
+        }
+        self.glass_saturation.set(saturation);
+        self.glass_gen.set(self.glass_gen.get().wrapping_add(1));
+        self.release_glass();
+        true
+    }
+
     pub(crate) fn glass_gen(&self) -> u32 {
         self.glass_gen.get()
     }
@@ -599,7 +704,7 @@ impl Ui {
         if let Some(g) = slot.as_ref() {
             return Some(g.brush.clone());
         }
-        match GlassBrush::create(&self.compositor, self.glass_blur.get()) {
+        match GlassBrush::create(&self.compositor, self.glass_blur.get(), self.glass_saturation.get()) {
             Ok(g) => {
                 let brush = g.brush.clone();
                 *slot = Some(g);
@@ -3029,6 +3134,8 @@ struct WinInner<A> {
     takes_keys: Cell<bool>,
     /// Cửa sổ thường: có trong Alt+Tab, kéo đi được, không nằm đè lên app khác. Khung duy nhất của nó đặt ở (0, 0).
     framed: bool,
+    /// Desktop-level window pinned strictly to `HWND_BOTTOM`.
+    desktop: bool,
     host_backdrop: Cell<bool>,
     file_drop_registered: Cell<bool>,
     dragging_out: Arc<AtomicBool>,
@@ -3110,24 +3217,36 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         takes_keys: bool,
         on: impl Fn(Input<A>) + 'static,
     ) -> windows::core::Result<Self> {
-        Self::build(ui, takes_keys, None, on)
+        Self::build_mode(ui, takes_keys, None, false, on)
     }
 
     /// Cửa sổ thường của app, ví dụ Cài đặt. Bóng và góc bo do Windows vẽ, 52 px trên cùng dùng để kéo.
     pub fn window(ui: &Rc<Ui>, title: &str, on: impl Fn(Input<A>) + 'static) -> windows::core::Result<Self> {
-        Self::build(ui, true, Some(title), on)
+        Self::build_mode(ui, true, Some(title), false, on)
     }
 
-    fn build(
+    /// Desktop-level window pinned at the bottom of Z-order (`HWND_BOTTOM`) above the wallpaper.
+    /// Keeps top-level composition so `HostBackdropBrush` blurs the real Windows desktop behind it.
+    pub fn desktop(
+        ui: &Rc<Ui>,
+        on: impl Fn(Input<A>) + 'static,
+    ) -> windows::core::Result<Self> {
+        Self::build_mode(ui, false, None, true, on)
+    }
+
+    fn build_mode(
         ui: &Rc<Ui>,
         takes_keys: bool,
         title: Option<&str>,
+        desktop: bool,
         on: impl Fn(Input<A>) + 'static,
     ) -> windows::core::Result<Self> {
         let hinstance = ensure_window_classes()?;
         let framed = title.is_some();
         let (style, mut ex_style) = if framed {
             (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW)
+        } else if desktop {
+            (WS_POPUP, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
         } else {
             (WS_POPUP, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST)
         };
@@ -3191,6 +3310,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             hwnd,
             takes_keys: Cell::new(takes_keys),
             framed,
+            desktop,
             host_backdrop: Cell::new(false),
             file_drop_registered: Cell::new(false),
             dragging_out: Arc::clone(&ui.dragging_out),
@@ -3560,6 +3680,25 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         unsafe {
             let _ = ShowWindow(self.inner.hwnd, show_cmd);
         }
+        if on && self.inner.desktop {
+            self.send_to_bottom();
+        }
+    }
+
+    /// Places this window at the bottom of Z-order (`HWND_BOTTOM`) without moving, resizing, or activating it.
+    pub fn send_to_bottom(&self) {
+        // SAFETY: Reorder a window owned by the current process without stealing focus.
+        unsafe {
+            let _ = SetWindowPos(
+                self.inner.hwnd,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
     }
 
     /// Cho phép hay thôi lấy quyền gõ khi được bấm. Bảng mở bằng rê chuột thì không, mở bằng cách bấm thì có.
@@ -3606,6 +3745,39 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         // Bảng nhiều trang nhận phím mũi tên cho tới khi người dùng bấm vào ô nhập.
         if st.pages.is_none() {
             self.inner.autofocus_input(&mut st);
+        }
+    }
+
+    /// Đưa focus bàn phím về cửa sổ desktop mà không bật `takes_keys`,
+    /// để `WM_WINDOWPOSCHANGING` vẫn ghim cửa sổ ở `HWND_BOTTOM` trong khi vẫn nhận phím mũi tên.
+    pub fn focus_desktop(&self) {
+        if !self.inner.desktop {
+            return;
+        }
+        self.foreground();
+    }
+
+    /// Cuộn vùng cuộn đầu tiên trong khung cuối cùng có thể cuộn thêm `delta_y` pixel logic.
+    /// Trả về `true` nếu vị trí cuộn thay đổi.
+    pub fn scroll_by(&self, delta_y: f32) -> bool {
+        let mut st = self.inner.state.borrow_mut();
+        let target = st.frames.iter().enumerate().rev().find_map(|(fi, f)| {
+            f.hit
+                .targets
+                .iter()
+                .find_map(|t| t.scroll_key.filter(|_| t.scroll_max > 0.0).map(|sk| (fi, sk, t.scroll_max)))
+        });
+        let Some((fi, sk, scroll_max)) = target else {
+            return false;
+        };
+        let cur = st.scrolls.get(&sk).copied().unwrap_or(0.0);
+        let next = (cur + delta_y).clamp(0.0, scroll_max);
+        if (next - cur).abs() > 0.5 {
+            self.inner.scroll(&mut st, fi, sk, next, true);
+            self.inner.sync_thumbs(&mut st);
+            true
+        } else {
+            false
         }
     }
 
@@ -4087,10 +4259,14 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 y: (st.origin.1 - top) as f32,
                 z: 0.0,
             });
-            let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+            let (insert_after, flags) = if self.desktop {
+                (HWND_BOTTOM, SWP_NOACTIVATE)
+            } else {
+                (HWND_TOPMOST, SWP_NOACTIVATE | SWP_NOZORDER)
+            };
             // SAFETY: Đổi vị trí/cỡ cửa sổ thuộc tiến trình hiện tại mà không cướp tiêu điểm.
             unsafe {
-                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), left, top, w, h, flags);
+                let _ = SetWindowPos(self.hwnd, Some(insert_after), left, top, w, h, flags);
             }
         }
         // Cửa sổ thường luôn vừa khít khung của nó, và đặt vùng thì Windows bỏ mất bóng.
@@ -5939,6 +6115,19 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return Some(done);
         }
         match msg {
+            WM_WINDOWPOSCHANGING if self.desktop => {
+                let wp = lparam.0 as *mut WINDOWPOS;
+                if !wp.is_null() {
+                    // SAFETY: Windows passes a valid mutable `WINDOWPOS` pointer in `lparam` for `WM_WINDOWPOSCHANGING`.
+                    unsafe {
+                        if (*wp).flags & SWP_NOZORDER == SET_WINDOW_POS_FLAGS(0) {
+                            (*wp).hwndInsertAfter = HWND_BOTTOM;
+                            return Some(LRESULT(0));
+                        }
+                    }
+                }
+                None
+            }
             WM_ERASEBKGND => Some(LRESULT(1)),
             // Bóng đổ của thẻ phủ lên một phần thanh. Chuột ở đó là của thanh, không phải của thẻ.
             WM_NCHITTEST if !self.covers(lparam) => {
@@ -9035,6 +9224,43 @@ mod tests {
         win.set(vec![Frame { fill: Fill::Color(Color::rgb(0x101010)), ..glass_frame }]);
         assert!(!win.inner.host_backdrop.get());
         assert!(win.inner.state.borrow().frames[0].glass_visual.is_none());
+        ui.release_glass();
+        assert!(ui.glass.borrow().is_none());
+    }
+
+    #[test]
+    fn liquid_glass_saturation_blur_brush_builds_and_attaches() {
+        let ui = Ui::new().expect("Ui::new phải thành công");
+        assert!(ui.set_glass_blur(21.6));
+        assert!(ui.set_glass_saturation(1.75));
+        assert!(!ui.set_glass_saturation(1.75), "cùng hệ số thì không dựng lại");
+
+        let brush = ui
+            .glass_brush()
+            .expect("SaturationEffect + GaussianBlurEffect phải tạo được trên Windows 11");
+        drop(brush);
+
+        let win = Win::<()>::new(&ui, false, |_| {}).expect("Win::new phải thành công");
+        win.origin(0, 0, 1.0);
+        let glass_frame = Frame {
+            id: Key::of("liquid-glass-test"),
+            rect: RectF { x: 20.0, y: 20.0, w: 220.0, h: 48.0 },
+            radius: [24.0; 4],
+            fill: Fill::Glass(Box::new(Fill::Color(Color::rgb(0x0e172a).alpha(0.48)))),
+            shadow: Shadow::Small,
+            opacity: 1.0,
+            from: None,
+            into: None,
+            content: text("Kính lỏng", 14.0, 600),
+            enter: None,
+            leave: None,
+        };
+        win.set(vec![glass_frame]);
+        assert!(win.inner.host_backdrop.get());
+        assert!(win.inner.state.borrow().frames[0].glass_visual.is_some());
+
+        assert!(ui.set_glass_saturation(1.0));
+        assert!(!ui.glass_failed());
         ui.release_glass();
         assert!(ui.glass.borrow().is_none());
     }

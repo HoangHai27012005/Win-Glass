@@ -1,5 +1,5 @@
 // Words written for the landing page. The features page comes from README.md and README.vi.md.
-const issues = 'https://github.com/JunnDung/pilune/issues';
+const issues = 'https://github.com/HoangHai27012005/Win-Glass/issues';
 export default {
   en: {
     title: 'Pilune, a taskbar replacement for Windows 11', description: 'A fast, good-looking taskbar for Windows 11. Reply to messages, follow lyrics, search, copy, clean up and keep time from one pill. Free and open source.',

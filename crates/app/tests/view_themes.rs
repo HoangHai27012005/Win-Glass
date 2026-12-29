@@ -270,6 +270,13 @@ fn all_16_themes_and_materials_render_and_differ() {
     app_glass.on(120, Msg::Do(0, Action::Settings(Do::SetCorners(Corners::Round))));
     let (sheet_gl, ..) = render_parts(&ink, &mut app_glass);
     save_out("variant-clear-glass", &sheet_gl);
+
+    let mut app_liquid = make_rich_sample(&ink);
+    app_liquid.on(100, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
+    app_liquid.on(110, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::LiquidGlass))));
+    app_liquid.on(120, Msg::Do(0, Action::Settings(Do::SetCorners(Corners::Round))));
+    let (sheet_lq, ..) = render_parts(&ink, &mut app_liquid);
+    save_out("variant-liquid-glass", &sheet_lq);
 }
 
 #[test]
@@ -279,7 +286,7 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
     app.on(100, Msg::Do(0, Action::Settings(Do::Open(Tab::Look))));
     app.on(100, Msg::Do(0, Action::Settings(Do::Advanced)));
     app.on(110, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
-    // Mở dropdown chất liệu nền để chụp đủ danh sách 4 lựa chọn.
+    // Mở dropdown chất liệu nền để chụp đủ danh sách 5 lựa chọn (bao gồm Kính lỏng).
     app.on(120, Msg::Do(0, Action::Settings(Do::ToggleMaterialMenu)));
 
     let s1 = app.settings.clone().unwrap();
@@ -287,7 +294,7 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
     check_layout(&ink, &f1, "settings-theme");
     save_out("settings-theme", &paint_frame(&ink, &f1, 1.0));
 
-    // Chụp riêng trang Giao diện đang mở dropdown Chất liệu nền (4 mục, chưa hiện Kính lỏng).
+    // Chụp riêng trang Giao diện đang mở dropdown Chất liệu nền (5 mục, có Kính lỏng).
     let mut drop_page = None;
     let laid1 = layout(&ink, &f1.content, f1.rect.w, f1.rect.h);
     walk(&f1.content, &laid1, &mut |n, _| {
@@ -366,4 +373,55 @@ fn appearance_and_catalog_pages_fit_and_are_complete() {
     dual.on(210, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::Solid))));
     assert_eq!(dual.themes[0].top, dual.themes[1].top);
     let _ = (BLACK, Slot::ThemeSaveName, view::PANEL_W);
+}
+
+#[test]
+fn liquid_glass_renders_cleanly_without_overflow_and_keeps_hits() {
+    let ink = Ink::new().unwrap();
+    let mut app = make_rich_sample(&ink);
+    app.on(100, Msg::Do(0, Action::Settings(Do::Open(Tab::Look))));
+    app.on(100, Msg::Do(0, Action::Settings(Do::Advanced)));
+    app.on(110, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::LiquidGlass))));
+    app.on(120, Msg::Do(0, Action::Settings(Do::SetCorners(Corners::Round))));
+    assert_eq!(app.config.appearance.material, Material::LiquidGlass);
+    assert!(app.config.appearance.glass);
+    assert!(app.glass());
+
+    // 1. Thanh + pill + panel + Start + Control Center + Settings đều không tràn và không có em-dash.
+    let sw = 1920.0_f32;
+    let (bar_frames, clusters) = frames::bar(&Cx::new(&app, 0, &ink), sw);
+    for f in &bar_frames {
+        if f.id == Key::of("desktop-corner") {
+            continue;
+        }
+        check_layout(&ink, f, "liquid-bar");
+    }
+    let pill_frames = frames::pill(&Cx::new(&app, 0, &ink), sw);
+    check_layout(&ink, &pill_frames[0], "liquid-pill");
+
+    let status_anchor = clusters
+        .iter()
+        .find(|(c, _)| *c == view::Cluster::Status)
+        .map_or(RectF { x: sw - 140.0, y: 10.0, w: 126.0, h: 34.0 }, |(_, r)| *r);
+    let cc = frames::pop(&Cx::new(&app, 0, &ink), &Place::Card(Card::Control(ControlPage::Main)), sw, status_anchor)
+        .expect("Control Center");
+    check_layout(&ink, &cc, "liquid-cc");
+
+    // 2. Mở dropdown chất liệu nền: phải hiển thị đủ 5 mục kể cả Kính lỏng.
+    app.on(130, Msg::Do(0, Action::Settings(Do::ToggleMaterialMenu)));
+    let s = app.settings.clone().unwrap();
+    let sf = frames::settings(&Cx::new(&app, 0, &ink), &s);
+    check_layout(&ink, &sf, "settings-liquid-glass");
+    let laid = layout(&ink, &sf.content, sf.rect.w, sf.rect.h);
+    let mut labels = Vec::new();
+    walk(&sf.content, &laid, &mut |n, _| {
+        if let Kind::Text(t, _) = &n.kind {
+            assert!(!t.contains('—'), "không dùng gạch ngang dài trong UI: {t}");
+            labels.push(t.clone());
+        }
+    });
+    assert!(labels.iter().any(|t| t == "Kính lỏng"), "dropdown phải có mục Kính lỏng");
+    assert!(labels.iter().any(|t| t == "Tuỳ chỉnh kính lỏng"), "khối tuỳ chỉnh phải hiện tiêu đề Kính lỏng");
+    assert!(labels.iter().any(|t| t == "Độ khúc xạ & sắc"), "thanh kéo 3 phải đổi nhãn cho Kính lỏng");
+    save_out("variant-liquid-glass-settings", &paint_frame(&ink, &sf, 1.0));
 }

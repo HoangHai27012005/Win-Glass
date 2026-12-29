@@ -221,7 +221,7 @@ pub(crate) fn lift<A>(n: &mut Node<A>, path: Key) {
 /// Trong nút có lớp nào che được thứ khác không. Vòng số liệu và viền thì rỗng ở giữa.
 fn covers<A>(n: &Node<A>) -> bool {
     match &n.kind {
-        Kind::Shape(Shape::Ring { .. } | Shape::Edge { .. }) => false,
+        Kind::Shape(Shape::Ring { .. } | Shape::Edge { .. } | Shape::GlassRim { .. }) => false,
         Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => n.key.is_some() || kids.iter().any(covers),
         _ => is_layer_boundary(n),
     }
@@ -398,6 +398,16 @@ fn hash_node_content<A>(
                     h.f32_q(*width);
                     h.f32_q(*value);
                     h.color(*c);
+                }
+                Shape::GlassRim {
+                    width,
+                    intensity,
+                    accent,
+                } => {
+                    h.byte(6);
+                    h.f32_q(*width);
+                    h.f32_q(*intensity);
+                    h.color(*accent);
                 }
             }
         }
@@ -2440,7 +2450,7 @@ impl LayerSet {
                     v,
                 )
             }
-            Shape::Terminal(_) | Shape::Line { .. } => {
+            Shape::Terminal(_) | Shape::Line { .. } | Shape::GlassRim { .. } => {
                 let _ = root.Close();
                 return Ok(None);
             }

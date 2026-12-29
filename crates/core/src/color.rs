@@ -375,7 +375,7 @@ impl Theme {
             } else {
                 deep
             };
-            let window_bottom = if look.wallpaper_base && mat == Material::FrostedGlass {
+            let window_bottom = if look.wallpaper_base && matches!(mat, Material::FrostedGlass | Material::LiquidGlass) {
                 Color::rgb(0x0a0a0a)
             } else {
                 mix_color(deep, BLACK, 0.18)

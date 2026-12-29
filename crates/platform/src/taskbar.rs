@@ -781,6 +781,7 @@ struct Recovery {
 }
 
 fn restore_with_stats(path: &Path, report: bool) -> Result<(), String> {
+    crate::desktop_icons::restore();
     if !path.try_exists().map_err(|e| format!("try_exists: {e}"))? {
         if report {
             let _ = writeln!(io::stdout(), "pending=0");

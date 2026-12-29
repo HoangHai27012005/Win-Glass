@@ -2,8 +2,8 @@
 
 use crate::{t, tf};
 
-pub const LATEST: &str = "https://api.github.com/repos/JunnDung/pilune/releases/latest";
-const DOWNLOADS: &str = "https://github.com/JunnDung/pilune/releases/download/";
+pub const LATEST: &str = "https://api.github.com/repos/HoangHai27012005/Win-Glass/releases/latest";
+const DOWNLOADS: &str = "https://github.com/HoangHai27012005/Win-Glass/releases/download/";
 const ASSET: &str = "Pilune-Setup.exe";
 /// Bộ cài hiện khoảng 26 MB. Lớn hơn mức này là có gì đó sai.
 const MAX_SIZE: u64 = 200 << 20;

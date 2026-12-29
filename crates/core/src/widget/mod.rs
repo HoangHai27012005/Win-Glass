@@ -729,6 +729,20 @@ impl App {
         if !self.away && !self.config.calendar.sources.is_empty() {
             on.push(intern("calendar"));
         }
+        if !self.away && self.config.home.enabled {
+            for src in crate::home::HomeState::active_widget_sources(&self.config.home, self.home.page) {
+                match src {
+                    "weather" => {
+                        if !self.config.weather.place.trim().is_empty() {
+                            on.push(intern("weather"));
+                        }
+                    }
+                    "calendar" => on.push(intern("calendar")),
+                    "machine" | "quota" | "music" => {}
+                    other => on.push(intern(other)),
+                }
+            }
+        }
         on.sort_unstable();
         on.dedup();
         let open = match self.open.as_ref().map(|o| &o.place) {
