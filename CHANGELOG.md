@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 (2026-12-29)
+
+- Fixed 1-click input language switching on the top bar: clicking the language badge immediately cycles to the next layout (`WM_INPUTLANGCHANGEREQUEST` with direct refresh and a spaced `Win+Space` fallback for UWP/TSF/elevated windows).
+- Added free drag-and-drop repositioning for widgets, folders, and apps on the Home screen while in Edit mode, with a live drop-grid preview, hero-zone protection, smart swap/reflow on collisions, and persistent `spots` coordinates in config.
+- Rebranded logo, installer, website, OG card, and docs to **Win Glass** (`https://hoanghai27012005.github.io/Win-Glass/`), while keeping `%APPDATA%\Pilune`, `pilune.exe`, and `Pilune-Setup.exe` compatible for existing installs and auto-updates.
+
 ## 0.1.2 (2026-12-28)
 
 - The bar starts simple: Start, your apps and the status icons. Projects, PC usage, AI usage, GitHub and the wallpaper button are still in Settings > Bar > Widgets. If you never changed the old layout, you get the simple one too.

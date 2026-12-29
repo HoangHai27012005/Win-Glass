@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/mockup/assets/pilune.svg" width="88" alt="Win Glass">
+<img src="docs/mockup/assets/win-glass.svg" width="88" alt="Win Glass">
 
 # Win Glass
 
@@ -13,7 +13,7 @@
 ![Rust Native](https://img.shields.io/badge/Rust-Direct2D%20%2B%20Composition-b7410e)
 ![RAM ~71 MB](https://img.shields.io/badge/RAM-~71%20MB%20Private-2ea043)
 
-[**English (`README.en.md`)**](README.en.md) · [Điểm nổi bật](#điểm-nổi-bật-của-win-glass) · [Hiệu năng thực tế](#hiệu-năng--mức-tiêu-thụ-tài-nguyên) · [Cài đặt & Sử dụng](#cài-đặt--sử-dụng) · [Khôi phục 1 lệnh](#khôi-phục-windows-gốc-bất-cứ-lúc-nào) · [Build từ mã nguồn](#dựng-từ-mã-nguồn)
+[**English (`README.en.md`)**](README.en.md) · [**Trang web**](https://hoanghai27012005.github.io/Win-Glass/vi/) · [Điểm nổi bật](#điểm-nổi-bật-của-win-glass) · [Hiệu năng thực tế](#hiệu-năng--mức-tiêu-thụ-tài-nguyên) · [Cài đặt & Sử dụng](#cài-đặt--sử-dụng) · [Khôi phục 1 lệnh](#khôi-phục-windows-gốc-bất-cứ-lúc-nào) · [Build từ mã nguồn](#dựng-từ-mã-nguồn)
 
 </div>
 

@@ -101,7 +101,7 @@ fn setup_window_renders_every_state_cleanly() {
         let mut texts = vec![];
         collect_texts(&node, &laid, &mut texts);
         assert!(texts.iter().any(|t| t == expected_btn), "{name}: thiếu nút {expected_btn}: {texts:?}");
-        assert!(texts.iter().any(|t| t == "Pilune"), "{name}: thiếu tên Pilune");
+        assert!(texts.iter().any(|t| t == "Win Glass"), "{name}: thiếu tên Win Glass");
     }
 }
 

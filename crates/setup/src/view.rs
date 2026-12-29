@@ -1,4 +1,4 @@
-//! Giao diện cửa sổ cài đặt Pilune, dựng bằng cây [`Node`]. Màu lấy từ logo: nền tối ấm và vàng ánh trăng.
+//! Giao diện cửa sổ cài đặt Win Glass, dựng bằng cây [`Node`]. Màu lấy từ logo kính lỏng xanh đại dương.
 
 use pilune_core::{t, tf};
 use std::sync::Arc;
@@ -16,11 +16,11 @@ pub const SIZE: (f32, f32) = (440.0, 500.0);
 
 const PAD: f32 = 30.0;
 const W: f32 = SIZE.0 - PAD * 2.0;
-const TOP_BG: Color = Color::rgb(0x2a2621);
-const BOT_BG: Color = Color::rgb(0x161412);
-const MOON: Color = Color::rgb(0xf5dfb6);
-const INK: Color = Color::rgb(0x241d12);
-const SOFT: Color = Color::rgb(0xb9b0a4);
+const TOP_BG: Color = Color::rgb(0x11223d);
+const BOT_BG: Color = Color::rgb(0x070d18);
+const MOON: Color = Color::rgb(0x7dd3fc);
+const INK: Color = Color::rgb(0x081526);
+const SOFT: Color = Color::rgb(0xa8bdd6);
 const TILE: Color = MOON.alpha(0.07);
 const CHIP: Color = MOON.alpha(0.10);
 const CHIP_HOVER: Color = MOON.alpha(0.18);
@@ -56,15 +56,15 @@ pub struct Model {
 fn steps(updating: bool) -> [&'static str; 4] {
     [
         if updating { t!("Dừng bản đang chạy", "Closing the running version") } else { t!("Chuẩn bị", "Getting ready") },
-        t!("Chép Pilune vào máy", "Copying Pilune"),
+        t!("Chép Win Glass vào máy", "Copying Win Glass"),
         t!("Thêm vào Start", "Adding to Start"),
-        t!("Mở Pilune", "Opening Pilune"),
+        t!("Mở Win Glass", "Opening Win Glass"),
     ]
 }
 
 type N = Node<Action>;
 
-/// Vẽ logo Pilune khớp với `docs/mockup/assets/pilune.svg` thành ảnh BGRA nhân sẵn alpha 144×144 px.
+/// Vẽ logo Win Glass khớp với `docs/mockup/assets/win-glass.svg` thành ảnh BGRA nhân sẵn alpha 144×144 px.
 pub fn logo() -> Pic {
     const N_PX: u32 = 144;
     const SUB: u32 = 4;
@@ -86,34 +86,68 @@ pub fn logo() -> Pic {
         ]
     }
 
-    let bg0 = [0x3a as f32, 0x4a as f32, 0x6b as f32];
-    let bg1 = [0x14 as f32, 0x1a as f32, 0x2a as f32];
-    let bg2 = [0x05 as f32, 0x07 as f32, 0x0d as f32];
-    let fg0 = [0xff as f32, 0xfa as f32, 0xf0 as f32];
-    let fg1 = [0xf3 as f32, 0xd9 as f32, 0xa8 as f32];
+    fn blend(dst: [f32; 3], src: [f32; 3], alpha: f32) -> [f32; 3] {
+        [
+            dst[0] * (1.0 - alpha) + src[0] * alpha,
+            dst[1] * (1.0 - alpha) + src[1] * alpha,
+            dst[2] * (1.0 - alpha) + src[2] * alpha,
+        ]
+    }
+
+    let bg0 = [0x1e as f32, 0x3a as f32, 0x8a as f32];
+    let bg1 = [0x0f as f32, 0x25 as f32, 0x47 as f32];
+    let bg2 = [0x07 as f32, 0x11 as f32, 0x20 as f32];
+    let glow_c = [0x38 as f32, 0xbd as f32, 0xf8 as f32];
+    let panes = [
+        (52.0_f32, 52.0_f32, [240.0_f32, 249.0, 255.0], [125.0_f32, 211.0, 252.0], 0.92_f32),
+        (135.0, 52.0, [186.0, 230.0, 253.0], [56.0, 189.0, 248.0], 0.80),
+        (52.0, 135.0, [125.0, 211.0, 252.0], [14.0, 165.0, 233.0], 0.74),
+        (135.0, 135.0, [224.0, 242.0, 254.0], [96.0, 165.0, 250.0], 0.86),
+    ];
 
     let mut px = vec![0u8; (N_PX * N_PX * 4) as usize];
     for py in 0..N_PX {
         for px_i in 0..N_PX {
-            let mut acc = [0.0f32; 4]; // R, G, B (premul), A
+            let mut acc = [0.0f32; 4];
             for sy in 0..SUB {
                 let fy = (py as f32 + (sy as f32 + 0.5) / SUB as f32) * (256.0 / N_PX as f32);
-                let t = (fy / 256.0).clamp(0.0, 1.0);
-                let bg = if t <= 0.55 {
-                    lerp_rgb(bg0, bg1, t / 0.55)
-                } else {
-                    lerp_rgb(bg1, bg2, (t - 0.55) / 0.45)
-                };
-                let fg = lerp_rgb(fg0, fg1, t);
                 for sx in 0..SUB {
                     let fx = (px_i as f32 + (sx as f32 + 0.5) / SUB as f32) * (256.0 / N_PX as f32);
                     if !inside_rrect(fx, fy, 0.0, 0.0, 256.0, 256.0, 58.0) {
                         continue;
                     }
-                    let in_pill = inside_rrect(fx, fy, 26.0, 70.0, 204.0, 116.0, 58.0);
-                    let cut = (fx - 170.0).powi(2) + (fy - 128.0).powi(2) <= 43.0 * 43.0;
-                    let moon = (fx - 188.0).powi(2) + (fy - 117.0).powi(2) <= 37.0 * 37.0;
-                    let c = if (in_pill && !cut) || moon { fg } else { bg };
+                    let t = ((fx + fy) / 512.0).clamp(0.0, 1.0);
+                    let mut c = if t <= 0.48 {
+                        lerp_rgb(bg0, bg1, t / 0.48)
+                    } else {
+                        lerp_rgb(bg1, bg2, (t - 0.48) / 0.52)
+                    };
+                    let gd = ((fx - 66.0).powi(2) + (fy - 52.0).powi(2)).sqrt() / 200.0;
+                    if gd < 1.0 {
+                        c = blend(c, glow_c, (1.0 - gd).powi(2) * 0.48);
+                    }
+                    // Diagonal specular glass sheen on upper half.
+                    let sheen_y = 132.0 - fx * 0.16;
+                    if fy < sheen_y {
+                        let st = (1.0 - fy / sheen_y).clamp(0.0, 1.0);
+                        c = blend(c, [255.0, 255.0, 255.0], st * 0.22);
+                    }
+                    // Crisp bright outer rim.
+                    if !inside_rrect(fx, fy, 5.0, 5.0, 246.0, 246.0, 54.0) {
+                        let rim_a = (0.48 - t * 0.20).clamp(0.22, 0.50);
+                        c = blend(c, [224.0, 242.0, 254.0], rim_a);
+                    }
+                    for &(x0, y0, c0, c1, pa) in &panes {
+                        if inside_rrect(fx, fy, x0, y0, 69.0, 69.0, 16.0) {
+                            let pt = (((fx - x0) + (fy - y0)) / 138.0).clamp(0.0, 1.0);
+                            let pc = lerp_rgb(c0, c1, pt);
+                            c = blend(c, pc, pa);
+                            if !inside_rrect(fx, fy, x0 + 2.2, y0 + 2.2, 64.6, 64.6, 14.0) {
+                                c = blend(c, [255.0, 255.0, 255.0], 0.42);
+                            }
+                            break;
+                        }
+                    }
                     acc[0] += c[0];
                     acc[1] += c[1];
                     acc[2] += c[2];
@@ -122,7 +156,6 @@ pub fn logo() -> Pic {
             }
             let a = (acc[3] * INV_SAMPLES * 255.0).round().clamp(0.0, 255.0) as u8;
             let idx = ((py * N_PX + px_i) * 4) as usize;
-            // Direct2D dùng BGRA nhân sẵn alpha.
             px[idx] = (acc[2] * INV_SAMPLES).round().clamp(0.0, 255.0) as u8;
             px[idx + 1] = (acc[1] * INV_SAMPLES).round().clamp(0.0, 255.0) as u8;
             px[idx + 2] = (acc[0] * INV_SAMPLES).round().clamp(0.0, 255.0) as u8;
@@ -229,9 +262,9 @@ pub fn view(model: &Model, logo: &Pic) -> N {
     let hero = col([
         row([pic(logo, 76.0, 76.0)]).center().w(Len::Px(W)),
         gap(14.0),
-        middle("Pilune", 26.0, 600, WHITE),
+        middle("Win Glass", 26.0, 600, WHITE),
         gap(4.0),
-        middle(t!("Taskbar mới, gọn và đẹp cho Windows 11", "A compact, beautiful taskbar for Windows 11"), 14.0, 500, SOFT),
+        middle(t!("Màn hình chính Liquid Glass & Shell cho Windows 11", "Liquid Glass Desktop Home & Shell for Windows 11"), 13.0, 500, SOFT),
         gap(4.0),
         middle(version, 13.0, 500, MOON),
     ])
@@ -253,7 +286,7 @@ pub fn view(model: &Model, logo: &Pic) -> N {
             let title = if updating { t!("Đã cập nhật xong", "Updated") } else { t!("Đã cài xong", "Installed") };
             match note {
                 Some(note) => message("f-warning", MOON, title, note),
-                None => message("f-checkmark-circle", MOON, title, t!("Pilune đang mở. Trỏ chuột vào Pill trên thanh để xem thêm.", "Pilune is opening. Hover the pill on the bar to see more.")),
+                None => message("f-checkmark-circle", MOON, title, t!("Win Glass đang mở. Chuột phải vào màn hình chính hoặc rê lên Pill để khám phá.", "Win Glass is opening. Right-click the desktop or hover the pill to explore.")),
             }
         }
         Phase::Error(why) => message("f-error-circle", WARN, t!("Chưa cài được", "Installation failed"), why),

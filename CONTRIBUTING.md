@@ -1,13 +1,13 @@
-# Contributing to Pilune
+# Contributing to Win Glass
 
 Thank you for helping. English and Vietnamese are both fine for issues, comments and pull requests.
 
 ## Ways to help
 
-- **Try it on your PC** and [report what breaks](https://github.com/JunnDung/pilune/issues/new/choose). Unusual monitors, scaling, laptops and Windows builds are the least tested.
-- **Pick a [good first issue](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).** Leave a comment so nobody does the same work twice.
+- **Try it on your PC** and [report what breaks](https://github.com/HoangHai27012005/Win-Glass/issues/new/choose). Unusual monitors, scaling, laptops and Windows builds are the least tested.
+- **Pick a [good first issue](https://github.com/HoangHai27012005/Win-Glass/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).** Leave a comment so nobody does the same work twice.
 - **[Write a plugin](docs/plugins.md).** One TOML file, no Rust needed.
-- **[Translate](https://github.com/JunnDung/pilune/issues?q=is%3Aissue+is%3Aopen+label%3Atranslation).** Bring Pilune and its README to your language.
+- **[Translate](https://github.com/HoangHai27012005/Win-Glass/issues?q=is%3Aissue+is%3Aopen+label%3Atranslation).** Bring Win Glass and its README to your language.
 
 For a large change, open an issue before writing the code. That saves you from building something that will not be merged.
 
@@ -59,11 +59,11 @@ node tools/readme-film.mjs $env:PILUNE_SCENES           # animations, scripted i
 
 ## Website
 
-The [website](https://junndung.github.io/pilune/) takes its feature text from the README files. After changing them, build it into `dist/site`:
+The [website](https://hoanghai27012005.github.io/Win-Glass/) takes its feature text from the README files. After changing them, build it into `dist/site`:
 
 ```powershell
 npm install --prefix site
-node site/build.mjs https://junndung.github.io/pilune/
+node site/build.mjs https://hoanghai27012005.github.io/Win-Glass/
 ```
 
 ## Conventions
@@ -84,7 +84,7 @@ node site/build.mjs https://junndung.github.io/pilune/
   If you do not speak Vietnamese, write the English text twice and say so in the pull request.
 - Use invented data in tests and screenshots. Never include real logs, names, tokens or notification text. The README images may show public service data such as weather or package downloads.
 - When a feature is added, renamed or removed, update [README.md](README.md) and [README.vi.md](README.vi.md).
-- For a release, raise `version` in `Cargo.toml`, tag it `vX.Y.Z` and attach `Pilune-Setup.exe` from `tools/package.ps1` under that exact name. Installed copies look for it.
+- For a release, raise `version` in `Cargo.toml`, tag it `vX.Y.Z` and attach both `Win-Glass-Setup.exe` and `Pilune-Setup.exe` from `tools/package.ps1` (installed copies look for `Pilune-Setup.exe` for auto-updates).
 - Add licence information for new assets. Logos are used only when their owner clearly allows it.
 
 Contributions are licensed under [GPL-3.0-or-later](LICENSE). By taking part you agree to the [code of conduct](CODE_OF_CONDUCT.md).

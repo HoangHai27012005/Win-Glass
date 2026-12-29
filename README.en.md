@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/mockup/assets/pilune.svg" width="88" alt="Win Glass">
+<img src="docs/mockup/assets/win-glass.svg" width="88" alt="Win Glass">
 
 # Win Glass
 
@@ -13,7 +13,7 @@
 ![Rust Native](https://img.shields.io/badge/Rust-Direct2D%20%2B%20Composition-b7410e)
 ![RAM ~71 MB](https://img.shields.io/badge/RAM-~71%20MB%20Private-2ea043)
 
-[**Tiếng Việt (`README.md`)**](README.md) · [Highlights](#what-makes-win-glass-different) · [Performance](#real-world-resource-footprint) · [Install & Usage](#installation--usage) · [1-Command Restore](#instant-windows-restore) · [Build from Source](#build-from-source)
+[**Tiếng Việt (`README.md`)**](README.md) · [**Website**](https://hoanghai27012005.github.io/Win-Glass/) · [Highlights](#what-makes-win-glass-different) · [Performance](#real-world-resource-footprint) · [Install & Usage](#installation--usage) · [1-Command Restore](#instant-windows-restore) · [Build from Source](#build-from-source)
 
 </div>
 

@@ -1435,7 +1435,7 @@ fn glass_help(why: GlassBlock) -> N {
     let (name, sub, right) = match why {
         GlassBlock::Unsupported => (
             t!("Windows này không hỗ trợ kính mờ.", "Frosted glass is unavailable."),
-            t!("Pilune đang dùng Theo hình nền.", "Pilune uses wallpaper colors."),
+            t!("Win Glass đang dùng Theo hình nền.", "Win Glass uses wallpaper colors."),
             row([]),
         ),
         GlassBlock::Transparency => (
@@ -3082,7 +3082,7 @@ fn alerts(cx: &Cx, s: &Settings) -> Vec<N> {
                 editable(
                     cx,
                     s,
-                    t!("Thư mục lưu file tải bằng Pilune", "Pilune download folder"),
+                    t!("Thư mục lưu file tải bằng Win Glass", "Win Glass download folder"),
                     &c.downloads.folder,
                     t!("Mặc định: thư mục Tải xuống của Windows", "Default: Windows Downloads"),
                     Slot::Text("downloads".into(), "folder".into()),
@@ -3090,7 +3090,7 @@ fn alerts(cx: &Cx, s: &Settings) -> Vec<N> {
                 toggle(
                     cx,
                     t!("Tải qua hyperdownload", "Use hyperdownload"),
-                    t!("Khi hyperdownload đang chạy. Tắt thì Pilune tự tải", "Use hyperdownload when running. Otherwise use Pilune"),
+                    t!("Khi hyperdownload đang chạy. Tắt thì Win Glass tự tải", "Use hyperdownload when running. Otherwise use Win Glass"),
                     c.downloads.use_hyperdownload,
                     "downloads",
                     "use_hyperdownload",
@@ -3211,7 +3211,7 @@ fn plugin(cx: &Cx, s: &Settings, p: &Plugin) -> Vec<N> {
                     let toggle = if s.show_key { t!("Ẩn khoá API", "Hide API key") } else { t!("Dùng khoá API", "Use API key") };
                     rows.push(line(vec![primary(&label, Do::UseSession), button(toggle, act(Do::ToggleKey))]));
                     rows.push(line(vec![words(t!("Chỉ dùng khi bạn đã đăng nhập trên máy này", "Use only if already signed in on this PC"),
-                        t!("Pilune sẽ kiểm tra trước khi kết nối.", "Pilune checks access before connecting."))]));
+                        t!("Win Glass sẽ kiểm tra trước khi kết nối.", "Win Glass checks access before connecting."))]));
                 }
                 can_check = *connected || s.show_key || busy || form.result.is_some();
             }
@@ -3221,7 +3221,7 @@ fn plugin(cx: &Cx, s: &Settings, p: &Plugin) -> Vec<N> {
                 rows.push(line(vec![primary(&label, action(Account::Login)), button(toggle, act(Do::ToggleKey))]));
                 if p.id == "openrouter" {
                     rows.push(line(vec![words(t!("Chọn hạn mức thấp nhất khi cấp khoá", "Choose the lowest spending limit"),
-                        t!("Khoá có thể dùng số dư. Pilune chỉ đọc số dư.", "This key can spend credits. Pilune only checks the balance."))]));
+                        t!("Khoá có thể dùng số dư. Win Glass chỉ đọc số dư.", "This key can spend credits. Win Glass only checks the balance."))]));
                 }
                 can_check = s.show_key || p.fields.iter().any(|f| f.key == *key && !f.value.is_empty());
             }
@@ -3538,7 +3538,7 @@ fn terminal(cx: &Cx, s: &Settings) -> N {
         .filter(|(_, id)| matches!(*id, "" | "cmd") || cx.app.terminal_shells.as_ref().is_some_and(|list| list.iter().any(|v| v == id)))
         .map(|(name, id)| (name, t.shell == id, choose("terminal", "shell", id)))
         .collect::<Vec<_>>();
-    let destinations = [("Windows", "windows"), (t!("Terminal của Pilune", "Pilune terminal"), "pilune")]
+    let destinations = [("Windows", "windows"), (t!("Terminal của Win Glass", "Win Glass terminal"), "pilune")]
         .map(|(name, id)| (name, target == id, choose("start", "terminal", id)));
     let height = [("30%", 30), ("45%", 45), ("60%", 60), ("75%", 75)].map(|(name, v)| {
         (name, (t.height * 100.).round() as i32 == v, put("terminal", "height", Value::Number(v as f64 / 100.)))
@@ -3704,13 +3704,13 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
                     segments(
                         cx,
                         t!("Công cụ chụp", "Capture tool"),
-                        &[snap_tool("Pilune", SnapTool::Pilune, "pilune"), snap_tool("Windows", SnapTool::Windows, "windows")],
+                        &[snap_tool("Win Glass", SnapTool::Pilune, "pilune"), snap_tool("Windows", SnapTool::Windows, "windows")],
                     ),
                 ),
                 toggle(
                     cx,
-                    t!("Phím Print Screen mở Pilune", "Print Screen opens Pilune"),
-                    t!("Bật để phím Print Screen chụp trực tiếp bằng Pilune", "Capture directly with Pilune on Print Screen"),
+                    t!("Phím Print Screen mở Win Glass", "Print Screen opens Win Glass"),
+                    t!("Bật để phím Print Screen chụp trực tiếp bằng Win Glass", "Capture directly with Win Glass on Print Screen"),
                     ch.print_screen,
                     "screenshot",
                     "print_screen",
@@ -3740,7 +3740,7 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
             t!("Thư mục dự án", "Project folders"),
             plain_list(cx, s, &c.project_folders, "start", "project_folders", t!("Thêm thư mục", "Add folder"), t!("Đường dẫn thư mục chứa các repo", "Folder containing repos")),
         ),
-        note(t!("Để trống thì Pilune tự tìm dự án từ lịch sử của VS Code và T3 Code.", "Leave blank to find projects from VS Code and T3 Code history.")),
+        note(t!("Để trống thì Win Glass tự tìm dự án từ lịch sử của VS Code và T3 Code.", "Leave blank to find projects from VS Code and T3 Code history.")),
     ]);
     rows
 }
@@ -3766,7 +3766,7 @@ fn ai(cx: &Cx, s: &Settings) -> Vec<N> {
         toggle(
             cx,
             t!("Trò chuyện", "Chat"),
-            t!("Hội thoại chỉ nằm trong bộ nhớ Pilune và mất khi tắt ứng dụng.", "Chats stay in memory and disappear when Pilune exits."),
+            t!("Hội thoại chỉ nằm trong bộ nhớ Win Glass và mất khi tắt ứng dụng.", "Chats stay in memory and disappear when Win Glass exits."),
             chat.enabled,
             "chat",
             "enabled",
@@ -3996,7 +3996,7 @@ fn memory(cx: &Cx, s: &Settings) -> Vec<N> {
                 toggle(
                     cx,
                     t!("Cho phần Windows đã thay nằm im", "Pause replaced Windows tools"),
-                    t!("Đặt chế độ tiết kiệm cho Start, Tìm kiếm và Widgets khi Pilune đang ẩn taskbar", "Use efficiency mode for Start, Search and Widgets while the taskbar is hidden"),
+                    t!("Đặt chế độ tiết kiệm cho Start, Tìm kiếm và Widgets khi Win Glass đang ẩn taskbar", "Use efficiency mode for Start, Search and Widgets while the taskbar is hidden"),
                     c.quiet_windows,
                     "ram",
                     "quiet_windows",
@@ -4081,13 +4081,13 @@ fn privacy(cx: &Cx) -> Vec<N> {
         blank(Len::Px(1.), 16.),
         group(t!("Đặt lại từ đầu","Reset settings"),if let Some(keys)=cx.app.settings.as_ref().and_then(|s|s.reset){
             vec![
-                note(t!("Pilune sẽ sao lưu cấu hình rồi đặt lại giao diện, phím tắt, bố cục và kết nối. Ghi chú, lịch sử, kịch bản và ảnh vẫn còn.","Pilune will back up settings and reset appearance, shortcuts, layout and connections. Notes, history, scripts and images stay.")),
-                setting(t!("Xoá cả khoá đăng nhập Pilune","Delete Pilune credentials too"),t!("Gồm khoá API và địa chỉ lịch. Không thể hoàn tác.","Includes API keys and calendar URLs. This cannot be undone."),onoff(cx,t!("Xoá khoá","Delete credentials"),keys,act(Do::Reset(Some(!keys))))),
+                note(t!("Win Glass sẽ sao lưu cấu hình rồi đặt lại giao diện, phím tắt, bố cục và kết nối. Ghi chú, lịch sử, kịch bản và ảnh vẫn còn.","Win Glass will back up settings and reset appearance, shortcuts, layout and connections. Notes, history, scripts and images stay.")),
+                setting(t!("Xoá cả khoá đăng nhập Win Glass","Delete Win Glass credentials too"),t!("Gồm khoá API và địa chỉ lịch. Không thể hoàn tác.","Includes API keys and calendar URLs. This cannot be undone."),onoff(cx,t!("Xoá khoá","Delete credentials"),keys,act(Do::Reset(Some(!keys))))),
                 row([button(t!("Huỷ","Cancel"),act(Do::Reset(None))),button(t!("Xác nhận đặt lại","Confirm reset"),act(Do::ConfirmReset))]).gap(10.)
             ]
         }else{vec![button(t!("Đặt lại từ đầu","Reset settings"),act(Do::Reset(Some(false))))]}),
         note(cx.app.settings.as_ref().and_then(|s|s.io_note.as_ref()).map_or("",|(msg,_)|msg.as_str())),
-        note(t!("Pilune không có thống kê sử dụng và không gửi gì về cho người làm ra nó. Dưới đây là mọi nơi đang được hỏi, theo đúng những gì bạn đang bật.", "Pilune collects no usage statistics and sends nothing to its developers. These are all destinations for your current settings.")),
+        note(t!("Win Glass không có thống kê sử dụng và không gửi gì về cho người làm ra nó. Dưới đây là mọi nơi đang được hỏi, theo đúng những gì bạn đang bật.", "Win Glass collects no usage statistics and sends nothing to its developers. These are all destinations for your current settings.")),
         blank(Len::Px(1.0), 14.0),
         group(t!("Đang gửi ra mạng", "Network activity"), rows.iter().map(|(a, b)| line(vec![words(a, b)]).h(Len::Px(52.0))).collect()),
         group(
@@ -4161,7 +4161,7 @@ fn about(cx: &Cx, s: &Settings) -> Vec<N> {
         group(
             "",
             vec![
-                line(vec![words("Pilune", &tf!("Bản {}", "Version {}", env!("CARGO_PKG_VERSION"))), button(t!("Mã nguồn mở đã dùng", "Open source credits"), Action::OpenLicenses)]).h(Len::Px(58.0)),
+                line(vec![words("Win Glass", &tf!("Bản {}", "Version {}", env!("CARGO_PKG_VERSION"))), button(t!("Mã nguồn mở đã dùng", "Open source credits"), Action::OpenLicenses)]).h(Len::Px(58.0)),
                 setting(
                     t!("Báo lỗi", "Bug report"),
                     s.diagnostics_note.unwrap_or(t!("Thông tin máy và mã lỗi. Không tự gửi.", "System details and error codes. Nothing is sent.")),
@@ -4172,7 +4172,7 @@ fn about(cx: &Cx, s: &Settings) -> Vec<N> {
                 setting(t!("Chạy cùng Windows", "Start with Windows"), t!("Mở ngay khi bạn đăng nhập", "Opens as soon as you sign in"), onoff(cx, t!("Chạy cùng Windows", "Start with Windows"), app.autostart, Action::Autostart(!app.autostart))),
                 setting(
                     t!("Taskbar của Windows", "Windows taskbar"),
-                    if app.taskbar_shown { t!("Đang hiện", "Visible") } else { t!("Đang ẩn, thoát Pilune thì tự hiện lại", "Hidden until Pilune exits") },
+                    if app.taskbar_shown { t!("Đang hiện", "Visible") } else { t!("Đang ẩn, thoát Win Glass thì tự hiện lại", "Hidden until Win Glass exits") },
                     button(if app.taskbar_shown { t!("Ẩn đi", "Hide") } else { t!("Hiện lại", "Restore") }, Action::ShowTaskbar),
                 ),
             ],
@@ -4182,7 +4182,7 @@ fn about(cx: &Cx, s: &Settings) -> Vec<N> {
             "",
             vec![
                 setting(t!("File cấu hình", "Config file"), t!("Mọi cài đặt ở đây đều nằm trong file này, sửa tay cũng được", "All settings live here. You can edit them manually"), button(t!("Mở", "Open"), Action::OpenConfig)),
-                setting(t!("Thoát Pilune", "Exit Pilune"), t!("Taskbar của Windows trở lại ngay", "Restore Windows taskbar now"), button(t!("Thoát", "Exit"), Action::Quit)),
+                setting(t!("Thoát Win Glass", "Exit Win Glass"), t!("Taskbar của Windows trở lại ngay", "Restore Windows taskbar now"), button(t!("Thoát", "Exit"), Action::Quit)),
             ],
         ),
     ]

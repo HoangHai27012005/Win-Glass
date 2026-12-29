@@ -929,6 +929,7 @@ fn home_bilingual_vi_en() {
                 HomeItem::Widget { id: "nw-snap".into(), kind: HomeWidgetKind::QuickSnap },
                 HomeItem::Widget { id: "nw-bt".into(), kind: HomeWidgetKind::QuickBluetooth },
             ],
+            ..Default::default()
         });
         let last_pg = app.config.home.pages.len() - 1;
         app.on(20, Msg::Do(0, Action::Home(Do::Page(last_pg))));
@@ -1004,6 +1005,7 @@ fn home_all_19_widgets_and_new_showcase() {
             .enumerate()
             .map(|(i, k)| HomeItem::Widget { id: format!("new-w-{i}"), kind: *k })
             .collect(),
+        ..Default::default()
     }];
     app.home.page = 0;
     let cx = Cx::new(&app, 0, &ink);
@@ -1025,6 +1027,7 @@ fn home_all_19_widgets_and_new_showcase() {
         app.config.home.pages = vec![HomePage {
             id: "p-single".into(),
             items: vec![HomeItem::Widget { id: format!("solo-{}", kind.key_name()), kind }],
+            ..Default::default()
         }];
         app.home.page = 0;
         let frames_one = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
@@ -1087,6 +1090,7 @@ fn home_hero_visibility_rules() {
     app.config.home.pages = vec![HomePage {
         id: "p-hero-default".into(),
         items: vec![HomeItem::App { id: "vscode".into() }],
+        ..Default::default()
     }];
     let f0 = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
     check_frames(&ink, &f0, sw, sh, "hero-default");
@@ -1142,6 +1146,7 @@ fn home_auto_fill_false_places_apps_below() {
                 apps: vec!["cursor".into(), "notion".into()],
             },
         ],
+        ..Default::default()
     }];
     app.home.page = 0;
 
@@ -1209,6 +1214,7 @@ fn home_config_roundtrip() {
                         apps: vec!["cursor".into(), "wt".into()],
                     },
                 ],
+                ..Default::default()
             },
             HomePage {
                 id: "p-extra".into(),
@@ -1222,6 +1228,7 @@ fn home_config_roundtrip() {
                     HomeItem::Widget { id: "w-snap".into(), kind: HomeWidgetKind::QuickSnap },
                     HomeItem::Widget { id: "w-bt".into(), kind: HomeWidgetKind::QuickBluetooth },
                 ],
+                ..Default::default()
             },
         ],
         ..Default::default()
@@ -1371,4 +1378,59 @@ fn home_quota_overlay_manages_accounts_and_bilingual() {
     app.on(130, Msg::Do(0, Action::Home(Do::QuotaRemoveAccount(Tool::Antigravity, "Cong viec".into()))));
     assert_eq!(app.quotas.len(), 1);
     assert!(!app.saved.active_quota_account.contains_key("antigravity"));
+}
+
+#[test]
+fn home_edit_mode_grid_and_widget_drag_placement() {
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lang::set_english(false);
+    let ink = Ink::new().unwrap();
+    let (sw, sh) = (1920.0_f32, 1080.0_f32);
+    let mut app = make_home_app(&ink, sw as i32, sh as i32);
+    app.config.home.pages = vec![HomePage {
+        id: "p-drag".into(),
+        items: vec![
+            HomeItem::Widget { id: "w-sys".into(), kind: HomeWidgetKind::SystemCard },
+            HomeItem::Widget { id: "w-note".into(), kind: HomeWidgetKind::NotesCard },
+        ],
+        ..Default::default()
+    }];
+    app.home.page = 0;
+    app.on(10, Msg::Do(0, Action::Home(Do::ToggleEdit(true))));
+
+    // Edit mode renders drop grid inside backdrop and keeps frames non-overlapping & draggable.
+    let edit_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    check_frames(&ink, &edit_fs, sw, sh, "home-edit-drag-grid");
+    let ws_before = edit_fs.iter().find(|f| f.id == Key::at("home-widget", "w-sys")).unwrap();
+    assert!(ws_before.content.sort.is_some(), "widget root must carry sort_in in edit mode");
+    let before_rect = ws_before.rect;
+
+    // Drag w-sys to bottom-right area (col=10, row=4 on 12x6 grid -> top-left [9, 3]).
+    let wid = pilune_core::home::item_sort_id("w-sys");
+    app.on(20, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Start))));
+    app.on(
+        21,
+        Msg::Do(
+            0,
+            Action::Home(Do::DragItem(
+                wid,
+                pilune_core::msg::Sorted::Near(pilune_core::home::encode_grid_cell(10, 4, 12, 6), false),
+            )),
+        ),
+    );
+    // Preview renders cleanly while dragging.
+    let drag_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    check_frames(&ink, &drag_fs, sw, sh, "home-edit-drag-preview");
+
+    app.on(22, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Drop))));
+    let after_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    check_frames(&ink, &after_fs, sw, sh, "home-edit-after-drop");
+    assert_no_frame_overlaps(&after_fs, "home-edit-after-drop");
+
+    let ws_after = after_fs.iter().find(|f| f.id == Key::at("home-widget", "w-sys")).unwrap();
+    assert!(
+        ws_after.rect.x > before_rect.x + 200.0 && ws_after.rect.y > before_rect.y + 150.0,
+        "w-sys must move right/down after drop: before={before_rect:?} after={:?}",
+        ws_after.rect
+    );
 }

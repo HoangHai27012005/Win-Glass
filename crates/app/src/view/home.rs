@@ -2,8 +2,11 @@
 
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WHITE, mix_color};
 use pilune_core::data::WallTab;
-use pilune_core::home::{Do, FolderStyle, HomeItem, HomeMenuTarget, HomeWidgetKind, TransitionEffect};
-use pilune_core::msg::{Action, Card, Place};
+use pilune_core::home::{
+    Do, FolderStyle, HOME_SORT_GROUP, HomeItem, HomeMenuTarget, HomeWidgetKind, TransitionEffect,
+    encode_grid_cell, item_sort_id, layout_page_items, page_reserves_hero,
+};
+use pilune_core::msg::{Action, Card, Place, Sorted};
 use pilune_core::{t, tf};
 use pilune_ui::node::{
     Align, Fill, Gesture, Key, Kind, Len, Node, Shape as UiShape, col, icon, pic, row, shape,
@@ -227,48 +230,63 @@ fn label_pill(label: &str, max_w: f32) -> Node<Action> {
         .center()
 }
 
-fn occ_free(occ: &[bool], cols: usize, rows: usize, c: usize, r: usize, sc: usize, sr: usize) -> bool {
-    if c + sc > cols || r + sr > rows {
-        return false;
-    }
-    for rr in r..r + sr {
-        for cc in c..c + sc {
-            if occ[rr * cols + cc] {
-                return false;
-            }
-        }
-    }
-    true
+fn home_item_sort(id: u64, step: Sorted) -> Action {
+    Action::Home(Do::DragItem(id, step))
 }
 
-fn occ_mark(occ: &mut [bool], cols: usize, c: usize, r: usize, sc: usize, sr: usize) {
-    for rr in r..r + sr {
-        for cc in c..c + sc {
-            occ[rr * cols + cc] = true;
-        }
-    }
+fn attach_home_drag(mut f: Frame<Action>, item_id: &str) -> Frame<Action> {
+    f.content = f
+        .content
+        .sort_in(HOME_SORT_GROUP, item_sort_id(item_id), Some(home_item_sort))
+        .sort_source()
+        .sort_away(4000.0);
+    f
 }
 
-fn first_free(occ: &[bool], cols: usize, rows: usize, sc: usize, sr: usize) -> Option<(usize, usize)> {
-    for r in 0..rows {
-        for c in 0..cols {
-            if occ_free(occ, cols, rows, c, r, sc, sr) {
-                return Some((c, r));
-            }
-        }
-    }
-    None
-}
+fn edit_grid_node(cx: &Cx, g: &GridSpec, reserve_hero: bool) -> Node<Action> {
+    let drag_preview = cx.app.home.drag.as_ref().and_then(|d| {
+        let (tc, tr) = d.target?;
+        let sc = usize::from(d.span.0).clamp(1, g.cols);
+        let sr = usize::from(d.span.1).clamp(1, g.rows);
+        Some((usize::from(tc), usize::from(tr), sc, sr))
+    });
+    let accent = cx.theme().accent;
+    let accent_light = cx.theme().accent_light;
+    let hero_c = 4.min(g.cols);
+    let hero_r = 2.min(g.rows);
 
-fn first_free_from(occ: &[bool], cols: usize, rows: usize, start_r: usize, sc: usize, sr: usize) -> Option<(usize, usize)> {
-    for r in start_r.min(rows)..rows {
-        for c in 0..cols {
-            if occ_free(occ, cols, rows, c, r, sc, sr) {
-                return Some((c, r));
-            }
+    let mut grid_rows = Vec::with_capacity(g.rows);
+    for r in 0..g.rows {
+        let mut cells = Vec::with_capacity(g.cols);
+        for c in 0..g.cols {
+            let in_hero = reserve_hero && c < hero_c && r < hero_r;
+            let in_preview = drag_preview
+                .is_some_and(|(tc, tr, sc, sr)| c >= tc && c < tc + sc && r >= tr && r < tr + sr);
+            let cell = if in_hero {
+                space().size(g.cell_w, g.cell_h)
+            } else {
+                let (fill_c, rim_c, rim_w) = if in_preview {
+                    (accent.alpha(0.30), accent_light.alpha(0.95), 2.0)
+                } else {
+                    (WHITE.alpha(0.05), WHITE.alpha(0.11), 1.0)
+                };
+                stack([
+                    space().size(g.cell_w, g.cell_h).bg(fill_c).radius(16.0),
+                    shape(
+                        UiShape::Edge { width: rim_w, value: 1.0, color: rim_c },
+                        Len::Px(g.cell_w),
+                        Len::Px(g.cell_h),
+                    )
+                    .radius(16.0),
+                ])
+                .size(g.cell_w, g.cell_h)
+                .sort_in(HOME_SORT_GROUP, encode_grid_cell(c, r, g.cols, g.rows), None)
+            };
+            cells.push(cell);
         }
+        grid_rows.push(row(cells).gap(g.gap));
     }
-    first_free(occ, cols, rows, sc, sr)
+    col(grid_rows).gap(g.gap).pad(g.pad_x, g.pad_top, 0.0, 0.0)
 }
 
 fn transition_from(effect: TransitionEffect, dir: i8, rect: RectF) -> RectF {
@@ -516,13 +534,21 @@ fn large_folder_frames(
         grid_rows.push(row(chunk.to_vec()).gap(12.0).justify(Align::Center));
     }
 
-    let bg_click = col(grid_rows)
+    let bg_base = col(grid_rows)
         .size(rect.w, body_h)
         .pad(14.0, 12.0, 14.0, pad_b)
         .gap(12.0)
-        .center()
-        .button(tf!("Mở thư mục {name}", "Open folder {name}"), Action::Home(Do::OpenFolder(fid.to_string())))
-        .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(fid.to_string()))));
+        .center();
+    let draggable = editing && !cx.app.config.home.lock_layout;
+    let bg_click = if draggable {
+        bg_base
+            .inert()
+            .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(fid.to_string()))))
+    } else {
+        bg_base
+            .button(tf!("Mở thư mục {name}", "Open folder {name}"), Action::Home(Do::OpenFolder(fid.to_string())))
+            .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(fid.to_string()))))
+    };
 
     let mut layers = vec![bg_click];
     if editing {
@@ -530,7 +556,7 @@ fn large_folder_frames(
     }
     let body_rect = RectF { h: body_h, ..rect };
     let body = stack(layers).size(rect.w, body_h);
-    let body_frame = frames::decorate(
+    let mut body_frame = frames::decorate(
         cx,
         make_frame(
             Key::at("home-folder", fid),
@@ -542,6 +568,9 @@ fn large_folder_frames(
         ),
         true,
     );
+    if draggable {
+        body_frame = attach_home_drag(body_frame, fid);
+    }
 
     if hide_labels {
         return vec![body_frame];
@@ -553,12 +582,17 @@ fn large_folder_frames(
         w: rect.w,
         h: label_h,
     };
-    let title_btn = row([label_pill(name, rect.w)])
-        .size(rect.w, label_h)
-        .center()
-        .button(tf!("Mở thư mục {name}", "Open folder {name}"), Action::Home(Do::OpenFolder(fid.to_string())))
-        .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(fid.to_string()))));
-    let label_frame = make_frame(
+    let title_base = row([label_pill(name, rect.w)]).size(rect.w, label_h).center();
+    let title_btn = if draggable {
+        title_base
+            .inert()
+            .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(fid.to_string()))))
+    } else {
+        title_base
+            .button(tf!("Mở thư mục {name}", "Open folder {name}"), Action::Home(Do::OpenFolder(fid.to_string())))
+            .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(fid.to_string()))))
+    };
+    let mut label_frame = make_frame(
         Key::at("home-folder-lbl", fid),
         label_rect,
         [0.0; 4],
@@ -566,6 +600,9 @@ fn large_folder_frames(
         Shadow::None,
         title_btn,
     );
+    if draggable {
+        label_frame = attach_home_drag(label_frame, fid);
+    }
     vec![body_frame, label_frame]
 }
 
@@ -922,16 +959,31 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
     let cfg = &cx.app.config.home;
     let st = &cx.app.home;
     let editing = st.editing;
+    let draggable = editing && !cfg.lock_layout;
     let page_count = cfg.pages.len().max(1);
     let page_idx = st.page.min(page_count - 1);
     let hide_labels = cfg.hide_labels;
     let g = GridSpec::compute(cx, screen_w, screen_h, editing);
 
+    let page_opt = cfg.pages.get(page_idx);
+    let page_items: &[HomeItem] = page_opt.map(|p| p.items.as_slice()).unwrap_or(&[]);
+    let reserve_hero = page_opt.map_or(page_idx == 0, |p| page_reserves_hero(p, page_idx));
+    let page_has_weather = page_items
+        .iter()
+        .any(|it| matches!(it, HomeItem::Widget { kind: HomeWidgetKind::WeatherCard, .. }));
+
     let mut out = Vec::new();
 
-    // Frame #0: full-screen transparent catch-all backdrop.
-    let mut backdrop = space()
-        .size(screen_w, screen_h)
+    // Frame #0: full-screen transparent catch-all backdrop (hosts edit-mode drop grid when editable).
+    let mut backdrop = if draggable {
+        stack([edit_grid_node(cx, &g, reserve_hero)])
+            .size(screen_w, screen_h)
+            .align(Align::Start)
+            .justify(Align::Start)
+    } else {
+        space().size(screen_w, screen_h)
+    };
+    backdrop = backdrop
         .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::Empty)))
         .on(Gesture::Double, Action::Home(Do::ToggleEdit(!editing)))
         .wheel(wheel_page);
@@ -947,24 +999,12 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
         backdrop,
     ));
 
-    let page_items: &[HomeItem] = cfg.pages.get(page_idx).map(|p| p.items.as_slice()).unwrap_or(&[]);
-    let page_has_clock = page_items
-        .iter()
-        .any(|it| matches!(it, HomeItem::Widget { kind: HomeWidgetKind::ClockLarge, .. }));
-    let page_has_weather = page_items
-        .iter()
-        .any(|it| matches!(it, HomeItem::Widget { kind: HomeWidgetKind::WeatherCard, .. }));
     let slide_from = |r: RectF| (st.page_dir != 0).then(|| transition_from(cfg.transition, st.page_dir, r));
 
-    let mut occ = vec![false; g.cols * g.rows];
-    let mut min_app_row = 0usize;
-
     // Page 0 Hero Header reserves (0, 0, 4, 2) unless a ClockLarge widget already occupies this page.
-    if page_idx == 0 && !page_has_clock {
+    if reserve_hero {
         let sc = 4.min(g.cols);
         let sr = 2.min(g.rows);
-        occ_mark(&mut occ, g.cols, 0, 0, sc, sr);
-        min_app_row = min_app_row.max(sr);
         let rect = g.slot_rect(0, 0, sc, sr);
         let mut f = make_frame(
             Key::of("home-hero"),
@@ -978,58 +1018,41 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
         out.push(frames::decorate(cx, f, false));
     }
 
-    // Place page items: when auto_fill=false, lay out Widgets & Large Folders first, then 1x1 Apps below them.
-    let mut placed_items: Vec<(&HomeItem, RectF)> = Vec::with_capacity(page_items.len());
-    if cfg.auto_fill {
-        for item in page_items {
-            let (raw_c, raw_r) = item.span();
-            let sc = usize::from(raw_c).clamp(1, g.cols);
-            let sr = usize::from(raw_r).clamp(1, g.rows);
-            let Some((c, r)) = first_free(&occ, g.cols, g.rows, sc, sr) else {
-                continue;
-            };
-            occ_mark(&mut occ, g.cols, c, r, sc, sr);
-            placed_items.push((item, g.slot_rect(c, r, sc, sr)));
-        }
-    } else {
-        let is_big = |it: &HomeItem| !matches!(it, HomeItem::App { .. });
-        for item in page_items.iter().filter(|it| is_big(it)) {
-            let (raw_c, raw_r) = item.span();
-            let sc = usize::from(raw_c).clamp(1, g.cols);
-            let sr = usize::from(raw_r).clamp(1, g.rows);
-            let Some((c, r)) = first_free(&occ, g.cols, g.rows, sc, sr) else {
-                continue;
-            };
-            occ_mark(&mut occ, g.cols, c, r, sc, sr);
-            min_app_row = min_app_row.max(r + sr);
-            placed_items.push((item, g.slot_rect(c, r, sc, sr)));
-        }
-        let app_start = if min_app_row >= g.rows { 0 } else { min_app_row };
-        for item in page_items.iter().filter(|it| !is_big(it)) {
-            let (raw_c, raw_r) = item.span();
-            let sc = usize::from(raw_c).clamp(1, g.cols);
-            let sr = usize::from(raw_r).clamp(1, g.rows);
-            let Some((c, r)) = first_free_from(&occ, g.cols, g.rows, app_start, sc, sr) else {
-                continue;
-            };
-            occ_mark(&mut occ, g.cols, c, r, sc, sr);
-            placed_items.push((item, g.slot_rect(c, r, sc, sr)));
-        }
-    }
+    // Shared deterministic layout engine (honors pinned `spots` first, then `auto_fill`).
+    let placements = page_opt
+        .map(|page| layout_page_items(page, page_idx, cfg.auto_fill, g.cols, g.rows))
+        .unwrap_or_default();
+    let placed_items: Vec<(&HomeItem, RectF)> = placements
+        .into_iter()
+        .filter_map(|p| {
+            let item = page_items.get(p.index)?;
+            Some((item, g.slot_rect(p.col, p.row, p.span_c, p.span_r)))
+        })
+        .collect();
 
     for (item, rect) in placed_items {
         match item {
             HomeItem::App { id } => {
-                let node = app_node(cx, id, rect.w, rect.h, hide_labels);
+                let raw_node = app_node(cx, id, rect.w, rect.h, hide_labels);
                 let content = if editing {
+                    let node = if draggable {
+                        raw_node
+                            .inert()
+                            .on(Gesture::Right, Action::Home(Do::OpenContextMenu(HomeMenuTarget::App(id.clone()))))
+                    } else {
+                        raw_node
+                    };
                     let mut layers = vec![node];
                     layers.extend(edit_overlay_controls(cx, item, rect.w, rect.h));
                     stack(layers).size(rect.w, rect.h)
                 } else {
-                    node
+                    raw_node
                 };
                 let mut f = make_frame(Key::at("home-app", id), rect, [0.0; 4], CLEAR, Shadow::None, content);
                 f.from = slide_from(rect);
+                if draggable {
+                    f = attach_home_drag(f, id);
+                }
                 out.push(f);
             }
             HomeItem::Folder { id, name, style, apps } => match style {
@@ -1040,29 +1063,45 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
                     }
                 }
                 FolderStyle::Compact => {
-                    let node = compact_folder_node(cx, id, name, apps, rect.w, rect.h, hide_labels);
+                    let raw_node = compact_folder_node(cx, id, name, apps, rect.w, rect.h, hide_labels);
                     let content = if editing {
+                        let node = if draggable {
+                            raw_node.inert().on(
+                                Gesture::Right,
+                                Action::Home(Do::OpenContextMenu(HomeMenuTarget::Folder(id.clone()))),
+                            )
+                        } else {
+                            raw_node
+                        };
                         let mut layers = vec![node];
                         layers.extend(edit_overlay_controls(cx, item, rect.w, rect.h));
                         stack(layers).size(rect.w, rect.h)
                     } else {
-                        node
+                        raw_node
                     };
                     let mut f = make_frame(Key::at("home-folder", id), rect, [0.0; 4], CLEAR, Shadow::None, content);
                     f.from = slide_from(rect);
+                    if draggable {
+                        f = attach_home_drag(f, id);
+                    }
                     out.push(f);
                 }
             },
             HomeItem::Widget { id, kind } => {
                 let rad = widget_radius(*kind);
-                let inner = home_widgets::widget_content(cx, *kind, rect.w, rect.h)
-                    .on(
-                        Gesture::Right,
-                        Action::Home(Do::OpenContextMenu(HomeMenuTarget::Widget {
-                            id: id.clone(),
-                            kind: *kind,
-                        })),
-                    );
+                let raw_inner = home_widgets::widget_content(cx, *kind, rect.w, rect.h);
+                let inner = if draggable {
+                    raw_inner.inert()
+                } else {
+                    raw_inner
+                }
+                .on(
+                    Gesture::Right,
+                    Action::Home(Do::OpenContextMenu(HomeMenuTarget::Widget {
+                        id: id.clone(),
+                        kind: *kind,
+                    })),
+                );
                 let content = if editing {
                     let mut layers = vec![inner];
                     layers.extend(edit_overlay_controls(cx, item, rect.w, rect.h));
@@ -1079,7 +1118,11 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
                     content,
                 );
                 f.from = slide_from(rect);
-                out.push(frames::decorate(cx, f, true));
+                let mut f = frames::decorate(cx, f, true);
+                if draggable {
+                    f = attach_home_drag(f, id);
+                }
+                out.push(f);
             }
         }
     }

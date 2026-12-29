@@ -152,9 +152,8 @@ ${table(1)}
 
 // File .res của Windows: từng mục có đầu mục 32 byte, dài chẵn 4 byte. Trình liên kết của MSVC nhận thẳng.
 const logo = async () => {
-  const svg = readFileSync(join(root, 'docs/mockup/assets/pilune.svg'), 'utf8'), { js } = await openPage(300, 300);
-  // Cỡ nhỏ thì phóng hình lên một chút cho rõ, vẫn giữ nền bo góc.
-  const images = await js(`(async()=>{const out=[];for(const c of [16,20,24,32,40,48,64,128,256]){const i=new Image();i.src='data:image/svg+xml,'+encodeURIComponent(${JSON.stringify(svg)}.replace('d="M0 0h256v256H0z"/></svg>',c<40?'d="M0 0h256v256H0z" transform="translate(-15 -15) scale(1.12)"/></svg>':'d="M0 0h256v256H0z"/></svg>'));await i.decode();const k=document.createElement('canvas');k.width=k.height=c;k.getContext('2d').drawImage(i,0,0,c,c);out.push([c,k.toDataURL('image/png').split(',')[1]])}return out})()`);
+  const svg = readFileSync(join(root, 'docs/mockup/assets/win-glass.svg'), 'utf8'), { js } = await openPage(300, 300);
+  const images = await js(`(async()=>{const out=[];for(const c of [16,20,24,32,40,48,64,128,256]){const i=new Image();i.src='data:image/svg+xml,'+encodeURIComponent(${JSON.stringify(svg)});await i.decode();const k=document.createElement('canvas');k.width=k.height=c;k.getContext('2d').drawImage(i,0,0,c,c);out.push([c,k.toDataURL('image/png').split(',')[1]])}return out})()`);
   const pad = b => Buffer.concat([b, Buffer.alloc(-b.length & 3)]), so16 = (...a) => { const b = Buffer.alloc(a.length * 2); a.forEach((v, i) => b.writeUInt16LE(v, i * 2)); return b; }, so32 = (...a) => { const b = Buffer.alloc(a.length * 4); a.forEach((v, i) => b.writeUInt32LE(v >>> 0, i * 4)); return b; };
   const resource = (type, name, d) => Buffer.concat([so32(d.length, 32), so16(0xffff, type, 0xffff, name), so32(0), so16(0x1010, type == 16 ? 0x42a : 0), so32(0, 0), pad(d)]);
   const payload = images.map(([, b]) => Buffer.from(b, 'base64')), group = Buffer.concat([so16(0, 1, images.length), ...images.map(([c], i) => Buffer.concat([Buffer.from([c & 255, c & 255, 0, 0]), so16(1, 32), so32(payload[i].length), so16(i + 1)]))]);
@@ -162,9 +161,9 @@ const logo = async () => {
   const utf16 = s => Buffer.from(s + '\0', 'utf16le'), chunk = (name, isText, value, children = []) => { const head = pad(Buffer.concat([Buffer.alloc(6), utf16(name)])); let b = children.reduce((a, x) => Buffer.concat([pad(a), x]), Buffer.concat([head, value])); b = Buffer.from(b); b.writeUInt16LE(b.length, 0); b.writeUInt16LE(isText ? value.length / 2 : value.length, 2); b.writeUInt16LE(isText, 4); return b; };
   // `pad` tính theo đầu khối nên phần đầu 6 byte cũng nằm trong phép chẵn 4.
   const v = readFileSync(join(root, 'Cargo.toml'), 'utf8').match(/version = "(\d+)\.(\d+)\.(\d+)"/).slice(1).map(Number), version = v.join('.');
-  for (const [file, name, description] of [['crates/app/pilune.res', 'pilune.exe', 'Pilune'], ['crates/clean/pilune-clean.res', 'pilune-clean.exe', 'Pilune dọn RAM']]) {
+  for (const [file, name, description] of [['crates/app/pilune.res', 'pilune.exe', 'Win Glass'], ['crates/clean/pilune-clean.res', 'pilune-clean.exe', 'Win Glass RAM Cleaner']]) {
     const fixed = so32(0xfeef04bd, 0x10000, v[0] << 16 | v[1], v[2] << 16, v[0] << 16 | v[1], v[2] << 16, 0x3f, 0, 0x40004, 1, 0, 0, 0);
-    const strings = Object.entries({ FileDescription: description, FileVersion: version, InternalName: name, OriginalFilename: name, ProductName: 'Pilune', ProductVersion: version }).map(([a, b]) => chunk(a, 1, utf16(b)));
+    const strings = Object.entries({ FileDescription: description, FileVersion: version, InternalName: name, OriginalFilename: name, ProductName: 'Win Glass', ProductVersion: version }).map(([a, b]) => chunk(a, 1, utf16(b)));
     const info = chunk('VS_VERSION_INFO', 0, fixed, [chunk('StringFileInfo', 1, Buffer.alloc(0), [chunk('042a04b0', 1, Buffer.alloc(0), strings)]), chunk('VarFileInfo', 1, Buffer.alloc(0), [chunk('Translation', 0, so16(0x42a, 0x4b0))])]);
     writeFileSync(join(root, file), Buffer.concat([so32(0, 32), so16(0xffff, 0, 0xffff, 0), so32(0, 0, 0, 0), ...payload.map((d, i) => resource(3, i + 1, d)), resource(14, 1, group), resource(16, 1, info)]));
   }

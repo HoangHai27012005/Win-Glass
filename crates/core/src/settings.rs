@@ -88,7 +88,7 @@ impl Tab {
             Tab::Clock => crate::t!("Đồng hồ, lịch, nhắc hẹn và nơi xem thời tiết", "Clock, calendar, reminders and weather location"),
             Tab::Memory => crate::t!("Dọn máy, dọn RAM và sắp xếp file", "Clean up the PC and RAM, sort files"),
             Tab::Sort => crate::t!("Tự chuyển file vào đúng thư mục", "Move files into the right folders"),
-            Tab::Privacy => crate::t!("Pilune gửi gì ra mạng và đặt lại cài đặt", "What Pilune sends online, and reset"),
+            Tab::Privacy => crate::t!("Win Glass gửi gì ra mạng và đặt lại cài đặt", "What Win Glass sends online, and reset"),
             Tab::About => crate::t!("Phiên bản, cập nhật, sao lưu và báo lỗi", "Version, updates, backup and bug reports"),
         }
     }

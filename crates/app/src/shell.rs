@@ -2357,7 +2357,7 @@ impl Shell {
         };
         if self.settings.is_none() {
             let queue = self.queue.clone();
-            match Win::window(&self.ui, pilune_core::t!("Cài đặt Pilune", "Pilune settings"), move |x| queue.push(item(x, Role::Settings, 0))) {
+            match Win::window(&self.ui, pilune_core::t!("Cài đặt Win Glass", "Win Glass settings"), move |x| queue.push(item(x, Role::Settings, 0))) {
                 Ok(win) => self.settings = Some(win),
                 Err(e) => {
                     diagnostics::record(&e);

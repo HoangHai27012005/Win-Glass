@@ -98,7 +98,7 @@ fn main() -> ExitCode {
     match run_gui(has("--update")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Không mở được bộ cài Pilune: {e}");
+            eprintln!("Không mở được bộ cài Win Glass: {e}");
             ExitCode::FAILURE
         }
     }
@@ -141,7 +141,7 @@ fn run_gui(at_once: bool) -> Result<(), String> {
     let queue = Arc::new(Queue::default());
     let win = {
         let q = queue.clone();
-        Win::window(&ui, t!("Cài đặt Pilune", "Pilune setup"), move |input| q.push(Msg::Ui(input)))
+        Win::window(&ui, t!("Cài đặt Win Glass", "Win Glass setup"), move |input| q.push(Msg::Ui(input)))
             .map_err(|e| format!("Win::window: {e}"))?
     };
 

@@ -83,15 +83,17 @@ use windows::Win32::System::SystemServices::{
     GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_CONSOLE_DISPLAY_STATE,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentThreadId, INFINITE, OpenProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-    RegisterWaitForSingleObject, UnregisterWaitEx, WT_EXECUTEDEFAULT, WT_EXECUTEONLYONCE,
+    CreateEventW, GetCurrentProcessId, GetCurrentThreadId, INFINITE, OpenProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, RegisterWaitForSingleObject, UnregisterWaitEx, WT_EXECUTEDEFAULT,
+    WT_EXECUTEONLYONCE,
 };
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetKeyboardLayoutList, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
-    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_LWIN, VK_SPACE,
+    ActivateKeyboardLayout, GetKeyboardLayout, GetKeyboardLayoutList, HKL, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+    KLF_SETFORPROCESS, SendInput, VIRTUAL_KEY, VK_LWIN, VK_SPACE,
 };
 use windows::Win32::UI::Shell::SHLoadIndirectString;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -102,7 +104,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SPI_GETCLIENTAREAANIMATION, SPI_SETDESKWALLPAPER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCoalescableTimer, SetTimer, SystemParametersInfoW,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_INPUTLANGCHANGE,
-    WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
+    WM_INPUTLANGCHANGEREQUEST, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
@@ -3159,18 +3161,118 @@ fn reread_keyboard() {
     }
 }
 
-/// Đổi sang bàn phím kế tiếp bằng `Win+Space`, để Windows tự đổi cho mọi app kể cả bộ gõ tiếng Nhật.
-pub fn next_keyboard() {
-    let batch = [
+/// Chọn bố cục bàn phím kế tiếp trong danh sách và quay vòng về đầu.
+fn next_hkl(list: &[isize], current: isize) -> Option<isize> {
+    if list.len() <= 1 {
+        return None;
+    }
+    let idx = list.iter().position(|&h| h == current).map_or(0, |i| (i + 1) % list.len());
+    Some(list[idx])
+}
+
+/// Gửi `Win+Space` có giãn nhịp để InputSwitch của Windows đổi được cho cả app UWP/ elevated/TSF.
+fn send_win_space_spaced() {
+    let steps = [
         key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
         key_input(VK_SPACE, KEYBD_EVENT_FLAGS(0)),
         key_input(VK_SPACE, KEYEVENTF_KEYUP),
         key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
     ];
-    // SAFETY: Mảng 4 phần tử INPUT hợp lệ suốt lời gọi đồng bộ SendInput.
-    unsafe {
-        let _ = SendInput(&batch, size_of::<INPUT>() as i32);
+    for (i, inp) in steps.iter().enumerate() {
+        // SAFETY: Truyền đúng 1 phần tử INPUT hợp lệ suốt lời gọi đồng bộ SendInput.
+        unsafe {
+            let _ = SendInput(std::slice::from_ref(inp), size_of::<INPUT>() as i32);
+        }
+        if i + 1 < steps.len() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
+}
+
+/// Đổi ngay sang ngôn ngữ bàn phím kế tiếp: ưu tiên `WM_INPUTLANGCHANGEREQUEST` (tức thì, không nháy flyout),
+/// sau đó kiểm tra lại và fallback `Win+Space` có giãn nhịp cho app UWP/TSF hoặc cửa sổ quyền cao.
+pub fn next_keyboard() {
+    let mut list = [HKL::default(); 32];
+    // SAFETY: `list` là mảng cục bộ hợp lệ để Windows ghi danh sách HKL đang cài.
+    let n = unsafe { GetKeyboardLayoutList(Some(&mut list)) }.clamp(0, 32) as usize;
+    if n <= 1 {
+        return;
+    }
+    let raw: Vec<isize> = list[..n].iter().map(|h| h.0 as isize).collect();
+
+    // SAFETY: Lấy cửa sổ đang nhận phím qua GetGUIThreadInfo, dự phòng GetForegroundWindow.
+    let (fg, target, tid, pid, now) = unsafe {
+        let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let _ = GetGUIThreadInfo(0, &mut gui);
+        let fg = GetForegroundWindow();
+        let target = if !gui.hwndFocus.0.is_null() { gui.hwndFocus } else { fg };
+        let mut pid = 0u32;
+        let tid = if target.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(target, Some(&mut pid))
+        };
+        let mut now = GetKeyboardLayout(tid);
+        if now.0.is_null() && tid != 0 {
+            now = GetKeyboardLayout(0);
+        }
+        (fg, target, tid, pid, now)
+    };
+
+    let Some(next_raw) = next_hkl(&raw, now.0 as isize) else {
+        return;
+    };
+    let next = HKL(next_raw as *mut c_void);
+
+    // Chặng 1: đổi tức thì không hiện flyout.
+    // SAFETY: `target`/`fg` là handle cửa sổ hiện tại; `PostMessageW` bất đồng bộ nên không treo UI.
+    unsafe {
+        if !target.0.is_null() {
+            if pid == GetCurrentProcessId() {
+                let _ = ActivateKeyboardLayout(next, KLF_SETFORPROCESS);
+            }
+            let _ = PostMessageW(Some(target), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(next_raw));
+            if !fg.0.is_null() && fg != target && GetWindowThreadProcessId(fg, None) != tid {
+                let _ = PostMessageW(Some(fg), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(next_raw));
+            }
+        } else {
+            let _ = ActivateKeyboardLayout(next, KLF_SETFORPROCESS);
+        }
+    }
+    keyboard_changed();
+
+    // Chặng 2: sau 90 ms kiểm tra nếu luồng đích chưa đổi thật (UWP/TSF/UIPI) thì gửi Win+Space có giãn nhịp.
+    let host_hwnd = HOST.with(|c| c.borrow().as_ref().map(|h| h.hwnd.0 as isize));
+    let now_raw = now.0 as isize;
+    crate::worker::aside(move || {
+        std::thread::sleep(Duration::from_millis(90));
+        // SAFETY: Chỉ đọc HKL của luồng đang gõ để kiểm tra kết quả chặng 1.
+        let after = unsafe {
+            if tid != 0 {
+                GetKeyboardLayout(tid)
+            } else {
+                let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                let _ = GetGUIThreadInfo(0, &mut gui);
+                let win = if !gui.hwndFocus.0.is_null() { gui.hwndFocus } else { GetForegroundWindow() };
+                let t = if win.0.is_null() { 0 } else { GetWindowThreadProcessId(win, None) };
+                GetKeyboardLayout(t)
+            }
+        };
+        if after.0 as isize == now_raw {
+            send_win_space_spaced();
+            if let Some(raw_hwnd) = host_hwnd {
+                // SAFETY: Gửi tin thông báo đổi ngôn ngữ về cửa sổ ẩn của chính app để cập nhật nhãn.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(raw_hwnd as *mut c_void)),
+                        WM_INPUTLANGCHANGE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        }
+    });
 }
 
 /// Mở Start gốc của Windows bằng phím `Win` (chạy được cả khi taskbar bị ẩn).
@@ -3530,6 +3632,20 @@ mod tests {
         assert_eq!(lang_code_from_locale("vi-VN").as_deref(), Some("VI"));
         assert_eq!(lang_code_from_locale("zh-Hans-CN").as_deref(), Some("ZH"));
         assert_eq!(lang_code_from_locale(""), None);
+    }
+
+    #[test]
+    fn next_hkl_cycles_and_wraps() {
+        let vi = 0x0409_042A_isize;
+        let en = 0x0409_0409_isize;
+        let zh = 0x0804_0804_isize;
+        let list = [vi, en, zh];
+        assert_eq!(next_hkl(&list, vi), Some(en));
+        assert_eq!(next_hkl(&list, en), Some(zh));
+        assert_eq!(next_hkl(&list, zh), Some(vi));
+        assert_eq!(next_hkl(&list, 0x0411_0411), Some(vi));
+        assert_eq!(next_hkl(&[vi], vi), None);
+        assert_eq!(next_hkl(&[], vi), None);
     }
 
     #[test]

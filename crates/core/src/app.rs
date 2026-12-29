@@ -1872,6 +1872,7 @@ impl App {
                             self.config.home.pages.push(crate::home::HomePage {
                                 id: "page-1".into(),
                                 items: Vec::new(),
+                                spots: Default::default(),
                             });
                         }
                         if let Some(last) = self.config.home.pages.last_mut() {

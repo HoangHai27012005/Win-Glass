@@ -1,6 +1,6 @@
 //! Desktop Home Screen configuration, state, widgets, app categorization, and color bucketing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,245 @@ impl Default for HomeConfig {
 pub struct HomePage {
     pub id: String,
     pub items: Vec<HomeItem>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub spots: BTreeMap<String, [u8; 2]>,
+}
+
+/// Shared drag-and-drop sort group for Home screen edit mode.
+pub const HOME_SORT_GROUP: u64 = 7;
+const CELL_SORT_MARKER: u64 = 0xC000_0000_0000_0000;
+
+/// Stable drag identifier for a Home item, guaranteed disjoint from grid cell markers.
+pub fn item_sort_id(item_id: &str) -> u64 {
+    let h = item_id
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |acc, b| (acc ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    h & 0x3FFF_FFFF_FFFF_FFFF
+}
+
+/// Packs `(col, row, cols, rows)` into a grid-cell landmark ID for `sort_in`.
+pub fn encode_grid_cell(col: usize, row: usize, cols: usize, rows: usize) -> u64 {
+    CELL_SORT_MARKER
+        | (((cols as u64) & 0xFF) << 24)
+        | (((rows as u64) & 0xFF) << 16)
+        | (((row as u64) & 0xFF) << 8)
+        | ((col as u64) & 0xFF)
+}
+
+/// Decodes a grid-cell landmark ID back into `(col, row, cols, rows)`.
+pub fn decode_grid_cell(code: u64) -> Option<(usize, usize, usize, usize)> {
+    if (code & CELL_SORT_MARKER) != CELL_SORT_MARKER {
+        return None;
+    }
+    let col = (code & 0xFF) as usize;
+    let row = ((code >> 8) & 0xFF) as usize;
+    let rows = ((code >> 16) & 0xFF) as usize;
+    let cols = ((code >> 24) & 0xFF) as usize;
+    if cols == 0 || rows == 0 || col >= cols || row >= rows {
+        return None;
+    }
+    Some((col, row, cols, rows))
+}
+
+/// Resolved cell position of a single item on a Home page grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedItem {
+    pub index: usize,
+    pub col: usize,
+    pub row: usize,
+    pub span_c: usize,
+    pub span_r: usize,
+}
+
+fn occ_free(occ: &[bool], cols: usize, rows: usize, c: usize, r: usize, sc: usize, sr: usize) -> bool {
+    if c + sc > cols || r + sr > rows {
+        return false;
+    }
+    for rr in r..r + sr {
+        for cc in c..c + sc {
+            if occ[rr * cols + cc] {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn occ_mark(occ: &mut [bool], cols: usize, c: usize, r: usize, sc: usize, sr: usize) {
+    for rr in r..r + sr {
+        for cc in c..c + sc {
+            occ[rr * cols + cc] = true;
+        }
+    }
+}
+
+fn first_free(occ: &[bool], cols: usize, rows: usize, sc: usize, sr: usize) -> Option<(usize, usize)> {
+    for r in 0..rows {
+        for c in 0..cols {
+            if occ_free(occ, cols, rows, c, r, sc, sr) {
+                return Some((c, r));
+            }
+        }
+    }
+    None
+}
+
+fn first_free_from(
+    occ: &[bool],
+    cols: usize,
+    rows: usize,
+    start_r: usize,
+    sc: usize,
+    sr: usize,
+) -> Option<(usize, usize)> {
+    for r in start_r.min(rows)..rows {
+        for c in 0..cols {
+            if occ_free(occ, cols, rows, c, r, sc, sr) {
+                return Some((c, r));
+            }
+        }
+    }
+    first_free(occ, cols, rows, sc, sr)
+}
+
+fn nearest_free(
+    occ: &[bool],
+    cols: usize,
+    rows: usize,
+    target_c: usize,
+    target_r: usize,
+    sc: usize,
+    sr: usize,
+) -> Option<(usize, usize)> {
+    if sc > cols || sr > rows {
+        return None;
+    }
+    let max_c = cols - sc;
+    let max_r = rows - sr;
+    let mut best: Option<(usize, usize, usize)> = None;
+    for r in 0..=max_r {
+        for c in 0..=max_c {
+            if !occ_free(occ, cols, rows, c, r, sc, sr) {
+                continue;
+            }
+            let dc = c.abs_diff(target_c);
+            let dr = r.abs_diff(target_r);
+            let d2 = dc * dc + dr * dr;
+            if best.is_none_or(|(bd, br, bc)| (d2, r, c) < (bd, br, bc)) {
+                best = Some((d2, r, c));
+            }
+        }
+    }
+    best.map(|(_, r, c)| (c, r))
+}
+
+fn spans_overlap(a: (usize, usize, usize, usize), b: (usize, usize, usize, usize)) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+}
+
+/// Computes whether page 0 reserves the Hero header zone `(0, 0, 4, 2)`.
+pub fn page_reserves_hero(page: &HomePage, page_idx: usize) -> bool {
+    page_idx == 0
+        && !page
+            .items
+            .iter()
+            .any(|it| matches!(it, HomeItem::Widget { kind: HomeWidgetKind::ClockLarge, .. }))
+}
+
+/// Shared deterministic grid layout engine used by both rendering and drag-and-drop placement.
+pub fn layout_page_items(
+    page: &HomePage,
+    page_idx: usize,
+    auto_fill: bool,
+    cols: usize,
+    rows: usize,
+) -> Vec<PlacedItem> {
+    if cols == 0 || rows == 0 {
+        return Vec::new();
+    }
+    let mut occ = vec![false; cols * rows];
+    let mut min_app_row = 0usize;
+    if page_reserves_hero(page, page_idx) {
+        let sc = 4.min(cols);
+        let sr = 2.min(rows);
+        occ_mark(&mut occ, cols, 0, 0, sc, sr);
+        min_app_row = min_app_row.max(sr);
+    }
+
+    let mut placed: Vec<PlacedItem> = Vec::with_capacity(page.items.len());
+    let mut pinned = vec![false; page.items.len()];
+
+    // Pass 1: Pinned items with saved grid coordinates.
+    for (index, item) in page.items.iter().enumerate() {
+        let Some(&[raw_pc, raw_pr]) = page.spots.get(item.item_id()) else {
+            continue;
+        };
+        pinned[index] = true;
+        let (raw_c, raw_r) = item.span();
+        let sc = usize::from(raw_c).clamp(1, cols);
+        let sr = usize::from(raw_r).clamp(1, rows);
+        let tc = usize::from(raw_pc).min(cols - sc);
+        let tr = usize::from(raw_pr).min(rows - sr);
+        let pos = if occ_free(&occ, cols, rows, tc, tr, sc, sr) {
+            Some((tc, tr))
+        } else {
+            nearest_free(&occ, cols, rows, tc, tr, sc, sr)
+        };
+        if let Some((c, r)) = pos {
+            occ_mark(&mut occ, cols, c, r, sc, sr);
+            if !matches!(item, HomeItem::App { .. }) {
+                min_app_row = min_app_row.max(r + sr);
+            }
+            placed.push(PlacedItem { index, col: c, row: r, span_c: sc, span_r: sr });
+        }
+    }
+
+    // Pass 2: Unpinned items follow existing auto_fill rules.
+    if auto_fill {
+        for (index, item) in page.items.iter().enumerate() {
+            if pinned[index] {
+                continue;
+            }
+            let (raw_c, raw_r) = item.span();
+            let sc = usize::from(raw_c).clamp(1, cols);
+            let sr = usize::from(raw_r).clamp(1, rows);
+            if let Some((c, r)) = first_free(&occ, cols, rows, sc, sr) {
+                occ_mark(&mut occ, cols, c, r, sc, sr);
+                placed.push(PlacedItem { index, col: c, row: r, span_c: sc, span_r: sr });
+            }
+        }
+    } else {
+        let is_big = |it: &HomeItem| !matches!(it, HomeItem::App { .. });
+        for (index, item) in page.items.iter().enumerate() {
+            if pinned[index] || !is_big(item) {
+                continue;
+            }
+            let (raw_c, raw_r) = item.span();
+            let sc = usize::from(raw_c).clamp(1, cols);
+            let sr = usize::from(raw_r).clamp(1, rows);
+            if let Some((c, r)) = first_free(&occ, cols, rows, sc, sr) {
+                occ_mark(&mut occ, cols, c, r, sc, sr);
+                min_app_row = min_app_row.max(r + sr);
+                placed.push(PlacedItem { index, col: c, row: r, span_c: sc, span_r: sr });
+            }
+        }
+        let app_start = if min_app_row >= rows { 0 } else { min_app_row };
+        for (index, item) in page.items.iter().enumerate() {
+            if pinned[index] || is_big(item) {
+                continue;
+            }
+            let (raw_c, raw_r) = item.span();
+            let sc = usize::from(raw_c).clamp(1, cols);
+            let sr = usize::from(raw_r).clamp(1, rows);
+            if let Some((c, r)) = first_free_from(&occ, cols, rows, app_start, sc, sr) {
+                occ_mark(&mut occ, cols, c, r, sc, sr);
+                placed.push(PlacedItem { index, col: c, row: r, span_c: sc, span_r: sr });
+            }
+        }
+    }
+
+    placed.sort_by_key(|p| p.index);
+    placed
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -752,11 +991,20 @@ pub fn dominant_color_bucket(pic: &Pic) -> ColorBucket {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeDrag {
+    pub item_id: String,
+    pub span: (u8, u8),
+    pub target: Option<(u8, u8)>,
+    pub grid: Option<(u8, u8)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct HomeState {
     pub page: usize,
     pub editing: bool,
     pub selected: Vec<String>,
+    pub drag: Option<HomeDrag>,
     pub toast: Option<(String, Ms)>,
     pub seeded: bool,
     pub seeded_apps: bool,
@@ -825,7 +1073,7 @@ impl HomeState {
                 HomeItem::Widget { id: self.alloc_id("w"), kind: HomeWidgetKind::FocusCard },
                 HomeItem::Widget { id: self.alloc_id("w"), kind: HomeWidgetKind::SystemCard },
             ];
-            cfg.pages = vec![HomePage { id: self.alloc_id("page"), items }];
+            cfg.pages = vec![HomePage { id: self.alloc_id("page"), items, spots: BTreeMap::new() }];
             self.seeded = true;
             self.seeded_apps = false;
             return;
@@ -912,7 +1160,7 @@ impl HomeState {
             });
         }
 
-        let mut pages = vec![HomePage { id: self.alloc_id("page"), items: p1 }];
+        let mut pages = vec![HomePage { id: self.alloc_id("page"), items: p1, spots: BTreeMap::new() }];
 
         // Page 2: Large category folders with >= 2 apps each.
         let mut p2 = Vec::new();
@@ -942,7 +1190,7 @@ impl HomeState {
             }
         }
         if !p2.is_empty() {
-            pages.push(HomePage { id: self.alloc_id("page"), items: p2 });
+            pages.push(HomePage { id: self.alloc_id("page"), items: p2, spots: BTreeMap::new() });
         }
 
         cfg.pages = pages;
@@ -1152,6 +1400,7 @@ pub enum Do {
     SelectAndEdit(String),
     MoveItemOrder(String, i8),
     MoveItemPage(String, i8),
+    DragItem(u64, crate::msg::Sorted),
     RemoveWidgetKindOnPage(HomeWidgetKind),
     DrawerTabStep(i8),
     DrawerLaunchFirst,
@@ -1413,6 +1662,7 @@ impl App {
                     0
                 };
                 self.home.page = next;
+                self.home.drag = None;
             }
             Do::PageStep(delta) => {
                 let len = self.config.home.pages.len();
@@ -1422,13 +1672,14 @@ impl App {
                 let next = (self.home.page as isize + isize::from(delta)).clamp(0, len as isize - 1) as usize;
                 self.home.page_dir = delta.signum();
                 self.home.page = next;
+                self.home.drag = None;
             }
             Do::AddPage => {
                 if self.home_guard_locked(now) {
                     return;
                 }
                 let id = self.home.alloc_unique_id(&self.config.home, "page");
-                self.config.home.pages.push(HomePage { id, items: Vec::new() });
+                self.config.home.pages.push(HomePage { id, items: Vec::new(), spots: BTreeMap::new() });
                 self.home.page = self.config.home.pages.len() - 1;
                 self.home.show_toast(now, t!("Đã thêm trang mới", "Added new page"), TOAST_MS);
                 self.home_persist(fx);
@@ -1474,6 +1725,7 @@ impl App {
                 self.home.editing = on;
                 if !on {
                     self.home.selected.clear();
+                    self.home.drag = None;
                 }
             }
             Do::ToggleSelect(id) => {
@@ -1520,6 +1772,19 @@ impl App {
                     .iter()
                     .position(|it| matches!(it, HomeItem::App { id } if to_remove.contains(id)))
                     .unwrap_or(page.items.len());
+                let first_spot = page
+                    .items
+                    .iter()
+                    .find_map(|it| match it {
+                        HomeItem::App { id } if to_remove.contains(id) => page.spots.get(id).copied(),
+                        _ => None,
+                    });
+                for id in &to_remove {
+                    page.spots.remove(id);
+                }
+                if let Some(spot) = first_spot {
+                    page.spots.insert(fid.clone(), spot);
+                }
                 page.items.retain(|it| !matches!(it, HomeItem::App { id } if to_remove.contains(id)));
                 let pos = insert_at.min(page.items.len());
                 page.items.insert(
@@ -1547,6 +1812,9 @@ impl App {
                 for page in &mut self.config.home.pages {
                     let before = page.items.len();
                     page.items.retain(|it| !sel.contains(it.item_id()));
+                    for id in &sel {
+                        page.spots.remove(id);
+                    }
                     removed += before - page.items.len();
                 }
                 if removed > 0 {
@@ -1566,6 +1834,7 @@ impl App {
                 for page in &mut self.config.home.pages {
                     let before = page.items.len();
                     page.items.retain(|it| it.item_id() != id);
+                    page.spots.remove(&id);
                     if page.items.len() != before {
                         removed = true;
                     }
@@ -1601,7 +1870,7 @@ impl App {
                 }
                 if self.config.home.pages.is_empty() {
                     let pid = self.home.alloc_unique_id(&self.config.home, "page");
-                    self.config.home.pages.push(HomePage { id: pid, items: Vec::new() });
+                    self.config.home.pages.push(HomePage { id: pid, items: Vec::new(), spots: BTreeMap::new() });
                 }
                 self.home_clamp_page();
                 if HomeState::has_widget_kind_on_page(&self.config.home, self.home.page, kind) {
@@ -1629,7 +1898,7 @@ impl App {
                 }
                 if self.config.home.pages.is_empty() {
                     let pid = self.home.alloc_unique_id(&self.config.home, "page");
-                    self.config.home.pages.push(HomePage { id: pid, items: Vec::new() });
+                    self.config.home.pages.push(HomePage { id: pid, items: Vec::new(), spots: BTreeMap::new() });
                 }
                 self.home_clamp_page();
                 let already = self.config.home.pages[self.home.page]
@@ -1806,6 +2075,7 @@ impl App {
                     if let Some(pos) = page.items.iter().position(|it| it.item_id() == fid && it.is_folder())
                         && let HomeItem::Folder { apps, .. } = page.items.remove(pos)
                     {
+                        page.spots.remove(&fid);
                         for (offset, app_id) in apps.into_iter().enumerate() {
                             page.items.insert(pos + offset, HomeItem::App { id: app_id });
                         }
@@ -1846,6 +2116,7 @@ impl App {
                 if on {
                     self.home.editing = false;
                     self.home.selected.clear();
+                    self.home.drag = None;
                     self.home.folder_renaming = false;
                     self.home.folder_adding = false;
                 }
@@ -2023,6 +2294,18 @@ impl App {
                 let len = page.items.len();
                 let target = (pos as isize + isize::from(delta.signum())).clamp(0, len as isize - 1) as usize;
                 if target != pos {
+                    if !page.spots.is_empty() {
+                        let a_id = page.items[pos].item_id().to_string();
+                        let b_id = page.items[target].item_id().to_string();
+                        let a_spot = page.spots.remove(&a_id);
+                        let b_spot = page.spots.remove(&b_id);
+                        if let Some(s) = b_spot {
+                            page.spots.insert(a_id, s);
+                        }
+                        if let Some(s) = a_spot {
+                            page.spots.insert(b_id, s);
+                        }
+                    }
                     let item = page.items.remove(pos);
                     page.items.insert(target, item);
                     self.home_persist(fx);
@@ -2046,7 +2329,7 @@ impl App {
                 let len = self.config.home.pages.len();
                 let target_idx = if delta > 0 && page_idx + 1 == len {
                     let new_id = self.home.alloc_unique_id(&self.config.home, "page");
-                    self.config.home.pages.push(HomePage { id: new_id, items: Vec::new() });
+                    self.config.home.pages.push(HomePage { id: new_id, items: Vec::new(), spots: BTreeMap::new() });
                     page_idx + 1
                 } else {
                     (page_idx as isize + isize::from(delta.signum())).clamp(0, len as isize - 1) as usize
@@ -2055,9 +2338,11 @@ impl App {
                     return;
                 }
                 let item = self.config.home.pages[page_idx].items.remove(pos);
+                self.config.home.pages[page_idx].spots.remove(&id);
                 self.config.home.pages[target_idx].items.push(item);
                 self.home.page_dir = if target_idx > page_idx { 1 } else { -1 };
                 self.home.page = target_idx;
+                self.home.drag = None;
                 let n = target_idx + 1;
                 self.home.show_toast(
                     now,
@@ -2065,6 +2350,137 @@ impl App {
                     TOAST_MS,
                 );
                 self.home_persist(fx);
+            }
+            Do::DragItem(item_hash, step) => {
+                if self.home_guard_locked(now) || !self.home.editing {
+                    self.home.drag = None;
+                    return;
+                }
+                self.home_clamp_page();
+                let page_idx = self.home.page;
+                let auto_fill = self.config.home.auto_fill;
+                match step {
+                    crate::msg::Sorted::Start => {
+                        let Some(page) = self.config.home.pages.get(page_idx) else {
+                            return;
+                        };
+                        if let Some(item) = page.items.iter().find(|it| item_sort_id(it.item_id()) == item_hash) {
+                            self.home.drag = Some(HomeDrag {
+                                item_id: item.item_id().to_string(),
+                                span: item.span(),
+                                target: None,
+                                grid: None,
+                            });
+                        }
+                    }
+                    crate::msg::Sorted::Near(cell_code, _) | crate::msg::Sorted::Over(cell_code) => {
+                        let Some((c, r, cols, rows)) = decode_grid_cell(cell_code) else {
+                            return;
+                        };
+                        let Some(page) = self.config.home.pages.get(page_idx) else {
+                            return;
+                        };
+                        let reserves_hero = page_reserves_hero(page, page_idx);
+                        let Some(drag) = self.home.drag.as_mut() else {
+                            return;
+                        };
+                        let sc = usize::from(drag.span.0).clamp(1, cols);
+                        let sr = usize::from(drag.span.1).clamp(1, rows);
+                        let raw_c = c.saturating_sub(sc / 2).min(cols - sc);
+                        let raw_r = r.saturating_sub(sr / 2).min(rows - sr);
+                        let (tc, tr) = if reserves_hero {
+                            let mut hero_occ = vec![false; cols * rows];
+                            occ_mark(&mut hero_occ, cols, 0, 0, 4.min(cols), 2.min(rows));
+                            if occ_free(&hero_occ, cols, rows, raw_c, raw_r, sc, sr) {
+                                (raw_c, raw_r)
+                            } else {
+                                nearest_free(&hero_occ, cols, rows, raw_c, raw_r, sc, sr).unwrap_or((raw_c, raw_r))
+                            }
+                        } else {
+                            (raw_c, raw_r)
+                        };
+                        drag.target = Some((tc as u8, tr as u8));
+                        drag.grid = Some((cols as u8, rows as u8));
+                    }
+                    crate::msg::Sorted::Away => {}
+                    crate::msg::Sorted::Cancel => {
+                        self.home.drag = None;
+                    }
+                    crate::msg::Sorted::Drop => {
+                        let Some(drag) = self.home.drag.take() else {
+                            return;
+                        };
+                        let (Some((tc_u8, tr_u8)), Some((cols_u8, rows_u8))) = (drag.target, drag.grid) else {
+                            return;
+                        };
+                        let (tc, tr) = (usize::from(tc_u8), usize::from(tr_u8));
+                        let (cols, rows) = (usize::from(cols_u8), usize::from(rows_u8));
+                        let Some(page) = self.config.home.pages.get_mut(page_idx) else {
+                            return;
+                        };
+                        let current = layout_page_items(page, page_idx, auto_fill, cols, rows);
+                        let Some(moved_pos) = current
+                            .iter()
+                            .find(|p| page.items.get(p.index).is_some_and(|it| it.item_id() == drag.item_id))
+                            .copied()
+                        else {
+                            return;
+                        };
+                        if (moved_pos.col, moved_pos.row) == (tc, tr) {
+                            return;
+                        }
+                        let old_spot = (moved_pos.col, moved_pos.row);
+                        let sc = moved_pos.span_c;
+                        let sr = moved_pos.span_r;
+                        let target_rect = (tc, tr, sc, sr);
+
+                        let mut occ = vec![false; cols * rows];
+                        if page_reserves_hero(page, page_idx) {
+                            occ_mark(&mut occ, cols, 0, 0, 4.min(cols), 2.min(rows));
+                        }
+                        if !occ_free(&occ, cols, rows, tc, tr, sc, sr) {
+                            return;
+                        }
+                        occ_mark(&mut occ, cols, tc, tr, sc, sr);
+
+                        let mut new_spots: BTreeMap<String, [u8; 2]> = BTreeMap::new();
+                        new_spots.insert(drag.item_id.clone(), [tc as u8, tr as u8]);
+
+                        let mut colliding = Vec::new();
+                        for p in &current {
+                            let item_id = page.items[p.index].item_id().to_string();
+                            if item_id == drag.item_id {
+                                continue;
+                            }
+                            let prect = (p.col, p.row, p.span_c, p.span_r);
+                            if spans_overlap(prect, target_rect) {
+                                colliding.push((*p, item_id));
+                            } else if occ_free(&occ, cols, rows, p.col, p.row, p.span_c, p.span_r) {
+                                occ_mark(&mut occ, cols, p.col, p.row, p.span_c, p.span_r);
+                                new_spots.insert(item_id, [p.col as u8, p.row as u8]);
+                            } else {
+                                colliding.push((*p, item_id));
+                            }
+                        }
+
+                        for (p, item_id) in colliding {
+                            let swap_c = old_spot.0.min(cols - p.span_c);
+                            let swap_r = old_spot.1.min(rows - p.span_r);
+                            let placed = if occ_free(&occ, cols, rows, swap_c, swap_r, p.span_c, p.span_r) {
+                                Some((swap_c, swap_r))
+                            } else {
+                                nearest_free(&occ, cols, rows, p.col, p.row, p.span_c, p.span_r)
+                            };
+                            if let Some((nc, nr)) = placed {
+                                occ_mark(&mut occ, cols, nc, nr, p.span_c, p.span_r);
+                                new_spots.insert(item_id, [nc as u8, nr as u8]);
+                            }
+                        }
+
+                        page.spots = new_spots;
+                        self.home_persist(fx);
+                    }
+                }
             }
             Do::RemoveWidgetKindOnPage(kind) => {
                 if self.home_guard_locked(now) {
@@ -2075,7 +2491,16 @@ impl App {
                     return;
                 };
                 let before = page.items.len();
+                let removed_ids: Vec<String> = page
+                    .items
+                    .iter()
+                    .filter(|&it| matches!(it, HomeItem::Widget { kind: k, .. } if *k == kind))
+                    .map(|it| it.item_id().to_string())
+                    .collect();
                 page.items.retain(|it| !matches!(it, HomeItem::Widget { kind: k, .. } if *k == kind));
+                for id in removed_ids {
+                    page.spots.remove(&id);
+                }
                 if page.items.len() != before {
                     self.home.show_toast(
                         now,
@@ -2457,6 +2882,7 @@ mod tests {
             pages: vec![
                 HomePage {
                     id: "page-1".into(),
+                    spots: BTreeMap::new(),
                     items: vec![
                         HomeItem::Widget { id: "w-1".into(), kind: HomeWidgetKind::QuickClean },
                         HomeItem::App { id: "chrome".into() },
@@ -2470,6 +2896,7 @@ mod tests {
                 },
                 HomePage {
                     id: "page-2".into(),
+                    spots: BTreeMap::new(),
                     items: vec![HomeItem::Widget { id: "w-2".into(), kind: HomeWidgetKind::WeatherCard }],
                 },
             ],
@@ -2489,6 +2916,7 @@ mod tests {
         cfg.home.lock_layout = true;
         cfg.home.pages = vec![HomePage {
             id: "page-1".into(),
+            spots: BTreeMap::new(),
             items: vec![
                 HomeItem::App { id: "a".into() },
                 HomeItem::App { id: "b".into() },
@@ -2607,6 +3035,7 @@ mod tests {
         let cfg = HomeConfig {
             pages: vec![HomePage {
                 id: "p1".into(),
+                spots: BTreeMap::new(),
                 items: vec![
                     HomeItem::Widget { id: "w1".into(), kind: HomeWidgetKind::StorageCard },
                     HomeItem::Widget { id: "w2".into(), kind: HomeWidgetKind::NetworkCard },
@@ -2673,6 +3102,7 @@ mod tests {
         cfg.home.transition = TransitionEffect::Fade;
         cfg.home.pages = vec![HomePage {
             id: "p1".into(),
+            spots: BTreeMap::new(),
             items: vec![HomeItem::Widget { id: "w1".into(), kind: HomeWidgetKind::VolumeCard }],
         }];
 
@@ -2717,5 +3147,68 @@ mod tests {
         // ScrollView emits ScrollPop.
         let fx = app.on(60, Msg::Do(0, Action::Home(Do::ScrollView(-120))));
         assert!(fx.contains(&Effect::ScrollPop(-120)));
+    }
+
+    #[test]
+    fn drag_and_drop_repositions_swaps_cancels_and_persists_spots() {
+        let mut cfg = Config::default();
+        cfg.home.pages = vec![HomePage {
+            id: "p1".into(),
+            spots: BTreeMap::new(),
+            items: vec![
+                HomeItem::Widget { id: "w-a".into(), kind: HomeWidgetKind::SystemCard },
+                HomeItem::Widget { id: "w-b".into(), kind: HomeWidgetKind::NotesCard },
+            ],
+        }];
+        let mut app = App::new(cfg, Saved::default());
+        app.on(10, Msg::Do(0, Action::Home(Do::ToggleEdit(true))));
+
+        let wa_id = item_sort_id("w-a");
+        let wb_id = item_sort_id("w-b");
+        assert_ne!(wa_id, wb_id);
+
+        // Move w-a to bottom-right (10, 4) on a 12x6 grid.
+        app.on(20, Msg::Do(0, Action::Home(Do::DragItem(wa_id, crate::msg::Sorted::Start))));
+        let cell = encode_grid_cell(10, 4, 12, 6);
+        assert_eq!(decode_grid_cell(cell), Some((10, 4, 12, 6)));
+        app.on(21, Msg::Do(0, Action::Home(Do::DragItem(wa_id, crate::msg::Sorted::Near(cell, false)))));
+        let fx = app.on(22, Msg::Do(0, Action::Home(Do::DragItem(wa_id, crate::msg::Sorted::Drop))));
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::Home(_)))));
+        assert_eq!(app.config.home.pages[0].spots.get("w-a").copied(), Some([9, 3]));
+
+        // Cancel leaves spots untouched.
+        app.on(30, Msg::Do(0, Action::Home(Do::DragItem(wb_id, crate::msg::Sorted::Start))));
+        app.on(31, Msg::Do(0, Action::Home(Do::DragItem(wb_id, crate::msg::Sorted::Near(encode_grid_cell(8, 2, 12, 6), false)))));
+        app.on(32, Msg::Do(0, Action::Home(Do::DragItem(wb_id, crate::msg::Sorted::Cancel))));
+        assert_eq!(app.config.home.pages[0].spots.get("w-a").copied(), Some([9, 3]));
+
+        // Dropping w-b onto w-a swaps/reflows with zero overlap.
+        let wa_spot = app.config.home.pages[0].spots["w-a"];
+        app.on(40, Msg::Do(0, Action::Home(Do::DragItem(wb_id, crate::msg::Sorted::Start))));
+        app.on(
+            41,
+            Msg::Do(
+                0,
+                Action::Home(Do::DragItem(
+                    wb_id,
+                    crate::msg::Sorted::Near(encode_grid_cell(wa_spot[0] as usize + 1, wa_spot[1] as usize + 1, 12, 6), false),
+                )),
+            ),
+        );
+        app.on(42, Msg::Do(0, Action::Home(Do::DragItem(wb_id, crate::msg::Sorted::Drop))));
+        let placed = layout_page_items(&app.config.home.pages[0], 0, true, 12, 6);
+        assert_eq!(placed.len(), 2);
+        let a = (placed[0].col, placed[0].row, placed[0].span_c, placed[0].span_r);
+        let b = (placed[1].col, placed[1].row, placed[1].span_c, placed[1].span_r);
+        assert!(!spans_overlap(a, b), "swapped items must not overlap: {a:?} vs {b:?}");
+
+        // Round-trip through TOML config edit/parse.
+        let src = config::edit(config::DEFAULT, &Edit::Home(app.config.home.clone())).unwrap();
+        let parsed = config::parse(&src).unwrap();
+        assert_eq!(parsed.home.pages[0].spots, app.config.home.pages[0].spots);
+
+        // Removing an item clears its spot entry.
+        app.on(50, Msg::Do(0, Action::Home(Do::RemoveItem("w-a".into()))));
+        assert!(!app.config.home.pages[0].spots.contains_key("w-a"));
     }
 }

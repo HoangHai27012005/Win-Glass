@@ -1,4 +1,4 @@
-//! Bản mới của Pilune: đọc thông tin bản phát hành trên GitHub và trạng thái để Cài đặt hiện.
+//! Bản mới của Win Glass: đọc thông tin bản phát hành trên GitHub và trạng thái để Cài đặt hiện.
 
 use crate::{t, tf};
 
@@ -29,8 +29,8 @@ pub enum Update {
 impl Update {
     pub fn text(&self) -> String {
         match self {
-            Self::Idle => t!("Tải ở nền, cài khi mở Pilune lần sau", "Downloads in the background, installs next time Pilune opens").into(),
-            Self::NotInstalled => t!("Bản này chạy trực tiếp. Hãy cài bằng Pilune-Setup.exe để tự cập nhật", "This copy is not installed. Use Pilune-Setup.exe to get updates").into(),
+            Self::Idle => t!("Tải ở nền, cài khi mở Win Glass lần sau", "Downloads in the background, installs next time Win Glass opens").into(),
+            Self::NotInstalled => t!("Bản này chạy trực tiếp. Hãy cài bằng Win-Glass-Setup.exe để tự cập nhật", "This copy is not installed. Use Win-Glass-Setup.exe to get updates").into(),
             Self::Checking => t!("Đang tìm bản mới…", "Checking for updates…").into(),
             Self::Latest => t!("Bạn đang dùng bản mới nhất", "You have the latest version").into(),
             Self::NoRelease => t!("Chưa có bản phát hành nào", "No release has been published yet").into(),
@@ -47,7 +47,7 @@ impl Update {
 
 /// Câu báo trên pill. `shell` so lại đúng câu này để bấm vào thì mở trang Giới thiệu.
 pub fn ready_notice(version: &str) -> String {
-    tf!("Có Pilune {version}, bấm để cập nhật", "Pilune {version} is ready. Click to update")
+    tf!("Có Win Glass {version}, bấm để cập nhật", "Win Glass {version} is ready. Click to update")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

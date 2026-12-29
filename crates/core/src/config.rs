@@ -1915,6 +1915,16 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
                         items.push(row);
                     }
                     set_value(&mut pt, "items", toml_edit::Value::Array(items));
+                    if !page.spots.is_empty() {
+                        let mut sp = toml_edit::InlineTable::new();
+                        for (k, [c, r]) in &page.spots {
+                            let mut pair = toml_edit::Array::new();
+                            pair.push(i64::from(*c));
+                            pair.push(i64::from(*r));
+                            sp.insert(k.as_str(), toml_edit::Value::Array(pair));
+                        }
+                        set_value(&mut pt, "spots", toml_edit::Value::InlineTable(sp));
+                    }
                     tables.push(pt);
                 }
                 t.insert("pages", toml_edit::Item::ArrayOfTables(tables));

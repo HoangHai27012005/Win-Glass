@@ -10,5 +10,5 @@ body:
   - type: textarea
     id: idea
     attributes:
-      label: What should Pilune do? / Pilune nên làm gì?
+      label: What should Win Glass do? / Win Glass nên làm gì?
     validations: { required: true }
